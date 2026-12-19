@@ -45,13 +45,17 @@
 //! a hard link planted as `firecraft.log` is followed: someone able to create one in the user's
 //! own `%LOCALAPPDATA%` can already change the user's files.
 //!
+//! A current file whose last line is incomplete, as a crash or a full disk can leave it, is
+//! continued on a new line: the next entry starts with a line break of its own, so that every
+//! entry stays one whole line.
+//!
 //! [`RotatingFileSink::write`] hands the entry to the writer thread through a bounded queue and
 //! returns at once. When the queue is full, or the disk refuses a write, entries are dropped and
 //! counted: a log that cannot be written must never stop or slow the app.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
@@ -117,6 +121,9 @@ pub struct RotatingFiles {
     /// Lines dropped since the current file reached twice the size limit, to be reported once
     /// a rotation succeeds.
     held_back: u64,
+    /// The current file ends in an incomplete line (a write cut short by a crash or a full
+    /// disk), so the next line starts with a line break of its own.
+    unterminated: bool,
 }
 
 impl RotatingFiles {
@@ -136,14 +143,19 @@ impl RotatingFiles {
             current_size: 0,
             retry_in: 0,
             held_back: 0,
+            unterminated: false,
         };
         files.reopen()?;
         Ok(files)
     }
 
     fn reopen(&mut self) -> io::Result<()> {
-        let file = open_current(&self.dir, false)?;
+        let mut file = open_current(&self.dir, false)?;
         self.current_size = file.metadata()?.len();
+        // A file that cannot be read back is taken to end its last line: nothing is lost either
+        // way, and the log stays open.
+        self.unterminated =
+            self.current_size > 0 && !ends_with_line_break(&mut file).unwrap_or(true);
         self.current = Some(file);
         Ok(())
     }
@@ -226,7 +238,10 @@ impl RotatingFiles {
         let Some(file) = self.current.as_mut() else {
             return Err(io::Error::other("the log file is not open"));
         };
-        let mut bytes = Vec::with_capacity(line.len().saturating_add(1));
+        let mut bytes = Vec::with_capacity(line.len().saturating_add(2));
+        if self.unterminated {
+            bytes.push(b'\n');
+        }
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
         if let Err(error) = file.write_all(&bytes) {
@@ -234,7 +249,10 @@ impl RotatingFiles {
             self.current = None;
             return Err(error);
         }
-        self.current_size = self.current_size.saturating_add(line_length(line));
+        self.current_size = self
+            .current_size
+            .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        self.unterminated = false;
         Ok(())
     }
 
@@ -275,6 +293,15 @@ impl RotatingFiles {
     }
 }
 
+/// Whether the last byte of `file` is a line break. Reading moves only the read position: lines
+/// are appended at the end whatever it is.
+fn ends_with_line_break(file: &mut File) -> io::Result<bool> {
+    file.seek(SeekFrom::End(-1))?;
+    let mut last = [0_u8; 1];
+    file.read_exact(&mut last)?;
+    Ok(u8::from_ne_bytes(last) == b'\n')
+}
+
 /// Whether something, a link included, is at `path`.
 fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
@@ -297,7 +324,8 @@ fn open_current(dir: &Path, truncating: bool) -> io::Result<File> {
     let path = dir.join(CURRENT_FILE);
     refuse_link(&path)?;
     let mut options = OpenOptions::new();
-    options.create(true);
+    // Read as well, to find out whether the file ends in an incomplete line.
+    options.create(true).read(true);
     if truncating {
         // Emptied by the caller with `set_len`, only after the checks below.
         options.write(true);
@@ -623,6 +651,35 @@ mod tests {
         files.write_line("cccc").unwrap();
         assert_eq!(read(&temp.0, 0).unwrap(), "cccc\n");
         assert_eq!(read(&temp.0, 1).unwrap(), "aaaa\nbbbb\n");
+    }
+
+    /// Found by the property `the_log_writes_whole_lines_whatever_it_finds_on_disk`: a current
+    /// file whose last line was cut short (a crash, a full disk) had the next entry glued to it.
+    #[test]
+    fn an_entry_after_an_incomplete_last_line_starts_a_line_of_its_own() {
+        covers!("ARC-004", "ARC-080");
+        let temp = TempDir::new("incomplete");
+        fs::create_dir_all(&temp.0).unwrap();
+        fs::write(temp.0.join(super::CURRENT_FILE), b"a").unwrap();
+        let policy = RotationPolicy {
+            max_file_bytes: 160,
+            max_files: 0,
+        };
+        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let entry = firecraft_ports::LogEntry {
+            time: UtcTime::EPOCH,
+            record: Record::new(Level::Error, text!("request sent")),
+        };
+        files.write_entry(&entry).unwrap();
+        files.write_line("next").unwrap();
+        assert_eq!(
+            read(&temp.0, 0).unwrap(),
+            "a\n1970-01-01T00:00:00.000Z ERROR request sent\nnext\n"
+        );
+        // A file that ends its last line, or is empty, gains no blank line.
+        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        files.write_line("last").unwrap();
+        assert!(read(&temp.0, 0).unwrap().ends_with("sent\nnext\nlast\n"));
     }
 
     #[test]

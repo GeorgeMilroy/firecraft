@@ -34,8 +34,11 @@ impl UtcTime {
     /// This instant moved forward by `duration`, saturating at the largest representable instant.
     #[must_use]
     pub fn saturating_add(self, duration: Duration) -> Self {
-        let millis = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
-        Self::from_millis_since_epoch(self.millis_since_epoch.saturating_add(millis))
+        // Summed in i128, where any instant plus any duration fits: clamping the duration to
+        // i64 first would stop short of the largest instant when this one is before the epoch.
+        let millis = i128::try_from(duration.as_millis()).unwrap_or(i128::MAX);
+        let sum = i128::from(self.millis_since_epoch).saturating_add(millis);
+        Self::from_millis_since_epoch(i64::try_from(sum).unwrap_or(i64::MAX))
     }
 
     /// The calendar date and time of day in UTC, in the proleptic Gregorian calendar.
@@ -264,6 +267,27 @@ mod tests {
         assert_eq!(
             UtcTime::EPOCH.saturating_add(Duration::MAX),
             UtcTime::from_millis_since_epoch(i64::MAX)
+        );
+    }
+
+    /// Found by the property `adding_any_duration_to_any_reading_saturates`: a duration longer
+    /// than `i64::MAX` milliseconds was clamped before it was added, so an instant before the
+    /// epoch ended one millisecond short of the largest instant instead of saturating at it.
+    #[test]
+    fn an_instant_before_the_epoch_plus_a_huge_duration_saturates_at_the_largest_instant() {
+        firecraft_testkit::covers!("ARC-004");
+        let huge = Duration::from_secs(9_223_372_036_854_776);
+        assert_eq!(
+            UtcTime::from_millis_since_epoch(-1).saturating_add(huge),
+            UtcTime::from_millis_since_epoch(i64::MAX)
+        );
+        assert_eq!(
+            UtcTime::from_millis_since_epoch(i64::MIN).saturating_add(Duration::MAX),
+            UtcTime::from_millis_since_epoch(i64::MAX)
+        );
+        assert_eq!(
+            UtcTime::from_millis_since_epoch(i64::MIN).saturating_add(Duration::from_millis(1)),
+            UtcTime::from_millis_since_epoch(-9_223_372_036_854_775_807)
         );
     }
 }

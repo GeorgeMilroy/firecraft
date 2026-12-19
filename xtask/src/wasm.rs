@@ -22,11 +22,5 @@ pub fn run() -> Result<(), String> {
         packages.join(", ")
     );
     process::cargo(&args)
-
-    // Still to come, from the work package that adds the trunk build, as rows of their own in
-    // `cargo xtask ci`:
-    // - ARC-065: build the browser app with the `release-web` profile, then fail above 24 MiB
-    //   uncompressed and report the module against its 16 MiB and 5 MiB (Brotli) budgets.
-    // - SEC-072: recompute the hashes of the final script and WebAssembly files and fail if a
-    //   file name, an integrity value or the loader hash in the content security policy differs.
+    // The release build and its checks (ARC-065, SEC-070 to SEC-072) are in `web`.
 }

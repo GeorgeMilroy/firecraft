@@ -14,6 +14,9 @@
 #[cfg(feature = "emulators")]
 pub mod emulators;
 
+#[cfg(feature = "web")]
+pub mod web;
+
 /// Names the requirements a test proves, and what kind of test it is (QA-030).
 ///
 /// Call it as the first statement of a `#[test]` function. A marker anywhere else is an error

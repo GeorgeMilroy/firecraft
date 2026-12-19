@@ -120,6 +120,18 @@ saphyr-parser = { version = "0.4.1", default-features = false }
 # names `indexmap`, and `nix` on Unix, which the harness does not build); `job-object` and
 # `kill-on-drop` are the two parts used. On Windows it adds the `windows` bindings.
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
+# xtask, for the web build (SEC-070, SEC-072): SHA-256 names the served files by their bytes and
+# admits the inline loader and style to the content security policy, SHA-384 gives the integrity
+# values. Pure Rust (RustCrypto), MIT OR Apache-2.0. Default features (`alloc`, `oid`) are off:
+# a digest is only ever computed into a fixed array, and no ASN.1 identifier is needed.
+sha2 = { version = "0.11.1", default-features = false }
+# xtask writes the hashes above in the base64 form that integrity attributes and policy sources
+# use. The version already in the build graph. `alloc` for encoding into a `String`.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+# xtask measures the WebAssembly module with Brotli compression against its budget (ARC-065).
+# Pure Rust, BSD-3-Clause AND MIT. `std` for compressing from and into byte buffers through
+# `std::io`; the other features tune or expose the C interface and are not needed.
+brotli = { version = "9.1.3", default-features = false, features = ["std"] }
 # i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
 syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 
@@ -127,6 +139,22 @@ syn = { version = "3.0.10", default-features = false, features = ["parsing", "fu
 # `default_fonts` feature would embed egui's own fonts, which FireCraft replaces with the fonts
 # of spec 006 (UX-065), and AccessKit support is not a feature in this version but always built.
 egui = { version = "0.38.1", default-features = false }
+# The application frame of the desktop and browser apps (ADR-0001), which only those two apps may
+# name (ARC-011): the native window or the page's canvas, the event loop, input, and rendering.
+# Default features are off, which leaves out egui's own fonts (`default_fonts`; the fonts of
+# UX-065 are embedded by `ui`), system font fallback (`system_fonts`), clipboard and link opening
+# (`clipboard`, `links`; they arrive with the features that need them, behind SEC-033 and the
+# `Opener` port), saved window state (`persistence`; settings live in the store, ARC-090) and the
+# browser's spoken description of the focused control (`web_screen_reader`, an optional setting
+# of UX-132 that is not built yet). On:
+# - `wgpu`: rendering through wgpu, as ADR-0001 decides, with wgpu's default backends: Direct3D 12
+#   and Vulkan on Windows, Metal on macOS, Vulkan and OpenGL ES on Linux, and WebGPU with the
+#   WebGL2 fallback in the browser;
+# - `accesskit`: the accessibility tree of the desktop app (UX-120, KC-086);
+# - `x11`, `wayland`: the window systems of Linux, which continuous integration builds (QA-091);
+#   the window library needs at least one of them there, and they do nothing on Windows or macOS.
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "x11", "wayland"] }
+
 # Test-only, for the test kit's interface harness (ARC-011, QA-065): drives an egui context
 # headlessly through its accessibility tree. No feature is on: `wgpu` would render on the GPU,
 # and `snapshot` brings an image comparison crate whose dependency `colored` is MPL-2.0. The

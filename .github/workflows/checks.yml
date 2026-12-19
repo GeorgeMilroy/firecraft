@@ -67,10 +67,12 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Install cargo-nextest and cargo-deny
+      - name: Install cargo-nextest, cargo-deny and the web build's tools
+        # Trunk, wasm-bindgen and wasm-opt build the browser app for the `wasm size`, `web hashes`
+        # and `build paths` checks; without them those checks fail under --strict.
         uses: ./.github/actions/install-tools
         with:
-          tools: nextest deny
+          tools: nextest deny trunk wasm-bindgen wasm-opt
 
       - name: Install the pinned Firebase CLI, emulator JARs and Java 21
         # The `emulators` row of `cargo xtask ci` runs the end-to-end tests against them (QA-058),
@@ -82,6 +84,14 @@ jobs:
         # than passing silently. Tests are never retried (QA-070; .config/nextest.toml).
         shell: bash
         run: cargo xtask ci --strict
+
+      - name: Run the desktop app's end-to-end self-test
+        # PRD-002: the release of the desktop app opens a window and draws through its renderer.
+        # It needs a display and a graphics adapter, which the Linux runner lacks, so the test is
+        # marked ignored and runs here on Windows and macOS only. Its report is target/nextest/e2e.
+        if: runner.os != 'Linux'
+        shell: bash
+        run: cargo nextest run --locked --package firecraft --profile e2e --ignore-default-filter -E 'binary(self_test)' --run-ignored only
 
       - name: Upload the test reports, the trace matrix and any image that differed
         # A snapshot test that fails writes the image it rendered and the difference beside the
@@ -96,5 +106,54 @@ jobs:
             target/trace/
             crates/ui/tests/snapshots/**/*.new.png
             crates/ui/tests/snapshots/**/*.diff.png
+          if-no-files-found: warn
+          retention-days: 30
+
+  web:
+    # QA-053: the web smoke tests, in a real browser through the WebDriver the runner image
+    # already has (CHROMEWEBDRIVER; nothing is downloaded), against the release build served from
+    # loopback: the app starts, no policy violation is reported, every request stays on the
+    # page's origin, the files match their names and integrity values, a page of another origin
+    # cannot frame the app, and the accessibility notice is shown. Without a driver the smoke
+    # command exits with "not run" (code 3), which fails this job.
+    name: web (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install cargo-nextest and the web build's tools
+        uses: ./.github/actions/install-tools
+        with:
+          tools: nextest trunk wasm-bindgen wasm-opt
+
+      - name: Build and check the browser app
+        shell: bash
+        run: cargo xtask wasm
+
+      - name: Run the web smoke tests
+        shell: bash
+        run: cargo xtask wasm smoke
+
+      - name: Upload the web smoke test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-report
+          path: target/nextest/web/junit.xml
           if-no-files-found: warn
           retention-days: 30

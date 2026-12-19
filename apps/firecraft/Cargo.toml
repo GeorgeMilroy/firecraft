@@ -12,5 +12,19 @@ publish.workspace = true
 name = "firecraft"
 path = "src/main.rs"
 
+[dependencies]
+eframe.workspace = true
+firecraft-engine.workspace = true
+firecraft-model.workspace = true
+firecraft-platform-native.workspace = true
+firecraft-ports.workspace = true
+firecraft-ui.workspace = true
+# The engine's tasks run on a runtime of their own, beside the window's event loop on the main
+# thread (`rt-multi-thread`), so that no command ever runs on the interface thread (ARC-040).
+tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
+
+[dev-dependencies]
+firecraft-testkit.workspace = true
+
 [lints]
 workspace = true

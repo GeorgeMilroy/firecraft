@@ -19,7 +19,14 @@ js-sys.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = [
   "Crypto",
+  # The page module: the document, its canvas and status paragraph, the frames around it
+  # (SEC-075) and the media queries of the user's preferences.
+  "Document",
+  "Element",
   "Headers",
+  "HtmlCanvasElement",
+  "Location",
+  "MediaQueryList",
   "MessageChannel",
   "MessagePort",
   "Performance",

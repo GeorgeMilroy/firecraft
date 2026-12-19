@@ -1,0 +1,224 @@
+//! The page the browser app runs in: where it is embedded, its canvas, the user's preferences,
+//! and the marks and messages it leaves in the document. Compiled for `wasm32` only.
+//!
+//! The browser app reaches the document only through these functions, so that the browser
+//! bindings stay in this adapter (ARC-021). The texts shown come from the caller, which takes
+//! them from the interface crate's translation layer (ARC-070): this module holds none.
+//!
+//! The page (`apps/firecraft-web/index.html`) provides two elements: the canvas the app draws
+//! in ([`CANVAS_ID`]) and a status paragraph ([`STATUS_ID`]) that assistive technology reads,
+//! because it cannot read the canvas (KC-086, UX-132).
+
+use firecraft_model::{Category, Error, error_code};
+use js_sys::Object;
+use wasm_bindgen::JsCast;
+use web_sys::{Document, Element, HtmlCanvasElement, MediaQueryList, Window};
+
+/// The `id` of the canvas element in the page.
+pub const CANVAS_ID: &str = "fc-canvas";
+
+/// The `id` of the status paragraph in the page.
+pub const STATUS_ID: &str = "fc-status";
+
+/// Set on the root element once the app runs: its renderer is up and its first frame is
+/// scheduled. Tests wait for it.
+pub const STARTED: &str = "data-fc-started";
+/// Set on the root element when the app refuses to run inside a frame of another origin
+/// (SEC-075).
+pub const REFUSED: &str = "data-fc-refused";
+/// Set on the root element when the app could not start.
+pub const FAILED: &str = "data-fc-failed";
+/// Set on the root element after an internal error stopped the app (SEC-043).
+pub const CRASHED: &str = "data-fc-crashed";
+
+/// The class of the status paragraph while it only describes the canvas to assistive
+/// technology: kept out of sight, because the canvas shows the same text.
+const CLASS_FOR_ASSISTIVE_TECHNOLOGY: &str = "fc-assistive";
+/// The class of the status paragraph when it is the only thing on the page.
+const CLASS_VISIBLE: &str = "fc-message";
+
+/// How deep a chain of frames is followed before it counts as foreign. Browsers limit nesting
+/// far below this.
+const MAX_FRAME_DEPTH: usize = 64;
+
+/// Where the page is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Framing {
+    /// In a tab or window of its own.
+    TopLevel,
+    /// In a frame, and every frame around it, up to the top, has the page's own origin.
+    SameOrigin,
+    /// In a frame where some frame around it has another origin, or the origins cannot be read.
+    OtherOrigin,
+}
+
+/// Where the page is shown (SEC-075).
+///
+/// It walks from the page to the top window. A parent whose origin script cannot read (the
+/// browser refuses to tell a page another origin's location) or whose origin differs makes the
+/// answer [`Framing::OtherOrigin`]; so does anything unexpected, so that a failure to check never
+/// lets the app run in a foreign frame.
+#[must_use]
+pub fn framing() -> Framing {
+    let Some(window) = web_sys::window() else {
+        return Framing::OtherOrigin;
+    };
+    let Ok(own) = window.location().origin() else {
+        return Framing::OtherOrigin;
+    };
+    let mut current = window;
+    let mut framed = false;
+    for _ in 0..MAX_FRAME_DEPTH {
+        let parent = match current.parent() {
+            Ok(Some(parent)) => parent,
+            _ => return Framing::OtherOrigin,
+        };
+        if Object::is(parent.as_ref(), current.as_ref()) {
+            return if framed {
+                Framing::SameOrigin
+            } else {
+                Framing::TopLevel
+            };
+        }
+        framed = true;
+        match parent.location().origin() {
+            Ok(origin) if origin == own => current = parent,
+            _ => return Framing::OtherOrigin,
+        }
+    }
+    Framing::OtherOrigin
+}
+
+fn missing(code: firecraft_model::ErrorCode) -> Error {
+    Error::new(Category::Internal, code)
+}
+
+fn window() -> Result<Window, Error> {
+    web_sys::window().ok_or_else(|| missing(error_code!("browser.no_window")))
+}
+
+fn document() -> Result<Document, Error> {
+    window()?
+        .document()
+        .ok_or_else(|| missing(error_code!("page.no_document")))
+}
+
+fn element(id: &str) -> Result<Element, Error> {
+    document()?
+        .get_element_by_id(id)
+        .ok_or_else(|| missing(error_code!("page.element_missing")))
+}
+
+/// The canvas the app draws in.
+///
+/// # Errors
+///
+/// `Internal` when the page has no element with [`CANVAS_ID`] or it is not a canvas.
+pub fn canvas() -> Result<HtmlCanvasElement, Error> {
+    element(CANVAS_ID)?
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| missing(error_code!("page.not_a_canvas")))
+}
+
+/// Sets a mark on the root element. A page that cannot be marked is left as it is: the mark is
+/// for tests and diagnostics, and the app runs without it.
+fn mark(attribute: &str) {
+    if let Some(root) = document()
+        .ok()
+        .and_then(|document| document.document_element())
+    {
+        let _ = root.set_attribute(attribute, "");
+    }
+}
+
+/// Puts `text` in the status paragraph, for assistive technology only or for everyone.
+fn status(text: &str, visible: bool) {
+    if let Ok(paragraph) = element(STATUS_ID) {
+        paragraph.set_text_content(Some(text));
+        paragraph.set_class_name(if visible {
+            CLASS_VISIBLE
+        } else {
+            CLASS_FOR_ASSISTIVE_TECHNOLOGY
+        });
+    }
+}
+
+/// Describes the app to assistive technology, which cannot read the canvas (UX-132).
+pub fn describe(text: &str) {
+    status(text, false);
+}
+
+/// Marks the app as running.
+pub fn mark_started() {
+    mark(STARTED);
+}
+
+/// The app refuses to run here: shows `text` instead, and marks the page.
+pub fn refuse(text: &str) {
+    hide_canvas();
+    status(text, true);
+    mark(REFUSED);
+}
+
+/// The app could not start: shows `text` instead, and marks the page.
+pub fn fail(text: &str) {
+    hide_canvas();
+    status(text, true);
+    mark(FAILED);
+}
+
+/// An internal error stopped the app: shows `text` instead, and marks the page.
+pub fn crashed(text: &str) {
+    hide_canvas();
+    status(text, true);
+    mark(CRASHED);
+}
+
+/// Takes the canvas out of the page, so that a message can take its place and nothing is drawn
+/// or receives input.
+fn hide_canvas() {
+    if let Ok(canvas) = element(CANVAS_ID) {
+        canvas.remove();
+    }
+}
+
+/// The user's preferences that the browser reports through media queries: reduced motion
+/// (UX-125) and a coarse pointer (UX-044). Each reading is live: a change in the system's
+/// settings shows in the next frame.
+#[derive(Debug, Default)]
+pub struct Preferences {
+    reduced_motion: Option<MediaQueryList>,
+    coarse_pointer: Option<MediaQueryList>,
+}
+
+impl Preferences {
+    /// The queries of this page's window. A query the browser does not support reads as `false`.
+    #[must_use]
+    pub fn new() -> Self {
+        let query = |text: &str| {
+            web_sys::window()
+                .and_then(|window| window.match_media(text).ok())
+                .flatten()
+        };
+        Self {
+            reduced_motion: query("(prefers-reduced-motion: reduce)"),
+            coarse_pointer: query("(pointer: coarse)"),
+        }
+    }
+
+    /// Whether the user asks for reduced motion.
+    #[must_use]
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+            .as_ref()
+            .is_some_and(MediaQueryList::matches)
+    }
+
+    /// Whether the primary pointer is coarse, such as a finger on a touch screen.
+    #[must_use]
+    pub fn coarse_pointer(&self) -> bool {
+        self.coarse_pointer
+            .as_ref()
+            .is_some_and(MediaQueryList::matches)
+    }
+}

@@ -1,0 +1,27 @@
+# Trunk 0.22.2 builds the browser app (ARC-012). Run it through `cargo xtask wasm`, which checks
+# the tools first, builds, and then gives the files names and integrity values computed from their
+# final bytes and writes the content security policy into the page (SEC-070, SEC-072, KC-203).
+# The page that Trunk writes on its own is not ready to serve.
+
+# The version of Trunk itself. Trunk refuses to build with an older one; `cargo xtask wasm`
+# requires exactly this one, as it does the tools below.
+trunk-version = "0.22.2"
+
+[build]
+target = "index.html"
+dist = "dist"
+release = true
+# Trunk must not download anything: the tools below are installed beforehand at these versions,
+# checked against recorded hashes (SEC-081), and found on PATH (KC-203).
+offline = true
+locked = true
+# No `public_url` other than the root: the app is served from the root of its origin (SEC-079).
+public_url = "/"
+# Trunk's own file hashes are taken before optimization, so they may not match what is served;
+# `cargo xtask wasm` names the files by the hash of their final bytes instead (KC-203).
+filehash = false
+
+[tools]
+# Must equal the `wasm-bindgen` version in Cargo.lock; `cargo xtask wasm` checks it.
+wasm_bindgen = "0.2.130"
+wasm_opt = "version_131"

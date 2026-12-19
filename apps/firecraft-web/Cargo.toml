@@ -12,5 +12,15 @@ publish.workspace = true
 name = "firecraft-web"
 path = "src/main.rs"
 
+# The app exists only in the WebAssembly build; on other targets it is an empty program (see
+# `src/main.rs`), which needs none of these.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+eframe.workspace = true
+firecraft-engine.workspace = true
+firecraft-model.workspace = true
+firecraft-platform-web.workspace = true
+firecraft-ports.workspace = true
+firecraft-ui.workspace = true
+
 [lints]
 workspace = true

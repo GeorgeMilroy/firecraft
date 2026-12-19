@@ -6,8 +6,9 @@
 //! No crate may depend on this one, and it depends on no FireCraft crate except
 //! `firecraft-testkit`, as a dev-dependency. Its external dependencies are `serde_json`, to read
 //! `cargo metadata` and write the trace, `proc-macro2`, to tokenize Rust sources, `saphyr-parser`,
-//! to read the workflow files, and `toml`, to read the nextest configuration; arguments are parsed
-//! by hand to keep it that way.
+//! to read the workflow files, `toml`, to read the nextest configuration, and `sha2`, `base64` and
+//! `brotli`, to name, admit and measure the files of the web build; arguments are parsed by hand
+//! to keep it that way.
 //!
 //! Each check is a pure function over values (file contents, a date, a dependency graph), with a
 //! thin shell that reads the files and runs the processes, so that its tests use synthetic inputs
@@ -33,6 +34,7 @@ mod layers;
 mod markdown;
 mod markers;
 mod parity;
+mod paths;
 mod process;
 mod registries;
 mod repo;
@@ -43,6 +45,7 @@ mod specs;
 mod title;
 mod trace;
 mod wasm;
+mod web;
 mod workflows;
 mod yaml;
 
@@ -92,7 +95,21 @@ Commands:
                 absent (E: ci or e2e, W: web, B: bench) is not judged: the check does not
                 run (exit code 3) rather than fail
   trace --run   Run the tests of the ci profile first, then build the trace matrix
-  wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012)
+  wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012), then build the browser
+                app into apps/firecraft-web/dist with Trunk (release, offline, locked, build
+                paths remapped), name its files by the hash of their final bytes, write their
+                integrity values and the content security policy, verify them (SEC-070,
+                SEC-071, SEC-072) and measure the module (ARC-065). Needs trunk, wasm-bindgen
+                and wasm-opt on PATH at the versions in apps/firecraft-web/Trunk.toml
+  wasm verify   Verify and measure the build in apps/firecraft-web/dist without rebuilding it
+  wasm paths    Build the browser app and the desktop app for release, and fail if either holds
+                a path of this machine (SEC-089)
+  wasm smoke [<nextest arguments>]
+                Run the web smoke tests against apps/firecraft-web/dist (QA-053): `cargo nextest
+                run --locked --package firecraft-testkit --features web --profile web
+                --run-ignored only`. Needs a WebDriver already installed (CHROMEWEBDRIVER,
+                EDGEWEBDRIVER, GECKOWEBDRIVER or PATH); none is downloaded, and without one the
+                tests do not run (exit code 3)
   workflows     Check the workflow files, the composite actions and the nextest configuration
                 (SEC-083, SEC-081, QA-070, QA-090): pinned actions, least permissions, the
                 triggers of each workflow, no expression in a script, no secret, no cache
@@ -141,7 +158,10 @@ fn main() -> ExitCode {
         ["secrets", "--since", revision] => secrets::run(Some(*revision)),
         ["trace"] => trace::run(false, today),
         ["trace", "--run"] => trace::run(true, today),
-        ["wasm"] => wasm::run().map(|()| Ran::Passed),
+        ["wasm"] => web::run_all(),
+        ["wasm", "verify"] => web::verify().and_then(|_| web::measure()),
+        ["wasm", "paths"] => paths::run(),
+        ["wasm", "smoke", extra @ ..] => web::smoke(extra),
         ["workflows"] => workflows::run().map(|()| Ran::Passed),
         ["title"] => title::run().map(|()| Ran::Passed),
         ["e2e", extra @ ..] => e2e(extra).map(|()| Ran::Passed),

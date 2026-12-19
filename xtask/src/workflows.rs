@@ -230,11 +230,19 @@ pub const DOWNLOADS: &[Downloads] = &[
         prefixes: &[
             "https://github.com/nextest-rs/nextest/releases/download/",
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/",
+            "https://github.com/trunk-rs/trunk/releases/download/",
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/",
+            "https://github.com/WebAssembly/binaryen/releases/download/",
         ],
-        versions: &["0.9.154", "0.22.3"],
+        // Trunk, wasm-bindgen and Binaryen also equal the versions in
+        // apps/firecraft-web/Trunk.toml, which `cargo xtask wasm` checks on the installed tools.
+        versions: &["0.9.154", "0.22.3", "0.22.2", "0.2.130"],
         pinned: &[
             "/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-",
             "/releases/download/0.22.3/cargo-deny-0.22.3-",
+            "/releases/download/v0.22.2/trunk-",
+            "/releases/download/0.2.130/wasm-bindgen-0.2.130-",
+            "/releases/download/version_131/binaryen-version_131-",
         ],
     },
     Downloads {

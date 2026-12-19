@@ -22,6 +22,18 @@ ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
 # emulator configuration and reads the hub's list of running emulators; on Windows `process-wrap`
 # runs the CLI in a job object (see the workspace manifest and `src/emulators/process.rs`).
 emulators = ["dep:serde_json", "dep:process-wrap"]
+# The web smoke test harness of QA-053: serves the finished web build from loopback, with a
+# receiver for the policy's violation reports (KC-207), and drives a browser through a WebDriver
+# that is already installed. Only `tests/web.rs` turns it on. `serde_json` speaks the WebDriver
+# protocol (JSON over HTTP on loopback, written here with the standard library) and reads what
+# the page returns; `sha2` and `base64` recompute the names and integrity values of the files
+# served; `firecraft-ui` gives the texts the page must show.
+web = [
+  "dep:sha2",
+  "dep:base64",
+  "dep:serde_json",
+  "dep:firecraft-ui",
+]
 
 [dependencies]
 firecraft-ui = { workspace = true, optional = true }
@@ -29,6 +41,8 @@ egui = { workspace = true, optional = true }
 egui_kittest = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+base64 = { workspace = true, optional = true }
 
 # The job object exists on Windows only; macOS and Linux stop the CLI's processes with the
 # operating system's own tools.
@@ -51,3 +65,9 @@ tokio = { workspace = true, features = ["rt", "macros"] }
 [[test]]
 name = "emulators"
 required-features = ["emulators"]
+
+# Needs the finished web build and an installed WebDriver, so every test is marked ignored and
+# runs only through `cargo xtask wasm smoke`, with the `web` nextest profile (see `src/web.rs`).
+[[test]]
+name = "web"
+required-features = ["web"]

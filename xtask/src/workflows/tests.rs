@@ -158,7 +158,7 @@ jobs:
 "#;
 
 /// The install action, reduced to one archive of each tool. The nextest hash is on line 18 and
-/// the download on line 23.
+/// the download on line 32.
 const ACTION: &str = r#"name: Install
 description: Installs tools.
 inputs:
@@ -180,6 +180,15 @@ runs:
             deny)
               url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
               sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;;
+            trunk)
+              url=https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz
+              sha=26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f ;;
+            wasm-bindgen)
+              url=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+              sha=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f ;;
+            wasm-opt)
+              url=https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz
+              sha=b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db ;;
           esac
           curl --proto '=https' --proto-redir '=https' --fail --location \
             --output "$tool.tar.gz" "$url"
@@ -919,7 +928,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     let redirect = edit(ACTION, " --proto-redir '=https'", "");
     assert_found(
         &action(&redirect),
-        "action.yml:23: `curl` must pass",
+        "action.yml:32: `curl` must pass",
         "SEC-081",
     );
     let version = ACTION.replace("0.22.3", "0.22.4");
@@ -939,7 +948,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     );
     assert_found(
         &action(&early),
-        "action.yml:25: a downloaded file is used before",
+        "action.yml:34: a downloaded file is used before",
         "SEC-081",
     );
     let unlisted = action_at(".github/actions/other/action.yml", ACTION);

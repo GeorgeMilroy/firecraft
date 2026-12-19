@@ -12,7 +12,10 @@
 //!
 //! Built so far: `WebHttpClient`, `BrowserClock`, `BrowserRandom` and `BrowserSpawner`, in the
 //! `browser` module, which exists only in the WebAssembly build because the browser's handles
-//! are not `Send` and the desktop build requires it of every port. The [`capabilities`] report is
+//! are not `Send` and the desktop build requires it of every port; and the `page` module, also
+//! WebAssembly only, through which the browser app reaches the document: whether it is framed by
+//! another origin (SEC-075), its canvas, the user's motion and pointer preferences, and the
+//! marks and messages it leaves in the page. The [`capabilities`] report is
 //! plain data and compiles everywhere, so desktop tests check it.
 //!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
@@ -22,6 +25,8 @@
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+#[cfg(target_arch = "wasm32")]
+pub mod page;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};

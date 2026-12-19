@@ -9,28 +9,18 @@
 //!
 //! Every check runs, and every failure is reported; `--fail-fast` stops at the first one instead.
 //!
-//! A check can also not run, for one of two reasons, which the table keeps apart:
-//!
-//! - **not yet**: its subject does not exist yet, such as the web build. It does not fail, in
-//!   any mode (QA-090). Whether the subject exists is decided from the repository each time (see
-//!   [`subject_exists`]): once it exists and the check is still not written, the check fails,
-//!   so that "not yet" cannot outlive its reason.
-//! - **not run**: it could not run here, because a tool is missing (cargo-deny, cargo-nextest,
-//!   Java, the Firebase CLI), a test report the trace needs is absent because its tests did not
-//!   run, the Git history it compares against is (no merge base with `origin/main`), or
-//!   `XTASK_NO_EMULATORS=1` forbids starting the emulators on this machine. It is never counted
-//!   as passed. With `--strict`, which the workflows use, it fails.
+//! A check can also **not run**: it could not run here, because a tool is missing (cargo-deny,
+//! cargo-nextest, Java, the Firebase CLI, Trunk and its tools), a test report the trace needs is
+//! absent because its tests did not run, the Git history it compares against is (no merge base
+//! with `origin/main`), or `XTASK_NO_EMULATORS=1` forbids starting the emulators on this machine.
+//! It is never counted as passed. With `--strict`, which the workflows use, it fails.
 
-use std::path::Path;
-use std::str::FromStr;
 use std::time::{Duration, Instant};
-
-use proc_macro2::{TokenStream, TokenTree};
 
 use crate::date::Date;
 use crate::{
-    annotations, e2e, kc, layers, parity, process, registries, repo, secrets, sources, specs,
-    trace, wasm, workflows,
+    annotations, e2e, kc, layers, parity, paths, process, registries, repo, secrets, sources,
+    specs, trace, wasm, web, workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -47,8 +37,6 @@ enum Outcome {
     Failed(String),
     /// Could not run here: a tool or the Git history is missing.
     NotRun(String),
-    /// Its subject does not exist yet (QA-090).
-    NotYet(String),
     /// Not started, because `--fail-fast` stopped the run.
     Skipped,
 }
@@ -66,18 +54,6 @@ enum Action {
     Tests,
     /// A check implemented in this program.
     InProcess(fn(&Inputs) -> Result<Ran, String>),
-    /// A required check whose subject a later work package adds, and that is not written yet:
-    /// "not yet" while the subject is absent, failed once it exists.
-    Pending(Subject),
-}
-
-/// What a check that is not written yet waits for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Subject {
-    /// The browser app's build: ARC-065 (size) and SEC-072 (hashes).
-    WebBuild,
-    /// A build that ships: SEC-089 (no build paths in the binaries).
-    ReleaseBuild,
 }
 
 /// What the checks run with besides the repository.
@@ -86,59 +62,6 @@ pub struct Inputs {
     pub today: Date,
     /// The revision after which `secrets` scans the history; see `secrets::Range`.
     pub since: Option<String>,
-}
-
-/// The browser app's page: the web build exists once this file does (trunk builds from it).
-const WEB_PAGE: &str = "apps/firecraft-web/index.html";
-/// The desktop app's entry point: the release build exists once it starts the frame.
-const DESKTOP_MAIN: &str = "apps/firecraft/src/main.rs";
-
-/// Whether a pending check's subject exists in the repository at `root`.
-///
-/// These conditions stand in until the checks are written. The work package that adds the trunk
-/// build of the browser app replaces the `WebBuild` rows with the ARC-065 and SEC-072 checks, and
-/// the one that adds the release pipeline replaces the `ReleaseBuild` row with the SEC-089 check;
-/// each removes its condition here. Until then, a subject that appears turns its row into a
-/// failure, so the gap cannot pass unnoticed.
-pub fn subject_exists(subject: Subject, root: &Path) -> bool {
-    let web_page = root.join(WEB_PAGE).is_file();
-    match subject {
-        Subject::WebBuild => web_page,
-        // The desktop app ships once it uses `eframe` (ARC-011): an identifier in the code, not a
-        // word in a comment.
-        Subject::ReleaseBuild => {
-            web_page
-                || std::fs::read_to_string(root.join(DESKTOP_MAIN)).is_ok_and(|text| {
-                    TokenStream::from_str(&text).is_ok_and(|tokens| names(tokens, "eframe"))
-                })
-        }
-    }
-}
-
-/// Whether a token stream names the identifier `name` anywhere.
-fn names(tokens: TokenStream, name: &str) -> bool {
-    tokens.into_iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident == name,
-        TokenTree::Group(group) => names(group.stream(), name),
-        _ => false,
-    })
-}
-
-/// The outcome of a pending check, from whether its subject exists.
-fn pending_outcome(subject: Subject, exists: bool) -> Outcome {
-    let what = match subject {
-        Subject::WebBuild => format!("the web build ({WEB_PAGE})"),
-        Subject::ReleaseBuild => {
-            format!("the release build ({WEB_PAGE}, or `eframe` used in {DESKTOP_MAIN})")
-        }
-    };
-    if exists {
-        Outcome::Failed(format!(
-            "{what} exists, but this check is not implemented yet; add it to xtask"
-        ))
-    } else {
-        Outcome::NotYet(format!("needs {what}, which does not exist yet"))
-    }
 }
 
 struct Check {
@@ -250,19 +173,21 @@ const CHECKS: &[Check] = &[
         action: Action::InProcess(|_| passed(wasm::run())),
     },
     Check {
+        // Builds the browser app with Trunk (once for the rows below), then measures the module.
         name: "wasm size",
         requirement: "ARC-065",
-        action: Action::Pending(Subject::WebBuild),
+        action: Action::InProcess(|_| web::size_row()),
     },
     Check {
         name: "web hashes",
         requirement: "SEC-072",
-        action: Action::Pending(Subject::WebBuild),
+        action: Action::InProcess(|_| web::hashes_row()),
     },
     Check {
+        // Builds the desktop app for release as well, with the same path remapping.
         name: "build paths",
         requirement: "SEC-089",
-        action: Action::Pending(Subject::ReleaseBuild),
+        action: Action::InProcess(|_| paths::run()),
     },
     Check {
         name: "dependencies",
@@ -313,7 +238,6 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 .map_err(|error| format!("cannot remove {stale}: {error}"))?;
         }
     }
-    let root = process::workspace_root()?;
     let inputs = Inputs {
         today,
         since: options.since.clone(),
@@ -327,7 +251,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         }
         println!("\n==> {} ({})", check.name, check.requirement);
         let started = Instant::now();
-        let outcome = match run_check(&check.action, &inputs, &root) {
+        let outcome = match run_check(&check.action, &inputs) {
             Outcome::NotRun(reason) if options.strict => {
                 Outcome::Failed(format!("could not run (--strict): {reason}"))
             }
@@ -344,7 +268,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         "\n{:<14} {:<9} {:<10} {:>8}  Detail",
         "Check", "Covers", "Result", "Time"
     );
-    let (mut failed, mut not_run, mut not_yet) = (0_usize, 0_usize, 0_usize);
+    let (mut failed, mut not_run) = (0_usize, 0_usize);
     for (check, outcome, elapsed) in &results {
         let (label, detail) = match outcome {
             Outcome::Passed => ("passed", ""),
@@ -355,10 +279,6 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
             Outcome::NotRun(detail) => {
                 not_run = not_run.saturating_add(1);
                 ("not run", detail.as_str())
-            }
-            Outcome::NotYet(detail) => {
-                not_yet = not_yet.saturating_add(1);
-                ("not yet", detail.as_str())
             }
             Outcome::Skipped => {
                 not_run = not_run.saturating_add(1);
@@ -396,9 +316,6 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     if not_run > 0 {
         println!("\n{not_run} check(s) did not run; they are not counted as passed.");
     }
-    if not_yet > 0 {
-        println!("{not_yet} check(s) wait for a subject that does not exist yet (QA-090).");
-    }
     if failed > 0 {
         Err(format!("{failed} required check(s) failed"))
     } else {
@@ -406,7 +323,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     }
 }
 
-fn run_check(action: &Action, inputs: &Inputs, root: &Path) -> Outcome {
+fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
     let result = match action {
         Action::Cargo(args) => process::cargo(args).map(|()| Ran::Passed),
         Action::CargoTool { tool, args } => {
@@ -431,9 +348,6 @@ fn run_check(action: &Action, inputs: &Inputs, root: &Path) -> Outcome {
             }
         }
         Action::InProcess(check) => check(inputs),
-        Action::Pending(subject) => {
-            return pending_outcome(*subject, subject_exists(*subject, root));
-        }
     };
     match result {
         Ok(Ran::Passed) => Outcome::Passed,
@@ -444,66 +358,8 @@ fn run_check(action: &Action, inputs: &Inputs, root: &Path) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKS, Outcome, Subject, pending_outcome, subject_exists};
+    use super::CHECKS;
     use firecraft_testkit::covers;
-    use std::path::PathBuf;
-
-    /// A directory of its own under the system's temporary directory, removed when dropped.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("xtask-ci-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-
-        fn write(&self, path: &str, text: &str) {
-            let file = self.0.join(path);
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, text).unwrap();
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn label(outcome: &Outcome) -> &'static str {
-        match outcome {
-            Outcome::Passed => "passed",
-            Outcome::Failed(_) => "failed",
-            Outcome::NotRun(_) => "not run",
-            Outcome::NotYet(_) => "not yet",
-            Outcome::Skipped => "skipped",
-        }
-    }
-
-    fn outcomes(root: &Scratch) -> [&'static str; 2] {
-        [Subject::WebBuild, Subject::ReleaseBuild]
-            .map(|subject| label(&pending_outcome(subject, subject_exists(subject, &root.0))))
-    }
-
-    #[test]
-    fn a_pending_check_fails_once_its_subject_exists() {
-        covers!("QA-093");
-        let root = Scratch::new("pending");
-        root.write(
-            "apps/firecraft/src/main.rs",
-            "//! Starts eframe later.\nfn main() {}\n",
-        );
-        assert_eq!(outcomes(&root), ["not yet", "not yet"]);
-        root.write(
-            "apps/firecraft/src/main.rs",
-            "fn main() { let _ = eframe::run_native; }\n",
-        );
-        assert_eq!(outcomes(&root), ["not yet", "failed"]);
-        root.write("apps/firecraft-web/index.html", "<!DOCTYPE html>\n");
-        assert_eq!(outcomes(&root), ["failed", "failed"]);
-    }
 
     #[test]
     fn the_emulator_tests_run_after_the_tests_and_before_the_trace() {

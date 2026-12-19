@@ -22,6 +22,12 @@
 //! Start an app with [`install`] once, then call [`appearance::Appearance::apply`] whenever the
 //! user changes the appearance.
 //!
+//! ## The application
+//!
+//! [`app::App`] holds the interface state of the desktop and browser apps. Their hosts build the
+//! engine, hand it over with what they know about the platform, and call [`app::App::frame`]
+//! once per frame; they draw nothing themselves (ARC-011).
+//!
 //! ## Text
 //!
 //! All interface text goes through `tr!` (ARC-070), accessible names and tooltips included.
@@ -29,6 +35,7 @@
 //! hold: identifiers that are never shown, and sample data that the gallery shows as data. The
 //! test in `tests/source_rules.rs` fails on any other literal with words in it.
 
+pub mod app;
 pub mod appearance;
 pub mod components;
 pub mod focus;

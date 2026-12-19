@@ -1,6 +1,9 @@
-# Installs the cargo subcommands that the lock file does not cover, at pinned versions, from each
-# project's own release archive, and refuses any archive whose SHA-256 differs from the one recorded
-# here (SEC-081). Nothing is compiled and no other tool is downloaded.
+# Installs the tools that the lock file does not cover, at pinned versions, from each project's own
+# release archive, and refuses any archive whose SHA-256 differs from the one recorded here
+# (SEC-081). Nothing is compiled and no other tool is downloaded. The tools are the cargo
+# subcommands nextest and deny, and the web build's Trunk, wasm-bindgen and wasm-opt, whose
+# versions must also equal those in apps/firecraft-web/Trunk.toml (`cargo xtask wasm` checks the
+# installed versions against it, and wasm-bindgen against the crate in Cargo.lock).
 #
 # To update a tool: change its version, URLs and hashes together, in one pull request of its own
 # (QA-094). Take each hash from the project's release page and confirm it by downloading the archive
@@ -9,12 +12,12 @@
 # The table has an entry only for the runner images the workflows name. Moving a workflow to another
 # image or architecture needs a new entry here first; without one the step fails.
 
-name: Install pinned cargo tools
-description: Installs cargo-nextest or cargo-deny at pinned versions with verified SHA-256.
+name: Install pinned tools
+description: Installs cargo-nextest, cargo-deny, Trunk, wasm-bindgen or wasm-opt at pinned versions with verified SHA-256.
 
 inputs:
   tools:
-    description: Space-separated list of tools to install, from nextest and deny.
+    description: Space-separated list of tools to install, from nextest, deny, trunk, wasm-bindgen and wasm-opt.
     required: true
 
 runs:
@@ -53,28 +56,80 @@ runs:
             deny/Linux/X64)
               url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
               sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;;
+            # Trunk 0.22.2
+            trunk/Windows/X64)
+              url=https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-pc-windows-msvc.zip
+              sha=d8bb35a396c6bc3df97ce108b945cb4b2f15f71b8be0972efd48b5e02664bcef ;;
+            trunk/macOS/ARM64)
+              url=https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-aarch64-apple-darwin.tar.gz
+              sha=84238ecc7def5ece23c257a392789ead196121adf4e1e7c25302a3d9c475275a ;;
+            trunk/Linux/X64)
+              url=https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz
+              sha=26fca8a9952e46cd7d8b8b9a2e2c1786c090fc14b8e10b6678ab4d0f9f1a385f ;;
+            # wasm-bindgen 0.2.130
+            wasm-bindgen/Windows/X64)
+              url=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-pc-windows-msvc.tar.gz
+              sha=844d23f1b56097549b936dd2e0d561fadebc1e8c9e985d5068b6b919654104ad ;;
+            wasm-bindgen/macOS/ARM64)
+              url=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-aarch64-apple-darwin.tar.gz
+              sha=b90ddb9357f584b1af897d58ad77e4cce2b48fc17e2a967bc249a87f72809444 ;;
+            wasm-bindgen/Linux/X64)
+              url=https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
+              sha=9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f ;;
+            # wasm-opt of Binaryen version_131
+            wasm-opt/Windows/X64)
+              url=https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-windows.tar.gz
+              sha=2f4edac1703a2f695254d6ff52ede03481e67db1f094915763d863158c17d9bc ;;
+            wasm-opt/macOS/ARM64)
+              url=https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-arm64-macos.tar.gz
+              sha=e441b48dc22163d209b4f05e44dc7210909b01237642b6c9ae48fd710a3ef83e ;;
+            wasm-opt/Linux/X64)
+              url=https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz
+              sha=b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db ;;
             *)
               echo "::error::No pinned build of this tool for $RUNNER_OS $RUNNER_ARCH; see the table in install-tools."
               exit 1 ;;
           esac
+          case "$url" in
+            *.zip) archive="$tool.zip" ;;
+            *) archive="$tool.tar.gz" ;;
+          esac
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error \
-            --location --retry 3 --output "$tool.tar.gz" "$url"
+            --location --retry 3 --output "$archive" "$url"
           # Compared as text, so the result does not depend on how each platform's tool reads a
           # check file.
           if command -v sha256sum > /dev/null; then
-            actual="$(sha256sum "$tool.tar.gz" | cut -d ' ' -f 1)"
+            actual="$(sha256sum "$archive" | cut -d ' ' -f 1)"
           else
-            actual="$(shasum -a 256 "$tool.tar.gz" | cut -d ' ' -f 1)"
+            actual="$(shasum -a 256 "$archive" | cut -d ' ' -f 1)"
           fi
           if [ "$actual" != "$sha" ]; then
-            echo "::error::The archive of cargo-$tool does not have the recorded SHA-256."
+            echo "::error::The archive of $tool does not have the recorded SHA-256."
             exit 1
           fi
           mkdir -p "unpacked-$tool"
-          tar -xzf "$tool.tar.gz" -C "unpacked-$tool"
-          found="$(find "unpacked-$tool" -maxdepth 2 -type f \( -name "cargo-$tool" -o -name "cargo-$tool.exe" \))"
+          case "$archive" in
+            *.zip) unzip -q "$archive" -d "unpacked-$tool" ;;
+            *) tar -xzf "$archive" -C "unpacked-$tool" ;;
+          esac
+          case "$tool" in
+            nextest | deny) program="cargo-$tool" ;;
+            *) program="$tool" ;;
+          esac
+          if [ "$tool" = wasm-opt ]; then
+            # Binaryen's wasm-opt finds its library in ../lib (on macOS), so its release directory
+            # is kept whole and its bin directory goes on PATH.
+            if [ ! -d "unpacked-$tool/binaryen-version_131/bin" ]; then
+              echo "::error::The archive of Binaryen does not hold binaryen-version_131/bin."
+              exit 1
+            fi
+            mv "unpacked-$tool/binaryen-version_131" binaryen
+            echo "$RUNNER_TEMP/cargo-tools/binaryen/bin" >> "$GITHUB_PATH"
+            continue
+          fi
+          found="$(find "unpacked-$tool" -maxdepth 2 -type f \( -name "$program" -o -name "$program.exe" \))"
           if [ -z "$found" ] || [ "$(printf '%s\n' "$found" | wc -l)" -ne 1 ]; then
-            echo "::error::The archive of cargo-$tool does not hold exactly one cargo-$tool program."
+            echo "::error::The archive of $tool does not hold exactly one $program program."
             exit 1
           fi
           mv "$found" "$bin/"
@@ -87,4 +142,9 @@ runs:
       run: |
         set -euo pipefail
         set -f
-        for tool in $TOOLS; do cargo "$tool" --version; done
+        for tool in $TOOLS; do
+          case "$tool" in
+            nextest | deny) cargo "$tool" --version ;;
+            *) "$tool" --version ;;
+          esac
+        done

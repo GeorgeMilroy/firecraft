@@ -10,9 +10,13 @@
 //! 2. Trunk builds in release mode, offline and locked, so that it neither downloads a tool nor
 //!    changes the lock file (KC-203), with the build paths remapped (SEC-089, KC-204).
 //! 3. The output is finished from its final bytes (see [`dist`]): file names, references,
-//!    integrity values and the content security policy, whose hosts come from the egress allow
-//!    list in `crates/ports/src/egress.rs`.
-//! 4. Everything is verified again from the files on disk, and the module is measured against
+//!    integrity values, the loader, which fetches the module with its integrity value, and the
+//!    content security policy, whose hosts come from the egress allow list in
+//!    `crates/ports/src/egress.rs`. The page is read with a small tokenizer ([`html`]) that
+//!    refuses what a browser could read differently.
+//! 4. The build fails if a file holds a path of this machine (SEC-089, [`crate::paths`]) or the
+//!    module is beyond its hard size limit.
+//! 5. Everything is verified again from the files on disk, and the module is measured against
 //!    its size budget.
 //!
 //! The build runs at most once per process, so that the rows of `cargo xtask ci` that need it
@@ -243,18 +247,43 @@ fn build_once() -> Result<Ran, String> {
     if let Some(problem) = size::over_limit(module.len()) {
         return Err(problem);
     }
+    // SEC-089: the build fails if a file of it holds a path of this machine.
+    let problems = crate::paths::scan_files(
+        finished
+            .iter()
+            .map(|(name, bytes)| (format!("{DIST_DIR}/{name}"), bytes.as_slice())),
+        &crate::paths::needles(&machine),
+    );
+    if !problems.is_empty() {
+        return Err(crate::paths::failure(&problems));
+    }
     for (name, bytes) in &finished {
-        println!("{DIST_DIR}/{name}: {} bytes", bytes.len());
+        println!(
+            "{DIST_DIR}/{name}: {} bytes, no path of this machine",
+            bytes.len()
+        );
     }
     Ok(Ran::Passed)
 }
 
+/// The WebAssembly module of the build: the one file named `…_bg.wasm`, which must start with the
+/// module's magic number, so that no other file is measured in its place.
 fn module(files: &dist::Files) -> Result<&[u8], String> {
-    files
+    let modules: Vec<&Vec<u8>> = files
         .iter()
-        .find(|(name, _)| name.ends_with(".wasm"))
-        .map(|(_, bytes)| bytes.as_slice())
-        .ok_or_else(|| format!("{DIST_DIR} holds no WebAssembly module"))
+        .filter(|(name, _)| name.ends_with("_bg.wasm"))
+        .map(|(_, bytes)| bytes)
+        .collect();
+    match modules.as_slice() {
+        [module] if module.starts_with(b"\0asm") => Ok(module.as_slice()),
+        [_] => Err(format!(
+            "the module in {DIST_DIR} does not start with the WebAssembly magic number"
+        )),
+        _ => Err(format!(
+            "{DIST_DIR} must hold one WebAssembly module; it holds {}",
+            modules.len()
+        )),
+    }
 }
 
 /// SEC-070 to SEC-072 on the files on disk: the `web hashes` row and `cargo xtask wasm verify`.
@@ -277,9 +306,7 @@ pub fn verify() -> Result<Ran, String> {
 
 /// ARC-065 on the module on disk.
 pub fn measure() -> Result<Ran, String> {
-    let files = read(&dist_path()?)?;
-    let module = module(&files)?;
-    let measured = size::measure(module)?;
+    let measured = measure_files(&read(&dist_path()?)?)?;
     println!("{}", size::report(&measured));
     let problems = size::problems(&measured, &size::BUDGETS);
     if problems.is_empty() {
@@ -287,6 +314,10 @@ pub fn measure() -> Result<Ran, String> {
     } else {
         Err(problems.join("; "))
     }
+}
+
+fn measure_files(files: &dist::Files) -> Result<size::Measured, String> {
+    size::measure(module(files)?)
 }
 
 /// Builds once, then runs `check` on the files; reports "not run" when the build could not run.
@@ -318,33 +349,48 @@ pub fn run_all() -> Result<Ran, String> {
     measure()
 }
 
-/// `cargo xtask wasm smoke`: the web smoke tests against the build on disk, with nextest's `web`
-/// profile (QA-053). They need a WebDriver that is already installed; none is ever downloaded.
+/// `cargo xtask wasm smoke [--browser <chrome|edge|firefox>] [<nextest arguments>]`: the web
+/// smoke tests against the build on disk, with nextest's `web` profile (QA-053). They need a
+/// WebDriver that is already installed; none is ever downloaded. Without `--browser`, the first
+/// driver found is used. Every other argument goes to nextest, and so does everything after `--`.
 pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
+    let (browser, extra) = smoke_arguments(extra)?;
     verify()?;
+    let files = read(&dist_path()?)?;
+    let policy = dist::page_policy(&files)?;
     if !process::cargo_subcommand_installed("nextest") {
         return Ok(Ran::NotRun(String::from(
             "cargo-nextest is not installed, and the web smoke tests run only under it (the `web` \
              profile of .config/nextest.toml)",
         )));
     }
-    let Some(driver) = webdriver() else {
+    let found = webdriver(
+        browser,
+        |variable| std::env::var_os(variable),
+        std::env::var_os("PATH"),
+        |path| path.is_file(),
+    );
+    let Some((driver, path)) = found else {
+        let wanted: Vec<&Driver> = DRIVERS
+            .iter()
+            .filter(|driver| browser.is_none_or(|name| driver.browser == name))
+            .collect();
         return Ok(Ran::NotRun(format!(
             "no WebDriver: none of {} names a directory with a driver, and no {} is on PATH. \
              The web smoke tests have not run",
-            DRIVER_VARIABLES
+            wanted
                 .iter()
-                .map(|(variable, _)| *variable)
+                .map(|driver| driver.variable)
                 .collect::<Vec<_>>()
                 .join(", "),
-            DRIVER_VARIABLES
+            wanted
                 .iter()
-                .map(|(_, program)| *program)
+                .map(|driver| driver.program)
                 .collect::<Vec<_>>()
                 .join(", ")
         )));
     };
-    println!("WebDriver: {}", driver.display());
+    println!("WebDriver for {}: {}", driver.browser, path.display());
     let mut args = vec![
         "nextest",
         "run",
@@ -358,46 +404,113 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
         "--run-ignored",
         "only",
     ];
-    args.extend_from_slice(extra);
+    args.extend_from_slice(&extra);
     let status = process::cargo_command(&args)?
         .env(SMOKE_DIST_VARIABLE, dist_path()?)
-        .env(SMOKE_DRIVER_VARIABLE, &driver)
+        .env(SMOKE_DRIVER_VARIABLE, &path)
+        .env(SMOKE_BROWSER_VARIABLE, driver.browser)
+        .env(SMOKE_POLICY_VARIABLE, &policy)
         .status()
         .map_err(|error| format!("could not start the web smoke tests: {error}"))?;
     if status.success() {
         Ok(Ran::Passed)
     } else {
-        Err(format!("the web smoke tests failed ({status})"))
+        Err(format!(
+            "the web smoke tests failed in {} ({status})",
+            driver.browser
+        ))
     }
 }
 
-/// The environment variables through which the smoke tests learn the build directory and the
-/// driver, as `crates/testkit/src/web` reads them.
+/// Splits the arguments of `cargo xtask wasm smoke` into the browser asked for and the arguments
+/// for nextest. `--browser` is read only before a `--`; everything else is passed on as given.
+fn smoke_arguments<'a>(extra: &[&'a str]) -> Result<(Option<&'static str>, Vec<&'a str>), String> {
+    let mut browser = None;
+    let mut rest = Vec::new();
+    let mut iter = extra.iter().copied();
+    while let Some(argument) = iter.next() {
+        let value = if argument == "--" {
+            rest.push(argument);
+            rest.extend(iter.by_ref());
+            break;
+        } else if argument == "--browser" {
+            iter.next()
+                .ok_or("`--browser` needs a value: chrome, edge or firefox")?
+        } else if let Some(value) = argument.strip_prefix("--browser=") {
+            value
+        } else {
+            rest.push(argument);
+            continue;
+        };
+        let known = DRIVERS
+            .iter()
+            .find(|driver| driver.browser == value)
+            .ok_or_else(|| format!("unknown browser `{value}`: chrome, edge or firefox"))?;
+        if browser.replace(known.browser).is_some() {
+            return Err(String::from("`--browser` is given twice"));
+        }
+    }
+    Ok((browser, rest))
+}
+
+/// The environment variables through which the smoke tests learn the build directory, the
+/// driver, its browser and the page's policy (read by this program, so that the tests' server
+/// does not read the page by itself), as `crates/testkit/src/web.rs` reads them.
 const SMOKE_DIST_VARIABLE: &str = "FIRECRAFT_WEB_DIST";
 const SMOKE_DRIVER_VARIABLE: &str = "FIRECRAFT_WEBDRIVER";
+const SMOKE_BROWSER_VARIABLE: &str = "FIRECRAFT_WEB_BROWSER";
+const SMOKE_POLICY_VARIABLE: &str = "FIRECRAFT_WEB_POLICY";
 
-/// Where a WebDriver may already be installed: the variables GitHub's runner images set to the
-/// directory of each driver, and the driver's program name.
-const DRIVER_VARIABLES: &[(&str, &str)] = &[
-    ("CHROMEWEBDRIVER", "chromedriver"),
-    ("EDGEWEBDRIVER", "msedgedriver"),
-    ("GECKOWEBDRIVER", "geckodriver"),
+/// A WebDriver: the browser it drives, the variable GitHub's runner images set to its directory,
+/// and its program name.
+struct Driver {
+    browser: &'static str,
+    variable: &'static str,
+    program: &'static str,
+}
+
+const DRIVERS: &[Driver] = &[
+    Driver {
+        browser: "chrome",
+        variable: "CHROMEWEBDRIVER",
+        program: "chromedriver",
+    },
+    Driver {
+        browser: "edge",
+        variable: "EDGEWEBDRIVER",
+        program: "msedgedriver",
+    },
+    Driver {
+        browser: "firefox",
+        variable: "GECKOWEBDRIVER",
+        program: "geckodriver",
+    },
 ];
 
-/// The first installed WebDriver: from the variables above, then from PATH.
-fn webdriver() -> Option<PathBuf> {
+/// The installed WebDriver for `browser`, or without one the first found: from the variables
+/// above in their order, then from `path`.
+fn webdriver(
+    browser: Option<&str>,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+    path: Option<std::ffi::OsString>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<(&'static Driver, PathBuf)> {
     let program = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    let from_variables = DRIVER_VARIABLES.iter().find_map(|(variable, name)| {
-        let dir = PathBuf::from(std::env::var_os(variable)?);
-        let path = dir.join(program(name));
-        path.is_file().then_some(path)
+    let wanted = || {
+        DRIVERS
+            .iter()
+            .filter(move |driver| browser.is_none_or(|name| driver.browser == name))
+    };
+    let from_variables = wanted().find_map(|driver| {
+        let dir = PathBuf::from(variable(driver.variable)?);
+        let candidate = dir.join(program(driver.program));
+        is_file(&candidate).then_some((driver, candidate))
     });
     from_variables.or_else(|| {
-        let path = std::env::var_os("PATH")?;
-        std::env::split_paths(&path).find_map(|dir| {
-            DRIVER_VARIABLES.iter().find_map(|(_, name)| {
-                let candidate = dir.join(program(name));
-                candidate.is_file().then_some(candidate)
+        std::env::split_paths(&path?).find_map(|dir| {
+            wanted().find_map(|driver| {
+                let candidate = dir.join(program(driver.program));
+                is_file(&candidate).then_some((driver, candidate))
             })
         })
     })
@@ -405,8 +518,80 @@ fn webdriver() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::{TOOLS, locked_version, pinned};
+    use super::{
+        TOOLS, dist, locked_version, measure_files, module, pinned, smoke_arguments, webdriver,
+    };
     use firecraft_testkit::covers;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn measures_the_module_and_no_other_file() {
+        covers!("ARC-065");
+        let files = dist::Files::from([
+            (String::from("index.html"), vec![b'<'; 10]),
+            (String::from("app-0123456789abcdef.js"), vec![b'x'; 3000]),
+            (
+                String::from("app-0123456789abcdef_bg.wasm"),
+                b"\0asm\x01\0\0\0".to_vec(),
+            ),
+        ]);
+        assert_eq!(module(&files).unwrap(), b"\0asm\x01\0\0\0");
+        assert_eq!(measure_files(&files).unwrap().uncompressed, 8);
+        let mut not_a_module = files.clone();
+        not_a_module.insert(
+            String::from("app-0123456789abcdef_bg.wasm"),
+            b"text".to_vec(),
+        );
+        assert!(module(&not_a_module).is_err());
+    }
+
+    #[test]
+    fn reads_the_browser_and_passes_every_other_argument_to_nextest() {
+        covers!("QA-053");
+        assert_eq!(smoke_arguments(&[]).unwrap(), (None, vec![]));
+        assert_eq!(
+            smoke_arguments(&["--browser", "firefox", "--no-capture"]).unwrap(),
+            (Some("firefox"), vec!["--no-capture"])
+        );
+        assert_eq!(
+            smoke_arguments(&["-E", "test(x)", "--browser=edge", "--", "--browser", "x"]).unwrap(),
+            (Some("edge"), vec!["-E", "test(x)", "--", "--browser", "x"])
+        );
+        assert!(smoke_arguments(&["--browser", "safari"]).is_err());
+        assert!(smoke_arguments(&["--browser"]).is_err());
+        assert!(smoke_arguments(&["--browser=chrome", "--browser=edge"]).is_err());
+    }
+
+    #[test]
+    fn finds_the_driver_of_the_browser_asked_for_or_the_first_installed() {
+        covers!("QA-053");
+        let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let installed = [
+            PathBuf::from("edge-dir").join(exe("msedgedriver")),
+            PathBuf::from("bin").join(exe("geckodriver")),
+            PathBuf::from("bin").join(exe("chromedriver")),
+        ];
+        let is_file = |path: &Path| installed.iter().any(|file| file == path);
+        let variable = |name: &str| (name == "EDGEWEBDRIVER").then(|| "edge-dir".into());
+        let path = Some(std::ffi::OsString::from("bin"));
+        let found = |browser| {
+            webdriver(browser, variable, path.clone(), is_file)
+                .map(|(driver, path)| (driver.browser, path))
+        };
+        assert_eq!(found(None), Some(("edge", installed[0].clone())));
+        assert_eq!(
+            found(Some("firefox")),
+            Some(("firefox", installed[1].clone()))
+        );
+        assert_eq!(
+            found(Some("chrome")),
+            Some(("chrome", installed[2].clone()))
+        );
+        assert_eq!(
+            webdriver(Some("chrome"), |_| None, None, is_file).map(|(d, _)| d.browser),
+            None
+        );
+    }
 
     #[test]
     fn reads_the_pinned_tool_versions_and_the_locked_bindings_version() {

@@ -26,7 +26,10 @@ pub const STARTED: &str = "data-fc-started";
 /// Set on the root element when the app refuses to run inside a frame of another origin
 /// (SEC-075).
 pub const REFUSED: &str = "data-fc-refused";
-/// Set on the root element when the app could not start.
+/// Set on the root element when the app could not start. The page's loader, which
+/// `cargo xtask wasm` writes, sets it too when the app's script or module cannot be loaded or
+/// fails its integrity check, and then shows the page's static message (`fc-unavailable`),
+/// because no Rust code runs that could.
 pub const FAILED: &str = "data-fc-failed";
 /// Set on the root element after an internal error stopped the app (SEC-043).
 pub const CRASHED: &str = "data-fc-crashed";

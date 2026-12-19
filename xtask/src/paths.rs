@@ -1,12 +1,36 @@
 //! Build paths in release artifacts (SEC-089, KC-204).
 //!
 //! A release build embeds absolute paths of the machine that built it: the Cargo registry and the
-//! toolchain under the user's home directory, and the workspace. `--remap-path-prefix` rewrites
-//! those three prefixes to fixed names ([`rustflags`]); the profile setting that would do it
-//! (`trim-paths`) is not stable in Rust 1.100. The release builds that `cargo xtask` runs, of the
-//! browser app and of the desktop app, use these flags, and [`run`] then searches the binaries
-//! for any path of this machine that is left, so that a dependency or a new build step that
-//! brings one back fails the check.
+//! toolchain under the user's home directory, the workspace, and the target directory, where build
+//! scripts write generated sources. `--remap-path-prefix` rewrites those prefixes to fixed names
+//! ([`rustflags`]); the profile setting that would do it (`trim-paths`) is not stable in Rust
+//! 1.100. The release builds that `cargo xtask` runs, of the browser app and of the desktop app,
+//! use these flags, and the build of the browser app (`cargo xtask wasm`) and [`run`] then search
+//! the artifacts for any path of this machine that is left, so that a dependency or a new build
+//! step that brings one back fails the build.
+//!
+//! What is searched for ([`needles`]), case-insensitively for ASCII letters, as UTF-8 and as
+//! UTF-16 (Windows keeps some strings in that form):
+//!
+//! - each path of the machine (home, Cargo home, toolchain, workspace, target directory) with `/`,
+//!   with `\` and with `\\` (a backslash escaped, as in Rust's `Debug` output or JSON);
+//! - the 8.3 short name Windows may give each long component of those paths (`DEVELO~1`), with
+//!   the suffixes `~1` to `~4`;
+//! - the user name and the host name as a path component on their own (`/name/`, `\name\`,
+//!   `\\name\\`), which also finds a home directory elsewhere than the one this process sees;
+//! - the host name alone, when it is distinctive: at least eight characters with a digit or `-`.
+//!
+//! Not searched for, and why:
+//!
+//! - the user name alone, and a short or plain host name alone: such a word (`runner`, `build`)
+//!   also occurs in the remapped source paths and symbol names of dependencies (eframe's
+//!   `WebRunner`), so the check would fail clean builds. Generic names ([`GENERIC_NAMES`]) are not
+//!   searched for even as a component, for the same reason;
+//! - a path with fewer than two named components, such as `/root`: too short to search for;
+//! - 8.3 names past `~4`, which Windows makes from a hash of the long name that only the file
+//!   system can tell (reading it needs the Windows API, and so `unsafe`);
+//! - a case difference in a non-ASCII letter, other encodings (UTF-16 big-endian, UTF-32,
+//!   percent-encoding) and compressed data: none of the build's tools writes paths that way.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -18,13 +42,44 @@ use crate::{process, web};
 /// The desktop app, whose release binary is searched.
 const DESKTOP_PACKAGE: &str = "firecraft";
 
-/// The paths of this machine that a release artifact must not contain.
+/// User and host names too common to search for, even as a path component: each is also the
+/// name of a directory in some crate's sources, or of a build account.
+pub const GENERIC_NAMES: &[&str] = &[
+    "admin",
+    "administrator",
+    "build",
+    "builder",
+    "ci",
+    "default",
+    "dev",
+    "docker",
+    "home",
+    "localhost",
+    "root",
+    "runner",
+    "src",
+    "target",
+    "test",
+    "ubuntu",
+    "user",
+    "users",
+    "vagrant",
+    "work",
+];
+
+/// The paths and names of this machine that a release artifact must not contain.
 #[derive(Debug, Clone)]
 pub struct Machine {
     pub home: PathBuf,
     pub cargo_home: PathBuf,
     pub sysroot: PathBuf,
     pub workspace: PathBuf,
+    /// Cargo's target directory: `CARGO_TARGET_DIR`, or `target` in the workspace.
+    pub target: PathBuf,
+    /// The user name: the last component of the home directory.
+    pub user: Option<String>,
+    /// The host name, where the environment or `/etc/hostname` gives it.
+    pub host: Option<String>,
 }
 
 impl Machine {
@@ -36,6 +91,9 @@ impl Machine {
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".cargo"));
         let workspace = process::workspace_root()?;
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(|dir| workspace.join(dir))
+            .unwrap_or_else(|| workspace.join("target"));
         let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| OsString::from("rustc"));
         let output = Command::new(rustc)
             .args(["--print", "sysroot"])
@@ -46,58 +104,150 @@ impl Machine {
         if !output.status.success() || sysroot.is_empty() {
             return Err(String::from("`rustc --print sysroot` failed"));
         }
+        let user = home
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let host = ["COMPUTERNAME", "HOSTNAME"]
+            .iter()
+            .find_map(|variable| std::env::var(variable).ok())
+            .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+            .map(|host| host.trim().to_owned())
+            .filter(|host| !host.is_empty());
         Ok(Self {
             home,
             cargo_home,
             sysroot: PathBuf::from(sysroot),
             workspace,
+            target,
+            user,
+            host,
         })
     }
 }
 
-/// The value of `CARGO_ENCODED_RUSTFLAGS` for a release build: the three remappings of KC-204.
-/// When prefixes nest, rustc applies the last one that matches, so the workspace, the most likely
-/// to sit inside another, comes last.
+/// The value of `CARGO_ENCODED_RUSTFLAGS` for a release build: the remappings of KC-204, and the
+/// target directory's when it is outside the workspace. When prefixes nest, rustc applies the last
+/// one that matches, so the workspace, the most likely to sit inside another, comes last.
 pub fn rustflags(machine: &Machine) -> String {
-    [
+    let mut remaps = vec![
         (&machine.cargo_home, "/cargo"),
         (&machine.sysroot, "/rustc-sysroot"),
-        (&machine.workspace, "/firecraft"),
-    ]
-    .iter()
-    .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
-    .collect::<Vec<_>>()
-    .join("\u{1f}")
+    ];
+    if !machine.target.starts_with(&machine.workspace) {
+        remaps.push((&machine.target, "/target"));
+    }
+    remaps.push((&machine.workspace, "/firecraft"));
+    remaps
+        .iter()
+        .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
+        .collect::<Vec<_>>()
+        .join("\u{1f}")
 }
 
-/// The byte strings searched for: each path of `machine` with either separator, lower-cased,
-/// as UTF-8 and as UTF-16 (Windows keeps some strings in that form). A path with fewer than two
-/// named components, such as `/root`, is too short to search for without false matches, and is
-/// left out.
+/// The 8.3 short-name stem Windows gives a long file name: the name without dots, spaces and
+/// characters a short name cannot hold, cut to six characters. `None` when the name is a valid
+/// short name already, and so has no other.
+fn short_stem(component: &str) -> Option<String> {
+    let (base, extension) = match component.rsplit_once('.') {
+        Some((base, extension)) if !base.is_empty() => (base, extension),
+        _ => (component, ""),
+    };
+    let valid = |text: &str| {
+        text.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'()-@^_`{}~".contains(c))
+    };
+    let fits = !base.is_empty()
+        && base.len() <= 8
+        && extension.len() <= 3
+        && valid(base)
+        && valid(extension);
+    if fits {
+        return None;
+    }
+    let stem: String = base
+        .chars()
+        .filter(|c| *c != '.' && *c != ' ')
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "!#$%&'()-@^_`{}~".contains(c) {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .take(6)
+        .collect();
+    (!stem.is_empty()).then_some(stem)
+}
+
+/// The byte strings searched for, each with the text shown when it is found: see the module
+/// documentation.
 pub fn needles(machine: &Machine) -> Vec<(String, Vec<u8>)> {
-    let mut found: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut forms: Vec<String> = Vec::new();
+    let mut add = |form: String| {
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    };
     for path in [
         &machine.home,
         &machine.workspace,
         &machine.cargo_home,
         &machine.sysroot,
+        &machine.target,
     ] {
         let text = path.display().to_string().to_ascii_lowercase();
         // Counted on the text with both separators, so that the rule is the same whichever
         // system runs it; a drive (`c:`) is not a named component.
-        let named = text
+        let components: Vec<&str> = text
             .split(['/', '\\'])
             .filter(|part| !part.is_empty() && !part.ends_with(':'))
-            .count();
-        if named < 2 {
+            .collect();
+        if components.len() < 2 {
             continue;
         }
-        for form in [text.replace('\\', "/"), text.replace('/', "\\")] {
-            let utf16: Vec<u8> = form.encode_utf16().flat_map(u16::to_le_bytes).collect();
-            for bytes in [form.as_bytes().to_vec(), utf16] {
-                if !found.iter().any(|(_, existing)| *existing == bytes) {
-                    found.push((form.clone(), bytes));
+        let slashed = text.replace('\\', "/");
+        add(slashed.clone());
+        add(slashed.replace('/', "\\"));
+        add(slashed.replace('/', "\\\\"));
+        for component in components {
+            if let Some(stem) = short_stem(component) {
+                for number in 1..=4 {
+                    add(format!("\\{stem}~{number}"));
+                    add(format!("/{stem}~{number}"));
                 }
+            }
+        }
+    }
+    for (name, alone) in [
+        (machine.user.as_deref(), false),
+        (machine.host.as_deref(), true),
+    ] {
+        let Some(name) = name.map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if name.chars().count() < 3 || GENERIC_NAMES.contains(&name.as_str()) {
+            continue;
+        }
+        add(format!("/{name}/"));
+        add(format!("\\{name}\\"));
+        add(format!("\\\\{name}\\\\"));
+        let distinctive =
+            name.chars().count() >= 8 && name.chars().any(|c| c.is_ascii_digit() || c == '-');
+        if alone && distinctive {
+            add(name);
+        }
+    }
+    let mut found: Vec<(String, Vec<u8>)> = Vec::new();
+    for form in forms {
+        let utf16: Vec<u8> = form.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        // The haystack is lower-cased byte by byte, so the needle is too: a UTF-16 code unit of a
+        // non-ASCII letter can hold a byte in the range of `A` to `Z`.
+        for bytes in [
+            form.as_bytes().to_ascii_lowercase(),
+            utf16.to_ascii_lowercase(),
+        ] {
+            if !found.iter().any(|(_, existing)| *existing == bytes) {
+                found.push((form.clone(), bytes));
             }
         }
     }
@@ -140,9 +290,43 @@ pub fn scan(bytes: &[u8], needles: &[(String, Vec<u8>)]) -> Vec<(String, usize)>
     found
 }
 
+/// What [`scan`] finds in each of `files`, as one line per path and file.
+pub fn scan_files<'a>(
+    files: impl IntoIterator<Item = (String, &'a [u8])>,
+    needles: &[(String, Vec<u8>)],
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, bytes) in files {
+        for (form, count) in scan(bytes, needles) {
+            problems.push(format!("{name} contains {form} ({count} times)"));
+        }
+    }
+    problems
+}
+
+/// The message for paths found in release artifacts.
+pub fn failure(problems: &[String]) -> String {
+    format!(
+        "a release artifact contains a path of the machine that built it (SEC-089):\n  {}",
+        problems.join("\n  ")
+    )
+}
+
+/// The artifacts [`run`] searches: the desktop binary in `target`, and every file of the web
+/// build.
+fn artifacts(target: &Path, web_files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut artifacts = vec![
+        target
+            .join("release")
+            .join(format!("{DESKTOP_PACKAGE}{}", std::env::consts::EXE_SUFFIX)),
+    ];
+    artifacts.extend_from_slice(web_files);
+    artifacts
+}
+
 /// `cargo xtask wasm paths`, and the `build paths` row of `cargo xtask ci`: builds the browser app
-/// and the desktop app for release with the remappings, and fails if either still contains a path
-/// of this machine.
+/// (whose build searches its own files) and the desktop app for release with the remappings, and
+/// fails if either still contains a path of this machine.
 pub fn run() -> Result<Ran, String> {
     let machine = Machine::here()?;
     let needles = needles(&machine);
@@ -171,36 +355,27 @@ pub fn run() -> Result<Ran, String> {
         ));
     }
 
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| machine.workspace.join("target"));
-    let mut artifacts: Vec<PathBuf> = vec![
-        target
-            .join("release")
-            .join(format!("{DESKTOP_PACKAGE}{}", std::env::consts::EXE_SUFFIX)),
-    ];
-    if web == Ran::Passed {
-        artifacts.extend(web::files_on_disk()?);
-    }
-
-    let mut problems = Vec::new();
-    for artifact in &artifacts {
-        let bytes = std::fs::read(artifact)
+    let web_files = if web == Ran::Passed {
+        web::files_on_disk()?
+    } else {
+        Vec::new()
+    };
+    let mut read = Vec::new();
+    for artifact in artifacts(&machine.target, &web_files) {
+        let bytes = std::fs::read(&artifact)
             .map_err(|error| format!("cannot read {}: {error}", artifact.display()))?;
-        let found = scan(&bytes, &needles);
-        let shown = shown(artifact, &machine.workspace);
-        if found.is_empty() {
-            println!("{shown}: {} bytes, no path of this machine", bytes.len());
-        }
-        for (form, count) in found {
-            problems.push(format!("{shown} contains {form} ({count} times)"));
-        }
+        read.push((shown(&artifact, &machine.workspace), bytes));
     }
+    let problems = scan_files(
+        read.iter()
+            .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
+        &needles,
+    );
     if !problems.is_empty() {
-        return Err(format!(
-            "a release artifact contains a path of the machine that built it (SEC-089):\n  {}",
-            problems.join("\n  ")
-        ));
+        return Err(failure(&problems));
+    }
+    for (name, bytes) in &read {
+        println!("{name}: {} bytes, no path of this machine", bytes.len());
     }
     Ok(match web {
         Ran::Passed => Ran::Passed,
@@ -221,9 +396,9 @@ fn shown(path: &Path, workspace: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Machine, needles, rustflags, scan};
+    use super::{Machine, artifacts, needles, rustflags, scan, scan_files, short_stem};
     use firecraft_testkit::covers;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn windows_machine() -> Machine {
         Machine {
@@ -231,7 +406,14 @@ mod tests {
             cargo_home: PathBuf::from(r"C:\Users\Builder\.cargo"),
             sysroot: PathBuf::from(r"C:\Users\Builder\.rustup\toolchains\stable"),
             workspace: PathBuf::from(r"D:\work\firecraft"),
+            target: PathBuf::from(r"D:\work\firecraft\target"),
+            user: Some(String::from("Builder")),
+            host: None,
         }
+    }
+
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
     }
 
     #[test]
@@ -250,7 +432,34 @@ mod tests {
     }
 
     #[test]
-    fn finds_a_path_of_the_machine_in_any_case_separator_and_encoding() {
+    fn remaps_and_searches_a_target_directory_outside_the_workspace() {
+        covers!("SEC-089");
+        let machine = Machine {
+            target: PathBuf::from(r"E:\cache\cargo-target"),
+            ..windows_machine()
+        };
+        let flags = rustflags(&machine);
+        let flags: Vec<&str> = flags.split('\u{1f}').collect();
+        assert_eq!(
+            flags[2],
+            r"--remap-path-prefix=E:\cache\cargo-target=/target"
+        );
+        assert_eq!(
+            flags[3],
+            r"--remap-path-prefix=D:\work\firecraft=/firecraft"
+        );
+        let needles = needles(&machine);
+        assert!(
+            !scan(
+                br"E:\cache\cargo-target\release\build\x\out\gen.rs",
+                &needles
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn finds_a_path_of_the_machine_in_any_case_separator_escape_and_encoding() {
         covers!("SEC-089");
         let needles = needles(&windows_machine());
         let clean = b"panicked at /cargo/registry/src/x/lib.rs and /firecraft/src/main.rs";
@@ -259,10 +468,9 @@ mod tests {
             b"at C:\\Users\\Builder\\.cargo\\registry\\src\\lib.rs".to_vec(),
             b"at c:/users/builder/.cargo/registry/src/lib.rs".to_vec(),
             b"file d:\\WORK\\firecraft\\target\\release\\deps\\x.pdb".to_vec(),
-            r"C:\Users\Builder"
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect(),
+            // Escaped, as `Debug` or JSON writes a Windows path.
+            br#"{"path":"D:\\work\\firecraft\\src"}"#.to_vec(),
+            utf16(r"C:\Users\Builder"),
         ] {
             assert!(
                 !scan(&dirty, &needles).is_empty(),
@@ -270,6 +478,88 @@ mod tests {
                 String::from_utf8_lossy(&dirty)
             );
         }
+    }
+
+    #[test]
+    fn finds_a_non_ascii_path_in_utf_16() {
+        covers!("SEC-089");
+        // `Ł` is U+0141: its UTF-16 code unit holds the byte of `A`, which lower-casing the
+        // haystack byte by byte turns into `a`.
+        let machine = Machine {
+            home: PathBuf::from(r"C:\Users\Łukasz"),
+            cargo_home: PathBuf::from(r"C:\Users\Łukasz\.cargo"),
+            sysroot: PathBuf::from(r"C:\Users\Łukasz\.rustup\toolchains\stable"),
+            user: Some(String::from("Łukasz")),
+            ..windows_machine()
+        };
+        let needles = needles(&machine);
+        assert!(!scan(&utf16(r"C:\Users\Łukasz\AppData"), &needles).is_empty());
+        assert!(!scan(r"C:\Users\Łukasz\AppData".as_bytes(), &needles).is_empty());
+    }
+
+    #[test]
+    fn finds_a_short_name_of_a_long_component() {
+        covers!("SEC-089");
+        assert_eq!(short_stem("Developments").as_deref(), Some("develo"));
+        assert_eq!(short_stem(".rustup").as_deref(), Some("rustup"));
+        assert_eq!(short_stem("My Files").as_deref(), Some("myfile"));
+        assert_eq!(short_stem("Builder"), None);
+        assert_eq!(short_stem("notes.txt"), None);
+        let machine = Machine {
+            workspace: PathBuf::from(r"D:\Developments\firecraft"),
+            target: PathBuf::from(r"D:\Developments\firecraft\target"),
+            ..windows_machine()
+        };
+        let needles = needles(&machine);
+        for dirty in [
+            br"D:\DEVELO~1\firecraft\src\main.rs".as_slice(),
+            br"C:\Users\Builder\RUSTUP~1\toolchains".as_slice(),
+            br"D:/develo~2/firecr~1".as_slice(),
+        ] {
+            assert!(
+                !scan(dirty, &needles).is_empty(),
+                "{}",
+                String::from_utf8_lossy(dirty)
+            );
+        }
+    }
+
+    #[test]
+    fn finds_the_user_and_host_name_on_their_own_but_not_a_generic_one() {
+        covers!("SEC-089");
+        let machine = Machine {
+            user: Some(String::from("Avery")),
+            host: Some(String::from("DESKTOP-7Q2X9")),
+            ..windows_machine()
+        };
+        let needles = needles(&machine);
+        for dirty in [
+            br"\\fileserver\homes\avery\notes".as_slice(),
+            br"/mnt/c/Users/Avery/src".as_slice(),
+            br#""E:\\Avery\\x""#.as_slice(),
+            b"built on desktop-7q2x9 at noon".as_slice(),
+        ] {
+            assert!(
+                !scan(dirty, &needles).is_empty(),
+                "{}",
+                String::from_utf8_lossy(dirty)
+            );
+        }
+        // The user name alone is not searched for.
+        assert!(scan(b"AveryWidget::new", &needles).is_empty());
+        let generic = Machine {
+            user: Some(String::from("runner")),
+            host: Some(String::from("build")),
+            ..windows_machine()
+        };
+        let generic_needles = super::needles(&generic);
+        assert!(
+            scan(
+                b"/cargo/registry/src/x/src/runner/mod.rs and src/build/x.rs",
+                &generic_needles
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -288,13 +578,47 @@ mod tests {
             cargo_home: PathBuf::from("/root/.cargo"),
             sysroot: PathBuf::from("/root/.rustup/toolchains/stable"),
             workspace: PathBuf::from("/src"),
+            target: PathBuf::from("/src/target"),
+            user: Some(String::from("root")),
+            host: None,
         };
         let needles = needles(&machine);
-        assert!(
-            needles
-                .iter()
-                .all(|(form, _)| form.starts_with("/root/.") || form.starts_with("\\root\\."))
-        );
         assert!(scan(b"/root/bin and /src/lib.rs", &needles).is_empty());
+        assert!(!scan(b"/root/.cargo/registry", &needles).is_empty());
+    }
+
+    #[test]
+    fn searches_the_desktop_binary_and_every_file_of_the_web_build() {
+        covers!("SEC-089");
+        let web = [
+            PathBuf::from("dist/index.html"),
+            PathBuf::from("dist/app-0123456789abcdef.js"),
+            PathBuf::from("dist/app-0123456789abcdef_bg.wasm"),
+        ];
+        let chosen = artifacts(Path::new("target"), &web);
+        for file in &web {
+            assert!(
+                chosen.contains(file),
+                "{file:?} is not searched: {chosen:?}"
+            );
+        }
+        assert!(chosen[0].starts_with("target/release"));
+        let needles = needles(&windows_machine());
+        let files: Vec<(String, &[u8])> = vec![
+            (String::from("index.html"), b"clean".as_slice()),
+            (String::from("app.js"), b"clean".as_slice()),
+            (
+                String::from("app_bg.wasm"),
+                br"C:\Users\Builder\.cargo\x".as_slice(),
+            ),
+        ];
+        let problems = scan_files(files, &needles);
+        assert!(!problems.is_empty());
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem.starts_with("app_bg.wasm contains ")),
+            "{problems:?}"
+        );
     }
 }

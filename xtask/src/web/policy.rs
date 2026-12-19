@@ -6,7 +6,10 @@
 
 use std::str::FromStr;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use sha2::{Digest as _, Sha256};
 
 /// The source file the hosts are read from, relative to the workspace root.
 pub const EGRESS_SOURCE: &str = "crates/ports/src/egress.rs";
@@ -16,6 +19,19 @@ pub const EGRESS_SOURCE: &str = "crates/ports/src/egress.rs";
 /// loopback address, `::1`, has no form in a content security policy, so the web build cannot
 /// reach an emulator by that address.
 const LOOPBACK_ADDRESS: &str = "127.0.0.1";
+
+/// The style attributes the toolkit writes with `setAttribute("style", …)` when it starts:
+/// eframe 0.38.1, `src/web/embedded_views.rs`, `Elements::new`, on the container of embedded views
+/// and on its input element. A policy refuses a style attribute unless `style-src-attr` admits
+/// it, and only `'unsafe-hashes'` with its hash admits one exact value (observed in Edge 159 with
+/// the M0 app: two `style-src-attr` violations with exactly these hashes, at the start). Styles
+/// the toolkit sets through the CSS object model need nothing (KC-228). If eframe changes either
+/// text, the smoke test `the_page_runs_with_no_policy_violation` reports the violation.
+pub const TOOLKIT_STYLE_ATTRIBUTES: &[&str] = &[
+    "position: absolute; left: 0px; top: 0px; width: 0; height: 0; z-index: 0; \
+     pointer-events: none;",
+    "display: none;",
+];
 
 /// The hosts of the egress allow list, as `egress.rs` declares them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,11 +142,18 @@ fn host(token: &TokenTree, constant: &str) -> Result<String, String> {
 /// The policy for a page whose inline loader and inline style have these SHA-256 hashes (in
 /// base64).
 ///
-/// Everything not named falls back to `default-src 'none'`: no images, fonts, frames, plugins,
-/// workers or media. `base-uri` and `form-action` do not fall back, so they are named. A policy in
-/// a `meta` element cannot carry `frame-ancestors` or `report-uri` (KC-094), so neither is here:
-/// the app refuses a frame of another origin in code (SEC-075), and a deployment that sends
-/// headers adds both.
+/// Everything not named falls back to `default-src 'none'`: no images, fonts, frames, plugins or
+/// media. Two kinds of directive do not reach `default-src` and are therefore named: `worker-src`
+/// falls back to `script-src` (through `child-src`), whose `'self'` would admit any script on the
+/// origin as a worker, so it is `'none'`; `base-uri` and `form-action` have no fallback at all. A
+/// policy in a `meta` element cannot carry `frame-ancestors` or `report-uri` (KC-094), so neither
+/// is here: the app refuses a frame of another origin in code (SEC-075), and a deployment that
+/// sends headers adds both.
+///
+/// A policy in the page cannot name its own origin, so `script-src` admits the generated script
+/// through `'self'`, which also admits any other script the host serves on that origin (KC-099).
+/// The stricter form, the script by its exact URL and no `'self'` (KC-107), belongs to the policy
+/// the host sends as a header; the web smoke tests serve the build with it.
 pub fn policy(hosts: &Hosts, loader_sha256: &str, style_sha256: &str) -> String {
     let mut connect = vec![String::from("'self'")];
     connect.extend(hosts.fixed.iter().map(|host| format!("https://{host}")));
@@ -146,10 +169,22 @@ pub fn policy(hosts: &Hosts, loader_sha256: &str, style_sha256: &str) -> String 
         String::from("default-src 'none'"),
         // `'self'` admits the generated JavaScript, which the loader imports; the loader itself
         // is admitted by its hash, and `'wasm-unsafe-eval'` lets the page compile the module.
+        // `worker-src` would fall back to this directive, and is named below.
         format!("script-src 'self' 'sha256-{loader_sha256}' 'wasm-unsafe-eval'"),
         format!("style-src 'sha256-{style_sha256}'"),
+        // Exactly the toolkit's two style attributes, by their hashes; no other.
+        format!(
+            "style-src-attr 'unsafe-hashes' {}",
+            TOOLKIT_STYLE_ATTRIBUTES
+                .iter()
+                .map(|css| format!("'sha256-{}'", BASE64.encode(Sha256::digest(css.as_bytes()))))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         // `'self'` admits the module, which the loader fetches.
         format!("connect-src {}", connect.join(" ")),
+        // No workers: not even a script of this origin.
+        String::from("worker-src 'none'"),
         String::from("base-uri 'none'"),
         String::from("form-action 'none'"),
     ]
@@ -216,9 +251,11 @@ mod tests {
             "default-src 'none'; \
              script-src 'self' 'sha256-LOADER' 'wasm-unsafe-eval'; \
              style-src 'sha256-STYLE'; \
+             style-src-attr 'unsafe-hashes' 'sha256-aMIHsXDhZE43g0AJTpwSiJBhfRGaZ8D6AZ/PGHInLIY=' \
+             'sha256-biLFinpqYMtWHmXfkA1BPeCY0/fNt46SAZ+BBk5YUog='; \
              connect-src 'self' https://oauth2.googleapis.com https://firestore.googleapis.com \
              https://*.firebaseio.com http://127.0.0.1:* http://localhost:*; \
-             base-uri 'none'; form-action 'none'"
+             worker-src 'none'; base-uri 'none'; form-action 'none'"
         );
     }
 }

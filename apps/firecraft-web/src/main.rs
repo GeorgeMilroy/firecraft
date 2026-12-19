@@ -23,7 +23,9 @@
 //!    reads, since it cannot read the canvas (KC-086).
 //! 4. The toolkit's runner starts on the canvas; once it is up, the root element gets the
 //!    `data-fc-started` mark that the web smoke tests wait for. If it cannot start, the page says
-//!    why and gets `data-fc-failed`.
+//!    why and gets `data-fc-failed`. If this code never runs, because the script or the module
+//!    could not be loaded or failed its integrity check, the page's loader shows the page's
+//!    static message and sets the same mark (`xtask/src/web/dist.rs`).
 //!
 //! The theme follows the browser's `prefers-color-scheme` live (the toolkit passes it to egui).
 //! Reduced motion and a coarse pointer come from the browser's media queries, read on every

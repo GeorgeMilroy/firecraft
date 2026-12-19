@@ -312,18 +312,28 @@ fn running_a_command_leaves_nothing_in_the_users_profile() {
     assert_eq!(files_under(&home.0), Vec::<PathBuf>::new());
 }
 
-/// Whether `text` holds a control character other than a line break.
+/// Whether `text` holds a control character other than a line break, or a character that can
+/// reorder or hide text: a bidirectional control, a zero-width character, a line or paragraph
+/// separator.
 fn has_control(text: &[u8]) -> bool {
-    String::from_utf8_lossy(text)
-        .chars()
-        .any(|c| c.is_control() && c != '\n' && c != '\r')
+    String::from_utf8_lossy(text).chars().any(|c| {
+        (c.is_control() && c != '\n' && c != '\r')
+            || matches!(
+                c,
+                '\u{61C}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{2028}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FEFF}'
+            )
+    })
 }
 
 #[test]
 fn nothing_printed_repeats_a_control_character_from_the_arguments() {
     covers!(E: "ARC-035");
     let home = TempDir::new();
-    let escape = "\u{1b}[31mRED\u{1b}]0;title\u{7}\nline2\u{1b}[2J\u{9b}";
+    let escape = "\u{1b}[31mRED\u{1b}]0;title\u{7}\nline2\u{1b}[2J\u{9b}\u{202E}RTL\u{2028}NEXT\u{200B}\u{2066}";
     let id = format!("a.b{escape}");
     let flag = format!("--x{escape}");
     let lines: Vec<Vec<&str>> = vec![
@@ -443,21 +453,138 @@ fn a_crash_prints_one_json_error_with_the_note_and_exits_with_the_internal_error
     assert_eq!(files_under(&home.0), Vec::<PathBuf>::new());
 }
 
-/// A full disk, through Linux's `/dev/full`: the output is incomplete, so the exit code says so.
-/// Other systems have no such device, so the test checks nothing there (CI runs it on Linux).
+/// Runs the CLI through `sh` with the redirection `redirect` (such as `>&-`, which closes
+/// standard output), or gives `None` where there is no `sh` (a Windows machine without Git's).
+fn through_shell(home: &Path, args: &[&str], redirect: &str) -> Option<Output> {
+    let script = format!("exec \"$0\" \"$@\" {redirect}");
+    let mut shell = Command::new("sh");
+    shell
+        .arg("-c")
+        .arg(script)
+        .arg(env!("CARGO_BIN_EXE_firecraft-cli"))
+        .args(args)
+        .env("LOCALAPPDATA", home)
+        .env("HOME", home)
+        .env("XDG_STATE_HOME", home)
+        .env_remove("FIRECRAFT_CLI_CRASH_TEST");
+    match shell.output() {
+        Ok(output) => Some(output),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && cfg!(windows) => None,
+        Err(error) => panic!("sh: {error}"),
+    }
+}
+
+/// An output that cannot be written ends with exit code 74, on every platform: a handle open for
+/// reading only (which refuses writes on Windows and fails them with `EBADF` on Unix), a stream
+/// the CLI was started without, and on Linux a full disk through `/dev/full`.
 #[test]
 fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     covers!(E: "ARC-035");
-    let Ok(full) = std::fs::OpenOptions::new().write(true).open("/dev/full") else {
-        if cfg!(target_os = "linux") {
-            panic!("Linux has /dev/full");
-        }
-        return;
-    };
     let home = TempDir::new();
-    let output = command(&home.0, &["run", "app.info"])
-        .stdout(Stdio::from(full))
+    let read_only = home.0.join("read-only.txt");
+    std::fs::write(&read_only, b"keep").unwrap();
+    for args in [&["run", "app.info"][..], &["--help"], &["commands", "list"]] {
+        let handle = std::fs::File::open(&read_only).unwrap();
+        let output = command(&home.0, args)
+            .stdout(Stdio::from(handle))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(74), "{args:?}: {output:?}");
+    }
+    // Standard error too, for a failure whose error goes there.
+    let handle = std::fs::File::open(&read_only).unwrap();
+    let output = command(&home.0, &["run", "no.such.command"])
+        .stderr(Stdio::from(handle))
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(74), "{output:?}");
+    assert_eq!(std::fs::read(&read_only).unwrap(), b"keep");
+
+    // A closed stream, as `>&-` leaves it. Every Unix has `sh`; on Windows Git's `sh` starts the
+    // CLI without the handle, and a machine without it checks the cases above only.
+    for (args, redirect) in [
+        (&["run", "app.info"][..], ">&-"),
+        (&["run", "no.such.command"], "2>&-"),
+    ] {
+        match through_shell(&home.0, args, redirect) {
+            Some(output) => assert_eq!(output.status.code(), Some(74), "{redirect}: {output:?}"),
+            None => {
+                if !cfg!(windows) {
+                    panic!("every Unix has sh");
+                }
+            }
+        }
+    }
+    // A pipe whose reader has gone is not an error.
+    if let Some(output) = through_shell(&home.0, &["commands", "list"], "| head -c1 >/dev/null") {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+
+    // A full disk, through Linux's `/dev/full`; other systems have no such device.
+    match std::fs::OpenOptions::new().write(true).open("/dev/full") {
+        Ok(full) => {
+            let output = command(&home.0, &["run", "app.info"])
+                .stdout(Stdio::from(full))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(74), "{output:?}");
+        }
+        Err(_) => {
+            if cfg!(target_os = "linux") {
+                panic!("Linux has /dev/full");
+            }
+        }
+    }
+    assert_eq!(files_under(&home.0), [PathBuf::from("read-only.txt")]);
+}
+
+/// Ctrl+C while the CLI waits for its parameters on standard input ends it with 130, not with
+/// the signal's own effect: the handler is installed before the first read.
+///
+/// On Unix the test sends a real SIGINT with `kill`. It cannot know when the CLI has reached the
+/// read, so it waits a little before the signal, and longer on each attempt that found the CLI
+/// still starting (which the signal then ends the default way). On Windows no safe code can send
+/// a console Ctrl+C to another process (that takes `GenerateConsoleCtrlEvent`, through `unsafe`),
+/// so there the test checks only that reading the parameters from standard input still works
+/// with the handler in place.
+#[test]
+fn an_interrupt_while_the_parameters_are_read_ends_with_the_cancelled_exit_code() {
+    covers!(E: "ARC-035");
+    let home = TempDir::new();
+    let args = ["run", "app.info", "--params-file", "-"];
+    if cfg!(windows) {
+        let output = cli_with_input(&home.0, &args, b"{}");
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let mut outcome = None;
+    for wait in [200_u64, 800, 3_000, 8_000] {
+        let mut child = command(&home.0, &args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Standard input stays open and empty: the CLI waits on it.
+        let input = child.stdin.take();
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        let killed = Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+        let output = child.wait_with_output().unwrap();
+        drop(input);
+        if output.status.code().is_some() {
+            outcome = Some(output);
+            break;
+        }
+    }
+    let output = outcome.expect("the CLI never caught the interrupt");
+    assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let error = stderr_error(&output);
+    assert_eq!(error["category"], "cancelled");
+    assert_eq!(error["code"], "command.cancelled");
+    assert_eq!(files_under(&home.0), Vec::<PathBuf>::new());
 }

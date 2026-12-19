@@ -3,17 +3,35 @@
 //! The workspace denies `println!` and `eprintln!` (output belongs to the log facility), and they
 //! panic when the reader has gone away, as with `firecraft-cli commands list | head -1`. This
 //! module writes to the standard streams directly instead. A closed pipe is not an error: there
-//! is nobody left to tell. Any other failure to write (a full disk, a closed descriptor) is
-//! remembered, and the CLI then ends with an exit code of its own, so that a script can tell a
-//! truncated output from a complete one. It writes no colour or other terminal codes at all, so
-//! nothing changes when the output is a file or a pipe.
+//! is nobody left to tell. Any other failure to write is remembered, and the CLI then ends with
+//! an exit code of its own, so that a script can tell a truncated output from a complete one. It
+//! writes no colour or other terminal codes at all, so nothing changes when the output is a file
+//! or a pipe.
+//!
+//! # What counts as a failure to write
+//!
+//! The standard library's own `Stdout` and `Stderr` treat a stream that is not there (a closed
+//! descriptor on Unix, no handle on Windows) as one that swallows everything, and on Unix also a
+//! descriptor open for reading only, since writing to it fails the same way. So [`init`] looks
+//! at both streams before anything else opens a file, while a closed descriptor's number cannot
+//! yet have been reused:
+//!
+//! - on Unix it duplicates each descriptor and writes through the duplicate, which reports every
+//!   error; a descriptor that cannot be duplicated is closed, and every write to it fails;
+//! - on Windows a missing handle fails every write; any other handle is written through the
+//!   standard library, which reports a refused write (a handle open for reading only, a full
+//!   disk) and converts text for the console.
+//!
+//! So a full disk, a handle that refuses writes and a closed stream are failures on every
+//! platform.
 //!
 //! Text that quotes what the user typed passes through [`printable`] first.
 
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
-use firecraft_model::{Error, FactValue};
+use firecraft_model::{Error, FactValue, must_escape};
 use firecraft_ports::CrashNote;
 use serde_json::{Map, Value};
 
@@ -31,9 +49,15 @@ pub enum Written {
     Failed,
 }
 
-/// Writes `text` and a line break to `stream` and flushes it.
+/// Writes `text` and a line break to `stream` in one piece and flushes it.
 pub fn write_line(mut stream: impl Write, text: &str) -> Written {
-    match writeln!(stream, "{text}").and_then(|()| stream.flush()) {
+    let mut line = String::with_capacity(text.len().saturating_add(1));
+    line.push_str(text);
+    line.push('\n');
+    match stream
+        .write_all(line.as_bytes())
+        .and_then(|()| stream.flush())
+    {
         Ok(()) => Written::Done,
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Written::ReaderGone,
         Err(_) => Written::Failed,
@@ -51,14 +75,95 @@ pub fn failed() -> bool {
     FAILED.load(Ordering::SeqCst)
 }
 
+/// One of the two standard streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Which {
+    Out,
+    Err,
+}
+
+/// Where one standard stream's lines go, as [`init`] found it.
+enum Target {
+    /// Through the standard library's handle.
+    Standard,
+    /// Through a duplicate of the descriptor, which reports every error (Unix).
+    #[cfg_attr(
+        not(unix),
+        expect(dead_code, reason = "only Unix duplicates the descriptor")
+    )]
+    Duplicate(Mutex<std::fs::File>),
+    /// The stream is not there: every write fails.
+    Closed,
+}
+
+/// The targets of standard output and standard error.
+static TARGETS: OnceLock<(Target, Target)> = OnceLock::new();
+
+/// Looks at both standard streams, as the module documentation describes. Called first thing in
+/// `main`, before anything opens a file. Without it, lines go through the standard library.
+pub fn init() {
+    let _ = TARGETS.set((target(Which::Out), target(Which::Err)));
+}
+
+#[cfg(unix)]
+fn target(which: Which) -> Target {
+    use std::os::fd::AsFd;
+    let duplicate = match which {
+        Which::Out => io::stdout().as_fd().try_clone_to_owned(),
+        Which::Err => io::stderr().as_fd().try_clone_to_owned(),
+    };
+    match duplicate {
+        Ok(descriptor) => Target::Duplicate(Mutex::new(std::fs::File::from(descriptor))),
+        Err(_) => Target::Closed,
+    }
+}
+
+#[cfg(windows)]
+fn target(which: Which) -> Target {
+    use std::os::windows::io::AsRawHandle;
+    // The standard library gives a null handle for a stream the process was started without.
+    let missing = match which {
+        Which::Out => io::stdout().as_raw_handle().is_null(),
+        Which::Err => io::stderr().as_raw_handle().is_null(),
+    };
+    if missing {
+        Target::Closed
+    } else {
+        Target::Standard
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn target(_which: Which) -> Target {
+    Target::Standard
+}
+
+fn write_to(which: Which, text: &str) -> Written {
+    let target = TARGETS.get().map(|(out, err)| match which {
+        Which::Out => out,
+        Which::Err => err,
+    });
+    match target {
+        None | Some(Target::Standard) => match which {
+            Which::Out => write_line(io::stdout().lock(), text),
+            Which::Err => write_line(io::stderr().lock(), text),
+        },
+        Some(Target::Duplicate(file)) => {
+            let mut file = file.lock().unwrap_or_else(PoisonError::into_inner);
+            write_line(&mut *file, text)
+        }
+        Some(Target::Closed) => Written::Failed,
+    }
+}
+
 /// Writes `text` and a line break to standard output.
 pub fn out(text: &str) {
-    record(write_line(io::stdout().lock(), text));
+    record(write_to(Which::Out, text));
 }
 
 /// Writes `text` and a line break to standard error.
 pub fn err(text: &str) {
-    record(write_line(io::stderr().lock(), text));
+    record(write_to(Which::Err, text));
 }
 
 /// Writes `value` to standard output as indented JSON.
@@ -74,9 +179,11 @@ pub fn err_error(error: &Error) {
 /// The longest quotation of user input that a message shows, in characters.
 const QUOTE_LIMIT: usize = 120;
 
-/// `text` with every control character replaced by its `\u{…}` escape and cut to
-/// [`QUOTE_LIMIT`] characters, so that a message quoting what the user typed cannot drive the
-/// terminal or break into several lines.
+/// `text` with every character that [`must_escape`] names (control characters, the
+/// bidirectional controls and other format characters, the line and paragraph separators)
+/// replaced by its `\u{…}` escape, and cut to [`QUOTE_LIMIT`] characters, so that a message
+/// quoting what the user typed cannot drive the terminal, break into several lines, or reorder
+/// or hide part of itself.
 pub fn printable(text: &str) -> String {
     let mut shown = String::new();
     for (count, character) in text.chars().enumerate() {
@@ -84,7 +191,7 @@ pub fn printable(text: &str) -> String {
             shown.push('…');
             break;
         }
-        if character.is_control() {
+        if must_escape(character) {
             shown.push_str(&format!("\\u{{{:x}}}", u32::from(character)));
         } else {
             shown.push(character);
@@ -214,5 +321,39 @@ mod tests {
         let long = "a".repeat(500);
         assert_eq!(printable(&long).chars().count(), 121);
         assert_eq!(printable("plain"), "plain");
+    }
+
+    #[test]
+    fn quoted_input_shows_no_character_that_can_reorder_or_hide_text() {
+        covers!("ARC-035");
+        let hidden = [
+            '\u{202A}',
+            '\u{202B}',
+            '\u{202C}',
+            '\u{202D}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{200E}',
+            '\u{200F}',
+            '\u{61C}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{200B}',
+            '\u{200C}',
+            '\u{200D}',
+            '\u{2060}',
+            '\u{FEFF}',
+            '\u{AD}',
+            '\u{E0041}',
+        ];
+        for c in hidden {
+            let shown = printable(&format!("--x{c}y"));
+            assert!(!shown.contains(c), "U+{:04X}: {shown:?}", u32::from(c));
+            assert_eq!(shown, format!("--x\\u{{{:x}}}y", u32::from(c)));
+        }
+        assert_eq!(printable("--naïve-日本"), "--naïve-日本");
     }
 }

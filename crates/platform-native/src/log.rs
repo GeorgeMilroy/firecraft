@@ -3,8 +3,8 @@
 //!
 //! The newest entries are in `firecraft.log`; when it would grow past the size limit it becomes
 //! `firecraft.1.log`, the previous `firecraft.1.log` becomes `firecraft.2.log`, and so on, and the
-//! oldest file is deleted. With the defaults (5 files of 2 MiB) the log never takes more than
-//! 10 MiB.
+//! oldest file is deleted. With the defaults (5 files of 2 MiB) the log takes 10 MiB, and never
+//! more than 12 MiB (see below).
 //!
 //! # Rotation that never loses older files
 //!
@@ -18,18 +18,32 @@
 //! comes after [`ROTATION_RETRY_LINES`] more lines, never on every write, and fills the gap
 //! without deleting anything.
 //!
+//! The current file may grow so only up to twice the size limit. Past that, while rotation still
+//! fails, entries are dropped and counted rather than written; the first line written after a
+//! rotation succeeds again says how many were dropped. So however long a file is held open, the
+//! log takes at most one size limit more than its files would: 12 MiB with the defaults (a
+//! single entry longer than the limit apart, which is written alone in its file).
+//!
 //! # Permissions and links
 //!
-//! On Unix the directory is created with mode `0700` and files with `0600`, so other users of
-//! the machine cannot read the log. A directory that already exists keeps its mode. On Windows
-//! both inherit the access control list of `%LOCALAPPDATA%`, which grants the user, the system
-//! and administrators only.
+//! On Unix the directory gets mode `0700` and the current file `0600`, so other users of the
+//! machine cannot read the log: when they are created, and also when they already exist with a
+//! wider mode (left by an older build, say), which is narrowed when the log is opened. A
+//! directory or file whose mode cannot be narrowed (one the user does not own) is refused. On
+//! Windows both inherit the access control list of `%LOCALAPPDATA%`, which grants the user, the
+//! system and administrators only.
 //!
 //! A log directory or current file that is a symbolic link (or, on Windows, a junction) is
 //! refused, so that a link planted there cannot send the log into another file. The check comes
 //! just before the directory or file is opened; a link created in the instant between the check
 //! and the open is still followed. That race needs someone able to write into the user's own
 //! log directory, who could change the log anyway.
+//!
+//! A current file with more than one name (a hard link to another file) is refused too, on Unix,
+//! where the link count is read from the opened file before anything is written to it. Safe Rust
+//! cannot read the link count on Windows (`MetadataExt::number_of_links` is not stable), so there
+//! a hard link planted as `firecraft.log` is followed: someone able to create one in the user's
+//! own `%LOCALAPPDATA%` can already change the user's files.
 //!
 //! [`RotatingFileSink::write`] hands the entry to the writer thread through a bounded queue and
 //! returns at once. When the queue is full, or the disk refuses a write, entries are dropped and
@@ -44,7 +58,7 @@ use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use firecraft_model::{Category, Error, error_code};
+use firecraft_model::{Category, Error, Level, Record, error_code, text};
 use firecraft_ports::{LogEntry, LogSink};
 
 /// How many files are kept and how large each may grow.
@@ -100,6 +114,9 @@ pub struct RotatingFiles {
     current_size: u64,
     /// Lines to write before a rotation is tried again after one failed; 0 when it may be.
     retry_in: u64,
+    /// Lines dropped since the current file reached twice the size limit, to be reported once
+    /// a rotation succeeds.
+    held_back: u64,
 }
 
 impl RotatingFiles {
@@ -107,51 +124,80 @@ impl RotatingFiles {
     ///
     /// # Errors
     ///
-    /// When the directory cannot be created, the file cannot be opened, or either is a
-    /// symbolic link.
+    /// When the directory cannot be created or made private, the file cannot be opened or made
+    /// private, either is a symbolic link, or the file has another name (see the module
+    /// documentation).
     pub fn open(dir: &Path, policy: RotationPolicy) -> io::Result<Self> {
         create_private_dir(dir)?;
-        refuse_link(dir)?;
         let mut files = Self {
             dir: dir.to_path_buf(),
             policy,
             current: None,
             current_size: 0,
             retry_in: 0,
+            held_back: 0,
         };
         files.reopen()?;
         Ok(files)
     }
 
     fn reopen(&mut self) -> io::Result<()> {
-        let path = self.dir.join(CURRENT_FILE);
-        refuse_link(&path)?;
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        private_file(&mut options);
-        let file = options.open(path)?;
+        let file = open_current(&self.dir, false)?;
         self.current_size = file.metadata()?.len();
         self.current = Some(file);
         Ok(())
     }
 
     /// Appends `line` and a line break, rotating first if the current file would pass the size
-    /// limit.
+    /// limit. A note of lines dropped earlier has no time of its own here; [`Self::write_entry`]
+    /// stamps it with the entry's.
     ///
     /// # Errors
     ///
-    /// When rotating or writing fails. The next call tries again from a freshly opened file.
+    /// When rotating or writing fails, or when the line is dropped because the current file has
+    /// reached twice the size limit and cannot rotate (see the module documentation). The next
+    /// call tries again from a freshly opened file.
     pub fn write_line(&mut self, line: &str) -> io::Result<()> {
-        let length = u64::try_from(line.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(1);
+        self.write_with_note(line, |count| format!("WARN {DROPPED_NOTE} count={count}"))
+    }
+
+    /// Appends `entry` as one line, as [`Self::write_line`] does; a note of lines dropped earlier
+    /// is an entry of its own, at the same time.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::write_line`].
+    pub fn write_entry(&mut self, entry: &LogEntry) -> io::Result<()> {
+        self.write_with_note(&entry.to_string(), |count| {
+            LogEntry {
+                time: entry.time,
+                record: Record::new(
+                    Level::Warn,
+                    text!("log lines dropped while the log could not rotate"),
+                )
+                .with_fact(text!("count"), count),
+            }
+            .to_string()
+        })
+    }
+
+    /// How many lines are waiting to be reported as dropped.
+    #[must_use]
+    pub const fn held_back(&self) -> u64 {
+        self.held_back
+    }
+
+    fn write_with_note(&mut self, line: &str, note: impl FnOnce(u64) -> String) -> io::Result<()> {
+        let length = line_length(line);
+        let mut rotated = false;
         if self.current_size > 0
             && self.current_size.saturating_add(length) > self.policy.max_file_bytes
         {
             if self.retry_in == 0 {
                 // A rotation that fails loses nothing; the line goes to the current file.
-                if self.rotate().is_err() {
-                    self.retry_in = ROTATION_RETRY_LINES;
+                match self.rotate() {
+                    Ok(()) => rotated = true,
+                    Err(_) => self.retry_in = ROTATION_RETRY_LINES,
                 }
             } else {
                 self.retry_in = self.retry_in.saturating_sub(1);
@@ -160,6 +206,23 @@ impl RotatingFiles {
         if self.current.is_none() {
             self.reopen()?;
         }
+        // Rotation is failing: the current file may outgrow its limit, but only so far.
+        let cap = self.policy.max_file_bytes.saturating_mul(2);
+        if !rotated && self.current_size > 0 && self.current_size.saturating_add(length) > cap {
+            self.held_back = self.held_back.saturating_add(1);
+            return Err(io::Error::other(
+                "the log file is full and cannot rotate; the line is dropped",
+            ));
+        }
+        if rotated && self.held_back > 0 {
+            let note = note(self.held_back);
+            self.append(&note)?;
+            self.held_back = 0;
+        }
+        self.append(line)
+    }
+
+    fn append(&mut self, line: &str) -> io::Result<()> {
         let Some(file) = self.current.as_mut() else {
             return Err(io::Error::other("the log file is not open"));
         };
@@ -171,7 +234,7 @@ impl RotatingFiles {
             self.current = None;
             return Err(error);
         }
-        self.current_size = self.current_size.saturating_add(length);
+        self.current_size = self.current_size.saturating_add(line_length(line));
         Ok(())
     }
 
@@ -189,15 +252,10 @@ impl RotatingFiles {
         shifted.and(reopened)
     }
 
-    /// With one file only, the current file is the oldest: it is emptied.
+    /// With one file only, the current file is the oldest: it is emptied, once it is known not
+    /// to be another file's second name.
     fn start_over(&self) -> io::Result<()> {
-        let path = self.dir.join(CURRENT_FILE);
-        refuse_link(&path)?;
-        OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(path)
-            .map(drop)
+        open_current(&self.dir, true)?.set_len(0)
     }
 
     fn shift(&self) -> io::Result<()> {
@@ -222,6 +280,38 @@ fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
+/// A line's size in the file, its line break included.
+fn line_length(line: &str) -> u64 {
+    u64::try_from(line.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(1)
+}
+
+/// The message of the line that reports dropped lines.
+const DROPPED_NOTE: &str = "log lines dropped while the log could not rotate";
+
+/// Opens the current file of `dir`, for appending or (`truncating`) for writing from the start,
+/// creating it if needed, after the checks of the module documentation: not a symbolic link,
+/// not a second name of another file (Unix), and on Unix readable by the user only.
+fn open_current(dir: &Path, truncating: bool) -> io::Result<File> {
+    let path = dir.join(CURRENT_FILE);
+    refuse_link(&path)?;
+    let mut options = OpenOptions::new();
+    options.create(true);
+    if truncating {
+        // Emptied by the caller with `set_len`, only after the checks below.
+        options.write(true);
+    } else {
+        options.append(true);
+    }
+    private_file(&mut options);
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    refuse_hard_link(&metadata)?;
+    make_private(&file, &metadata, 0o600)?;
+    Ok(file)
+}
+
 /// Refuses `path` if it is a symbolic link (or a junction on Windows).
 fn refuse_link(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
@@ -233,13 +323,53 @@ fn refuse_link(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Creates `dir` and its parents; on Unix with mode `0700`.
+/// On Unix, refuses a file with more than one name, read from the opened file itself so that
+/// nothing can be swapped in between. Windows: see the module documentation.
+fn refuse_hard_link(metadata: &fs::Metadata) -> io::Result<()> {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(metadata) > 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the log file has another name",
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = metadata;
+    Ok(())
+}
+
+/// On Unix, narrows the mode of the opened `file` to `mode` if it grants anyone but the user
+/// anything. Fails, and so refuses the file, for a file the user does not own.
+fn make_private(file: &File, metadata: &fs::Metadata, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (file, metadata, mode);
+    Ok(())
+}
+
+/// Creates `dir` and its parents; on Unix with mode `0700`, and narrows an existing `dir` to
+/// `0700` if it grants anyone but the user anything.
 fn create_private_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)
+    builder.create(dir)?;
+    refuse_link(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
 }
 
 /// On Unix, a file the options create gets mode `0600`.
@@ -295,7 +425,7 @@ impl RotatingFileSink {
     }
 
     /// How many entries were lost: refused because the queue was full, or not written because
-    /// the disk refused them.
+    /// the disk refused them or the current file was full and could not rotate.
     #[must_use]
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
@@ -329,7 +459,7 @@ fn write_until_closed(
     dropped: &AtomicU64,
 ) {
     while let Ok(entry) = receiver.recv() {
-        if files.write_line(&entry.to_string()).is_err() {
+        if files.write_entry(&entry).is_err() {
             dropped.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -640,7 +770,9 @@ mod tests {
                     .share_mode(SHARE_READ_WRITE)
                     .open(temp.0.join(file_name(held)))
                     .unwrap();
-                fill(&mut files, 'x', 6);
+                // Three lines fill the current file to twice its limit, which is as far as it
+                // may grow while it cannot rotate.
+                fill(&mut files, 'x', 3);
                 let during = all_lines(&temp.0, 6);
                 for line in &before {
                     assert!(
@@ -648,7 +780,7 @@ mod tests {
                         "held {held}: lost {line}: {during:?}"
                     );
                 }
-                for n in 0..6 {
+                for n in 0..3 {
                     let line = format!("x{n:03}");
                     assert!(during.contains(&line), "held {held}: {line} not written");
                 }
@@ -656,19 +788,44 @@ mod tests {
                 assert!(read(&temp.0, 0).unwrap().len() > 10);
                 drop(reader);
                 // After the retry interval the files rotate again and keep the limit.
-                fill(
-                    &mut files,
-                    'y',
-                    usize::try_from(ROTATION_RETRY_LINES)
-                        .unwrap()
-                        .checked_add(4)
-                        .unwrap(),
-                );
+                // Lines are dropped until then, since the current file is at twice its limit.
+                for n in 0..ROTATION_RETRY_LINES.checked_add(4).unwrap() {
+                    let _ = files.write_line(&format!("y{n:03}"));
+                }
                 assert!(read(&temp.0, 0).unwrap().len() <= 10);
                 assert!(read(&temp.0, 4).is_some() && read(&temp.0, 5).is_none());
                 assert!(!temp.0.join(super::DOOMED_FILE).exists());
             }
         }
+    }
+
+    /// Makes `link` a link to the directory `target` that needs no privilege: a symbolic link on
+    /// Unix, a junction on Windows (which `mklink /J` makes for any user).
+    fn link_directory(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            let made = std::process::Command::new("cmd")
+                .arg("/C")
+                .arg("mklink")
+                .arg("/J")
+                .arg(link)
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    /// Makes `link` a symbolic link to the file `target`, if this user may: always on Unix, on
+    /// Windows only for administrators and in developer mode.
+    fn link_file(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(target, link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(target, link);
+        made.is_ok()
     }
 
     #[test]
@@ -677,31 +834,60 @@ mod tests {
         let temp = TempDir::new("link");
         let target = temp.0.join("elsewhere");
         fs::create_dir_all(&target).unwrap();
-        fs::write(target.join("victim.txt"), b"keep").unwrap();
+        let victim = target.join("victim.txt");
+        fs::write(&victim, b"keep").unwrap();
+
+        // The directory, through a link any user can make on each system.
         let logs = temp.0.join("logs");
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&target, &logs);
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(&target, &logs);
-        // Windows lets only administrators and developer mode create links: without that,
-        // nobody else could have planted one either, and there is nothing to test.
-        if linked.is_err() {
-            return;
-        }
+        link_directory(&target, &logs);
+        assert!(
+            fs::symlink_metadata(&logs)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert!(RotatingFiles::open(&logs, RotationPolicy::default()).is_err());
+        assert!(
+            !target.join(super::CURRENT_FILE).exists(),
+            "nothing written there"
+        );
+
+        // The current file as a symbolic link, where this user may make one.
         let real = temp.0.join("real");
         fs::create_dir_all(&real).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(target.join("victim.txt"), real.join(super::CURRENT_FILE))
-            .unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(
-            target.join("victim.txt"),
-            real.join(super::CURRENT_FILE),
+        if link_file(&victim, &real.join(super::CURRENT_FILE)) {
+            assert!(RotatingFiles::open(&real, RotationPolicy::default()).is_err());
+        }
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+
+        // The current file as a hard link, which needs no privilege anywhere. Refused where the
+        // link count can be read (Unix); safe Rust cannot read it on Windows (see the module).
+        let hard = temp.0.join("hard");
+        fs::create_dir_all(&hard).unwrap();
+        fs::hard_link(&victim, hard.join(super::CURRENT_FILE)).unwrap();
+        let opened = RotatingFiles::open(&hard, RotationPolicy::default());
+        if cfg!(unix) {
+            assert!(opened.is_err());
+        }
+        drop(opened);
+        // With one file only, a rotation empties the current file: never through another name.
+        let single = temp.0.join("single");
+        let mut files = RotatingFiles::open(
+            &single,
+            RotationPolicy {
+                max_file_bytes: 6,
+                max_files: 1,
+            },
         )
         .unwrap();
-        assert!(RotatingFiles::open(&real, RotationPolicy::default()).is_err());
-        assert_eq!(fs::read(target.join("victim.txt")).unwrap(), b"keep");
+        files.write_line("aaaa").unwrap();
+        let current = single.join(super::CURRENT_FILE);
+        if cfg!(unix) {
+            fs::remove_file(&current).unwrap();
+            fs::hard_link(&victim, &current).unwrap();
+            assert!(files.write_line("bbbb").is_err());
+        }
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
     }
 
     /// Windows has no mode bits: there the profile's own access list decides (see the module).
@@ -712,13 +898,133 @@ mod tests {
         let dir = temp.0.join("logs");
         let mut files = RotatingFiles::open(&dir, RotationPolicy::default()).unwrap();
         files.write_line("a").unwrap();
+        drop(files);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            let current = dir.join(super::CURRENT_FILE);
             assert_eq!(mode(&dir), 0o700);
-            assert_eq!(mode(&dir.join(super::CURRENT_FILE)), 0o600);
+            assert_eq!(mode(&current), 0o600);
+            // A directory and a file left readable by others, by an older build, say, are
+            // narrowed when the log is opened.
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&current, fs::Permissions::from_mode(0o644)).unwrap();
+            let mut files = RotatingFiles::open(&dir, RotationPolicy::default()).unwrap();
+            files.write_line("b").unwrap();
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&current), 0o600);
         }
+        assert!(read(&dir, 0).unwrap().starts_with("a\n"));
+    }
+
+    #[test]
+    fn a_log_that_cannot_rotate_stops_at_twice_the_limit_and_reports_what_it_dropped() {
+        covers!("ARC-080", "ARC-004");
+        let temp = TempDir::new("stuck");
+        let policy = RotationPolicy {
+            max_file_bytes: 10,
+            max_files: 3,
+        };
+        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        // Every generation full: the next rotation must move the oldest aside first.
+        fill(&mut files, 'a', 6);
+        assert!(read(&temp.0, 2).is_some());
+        // A non-empty directory where the oldest generation would be moved aside makes every
+        // rotation fail, on every system, as a file held open does on Windows.
+        let blocker = temp.0.join(super::DOOMED_FILE);
+        fs::create_dir_all(&blocker).unwrap();
+        fs::write(blocker.join("held"), b"x").unwrap();
+        let mut dropped = 0_u64;
+        for n in 0..50 {
+            if files.write_line(&format!("b{n:03}")).is_err() {
+                dropped = dropped.saturating_add(1);
+            }
+        }
+        // The current file grew past its limit, but not past twice it; the rest was counted.
+        let current = read(&temp.0, 0).unwrap();
+        assert_eq!(current, "a004\na005\nb000\nb001\n");
+        assert_eq!(dropped, 48);
+        assert_eq!(files.held_back(), 48);
+        let total: usize = (0..3)
+            .filter_map(|generation| read(&temp.0, generation))
+            .map(|text| text.len())
+            .sum();
+        assert!(total <= 4 * 10, "{total} bytes on disk");
+
+        // Once nothing blocks it, rotation is tried again after the retry interval, not on the
+        // next write: these lines are still dropped.
+        fs::remove_dir_all(&blocker).unwrap();
+        for n in 0..10 {
+            assert!(files.write_line(&format!("c{n:03}")).is_err());
+        }
+        assert_eq!(read(&temp.0, 0).unwrap(), current, "not rotated yet");
+        // Counted from the write after the rotation that failed: `b001` onwards.
+        let mut writes = 49_u64.saturating_add(10);
+        while files.held_back() > 0 {
+            let _ = files.write_line("d000");
+            writes = writes.saturating_add(1);
+            assert!(
+                writes <= ROTATION_RETRY_LINES.saturating_add(1),
+                "never rotated"
+            );
+        }
+        // Exactly `ROTATION_RETRY_LINES` lines after the failed attempt, the next one rotates.
+        assert_eq!(writes, ROTATION_RETRY_LINES.saturating_add(1));
+        // The first lines after the rotation: how many were dropped, then the line itself.
+        let lost = writes.saturating_sub(2);
+        assert_eq!(
+            read(&temp.0, 0).unwrap(),
+            format!("WARN log lines dropped while the log could not rotate count={lost}\nd000\n")
+        );
+        assert_eq!(read(&temp.0, 1).unwrap(), current, "nothing older was lost");
+        assert!(!temp.0.join(super::DOOMED_FILE).exists());
+    }
+
+    #[test]
+    fn the_note_of_dropped_lines_is_an_entry_with_the_time_of_the_next_one() {
+        covers!("ARC-080", "ARC-081");
+        let temp = TempDir::new("note");
+        let policy = RotationPolicy {
+            max_file_bytes: 60,
+            max_files: 2,
+        };
+        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let entry = |millis: i64| firecraft_ports::LogEntry {
+            time: UtcTime::from_millis_since_epoch(millis),
+            record: Record::new(Level::Info, text!("tick")),
+        };
+        // Each entry takes 30 bytes: two fill a file, and two generations exist.
+        for millis in 0..4 {
+            files.write_entry(&entry(millis)).unwrap();
+        }
+        let blocker = temp.0.join(super::DOOMED_FILE);
+        fs::create_dir_all(&blocker).unwrap();
+        fs::write(blocker.join("held"), b"x").unwrap();
+        for millis in 4..24 {
+            let _ = files.write_entry(&entry(millis));
+        }
+        assert!(files.held_back() > 0);
+        fs::remove_dir_all(&blocker).unwrap();
+        let mut millis = 1_000_i64;
+        let mut lost = files.held_back();
+        loop {
+            let written = files.write_entry(&entry(millis)).is_ok();
+            if written {
+                break;
+            }
+            lost = lost.saturating_add(1);
+            millis = millis.saturating_add(1);
+            assert!(millis < 2_000, "never rotated");
+        }
+        let time = UtcTime::from_millis_since_epoch(millis).to_string();
+        assert_eq!(
+            read(&temp.0, 0).unwrap(),
+            format!(
+                "{time} WARN log lines dropped while the log could not rotate count={lost}\n\
+                 {time} INFO tick\n"
+            )
+        );
     }
 
     #[test]

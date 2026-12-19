@@ -96,8 +96,12 @@ impl Context {
     ///
     /// `Internal` with code `command.partial.not_serializable` if `value` cannot be turned into
     /// JSON, and `Cancelled` with code [`CANCELLED`](crate::CANCELLED) once the invocation is
-    /// cancelled. When the handle has been dropped, the value is discarded and the future
-    /// resolves at once with `Ok`, since nobody can read it.
+    /// cancelled; a command that returns that error ends as cancelled. When the handle has been
+    /// dropped, the value is discarded and the future resolves at once with `Ok`, since nobody
+    /// can read it.
+    ///
+    /// Several of these futures may wait at once, from clones of the context; each is woken
+    /// when room appears (see the [`invocation` module](crate::Invocation)).
     pub fn partial_result<T: Serialize + ?Sized>(&self, value: &T) -> PartialResult {
         let value = serde_json::to_value(value).map(Some).map_err(|_| {
             Some(Error::new(
@@ -108,6 +112,7 @@ impl Context {
         PartialResult {
             events: Arc::clone(&self.events),
             value,
+            waiter: None,
         }
     }
 

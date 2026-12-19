@@ -20,7 +20,7 @@ pub use command::{
     Undo,
 };
 pub use error::{Category, DeclaredName, Error, ErrorCode, Fact, FactValue, Retry};
-pub use literal::{Literal, StaticText};
+pub use literal::{Literal, StaticText, must_escape};
 pub use log::{Level, Record, SourceLocation};
 pub use secret::SecretBytes;
 pub use time::{CivilDate, CivilDateTime, MonotonicTime, UtcTime};

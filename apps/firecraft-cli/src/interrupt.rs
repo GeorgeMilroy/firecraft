@@ -1,11 +1,18 @@
-//! Ctrl+C: the first asks the running command to cancel; the second ends the process at once.
+//! Ctrl+C: while a command runs, the first asks it to cancel and the second ends the process at
+//! once; before a command runs, the first ends the process at once. Either way the exit code is
+//! the cancelled one, 130, on every platform.
 //!
 //! The command runs on a current-thread runtime, which a command that never yields would keep
 //! to itself. So Ctrl+C is watched on a thread of its own, with a small runtime of its own for
-//! the signal: whatever the command does, the second Ctrl+C is seen and ends the process with
-//! the cancelled exit code.
+//! the signal: whatever the command does, the interrupt is seen.
+//!
+//! The watcher is started, and its handler installed, before the CLI reads anything that can
+//! wait: [`start`] returns only once the handler is in place. Otherwise Ctrl+C while the
+//! parameters are read from a terminal (`--params-file -`) would have its default effect, which
+//! on Windows ends the process with a code of the system's own rather than 130.
 
 use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use firecraft_engine::{CANCELLED, Canceller};
 use firecraft_model::{Category, Error};
@@ -15,29 +22,130 @@ use crate::{exit, output};
 /// What the watcher does about one interrupt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Ask the command to stop.
+    /// Ask the running command to stop, or end the process if none runs yet.
     Cancel,
     /// End the process now.
     Exit,
 }
 
-/// Waits for interrupts with `next`, which resolves to `false` when no more can be received,
-/// and calls `act` for each: [`Action::Cancel`] for the first, [`Action::Exit`] for the second.
-pub async fn on_interrupts<F: Future<Output = bool>>(
-    mut next: impl FnMut() -> F,
-    mut act: impl FnMut(Action),
-) {
+/// A source of interrupts.
+pub trait Interrupts {
+    /// Waits for the next interrupt; `false` when no more can be received.
+    fn next(&mut self) -> impl Future<Output = bool> + '_;
+}
+
+/// Waits for interrupts from `interrupts` and calls `act` for each: [`Action::Cancel`] for the
+/// first, [`Action::Exit`] for the second.
+pub async fn on_interrupts(interrupts: &mut impl Interrupts, mut act: impl FnMut(Action)) {
     for action in [Action::Cancel, Action::Exit] {
-        if !next().await {
+        if !interrupts.next().await {
             return;
         }
         act(action);
     }
 }
 
-/// Starts the watcher thread for `canceller`. If the thread or its runtime cannot be started,
-/// Ctrl+C keeps its default effect, which ends the process.
-pub fn watch(canceller: Canceller) {
+/// The operating system's interrupt: SIGINT on Unix, Ctrl+C or Ctrl+Break on Windows. Its
+/// handler is installed when it is made, so an interrupt that comes afterwards is never lost.
+pub struct SystemInterrupts {
+    #[cfg(unix)]
+    signal: tokio::signal::unix::Signal,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+    #[cfg(windows)]
+    ctrl_break: tokio::signal::windows::CtrlBreak,
+}
+
+impl SystemInterrupts {
+    /// Installs the handler. Must be called inside a Tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// When the system refuses the handler; the interrupt then keeps its default effect.
+    pub fn listen() -> std::io::Result<Self> {
+        Ok(Self {
+            #[cfg(unix)]
+            signal: tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?,
+            #[cfg(windows)]
+            ctrl_c: tokio::signal::windows::ctrl_c()?,
+            #[cfg(windows)]
+            ctrl_break: tokio::signal::windows::ctrl_break()?,
+        })
+    }
+}
+
+impl Interrupts for SystemInterrupts {
+    async fn next(&mut self) -> bool {
+        #[cfg(unix)]
+        {
+            self.signal.recv().await.is_some()
+        }
+        #[cfg(windows)]
+        {
+            let mut ctrl_c = std::pin::pin!(self.ctrl_c.recv());
+            let mut ctrl_break = std::pin::pin!(self.ctrl_break.recv());
+            std::future::poll_fn(|context| {
+                use std::task::Poll;
+                match (
+                    ctrl_c.as_mut().poll(context),
+                    ctrl_break.as_mut().poll(context),
+                ) {
+                    (Poll::Ready(got), _) | (_, Poll::Ready(got)) => Poll::Ready(got.is_some()),
+                    _ => Poll::Pending,
+                }
+            })
+            .await
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            false
+        }
+    }
+}
+
+/// The running watcher: give it the command's [`Canceller`] once there is one.
+#[derive(Clone, Default)]
+pub struct Watcher {
+    canceller: Arc<Mutex<Option<Canceller>>>,
+}
+
+impl Watcher {
+    /// From now on, the first interrupt cancels through `canceller` instead of ending the
+    /// process.
+    pub fn watch(&self, canceller: Canceller) {
+        *self
+            .canceller
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(canceller);
+    }
+
+    /// What one interrupt does: cancel the command if one runs, else end the process.
+    pub fn act(&self, action: Action, exit: impl FnOnce()) {
+        let canceller = self
+            .canceller
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        match (action, canceller) {
+            (Action::Cancel, Some(canceller)) => canceller.cancel(),
+            (Action::Cancel, None) | (Action::Exit, _) => exit(),
+        }
+    }
+}
+
+/// Ends the process as an interrupt does: the cancellation error, then exit code 130.
+fn exit_interrupted() {
+    output::err_error(&Error::new(Category::Cancelled, CANCELLED));
+    std::process::exit(i32::from(exit::CANCELLED));
+}
+
+/// Starts the watcher thread and returns once its handler is installed. If the thread, its
+/// runtime or the handler cannot be had, Ctrl+C keeps its default effect, which ends the
+/// process.
+pub fn start() -> Watcher {
+    let watcher = Watcher::default();
+    let (ready, installed) = std::sync::mpsc::sync_channel::<()>(1);
+    let shared = watcher.clone();
     let started = std::thread::Builder::new()
         .name(String::from("firecraft-ctrl-c"))
         .spawn(move || {
@@ -47,34 +155,57 @@ pub fn watch(canceller: Canceller) {
             else {
                 return;
             };
-            runtime.block_on(on_interrupts(
-                || async { tokio::signal::ctrl_c().await.is_ok() },
-                |action| match action {
-                    Action::Cancel => canceller.cancel(),
-                    Action::Exit => {
-                        output::err_error(&Error::new(Category::Cancelled, CANCELLED));
-                        std::process::exit(i32::from(exit::CANCELLED));
-                    }
-                },
-            ));
+            runtime.block_on(async {
+                let listening = SystemInterrupts::listen();
+                // The handler is in place (or will not be): the CLI may go on.
+                let _ = ready.send(());
+                if let Ok(mut interrupts) = listening {
+                    on_interrupts(&mut interrupts, |action| {
+                        shared.act(action, exit_interrupted);
+                    })
+                    .await;
+                }
+            });
         });
-    // Detached: it ends with the process.
-    drop(started);
+    if started.is_ok() {
+        // Fails at once if the thread ended without sending, so this never waits for long.
+        let _ = installed.recv();
+    }
+    // The thread is detached: it ends with the process.
+    watcher
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
-    use std::sync::{Arc, Mutex};
+    use std::future::Future;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::{Duration, Instant};
 
     use firecraft_testkit::covers;
 
-    use super::{Action, on_interrupts};
+    use super::{Action, Interrupts, SystemInterrupts, on_interrupts};
+
+    /// Interrupts from a list, then none.
+    struct Listed(std::vec::IntoIter<bool>);
+
+    impl Interrupts for Listed {
+        fn next(&mut self) -> impl Future<Output = bool> + '_ {
+            std::future::ready(self.0.next().unwrap_or(false))
+        }
+    }
+
+    /// Interrupts sent through a channel, for the platform where no safe code can raise one.
+    struct Sent(mpsc::Receiver<()>);
+
+    impl Interrupts for Sent {
+        fn next(&mut self) -> impl Future<Output = bool> + '_ {
+            std::future::ready(self.0.recv().is_ok())
+        }
+    }
 
     /// Runs `future` to the end on this thread, sleeping until woken.
-    fn park_on<F: std::future::Future>(future: F) -> F::Output {
+    fn park_on<F: Future>(future: F) -> F::Output {
         struct Unpark(std::thread::Thread);
         impl std::task::Wake for Unpark {
             fn wake(self: Arc<Self>) {
@@ -95,20 +226,53 @@ mod tests {
     #[test]
     fn the_first_interrupt_cancels_and_the_second_exits() {
         covers!("ARC-035");
-        let mut interrupts = [true, true, true].into_iter();
         let mut actions = Vec::new();
-        park_on(on_interrupts(
-            || std::future::ready(interrupts.next().unwrap_or(false)),
-            |action| actions.push(action),
-        ));
+        let mut three = Listed(vec![true, true, true].into_iter());
+        park_on(on_interrupts(&mut three, |action| actions.push(action)));
         assert_eq!(actions, [Action::Cancel, Action::Exit]);
         // When signals cannot be received, nothing happens.
         let mut actions = Vec::new();
         park_on(on_interrupts(
-            || std::future::ready(false),
-            |action| actions.push(action),
+            &mut Listed(Vec::new().into_iter()),
+            |action| {
+                actions.push(action);
+            },
         ));
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn an_interrupt_before_any_command_ends_the_process_and_one_during_a_command_cancels_it() {
+        covers!("ARC-035");
+        let watcher = super::Watcher::default();
+        let exits = AtomicUsize::new(0);
+        let exit = || {
+            exits.fetch_add(1, Ordering::SeqCst);
+        };
+        // While the parameters are read there is nothing to cancel: the process ends.
+        watcher.act(Action::Cancel, exit);
+        assert_eq!(exits.load(Ordering::SeqCst), 1);
+        // Once a command runs, the first interrupt only cancels it.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut invocation = {
+            let _inside = runtime.enter();
+            let sink = Arc::new(firecraft_ports::RingBufferSink::default());
+            let engine = crate::engine(sink).unwrap();
+            engine.invoke("app.info", &serde_json::json!({}))
+        };
+        watcher.watch(invocation.canceller());
+        watcher.act(Action::Cancel, exit);
+        assert_eq!(exits.load(Ordering::SeqCst), 1, "no exit for the first");
+        let outcome = runtime.block_on(invocation.outcome());
+        assert_eq!(
+            outcome.unwrap_err().code(),
+            firecraft_engine::CANCELLED,
+            "the command was asked to stop"
+        );
+        watcher.act(Action::Exit, exit);
+        assert_eq!(exits.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -116,30 +280,73 @@ mod tests {
         // The command's thread spins without yielding, as a command that never awaits would
         // keep a current-thread runtime. The watcher, on its own thread, still sees both
         // interrupts; its "exit" is recorded here instead of ending the test process.
+        //
+        // On Unix the interrupts are real SIGINTs, sent to this process with `kill` and caught
+        // by the same handler the CLI installs. On Windows no safe code can raise a console
+        // Ctrl+C (that takes `GenerateConsoleCtrlEvent`, through `unsafe`), so they come
+        // through a channel there.
         covers!("ARC-035");
-        let (send, receive) = mpsc::channel::<()>();
-        let receive = Mutex::new(receive);
         let exited = Arc::new(AtomicBool::new(false));
         let cancelled = Arc::new(AtomicBool::new(false));
         let (exit_flag, cancel_flag) = (Arc::clone(&exited), Arc::clone(&cancelled));
+        let (ready, listening) = mpsc::channel::<bool>();
+        let (send, receive) = mpsc::channel::<()>();
+        let receive = Mutex::new(Some(receive));
         let watcher = std::thread::spawn(move || {
-            park_on(on_interrupts(
-                || std::future::ready(receive.lock().unwrap().recv().is_ok()),
-                |action| match action {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let act = |action| match action {
                     Action::Cancel => cancel_flag.store(true, Ordering::SeqCst),
                     Action::Exit => exit_flag.store(true, Ordering::SeqCst),
-                },
-            ));
+                };
+                if cfg!(unix) {
+                    let mut interrupts = SystemInterrupts::listen().unwrap();
+                    ready.send(true).unwrap();
+                    on_interrupts(&mut interrupts, act).await;
+                } else {
+                    ready.send(false).unwrap();
+                    let channel = receive.lock().unwrap().take().unwrap();
+                    on_interrupts(&mut Sent(channel), act).await;
+                }
+            });
         });
-        send.send(()).unwrap();
-        send.send(()).unwrap();
+        let real = listening.recv().unwrap();
+        let interrupt = || {
+            if real {
+                let status = std::process::Command::new("kill")
+                    .args(["-INT", &std::process::id().to_string()])
+                    .status()
+                    .unwrap();
+                assert!(status.success());
+            } else {
+                send.send(()).unwrap();
+            }
+        };
         let deadline = Instant::now().checked_add(Duration::from_secs(10)).unwrap();
+        interrupt();
         // The spinning "command": no await, no yield, only a check of the outcome.
-        while !exited.load(Ordering::SeqCst) {
-            assert!(Instant::now() < deadline, "the watcher never acted");
+        while !cancelled.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "the first interrupt was not seen"
+            );
             std::hint::spin_loop();
         }
-        assert!(cancelled.load(Ordering::SeqCst));
+        assert!(
+            !exited.load(Ordering::SeqCst),
+            "the first interrupt only cancels"
+        );
+        interrupt();
+        while !exited.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < deadline,
+                "the second interrupt was not seen"
+            );
+            std::hint::spin_loop();
+        }
         watcher.join().unwrap();
     }
 }

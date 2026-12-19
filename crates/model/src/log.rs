@@ -103,8 +103,9 @@ impl fmt::Display for Level {
 /// Where in the source something happened: a file, a line and a column, taken from a
 /// [`std::panic::Location`], which only the compiler creates, so it cannot carry run-time data.
 ///
-/// A file outside the workspace (a dependency, built from the registry) is shortened to the path
-/// from its crate's directory, so that no folder of the build machine is recorded (SEC-089).
+/// The file keeps no folder of the machine that built the program (SEC-043, SEC-089): a file of
+/// the workspace keeps its path from the workspace, a file of a crate from a registry or of the
+/// standard library its path from that crate's folder, and any other file its name alone.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SourceLocation {
     file: String,
@@ -123,7 +124,7 @@ impl SourceLocation {
         }
     }
 
-    /// The file, relative to the workspace or to its crate's directory.
+    /// The file: relative to the workspace or to its crate's directory, or its name alone.
     #[must_use]
     pub fn file(&self) -> &str {
         &self.file
@@ -149,20 +150,103 @@ impl fmt::Display for SourceLocation {
     }
 }
 
-/// A relative path as it is; an absolute one from the directory above its last `src` folder,
-/// which is the crate's own directory for a dependency. Separators become `/`.
+/// The part of `file` that names no folder of the machine that built the program (SEC-043),
+/// with `/` as the separator. Only a path that is recognisably inside a crate keeps more than
+/// its file name:
+///
+/// - a relative path without `.` or `..` steps: the compiler gives the files of the workspace's
+///   own crates relative to the workspace, so every folder in it is a folder of the repository;
+/// - a file of a crate from a registry, `…/registry/src/<index>/<name>-<version>/<path>`, keeps
+///   `<name>-<version>/<path>`;
+/// - a file of the standard library, `/rustc/<commit>/library/<crate>/<path>`, keeps
+///   `<crate>/<path>`.
+///
+/// Anything else, whatever it looks like (generated code under `target`, a path dependency, a
+/// `src` folder in a user's home), keeps its file name alone: the rule never guesses where a
+/// crate starts.
 fn shorten(file: &str) -> String {
     let unified = file.replace('\\', "/");
-    let absolute = unified.starts_with('/') || unified.as_bytes().get(1) == Some(&b':');
-    if !absolute {
-        return unified;
-    }
     let parts: Vec<&str> = unified.split('/').filter(|part| !part.is_empty()).collect();
-    let start = parts
-        .iter()
-        .rposition(|part| *part == "src")
-        .map_or(parts.len().saturating_sub(1), |src| src.saturating_sub(1));
-    parts.get(start..).unwrap_or_default().join("/")
+    let file_name = || parts.last().copied().unwrap_or_default().to_owned();
+    let plain = |steps: &[&str]| {
+        !steps.is_empty()
+            && steps
+                .iter()
+                .all(|step| *step != "." && *step != ".." && !step.contains(':'))
+    };
+    let absolute = unified.starts_with('/') || unified.contains(':');
+    if !absolute && plain(&parts) {
+        return parts.join("/");
+    }
+    // `…/registry/src/<index>/<name>-<version>/<path>`, the last such place in the path.
+    let registry = (0..parts.len()).rev().find_map(|start| {
+        let (Some(&"registry"), Some(&"src"), Some(_index), Some(krate)) = (
+            parts.get(start),
+            parts.get(start.saturating_add(1)),
+            parts.get(start.saturating_add(2)),
+            parts.get(start.saturating_add(3)),
+        ) else {
+            return None;
+        };
+        let inside = parts.get(start.saturating_add(4)..)?;
+        (is_released_crate(krate) && plain(inside)).then(|| start.saturating_add(3))
+    });
+    // `/rustc/<commit>/library/<crate>/<path>`, from the start of the path only.
+    let library = match parts.as_slice() {
+        ["rustc", commit, "library", krate, inside @ ..]
+            if unified.starts_with("/rustc/")
+                && commit.len() >= 7
+                && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && !krate.is_empty()
+                && krate
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                && plain(inside) =>
+        {
+            Some(3)
+        }
+        _ => None,
+    };
+    match registry.or(library).and_then(|start| parts.get(start..)) {
+        Some(inside) => inside.join("/"),
+        None => file_name(),
+    }
+}
+
+/// Whether `folder` is named as a registry names a downloaded crate: `<name>-<version>`, with a
+/// name of letters, digits, `-` and `_`, and a version that starts `<major>.<minor>.<patch>`.
+fn is_released_crate(folder: &str) -> bool {
+    folder.match_indices('-').any(|(dash, _)| {
+        let (Some(name), Some(version)) =
+            (folder.get(..dash), folder.get(dash.saturating_add(1)..))
+        else {
+            return false;
+        };
+        let name_ok = !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        let mut numbers = version.splitn(3, '.');
+        let digits = |part: Option<&str>| {
+            part.is_some_and(|part| {
+                !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        };
+        let patch_ok = numbers.clone().nth(2).is_some_and(|patch| {
+            let number_end = patch
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(patch.len());
+            number_end > 0
+                && patch.get(number_end..).is_some_and(|rest| {
+                    rest.is_empty()
+                        || ((rest.starts_with('-') || rest.starts_with('+'))
+                            && rest.bytes().all(|byte| {
+                                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'+' | b'.')
+                            }))
+                })
+        });
+        name_ok && digits(numbers.next()) && digits(numbers.next()) && patch_ok
+    })
 }
 
 /// One log record. See the [module documentation](self) for why it holds static text only.
@@ -374,10 +458,36 @@ mod tests {
             "serde-1.0.230/src/de.rs"
         );
         assert_eq!(
-            shorten("/rustc/abc/library/std/src/thread.rs"),
+            shorten("/rustc/17067e9ac6d7e98f18d4a1a4c1a0b1e2d9f1c3a4/library/std/src/thread.rs"),
             "std/src/thread.rs"
         );
         assert_eq!(shorten("/x.rs"), "x.rs");
+        // The review's cases: a `src` folder above generated code, and one at the root.
+        assert_eq!(
+            shorten(r"C:\Users\alice\src\firecraft\target\release\build\foo-1234\out\gen.rs"),
+            "gen.rs"
+        );
+        assert_eq!(shorten("/src/alice/firecraft/crates/x/tests/t.rs"), "t.rs");
+        // A folder named like a released crate, but not in a registry's layout.
+        assert_eq!(shorten("/home/alice/serde-1.0.0/src/de.rs"), "de.rs");
+        assert_eq!(shorten("/home/alice/work/serde-1.0.0/src/de.rs"), "de.rs");
+        assert_eq!(
+            shorten("/home/alice/registry/serde-1.0.0/src/de.rs"),
+            "de.rs"
+        );
+        assert_eq!(shorten("/rustc/abc/library/std/src/thread.rs"), "thread.rs");
+        assert_eq!(shorten("/home/rustc/0123abcd/library/std/src/x.rs"), "x.rs");
+        // A relative path that climbs out of the workspace.
+        assert_eq!(shorten("../../alice/project/src/lib.rs"), "lib.rs");
+        assert_eq!(
+            shorten(r"crates\engine\src\lib.rs"),
+            "crates/engine/src/lib.rs"
+        );
+        assert_eq!(
+            shorten("C:relative.rs"),
+            "C:relative.rs".rsplit('/').next().unwrap()
+        );
+        assert_eq!(shorten(""), "");
         let record = Record::new(Level::Error, text!("crashed")).with_location(here.clone());
         assert_eq!(record.location(), Some(&here));
         assert!(
@@ -385,6 +495,87 @@ mod tests {
                 .to_string()
                 .starts_with("ERROR crashed at=crates/model/src/log.rs:")
         );
+    }
+
+    /// Builds hostile paths from the folders of an imagined build machine, named `SECRET…`,
+    /// mixed with names that look like parts of a crate, on both path styles, and checks that no
+    /// such folder survives.
+    #[test]
+    fn no_folder_of_the_build_machine_survives_whatever_the_path_looks_like() {
+        covers!("SEC-043", "SEC-089");
+        const FOLDERS: &[&str] = &[
+            "SECRET",
+            "SECRETuser",
+            "src",
+            "tests",
+            "examples",
+            "registry",
+            "library",
+            "rustc",
+            "..",
+            ".",
+            "target",
+            "out",
+            "crates",
+            "apps",
+            "index.crates.io-1",
+            "0123456789abcdef",
+            "std",
+            "build",
+            "home",
+            "Users",
+        ];
+        const ROOTS: &[&str] = &[
+            "/",
+            r"C:\",
+            r"\\?\C:\",
+            r"\\server\share\",
+            "C:/",
+            "../",
+            r"..\",
+        ];
+        // Each tail ends the path; none holds a folder of the machine.
+        const TAILS: &[(&str, Option<&str>)] = &[
+            ("f.rs", None),
+            ("src/f.rs", None),
+            ("out/gen.rs", None),
+            ("tests/t.rs", None),
+            (
+                "registry/src/index.crates.io-1/foo-1.2.3/src/de.rs",
+                Some("foo-1.2.3/src/de.rs"),
+            ),
+        ];
+        // A fixed pseudo-random sequence, so that a failure repeats.
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            usize::try_from(seed.checked_rem(u64::try_from(bound).unwrap()).unwrap()).unwrap()
+        };
+        for _ in 0..20_000 {
+            let root = ROOTS[next(ROOTS.len())];
+            let (tail, kept) = TAILS[next(TAILS.len())];
+            let separator = if next(2) == 0 { "/" } else { r"\" };
+            let mut steps: Vec<&str> = (0..next(7)).map(|_| FOLDERS[next(FOLDERS.len())]).collect();
+            steps.extend(tail.split('/'));
+            let path = format!("{root}{}", steps.join(separator));
+            let shown = shorten(&path);
+            assert!(!shown.contains("SECRET"), "{path} gave {shown}");
+            assert!(
+                !shown.starts_with('/') && !shown.contains(':'),
+                "{path} gave {shown}"
+            );
+            assert!(
+                !shown.split('/').any(|step| step == ".."),
+                "{path} gave {shown}"
+            );
+            let file = tail.rsplit('/').next().unwrap();
+            assert!(shown.ends_with(file), "{path} gave {shown}");
+            if let Some(kept) = kept {
+                assert_eq!(shown, kept, "{path}");
+            }
+        }
     }
 
     #[test]

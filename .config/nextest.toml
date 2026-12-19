@@ -16,6 +16,11 @@
 [profile.ci]
 fail-fast = false
 retries = 0
+# A test that hangs, as one waiting for a wake-up that never comes would, is ended and reported
+# as failed after four minutes, rather than holding the job until its own time limit and taking
+# every other result with it. The slowest test of this profile takes about fifteen seconds on a
+# developer machine. Ending a test is not a retry: it counts as a failure.
+slow-timeout = { period = "60s", terminate-after = 4 }
 # The emulator tests are marked #[ignore] as well; this keeps them out by name.
 default-filter = "not (package(firecraft-testkit) & binary(emulators))"
 

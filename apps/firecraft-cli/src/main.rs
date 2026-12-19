@@ -14,8 +14,8 @@
 //! | 1 | The command failed, or the engine refused it: an unknown command ID, parameters that do not fit the command, or the command's own failure. The error is printed to standard error as JSON. |
 //! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8. A JSON error is printed for all but the first; a sentence for the first. |
 //! | 70 | Internal error: the program crashed. One JSON error with code `app.crashed` and the facts `version`, `platform` and `location` is printed; never the crash's own message. |
-//! | 74 | Output error: standard output or standard error could not be written (a full disk, a closed descriptor). A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error. |
-//! | 130 | Cancelled with Ctrl+C. The cancellation error is printed as JSON. A second Ctrl+C ends the process at once with this code. |
+//! | 74 | Output error: standard output or standard error could not be written: a full disk, a handle that refuses writes, or a stream the CLI was started without (see `output`). A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error. |
+//! | 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the CLI ends when it has stopped; before a command runs (while the parameters are being read, say), and on a second Ctrl+C, the CLI ends at once. The cancellation error is printed as JSON in each case. |
 //!
 //! The JSON form of an error is `{"error": {"category", "code", "facts": [{"name", "value"}]}}`
 //! (see `output::error_json`).
@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use firecraft_engine::{About, BuildInfo, Engine, Ports, Registry, commands};
 use firecraft_i18n::{tr, translate};
-use firecraft_model::{Category, Error, error_code, text};
+use firecraft_model::{Category, Error, error_code, package_version};
 use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
 use firecraft_ports::{CrashNote, LogSink, Logger, RingBufferSink, install_crash_hook};
 use serde_json::Value;
@@ -55,11 +55,13 @@ mod exit {
 }
 
 fn main() -> ExitCode {
+    // First, before anything opens a file and could take the number of a closed stream.
+    output::init();
     let sink = Arc::new(RingBufferSink::default());
     install_crash_hook(
         sink.clone(),
         Arc::new(SystemClock::new()),
-        text!(env!("CARGO_PKG_VERSION")),
+        package_version!(),
         PLATFORM,
         Box::new(|note: &CrashNote| {
             output::err(&output::pretty(&output::crash_json(note)));
@@ -87,8 +89,11 @@ fn run_main(sink: Arc<RingBufferSink>) -> u8 {
         }
     };
     crash_if_asked();
+    // Before anything that can wait, such as reading the parameters from a terminal, so that
+    // Ctrl+C ends the CLI with its own code from here on (see `interrupt`).
+    let watcher = interrupt::start();
     // One thread is enough: the engine's tasks are I/O-bound, and the CLI runs one command.
-    // Ctrl+C is watched on a thread of its own (see `interrupt`).
+    // Ctrl+C is watched on a thread of its own.
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()
@@ -102,7 +107,7 @@ fn run_main(sink: Arc<RingBufferSink>) -> u8 {
             return exit::FAILED;
         }
     };
-    runtime.block_on(run(request, sink))
+    runtime.block_on(run(request, sink, &watcher))
 }
 
 /// The test-only way to make the CLI crash, for the end-to-end test of the crash note. It exists
@@ -125,7 +130,7 @@ fn crash_if_asked() {
 #[cfg(not(feature = "crash-test"))]
 const fn crash_if_asked() {}
 
-async fn run(request: Request, sink: Arc<RingBufferSink>) -> u8 {
+async fn run(request: Request, sink: Arc<RingBufferSink>, watcher: &interrupt::Watcher) -> u8 {
     let engine = match engine(sink) {
         Ok(engine) => engine,
         Err(error) => {
@@ -141,12 +146,12 @@ async fn run(request: Request, sink: Arc<RingBufferSink>) -> u8 {
             }
             0
         }
-        Request::Run { id, params } => run_command(&engine, &id, &params).await,
+        Request::Run { id, params } => run_command(&engine, &id, &params, watcher).await,
         Request::Version => version(&engine).await,
     }
 }
 
-fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
+pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
     let clock = Arc::new(SystemClock::new());
     let registry = commands::registry(About {
         build: BuildInfo::this_build(),
@@ -214,7 +219,12 @@ fn table_lines(registry: &Registry) -> Vec<String> {
         .collect()
 }
 
-async fn run_command(engine: &Engine, id: &str, source: &args::ParamsSource) -> u8 {
+async fn run_command(
+    engine: &Engine,
+    id: &str,
+    source: &args::ParamsSource,
+    watcher: &interrupt::Watcher,
+) -> u8 {
     let params = match params::read(source) {
         Ok(params) => params,
         Err(error) => {
@@ -223,9 +233,9 @@ async fn run_command(engine: &Engine, id: &str, source: &args::ParamsSource) -> 
         }
     };
     let mut invocation = engine.invoke(id, &params);
-    // The first Ctrl+C cancels the command; the invocation then ends with `Cancelled`. The
+    // From now on the first Ctrl+C cancels the command, which then ends with `Cancelled`; the
     // second ends the process at once, from the watcher's own thread.
-    interrupt::watch(invocation.canceller());
+    watcher.watch(invocation.canceller());
     match invocation.outcome().await {
         Ok(result) => {
             output::out_json(&result);

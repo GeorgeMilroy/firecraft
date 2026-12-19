@@ -1019,11 +1019,54 @@ fn two_million_progress_values_with_nobody_reading_hold_one_event_and_notify_onc
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
+    let mut invocation = engine.invoke("test.things.keep", &json!(null));
+    h.spawner.run_until_stalled();
+    // `Started` is read first, so the queue is empty when the progress values begin: each
+    // newer value then replaces an unread one, which is no reason to notify again.
+    assert_eq!(drain(&mut invocation), [Event::Started]);
+    let before = h.notified.load(Ordering::SeqCst);
+    let context = kept.lock().unwrap().clone().unwrap();
+    for done in 0..2_000_000 {
+        context.progress(Progress {
+            done,
+            total: Some(2_000_000),
+        });
+    }
+    assert_eq!(invocation.channel().queued(), 1, "the queue did not grow");
+    assert_eq!(
+        Some(h.notified.load(Ordering::SeqCst)),
+        before.checked_add(1),
+        "told once"
+    );
+    gate.open();
+    h.spawner.run_until_stalled();
+    // And once more at the end.
+    assert_eq!(
+        Some(h.notified.load(Ordering::SeqCst)),
+        before.checked_add(2)
+    );
+    assert_eq!(
+        drain(&mut invocation),
+        [
+            Event::Progress(Progress {
+                done: 1_999_999,
+                total: Some(2_000_000)
+            }),
+            Event::Finished(json!(7)),
+        ]
+    );
+}
+
+#[test]
+fn a_flood_of_progress_from_one_poll_holds_started_the_latest_value_and_the_end() {
+    covers!("ARC-036", "SEC-061");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let engine = engine_with(&h, &kept, &gate);
     let mut invocation = engine.invoke("test.things.flood", &json!(2_000_000));
     h.spawner.run_until_stalled();
-    // Started, the latest progress and the end: the queue did not grow with the values.
     assert_eq!(invocation.channel().queued(), 3);
-    // Once when the queue stopped being empty, once at the end.
+    // Once when `Started` found the queue empty, once at the end.
     assert_eq!(h.notified.load(Ordering::SeqCst), 2);
     assert_eq!(
         drain(&mut invocation),
@@ -1036,6 +1079,27 @@ fn two_million_progress_values_with_nobody_reading_hold_one_event_and_notify_onc
             Event::Finished(json!(2_000_000)),
         ]
     );
+}
+
+#[test]
+fn at_most_sixty_four_partial_results_wait_unread() {
+    // The number is written out rather than read from the constant, so that changing the
+    // constant fails here as well as in the specification's eyes (ARC-036 says 64).
+    covers!("ARC-036", "SEC-061");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let engine = engine_with(&h, &kept, &gate);
+    let mut invocation = engine.invoke("test.things.pages", &json!(500));
+    h.spawner.run_until_stalled();
+    assert_eq!(h.spawner.pending(), 1, "the command waits for room");
+    let events = drain(&mut invocation);
+    let partials = events
+        .iter()
+        .filter(|event| matches!(event, Event::PartialResult(_)))
+        .count();
+    assert_eq!(partials, 64, "{events:?}");
+    assert_eq!(events.first(), Some(&Event::Started));
+    assert_eq!(events.len(), 65);
 }
 
 #[test]
@@ -1161,5 +1225,589 @@ fn the_one_consumer_is_always_woken_by_the_end_from_another_thread() {
         h.count.gate.open();
         h.spawner.run_until_stalled();
         assert_eq!(consumer.join().unwrap(), Ok(json!(3)), "round {round}");
+    }
+}
+
+/// A waker that counts its wake-ups, so that a test can tell which of several waiters was woken.
+struct CountWakes(AtomicUsize);
+
+impl Wake for CountWakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl CountWakes {
+    fn new() -> (Arc<Self>, Waker) {
+        let counter = Arc::new(Self(AtomicUsize::new(0)));
+        let waker = Waker::from(Arc::clone(&counter));
+        (counter, waker)
+    }
+
+    fn count(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// Polls `future` once under `waker`.
+fn poll_once<F: Future + Unpin>(future: &mut F, waker: &Waker) -> Poll<F::Output> {
+    Pin::new(future).poll(&mut TaskContext::from_waker(waker))
+}
+
+/// An invocation of the keeper with its queue of partial results full, and the kept context.
+fn full_queue(h: &Harness, kept: &Kept, gate: &Gate) -> (Engine, Invocation<Value>, Context) {
+    let engine = engine_with(h, kept, gate);
+    let invocation = engine.invoke("test.things.keep", &json!(null));
+    h.spawner.run_until_stalled();
+    let context = kept.lock().unwrap().clone().unwrap();
+    for page in 0..PARTIAL_RESULTS_CAPACITY {
+        assert_eq!(block_on(context.partial_result(&page)), Some(Ok(())));
+    }
+    (engine, invocation, context)
+}
+
+#[test]
+fn every_producer_waiting_for_room_is_woken_whatever_its_waker() {
+    // The review's case: `Context` is `Clone`, so several `partial_result` futures can wait at
+    // once under different wakers. Each must be woken when room appears.
+    covers!("ARC-036");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let (_engine, mut invocation, context) = full_queue(&h, &kept, &gate);
+    let (first_wakes, first_waker) = CountWakes::new();
+    let (second_wakes, second_waker) = CountWakes::new();
+    let (third_wakes, third_waker) = CountWakes::new();
+    let mut first = context.partial_result(&1_000);
+    let mut second = context.partial_result(&2_000);
+    let mut third = context.partial_result(&3_000);
+    assert!(poll_once(&mut first, &first_waker).is_pending());
+    assert!(poll_once(&mut second, &second_waker).is_pending());
+    assert!(poll_once(&mut third, &third_waker).is_pending());
+    // Polled again while still full: the same waiter, not a second place in the list.
+    assert!(poll_once(&mut first, &first_waker).is_pending());
+    assert_eq!(invocation.channel().waiting_producers(), 3);
+    // A waiter dropped before it is served gives up its place.
+    drop(third);
+    assert_eq!(invocation.channel().waiting_producers(), 2);
+
+    assert_eq!(invocation.try_next(), Some(Event::Started));
+    assert_eq!(first_wakes.count(), 0, "Started left, which makes no room");
+    assert_eq!(invocation.try_next(), Some(Event::PartialResult(json!(0))));
+    assert_eq!(first_wakes.count(), 1);
+    assert_eq!(second_wakes.count(), 1);
+    assert_eq!(third_wakes.count(), 0, "the dropped waiter is not woken");
+    // The second takes the one free place; the first finds the queue full again and keeps
+    // waiting, and is woken again when the next place frees.
+    assert_eq!(poll_once(&mut second, &second_waker), Poll::Ready(Ok(())));
+    assert!(poll_once(&mut first, &first_waker).is_pending());
+    assert_eq!(invocation.channel().waiting_producers(), 1);
+    assert_eq!(invocation.try_next(), Some(Event::PartialResult(json!(1))));
+    assert_eq!(first_wakes.count(), 2);
+    assert_eq!(poll_once(&mut first, &first_waker), Poll::Ready(Ok(())));
+    assert_eq!(invocation.channel().waiting_producers(), 0);
+
+    gate.open();
+    h.spawner.run_until_stalled();
+    let rest = drain(&mut invocation);
+    let mut expected: Vec<Event<Value>> = (2..PARTIAL_RESULTS_CAPACITY)
+        .map(|page| Event::PartialResult(json!(page)))
+        .collect();
+    expected.push(Event::PartialResult(json!(2_000)));
+    expected.push(Event::PartialResult(json!(1_000)));
+    expected.push(Event::Finished(json!(7)));
+    assert_eq!(rest, expected);
+}
+
+/// The value that producer `thread` reports as its `n`-th partial result.
+fn tagged(thread: u64, n: u64) -> u64 {
+    thread
+        .checked_mul(10_000)
+        .and_then(|base| base.checked_add(n))
+        .unwrap()
+}
+
+#[test]
+fn producers_on_several_threads_all_get_their_partial_results_through() {
+    covers!("ARC-036");
+    const THREADS: u64 = 4;
+    const EACH: u64 = 300;
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let engine = engine_with(&h, &kept, &gate);
+    let mut invocation = engine.invoke("test.things.keep", &json!(null));
+    h.spawner.run_until_stalled();
+    let context = kept.lock().unwrap().clone().unwrap();
+    // Each thread waits under its own waker: a lost wake-up leaves one parked for good, which
+    // the deadline below turns into a failure instead of a hang.
+    let producers: Vec<_> = (0..THREADS)
+        .map(|thread| {
+            let context = context.clone();
+            std::thread::spawn(move || {
+                for n in 0..EACH {
+                    let value = tagged(thread, n);
+                    assert_eq!(
+                        park_until(context.partial_result(&value), Duration::from_secs(20)),
+                        Some(Ok(())),
+                        "producer {thread} stuck at {n}"
+                    );
+                }
+            })
+        })
+        .collect();
+    let mut received = Vec::new();
+    while received.len() < usize::try_from(THREADS * EACH).unwrap() {
+        match park_until(invocation.next(), Duration::from_secs(20)) {
+            Some(Some(Event::PartialResult(value))) => received.push(value.as_u64().unwrap()),
+            Some(Some(Event::Started)) => {}
+            other => panic!("after {} values: {other:?}", received.len()),
+        }
+    }
+    for producer in producers {
+        producer.join().unwrap();
+    }
+    assert_eq!(invocation.channel().waiting_producers(), 0);
+    // Each thread's values arrive complete and in its own order.
+    for thread in 0..THREADS {
+        let mine: Vec<u64> = received
+            .iter()
+            .copied()
+            .filter(|value| value / 10_000 == thread)
+            .collect();
+        let expected: Vec<u64> = (0..EACH).map(|n| tagged(thread, n)).collect();
+        assert_eq!(mine, expected);
+    }
+    gate.open();
+    h.spawner.run_until_stalled();
+    assert_eq!(drain(&mut invocation), [Event::Finished(json!(7))]);
+}
+
+#[test]
+fn cancelling_discards_what_waits_unread_and_releases_a_waiting_command() {
+    covers!("ARC-036", "ARC-037", "SEC-061");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let engine = engine_with(&h, &kept, &gate);
+    let mut invocation = engine.invoke("test.things.pages", &json!(500));
+    h.spawner.run_until_stalled();
+    assert_eq!(invocation.channel().queued(), PARTIAL_RESULTS_CAPACITY + 1);
+    assert_eq!(h.spawner.pending(), 1, "the command waits for room");
+    invocation.cancel();
+    // At once, before the task has run again: only the unread `Started` is left.
+    assert_eq!(invocation.channel().queued(), 1);
+    h.spawner.run_until_stalled();
+    assert_eq!(h.spawner.pending(), 0, "the waiting command was released");
+    assert_eq!(drain(&mut invocation), [Event::Started, Event::Cancelled]);
+    let lines: Vec<String> = h.log.records().iter().map(ToString::to_string).collect();
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("INFO command cancelled command=test.things.pages")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("failed")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn after_a_cancel_only_the_end_follows_what_was_already_read() {
+    covers!("ARC-036");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let (_engine, mut invocation, context) = full_queue(&h, &kept, &gate);
+    assert_eq!(invocation.try_next(), Some(Event::Started));
+    assert_eq!(invocation.try_next(), Some(Event::PartialResult(json!(0))));
+    context.progress(Progress {
+        done: 1,
+        total: None,
+    });
+    invocation.cancel();
+    // Nothing reported after the cancel is accepted.
+    context.progress(Progress {
+        done: 2,
+        total: None,
+    });
+    assert_eq!(
+        block_on(context.partial_result(&9))
+            .unwrap()
+            .unwrap_err()
+            .code(),
+        CANCELLED
+    );
+    assert_eq!(invocation.channel().queued(), 0);
+    h.spawner.run_until_stalled();
+    assert_eq!(drain(&mut invocation), [Event::Cancelled]);
+}
+
+#[test]
+fn cancelling_wakes_every_producer_that_waits_for_room() {
+    covers!("ARC-036", "ARC-037");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let (_engine, invocation, context) = full_queue(&h, &kept, &gate);
+    let (first_wakes, first_waker) = CountWakes::new();
+    let (second_wakes, second_waker) = CountWakes::new();
+    let mut first = context.partial_result(&1);
+    let mut second = context.partial_result(&2);
+    assert!(poll_once(&mut first, &first_waker).is_pending());
+    assert!(poll_once(&mut second, &second_waker).is_pending());
+    invocation.canceller().cancel();
+    assert_eq!(first_wakes.count(), 1);
+    assert_eq!(second_wakes.count(), 1);
+    for (future, waker) in [(&mut first, &first_waker), (&mut second, &second_waker)] {
+        let Poll::Ready(Err(error)) = poll_once(future, waker) else {
+            panic!("a waiting producer is released with an error");
+        };
+        assert_eq!(error.code(), CANCELLED);
+    }
+    assert_eq!(invocation.channel().waiting_producers(), 0);
+}
+
+#[test]
+fn dropping_the_handle_discards_what_waits_unread_and_wakes_every_waiting_producer() {
+    covers!("ARC-036", "SEC-061");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let (_engine, invocation, context) = full_queue(&h, &kept, &gate);
+    let channel = invocation.shared_channel();
+    let (first_wakes, first_waker) = CountWakes::new();
+    let (second_wakes, second_waker) = CountWakes::new();
+    let mut first = context.partial_result(&1);
+    let mut second = context.partial_result(&2);
+    assert!(poll_once(&mut first, &first_waker).is_pending());
+    assert!(poll_once(&mut second, &second_waker).is_pending());
+    assert_eq!(channel.queued(), PARTIAL_RESULTS_CAPACITY + 1);
+    drop(invocation);
+    assert_eq!(channel.queued(), 0, "nothing unread is kept for nobody");
+    assert_eq!((first_wakes.count(), second_wakes.count()), (1, 1));
+    // Their values are discarded, and the command goes on.
+    assert_eq!(poll_once(&mut first, &first_waker), Poll::Ready(Ok(())));
+    assert_eq!(poll_once(&mut second, &second_waker), Poll::Ready(Ok(())));
+    assert_eq!(channel.queued(), 0);
+    gate.open();
+    h.spawner.run_until_stalled();
+    // Only the end is kept, so that the invocation still reads as ended.
+    assert_eq!(channel.queued(), 1);
+}
+
+#[test]
+fn nobody_is_notified_once_the_handle_is_dropped() {
+    covers!("ARC-036");
+    let h = harness();
+    let (kept, gate) = (Kept::default(), Gate::default());
+    let engine = engine_with(&h, &kept, &gate);
+    let invocation = engine.invoke("test.things.keep", &json!(null));
+    h.spawner.run_until_stalled();
+    assert_eq!(h.notified.load(Ordering::SeqCst), 1, "Started");
+    drop(invocation);
+    let context = kept.lock().unwrap().clone().unwrap();
+    context.progress(Progress {
+        done: 1,
+        total: None,
+    });
+    assert_eq!(block_on(context.partial_result(&1)), Some(Ok(())));
+    gate.open();
+    h.spawner.run_until_stalled();
+    assert_eq!(
+        h.notified.load(Ordering::SeqCst),
+        1,
+        "not for progress or the end"
+    );
+}
+
+/// How the command below ends once it has cancelled its own invocation, to stage a cancel that
+/// arrives at the same moment as the command's own end.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Ending {
+    /// Returns its result.
+    Finish,
+    /// Fails with an error of its own.
+    Fail,
+    /// Reports a partial result, which the cancel refuses, and returns that error.
+    Partial,
+}
+
+/// Cancels its own invocation through the canceller the test leaves it, then ends as told.
+#[derive(Clone, Default)]
+struct SelfCancel {
+    canceller: Arc<Mutex<Option<crate::Canceller>>>,
+}
+
+impl Command for SelfCancel {
+    type Params = Ending;
+    type Output = u32;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("test.things.self_cancel"),
+        title: key!("Self cancel"),
+        summary: key!("Cancels itself."),
+        ..Fail::META
+    };
+
+    fn run<'a>(&'a self, ending: Ending, context: Context) -> BoxFuture<'a, Result<u32, Error>> {
+        Box::pin(async move {
+            if let Some(canceller) = self.canceller.lock().unwrap().as_ref() {
+                canceller.cancel();
+            }
+            match ending {
+                Ending::Finish => Ok(5),
+                Ending::Fail => Err(Error::new(
+                    Category::Network,
+                    error_code!("test.connection_lost"),
+                )),
+                Ending::Partial => {
+                    context.partial_result(&1).await?;
+                    Ok(6)
+                }
+            }
+        })
+    }
+}
+
+#[test]
+fn a_cancel_that_meets_the_commands_own_end_follows_the_rule_of_the_module() {
+    covers!("ARC-036", "ARC-037");
+    let h = harness();
+    let command = SelfCancel::default();
+    let mut registry = Registry::new();
+    registry.register(command.clone()).unwrap();
+    let engine = Engine::new(registry, h.engine_ports(), None);
+    for (ending, expected) in [
+        // It completed: its result stands.
+        ("finish", Event::Finished(json!(5))),
+        // It failed on its own: its own error stands.
+        (
+            "fail",
+            Event::Failed(Error::new(
+                Category::Network,
+                error_code!("test.connection_lost"),
+            )),
+        ),
+        // It stopped because of the cancel: cancelled, never failed with the cancel's code.
+        ("partial", Event::Cancelled),
+    ] {
+        let mut invocation = engine.invoke("test.things.self_cancel", &json!(ending));
+        *command.canceller.lock().unwrap() = Some(invocation.canceller());
+        h.spawner.run_until_stalled();
+        let events = drain(&mut invocation);
+        assert_eq!(events, [Event::Started, expected], "{ending}");
+        assert_well_ordered(&events);
+    }
+}
+
+/// Runs `future` on this thread until it is ready or `limit` has passed, sleeping until woken.
+fn park_until<F: Future>(future: F, limit: Duration) -> Option<F::Output> {
+    struct Unpark(std::thread::Thread, std::sync::atomic::AtomicBool);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.1.store(true, Ordering::SeqCst);
+            self.0.unpark();
+        }
+    }
+    let unpark = Arc::new(Unpark(
+        std::thread::current(),
+        std::sync::atomic::AtomicBool::new(false),
+    ));
+    let waker = Waker::from(Arc::clone(&unpark));
+    let mut context = TaskContext::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    let end = std::time::Instant::now().checked_add(limit).unwrap();
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return Some(output);
+        }
+        while !unpark.1.swap(false, Ordering::SeqCst) {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            std::thread::park_timeout(left);
+        }
+    }
+}
+
+/// Runs each task on a thread of its own, so that a command, its consumer and a canceller each
+/// have their own thread. Counts the tasks that did not end in time.
+struct ThreadSpawner {
+    hung: Arc<AtomicUsize>,
+}
+
+impl firecraft_ports::Spawner for ThreadSpawner {
+    fn spawn(&self, task: BoxFuture<'static, ()>) -> Result<(), Error> {
+        let hung = Arc::clone(&self.hung);
+        std::thread::spawn(move || {
+            if park_until(task, Duration::from_secs(20)).is_none() {
+                hung.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        Ok(())
+    }
+
+    fn yield_now(&self) -> BoxFuture<'static, ()> {
+        let mut yielded = false;
+        Box::pin(std::future::poll_fn(move |context| {
+            if yielded {
+                Poll::Ready(())
+            } else {
+                yielded = true;
+                context.waker().wake_by_ref();
+                Poll::Pending
+            }
+        }))
+    }
+}
+
+/// Reports progress and a partial result per page, yielding now and then.
+struct Stream;
+
+impl Command for Stream {
+    type Params = u64;
+    type Output = u64;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("test.things.stream"),
+        title: key!("Stream"),
+        summary: key!("Streams pages."),
+        ..Fail::META
+    };
+
+    fn run<'a>(&'a self, n: u64, context: Context) -> BoxFuture<'a, Result<u64, Error>> {
+        Box::pin(async move {
+            for page in 0..n {
+                context.progress(Progress {
+                    done: page,
+                    total: Some(n),
+                });
+                context.partial_result(&page).await?;
+                if page % 5 == 0 {
+                    context.yield_now().await;
+                }
+            }
+            Ok(n)
+        })
+    }
+}
+
+#[test]
+fn a_cancel_from_another_thread_ends_as_cancelled_or_finished_never_failed() {
+    // The review saw about four in five cancels on threads end as `Failed(command.cancelled)`.
+    // Here the command, its consumer and the canceller each run on a thread of their own, with
+    // the cancel at varied moments: every invocation ends as `Cancelled`, or as `Finished` when
+    // the command completed first, and the events keep their order.
+    covers!("ARC-036", "ARC-037");
+    let hung = Arc::new(AtomicUsize::new(0));
+    let clock = FakeClock::new(UtcTime::EPOCH);
+    let log = FakeLogSink::new();
+    let mut registry = Registry::new();
+    registry.register(Stream).unwrap();
+    let ports = Ports {
+        spawner: Arc::new(ThreadSpawner {
+            hung: Arc::clone(&hung),
+        }),
+        clock: Arc::new(clock.clone()),
+        logger: Logger::new(Arc::new(log.clone()), Arc::new(clock)),
+    };
+    let engine = Engine::new(registry, ports, None);
+    let (mut cancelled, mut finished) = (0_u32, 0_u32);
+    for round in 0..300_u64 {
+        let pages = round.wrapping_mul(37) % 150;
+        let mut invocation = engine.invoke("test.things.stream", &json!(pages));
+        let canceller = invocation.canceller();
+        let spin = round.wrapping_mul(13) % 2_000;
+        let cancel = std::thread::spawn(move || {
+            for _ in 0..spin {
+                std::hint::spin_loop();
+            }
+            canceller.cancel();
+        });
+        let mut events = Vec::new();
+        let deadline = std::time::Instant::now()
+            .checked_add(Duration::from_secs(20))
+            .unwrap();
+        loop {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "round {round} hung: {events:?}"
+            );
+            let event = if round % 2 == 0 {
+                park_until(invocation.next(), Duration::from_secs(20)).flatten()
+            } else {
+                invocation.try_next()
+            };
+            match event {
+                Some(event) => {
+                    let end = event.is_terminal();
+                    events.push(event);
+                    if end {
+                        break;
+                    }
+                }
+                None if round % 2 == 0 => panic!("round {round} hung: {events:?}"),
+                None => std::thread::yield_now(),
+            }
+        }
+        cancel.join().unwrap();
+        assert_well_ordered(&events);
+        match events.last() {
+            Some(Event::Cancelled) => cancelled = cancelled.saturating_add(1),
+            Some(Event::Finished(value)) => {
+                assert_eq!(value, &json!(pages));
+                finished = finished.saturating_add(1);
+            }
+            other => panic!("round {round} ended with {other:?}"),
+        }
+        // Partial results read before the end are contiguous from the first.
+        let pages_read: Vec<u64> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::PartialResult(value) => value.as_u64(),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<u64> = (0..u64::try_from(pages_read.len()).unwrap()).collect();
+        assert_eq!(pages_read, expected, "round {round}");
+    }
+    assert!(cancelled > 0, "no cancel landed: {finished} finished");
+    assert_eq!(hung.load(Ordering::SeqCst), 0);
+    assert!(
+        !log.records()
+            .iter()
+            .any(|record| record.code() == Some(CANCELLED)),
+        "a cancel was logged as a failure"
+    );
+}
+
+#[test]
+fn work_the_runtime_drops_after_a_cancel_ends_as_cancelled_and_otherwise_as_abandoned() {
+    covers!("ARC-036", "ARC-037");
+    let h = harness();
+    for cancel in [true, false] {
+        let spawner = FakeSpawner::new();
+        let mut registry = Registry::new();
+        registry.register(Forever).unwrap();
+        let ports = Ports {
+            spawner: Arc::new(spawner.clone()),
+            ..h.engine_ports()
+        };
+        let engine = Engine::new(registry, ports, None);
+        let mut invocation = engine.invoke("test.things.forever", &json!(null));
+        spawner.run_until_stalled();
+        if cancel {
+            invocation.cancel();
+        }
+        // The runtime shuts down before the task runs again: it is dropped unfinished.
+        drop(engine);
+        drop(spawner);
+        let events = drain(&mut invocation);
+        if cancel {
+            assert_eq!(events, [Event::Started, Event::Cancelled]);
+        } else {
+            let [Event::Started, Event::Failed(error)] = events.as_slice() else {
+                panic!("{events:?}");
+            };
+            assert_eq!(error.code().as_str(), "command.abandoned");
+        }
     }
 }

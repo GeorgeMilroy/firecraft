@@ -176,12 +176,26 @@ fn main() -> ExitCode {
         Ok(Ran::NotRun(reason)) => {
             // Exit code 3 tells a caller that the check is incomplete, which is not a pass.
             eprintln!("not run: {reason}");
+            annotate(&args, "did not run", &reason);
             ExitCode::from(3)
         }
         Err(message) => {
             eprintln!("error: {message}");
+            annotate(&args, "failed", &message);
             ExitCode::FAILURE
         }
+    }
+}
+
+/// In a workflow, repeats why a command did not pass as annotations, which anyone can read; the
+/// job log needs a sign-in. `ci` writes its own, one for each failed check.
+fn annotate(args: &[&str], outcome: &str, report: &str) {
+    if !annotations::in_a_workflow() || args.first() == Some(&"ci") {
+        return;
+    }
+    let failed_tests = annotations::failed_tests();
+    for line in annotations::for_command(&args.join(" "), outcome, report, &failed_tests) {
+        println!("{line}");
     }
 }
 

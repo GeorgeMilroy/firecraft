@@ -138,18 +138,40 @@ fn command(title: &str, text: &str) -> String {
     )
 }
 
-/// The annotations for a run: one for each failed check, then one for each failed test, at most
-/// [`LIMIT`] in all. When there are more, the last one names what the others would have shown.
+/// The annotations for a run of `cargo xtask ci`: one for each failed check, then one for each
+/// failed test, at most [`LIMIT`] in all. When there are more, the last one names what the
+/// others would have shown.
 pub fn build(failed_checks: &[(String, String)], failed_tests: &[(String, String)]) -> Vec<String> {
-    let entries: Vec<(String, &str)> = failed_checks
+    let checks = failed_checks
         .iter()
-        .map(|(name, reason)| (format!("cargo xtask ci: {name} failed"), reason.as_str()))
-        .chain(
-            failed_tests
-                .iter()
-                .map(|(name, message)| (format!("test failed: {name}"), message.as_str())),
-        )
-        .collect();
+        .map(|(name, reason)| (format!("cargo xtask ci: {name} failed"), reason.clone()));
+    limited(checks.chain(tests(failed_tests)).collect())
+}
+
+/// The annotations for any other command of `cargo xtask` that did not pass: the command with
+/// what it reported, then each failed test, within the same limit. `outcome` is `failed` or
+/// `did not run`.
+pub fn for_command(
+    command_line: &str,
+    outcome: &str,
+    report: &str,
+    failed_tests: &[(String, String)],
+) -> Vec<String> {
+    let first = (
+        format!("cargo xtask {command_line} {outcome}"),
+        report.to_owned(),
+    );
+    limited(std::iter::once(first).chain(tests(failed_tests)).collect())
+}
+
+fn tests(failed: &[(String, String)]) -> impl Iterator<Item = (String, String)> + '_ {
+    failed
+        .iter()
+        .map(|(name, message)| (format!("test failed: {name}"), message.clone()))
+}
+
+/// One annotation for each entry (a title and its text), at most [`LIMIT`] in all.
+fn limited(entries: Vec<(String, String)>) -> Vec<String> {
     if entries.len() <= LIMIT {
         return entries
             .iter()
@@ -194,7 +216,7 @@ pub fn failed_tests() -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, build, command, is_diagnostic, strip_ansi};
+    use super::{Kept, build, command, for_command, is_diagnostic, strip_ansi};
     use firecraft_testkit::covers;
 
     #[test]
@@ -298,6 +320,35 @@ mod tests {
         let line = command("t", &"é".repeat(5000));
         assert!(line.ends_with("%0A… (cut; the job log has the rest)"));
         assert!(line.chars().count() < 3100);
+    }
+
+    #[test]
+    fn a_command_other_than_ci_names_itself_then_its_failed_tests() {
+        covers!("QA-093");
+        let failed = vec![(
+            String::from("firecraft-testkit::web the_app_starts_in_the_browser"),
+            String::from("no start mark after 60 s"),
+        )];
+        let commands = for_command(
+            "wasm smoke",
+            "failed",
+            "the web smoke tests failed (exit status: 100)",
+            &failed,
+        );
+        assert_eq!(
+            commands,
+            [
+                "::error title=cargo xtask wasm smoke failed::the web smoke tests failed (exit \
+                 status: 100)",
+                "::error title=test failed%3A firecraft-testkit%3A%3Aweb \
+                 the_app_starts_in_the_browser::no start mark after 60 s",
+            ]
+        );
+        let not_run = for_command("wasm smoke", "did not run", "no WebDriver", &[]);
+        assert_eq!(
+            not_run,
+            ["::error title=cargo xtask wasm smoke did not run::no WebDriver"]
+        );
     }
 
     #[test]

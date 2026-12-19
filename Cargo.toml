@@ -113,6 +113,20 @@ saphyr-parser = { version = "0.4.1", default-features = false }
 # i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
 syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 
+# The interface toolkit (ADR-0001), for `ui` only (ARC-011). Default features are off: the
+# `default_fonts` feature would embed egui's own fonts, which FireCraft replaces with the fonts
+# of spec 006 (UX-065), and AccessKit support is not a feature in this version but always built.
+egui = { version = "0.38.1", default-features = false }
+# Test-only, for the test kit's interface harness (ARC-011, QA-065): drives an egui context
+# headlessly through its accessibility tree. No feature is on: `wgpu` would render on the GPU,
+# and `snapshot` brings an image comparison crate whose dependency `colored` is MPL-2.0. The
+# test kit renders snapshots on the CPU and compares them itself, so that they need no GPU and
+# come out the same on every platform (see `crates/testkit/src/ui/render.rs`).
+egui_kittest = { version = "0.38.1", default-features = false }
+# Test-only: the image type for the test kit's snapshots. `png` reads the committed snapshots
+# and writes them with the best compression.
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
 [workspace.lints.cargo]
 # The internal crates are listed in [workspace.dependencies] before their first use, so that the
 # skeleton fixes how every crate refers to them. Revisit once every internal crate is used.
@@ -140,6 +154,19 @@ dbg_macro = "deny"
 # allow these at crate level and say why.
 print_stdout = "deny"
 print_stderr = "deny"
+
+# The interface tests render snapshots on the CPU (crates/testkit/src/ui/render.rs) and lay out
+# and tessellate full screens; unoptimized, that takes seconds per image. Optimizing the test
+# kit and the toolkit's painting crates keeps the test run short without changing the code under
+# test, which still builds as usual.
+[profile.dev.package.firecraft-testkit]
+opt-level = 3
+
+[profile.dev.package.epaint]
+opt-level = 3
+
+[profile.dev.package.vello_cpu]
+opt-level = 3
 
 [profile.release]
 codegen-units = 1

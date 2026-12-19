@@ -10,19 +10,27 @@ publish.workspace = true
 
 # No dependencies without a feature: every crate uses this one as a dev-dependency for `covers!`,
 # so its default build must stay cheap. Heavier parts of the kit (the emulator harness, fixtures,
-# the interface test harness) will each sit behind a cargo feature of their own.
-
-[lints]
-workspace = true
+# the interface test harness) each sit behind a cargo feature of their own.
 
 [features]
+# The interface test harness (QA-065, QA-066): mounts interface code at a width, theme, density
+# and scale, walks the accessibility tree, drives the keyboard and takes image snapshots, which
+# it renders on the CPU. Only the tests of `firecraft-ui` turn it on (ARC-011).
+ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
 # The emulator harness of QA-050: starts the Firebase Local Emulator Suite for a test and stops it
 # again. Only tests turn it on, so no release build contains it (ARC-091). `serde_json` writes the
 # emulator configuration and reads the hub's list of running emulators.
 emulators = ["dep:serde_json"]
 
 [dependencies]
+firecraft-ui = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+egui_kittest = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+
+[lints]
+workspace = true
 
 # The proof of QA-058 sends its requests through the desktop HTTP adapter, as the app will, so
 # that the harness is shown to work with the code that will use it.

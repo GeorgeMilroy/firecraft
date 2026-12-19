@@ -1,0 +1,222 @@
+//! Design tokens (spec 006, section 6): the one place in this crate that holds literal colors,
+//! sizes, spacings, radii, durations and type sizes (UX-062). Everything else refers to these
+//! names, and `tests/source_rules.rs` fails on a literal anywhere else.
+//!
+//! The values are the initial design of spec 006, corrected where the contrast test (UX-064)
+//! failed them; [`color`] lists each correction. [`contrast`] holds the table of foreground and
+//! background pairs that the contrast test checks and the documentation shows.
+
+pub mod color;
+pub mod contrast;
+
+use core::time::Duration;
+
+/// Spacing scale, in points: 2 · 4 · 8 · 12 · 16 · 24 · 32 · 48.
+pub mod space {
+    pub const XXS: f32 = 2.0;
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    pub const L: f32 = 16.0;
+    pub const XL: f32 = 24.0;
+    pub const XXL: f32 = 32.0;
+    pub const XXXL: f32 = 48.0;
+}
+
+/// Corner radii, in points.
+pub mod radius {
+    /// Rows and chips.
+    pub const ROW: u8 = 4;
+    /// Controls.
+    pub const CONTROL: u8 = 6;
+    /// Cards and dialogs.
+    pub const CARD: u8 = 10;
+    /// A pill: switches and the switch knob. Large enough for any control height.
+    pub const PILL: u8 = 255;
+}
+
+/// Control heights, in points.
+pub mod control {
+    pub const COMPACT: f32 = 24.0;
+    pub const REGULAR: f32 = 32.0;
+    pub const LARGE: f32 = 40.0;
+}
+
+/// Row heights, in points.
+pub mod row {
+    pub const COMPACT: f32 = 24.0;
+    pub const COMFORTABLE: f32 = 32.0;
+}
+
+/// Icon sizes, in points.
+pub mod icon {
+    pub const XS: f32 = 14.0;
+    pub const S: f32 = 16.0;
+    pub const M: f32 = 20.0;
+    pub const L: f32 = 24.0;
+}
+
+/// Minimum pointer targets (UX-126, UX-044).
+pub mod target {
+    /// With a mouse or another fine pointer.
+    pub const FINE: f32 = 24.0;
+    /// With touch or another coarse pointer.
+    pub const COARSE: f32 = 44.0;
+}
+
+/// Type scale (spec 006: "Type (points)").
+pub mod text {
+    pub const DISPLAY: f32 = 24.0;
+    pub const TITLE: f32 = 18.0;
+    pub const HEADING: f32 = 15.0;
+    pub const BODY: f32 = 14.0;
+    pub const SMALL: f32 = 13.0;
+    pub const CAPTION: f32 = 12.0;
+    pub const MONO: f32 = 13.0;
+    pub const MONO_SMALL: f32 = 12.0;
+    /// Line height of wrapped text, as a multiple of its size.
+    pub const LINE_HEIGHT: f32 = 1.45;
+    /// The `wght` axis value of semibold text.
+    pub const WEIGHT_SEMIBOLD: f32 = 600.0;
+    /// The OpenType tag of the weight axis of a variable font.
+    pub const WEIGHT_AXIS: [u8; 4] = *b"wght";
+    /// Width of a text field or select that has no better width from its context.
+    pub const FIELD_WIDTH: f32 = 240.0;
+    /// Width of a number field.
+    pub const NUMBER_FIELD_WIDTH: f32 = 120.0;
+    /// Rows of a text area or code field.
+    pub const AREA_ROWS: usize = 4;
+    /// Widest a dialog, tooltip or toast lets text run before it wraps.
+    pub const MEASURE: f32 = 360.0;
+}
+
+/// Motion (spec 006: "Motion"): durations of transitions, which ease out.
+pub mod motion {
+    use core::time::Duration;
+
+    /// Standard transitions: hover, focus, selection.
+    pub const STANDARD: Duration = Duration::from_millis(120);
+    /// Panels and dialogs.
+    pub const PANEL: Duration = Duration::from_millis(200);
+    /// One turn of the busy spinner, which is a state indicator rather than a transition.
+    pub const SPINNER_TURN: Duration = Duration::from_millis(900);
+}
+
+/// The focus ring (spec 006: "2 points in accent, offset 2 points, never clipped").
+pub mod focus {
+    pub const WIDTH: f32 = 2.0;
+    pub const OFFSET: f32 = 2.0;
+}
+
+/// Strokes, in points.
+pub mod stroke {
+    /// Dividers and control edges.
+    pub const HAIRLINE: f32 = 1.0;
+    /// Checkmarks and other drawn marks inside controls.
+    pub const MARK: f32 = 2.0;
+    /// The colored stripe that marks an environment or status on a chip or banner.
+    pub const STRIPE: f32 = 3.0;
+}
+
+/// Proportions used to draw parts of components, relative to the part's own size.
+pub mod shape {
+    /// Half of a length, to center or to find a radius.
+    pub const HALF: f32 = 0.5;
+    /// Width of a switch track relative to its height.
+    pub const SWITCH_ASPECT: f32 = 1.75;
+    /// Height of a switch track relative to the control height.
+    pub const SWITCH_HEIGHT: f32 = 0.625;
+    /// Inset of the switch knob, relative to the track height.
+    pub const SWITCH_KNOB_INSET: f32 = 0.125;
+    /// Height of a progress bar track.
+    pub const PROGRESS_HEIGHT: f32 = 6.0;
+    /// Width of the indeterminate progress segment, relative to the track.
+    pub const PROGRESS_SEGMENT: f32 = 0.3;
+    /// Height of a skeleton line, relative to the row height.
+    pub const SKELETON_LINE: f32 = 0.5;
+    /// Widths of the skeleton lines of one row, relative to the available width.
+    pub const SKELETON_WIDTHS: [f32; 3] = [0.22, 0.48, 0.16];
+    /// Width of a splitter's grab area, in points (its line is a hairline).
+    pub const SPLITTER_GRAB: f32 = 8.0;
+    /// Points a splitter moves per arrow key press, and with Shift held.
+    pub const SPLITTER_STEP: f32 = 8.0;
+    pub const SPLITTER_STEP_LARGE: f32 = 64.0;
+    /// The arc of the spinner, as a fraction of a full turn.
+    pub const SPINNER_ARC: f32 = 0.7;
+    /// Width of the dialog relative to the viewport below the Medium class.
+    pub const SHEET_WIDTH: f32 = 1.0;
+    /// Widest a dialog grows.
+    pub const DIALOG_MAX_WIDTH: f32 = 480.0;
+    /// Widest the peek overlay grows.
+    pub const PEEK_MAX_WIDTH: f32 = 560.0;
+    /// Width of a menu.
+    pub const MENU_WIDTH: f32 = 220.0;
+    /// Width of the label column of a key-value list.
+    pub const KEY_COLUMN: f32 = 120.0;
+    /// Factor by which a hover or press darkens or lightens a filled control: the share of the
+    /// opposite text color mixed into its fill.
+    pub const HOVER_MIX: f32 = 0.12;
+    pub const PRESS_MIX: f32 = 0.24;
+    /// Share of the accent in the `selected` fill, dark and light (spec 006 color table).
+    pub const SELECTED_MIX_DARK: f32 = 0.18;
+    pub const SELECTED_MIX_LIGHT: f32 = 0.12;
+    /// Share of a status color in the background of a banner or chip that carries the status.
+    pub const STATUS_TINT: f32 = 0.14;
+    /// Opacity of the backdrop behind a dialog.
+    pub const BACKDROP_ALPHA: u8 = 140;
+}
+
+/// Interface scale (UX-068): 80% to 200%, in steps of 10%.
+pub mod scale {
+    pub const MIN: f32 = 0.8;
+    pub const MAX: f32 = 2.0;
+    pub const STEP: f32 = 0.1;
+    pub const DEFAULT: f32 = 1.0;
+}
+
+/// Responsive classes (spec 006, section 5): the lower bound of each class, in points.
+pub mod breakpoint {
+    pub const MEDIUM: f32 = 640.0;
+    pub const EXPANDED: f32 = 1024.0;
+    pub const WIDE: f32 = 1440.0;
+    /// The narrowest width the interface must work at (UX-042).
+    pub const NARROWEST: f32 = 360.0;
+}
+
+/// Widths at which every screen is snapshotted (UX-046), in points.
+pub const SNAPSHOT_WIDTHS: [f32; 4] = [360.0, 800.0, 1280.0, 1920.0];
+
+/// Elevation (spec 006: two levels, popover and dialog). The shadow colors are in [`color`].
+pub mod elevation {
+    /// Offset, blur and spread of the popover shadow, in points.
+    pub const POPOVER_OFFSET: [i8; 2] = [0, 4];
+    pub const POPOVER_BLUR: u8 = 12;
+    /// Offset, blur and spread of the dialog shadow.
+    pub const DIALOG_OFFSET: [i8; 2] = [0, 8];
+    pub const DIALOG_BLUR: u8 = 24;
+    pub const SPREAD: u8 = 0;
+}
+
+/// How long a toast stays when it offers nothing to undo. One with Undo waits for the user
+/// (UX-130 sets at least ten seconds; the toast component itself never times out).
+pub const TOAST_DURATION: Duration = Duration::from_secs(6);
+
+/// How many skeleton rows a loading placeholder shows.
+pub const SKELETON_ROWS: usize = 3;
+
+/// Tooltip delay before a hover tooltip shows, in seconds. Keyboard focus shows it at once.
+pub const TOOLTIP_DELAY: f32 = 0.5;
+
+/// Points along the spinner arc; enough for a smooth curve at the largest icon size.
+pub const SPINNER_POINTS: usize = 24;
+
+/// A fraction shown as a percentage is multiplied by this.
+pub const PERCENT: f32 = 100.0;
+
+/// Converts a spacing token to an egui margin, which counts in whole points. Spacing tokens are
+/// small whole numbers, so the conversion is exact; anything out of range saturates.
+#[must_use]
+pub fn margin(points: f32) -> i8 {
+    // `as` from a float saturates and maps NaN to zero, which is the wanted behavior here.
+    points.round() as i8
+}

@@ -115,6 +115,9 @@ const fn are_digits(a: u8, b: u8, c: u8) -> bool {
     a.is_ascii_digit() && b.is_ascii_digit() && c.is_ascii_digit()
 }
 
+#[cfg(feature = "ui")]
+pub mod ui;
+
 #[cfg(test)]
 mod tests {
     use super::is_requirement_id;

@@ -31,6 +31,10 @@ All notable changes to FireCraft are recorded here. The format follows
   them by ID.
 - Continuous integration on Windows, macOS and Linux, with a nightly advisory check and a release
   workflow that waits for the owner's approval. Nothing is built or published by it yet.
+- The design system: color, type and spacing tokens for the light and dark themes, two densities
+  and an interface scale from 80% to 200%; the components with keyboard operation, a visible focus
+  ring and names for assistive technology; and a component gallery with image snapshots at four
+  widths. A test computes the contrast of every text and control color on every surface.
 
 ### Security
 

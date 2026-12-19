@@ -5,8 +5,8 @@
 //!   does not exist, is an error.
 //! - Test results come from the JUnit reports of nextest's profiles in [`PROFILES`], at
 //!   `target/nextest/<profile>/junit.xml`: `ci` for the ordinary tests, `web` for the web smoke
-//!   tests (W), `bench` for benchmarks with a budget (B) and `e2e` for the tests against the
-//!   emulators (E). A report that does not exist is not an error by itself: the requirements
+//!   tests (W), `bench` for benchmarks with a budget (B), `e2e` for the tests against the
+//!   emulators (E) and `desktop` for the desktop app's self-test (E). A report that does not exist is not an error by itself: the requirements
 //!   that need its tests stay unverified. `cargo xtask trace` reads the reports the last runs
 //!   left and refuses one older than the newest Rust source; `cargo xtask trace --run` runs the
 //!   `ci` tests first. `cargo xtask ci` removes every report, runs the tests once and then reads
@@ -33,6 +33,12 @@
 //! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
 //! stays a failure, and a failure outranks "not run". `--strict` in `cargo xtask ci` fails a
 //! "not run", so continuous integration still needs every report.
+//!
+//! Another gap is **not applicable**: a proof that cannot be made on this platform yet, listed
+//! with its reason in [`PLATFORM_BOUND`] (the desktop app's E proof on Linux, until M11). Such a
+//! kind is not held against the requirement here: it is never counted as satisfied, never fails,
+//! and a requirement whose every other kind is satisfied has the status "not applicable", which
+//! is not "verified". The entry ends by itself once its milestone is completed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -51,19 +57,77 @@ pub const OUTPUT_DIR: &str = "target/trace";
 
 /// The nextest profiles whose JUnit reports hold test results (`.config/nextest.toml`): `ci` for
 /// the ordinary tests, `web` for web smoke tests (W), `bench` for benchmarks with a budget (B),
-/// `e2e` for the tests against the emulators (E). A new profile is one more name here.
-pub const PROFILES: [&str; 4] = ["ci", "web", "bench", "e2e"];
+/// `e2e` for the tests against the emulators (E), `desktop` for the desktop app's self-test (E).
+/// A new profile is one more name here.
+pub const PROFILES: [&str; 5] = ["ci", "web", "bench", "e2e", "desktop"];
+
+/// The profiles whose reports `cargo xtask ci` writes, each in a row of its own: `tests`,
+/// `emulators`, `web smoke` and `desktop`. A workflow that runs it uploads every one of them.
+pub const GATE_PROFILES: [&str; 4] = ["ci", "e2e", "web", "desktop"];
+
+/// A proof that cannot be made on one platform yet. On that platform the row of `cargo xtask ci`
+/// that makes it is "not applicable", and the trace does not hold the proof against the
+/// requirement; it is never counted as made. The entry ends when `until` is completed: from then
+/// on the proof is required there like everywhere else.
+#[derive(Debug)]
+pub struct PlatformBound {
+    /// The row of `cargo xtask ci` that makes the proof.
+    pub check: &'static str,
+    /// The report that row writes, which is never written on this platform.
+    pub profile: &'static str,
+    pub requirement: &'static str,
+    pub verify: Verify,
+    /// The platform, as `std::env::consts::OS` names it.
+    pub os: &'static str,
+    pub until: Milestone,
+    pub reason: &'static str,
+}
+
+/// Every proof bound to a platform, with the reason. Everything not listed here is required on
+/// every platform that runs the checks.
+pub const PLATFORM_BOUND: &[PlatformBound] = &[PlatformBound {
+    check: "desktop",
+    profile: "desktop",
+    requirement: "PRD-002",
+    verify: Verify::E,
+    os: "linux",
+    until: Milestone::Stage(11),
+    reason: "Linux is not a tier-1 desktop platform until M11 (PRD-060; spec 001, section 7), \
+             and its runner has no display or graphics driver to open the window in",
+}];
+
+/// The entries of [`PLATFORM_BOUND`] in force on `os` with the milestones `completed`.
+pub fn bound_here<'a>(
+    table: &'a [PlatformBound],
+    os: &str,
+    completed: &[Milestone],
+) -> Vec<&'a PlatformBound> {
+    table
+        .iter()
+        .filter(|entry| entry.os == os && !completed.contains(&entry.until))
+        .collect()
+}
+
+impl PlatformBound {
+    /// How the trace and the table of `cargo xtask ci` say it.
+    pub fn describe(&self) -> String {
+        format!(
+            "not applicable on {} until {}: {}",
+            self.os, self.until, self.reason
+        )
+    }
+}
 
 /// The profile `cargo xtask ci` and `cargo xtask trace --run` run.
 pub const CI_PROFILE: &str = "ci";
 
 /// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
-/// may lack what those tests need: E (the emulators) from `ci` or `e2e`, W from `web`, B from
-/// `bench`. The other test kinds run everywhere, in the `ci` profile, so a gap in them is never
+/// may lack what those tests need: E (the emulators, the desktop app) from `ci`, `e2e` or
+/// `desktop`, W from `web`, B from `bench`. The other test kinds run everywhere, in the `ci` profile, so a gap in them is never
 /// excused by a missing report.
 pub const fn report_profiles(verify: Verify) -> &'static [&'static str] {
     match verify {
-        Verify::E => &["ci", "e2e"],
+        Verify::E => &["ci", "e2e", "desktop"],
         Verify::W => &["web"],
         Verify::B => &["bench"],
         Verify::U | Verify::P | Verify::C | Verify::Ui | Verify::R | Verify::M => &[],
@@ -86,6 +150,9 @@ pub struct KindResult {
     /// When the kind is not judged: the absent reports that could still prove it. Empty
     /// otherwise.
     pub absent: Vec<String>,
+    /// When the kind is unproven and cannot be proven on this platform: why
+    /// ([`PlatformBound::describe`]).
+    pub not_applicable: Option<String>,
 }
 
 impl KindResult {
@@ -110,6 +177,11 @@ impl KindResult {
     pub fn not_judged(&self) -> bool {
         !self.absent.is_empty()
     }
+
+    /// Unproven, and not held against the requirement on this platform.
+    pub fn not_applicable(&self) -> bool {
+        self.not_applicable.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +195,9 @@ pub enum Status {
     /// Every Verify code not satisfied is not judged, because a report that could prove it is
     /// absent.
     NotJudged,
+    /// Every Verify code not satisfied cannot be proven on this platform ([`PLATFORM_BOUND`]).
+    /// Never counted as verified.
+    NotApplicable,
     /// Withdrawn; nothing to verify.
     Withdrawn,
 }
@@ -134,6 +209,7 @@ impl Status {
             Self::Partial => "partial",
             Self::Unverified => "unverified",
             Self::NotJudged => "not judged",
+            Self::NotApplicable => "not applicable",
             Self::Withdrawn => "withdrawn",
         }
     }
@@ -178,6 +254,8 @@ pub struct Input<'a> {
     pub tests: &'a BTreeMap<String, (String, usize)>,
     /// The binaries whose sources were scanned.
     pub binaries: &'a BTreeSet<String>,
+    /// The proofs that cannot be made on this platform ([`bound_here`]).
+    pub bound: &'a [&'a PlatformBound],
 }
 
 /// Problems for the test cases of the reports that carry no marker (QA-030). A binary whose
@@ -254,6 +332,24 @@ pub fn build(input: &Input<'_>) -> Matrix {
     }
     matrix.tests = tests.len();
     matrix.problems.extend(unmarked_tests(input, &tests));
+    for entry in input.bound {
+        let listed = input
+            .catalog
+            .requirements
+            .get(entry.requirement)
+            .is_some_and(|requirement| requirement.verify.contains(&entry.verify));
+        if !listed {
+            matrix.problems.push(Problem::new(
+                "xtask/src/trace.rs",
+                0,
+                format!(
+                    "PLATFORM_BOUND exempts the {} proof of {}, which is not a Verify code of \
+                     that requirement in the specifications",
+                    entry.verify, entry.requirement
+                ),
+            ));
+        }
+    }
     let mut newest: BTreeMap<&str, &Record> = BTreeMap::new();
     for record in input.evidence {
         if record.date > input.today {
@@ -304,14 +400,25 @@ pub fn build(input: &Input<'_>) -> Matrix {
                     tests,
                     evidence,
                     absent: Vec::new(),
+                    not_applicable: None,
                 };
-                if verify.is_test()
+                let bound = input
+                    .bound
+                    .iter()
+                    .find(|entry| entry.requirement == requirement.id && entry.verify == *verify);
+                if let Some(entry) = bound.filter(|_| !result.satisfied(*verify)) {
+                    result.not_applicable = Some(entry.describe());
+                } else if verify.is_test()
                     && !result.satisfied(*verify)
                     && result.tests.iter().any(|(_, outcome)| outcome.is_none())
                 {
+                    // A report that is never written on this platform cannot prove anything.
                     result.absent = report_profiles(*verify)
                         .iter()
                         .filter(|profile| input.absent.contains(profile))
+                        .filter(|profile| {
+                            !input.bound.iter().any(|entry| entry.profile == **profile)
+                        })
                         .map(|profile| junit_path(profile))
                         .collect();
                 }
@@ -334,8 +441,12 @@ pub fn build(input: &Input<'_>) -> Matrix {
             Status::Verified
         } else if kinds
             .iter()
-            .all(|(verify, result)| result.satisfied(*verify) || result.not_judged())
+            .all(|(verify, result)| result.satisfied(*verify) || result.not_applicable())
         {
+            Status::NotApplicable
+        } else if kinds.iter().all(|(verify, result)| {
+            result.satisfied(*verify) || result.not_judged() || result.not_applicable()
+        }) {
             Status::NotJudged
         } else if satisfied > 0 {
             Status::Partial
@@ -350,10 +461,10 @@ pub fn build(input: &Input<'_>) -> Matrix {
                     .iter()
                     .flat_map(|(_, result)| result.absent.iter().cloned()),
             );
-        } else if due && status != Status::Verified {
+        } else if due && !matches!(status, Status::Verified | Status::NotApplicable) {
             let missing: Vec<String> = kinds
                 .iter()
-                .filter(|(verify, result)| !result.satisfied(*verify))
+                .filter(|(verify, result)| !result.satisfied(*verify) && !result.not_applicable())
                 .map(|(verify, result)| {
                     if result.not_judged() {
                         format!(
@@ -390,18 +501,20 @@ pub fn build(input: &Input<'_>) -> Matrix {
     matrix
 }
 
-/// Totals per milestone: requirements, verified, partial, unverified, not judged.
-pub fn totals(matrix: &Matrix) -> BTreeMap<Milestone, [usize; 5]> {
-    let mut totals: BTreeMap<Milestone, [usize; 5]> = BTreeMap::new();
+/// Totals per milestone: requirements, verified, partial, unverified, not judged, not
+/// applicable.
+pub fn totals(matrix: &Matrix) -> BTreeMap<Milestone, [usize; 6]> {
+    let mut totals: BTreeMap<Milestone, [usize; 6]> = BTreeMap::new();
     for row in &matrix.rows {
         if row.status == Status::Withdrawn {
             continue;
         }
-        let counts = totals.entry(row.milestone).or_insert([0; 5]);
+        let counts = totals.entry(row.milestone).or_insert([0; 6]);
         let slot = match row.status {
             Status::Verified => 1,
             Status::Partial => 2,
             Status::NotJudged => 4,
+            Status::NotApplicable => 5,
             Status::Unverified | Status::Withdrawn => 3,
         };
         for index in [0, slot] {
@@ -419,6 +532,9 @@ fn describe(verify: Verify, result: &KindResult, have_results: bool) -> String {
             Some(record) => format!("{verify}: {} ({})", record.verdict, record.date),
             None => format!("{verify}: no record"),
         };
+    }
+    if let Some(reason) = &result.not_applicable {
+        return format!("{verify}: {} test(s), {reason}", result.tests.len());
     }
     if result.tests.is_empty() {
         return format!("{verify}: no test");
@@ -458,11 +574,23 @@ pub fn markdown(matrix: &Matrix, completed: &[Milestone], have_results: bool) ->
             "\nNo test report was read: test results are not included."
         );
     }
-    out.push_str("\n| Milestone | Requirements | Verified | Partial | Unverified | Not judged |\n| --- | --- | --- | --- | --- | --- |\n");
-    for (milestone, [all, verified, partial, unverified, not_judged]) in totals(matrix) {
+    out.push_str("\n| Milestone | Requirements | Verified | Partial | Unverified | Not judged | Not applicable |\n| --- | --- | --- | --- | --- | --- | --- |\n");
+    for (
+        milestone,
+        [
+            all,
+            verified,
+            partial,
+            unverified,
+            not_judged,
+            not_applicable,
+        ],
+    ) in totals(matrix)
+    {
         let _ = writeln!(
             out,
-            "| {milestone} | {all} | {verified} | {partial} | {unverified} | {not_judged} |"
+            "| {milestone} | {all} | {verified} | {partial} | {unverified} | {not_judged} | \
+             {not_applicable} |"
         );
     }
     let mut current: Option<Milestone> = None;
@@ -554,6 +682,7 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
                         json!({
                             "satisfied": result.satisfied(*verify),
                             "not_judged": result.not_judged(),
+                            "not_applicable": result.not_applicable,
                             "absent_reports": result.absent,
                             "tests": tests,
                             "evidence": evidence,
@@ -772,6 +901,7 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         .into_iter()
         .filter(|profile| !read.contains(&junit_path(profile)))
         .collect();
+    let bound = bound_here(PLATFORM_BOUND, std::env::consts::OS, &completed);
     let matrix = build(&Input {
         catalog: &catalog,
         completed: &completed,
@@ -782,6 +912,7 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         today,
         tests: &scan.tests,
         binaries: &scan.binaries,
+        bound: &bound,
     });
     problems.extend(matrix.problems.iter().cloned());
 
@@ -825,23 +956,49 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         );
     }
     println!(
-        "trace: {:<9} {:>12} {:>9} {:>8} {:>11} {:>11}",
-        "Milestone", "Requirements", "Verified", "Partial", "Unverified", "Not judged"
+        "trace: {:<9} {:>12} {:>9} {:>8} {:>11} {:>11} {:>15}",
+        "Milestone",
+        "Requirements",
+        "Verified",
+        "Partial",
+        "Unverified",
+        "Not judged",
+        "Not applicable"
     );
-    for (milestone, [all, verified, partial, unverified, not_judged]) in totals(&matrix) {
+    for (
+        milestone,
+        [
+            all,
+            verified,
+            partial,
+            unverified,
+            not_judged,
+            not_applicable,
+        ],
+    ) in totals(&matrix)
+    {
         let due = if completed.contains(&milestone) {
             " due"
         } else {
             ""
         };
         println!(
-            "trace: {:<9} {all:>12} {verified:>9} {partial:>8} {unverified:>11} {not_judged:>11}",
+            "trace: {:<9} {all:>12} {verified:>9} {partial:>8} {unverified:>11} {not_judged:>11} \
+             {not_applicable:>15}",
             format!("{milestone}{due}")
         );
     }
     println!("trace: wrote {OUTPUT_DIR}/trace.md and {OUTPUT_DIR}/trace.json");
     for id in &matrix.not_judged {
         println!("trace: not judged: {id}");
+    }
+    for entry in &bound {
+        println!(
+            "trace: the {} proof of {} is {}",
+            entry.verify,
+            entry.requirement,
+            entry.describe()
+        );
     }
     repo::report("trace", &problems)?;
     if !matrix.not_judged.is_empty() {
@@ -873,7 +1030,10 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Input, Matrix, Status, build, markdown, not_judged_reason, to_json, totals};
+    use super::{
+        Input, Matrix, PLATFORM_BOUND, PlatformBound, Status, bound_here, build, markdown,
+        not_judged_reason, to_json, totals,
+    };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
     use crate::date::Date;
@@ -948,6 +1108,7 @@ mod tests {
             today: today(),
             tests: &sources(),
             binaries: &binaries(),
+            bound: &[],
         });
         matrix.problems.iter().map(ToString::to_string).collect()
     }
@@ -1108,6 +1269,7 @@ mod tests {
             today: today(),
             tests: &sources(),
             binaries: &binaries(),
+            bound: &[],
         });
         let statuses: Vec<(&str, Status)> = matrix
             .rows
@@ -1124,8 +1286,8 @@ mod tests {
             ]
         );
         let totals = totals(&matrix);
-        assert_eq!(totals[&Milestone::Stage(0)], [2, 1, 1, 0, 0]);
-        assert_eq!(totals[&Milestone::Stage(1)], [1, 0, 0, 1, 0]);
+        assert_eq!(totals[&Milestone::Stage(0)], [2, 1, 1, 0, 0, 0]);
+        assert_eq!(totals[&Milestone::Stage(1)], [1, 0, 0, 1, 0, 0]);
         let text = markdown(&matrix, &[], true);
         assert!(
             text.contains(
@@ -1160,6 +1322,16 @@ mod tests {
     /// `pkg c` (U) is QA-004's unit test, `pkg x` the emulator test of QA-001 and QA-004, and
     /// `pkg b` the web test of QA-002.
     fn slow(completed: &[Milestone], results: &Results, absent: &[&str]) -> Matrix {
+        slow_on(completed, results, absent, &[])
+    }
+
+    /// [`slow`], with the proofs of `bound` not applicable on this platform.
+    fn slow_on(
+        completed: &[Milestone],
+        results: &Results,
+        absent: &[&str],
+        bound: &[&PlatformBound],
+    ) -> Matrix {
         let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", SLOW_SPEC)]);
         assert_eq!(problems, Vec::<String>::new());
         let markers = [
@@ -1178,6 +1350,7 @@ mod tests {
             today: today(),
             tests: &sources(),
             binaries: &binaries(),
+            bound,
         })
     }
 
@@ -1267,15 +1440,16 @@ mod tests {
         let matrix = slow(&[], &unit, &["web", "bench", "e2e"]);
         assert!(matrix.not_judged.is_empty());
         assert_eq!(problems(&matrix), Vec::<String>::new());
-        assert_eq!(totals(&matrix)[&Milestone::Stage(0)], [4, 0, 0, 1, 3]);
+        assert_eq!(totals(&matrix)[&Milestone::Stage(0)], [4, 0, 0, 1, 3, 0]);
         let text = markdown(&matrix, &[], true);
         assert!(
             text.contains(
-                "| Milestone | Requirements | Verified | Partial | Unverified | Not judged |"
+                "| Milestone | Requirements | Verified | Partial | Unverified | Not judged | Not \
+                 applicable |"
             ),
             "{text}"
         );
-        assert!(text.contains("| M0 | 4 | 0 | 0 | 1 | 3 |"), "{text}");
+        assert!(text.contains("| M0 | 4 | 0 | 0 | 1 | 3 | 0 |"), "{text}");
         assert!(
             text.contains(
                 "| QA-001 | not judged | U: 1/1 passing; E: 1 test(s), not judged (no \
@@ -1291,5 +1465,117 @@ mod tests {
             E2E
         );
         assert_eq!(json["requirements"][0]["verify"]["U"]["not_judged"], false);
+    }
+
+    /// QA-001's E proof, bound to a platform as the desktop self-test is.
+    const BOUND: PlatformBound = PlatformBound {
+        check: "desktop",
+        profile: "desktop",
+        requirement: "QA-001",
+        verify: Verify::E,
+        os: "linux",
+        until: Milestone::Stage(11),
+        reason: "no display",
+    };
+
+    #[test]
+    fn a_proof_bound_to_another_platform_is_not_applicable_never_verified_and_never_failed() {
+        covers!("QA-030", "QA-093");
+        let unit = results(&[("pkg a", Outcome::Passed), ("pkg c", Outcome::Passed)]);
+        // The e2e report was read and lists no emulator test; the desktop report is never
+        // written on this platform.
+        let matrix = slow_on(&M0, &unit, &["web", "bench", "desktop"], &[&BOUND]);
+        assert_eq!(
+            statuses(&matrix),
+            ["not applicable", "not judged", "unverified", "partial"]
+        );
+        assert_eq!(matrix.not_judged, ["QA-002"]);
+        // QA-001 is not held against; QA-004's E test has no result in a report that exists, and
+        // the desktop report, never written here, does not excuse it.
+        assert_eq!(
+            problems(&matrix),
+            [
+                "docs/specs/012-quality.md:3: QA-003 is due in the completed milestone M0 but \
+                 lacks a passing E test (QA-030, QA-038)",
+                "docs/specs/012-quality.md:4: QA-004 is due in the completed milestone M0 but \
+                 lacks a passing E test (QA-030, QA-038)",
+            ]
+        );
+        assert_eq!(totals(&matrix)[&Milestone::Stage(0)], [4, 0, 1, 1, 1, 1]);
+        let text = markdown(&matrix, &M0, true);
+        assert!(
+            text.contains(
+                "| QA-001 | not applicable | U: 1/1 passing; E: 1 test(s), not applicable on \
+                 linux until M11: no display |"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            to_json(&matrix, &M0, true)["requirements"][0]["verify"]["E"]["not_applicable"],
+            "not applicable on linux until M11: no display"
+        );
+        // Any other gap still fails, and names only what can be proven here.
+        let failed = results(&[("pkg a", Outcome::Failed), ("pkg c", Outcome::Passed)]);
+        let matrix = slow_on(&M0, &failed, &["web", "bench", "desktop"], &[&BOUND]);
+        assert_eq!(statuses(&matrix)[0], "unverified");
+        assert!(
+            problems(&matrix).contains(
+                &"docs/specs/012-quality.md:1: QA-001 is due in the completed milestone M0 but \
+                  lacks a passing U test (QA-030, QA-038)"
+                    .to_owned()
+            ),
+            "{:?}",
+            problems(&matrix)
+        );
+        // A proof that was made anyway counts.
+        let all = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+            ("pkg x", Outcome::Passed),
+        ]);
+        let matrix = slow_on(&M0, &all, &["web", "bench", "desktop"], &[&BOUND]);
+        assert_eq!(statuses(&matrix)[0], "verified");
+    }
+
+    #[test]
+    fn an_exemption_must_name_a_verify_code_of_its_requirement() {
+        covers!("QA-030");
+        let wrong = PlatformBound {
+            requirement: "QA-002",
+            ..BOUND
+        };
+        let unit = results(&[("pkg a", Outcome::Passed)]);
+        let matrix = slow_on(&[], &unit, &[], &[&wrong]);
+        assert_eq!(
+            problems(&matrix),
+            [
+                "xtask/src/trace.rs: PLATFORM_BOUND exempts the E proof of QA-002, which is not \
+                 a Verify code of that requirement in the specifications"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_desktop_proof_is_bound_to_linux_until_m11_and_nothing_else_is_bound() {
+        covers!("QA-030", "QA-093");
+        let [entry] = PLATFORM_BOUND else {
+            panic!("{PLATFORM_BOUND:?}");
+        };
+        assert_eq!(
+            (entry.check, entry.profile, entry.requirement, entry.verify),
+            ("desktop", "desktop", "PRD-002", Verify::E)
+        );
+        let before: Vec<Milestone> = (0..11).map(Milestone::Stage).collect();
+        assert_eq!(bound_here(PLATFORM_BOUND, "linux", &before).len(), 1);
+        for os in ["windows", "macos"] {
+            assert!(bound_here(PLATFORM_BOUND, os, &[]).is_empty(), "{os}");
+        }
+        let after: Vec<Milestone> = (0..=11).map(Milestone::Stage).collect();
+        assert!(bound_here(PLATFORM_BOUND, "linux", &after).is_empty());
+        assert!(
+            entry
+                .describe()
+                .starts_with("not applicable on linux until M11: ")
+        );
     }
 }

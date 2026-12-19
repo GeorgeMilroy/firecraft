@@ -8,6 +8,10 @@
 # - `web`: the web smoke tests (Verify code W), ordinary Rust tests that drive a browser.
 # - `bench`: the benchmarks with a budget (Verify code B), run as tests.
 # - `e2e`: the tests against the Firebase emulators (Verify code E, QA-058).
+# - `desktop`: the desktop app's self-test against its release binary (Verify code E, PRD-002).
+#
+# `cargo xtask ci` runs `ci`, `e2e`, `web` and `desktop`, each in a row of its own, before the
+# trace reads their reports.
 #
 # Each runs every test even after a failure, so that the trace matrix sees every result, and never
 # retries: a test that passes only on a retry is a defect to quarantine, not a pass to hide
@@ -21,8 +25,9 @@ retries = 0
 # every other result with it. The slowest test of this profile takes about fifteen seconds on a
 # developer machine. Ending a test is not a retry: it counts as a failure.
 slow-timeout = { period = "60s", terminate-after = 4 }
-# The emulator and web smoke tests are marked #[ignore] as well; this keeps them out by name.
-default-filter = "not (package(firecraft-testkit) & (binary(emulators) | binary(web)))"
+# The emulator tests, the web smoke tests and the desktop self-test are marked #[ignore] as well;
+# this keeps them out by name.
+default-filter = "not ((package(firecraft-testkit) & (binary(emulators) | binary(web))) | (package(firecraft) & binary(self_test)))"
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -57,4 +62,18 @@ test-threads = 2
 slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.e2e.junit]
+path = "junit.xml"
+
+# The desktop app's self-test (apps/firecraft/tests/self_test.rs) needs a display and a graphics
+# adapter, is marked #[ignore], and runs only through the `desktop` row of `cargo xtask ci`, which
+# names the release binary in FIRECRAFT_DESKTOP_BINARY:
+#   cargo nextest run --locked --package firecraft --profile desktop --run-ignored only
+# The app's own watchdog ends it after 60 seconds; nextest ends it after three minutes.
+[profile.desktop]
+fail-fast = false
+retries = 0
+default-filter = "package(firecraft) & binary(self_test)"
+slow-timeout = { period = "60s", terminate-after = 3 }
+
+[profile.desktop.junit]
 path = "junit.xml"

@@ -1,6 +1,6 @@
 //! Running cargo and other tools from the workspace root.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -34,8 +34,14 @@ pub fn cargo_command(args: &[&str]) -> Result<Command, String> {
 /// error then carries them after its first line. Elsewhere the output is inherited, so that a
 /// terminal keeps its colors and progress display.
 pub fn cargo(args: &[&str]) -> Result<(), String> {
+    cargo_with_env(args, &[])
+}
+
+/// [`cargo`] with the environment variables `env` set for the command.
+pub fn cargo_with_env(args: &[&str], env: &[(&str, &OsStr)]) -> Result<(), String> {
     let rendered = format!("cargo {}", args.join(" "));
-    let command = cargo_command(args)?;
+    let mut command = cargo_command(args)?;
+    command.envs(env.iter().copied());
     let (status, diagnostics) = if annotations::in_a_workflow() {
         pass_through(command)
     } else {

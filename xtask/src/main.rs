@@ -60,14 +60,19 @@ Usage: cargo xtask <command>
 
 Commands:
   ci [--strict] [--fail-fast] [--since <revision>]
-                Run every required check and print a summary (QA-093). It removes the four test
+                Run every required check and print a summary (QA-093). It removes the five test
                 reports first, and runs the emulator tests (row `emulators`, as `e2e` below)
                 when cargo-nextest, the Firebase CLI (FIRECRAFT_FIREBASE_CLI or PATH) and java
                 are present; otherwise that row does not run. XTASK_NO_EMULATORS=1 keeps the
                 emulators from starting, for machines where they must not be started: the row
-                does not run, and `e2e` refuses. --strict fails a check that could not run for
-                a missing tool, report or Git history, or XTASK_NO_EMULATORS; --fail-fast stops
-                at the first failure; --since is passed to the secret scan
+                does not run, and `e2e` refuses. After the web and release builds, it runs the
+                web smoke tests (row `web smoke`, as `wasm smoke` below) and the desktop app's
+                self-test against its release binary (row `desktop`, nextest profile
+                `desktop`), then the trace, which reads every report. A row whose proof cannot
+                be made on this platform (the desktop self-test on Linux until M11) is not
+                applicable: never passed, never failed. --strict fails a check that could not
+                run for a missing tool, report or Git history, or XTASK_NO_EMULATORS;
+                --fail-fast stops at the first failure; --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
   layers        Check the crate layering rules and workspace lints (ARC-010, ARC-011, ARC-014)
@@ -93,11 +98,13 @@ Commands:
                 reachable from HEAD, as the output states. Merge commits are scanned against
                 their first parent
   trace         Build the requirement trace matrix from the test reports (QA-030):
-                target/nextest/<profile>/junit.xml for the profiles ci, web, bench and e2e,
-                each read when it exists. A report older than the newest Rust source is
-                refused. A due requirement that lacks only E, W or B proof whose report is
-                absent (E: ci or e2e, W: web, B: bench) is not judged: the check does not
-                run (exit code 3) rather than fail
+                target/nextest/<profile>/junit.xml for the profiles ci, web, bench, e2e and
+                desktop, each read when it exists. A report older than the newest Rust source
+                is refused. A due requirement that lacks only E, W or B proof whose report is
+                absent (E: ci, e2e or desktop, W: web, B: bench) is not judged: the check does
+                not run (exit code 3) rather than fail. A proof that cannot be made on this
+                platform (PRD-002's E proof on Linux until M11) is not applicable: not held
+                against the requirement, and never counted as verified
   trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012), then build the browser
                 app into apps/firecraft-web/dist with Trunk (release, offline, locked, build

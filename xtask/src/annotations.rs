@@ -196,27 +196,29 @@ fn limited(entries: Vec<(String, String)>) -> Vec<String> {
     commands
 }
 
-/// The failed tests of every report this run wrote, with the message of each failure. A report
-/// that is absent or cannot be read adds none: this is a pointer for people, and the checks
-/// themselves decide whether the run passes.
+/// The failed tests of every report this run wrote, with the message of each failure: the
+/// ordinary tests, the emulator tests, the web smoke tests and the desktop self-test each write
+/// one (`trace::PROFILES`). A report that is absent or cannot be read adds none: this is a
+/// pointer for people, and the checks themselves decide whether the run passes.
 pub fn failed_tests() -> Vec<(String, String)> {
-    let mut failed = Vec::new();
-    for profile in trace::PROFILES {
-        let path = trace::junit_path(profile);
-        let exists = repo::path(&path).is_ok_and(|absolute| absolute.exists());
-        if !exists {
-            continue;
-        }
-        if let Ok(xml) = repo::read(&path) {
-            failed.extend(junit::failures(&xml));
-        }
-    }
-    failed
+    failed_tests_in(&|path| {
+        let exists = repo::path(path).is_ok_and(|absolute| absolute.exists());
+        if exists { repo::read(path).ok() } else { None }
+    })
+}
+
+/// [`failed_tests`] with the reports read by `read`, which gives a report's text by its path.
+fn failed_tests_in(read: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+    trace::PROFILES
+        .iter()
+        .filter_map(|profile| read(&trace::junit_path(profile)))
+        .flat_map(|xml| junit::failures(&xml))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, build, command, for_command, is_diagnostic, strip_ansi};
+    use super::{Kept, build, command, failed_tests_in, for_command, is_diagnostic, strip_ansi};
     use firecraft_testkit::covers;
 
     #[test]
@@ -376,5 +378,64 @@ mod tests {
         );
         assert!(last.contains("test failed: bin t8%0A"), "{last}");
         assert!(last.ends_with("test failed: bin t29"), "{last}");
+    }
+
+    #[test]
+    fn the_failed_tests_of_the_web_smoke_and_desktop_reports_are_annotated_too() {
+        covers!("QA-093");
+        let failing = |binary: &str, test: &str, message: &str| {
+            format!(
+                r#"<testsuites><testsuite name="{binary}"><testcase name="{test}" classname="{binary}"><failure message="{message}">{message}</failure></testcase></testsuite></testsuites>"#
+            )
+        };
+        let reports = [
+            (
+                "target/nextest/web/junit.xml",
+                failing(
+                    "firecraft-testkit::web",
+                    "the_app_starts_in_the_browser",
+                    "no start mark",
+                ),
+            ),
+            (
+                "target/nextest/desktop/junit.xml",
+                failing(
+                    "firecraft::self_test",
+                    "the_desktop_app_starts",
+                    "the marker was not read back",
+                ),
+            ),
+        ];
+        let failed = failed_tests_in(&|path| {
+            reports
+                .iter()
+                .find(|(at, _)| *at == path)
+                .map(|(_, xml)| xml.clone())
+        });
+        let names: Vec<&str> = failed.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "firecraft-testkit::web the_app_starts_in_the_browser",
+                "firecraft::self_test the_desktop_app_starts",
+            ]
+        );
+        assert!(
+            failed
+                .iter()
+                .any(|(_, message)| message.contains("the marker was not read back")),
+            "{failed:?}"
+        );
+        let commands = build(
+            &[(String::from("desktop (PRD-002)"), String::from("failed"))],
+            &failed,
+        );
+        assert_eq!(commands.len(), 3);
+        assert!(
+            commands[2].starts_with(
+                "::error title=test failed%3A firecraft%3A%3Aself_test the_desktop_app_starts::"
+            ),
+            "{commands:?}"
+        );
     }
 }

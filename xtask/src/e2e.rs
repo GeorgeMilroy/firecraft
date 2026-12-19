@@ -1,5 +1,6 @@
-//! The end-to-end tests against the Firebase emulators (QA-058), shared by `cargo xtask e2e` and
-//! the `emulators` row of `cargo xtask ci`.
+//! The end-to-end tests (Verify code E): the tests against the Firebase emulators (QA-058), shared
+//! by `cargo xtask e2e` and the `emulators` row of `cargo xtask ci`, and the desktop app's
+//! self-test (PRD-002), the `desktop` row of `cargo xtask ci` (see [`desktop_in_ci`]).
 //!
 //! Both run the same nextest command with the `e2e` profile, which writes
 //! `target/nextest/e2e/junit.xml`; the trace reads that report for the tests of Verify code E.
@@ -15,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use crate::ci::Ran;
 use crate::junit::{self, Outcome};
-use crate::{process, repo, trace};
+use crate::{paths, process, repo, trace};
 
 /// The nextest profile of the emulator tests (`.config/nextest.toml`).
 pub const PROFILE: &str = "e2e";
@@ -154,17 +155,26 @@ pub fn run(extra: &[&str]) -> Result<(), String> {
 }
 
 /// Fails unless the report `xml` shows at least one test that ran: a run that selected no test,
-/// or skipped them all, proves nothing.
-pub fn check_ran(path: &str, xml: &str) -> Result<(), String> {
+/// or skipped them all, proves nothing. `what` names the tests, `profile` the nextest profile.
+pub fn check_ran(path: &str, xml: &str, what: &str, profile: &str) -> Result<(), String> {
     let results = junit::parse(xml).map_err(|error| format!("{path}: {error}"))?;
     if results.values().any(|outcome| *outcome != Outcome::Skipped) {
         Ok(())
     } else {
         Err(format!(
-            "{path} shows that no emulator test ran ({} listed, all skipped); the e2e profile \
+            "{path} shows that no {what} ran ({} listed, all skipped); the {profile} profile \
              selected nothing",
             results.len()
         ))
+    }
+}
+
+/// The report at `path`, or `None` when there is none.
+fn read_optional(path: &str) -> Result<Option<String>, String> {
+    if repo::path(path)?.exists() {
+        repo::read(path).map(Some)
+    } else {
+        Ok(None)
     }
 }
 
@@ -172,14 +182,7 @@ pub fn check_ran(path: &str, xml: &str) -> Result<(), String> {
 /// the tests, which must pass and must have run at least one test.
 pub fn run_in_ci() -> Result<Ran, String> {
     let path = trace::junit_path(PROFILE);
-    row(&missing_here(), &|| run(&[]), &|| {
-        let absolute = repo::path(&path)?;
-        if absolute.exists() {
-            repo::read(&path).map(Some)
-        } else {
-            Ok(None)
-        }
-    })
+    row(&missing_here(), &|| run(&[]), &|| read_optional(&path))
 }
 
 /// The logic of the row, with the prerequisites found, the command that runs the tests and the
@@ -203,7 +206,7 @@ fn row(
     run()?;
     let path = trace::junit_path(PROFILE);
     match read_report()? {
-        Some(xml) => check_ran(&path, &xml).map(|()| Ran::Passed),
+        Some(xml) => check_ran(&path, &xml, "emulator test", PROFILE).map(|()| Ran::Passed),
         None => Err(format!(
             "the emulator tests passed but wrote no report at {path}, so no test is known to have \
              run"
@@ -211,11 +214,120 @@ fn row(
     }
 }
 
+/// The nextest profile of the desktop app's self-test (`.config/nextest.toml`), with a report of
+/// its own, so that it never overwrites the emulator tests' report.
+pub const DESKTOP_PROFILE: &str = "desktop";
+
+/// The desktop app's package.
+const DESKTOP_PACKAGE: &str = "firecraft";
+
+/// The variable that names the binary the self-test starts: the release build (PRD-002).
+/// `apps/firecraft/tests/self_test.rs` reads it, and fails without it.
+pub const DESKTOP_BINARY_ENV: &str = "FIRECRAFT_DESKTOP_BINARY";
+
+/// The `desktop` row of `cargo xtask ci`: the desktop app's self-test (PRD-002) against its
+/// release binary. The binary is the `build paths` row's: the same `cargo build --release` with
+/// the same flags, which cargo finds up to date and does not rebuild, so that the row can never
+/// start a binary an earlier run left behind. The tests run with nextest's `desktop` profile,
+/// which writes `target/nextest/desktop/junit.xml`; they must pass, and at least one must have
+/// run.
+///
+/// Where the proof cannot be made (`trace::PLATFORM_BOUND`), `ci` does not call this.
+pub fn desktop_in_ci() -> Result<Ran, String> {
+    let path = trace::junit_path(DESKTOP_PROFILE);
+    desktop_row(
+        process::cargo_subcommand_installed("nextest"),
+        &release_desktop,
+        &run_desktop,
+        &|| read_optional(&path),
+    )
+}
+
+/// The logic of the `desktop` row, with the build, the test run and the reader of the report given
+/// as values, so that its tests start nothing.
+fn desktop_row(
+    nextest: bool,
+    build: &dyn Fn() -> Result<PathBuf, String>,
+    run: &dyn Fn(&Path) -> Result<(), String>,
+    read_report: &dyn Fn() -> Result<Option<String>, String>,
+) -> Result<Ran, String> {
+    if !nextest {
+        return Ok(Ran::NotRun(String::from(
+            "cargo-nextest is not installed, and the desktop self-test runs only under it (the \
+             `desktop` profile of .config/nextest.toml)",
+        )));
+    }
+    let binary = build()?;
+    run(&binary)?;
+    let path = trace::junit_path(DESKTOP_PROFILE);
+    match read_report()? {
+        Some(xml) => {
+            check_ran(&path, &xml, "desktop self-test", DESKTOP_PROFILE).map(|()| Ran::Passed)
+        }
+        None => Err(format!(
+            "the desktop self-test passed but wrote no report at {path}, so no test is known to \
+             have run"
+        )),
+    }
+}
+
+/// Builds the desktop app for release as `build paths` does, and returns its binary.
+fn release_desktop() -> Result<PathBuf, String> {
+    let machine = paths::Machine::here()?;
+    let flags = OsString::from(paths::rustflags(&machine));
+    println!(
+        "Building {DESKTOP_PACKAGE} for release as the `build paths` row did; cargo rebuilds \
+         nothing that is up to date"
+    );
+    process::cargo_with_env(
+        &[
+            "build",
+            "--release",
+            "--locked",
+            "--package",
+            DESKTOP_PACKAGE,
+        ],
+        &[("CARGO_ENCODED_RUSTFLAGS", &flags)],
+    )?;
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| machine.workspace.join("target"));
+    let binary = target
+        .join("release")
+        .join(format!("{DESKTOP_PACKAGE}{}", std::env::consts::EXE_SUFFIX));
+    if binary.is_file() {
+        Ok(binary)
+    } else {
+        Err(format!(
+            "the release build of {DESKTOP_PACKAGE} passed but left no binary at {}",
+            binary.display()
+        ))
+    }
+}
+
+/// Runs the self-test with nextest's `desktop` profile against `binary`.
+fn run_desktop(binary: &Path) -> Result<(), String> {
+    process::cargo_with_env(
+        &[
+            "nextest",
+            "run",
+            "--locked",
+            "--package",
+            DESKTOP_PACKAGE,
+            "--profile",
+            DESKTOP_PROFILE,
+            "--run-ignored",
+            "only",
+        ],
+        &[(DESKTOP_BINARY_ENV, binary.as_os_str())],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        CLI_ENV, NO_EMULATORS_ENV, Probe, check_ran, cli_names, java_names, missing_prerequisites,
-        row,
+        CLI_ENV, NO_EMULATORS_ENV, Probe, check_ran, cli_names, desktop_row, java_names,
+        missing_prerequisites, row,
     };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
@@ -319,14 +431,18 @@ mod tests {
         let ran = r#"<testsuites tests="1"><testsuite name="firecraft-testkit::emulators">
             <testcase name="starts" classname="firecraft-testkit::emulators"/>
         </testsuite></testsuites>"#;
-        assert_eq!(check_ran("r.xml", ran), Ok(()));
+        assert_eq!(check_ran("r.xml", ran, "emulator test", "e2e"), Ok(()));
         let skipped = r#"<testsuites tests="1"><testsuite name="firecraft-testkit::emulators">
             <testcase name="starts" classname="firecraft-testkit::emulators"><skipped/></testcase>
         </testsuite></testsuites>"#;
         let empty = r#"<testsuites tests="0"></testsuites>"#;
         for xml in [skipped, empty] {
-            let error = check_ran("r.xml", xml).unwrap_err();
+            let error = check_ran("r.xml", xml, "emulator test", "e2e").unwrap_err();
             assert!(error.contains("no emulator test ran"), "{error}");
+            assert!(
+                error.contains("the e2e profile selected nothing"),
+                "{error}"
+            );
         }
     }
 
@@ -394,5 +510,71 @@ mod tests {
         assert!(result.unwrap_err().contains("wrote no report"));
         let (result, _) = stand_in(&[], Ok(()), Some(r#"<testsuites tests="0"></testsuites>"#));
         assert!(result.unwrap_err().contains("no emulator test ran"));
+    }
+
+    /// The `desktop` row with stand-ins: its result, the binary the tests were started with, and
+    /// whether the build ran.
+    fn desktop(
+        nextest: bool,
+        build: Result<&str, &str>,
+        outcome: Result<(), String>,
+        report: Option<&str>,
+    ) -> (Result<Ran, String>, Option<PathBuf>, bool) {
+        let built = Cell::new(false);
+        let started = std::cell::RefCell::new(None);
+        let result = desktop_row(
+            nextest,
+            &|| {
+                built.set(true);
+                build.map(PathBuf::from).map_err(str::to_owned)
+            },
+            &|binary| {
+                *started.borrow_mut() = Some(binary.to_path_buf());
+                outcome.clone()
+            },
+            &|| Ok(report.map(str::to_owned)),
+        );
+        (result, started.into_inner(), built.get())
+    }
+
+    #[test]
+    fn the_desktop_row_tests_the_release_binary_and_passes_only_when_a_test_ran_and_passed() {
+        covers!("QA-093");
+        let release = "target/release/firecraft";
+        let (result, binary, _) = desktop(true, Ok(release), Ok(()), Some(RAN));
+        assert_eq!(result, Ok(Ran::Passed));
+        assert_eq!(binary, Some(PathBuf::from(release)));
+        // Without nextest: "not run", and nothing is built or started.
+        let (result, binary, built) = desktop(false, Ok(release), Ok(()), Some(RAN));
+        assert!(
+            matches!(&result, Ok(Ran::NotRun(reason)) if reason.contains("cargo-nextest")),
+            "{result:?}"
+        );
+        assert_eq!((binary, built), (None, false));
+        // A failed release build fails the row, and no test starts.
+        let (result, binary, _) = desktop(true, Err("the build failed"), Ok(()), Some(RAN));
+        assert_eq!(result, Err(String::from("the build failed")));
+        assert_eq!(binary, None);
+        // A failed test, no report, or a report in which nothing ran, is a failure.
+        let failed = Err(String::from("`cargo nextest run` failed (exit code: 100)"));
+        let (result, _, _) = desktop(true, Ok(release), failed.clone(), Some(RAN));
+        assert_eq!(result, failed.map(|()| Ran::Passed));
+        let (result, _, _) = desktop(true, Ok(release), Ok(()), None);
+        assert!(
+            result
+                .unwrap_err()
+                .contains("wrote no report at target/nextest/desktop/")
+        );
+        let (result, _, _) = desktop(
+            true,
+            Ok(release),
+            Ok(()),
+            Some(r#"<testsuites tests="0"></testsuites>"#),
+        );
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("no desktop self-test ran") && error.contains("the desktop profile"),
+            "{error}"
+        );
     }
 }

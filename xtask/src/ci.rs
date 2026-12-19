@@ -4,8 +4,11 @@
 //! The order puts cheap, deterministic checks first, so that the common mistakes show in
 //! seconds: formatting, then the scans of the dependency graph, the sources and the documents,
 //! then the secret scan. Clippy and the tests follow, then the tests against the Firebase
-//! emulators (QA-058), which need Java and the Firebase CLI; the trace needs the reports of both;
-//! the WebAssembly build and the supply-chain check, which may download, come last.
+//! emulators (QA-058), which need Java and the Firebase CLI; then the WebAssembly build and the
+//! release builds, the web smoke tests against that build (QA-053) and the desktop app's
+//! self-test against its release binary (PRD-002). The trace comes after every row that writes a
+//! test report, so that it judges every proof of this run; the supply-chain check, which may
+//! download, comes last.
 //!
 //! Every check runs, and every failure is reported; `--fail-fast` stops at the first one instead.
 //!
@@ -14,9 +17,15 @@
 //! absent because its tests did not run, the Git history it compares against is (no merge base
 //! with `origin/main`), or `XTASK_NO_EMULATORS=1` forbids starting the emulators on this machine.
 //! It is never counted as passed. With `--strict`, which the workflows use, it fails.
+//!
+//! A check can also be **not applicable** on this platform: the proof it makes cannot be made
+//! here yet, for the reason that `trace::PLATFORM_BOUND` gives (the desktop self-test on Linux,
+//! until M11). It is shown as such, is never counted as passed, and never fails, even with
+//! `--strict`; the trace does not hold that proof against the requirement on this platform.
 
 use std::time::{Duration, Instant};
 
+use crate::catalog::Milestone;
 use crate::date::Date;
 use crate::{
     annotations, e2e, kc, layers, licenses, parity, paths, process, registries, repo, secrets,
@@ -37,6 +46,8 @@ enum Outcome {
     Failed(String),
     /// Could not run here: a tool or the Git history is missing.
     NotRun(String),
+    /// Cannot prove anything on this platform yet (`trace::PLATFORM_BOUND`): the reason.
+    NotApplicable(String),
     /// Not started, because `--fail-fast` stopped the run.
     Skipped,
 }
@@ -171,11 +182,6 @@ const CHECKS: &[Check] = &[
         action: Action::InProcess(|_| e2e::run_in_ci()),
     },
     Check {
-        name: "trace",
-        requirement: "QA-030",
-        action: Action::InProcess(|inputs| run_trace(inputs.today)),
-    },
-    Check {
         name: "wasm",
         requirement: "ARC-012",
         action: Action::InProcess(|_| passed(wasm::run())),
@@ -198,6 +204,26 @@ const CHECKS: &[Check] = &[
         action: Action::InProcess(|_| paths::run()),
     },
     Check {
+        // The same command as `cargo xtask wasm smoke`, against the build of `wasm size`, in the
+        // browser whose WebDriver the machine has. It writes the web report (Verify code W).
+        name: "web smoke",
+        requirement: "QA-053",
+        action: Action::InProcess(|_| web_smoke()),
+    },
+    Check {
+        // The desktop app's self-test against the release binary of `build paths`. It writes the
+        // desktop report (Verify code E).
+        name: "desktop",
+        requirement: "PRD-002",
+        action: Action::InProcess(|_| e2e::desktop_in_ci()),
+    },
+    Check {
+        // After every row that writes a test report.
+        name: "trace",
+        requirement: "QA-030",
+        action: Action::InProcess(|inputs| run_trace(inputs.today)),
+    },
+    Check {
         name: "dependencies",
         requirement: "SEC-080",
         action: Action::CargoTool {
@@ -206,6 +232,17 @@ const CHECKS: &[Check] = &[
         },
     },
 ];
+
+/// The web smoke tests, when the browser app was built: without the build they cannot run, and
+/// the rows of the build report why.
+fn web_smoke() -> Result<Ran, String> {
+    match web::build()? {
+        Ran::Passed => web::smoke(&[]),
+        Ran::NotRun(reason) => Ok(Ran::NotRun(format!(
+            "the browser app was not built, so there is nothing to test: {reason}"
+        ))),
+    }
+}
 
 /// The trace reads the reports the test steps wrote. Without the `ci` report (nextest missing),
 /// it cannot say which tests passed, so it does not run rather than pass. Without the `e2e`
@@ -236,6 +273,51 @@ pub struct Options {
     pub since: Option<String>,
 }
 
+/// What `--strict` makes of an outcome: "not run" fails; "not applicable" stays, because nothing
+/// is missing that could be installed.
+fn settle(outcome: Outcome, strict: bool) -> Outcome {
+    match outcome {
+        Outcome::NotRun(reason) if strict => {
+            Outcome::Failed(format!("could not run (--strict): {reason}"))
+        }
+        outcome => outcome,
+    }
+}
+
+/// How the table shows an outcome, with its detail.
+fn label(outcome: &Outcome) -> (&'static str, &str) {
+    match outcome {
+        Outcome::Passed => ("passed", ""),
+        Outcome::Failed(detail) => ("FAILED", detail.as_str()),
+        Outcome::NotRun(detail) => ("not run", detail.as_str()),
+        Outcome::NotApplicable(detail) => ("not applicable", detail.as_str()),
+        Outcome::Skipped => ("not run", "stopped after an earlier failure (--fail-fast)"),
+    }
+}
+
+/// The counts of a run: failed, not run, not applicable. Only "passed" counts as passed.
+fn tally<'a>(outcomes: impl Iterator<Item = &'a Outcome>) -> (usize, usize, usize) {
+    let (mut failed, mut not_run, mut not_applicable) = (0_usize, 0_usize, 0_usize);
+    for outcome in outcomes {
+        let count = match outcome {
+            Outcome::Passed => continue,
+            Outcome::Failed(_) => &mut failed,
+            Outcome::NotRun(_) | Outcome::Skipped => &mut not_run,
+            Outcome::NotApplicable(_) => &mut not_applicable,
+        };
+        *count = count.saturating_add(1);
+    }
+    (failed, not_run, not_applicable)
+}
+
+/// Why `check` is not applicable on `os` with the milestones `completed`, if it is.
+fn not_applicable(check: &str, os: &str, completed: &[Milestone]) -> Option<String> {
+    trace::bound_here(trace::PLATFORM_BOUND, os, completed)
+        .into_iter()
+        .find(|entry| entry.check == check)
+        .map(trace::PlatformBound::describe)
+}
+
 pub fn run(options: Options, today: Date) -> Result<(), String> {
     // The trace of an earlier run must not stand in for this one.
     trace::remove_reports()?;
@@ -250,6 +332,8 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         today,
         since: options.since.clone(),
     };
+    // Unreadable milestones exempt nothing: every row then runs (the `specs` row reports why).
+    let completed = repo::completed().ok();
     let mut results: Vec<(&Check, Outcome, Duration)> = Vec::new();
     let mut stopped = false;
     for check in CHECKS {
@@ -259,11 +343,15 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
         }
         println!("\n==> {} ({})", check.name, check.requirement);
         let started = Instant::now();
-        let outcome = match run_check(&check.action, &inputs) {
-            Outcome::NotRun(reason) if options.strict => {
-                Outcome::Failed(format!("could not run (--strict): {reason}"))
+        let bound = completed
+            .as_deref()
+            .and_then(|completed| not_applicable(check.name, std::env::consts::OS, completed));
+        let outcome = match bound {
+            Some(reason) => {
+                println!("{}: {reason}", check.name);
+                Outcome::NotApplicable(reason)
             }
-            outcome => outcome,
+            None => settle(run_check(&check.action, &inputs), options.strict),
         };
         if let Outcome::Failed(message) = &outcome {
             eprintln!("{}: FAILED: {message}", check.name);
@@ -273,31 +361,17 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     }
 
     println!(
-        "\n{:<14} {:<9} {:<10} {:>8}  Detail",
+        "\n{:<14} {:<9} {:<14} {:>8}  Detail",
         "Check", "Covers", "Result", "Time"
     );
-    let (mut failed, mut not_run) = (0_usize, 0_usize);
+    let (failed, not_run, not_applicable) = tally(results.iter().map(|(_, outcome, _)| outcome));
     for (check, outcome, elapsed) in &results {
-        let (label, detail) = match outcome {
-            Outcome::Passed => ("passed", ""),
-            Outcome::Failed(detail) => {
-                failed = failed.saturating_add(1);
-                ("FAILED", detail.as_str())
-            }
-            Outcome::NotRun(detail) => {
-                not_run = not_run.saturating_add(1);
-                ("not run", detail.as_str())
-            }
-            Outcome::Skipped => {
-                not_run = not_run.saturating_add(1);
-                ("not run", "stopped after an earlier failure (--fail-fast)")
-            }
-        };
+        let (label, detail) = label(outcome);
         // A failed command's reason may carry its diagnostic lines after the first line; the
         // table shows the first, and the annotations below show the rest.
         let detail = detail.lines().next().unwrap_or_default();
         let line = format!(
-            "{:<14} {:<9} {:<10} {:>7.1}s  {detail}",
+            "{:<14} {:<9} {:<14} {:>7.1}s  {detail}",
             check.name,
             check.requirement,
             label,
@@ -323,6 +397,12 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     }
     if not_run > 0 {
         println!("\n{not_run} check(s) did not run; they are not counted as passed.");
+    }
+    if not_applicable > 0 {
+        println!(
+            "\n{not_applicable} check(s) are not applicable on this platform; they are not \
+             counted as passed."
+        );
     }
     if failed > 0 {
         Err(format!("{failed} required check(s) failed"))
@@ -366,17 +446,103 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::CHECKS;
+    use super::{CHECKS, Outcome, label, not_applicable, settle, tally};
+    use crate::catalog::Milestone;
+    use crate::trace::PLATFORM_BOUND;
     use firecraft_testkit::covers;
+
+    fn at(name: &str) -> usize {
+        CHECKS.iter().position(|check| check.name == name).unwrap()
+    }
 
     #[test]
     fn the_emulator_tests_run_after_the_tests_and_before_the_trace() {
         covers!("QA-093");
-        let names: Vec<&str> = CHECKS.iter().map(|check| check.name).collect();
-        let at = |name: &str| names.iter().position(|found| *found == name).unwrap();
         assert!(at("tests") < at("emulators"));
         assert!(at("doc tests") < at("emulators"));
         assert!(at("emulators") < at("trace"));
         assert_eq!(CHECKS[at("emulators")].requirement, "QA-058");
+    }
+
+    #[test]
+    fn every_row_that_writes_a_test_report_runs_before_the_trace() {
+        covers!("QA-093", "QA-030");
+        // The web build, then the smoke tests against it; the release build, then the self-test
+        // against it; then the trace, which reads every report.
+        let order = [
+            "wasm",
+            "wasm size",
+            "web hashes",
+            "build paths",
+            "web smoke",
+            "desktop",
+            "trace",
+            "dependencies",
+        ];
+        let found: Vec<usize> = order.iter().map(|name| at(name)).collect();
+        assert!(found.is_sorted(), "{order:?} at {found:?}");
+        assert_eq!(CHECKS[at("web smoke")].requirement, "QA-053");
+        assert_eq!(CHECKS[at("desktop")].requirement, "PRD-002");
+    }
+
+    #[test]
+    fn strict_fails_a_check_that_did_not_run_but_not_one_that_is_not_applicable() {
+        covers!("QA-093");
+        let reason = || String::from("no WebDriver");
+        assert!(matches!(
+            settle(Outcome::NotRun(reason()), true),
+            Outcome::Failed(message) if message == "could not run (--strict): no WebDriver"
+        ));
+        assert!(matches!(
+            settle(Outcome::NotRun(reason()), false),
+            Outcome::NotRun(_)
+        ));
+        for strict in [true, false] {
+            assert!(matches!(
+                settle(Outcome::NotApplicable(reason()), strict),
+                Outcome::NotApplicable(_)
+            ));
+            assert!(matches!(settle(Outcome::Passed, strict), Outcome::Passed));
+        }
+    }
+
+    #[test]
+    fn not_applicable_is_shown_as_such_and_never_counted_as_passed_or_failed() {
+        covers!("QA-093");
+        let outcomes = [
+            Outcome::Passed,
+            Outcome::NotApplicable(String::from("no display")),
+            Outcome::NotRun(String::from("no tool")),
+            Outcome::Skipped,
+            Outcome::Failed(String::from("broken")),
+        ];
+        assert_eq!(tally(outcomes.iter()), (1, 2, 1));
+        assert_eq!(tally(outcomes.iter().take(2)), (0, 0, 1));
+        assert_eq!(
+            label(&Outcome::NotApplicable(String::from("no display"))),
+            ("not applicable", "no display")
+        );
+    }
+
+    #[test]
+    fn the_desktop_row_is_not_applicable_on_linux_only_until_m11() {
+        covers!("QA-093");
+        for entry in PLATFORM_BOUND {
+            assert!(
+                CHECKS.iter().any(|check| check.name == entry.check),
+                "PLATFORM_BOUND names the row {}, which ci does not have",
+                entry.check
+            );
+        }
+        let reason = not_applicable("desktop", "linux", &[Milestone::Stage(0)]).unwrap();
+        assert!(
+            reason.starts_with("not applicable on linux until M11: "),
+            "{reason}"
+        );
+        assert_eq!(not_applicable("desktop", "windows", &[]), None);
+        assert_eq!(not_applicable("desktop", "macos", &[]), None);
+        assert_eq!(not_applicable("trace", "linux", &[]), None);
+        let through_m11: Vec<Milestone> = (0..=11).map(Milestone::Stage).collect();
+        assert_eq!(not_applicable("desktop", "linux", &through_m11), None);
     }
 }

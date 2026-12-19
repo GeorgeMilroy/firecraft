@@ -4,8 +4,13 @@
 //! no shell, Python or JavaScript (ARC-001). Run `cargo xtask help` for the list of commands.
 //!
 //! No crate may depend on this one, and it depends on no FireCraft crate except
-//! `firecraft-testkit`, as a dev-dependency. Its only external dependency is `serde_json`, to read
-//! the output of `cargo metadata`; arguments are parsed by hand to keep it that way.
+//! `firecraft-testkit`, as a dev-dependency. Its external dependencies are `serde_json`, to read
+//! `cargo metadata` and write the trace, and `proc-macro2`, to tokenize Rust sources; arguments
+//! are parsed by hand to keep it that way.
+//!
+//! Each check is a pure function over values (file contents, a date, a dependency graph), with a
+//! thin shell that reads the files and runs the processes, so that its tests use synthetic inputs
+//! only (QA-060). Today's date is read from the clock here, in `main`, and nowhere else.
 
 // Printing to the terminal is this program's whole interface, so the workspace's ban on printing
 // (which exists to route application output through the logging facility) does not apply here.
@@ -15,47 +20,116 @@
     reason = "xtask is a terminal program whose output is its interface"
 )]
 
+mod catalog;
 mod ci;
+mod date;
+mod evidence;
+mod junit;
+mod kc;
 mod layers;
+mod markdown;
+mod markers;
+mod parity;
 mod process;
+mod registries;
+mod repo;
+mod secrets;
+mod sources;
+mod specs;
+mod trace;
 mod wasm;
 
 use std::process::ExitCode;
+
+use crate::ci::Ran;
+use crate::date::Date;
 
 const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
-  ci            Run every required check in order and print a summary (QA-093)
+  ci [--strict] [--fail-fast]
+                Run every required check and print a summary (QA-093). --strict fails a check
+                that could not run for a missing tool or Git history; --fail-fast stops at the
+                first failure
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
-  layers        Check the crate layering rules (ARC-010, ARC-011, ARC-014)
-  wasm          Check that the web crates compile for wasm32-unknown-unknown (ARC-012)
+  layers        Check the crate layering rules and workspace lints (ARC-010, ARC-011, ARC-014)
+  rust-only     Check for JavaScript, TypeScript and webviews (ARC-001)
+  target-cfg    Check layers L0 to L4 for platform conditions (ARC-013)
+  specs         Check the specifications and other documents (QA-036)
+  registries    Check the append-only registries (QA-022)
+  kc            Report on the knowledge register (QA-012)
+  parity        Check the parity matrix (QA-039)
+  secrets       Scan files and new commits for credentials (SEC-086)
+  trace         Build the requirement trace matrix from the last test report (QA-030)
+  trace --run   Run the tests first, then build the trace matrix
+  wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012)
   help          Show this message";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let result = match args.as_slice() {
-        ["ci"] => ci::run(),
-        ["fmt"] => process::cargo(&["fmt", "--all"]),
-        ["fmt", "--check"] => process::cargo(&["fmt", "--all", "--", "--check"]),
-        ["layers"] => layers::run(),
-        ["wasm"] => wasm::run(),
-        ["help" | "--help" | "-h"] => {
-            println!("{USAGE}");
-            Ok(())
-        }
-        _ => {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
+    let today = match Date::today() {
+        Ok(today) => today,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
         }
     };
+    let result = match args.as_slice() {
+        ["ci", flags @ ..] => match ci_options(flags) {
+            Some(options) => ci::run(options, today).map(|()| Ran::Passed),
+            None => return usage(),
+        },
+        ["fmt"] => process::cargo(&["fmt", "--all"]).map(|()| Ran::Passed),
+        ["fmt", "--check"] => {
+            process::cargo(&["fmt", "--all", "--", "--check"]).map(|()| Ran::Passed)
+        }
+        ["layers"] => layers::run().map(|()| Ran::Passed),
+        ["rust-only"] => sources::run_rust_only().map(|()| Ran::Passed),
+        ["target-cfg"] => sources::run_target_cfg().map(|()| Ran::Passed),
+        ["specs"] => specs::run().map(|()| Ran::Passed),
+        ["registries"] => registries::run(),
+        ["kc"] => kc::run(today).map(|()| Ran::Passed),
+        ["parity"] => parity::run().map(|()| Ran::Passed),
+        ["secrets"] => secrets::run(),
+        ["trace"] => trace::run(false).map(|()| Ran::Passed),
+        ["trace", "--run"] => trace::run(true).map(|()| Ran::Passed),
+        ["wasm"] => wasm::run().map(|()| Ran::Passed),
+        ["help" | "--help" | "-h"] => {
+            println!("{USAGE}");
+            Ok(Ran::Passed)
+        }
+        _ => return usage(),
+    };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(Ran::Passed) => ExitCode::SUCCESS,
+        Ok(Ran::NotRun(reason)) => {
+            // Exit code 3 tells a caller that the check is incomplete, which is not a pass.
+            eprintln!("not run: {reason}");
+            ExitCode::from(3)
+        }
         Err(message) => {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn usage() -> ExitCode {
+    eprintln!("{USAGE}");
+    ExitCode::from(2)
+}
+
+fn ci_options(flags: &[&str]) -> Option<ci::Options> {
+    let mut options = ci::Options::default();
+    for flag in flags {
+        match *flag {
+            "--strict" => options.strict = true,
+            "--fail-fast" => options.fail_fast = true,
+            _ => return None,
+        }
+    }
+    Some(options)
 }

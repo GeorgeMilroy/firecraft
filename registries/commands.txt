@@ -3,8 +3,8 @@
 # Every command ID the engine registers is listed here, one per line, in the order it was
 # allocated. The file is append-only: a line is never edited, reordered or removed, even when its
 # command is withdrawn, because command IDs are permanent (ARC-031). Two changes that claim the
-# same ID then collide in Git, at review time, instead of in a release. Continuous integration
-# checks the file against the merge base.
+# same ID then collide in Git, at review time, instead of in a release. `cargo xtask registries`
+# checks the file against the merge base with origin/main.
 #
 # Lines starting with `#` are comments; blank lines are ignored. IDs follow the form in section 6
 # of docs/specs/002-architecture.md, for example `firestore.documents.query`.

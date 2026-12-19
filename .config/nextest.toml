@@ -1,0 +1,14 @@
+# cargo-nextest configuration.
+#
+# The `ci` profile is the one `cargo xtask ci` and `cargo xtask trace --run` use. It runs every
+# test even after a failure, so that the trace matrix sees every result, and writes a JUnit report
+# to target/nextest/ci/junit.xml, from which `cargo xtask trace` reads which tests passed
+# (QA-030).
+
+[profile.ci]
+fail-fast = false
+# A test that passes only on a retry is a defect to quarantine, not a pass to hide (QA-070).
+retries = 0
+
+[profile.ci.junit]
+path = "junit.xml"

@@ -151,6 +151,7 @@ name = "xtask"
 version = "0.0.1"
 dependencies = [
  "firecraft-testkit",
+ "proc-macro2",
  "serde_json",
 ]
 

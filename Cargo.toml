@@ -40,8 +40,12 @@ firecraft-platform-native = { path = "crates/platform-native" }
 firecraft-platform-web = { path = "crates/platform-web" }
 firecraft-testkit = { path = "crates/testkit" }
 
-# Used only by xtask, to read the output of `cargo metadata`.
+# Used only by xtask, to read the output of `cargo metadata` and write the trace matrix.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# Used only by xtask, to tokenize Rust sources for `cargo xtask trace` and `target-cfg`. The
+# `proc-macro` feature is off because xtask is not a procedural macro; `span-locations` gives the
+# line numbers that problems are reported with.
+proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 
 [workspace.lints.cargo]
 # The internal crates are listed in [workspace.dependencies] before their first use, so that the
@@ -60,7 +64,9 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 indexing_slicing = "deny"
+string_slice = "deny"
 arithmetic_side_effects = "deny"
+unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"

@@ -1,7 +1,8 @@
 //! `cargo xtask layers`: the crate layering rules of ARC-010, ARC-011 and ARC-014, checked against
-//! the dependency graph that `cargo metadata` reports.
+//! the dependency graph that `cargo metadata --all-features` reports, so that a dependency
+//! reached only through a non-default feature is checked too.
 //!
-//! The rules, with the table below as their only source:
+//! The rules, with the tables below as their only source:
 //!
 //! - A layered crate (L0 to L5) depends only on layered crates of a strictly lower layer.
 //! - An adapter depends only on `model` and `ports`.
@@ -10,13 +11,24 @@
 //! - `firecraft-testkit` may be a dev-dependency of any crate, and a normal dependency of none, so
 //!   that no release build contains it (ARC-091). The test kit itself may depend on layered crates.
 //! - Nothing depends on an app or on xtask.
-//! - Only `ui` and the two interface apps depend on an interface library, directly or through
-//!   another crate (ARC-011).
-//! - Every dependency of `model` is on an explicit allow list, so that nothing which performs I/O,
-//!   reads the clock or generates randomness gets in unreviewed (ARC-014).
+//! - A crate may be a dev-dependency of itself: cargo accepts it, and it is the usual way for a
+//!   crate's tests to turn on its own test-support feature.
+//! - Interface libraries (ARC-011): `ui` may depend on them; so may the test kit, whose interface
+//!   test harness needs the toolkit's test library, but only through an optional dependency,
+//!   behind a feature that only tests turn on; the desktop and browser apps may depend directly
+//!   on `eframe` alone, which starts the application frame. No other crate may depend on one,
+//!   directly or through another crate. The rule covers normal and build dependencies,
+//!   transitively. A direct dev-dependency on an interface library is refused everywhere except
+//!   in `ui`, the two interface apps and the test kit.
+//! - `model` (ARC-014): every crate it reaches through normal and build dependencies is on an
+//!   explicit allow list, so that nothing which performs I/O, reads the clock or generates
+//!   randomness gets in unreviewed. Its dev-dependencies have an allow list of their own, so that
+//!   a test-only crate does not become allowed in the build.
+//! - Every workspace crate inherits the workspace lints (`[lints] workspace = true`). Cargo only
+//!   warns when it does not, and the lints then silently stop applying (ARC-002, ARC-004).
 //!
-//! These rules apply to dev-dependencies too, except where stated: a test that needs an adapter
-//! belongs in an app.
+//! The layering rules apply to dev-dependencies too, except where stated: a test that needs an
+//! adapter belongs in an app.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
@@ -38,7 +50,7 @@ pub enum Kind {
     App {
         /// The only adapter it may depend on.
         platform: Platform,
-        /// Whether it shows the interface, and so may depend on `ui` and interface libraries.
+        /// Whether it shows the interface, and so may depend on `ui` and start the frame.
         interface: bool,
     },
     /// Project automation.
@@ -91,8 +103,18 @@ pub const CRATES: &[(&str, Kind)] = &[
 const TESTKIT: &str = "firecraft-testkit";
 const MODEL: &str = "firecraft-model";
 
-/// Interface libraries (ARC-011): only `ui` and the interface apps may depend on these.
+/// The one interface library the interface apps may name directly: it starts the frame.
+const APP_FRAME: &str = "eframe";
+
+/// Interface libraries (ARC-011): crates that draw an interface, or embed a browser to draw one.
+///
+/// This is a deny list: a toolkit missing from it is not recognized, so the list names the other
+/// Rust toolkits and webviews as well as egui's family, to keep the rule from being bypassed by
+/// switching toolkit. It would become an allow list if every external dependency of the crates
+/// below `ui` had to be reviewed and named, as `model`'s are (ARC-014); that review is the cost
+/// such a list would carry for every new dependency of every layer.
 pub const INTERFACE_LIBRARIES: &[&str] = &[
+    // egui and its parts
     "egui",
     "eframe",
     "egui_tiles",
@@ -105,12 +127,34 @@ pub const INTERFACE_LIBRARIES: &[&str] = &[
     "winit",
     "wgpu",
     "glow",
+    // other toolkits
+    "iced",
+    "slint",
+    "gtk",
+    "gtk4",
+    "druid",
+    "fltk",
+    "dioxus",
+    "leptos",
+    "yew",
+    // webviews, which ARC-001 also forbids
+    "tauri",
+    "wry",
+    "webview2-com",
+    "web-view",
 ];
 
-/// External crates that `model` may depend on (ARC-014). Each entry needs a review showing that
-/// the crate, with the features `model` enables, performs no I/O, reads no clock and generates no
-/// randomness. Internal crates are governed by the layer rules instead.
+/// Crates that embed a webview, which the app must never contain (ARC-001).
+pub const WEBVIEWS: &[&str] = &["tauri", "wry", "webview2-com", "web-view", "webkit2gtk"];
+
+/// External crates that `model` may reach through normal and build dependencies (ARC-014). Each
+/// entry needs a review showing that the crate, with the features `model` enables, performs no
+/// I/O, reads no clock and generates no randomness. Internal crates are governed by the layer
+/// rules instead.
 pub const MODEL_ALLOWED: &[&str] = &[];
+
+/// External crates that `model` may name as dev-dependencies, for its tests only.
+pub const MODEL_DEV_ALLOWED: &[&str] = &[];
 
 /// The crates that must compile for WebAssembly (ARC-012): layers L0 to L5, the web adapter and
 /// the browser app.
@@ -132,15 +176,35 @@ pub fn wasm_packages() -> Vec<&'static str> {
         .collect()
 }
 
-pub fn run() -> Result<(), String> {
-    let output = process::cargo_output(&["metadata", "--format-version", "1", "--locked"])?;
+/// The resolved dependency graph of the whole workspace, with every feature on.
+pub fn metadata() -> Result<Graph, String> {
+    let output = process::cargo_output(&[
+        "metadata",
+        "--format-version",
+        "1",
+        "--all-features",
+        "--locked",
+    ])?;
     let json: Value = serde_json::from_slice(&output)
         .map_err(|error| format!("cannot parse the output of `cargo metadata`: {error}"))?;
-    let graph = Graph::from_metadata(&json)?;
+    let mut graph = Graph::from_metadata(&json)?;
+    for (name, manifest) in &graph.manifests {
+        let text = std::fs::read_to_string(manifest)
+            .map_err(|error| format!("cannot read {manifest}: {error}"))?;
+        graph
+            .workspace_lints
+            .insert(name.clone(), has_workspace_lints(&text));
+    }
+    Ok(graph)
+}
+
+pub fn run() -> Result<(), String> {
+    let graph = metadata()?;
     let violations = check(&graph);
     if violations.is_empty() {
         println!(
-            "layers: {} workspace crates follow ARC-010, ARC-011 and ARC-014",
+            "layers: {} workspace crates follow ARC-010, ARC-011 and ARC-014 and inherit the \
+             workspace lints",
             graph.members.len()
         );
         Ok(())
@@ -155,6 +219,38 @@ pub fn run() -> Result<(), String> {
     }
 }
 
+/// Whether a manifest sets `[lints] workspace = true` (or the same as a dotted or inline key).
+pub fn has_workspace_lints(manifest: &str) -> bool {
+    let mut table = String::new();
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if let Some(header) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            table = header.trim().to_owned();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key: String = key.chars().filter(|c| !c.is_whitespace()).collect();
+        let value: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+        let found = match table.as_str() {
+            "lints" => key == "workspace" && value == "true",
+            "" => {
+                (key == "lints.workspace" && value == "true")
+                    || (key == "lints" && value == "{workspace=true}")
+            }
+            _ => false,
+        };
+        if found {
+            return true;
+        }
+    }
+    false
+}
+
 /// A dependency as a workspace crate declares it in its manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Declared {
@@ -162,6 +258,8 @@ pub struct Declared {
     pub name: String,
     /// Whether it is declared only as a dev-dependency.
     pub dev: bool,
+    /// Whether it is optional, so that only a feature turns it on.
+    pub optional: bool,
 }
 
 /// The parts of `cargo metadata` the rules need.
@@ -175,6 +273,11 @@ pub struct Graph {
     pub edges: BTreeMap<String, Vec<String>>,
     /// Package IDs of the workspace crates, by name.
     pub member_ids: BTreeMap<String, String>,
+    /// Manifest paths of the workspace crates, by name.
+    pub manifests: BTreeMap<String, String>,
+    /// Whether each workspace crate inherits the workspace lints. A crate missing here is not
+    /// checked; [`metadata`] fills it for every member.
+    pub workspace_lints: BTreeMap<String, bool>,
 }
 
 impl Graph {
@@ -197,10 +300,14 @@ impl Graph {
                 declared.push(Declared {
                     name: string(dependency, "name")?.to_owned(),
                     dev: dependency.get("kind").and_then(Value::as_str) == Some("dev"),
+                    optional: dependency.get("optional").and_then(Value::as_bool) == Some(true),
                 });
             }
             graph.members.insert(name.to_owned(), declared);
             graph.member_ids.insert(name.to_owned(), id.to_owned());
+            if let Some(manifest) = package.get("manifest_path").and_then(Value::as_str) {
+                graph.manifests.insert(name.to_owned(), manifest.to_owned());
+            }
         }
         let resolve = json
             .get("resolve")
@@ -220,6 +327,11 @@ impl Graph {
             graph.edges.insert(id.to_owned(), targets);
         }
         Ok(graph)
+    }
+
+    /// The names of every package in the resolved graph.
+    pub fn package_names(&self) -> BTreeSet<&str> {
+        self.names.values().map(String::as_str).collect()
     }
 }
 
@@ -268,10 +380,12 @@ fn kind_of(name: &str) -> Option<Kind> {
         .map(|(_, kind)| *kind)
 }
 
-fn may_use_interface(kind: Kind) -> bool {
+/// Whether a crate may reach interface libraries through its normal and build dependencies.
+fn may_reach_interface(kind: Kind) -> bool {
     matches!(
         kind,
         Kind::Layer(5)
+            | Kind::TestKit
             | Kind::App {
                 interface: true,
                 ..
@@ -283,6 +397,18 @@ fn may_use_interface(kind: Kind) -> bool {
 pub fn check(graph: &Graph) -> Vec<Violation> {
     let mut violations = Vec::new();
     for (from, declared) in &graph.members {
+        if graph.workspace_lints.get(from) == Some(&false) {
+            violations.push(Violation {
+                from: from.clone(),
+                path: Vec::new(),
+                dev: false,
+                rule: "ARC-004",
+                reason: String::from(
+                    "its manifest lacks `[lints] workspace = true`, so the workspace lints do \
+                     not apply to it",
+                ),
+            });
+        }
         let Some(from_kind) = kind_of(from) else {
             violations.push(Violation {
                 from: from.clone(),
@@ -296,8 +422,7 @@ pub fn check(graph: &Graph) -> Vec<Violation> {
             continue;
         };
         for dependency in declared {
-            if let Some(reason) = direct_violation(from, from_kind, dependency, graph) {
-                let (rule, reason) = reason;
+            if let Some((rule, reason)) = direct_violation(from, from_kind, dependency, graph) {
                 violations.push(Violation {
                     from: from.clone(),
                     path: vec![dependency.name.clone()],
@@ -307,11 +432,58 @@ pub fn check(graph: &Graph) -> Vec<Violation> {
                 });
             }
         }
-        if !may_use_interface(from_kind) {
+        if !may_reach_interface(from_kind) {
             violations.extend(indirect_interface_violations(from, graph));
+        }
+        if from == MODEL {
+            violations.extend(model_violations(graph));
         }
     }
     violations
+}
+
+/// The rule a declared dependency on a crate outside the workspace breaks, if any.
+fn external_violation(
+    from: &str,
+    from_kind: Kind,
+    dependency: &Declared,
+) -> Option<(&'static str, String)> {
+    let to = dependency.name.as_str();
+    if INTERFACE_LIBRARIES.contains(&to) {
+        let reason = match from_kind {
+            Kind::Layer(5) => None,
+            Kind::TestKit if dependency.dev || dependency.optional => None,
+            Kind::TestKit => Some(
+                "the test kit may use an interface library only through an optional dependency, \
+                 behind a feature that only tests turn on",
+            ),
+            Kind::App {
+                interface: true, ..
+            } if dependency.dev || to == APP_FRAME => None,
+            Kind::App {
+                interface: true, ..
+            } => Some(
+                "an interface app may depend directly only on `eframe`, to start the frame; the \
+                 interface itself belongs in `firecraft-ui`",
+            ),
+            _ => Some(
+                "only `firecraft-ui`, the test kit and the interface apps may use an interface \
+                 library",
+            ),
+        };
+        return reason.map(|reason| ("ARC-011", String::from(reason)));
+    }
+    // Normal and build dependencies of `model` are checked transitively in `model_violations`.
+    if from == MODEL && dependency.dev && !MODEL_DEV_ALLOWED.contains(&to) {
+        return Some((
+            "ARC-014",
+            String::from(
+                "not on the dev-dependency allow list for `firecraft-model` (MODEL_DEV_ALLOWED in \
+                 xtask/src/layers.rs)",
+            ),
+        ));
+    }
+    None
 }
 
 /// The rule a declared dependency breaks, if any.
@@ -323,24 +495,9 @@ fn direct_violation(
 ) -> Option<(&'static str, String)> {
     let to = dependency.name.as_str();
     if !graph.members.contains_key(to) {
-        if INTERFACE_LIBRARIES.contains(&to) && !may_use_interface(from_kind) {
-            return Some((
-                "ARC-011",
-                String::from(
-                    "only `firecraft-ui` and the interface apps may use an interface library",
-                ),
-            ));
-        }
-        if from == MODEL && !MODEL_ALLOWED.contains(&to) {
-            return Some((
-                "ARC-014",
-                String::from(
-                    "not on the allow list for `firecraft-model` (MODEL_ALLOWED in xtask/src/layers.rs); \
-                     model may not depend on anything that performs I/O, reads the clock or \
-                     generates randomness",
-                ),
-            ));
-        }
+        return external_violation(from, from_kind, dependency);
+    }
+    if to == from && dependency.dev {
         return None;
     }
     if to == TESTKIT {
@@ -395,17 +552,19 @@ fn direct_violation(
     Some(("ARC-010", reason))
 }
 
-/// Interface libraries that `from` would build through another crate (ARC-011). Direct
-/// dependencies are reported by [`direct_violation`].
-fn indirect_interface_violations(from: &str, graph: &Graph) -> Vec<Violation> {
+/// Every package reachable from `from` through normal and build dependencies, with the path that
+/// first reached it, breadth first. Stops below packages for which `stop` holds.
+fn reachable<'a>(
+    from: &str,
+    graph: &'a Graph,
+    stop: &dyn Fn(&str) -> bool,
+) -> Vec<(&'a str, Vec<String>)> {
     let Some(start) = graph.member_ids.get(from) else {
         return Vec::new();
     };
-    // Breadth-first search, remembering how each package was reached, so that the report shows
-    // the whole path to the interface library.
     let mut reached_from: BTreeMap<&str, &str> = BTreeMap::new();
     let mut queue: VecDeque<&str> = VecDeque::from([start.as_str()]);
-    let mut found: Vec<&str> = Vec::new();
+    let mut order: Vec<&str> = Vec::new();
     while let Some(id) = queue.pop_front() {
         for next in graph.edges.get(id).into_iter().flatten() {
             let next = next.as_str();
@@ -413,21 +572,14 @@ fn indirect_interface_violations(from: &str, graph: &Graph) -> Vec<Violation> {
                 continue;
             }
             reached_from.insert(next, id);
-            let is_interface = graph
-                .names
-                .get(next)
-                .is_some_and(|name| INTERFACE_LIBRARIES.contains(&name.as_str()));
-            if is_interface {
-                // Stop here: everything below an interface library is its own business.
-                if id != start {
-                    found.push(next);
-                }
-            } else {
+            order.push(next);
+            let name = graph.names.get(next).map_or(next, String::as_str);
+            if !stop(name) {
                 queue.push_back(next);
             }
         }
     }
-    found
+    order
         .into_iter()
         .map(|target| {
             let mut path = Vec::new();
@@ -446,23 +598,58 @@ fn indirect_interface_violations(from: &str, graph: &Graph) -> Vec<Violation> {
                 }
             }
             path.reverse();
-            Violation {
-                from: from.to_owned(),
-                path,
-                dev: false,
-                rule: "ARC-011",
-                reason: String::from(
-                    "only `firecraft-ui` and the interface apps may use an interface library, \
-                     even indirectly",
-                ),
-            }
+            (graph.names.get(target).map_or(target, String::as_str), path)
+        })
+        .collect()
+}
+
+/// Interface libraries that `from` would build through another crate (ARC-011). Direct
+/// dependencies are reported by [`direct_violation`].
+fn indirect_interface_violations(from: &str, graph: &Graph) -> Vec<Violation> {
+    let is_interface = |name: &str| INTERFACE_LIBRARIES.contains(&name);
+    // Everything below an interface library is its own business.
+    reachable(from, graph, &is_interface)
+        .into_iter()
+        .filter(|(name, path)| is_interface(name) && path.len() > 1)
+        .map(|(_, path)| Violation {
+            from: from.to_owned(),
+            path,
+            dev: false,
+            rule: "ARC-011",
+            reason: String::from(
+                "only `firecraft-ui`, the test kit and the interface apps may use an interface \
+                 library, even indirectly",
+            ),
+        })
+        .collect()
+}
+
+/// External crates that `model` reaches through normal and build dependencies without being on
+/// its allow list (ARC-014).
+fn model_violations(graph: &Graph) -> Vec<Violation> {
+    let is_member = |name: &str| graph.members.contains_key(name);
+    // A workspace crate under `model` is a layering violation, reported on its own; what lies
+    // below it is reported for that crate.
+    reachable(MODEL, graph, &is_member)
+        .into_iter()
+        .filter(|(name, _)| !is_member(name) && !MODEL_ALLOWED.contains(name))
+        .map(|(_, path)| Violation {
+            from: MODEL.to_owned(),
+            path,
+            dev: false,
+            rule: "ARC-014",
+            reason: String::from(
+                "not on the allow list for `firecraft-model` (MODEL_ALLOWED in \
+                 xtask/src/layers.rs); model may not depend on anything that performs I/O, reads \
+                 the clock or generates randomness, even indirectly",
+            ),
         })
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Graph, INTERFACE_LIBRARIES, check, wasm_packages};
+    use super::{Graph, INTERFACE_LIBRARIES, check, has_workspace_lints, wasm_packages};
     use firecraft_testkit::covers;
     use serde_json::{Value, json};
 
@@ -800,16 +987,17 @@ mod tests {
         let found = violations(&specs);
         // The engine and everything above it that may not use the interface.
         assert!(found.contains(&String::from(
-            "firecraft-engine -> charting -> egui: only `firecraft-ui` and the interface apps may \
-             use an interface library, even indirectly [ARC-011]"
+            "firecraft-engine -> charting -> egui: only `firecraft-ui`, the test kit and the \
+             interface apps may use an interface library, even indirectly [ARC-011]"
         )));
         assert!(
             found
                 .iter()
                 .any(|message| message.starts_with("firecraft-cli -> "))
         );
+        // The test kit is the exception of ARC-011.
         assert!(
-            found
+            !found
                 .iter()
                 .any(|message| message.starts_with("firecraft-testkit -> "))
         );
@@ -865,5 +1053,156 @@ mod tests {
         covers!("ARC-010");
         assert!(Graph::from_metadata(&json!({})).is_err());
         assert!(Graph::from_metadata(&json!({ "packages": [], "workspace_members": [] })).is_err());
+    }
+
+    fn graph(specs: &[Spec<'_>]) -> Graph {
+        Graph::from_metadata(&metadata(specs)).expect("synthetic metadata parses")
+    }
+
+    fn messages(graph: &Graph) -> Vec<String> {
+        check(graph).iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_test_kit_may_use_an_interface_library_behind_a_feature() {
+        covers!("ARC-011");
+        // A normal dependency of the test kit must be optional.
+        let found = with_edge("firecraft-testkit", "egui_kittest", false);
+        assert_single(&found, "firecraft-testkit -> egui_kittest:", "ARC-011");
+        assert!(found[0].contains("only through an optional dependency"));
+        let mut specs = legal();
+        specs.push(("egui_kittest", vec!["egui"], vec![]));
+        if let Some(testkit) = specs
+            .iter_mut()
+            .find(|(name, _, _)| *name == "firecraft-testkit")
+        {
+            testkit.1.push("egui_kittest");
+        }
+        let mut graph = graph(&specs);
+        for declared in graph
+            .members
+            .get_mut("firecraft-testkit")
+            .into_iter()
+            .flatten()
+        {
+            declared.optional = true;
+        }
+        // Crates that use the test kit only as a dev-dependency do not reach its interface
+        // library in their builds.
+        assert_eq!(messages(&graph), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_interface_apps_may_name_only_eframe_directly() {
+        covers!("ARC-011");
+        let found = with_edge("firecraft", "egui", false);
+        assert_single(&found, "firecraft -> egui:", "ARC-011");
+        assert!(found[0].contains("only on `eframe`"));
+        assert_eq!(
+            with_edge("firecraft-web", "eframe", false),
+            Vec::<String>::new()
+        );
+        // Their tests may drive the interface.
+        assert_eq!(
+            with_edge("firecraft", "egui_kittest", true),
+            Vec::<String>::new()
+        );
+        // A dev-dependency on an interface library is refused elsewhere.
+        let found = with_edge("firecraft-engine", "egui_kittest", true);
+        assert_single(
+            &found,
+            "firecraft-engine -> egui_kittest (dev-dependency):",
+            "ARC-011",
+        );
+    }
+
+    #[test]
+    fn other_toolkits_and_webviews_count_as_interface_libraries() {
+        covers!("ARC-011", "ARC-001");
+        for library in [
+            "iced",
+            "slint",
+            "gtk4",
+            "dioxus",
+            "tauri",
+            "wry",
+            "webview2-com",
+        ] {
+            let found = with_edge("firecraft-store", library, false);
+            assert!(
+                found.iter().any(|message| message
+                    .starts_with(&format!("firecraft-store -> {library}:"))
+                    && message.ends_with("[ARC-011]")),
+                "{found:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_crate_may_be_a_dev_dependency_of_itself() {
+        covers!("ARC-010");
+        assert_eq!(
+            with_edge("firecraft-store", "firecraft-store", true),
+            Vec::<String>::new()
+        );
+        let found = with_edge("firecraft-store", "firecraft-store", false);
+        assert_single(&found, "firecraft-store -> firecraft-store:", "ARC-010");
+    }
+
+    #[test]
+    fn model_dependencies_are_checked_transitively() {
+        covers!("ARC-014");
+        let mut specs = legal();
+        specs.push(("serde", vec!["serde_derive"], vec![]));
+        specs.push(("serde_derive", vec![], vec![]));
+        if let Some(model) = specs
+            .iter_mut()
+            .find(|(name, _, _)| *name == "firecraft-model")
+        {
+            model.1.push("serde");
+        }
+        let found = violations(&specs);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        assert!(found[0].starts_with("firecraft-model -> serde: not on the allow list"));
+        assert!(
+            found[1].starts_with("firecraft-model -> serde -> serde_derive: not on the allow list")
+        );
+        assert!(found.iter().all(|message| message.ends_with("[ARC-014]")));
+        // A dev-dependency has its own list, and the normal list does not cover it.
+        let found = with_edge("firecraft-model", "proptest", true);
+        assert_single(
+            &found,
+            "firecraft-model -> proptest (dev-dependency):",
+            "ARC-014",
+        );
+        assert!(found[0].contains("MODEL_DEV_ALLOWED"));
+    }
+
+    #[test]
+    fn every_crate_inherits_the_workspace_lints() {
+        covers!("ARC-004", "ARC-002");
+        let mut graph = graph(&legal());
+        graph
+            .workspace_lints
+            .insert("firecraft-store".to_owned(), false);
+        graph
+            .workspace_lints
+            .insert("firecraft-model".to_owned(), true);
+        assert_eq!(
+            messages(&graph),
+            [
+                "firecraft-store: its manifest lacks `[lints] workspace = true`, so the workspace \
+              lints do not apply to it [ARC-004]"
+            ]
+        );
+        assert!(has_workspace_lints(
+            "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n"
+        ));
+        assert!(has_workspace_lints("lints.workspace = true\n[package]\n"));
+        assert!(has_workspace_lints("lints = { workspace = true }\n"));
+        assert!(!has_workspace_lints("[lints]\n# workspace = true\n"));
+        assert!(!has_workspace_lints(
+            "[package]\nworkspace = true\n[lints.rust]\nunsafe_code = \"forbid\"\n"
+        ));
     }
 }

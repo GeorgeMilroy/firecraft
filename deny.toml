@@ -1,6 +1,5 @@
-# Supply-chain policy, checked by `cargo deny check` in continuous integration (SEC-080) and by
-# `cargo xtask ci`. A new dependency must pass it, and its pull request states why it is needed
-# (SEC-082).
+# Supply-chain policy (SEC-080), checked by `cargo deny check`, which `cargo xtask ci` runs. A
+# new dependency must pass it, and its pull request states why it is needed (SEC-082).
 
 [graph]
 # The platforms FireCraft ships on. Dependencies that only other platforms use are not checked.
@@ -18,6 +17,9 @@ all-features = true
 [advisories]
 # Every advisory fails the check unless it is listed here with the reason it does not apply.
 ignore = []
+# A yanked version was withdrawn by its authors, usually for a defect; none may stay in the lock
+# file.
+yanked = "deny"
 
 [licenses]
 # A dependency must carry one of these licenses (ARC-005). Adding one is a reviewed change.

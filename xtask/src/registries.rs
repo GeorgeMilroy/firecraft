@@ -1,0 +1,267 @@
+//! `cargo xtask registries`: the append-only registries of QA-022.
+//!
+//! Each file holds one identifier per line; lines starting with `#` are comments and blank lines
+//! are ignored. The check fails on a duplicate, on a command ID that does not have the form
+//! ARC-031 states, and on any change to the identifiers that existed at the merge base with
+//! `origin/main` other than new ones appended at the end. Comments may change: they allocate
+//! nothing.
+//!
+//! Without a merge base (no remote, a shallow clone) the append-only part cannot be checked and
+//! is reported "not run" with the reason, never "passed".
+
+use std::collections::BTreeMap;
+
+use crate::catalog::Problem;
+use crate::ci::Ran;
+use crate::{process, repo};
+
+/// What an identifier in a registry must look like.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// A command ID (ARC-031).
+    Command,
+    /// A store schema version. Its form is fixed by the work package that introduces the store
+    /// (spec 004); until then any identifier without spaces is accepted.
+    StoreSchema,
+}
+
+pub const REGISTRIES: [(&str, Form); 2] = [
+    ("registries/commands.txt", Form::Command),
+    ("registries/store-schemas.txt", Form::StoreSchema),
+];
+
+/// An identifier and its line number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry<'a> {
+    pub line: usize,
+    pub id: &'a str,
+}
+
+/// The identifiers of a registry file, in order.
+pub fn entries(text: &str) -> Vec<Entry<'_>> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|(index, id)| Entry {
+            line: index.saturating_add(1),
+            id,
+        })
+        .collect()
+}
+
+/// Problems with the identifiers themselves: form and duplicates.
+pub fn check_form(path: &str, text: &str, form: Form) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    for entry in entries(text) {
+        if entry.id.trim() != entry.id {
+            problems.push(Problem::new(
+                path,
+                entry.line,
+                format!("`{}` has spaces around it", entry.id),
+            ));
+        }
+        let id = entry.id.trim();
+        let well_formed = match form {
+            Form::Command => is_command_id(id),
+            Form::StoreSchema => !id.chars().any(char::is_whitespace),
+        };
+        if !well_formed {
+            problems.push(Problem::new(
+                path,
+                entry.line,
+                match form {
+                    Form::Command => format!(
+                        "`{id}` is not a command ID: two or three dot-separated segments, each \
+                         a lower-case letter followed by lower-case letters, digits and single \
+                         underscores between words (ARC-031)"
+                    ),
+                    Form::StoreSchema => format!("`{id}` contains a space"),
+                },
+            ));
+        }
+        if let Some(first) = seen.get(id) {
+            problems.push(Problem::new(
+                path,
+                entry.line,
+                format!("`{id}` is already registered on line {first}"),
+            ));
+        } else {
+            seen.insert(id, entry.line);
+        }
+    }
+    problems
+}
+
+/// The command ID form of ARC-031, such as `auth.users.revoke_sessions`.
+pub fn is_command_id(id: &str) -> bool {
+    let segments: Vec<&str> = id.split('.').collect();
+    (2..=3).contains(&segments.len())
+        && segments.iter().all(|segment| {
+            segment.starts_with(|c: char| c.is_ascii_lowercase())
+                && segment.split('_').all(|word| {
+                    !word.is_empty()
+                        && word
+                            .chars()
+                            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                })
+        })
+}
+
+/// Problems with how the file changed since the merge base: every identifier there must still be
+/// in the same place, and new ones may only follow them.
+pub fn check_append_only(path: &str, base: &str, current: &str) -> Vec<Problem> {
+    let before = entries(base);
+    let after = entries(current);
+    let mut problems = Vec::new();
+    for (index, old) in before.iter().enumerate() {
+        match after.get(index) {
+            Some(new) if new.id == old.id => {}
+            Some(new) => problems.push(Problem::new(
+                path,
+                new.line,
+                format!(
+                    "`{}` stands where the merge base has `{}` (line {}); registered identifiers \
+                     are never edited, removed or reordered, and new ones go at the end",
+                    new.id, old.id, old.line
+                ),
+            )),
+            None => problems.push(Problem::new(
+                path,
+                0,
+                format!(
+                    "`{}` (line {} at the merge base) was removed; registered identifiers are \
+                     permanent",
+                    old.id, old.line
+                ),
+            )),
+        }
+    }
+    problems
+}
+
+pub fn run() -> Result<Ran, String> {
+    let mut problems = Vec::new();
+    let mut texts = Vec::new();
+    for (path, form) in REGISTRIES {
+        let text = repo::read(path)?;
+        problems.extend(check_form(path, &text, form));
+        println!("registries: {path}: {} identifier(s)", entries(&text).len());
+        texts.push((path, text));
+    }
+    let not_run = match process::merge_base() {
+        Ok(base) => {
+            for (path, text) in &texts {
+                let spec = format!("{base}:{path}");
+                // A registry that did not exist at the merge base is entirely new.
+                let old = process::git_capture(&["show", &spec])?;
+                let old = if old.success {
+                    old.stdout
+                } else {
+                    String::new()
+                };
+                problems.extend(check_append_only(path, &old, text));
+            }
+            None
+        }
+        Err(reason) => Some(reason),
+    };
+    repo::report("registries", &problems)?;
+    match not_run {
+        None => {
+            println!("registries: passed");
+            Ok(Ran::Passed)
+        }
+        Some(reason) => {
+            println!(
+                "registries: identifiers are well formed and unique; append-only check not run: {reason}"
+            );
+            Ok(Ran::NotRun(format!("append-only check: {reason}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Form, check_append_only, check_form, is_command_id};
+    use firecraft_testkit::covers;
+
+    fn messages(problems: Vec<crate::catalog::Problem>) -> Vec<String> {
+        problems.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn accepts_only_command_ids_of_the_stated_form() {
+        covers!("QA-022", "ARC-031");
+        for id in [
+            "firestore.documents.query",
+            "auth.users.revoke_sessions",
+            "connections.add_emulator",
+            "rtdb.v2nodes.get",
+        ] {
+            assert!(is_command_id(id), "{id}");
+        }
+        for id in [
+            "firestore",
+            "a.b.c.d",
+            "Firestore.documents.query",
+            "firestore..query",
+            "firestore.documents.revoke__sessions",
+            "firestore.documents._query",
+            "firestore.documents.query_",
+            "firestore.2documents.query",
+            "firestore.documents.query-all",
+            "firestore.documents.qüery",
+        ] {
+            assert!(!is_command_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_and_duplicate_entries() {
+        covers!("QA-022");
+        let text = "# header\n\nauth.users.list\nAuth.Users\n auth.users.get\nauth.users.list\n";
+        assert_eq!(
+            messages(check_form("r.txt", text, Form::Command)),
+            [
+                "r.txt:4: `Auth.Users` is not a command ID: two or three dot-separated segments, \
+                 each a lower-case letter followed by lower-case letters, digits and single \
+                 underscores between words (ARC-031)",
+                "r.txt:5: ` auth.users.get` has spaces around it",
+                "r.txt:6: `auth.users.list` is already registered on line 3",
+            ]
+        );
+        assert_eq!(
+            messages(check_form(
+                "s.txt",
+                "v1\nlocal store 2\n",
+                Form::StoreSchema
+            )),
+            ["s.txt:2: `local store 2` contains a space"]
+        );
+    }
+
+    #[test]
+    fn allows_only_appending() {
+        covers!("QA-022");
+        let base = "# header\na.b\nc.d\n";
+        assert_eq!(
+            check_append_only("r.txt", base, "# new header\n\na.b\nc.d\ne.f\n"),
+            []
+        );
+        assert_eq!(check_append_only("r.txt", "", "a.b\n"), []);
+        assert_eq!(
+            messages(check_append_only("r.txt", base, "a.b\ne.f\nc.d\n")),
+            [
+                "r.txt:2: `e.f` stands where the merge base has `c.d` (line 3); registered \
+                 identifiers are never edited, removed or reordered, and new ones go at the end"
+            ]
+        );
+        assert_eq!(
+            messages(check_append_only("r.txt", base, "a.b\n")),
+            [
+                "r.txt: `c.d` (line 3 at the merge base) was removed; registered identifiers are permanent"
+            ]
+        );
+    }
+}

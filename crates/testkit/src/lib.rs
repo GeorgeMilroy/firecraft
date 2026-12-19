@@ -7,21 +7,48 @@
 //!
 //! Production code must never depend on this crate: it is allowed only as a dev-dependency
 //! (ARC-091, enforced by `cargo xtask layers`). Behind its features it may later depend on any
-//! crate in layers L0 to L5, but not on an adapter or an app.
+//! crate in layers L0 to L5, but not on an adapter or an app. It is also the one crate besides
+//! `ui` that may depend on an interface library: the interface test harness uses the toolkit's
+//! test library, behind a feature that only tests turn on (ARC-011).
 
-/// Names the requirements a test proves (QA-030).
+/// Names the requirements a test proves, and what kind of test it is (QA-030).
 ///
-/// Call it as the first statement of a test. It expands to a constant item, so it costs nothing
-/// at run time, and it fails to compile unless every argument is a string literal shaped like a
-/// requirement ID (see [`is_requirement_id`]). `cargo xtask trace` reads these markers from the
-/// source and joins them with the test results; whether a named requirement exists is checked
-/// there, against the specifications.
+/// Call it as the first statement of a `#[test]` function. A marker anywhere else is an error
+/// that `cargo xtask trace` reports. The kinds are the Verify codes of the specifications that a
+/// test can prove:
+///
+/// | Form | Kind |
+/// | --- | --- |
+/// | `covers!("ARC-010", "ARC-011")` | U, unit test |
+/// | `covers!(P: "ARC-010")` | P, property-based test |
+/// | `covers!(C: "ARC-010")` | C, contract test |
+/// | `covers!(UI: "ARC-010")` | UI, interface test |
+/// | `covers!(E: "ARC-010")` | E, end-to-end test |
+/// | `covers!(W: "ARC-010")` | W, web smoke test |
+/// | `covers!(B: "ARC-010")` | B, benchmark |
+///
+/// Review (R) and manual checks (M) are proven by evidence records, not tests (QA-038), so they
+/// have no form here.
+///
+/// It expands to a constant item, so it costs nothing at run time, and it fails to compile unless
+/// every argument is a string literal shaped like a requirement ID (see [`is_requirement_id`]).
+/// `cargo xtask trace` reads these markers from the source and joins them with the test results;
+/// whether a named requirement exists is checked there, against the specifications.
 ///
 /// ```
 /// use firecraft_testkit::covers;
 ///
 /// covers!("ARC-010", "ARC-011");
+/// covers!(P: "QA-061");
+/// covers!(C: "QA-063");
+/// covers!(UI: "UX-046", "UX-120",);
+/// covers!(E: "QA-051");
+/// covers!(W: "QA-053");
+/// covers!(B: "ARC-060");
 /// ```
+///
+/// (Every form is shown here, as a documentation test, rather than in a unit test: several
+/// markers in one test would claim kinds of test that it is not.)
 ///
 /// A malformed ID is a compile error:
 ///
@@ -30,9 +57,23 @@
 ///
 /// covers!("arc-10");
 /// ```
+///
+/// So is a kind that a test cannot prove:
+///
+/// ```compile_fail
+/// use firecraft_testkit::covers;
+///
+/// covers!(R: "QA-040");
+/// ```
 #[macro_export]
 macro_rules! covers {
-    ($($id:literal),+ $(,)?) => {
+    (P: $($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
+    (C: $($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
+    (UI: $($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
+    (E: $($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
+    (W: $($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
+    (B: $($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
+    (@ids $($id:literal),+) => {
         const _: () = {
             $(
                 assert!(
@@ -42,6 +83,7 @@ macro_rules! covers {
             )+
         };
     };
+    ($($id:literal),+ $(,)?) => { $crate::covers!(@ids $($id),+); };
 }
 
 /// Whether `id` has the shape `AREA-NNN` of a requirement ID: two to four upper-case ASCII
@@ -107,6 +149,10 @@ mod tests {
 
     #[test]
     fn marker_accepts_several_ids_and_a_trailing_comma() {
-        covers!("QA-030", "ARC-010",);
+        covers!("QA-030");
+        // Called through another name so that the trace does not count this test as proof of
+        // the requirements used as sample arguments.
+        use crate::covers as marker;
+        marker!("QA-030", "ARC-010",);
     }
 }

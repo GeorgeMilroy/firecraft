@@ -3,25 +3,46 @@
 //!
 //! `cargo xtask wasm smoke` runs the tests in `tests/web.rs` with the `web` nextest profile. It
 //! verifies the build first, finds the driver (from `CHROMEWEBDRIVER`, `EDGEWEBDRIVER`,
-//! `GECKOWEBDRIVER` or `PATH`; none is ever downloaded) and passes both to the tests through
-//! [`DIST_VARIABLE`] and [`DRIVER_VARIABLE`]. Without a driver it reports that the tests did not
-//! run, and does not start them.
+//! `GECKOWEBDRIVER` or `PATH`, or for the browser `--browser` names; none is ever downloaded) and
+//! passes the build directory, the driver, its browser and the page's policy to the tests (see
+//! [`Environment`]). Without a driver it reports that the tests did not run, and does not start
+//! them.
 //!
-//! The server sends the page's own policy as a header too, with a `report-uri` that points back
-//! to it: a violation is then reported to the test, with no script in the page, which is the one
-//! channel that reports every violation (KC-207). The header carries no `frame-ancestors`, so
-//! that the framing test shows the app's own refusal (SEC-075) rather than the browser's.
+//! ## The server
 //!
-//! WebDriver is JSON over HTTP, and the driver listens on loopback, so the client here is a few
-//! requests written with the standard library: the commands used are new session, navigate,
-//! execute script, switch to frame and delete session.
+//! The page's policy is enforced by the page alone: the server sends it again only as a
+//! report-only header, with a `report-uri` that points back to the server, so that a violation is
+//! reported to the test with no script in the page, the one channel that reports every violation
+//! (KC-207). The policy comes from `cargo xtask wasm`, which reads it from the page with the same
+//! tokenizer that verified it; the server never looks for it in the page itself. The header
+//! carries no `frame-ancestors`, so that the framing test shows the app's own refusal (SEC-075).
+//! A test can also have the build served with an enforced header policy that admits the app's
+//! script by its exact URL (KC-107), a changed module, or extra files.
+//!
+//! The server reads at most [`MAX_REQUEST`] bytes of a request, answers each connection on a
+//! thread of its own up to [`MAX_CONNECTIONS`] at a time (the rest one by one on the accepting
+//! thread), and closes every connection after one answer.
+//!
+//! ## The browser
+//!
+//! WebDriver is JSON over HTTP on loopback, so the client here is a few requests written with the
+//! standard library. Each answer is read by its `Content-Length` or its chunks, never by waiting
+//! for the driver to close the connection. Every wait is bounded, and a test's waits together by
+//! [`TEST_BUDGET`], which stays under the four minutes after which nextest ends a test of the
+//! `web` profile. A Chromium driver passes on the browser's own log (`--enable-chrome-logs`);
+//! the driver's standard output and error are read through pipes into memory (the last
+//! [`OUTPUT_TAIL`] bytes), which needs no temporary directory, and a driver that exits is noticed
+//! at once. Every error starts with the step that failed and its cause (connection refused, time
+//! out, or the answer's first bytes), then the driver's state (running, or its exit status, and
+//! how often it was started) and its last [`OUTPUT_LINES`] lines, so that a failure in continuous
+//! integration names its cause in its first lines.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,34 +59,96 @@ pub use firecraft_ui::app::page as texts;
 pub const DIST_VARIABLE: &str = "FIRECRAFT_WEB_DIST";
 /// The WebDriver program to start.
 pub const DRIVER_VARIABLE: &str = "FIRECRAFT_WEBDRIVER";
+/// The browser the driver drives: `chrome`, `edge` or `firefox`.
+pub const BROWSER_VARIABLE: &str = "FIRECRAFT_WEB_BROWSER";
+/// The page's content security policy, as `cargo xtask wasm` read it from the verified page.
+pub const POLICY_VARIABLE: &str = "FIRECRAFT_WEB_POLICY";
 
 /// The path the policy's violation reports are sent to.
 pub const REPORT_PATH: &str = "/csp-report";
 /// The start mark the app sets on the root element (`crates/platform-web/src/page.rs`).
 pub const STARTED: &str = "data-fc-started";
-/// The marks of a page that did not start: refused in a frame, failed, or crashed.
+/// The marks of a page that did not start: refused in a frame, failed, or crashed. The loader
+/// sets the failed mark too, when the app's files cannot be loaded (`xtask/src/web/dist.rs`).
 pub const REFUSED: &str = "data-fc-refused";
-pub const NOT_STARTED: &[&str] = &[REFUSED, "data-fc-failed", "data-fc-crashed"];
+pub const FAILED: &str = "data-fc-failed";
+pub const NOT_STARTED: &[&str] = &[REFUSED, FAILED, "data-fc-crashed"];
+/// The `id` of the page's static message, shown when the app's files cannot be loaded.
+pub const UNAVAILABLE_ID: &str = "fc-unavailable";
 
+/// What one test may spend waiting, in all: under the 240 s after which nextest's `web` profile
+/// ends a test (`.config/nextest.toml`), with room for the server and the test's own work.
+pub const TEST_BUDGET: Duration = Duration::from_secs(200);
 /// How long the app may take to start: a software renderer on a shared runner is slow.
 pub const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a test waits after the start for reports and requests that come late.
 pub const SETTLE: Duration = Duration::from_secs(2);
+/// How long the driver may take to answer its status after it starts.
+const DRIVER_READY: Duration = Duration::from_secs(20);
+/// How long one request for the driver's status may take.
+const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the driver may take to start the browser: the first start on a runner is slow.
+const SESSION_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long any other WebDriver command may take. The page load and script timeouts the session
+/// is given are shorter, so that the driver answers first.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(40);
+const PAGE_LOAD_MS: u64 = 30_000;
+const SCRIPT_MS: u64 = 20_000;
+/// How long ending the session may take before the driver is stopped anyway.
+const DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often a driver is started on a new port when it exits at once (a port taken between
+/// choosing it and the driver's start).
+const DRIVER_ATTEMPTS: usize = 3;
 
-const POLICY_ELEMENT: &str = "<meta http-equiv=\"Content-Security-Policy\" content=\"";
-const MAX_REQUEST: usize = 1024 * 1024;
+/// The most the server reads of one request, head and body.
+pub const MAX_REQUEST: usize = 1024 * 1024;
+/// The most the client reads of one WebDriver answer.
+pub const MAX_ANSWER: usize = 16 * 1024 * 1024;
+/// The most read of the head of a request or an answer.
+const MAX_HEAD: usize = 64 * 1024;
+/// How many connections the server answers on threads of their own at once.
+pub const MAX_CONNECTIONS: usize = 32;
+/// How many requests the server records.
+const MAX_RECORDED: usize = 10_000;
+/// How much of the driver's output is kept.
+pub const OUTPUT_TAIL: usize = 64 * 1024;
+/// How many of its last lines a failure shows.
+pub const OUTPUT_LINES: usize = 20;
 
-/// The build directory and the driver, from the environment `cargo xtask wasm smoke` sets.
-pub fn environment() -> Result<(PathBuf, PathBuf), String> {
+/// What `cargo xtask wasm smoke` passes to the tests.
+#[derive(Debug, Clone)]
+pub struct Environment {
+    pub dist: PathBuf,
+    pub driver: PathBuf,
+    pub kind: Kind,
+    pub policy: String,
+}
+
+/// The environment `cargo xtask wasm smoke` sets.
+pub fn environment() -> Result<Environment, String> {
     let read = |name: &str| {
-        std::env::var_os(name).map(PathBuf::from).ok_or_else(|| {
+        std::env::var_os(name).ok_or_else(|| {
             format!(
                 "{name} is not set: run the web smoke tests with `cargo xtask wasm smoke`, which \
                  finds an installed WebDriver and the finished build"
             )
         })
     };
-    Ok((read(DIST_VARIABLE)?, read(DRIVER_VARIABLE)?))
+    let dist = PathBuf::from(read(DIST_VARIABLE)?);
+    let driver = PathBuf::from(read(DRIVER_VARIABLE)?);
+    let kind = match std::env::var(BROWSER_VARIABLE) {
+        Ok(name) => Kind::named(&name)?,
+        Err(_) => Kind::of(&driver),
+    };
+    let policy = read(POLICY_VARIABLE)?
+        .into_string()
+        .map_err(|_| format!("{POLICY_VARIABLE} is not UTF-8"))?;
+    Ok(Environment {
+        dist,
+        driver,
+        kind,
+        policy,
+    })
 }
 
 /// A request the server answered, with what it sent.
@@ -83,13 +166,25 @@ struct Log {
     reports: Vec<String>,
 }
 
+/// How the server serves the build.
+#[derive(Debug, Clone, Default)]
+pub struct Setup {
+    /// Also send an enforced policy that admits the app's script by its exact URL and has no
+    /// `'self'` in `script-src` (KC-107).
+    pub strict_header: bool,
+    /// Serve the module with a custom section appended: still a valid module, with other bytes.
+    pub tampered_module: bool,
+    /// More files, by path without the leading `/`.
+    pub extra: Vec<(String, Vec<u8>)>,
+}
+
 /// What a server answers.
 #[derive(Clone)]
 enum Content {
-    /// The build directory's files, with the policy header.
+    /// The build directory's files, with the policy headers.
     Build {
         files: Arc<BTreeMap<String, Vec<u8>>>,
-        policy: String,
+        headers: Vec<(String, String)>,
     },
     /// One page that frames `url`.
     Framer { url: String },
@@ -103,9 +198,55 @@ pub struct Server {
     thread: Option<JoinHandle<()>>,
 }
 
+/// The name of the build's script: its one `.js` file.
+fn script_name(files: &BTreeMap<String, Vec<u8>>) -> Result<String, String> {
+    let scripts: Vec<&String> = files.keys().filter(|name| name.ends_with(".js")).collect();
+    match scripts.as_slice() {
+        [script] => Ok((*script).clone()),
+        _ => Err(format!(
+            "the build must hold one script; it holds {scripts:?}"
+        )),
+    }
+}
+
+/// `module` with a custom section appended (id 0, 4 bytes: the name `fcx`), which a browser
+/// still compiles: a change only an integrity check can catch.
+pub fn tampered(module: &[u8]) -> Vec<u8> {
+    let mut changed = module.to_vec();
+    changed.extend_from_slice(&[0, 4, 3, b'f', b'c', b'x']);
+    changed
+}
+
+/// The page's policy with `script-src` admitting the script at `script_url` instead of the
+/// whole origin: `'self'` there is replaced by the URL. Nothing else changes.
+pub fn strict_policy(policy: &str, script_url: &str) -> Result<String, String> {
+    let mut replaced = false;
+    let directives: Vec<String> = policy
+        .split(';')
+        .map(|directive| {
+            let words: Vec<&str> = directive.split_whitespace().collect();
+            if words.first() == Some(&"script-src") && words.contains(&"'self'") {
+                replaced = true;
+                words
+                    .iter()
+                    .map(|word| if *word == "'self'" { script_url } else { word })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                words.join(" ")
+            }
+        })
+        .collect();
+    if replaced {
+        Ok(directives.join("; "))
+    } else {
+        Err(format!("the policy has no `script-src 'self'`: {policy}"))
+    }
+}
+
 impl Server {
-    /// Serves the build directory `dist`.
-    pub fn build(dist: &Path) -> Result<Self, String> {
+    /// Serves the build directory `dist`, whose page declares `policy`.
+    pub fn build(dist: &Path, policy: &str, setup: &Setup) -> Result<Self, String> {
         let mut files = BTreeMap::new();
         let entries = std::fs::read_dir(dist)
             .map_err(|error| format!("cannot read {}: {error}", dist.display()))?;
@@ -115,29 +256,51 @@ impl Server {
                 .map_err(|error| format!("cannot read {}: {error}", entry.path().display()))?;
             files.insert(entry.file_name().to_string_lossy().into_owned(), bytes);
         }
-        let page = files
-            .get("index.html")
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .ok_or("the build has no index.html")?;
-        let policy = page
-            .split_once(POLICY_ELEMENT)
-            .and_then(|(_, rest)| rest.split_once('"'))
-            .map(|(policy, _)| policy.to_owned())
-            .ok_or("the page has no content security policy")?;
-        Self::start(Content::Build {
-            files: Arc::new(files),
-            policy: format!("{policy}; report-uri {REPORT_PATH}"),
+        if !files.contains_key("index.html") {
+            return Err(format!("{} has no index.html", dist.display()));
+        }
+        if setup.tampered_module {
+            let module = files
+                .iter_mut()
+                .find(|(name, _)| name.ends_with("_bg.wasm"))
+                .ok_or("the build has no module")?
+                .1;
+            *module = tampered(module);
+        }
+        let script = script_name(&files)?;
+        files.extend(setup.extra.iter().cloned());
+        let report_only = format!("{policy}; report-uri {REPORT_PATH}");
+        let strict = setup.strict_header;
+        let policy = policy.to_owned();
+        Self::start(move |address| {
+            let mut headers = vec![(
+                String::from("Content-Security-Policy-Report-Only"),
+                report_only,
+            )];
+            if strict {
+                let url = format!("http://{address}/{script}");
+                headers.push((
+                    String::from("Content-Security-Policy"),
+                    format!(
+                        "{}; report-uri {REPORT_PATH}",
+                        strict_policy(&policy, &url)?
+                    ),
+                ));
+            }
+            Ok(Content::Build {
+                files: Arc::new(files),
+                headers,
+            })
         })
     }
 
     /// Serves one page that frames `url`.
     pub fn framer(url: &str) -> Result<Self, String> {
-        Self::start(Content::Framer {
-            url: url.to_owned(),
-        })
+        let url = url.to_owned();
+        Self::start(move |_| Ok(Content::Framer { url }))
     }
 
-    fn start(content: Content) -> Result<Self, String> {
+    fn start(content: impl FnOnce(SocketAddr) -> Result<Content, String>) -> Result<Self, String> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .map_err(|error| format!("cannot listen on loopback: {error}"))?;
         let address = listener
@@ -146,16 +309,27 @@ impl Server {
         listener
             .set_nonblocking(true)
             .map_err(|error| format!("cannot configure the server: {error}"))?;
+        let content = Arc::new(content(address)?);
         let log = Arc::new(Mutex::new(Log::default()));
         let stop = Arc::new(AtomicBool::new(false));
+        let active = Arc::new(AtomicUsize::new(0));
         let thread = {
             let (log, stop) = (Arc::clone(&log), Arc::clone(&stop));
             std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let (log, content) = (Arc::clone(&log), content.clone());
-                            std::thread::spawn(move || answer(stream, &content, &log));
+                            if active.load(Ordering::Acquire) >= MAX_CONNECTIONS {
+                                answer(stream, &content, &log);
+                                continue;
+                            }
+                            active.fetch_add(1, Ordering::AcqRel);
+                            let (log, content, active) =
+                                (Arc::clone(&log), Arc::clone(&content), Arc::clone(&active));
+                            std::thread::spawn(move || {
+                                answer(stream, &content, &log);
+                                active.fetch_sub(1, Ordering::AcqRel);
+                            });
                         }
                         Err(_) => std::thread::sleep(Duration::from_millis(10)),
                     }
@@ -180,6 +354,7 @@ impl Server {
         format!("http://{}", self.address)
     }
 
+    /// The requests answered, other than violation reports.
     pub fn served(&self) -> Vec<Served> {
         self.log
             .lock()
@@ -207,108 +382,307 @@ impl Drop for Server {
     }
 }
 
-/// Reads one HTTP request: the method, the path and the body.
-fn read_request(stream: &mut TcpStream) -> Option<(String, String, Vec<u8>)> {
-    let mut buffer = Vec::new();
-    let mut chunk = [0_u8; 8192];
-    let header_end = loop {
-        if let Some(at) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-            break at;
-        }
-        let read = stream.read(&mut chunk).ok().filter(|read| *read > 0)?;
-        buffer.extend_from_slice(chunk.get(..read)?);
-        if buffer.len() > MAX_REQUEST {
-            return None;
-        }
-    };
-    let head = String::from_utf8_lossy(buffer.get(..header_end)?).into_owned();
-    let mut lines = head.lines();
-    let mut request_line = lines.next()?.split(' ');
-    let method = request_line.next()?.to_owned();
-    let path = request_line.next()?.to_owned();
-    let length: usize = lines
-        .filter_map(|line| line.split_once(':'))
-        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.trim().parse().ok())
-        .unwrap_or(0)
-        .min(MAX_REQUEST);
-    let mut body = buffer.get(header_end.saturating_add(4)..)?.to_vec();
-    while body.len() < length {
-        let read = stream.read(&mut chunk).ok().filter(|read| *read > 0)?;
-        body.extend_from_slice(chunk.get(..read)?);
-    }
-    Some((method, path, body))
+/// A request: its method, its path as sent, and its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    pub method: String,
+    pub path: String,
+    pub body: Vec<u8>,
 }
 
-fn answer(mut stream: TcpStream, content: &Content, log: &Mutex<Log>) {
-    let _ = stream.set_nonblocking(false);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let Some((method, path, body)) = read_request(&mut stream) else {
-        return;
-    };
-    let path_only = path.split(['?', '#']).next().unwrap_or("/").to_owned();
-    let mut headers: Vec<(&str, String)> = vec![("Cache-Control", String::from("no-store"))];
-    let (status, response) = match content {
-        Content::Build { files, policy } => {
-            headers.push(("Content-Security-Policy", policy.clone()));
-            if method == "POST" && path_only == REPORT_PATH {
-                log.lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .reports
-                    .push(String::from_utf8_lossy(&body).into_owned());
-                (204, Vec::new())
+/// Reads the head of a request or an answer: its first line and its header fields, up to the
+/// empty line. At most [`MAX_HEAD`] bytes are read.
+fn read_head(reader: &mut impl BufRead) -> Result<(String, Vec<(String, String)>), String> {
+    let mut limited = Read::by_ref(reader).take(u64::try_from(MAX_HEAD).unwrap_or(u64::MAX));
+    let mut first = None;
+    let mut fields = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        limited
+            .read_until(b'\n', &mut line)
+            .map_err(|error| format!("cannot read the head: {error}"))?;
+        if !line.ends_with(b"\n") {
+            return Err(if line.is_empty() && first.is_none() {
+                String::from("the connection closed before a head was sent")
             } else {
-                let name = match path_only.trim_start_matches('/') {
-                    "" => "index.html",
-                    name => name,
-                };
-                match files.get(name).filter(|_| method == "GET") {
-                    Some(bytes) => {
-                        let kind = match name.rsplit_once('.').map(|(_, extension)| extension) {
-                            Some("html") => "text/html; charset=utf-8",
-                            Some("js") => "text/javascript",
-                            Some("wasm") => "application/wasm",
-                            _ => "application/octet-stream",
-                        };
-                        headers.push(("Content-Type", String::from(kind)));
-                        (200, bytes.clone())
+                format!("the head is not complete within {MAX_HEAD} bytes")
+            });
+        }
+        let line = String::from_utf8_lossy(&line)
+            .trim_end_matches(['\r', '\n'])
+            .to_owned();
+        if first.is_none() {
+            first = Some(line);
+        } else if line.is_empty() {
+            break;
+        } else {
+            let (name, value) = line
+                .split_once(':')
+                .ok_or_else(|| format!("the header line {line:?} has no `:`"))?;
+            fields.push((name.trim().to_ascii_lowercase(), value.trim().to_owned()));
+        }
+    }
+    Ok((first.unwrap_or_default(), fields))
+}
+
+fn field<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+/// Reads a body by its `Content-Length` or its chunks, at most `max` bytes. Without either, a
+/// request has no body, and an answer runs to the end of the connection.
+fn read_body(
+    reader: &mut impl BufRead,
+    fields: &[(String, String)],
+    max: usize,
+    to_end: bool,
+) -> Result<Vec<u8>, String> {
+    let too_long = || format!("the body is longer than {max} bytes");
+    let chunked = field(fields, "transfer-encoding")
+        .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
+    if chunked {
+        let mut body = Vec::new();
+        loop {
+            let mut line = Vec::new();
+            Read::by_ref(reader)
+                .take(1024)
+                .read_until(b'\n', &mut line)
+                .map_err(|error| format!("cannot read a chunk size: {error}"))?;
+            let line = String::from_utf8_lossy(&line);
+            let size = line
+                .trim()
+                .split(';')
+                .next()
+                .and_then(|size| usize::from_str_radix(size.trim(), 16).ok())
+                .ok_or_else(|| format!("the chunk size {line:?} is not a number"))?;
+            if size == 0 {
+                // The trailer, if any, up to the empty line.
+                loop {
+                    let mut trailer = Vec::new();
+                    Read::by_ref(reader)
+                        .take(1024)
+                        .read_until(b'\n', &mut trailer)
+                        .map_err(|error| format!("cannot read the trailer: {error}"))?;
+                    if trailer.is_empty() || trailer == b"\r\n" || trailer == b"\n" {
+                        return Ok(body);
                     }
-                    None => (404, Vec::new()),
                 }
             }
+            if body.len().saturating_add(size) > max {
+                return Err(too_long());
+            }
+            let start = body.len();
+            body.resize(start.saturating_add(size), 0);
+            reader
+                .read_exact(body.get_mut(start..).unwrap_or_default())
+                .map_err(|error| format!("a chunk ends early: {error}"))?;
+            let mut end = [0_u8; 2];
+            reader
+                .read_exact(&mut end)
+                .map_err(|error| format!("a chunk has no line end: {error}"))?;
         }
-        Content::Framer { url } => {
-            headers.push(("Content-Type", String::from("text/html; charset=utf-8")));
+    }
+    match field(fields, "content-length") {
+        Some(length) => {
+            let length: usize = length
+                .parse()
+                .map_err(|_| format!("the Content-Length {length:?} is not a number"))?;
+            if length > max {
+                return Err(too_long());
+            }
+            let mut body = vec![0; length];
+            reader
+                .read_exact(&mut body)
+                .map_err(|error| format!("the body ends before its {length} bytes: {error}"))?;
+            Ok(body)
+        }
+        None if to_end => {
+            let mut body = Vec::new();
+            Read::by_ref(reader)
+                .take(u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1))
+                .read_to_end(&mut body)
+                .map_err(|error| format!("cannot read the body: {error}"))?;
+            if body.len() > max {
+                return Err(too_long());
+            }
+            Ok(body)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Reads one HTTP request, at most [`MAX_REQUEST`] bytes of body.
+pub fn read_request(reader: &mut impl BufRead) -> Result<Request, String> {
+    let (line, fields) = read_head(reader)?;
+    let mut parts = line.split(' ');
+    let (Some(method), Some(path)) = (parts.next(), parts.next()) else {
+        return Err(format!(
+            "the request line {line:?} is not `METHOD PATH VERSION`"
+        ));
+    };
+    let body = read_body(reader, &fields, MAX_REQUEST, false)?;
+    Ok(Request {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        body,
+    })
+}
+
+/// Reads one HTTP answer: its status and its body, at most [`MAX_ANSWER`] bytes.
+pub fn read_answer(reader: &mut impl BufRead) -> Result<(u16, Vec<u8>), String> {
+    let (line, fields) = read_head(reader)?;
+    let status = line
+        .split(' ')
+        .nth(1)
+        .and_then(|status| status.parse().ok())
+        .ok_or_else(|| format!("the status line {line:?} has no status"))?;
+    Ok((status, read_body(reader, &fields, MAX_ANSWER, true)?))
+}
+
+/// What the server answers a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// A file, with its content type.
+    File {
+        name: String,
+        content_type: &'static str,
+    },
+    /// A violation report.
+    Report,
+    /// The framing page.
+    Framer,
+    NotFound,
+    MethodNotAllowed,
+}
+
+/// Where a request for `path` goes: `/` is the page, any other path is the name of a file of
+/// `files` (query and fragment left out, no decoding, so that nothing outside them is reached).
+pub fn route(method: &str, path: &str, files: Option<&BTreeMap<String, Vec<u8>>>) -> Route {
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    let Some(files) = files else {
+        return match method {
+            "GET" if path == "/" => Route::Framer,
+            "GET" => Route::NotFound,
+            _ => Route::MethodNotAllowed,
+        };
+    };
+    match method {
+        "POST" if path == REPORT_PATH => Route::Report,
+        "GET" => {
+            let name = match path.strip_prefix('/') {
+                Some("") => "index.html",
+                Some(name) => name,
+                None => return Route::NotFound,
+            };
+            if !files.contains_key(name) {
+                return Route::NotFound;
+            }
+            let content_type = match name.rsplit_once('.').map(|(_, extension)| extension) {
+                Some("html") => "text/html; charset=utf-8",
+                Some("js") => "text/javascript",
+                Some("wasm") => "application/wasm",
+                _ => "application/octet-stream",
+            };
+            Route::File {
+                name: name.to_owned(),
+                content_type,
+            }
+        }
+        _ => Route::MethodNotAllowed,
+    }
+}
+
+fn answer(stream: TcpStream, content: &Content, log: &Mutex<Log>) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let Ok(mut writer) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let Ok(request) = read_request(&mut reader) else {
+        return;
+    };
+    let mut headers: Vec<(String, String)> =
+        vec![(String::from("Cache-Control"), String::from("no-store"))];
+    let files = match content {
+        Content::Build {
+            files,
+            headers: policy,
+        } => {
+            headers.extend(policy.iter().cloned());
+            Some(files.as_ref())
+        }
+        Content::Framer { .. } => None,
+    };
+    let (status, body) = match route(&request.method, &request.path, files) {
+        Route::Report => {
+            let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+            if log.reports.len() < MAX_RECORDED {
+                log.reports
+                    .push(String::from_utf8_lossy(&request.body).into_owned());
+            }
+            (204, Vec::new())
+        }
+        Route::File { name, content_type } => {
+            headers.push((String::from("Content-Type"), String::from(content_type)));
+            let bytes = files
+                .and_then(|files| files.get(&name))
+                .cloned()
+                .unwrap_or_default();
+            (200, bytes)
+        }
+        Route::Framer => {
+            headers.push((
+                String::from("Content-Type"),
+                String::from("text/html; charset=utf-8"),
+            ));
+            let url = match content {
+                Content::Framer { url } => url.as_str(),
+                Content::Build { .. } => "",
+            };
             let page = format!(
                 "<!DOCTYPE html><html><head><title>frame</title></head><body>\
                  <iframe src=\"{url}\" width=\"800\" height=\"600\"></iframe></body></html>"
             );
             (200, page.into_bytes())
         }
+        Route::NotFound => (404, Vec::new()),
+        Route::MethodNotAllowed => (405, Vec::new()),
     };
     let mut head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        if status == 200 { "OK" } else { "Other" },
-        response.len()
+        match status {
+            200 => "OK",
+            204 => "No Content",
+            404 => "Not Found",
+            _ => "Method Not Allowed",
+        },
+        body.len()
     );
     for (name, value) in headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
     head.push_str("\r\n");
-    let _ = stream.write_all(head.as_bytes());
-    let _ = stream.write_all(&response);
-    log.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .served
-        .push(Served {
-            method,
-            path,
-            status,
-            body: response,
-        });
+    let _ = writer.write_all(head.as_bytes());
+    let _ = writer.write_all(&body);
+    if status != 204 {
+        let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
+        if log.served.len() < MAX_RECORDED {
+            log.served.push(Served {
+                method: request.method,
+                path: request.path,
+                status,
+                body,
+            });
+        }
+    }
 }
 
-/// SHA-256 in base64, as a policy source names it.
+/// SHA-256 in hexadecimal, as the file names carry its first 16 digits.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -316,21 +690,32 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// `sha384-<base64>`, as an integrity attribute holds it.
+/// `sha384-<base64>`, as an integrity value holds it.
 pub fn integrity(bytes: &[u8]) -> String {
     format!("sha384-{}", BASE64.encode(Sha384::digest(bytes)))
 }
 
-/// The browser a driver drives, from the driver's program name.
+/// The browser a driver drives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Chrome,
     Edge,
     Firefox,
 }
 
 impl Kind {
-    fn of(driver: &Path) -> Self {
+    /// From the name `cargo xtask wasm smoke --browser` takes.
+    pub fn named(name: &str) -> Result<Self, String> {
+        match name {
+            "chrome" => Ok(Self::Chrome),
+            "edge" => Ok(Self::Edge),
+            "firefox" => Ok(Self::Firefox),
+            _ => Err(format!("unknown browser {name:?}: chrome, edge or firefox")),
+        }
+    }
+
+    /// From the driver's program name, when no browser is named.
+    pub fn of(driver: &Path) -> Self {
         let name = driver
             .file_name()
             .map(|name| name.to_string_lossy().to_ascii_lowercase())
@@ -344,88 +729,292 @@ impl Kind {
         }
     }
 
-    fn capabilities(self) -> Value {
-        // Headless, with the software renderer allowed: a runner has no GPU, and Chromium no
-        // longer falls back to it for WebGL unless told to.
-        let chromium = json!({
-            "args": [
-                "--headless=new",
-                "--enable-unsafe-swiftshader",
-                "--window-size=1024,768",
-                "--no-first-run",
-            ]
-        });
+    /// The driver's arguments: its port on loopback. A Chromium driver also passes the
+    /// browser's own log to its output (`--enable-chrome-logs`), so that a browser that does not
+    /// start says why in the failure message.
+    pub fn driver_arguments(self, port: u16) -> Vec<String> {
         match self {
-            Self::Chrome => json!({ "browserName": "chrome", "goog:chromeOptions": chromium }),
-            Self::Edge => json!({ "browserName": "MicrosoftEdge", "ms:edgeOptions": chromium }),
+            Self::Firefox => vec![
+                String::from("--host"),
+                String::from("127.0.0.1"),
+                String::from("--port"),
+                port.to_string(),
+            ],
+            Self::Chrome | Self::Edge => vec![
+                format!("--port={port}"),
+                String::from("--enable-chrome-logs"),
+            ],
+        }
+    }
+
+    /// The capabilities of a headless session, for a runner with no display and no GPU.
+    ///
+    /// Chromium's arguments, each needed:
+    /// - `--headless=new`: there is no display.
+    /// - `--enable-unsafe-swiftshader`: without a GPU, WebGL runs only on the SwiftShader software
+    ///   renderer, which Chromium no longer falls back to unless allowed. The app needs WebGL 2
+    ///   when WebGPU has no adapter, as on a runner.
+    /// - `--window-size=1024,768`: a window of known size, so that the canvas has one.
+    ///
+    /// Not passed: `--no-sandbox`, which Chromium needs when it runs as root or where its sandbox
+    /// cannot start (Ubuntu's AppArmor restriction on user namespaces, without the setuid helper
+    /// that Google Chrome's package installs); the runner's user is not root. Should a session fail
+    /// for that reason, Chromium's own log, which the driver passes on, says "No usable sandbox".
+    /// Nor `--disable-dev-shm-usage`, which matters only where `/dev/shm` is small, as in a
+    /// container; the runner is a virtual machine.
+    ///
+    /// Firefox: `-headless`. Every browser gets page-load and script timeouts shorter than the
+    /// client's own wait, so that the driver reports a slow page itself.
+    pub fn capabilities(self) -> Value {
+        let chromium_arguments = [
+            "--headless=new",
+            "--enable-unsafe-swiftshader",
+            "--window-size=1024,768",
+        ];
+        let chromium = json!({ "args": chromium_arguments });
+        let mut capabilities = match self {
+            Self::Chrome => json!({
+                "browserName": "chrome",
+                "goog:chromeOptions": chromium,
+                "goog:loggingPrefs": { "browser": "ALL" },
+            }),
+            Self::Edge => json!({
+                "browserName": "MicrosoftEdge",
+                "ms:edgeOptions": chromium,
+                "ms:loggingPrefs": { "browser": "ALL" },
+            }),
             Self::Firefox => json!({
                 "browserName": "firefox",
-                "moz:firefoxOptions": { "args": ["-headless"] }
+                "moz:firefoxOptions": { "args": ["-headless"] },
             }),
+        };
+        if let Some(map) = capabilities.as_object_mut() {
+            map.insert(String::from("pageLoadStrategy"), json!("normal"));
+            map.insert(
+                String::from("timeouts"),
+                json!({ "pageLoad": PAGE_LOAD_MS, "script": SCRIPT_MS, "implicit": 0 }),
+            );
+        }
+        capabilities
+    }
+}
+
+/// The last [`OUTPUT_TAIL`] bytes a driver wrote, to standard output or error.
+#[derive(Default)]
+struct Tail(Vec<u8>);
+
+impl Tail {
+    fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+        let excess = self.0.len().saturating_sub(OUTPUT_TAIL);
+        if excess > 0 {
+            self.0.drain(..excess);
         }
     }
 }
 
+/// The last `count` lines of `text`, indented.
+pub fn last_lines(text: &str, count: usize) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let skip = lines.len().saturating_sub(count);
+    lines
+        .iter()
+        .skip(skip)
+        .map(|line| format!("    {line}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Copies `source` into `tail` until it ends, on a thread of its own. The thread is not joined:
+/// a browser the driver started may hold the pipe open after the driver is gone.
+fn keep(source: Option<impl Read + Send + 'static>, tail: &Arc<Mutex<Tail>>) {
+    let Some(mut source) = source else {
+        return;
+    };
+    let tail = Arc::clone(tail);
+    std::thread::spawn(move || {
+        let mut buffer = [0_u8; 4096];
+        while let Ok(read) = source.read(&mut buffer) {
+            if read == 0 {
+                break;
+            }
+            tail.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(buffer.get(..read).unwrap_or_default());
+        }
+    });
+}
+
 /// A WebDriver process started by the test, and one browser session in it. Dropping it ends the
-/// session and stops the driver, by its process handle.
+/// session (waiting at most [`DELETE_TIMEOUT`]) and stops the driver, by its process handle.
 pub struct Browser {
     driver: Child,
+    program: PathBuf,
+    kind: Kind,
     port: u16,
     session: String,
+    output: Arc<Mutex<Tail>>,
+    deadline: Instant,
+    /// How many times the driver was started.
+    attempts: usize,
 }
 
 impl Browser {
-    pub fn start(driver_path: &Path) -> Result<Self, String> {
+    /// Starts the driver and a headless session in its browser.
+    pub fn start(environment: &Environment) -> Result<Self, String> {
+        let deadline = Instant::now()
+            .checked_add(TEST_BUDGET)
+            .ok_or("the clock cannot count the test's time budget")?;
+        let mut attempt = 0_usize;
+        let mut browser = loop {
+            attempt = attempt.saturating_add(1);
+            let mut browser = Self::spawn(environment, deadline, attempt)?;
+            match browser.wait_until_ready() {
+                Ok(()) => break browser,
+                Err(problem) => {
+                    let exited = browser.driver.try_wait().ok().flatten().is_some();
+                    if exited && attempt < DRIVER_ATTEMPTS {
+                        // The port may have been taken between choosing it and the start.
+                        continue;
+                    }
+                    return Err(browser.failure("start the WebDriver", &problem));
+                }
+            }
+        };
+        let created = browser.call(
+            "POST",
+            "/session",
+            Some(json!({
+                "capabilities": {
+                    "alwaysMatch": environment.kind.capabilities()
+                }
+            })),
+            SESSION_TIMEOUT,
+        );
+        let session = created.and_then(|created| {
+            created
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("the driver returned no session: {created}"))
+        });
+        match session {
+            Ok(session) => {
+                browser.session = session;
+                Ok(browser)
+            }
+            Err(problem) => Err(browser.failure(
+                &format!("start a headless {:?} session", browser.kind),
+                &problem,
+            )),
+        }
+    }
+
+    fn spawn(
+        environment: &Environment,
+        deadline: Instant,
+        attempts: usize,
+    ) -> Result<Self, String> {
         let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .and_then(|listener| listener.local_addr())
             .map(|address| address.port())
             .map_err(|error| format!("cannot find a free port: {error}"))?;
-        let kind = Kind::of(driver_path);
-        let mut command = Command::new(driver_path);
-        match kind {
-            Kind::Firefox => command.args(["--host", "127.0.0.1", "--port", &port.to_string()]),
-            Kind::Chrome | Kind::Edge => command.arg(format!("--port={port}")),
-        };
-        let driver = command
+        let mut driver = Command::new(&environment.driver)
+            .args(environment.kind.driver_arguments(port))
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("cannot start {}: {error}", driver_path.display()))?;
-        let mut browser = Self {
+            .map_err(|error| {
+                format!(
+                    "step `start the WebDriver`: cannot start {}: {error}",
+                    environment.driver.display()
+                )
+            })?;
+        let output = Arc::new(Mutex::new(Tail::default()));
+        keep(driver.stdout.take(), &output);
+        keep(driver.stderr.take(), &output);
+        Ok(Self {
             driver,
+            program: environment.driver.clone(),
+            kind: environment.kind,
             port,
             session: String::new(),
-        };
-        let deadline = Instant::now().checked_add(Duration::from_secs(30));
+            output,
+            deadline,
+            attempts,
+        })
+    }
+
+    /// Waits until the driver answers that it is ready, and fails at once if it exits. Each
+    /// `GET /status` may take [`STATUS_TIMEOUT`]; the error names the last problem and how many
+    /// requests were tried.
+    fn wait_until_ready(&mut self) -> Result<(), String> {
+        let started = Instant::now();
+        let mut tries = 0_usize;
         loop {
-            let ready = browser
-                .call("GET", "/status", None)
-                .is_ok_and(|status| status.get("ready").and_then(Value::as_bool) != Some(false));
-            if ready {
-                break;
+            if let Ok(Some(status)) = self.driver.try_wait() {
+                return Err(format!(
+                    "the driver exited ({status}) before it was ready, after {tries} requests \
+                     for its status"
+                ));
             }
-            if deadline.is_none_or(|deadline| Instant::now() > deadline) {
-                return Err(format!("{} did not become ready", driver_path.display()));
+            tries = tries.saturating_add(1);
+            let problem = match self.call("GET", "/status", None, STATUS_TIMEOUT) {
+                Ok(status) if status.get("ready").and_then(Value::as_bool) != Some(false) => {
+                    return Ok(());
+                }
+                Ok(status) => format!("it answered that it is not ready: {status}"),
+                Err(problem) => problem,
+            };
+            if started.elapsed() >= DRIVER_READY {
+                return Err(format!(
+                    "the driver was not ready within {} s ({tries} requests for its status); \
+                     the last: {problem}",
+                    DRIVER_READY.as_secs()
+                ));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        let created = browser.call(
-            "POST",
-            "/session",
-            Some(json!({ "capabilities": { "alwaysMatch": kind.capabilities() } })),
-        )?;
-        browser.session = created
-            .get("sessionId")
-            .and_then(Value::as_str)
-            .ok_or("the driver returned no session")?
-            .to_owned();
-        Ok(browser)
     }
 
-    pub fn goto(&self, url: &str) -> Result<(), String> {
-        self.command("POST", "url", Some(json!({ "url": url })))
+    /// A failure of `step`, with the driver's state and last output.
+    fn failure(&mut self, step: &str, problem: &str) -> String {
+        let state = match self.driver.try_wait() {
+            Ok(Some(status)) => format!("exited ({status})"),
+            Ok(None) => String::from("still running"),
+            Err(error) => format!("unknown ({error})"),
+        };
+        let output =
+            String::from_utf8_lossy(&self.output.lock().unwrap_or_else(PoisonError::into_inner).0)
+                .into_owned();
+        failure_message(
+            step,
+            problem,
+            &format!(
+                "{} on port {}, {state}, started {} times",
+                self.program.display(),
+                self.port,
+                self.attempts
+            ),
+            &output,
+        )
+    }
+
+    /// The driver's state and last output, for a test's failure message.
+    pub fn driver_report(&mut self) -> String {
+        self.failure("(report)", "none")
+    }
+
+    /// Opens `url` in the session.
+    pub fn goto(&mut self, url: &str) -> Result<(), String> {
+        let answer = self.command("POST", "url", Some(json!({ "url": url })));
+        answer
             .map(|_| ())
+            .map_err(|problem| self.failure(&format!("open {url}"), &problem))
     }
 
     /// Runs `script` (a function body) in the current frame and returns its result.
@@ -433,6 +1022,16 @@ impl Browser {
         self.command(
             "POST",
             "execute/sync",
+            Some(json!({ "script": script, "args": [] })),
+        )
+    }
+
+    /// Runs `script` (a function body) in the current frame; it ends by calling its last
+    /// argument with the result.
+    pub fn execute_async(&self, script: &str) -> Result<Value, String> {
+        self.command(
+            "POST",
+            "execute/async",
             Some(json!({ "script": script, "args": [] })),
         )
     }
@@ -459,99 +1058,601 @@ impl Browser {
     }
 
     /// Waits until the root element carries the start mark or a mark that it did not start, and
-    /// returns its marks.
-    pub fn wait_for_outcome(&self, timeout: Duration) -> Result<Vec<String>, String> {
-        let deadline = Instant::now().checked_add(timeout);
+    /// returns its marks; at most `timeout`, and never past the test's budget.
+    pub fn wait_for_outcome(&mut self, timeout: Duration) -> Result<Vec<String>, String> {
+        let started = Instant::now();
         loop {
-            let marks = self.marks()?;
+            let marks = match self.marks() {
+                Ok(marks) => marks,
+                Err(problem) => return Err(self.failure("read the page's marks", &problem)),
+            };
             let decided = marks
                 .iter()
                 .any(|mark| mark == STARTED || NOT_STARTED.contains(&mark.as_str()));
-            if decided || deadline.is_none_or(|deadline| Instant::now() > deadline) {
+            if decided || started.elapsed() >= timeout || self.remaining().is_zero() {
                 return Ok(marks);
             }
             std::thread::sleep(Duration::from_millis(250));
         }
     }
 
-    fn command(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        self.call(method, &format!("/session/{}/{path}", self.session), body)
+    /// What the page and the browser say, for a failure message: the marks, the page's messages,
+    /// what the browser offers for drawing, the console (Chromium only) and the driver's output.
+    pub fn diagnosis(&mut self) -> String {
+        let page = self
+            .execute(
+                "const text = id => { const e = document.getElementById(id); \
+                 return e ? [e.hidden, e.textContent] : null; };\
+                 let webgl2 = null; try { const c = document.createElement('canvas')\
+                 .getContext('webgl2'); webgl2 = c ? c.getParameter(c.RENDERER) : 'none'; } \
+                 catch (e) { webgl2 = String(e); }\
+                 return { marks: document.documentElement.getAttributeNames(), \
+                 readyState: document.readyState, url: location.href, \
+                 status: text('fc-status'), unavailable: text('fc-unavailable'), \
+                 webgpu: 'gpu' in navigator, webgl2 };",
+            )
+            .unwrap_or_else(Value::String);
+        let console = match self.kind {
+            Kind::Chrome | Kind::Edge => self
+                .command("POST", "se/log", Some(json!({ "type": "browser" })))
+                .map(|entries| {
+                    entries
+                        .as_array()
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .map(|entry| {
+                                    format!(
+                                        "{} {}",
+                                        entry.get("level").and_then(Value::as_str).unwrap_or(""),
+                                        entry.get("message").and_then(Value::as_str).unwrap_or("")
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .unwrap_or_default()
+                })
+                .unwrap_or_else(|problem| format!("(not available: {problem})")),
+            Kind::Firefox => String::from("(not available in Firefox)"),
+        };
+        format!(
+            "the page: {page}\n  its console:\n{}\n  {}",
+            last_lines(&console, OUTPUT_LINES),
+            self.driver_report()
+        )
     }
 
-    /// One WebDriver request; the `value` of the answer, or the driver's error.
-    fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the WebDriver this test started listens on loopback; this is test \
-                      tooling, not an egress path of the app"
-        )]
-        let mut stream = TcpStream::connect(address)
-            .map_err(|error| format!("cannot reach the WebDriver: {error}"))?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
-        let body = body.map(|body| body.to_string()).unwrap_or_default();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json; \
-             charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            self.port,
-            body.len()
-        );
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|error| format!("cannot write to the WebDriver: {error}"))?;
-        let mut response = Vec::new();
-        stream
-            .read_to_end(&mut response)
-            .map_err(|error| format!("cannot read from the WebDriver: {error}"))?;
-        let split = response
-            .windows(4)
-            .position(|window| window == b"\r\n\r\n")
-            .ok_or("the WebDriver's answer has no header end")?;
-        let head = String::from_utf8_lossy(response.get(..split).unwrap_or_default());
-        let raw = response.get(split.saturating_add(4)..).unwrap_or_default();
-        let chunked = head.lines().any(|line| {
-            line.to_ascii_lowercase()
-                .starts_with("transfer-encoding: chunked")
-        });
-        let payload = if chunked { dechunk(raw) } else { raw.to_vec() };
-        let answer: Value = serde_json::from_slice(&payload)
-            .map_err(|error| format!("the WebDriver's answer is not JSON: {error}"))?;
-        let value = answer.get("value").cloned().unwrap_or(Value::Null);
-        match value.get("error").and_then(Value::as_str) {
-            Some(error) => Err(format!(
-                "WebDriver {method} {path}: {error}: {}",
-                value.get("message").and_then(Value::as_str).unwrap_or("")
-            )),
-            None => Ok(value),
+    /// What is left of the test's time budget.
+    fn remaining(&self) -> Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
+
+    fn command(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        self.call(
+            method,
+            &format!("/session/{}/{path}", self.session),
+            body,
+            COMMAND_TIMEOUT,
+        )
+    }
+
+    /// One WebDriver request, waiting at most `limit` and never past the test's budget; the
+    /// `value` of the answer, or the driver's error.
+    fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+        limit: Duration,
+    ) -> Result<Value, String> {
+        let wait = limit.min(self.remaining());
+        if wait.is_zero() {
+            return Err(format!(
+                "the test's time budget of {} s ran out before WebDriver {method} {path}",
+                TEST_BUDGET.as_secs()
+            ));
         }
+        request(self.port, method, path, body.as_ref(), wait)
     }
 }
 
-/// Decodes a chunked HTTP body.
-fn dechunk(mut raw: &[u8]) -> Vec<u8> {
-    let mut body = Vec::new();
-    while let Some(line_end) = raw.windows(2).position(|window| window == b"\r\n") {
-        let size = std::str::from_utf8(raw.get(..line_end).unwrap_or_default())
-            .ok()
-            .and_then(|line| usize::from_str_radix(line.split(';').next()?.trim(), 16).ok())
-            .unwrap_or(0);
-        let start = line_end.saturating_add(2);
-        let end = start.saturating_add(size);
-        if size == 0 {
-            break;
+/// The message of a failed step: the step and the problem first, then the driver, then the last
+/// [`OUTPUT_LINES`] lines of its output, so that the first lines of a test's failure say what
+/// failed.
+pub fn failure_message(step: &str, problem: &str, driver: &str, output: &str) -> String {
+    let output = if output.trim().is_empty() {
+        String::from("    (none)")
+    } else {
+        last_lines(output, OUTPUT_LINES)
+    };
+    format!("step `{step}` failed: {problem}\n  driver: {driver}\n  its last output:\n{output}")
+}
+
+/// A reader that gives up when `deadline` passes, however the bytes trickle in: each read may
+/// wait only for what is left.
+struct Bounded {
+    stream: TcpStream,
+    deadline: Instant,
+}
+
+impl Read for Bounded {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "timed out",
+            ));
         }
-        body.extend_from_slice(raw.get(start..end).unwrap_or_default());
-        raw = raw.get(end.saturating_add(2)..).unwrap_or_default();
+        self.stream.set_read_timeout(Some(left))?;
+        self.stream.read(buffer)
     }
-    body
+}
+
+/// One WebDriver request to the driver on `port`, which must be answered completely within
+/// `wait`: the answer is read by its framing, never to the end of the connection. The `value` of
+/// the answer, or what went wrong: the connection refused, the time out, or the answer.
+pub fn request(
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    wait: Duration,
+) -> Result<Value, String> {
+    let deadline = Instant::now()
+        .checked_add(wait)
+        .ok_or("the clock cannot count the wait")?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the WebDriver this test started listens on loopback; this is test tooling, not \
+                  an egress path of the app"
+    )]
+    let stream = TcpStream::connect(address).map_err(|error| {
+        format!("WebDriver {method} {path}: cannot connect to 127.0.0.1:{port}: {error}")
+    })?;
+    let _ = stream.set_write_timeout(Some(wait));
+    let body = body.map(Value::to_string).unwrap_or_default();
+    let head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json; \
+         charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let mut writer = stream.try_clone().map_err(|error| {
+        format!("WebDriver {method} {path}: cannot use the connection: {error}")
+    })?;
+    writer
+        .write_all(head.as_bytes())
+        .map_err(|error| format!("WebDriver {method} {path}: cannot send the request: {error}"))?;
+    let mut reader = BufReader::new(Bounded { stream, deadline });
+    let (status, payload) = read_answer(&mut reader).map_err(|problem| {
+        format!(
+            "WebDriver {method} {path}: no complete answer within {} ms: {problem}",
+            wait.as_millis()
+        )
+    })?;
+    value_of(method, path, status, &payload)
+}
+
+/// The `value` of a WebDriver answer, or its error with the driver's message.
+pub fn value_of(method: &str, path: &str, status: u16, payload: &[u8]) -> Result<Value, String> {
+    let answer: Value = serde_json::from_slice(payload).map_err(|error| {
+        format!(
+            "WebDriver {method} {path}: the answer ({status}) is not JSON: {error}: {}",
+            String::from_utf8_lossy(payload.get(..payload.len().min(500)).unwrap_or_default())
+        )
+    })?;
+    let value = answer.get("value").cloned().unwrap_or(Value::Null);
+    match value.get("error").and_then(Value::as_str) {
+        Some(error) => Err(format!(
+            "WebDriver {method} {path} ({status}): {error}: {}",
+            value.get("message").and_then(Value::as_str).unwrap_or("")
+        )),
+        None if status >= 400 => Err(format!("WebDriver {method} {path}: {status}: {answer}")),
+        None => Ok(value),
+    }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
         if !self.session.is_empty() {
-            let _ = self.call("DELETE", &format!("/session/{}", self.session), None);
+            let path = format!("/session/{}", self.session);
+            // Past the budget, ending the session still gets its few seconds.
+            let deadline = self.deadline;
+            if let Some(extended) = Instant::now().checked_add(DELETE_TIMEOUT) {
+                self.deadline = deadline.max(extended);
+            }
+            let _ = self.call("DELETE", &path, None, DELETE_TIMEOUT);
         }
         let _ = self.driver.kill();
         let _ = self.driver.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Kind, MAX_ANSWER, MAX_REQUEST, OUTPUT_TAIL, Route, Tail, failure_message, last_lines,
+        read_answer, read_request, request, route, strict_policy, tampered, value_of,
+    };
+    use crate::covers;
+    use std::collections::BTreeMap;
+    use std::io::{BufReader, Cursor, Read};
+    use std::path::Path;
+
+    /// A reader that hands out its bytes, then blocks the test (fails) if read again: as a
+    /// driver that keeps the connection open would.
+    struct OpenConnection(Cursor<Vec<u8>>);
+
+    impl Read for OpenConnection {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.0.read(buffer)?;
+            if read == 0 && !buffer.is_empty() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "read past the answer",
+                ));
+            }
+            Ok(read)
+        }
+    }
+
+    fn open(bytes: &[u8]) -> BufReader<OpenConnection> {
+        BufReader::new(OpenConnection(Cursor::new(bytes.to_vec())))
+    }
+
+    #[test]
+    fn reads_an_answer_by_its_length_without_waiting_for_the_connection_to_close() {
+        covers!("QA-053");
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 13\r\n\r\n{\"value\":42}\n";
+        let (status, body) = read_answer(&mut open(answer)).unwrap();
+        assert_eq!(status, 200);
+        assert_eq!(body, b"{\"value\":42}\n");
+        assert_eq!(value_of("GET", "/x", status, &body).unwrap(), 42);
+    }
+
+    #[test]
+    fn reads_a_chunked_answer_and_one_that_ends_with_the_connection() {
+        covers!("QA-053");
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"va\r\n9;x=y\r\nlue\":\"a\"}\r\n0\r\n\r\n";
+        let (_, body) = read_answer(&mut open(chunked)).unwrap();
+        assert_eq!(body, b"{\"value\":\"a\"}");
+        let closing = b"HTTP/1.0 200 OK\r\n\r\n{\"value\":null}";
+        let (_, body) = read_answer(&mut BufReader::new(Cursor::new(closing.to_vec()))).unwrap();
+        assert_eq!(body, b"{\"value\":null}");
+    }
+
+    #[test]
+    fn refuses_an_answer_that_is_cut_short_too_long_or_not_http() {
+        covers!("QA-053");
+        let short = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+        assert!(read_answer(&mut BufReader::new(Cursor::new(short.to_vec()))).is_err());
+        let long = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            MAX_ANSWER + 1
+        );
+        assert!(read_answer(&mut open(long.as_bytes())).is_err());
+        let endless = vec![b'a'; 100 * 1024];
+        assert!(read_answer(&mut BufReader::new(Cursor::new(endless))).is_err());
+        assert!(read_answer(&mut BufReader::new(Cursor::new(Vec::new()))).is_err());
+        let bad_chunk = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n";
+        assert!(read_answer(&mut open(bad_chunk)).is_err());
+    }
+
+    #[test]
+    fn reports_the_drivers_error_with_its_message() {
+        covers!("QA-053");
+        let body = br#"{"value":{"error":"session not created","message":"Chrome failed to start: exited normally.","stacktrace":""}}"#;
+        let problem = value_of("POST", "/session", 500, body).unwrap_err();
+        assert!(problem.contains("session not created"), "{problem}");
+        assert!(problem.contains("Chrome failed to start"), "{problem}");
+        let problem = value_of("POST", "/session", 500, b"<html>").unwrap_err();
+        assert!(
+            problem.contains("not JSON") && problem.contains("<html>"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn reads_a_request_with_its_body_and_bounds_it() {
+        covers!("QA-053");
+        let request = b"POST /csp-report HTTP/1.1\r\nHost: x\r\ncontent-length: 5\r\n\r\nhello";
+        let read = read_request(&mut open(request)).unwrap();
+        assert_eq!(
+            (read.method.as_str(), read.path.as_str()),
+            ("POST", "/csp-report")
+        );
+        assert_eq!(read.body, b"hello");
+        let get = b"GET /a.js?x=1 HTTP/1.1\r\nHost: x\r\n\r\n";
+        let read = read_request(&mut open(get)).unwrap();
+        assert_eq!(read.path, "/a.js?x=1");
+        assert!(read.body.is_empty());
+        let mut huge = format!(
+            "POST / HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            MAX_REQUEST + 1
+        )
+        .into_bytes();
+        huge.extend(std::iter::repeat_n(b'x', MAX_REQUEST.saturating_add(1)));
+        assert!(read_request(&mut open(&huge)).is_err());
+        let endless_head = vec![b'a'; 200 * 1024];
+        assert!(read_request(&mut BufReader::new(Cursor::new(endless_head))).is_err());
+    }
+
+    #[test]
+    fn serves_only_the_files_of_the_build() {
+        covers!("QA-053");
+        let files = BTreeMap::from([
+            (String::from("index.html"), Vec::new()),
+            (String::from("app-1.js"), Vec::new()),
+            (String::from("app-1_bg.wasm"), Vec::new()),
+            (String::from("__/other.js"), Vec::new()),
+        ]);
+        let get = |path| route("GET", path, Some(&files));
+        assert_eq!(
+            get("/"),
+            Route::File {
+                name: String::from("index.html"),
+                content_type: "text/html; charset=utf-8"
+            }
+        );
+        assert_eq!(
+            get("/app-1_bg.wasm?v=1#x"),
+            Route::File {
+                name: String::from("app-1_bg.wasm"),
+                content_type: "application/wasm"
+            }
+        );
+        assert_eq!(
+            get("/app-1.js"),
+            Route::File {
+                name: String::from("app-1.js"),
+                content_type: "text/javascript"
+            }
+        );
+        assert!(matches!(get("/__/other.js"), Route::File { .. }));
+        for missing in [
+            "/../Cargo.toml",
+            "/%2e%2e/x",
+            "app-1.js",
+            "/dist/app-1.js",
+            "/favicon.ico",
+            "//index.html",
+        ] {
+            assert_eq!(get(missing), Route::NotFound, "{missing}");
+        }
+        assert_eq!(route("POST", "/csp-report", Some(&files)), Route::Report);
+        assert_eq!(route("POST", "/", Some(&files)), Route::MethodNotAllowed);
+        assert_eq!(route("GET", "/", None), Route::Framer);
+        assert_eq!(route("GET", "/x", None), Route::NotFound);
+    }
+
+    #[test]
+    fn writes_headless_capabilities_for_each_browser() {
+        covers!("QA-053");
+        let chrome = Kind::Chrome.capabilities();
+        assert_eq!(chrome["browserName"], "chrome");
+        assert_eq!(
+            chrome["goog:chromeOptions"]["args"],
+            serde_json::json!([
+                "--headless=new",
+                "--enable-unsafe-swiftshader",
+                "--window-size=1024,768"
+            ])
+        );
+        assert_eq!(chrome["timeouts"]["pageLoad"], 30_000);
+        let edge = Kind::Edge.capabilities();
+        assert_eq!(edge["browserName"], "MicrosoftEdge");
+        assert_eq!(
+            edge["ms:edgeOptions"]["args"],
+            chrome["goog:chromeOptions"]["args"]
+        );
+        let firefox = Kind::Firefox.capabilities();
+        assert_eq!(firefox["browserName"], "firefox");
+        assert_eq!(firefox["moz:firefoxOptions"]["args"][0], "-headless");
+        assert_eq!(firefox["timeouts"]["script"], 20_000);
+        assert_eq!(
+            Kind::Firefox.driver_arguments(4444),
+            ["--host", "127.0.0.1", "--port", "4444"]
+        );
+        assert_eq!(Kind::Chrome.driver_arguments(9515)[0], "--port=9515");
+        assert_eq!(Kind::named("edge").unwrap(), Kind::Edge);
+        assert!(Kind::named("safari").is_err());
+        assert_eq!(Kind::of(Path::new("/usr/bin/geckodriver")), Kind::Firefox);
+        assert_eq!(Kind::of(Path::new("C:/x/msedgedriver.exe")), Kind::Edge);
+        assert_eq!(Kind::of(Path::new("chromedriver")), Kind::Chrome);
+    }
+
+    #[test]
+    fn admits_the_script_by_its_url_in_the_strict_policy() {
+        covers!("SEC-070");
+        let policy = "default-src 'none'; script-src 'self' 'sha256-L' 'wasm-unsafe-eval'; \
+                      style-src 'sha256-S'; connect-src 'self' http://localhost:*";
+        assert_eq!(
+            strict_policy(policy, "http://127.0.0.1:5/app-1.js").unwrap(),
+            "default-src 'none'; script-src http://127.0.0.1:5/app-1.js 'sha256-L' \
+             'wasm-unsafe-eval'; style-src 'sha256-S'; connect-src 'self' http://localhost:*"
+        );
+        assert!(strict_policy("default-src 'none'", "http://x/a.js").is_err());
+    }
+
+    #[test]
+    fn keeps_the_last_output_of_the_driver() {
+        covers!("QA-053");
+        let mut tail = Tail::default();
+        tail.push(&[b'a'; OUTPUT_TAIL]);
+        tail.push(b"\nlast line\n");
+        assert_eq!(tail.0.len(), OUTPUT_TAIL);
+        assert!(tail.0.ends_with(b"last line\n"));
+        assert_eq!(last_lines("one\n\ntwo\nthree\n", 2), "    two\n    three");
+    }
+
+    #[test]
+    fn a_tampered_module_keeps_its_bytes_and_gains_a_custom_section() {
+        covers!("SEC-072");
+        let module = b"\0asm\x01\0\0\0";
+        let changed = tampered(module);
+        assert!(changed.starts_with(module));
+        // Section id 0, its size, then the name's length and the name.
+        let section = &changed[module.len()..];
+        assert_eq!(section[0], 0);
+        assert_eq!(usize::from(section[1]), section[2..].len());
+        assert_eq!(usize::from(section[2]), section[3..].len());
+    }
+
+    /// A stand-in driver on loopback: answers one request with `answer`, then keeps the
+    /// connection open for `hold`, as a driver that ignores `Connection: close` would.
+    fn stand_in(answer: &'static [u8], hold: std::time::Duration) -> u16 {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            stream.write_all(answer).unwrap();
+            stream.flush().unwrap();
+            std::thread::sleep(hold);
+        });
+        port
+    }
+
+    #[test]
+    fn a_driver_that_keeps_the_connection_open_is_answered_promptly() {
+        covers!("QA-053");
+        let hold = std::time::Duration::from_secs(20);
+        let wait = std::time::Duration::from_secs(10);
+        for answer in [
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 30\r\n\r\n{\"value\":{\"ready\":true,\"x\":1}}".as_slice(),
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\n{\"value\":{\"ready\r\ne\r\n\":true,\"x\":1}}\r\n0\r\n\r\n".as_slice(),
+        ] {
+            let port = stand_in(answer, hold);
+            let started = std::time::Instant::now();
+            let value = request(port, "GET", "/status", None, wait).unwrap();
+            assert_eq!(value["ready"], true);
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(3),
+                "the answer took {:?}",
+                started.elapsed()
+            );
+        }
+    }
+
+    #[test]
+    fn a_driver_that_does_not_answer_or_does_not_listen_is_named_as_such() {
+        covers!("QA-053");
+        let port = stand_in(b"", std::time::Duration::from_secs(5));
+        let started = std::time::Instant::now();
+        let problem = request(
+            port,
+            "GET",
+            "/status",
+            None,
+            std::time::Duration::from_millis(500),
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(3),
+            "{problem}"
+        );
+        assert!(
+            problem.contains("no complete answer within 500 ms"),
+            "{problem}"
+        );
+        let closed = {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let problem = request(
+            closed,
+            "GET",
+            "/status",
+            None,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(
+            problem.contains("cannot connect to 127.0.0.1:"),
+            "{problem}"
+        );
+        let port = stand_in(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nnot json!",
+            std::time::Duration::from_secs(1),
+        );
+        let problem = request(
+            port,
+            "GET",
+            "/status",
+            None,
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap_err();
+        assert!(
+            problem.contains("not JSON") && problem.contains("not json!"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_failure_says_the_step_and_the_problem_first_and_the_drivers_last_lines() {
+        covers!("QA-053");
+        let output: String = (1..=50).map(|n| format!("line {n}\n")).collect();
+        let message = failure_message(
+            "start the WebDriver",
+            "the driver was not ready within 20 s (100 requests for its status); the last: \
+             cannot connect: refused",
+            "/usr/bin/chromedriver on port 9515, exited (exit status: 1), started 3 times",
+            &output,
+        );
+        let lines: Vec<&str> = message.lines().collect();
+        assert!(
+            lines[0].starts_with("step `start the WebDriver` failed: the driver was not ready")
+        );
+        assert!(lines[0].contains("refused"));
+        assert!(lines[1].contains("exited (exit status: 1)"));
+        assert_eq!(lines.len(), 3 + 20, "{message}");
+        assert_eq!(lines[3], "    line 31");
+        assert_eq!(lines[22], "    line 50");
+        assert!(failure_message("s", "p", "d", "").ends_with("(none)"));
+    }
+
+    #[test]
+    fn an_answer_that_trickles_in_is_given_up_at_the_calls_deadline() {
+        covers!("QA-053");
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                line.clear();
+            }
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n");
+            for _ in 0..100 {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if stream.write_all(b" ").is_err() {
+                    break;
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        let problem = request(
+            port,
+            "GET",
+            "/status",
+            None,
+            std::time::Duration::from_secs(1),
+        )
+        .unwrap_err();
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(2500),
+            "took {:?}: {problem}",
+            started.elapsed()
+        );
     }
 }

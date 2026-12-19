@@ -6,58 +6,74 @@
 //! itself and holds no interface state: everything the user sees comes from here, so that the
 //! desktop app, the browser app and the interface tests run the same code.
 //!
-//! The seam is deliberately small, so that the application shell (regions, settings, About),
-//! which the next stage brings, replaces the start screen inside this type without changing any
-//! host:
+//! The seam is deliberately small, so that what the app shows grows inside this type without
+//! changing any host:
 //!
 //! - [`Host`]: values fixed for the life of the app (platform kind, capability report, engine).
 //! - [`System`]: values the platform may change while the app runs (reduced motion, pointer).
 //!   The system theme is not among them: egui receives it with every frame's input from the
 //!   frame (`eframe` reads it from the window system and the browser), and the `System` theme
-//!   choice follows it live (UX-060).
+//!   choice follows it live (UX-060). The user's settings ([`preferences`]) win over `System`.
 //! - [`App::frame`]: one call per frame. It never asks for a frame by itself while idle
 //!   (ARC-043, ARC-062): it repaints on input, on an engine event (the host's engine notifies
 //!   the frame) and while an animation runs.
 //! - The texts of [`page`], which the browser host shows outside the canvas, where egui cannot
 //!   draw: the notice of UX-132 for assistive technology, and the reasons it may refuse to start.
 //!
-//! For now the start screen shows the product name, the version that `app.info` reports through
-//! the engine, the "no connections yet" empty state and, on the web, the notice of UX-132.
+//! Inside, the app is the shell of spec 006, section 3 ([`shell`]): its regions, laid out for
+//! the layout class of the window ([`layout`]), with the start screen and Settings (About among
+//! its sections) in the workspace. [`view`] and [`capability`] are the pieces every screen uses
+//! for its loading, empty, partial and error states (UX-160) and to explain a capability the
+//! platform lacks (PRD-003).
 
-use egui::{
-    Align, CentralPanel, Frame, Layout, Margin, RichText, ScrollArea, Ui, Vec2, ViewportCommand,
-};
+pub(crate) mod about;
+pub mod capability;
+pub mod layout;
+pub mod preferences;
+pub(crate) mod screens;
+pub(crate) mod settings;
+pub mod shell;
+pub mod view;
+
+pub use about::{Libraries, Library, build_name, trademark_notice};
+pub use layout::LayoutClass;
+pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
+pub use settings::{Section, Setting};
+pub use shell::{Destination, Region, Which};
+
+use egui::{CentralPanel, Frame, Margin, Rect, ScrollArea, Ui, UiBuilder, Vec2, ViewportCommand};
 use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::{Engine, Event, Invocation};
 use firecraft_i18n::tr;
 use firecraft_ports::{CapabilityReport, PlatformKind};
 
 use crate::appearance::{Appearance, Motion, Pointer};
-use crate::components::chip::Status;
-use crate::components::feedback;
-use crate::fonts::Type;
-use crate::icons::Icon;
 use crate::ident;
-use crate::tokens::color::{Palette, Token};
-use crate::tokens::contrast::Ink;
-use crate::tokens::{breakpoint, shape, space, text};
-
-/// The colors the start screen draws itself, on the window's background; the contrast test
-/// checks each pair (UX-064).
-pub const INKS: &[Ink] = &[NAME, VERSION];
-/// The product's name.
-const NAME: Ink = Ink::text(Token::Text, &[Token::Canvas]);
-/// The version under it.
-const VERSION: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
+use crate::tokens::breakpoint;
+use screens::Screens;
+use shell::Shell;
+use view::Load;
 
 /// The smallest window the desktop app allows, in points at an interface scale of 100%: it keeps
 /// the narrowest layout width of UX-042. At a larger interface scale the app raises the minimum
-/// with the scale (see [`App::frame`]).
+/// with the scale ([`min_window_size`]).
 pub const MIN_WINDOW_SIZE: Vec2 = Vec2::splat(breakpoint::NARROWEST);
 
 /// The size of a new desktop window, in points: the lower bound of the Expanded class wide, and
 /// as tall as the Medium class begins, so that it fits a small laptop screen.
 pub const DEFAULT_WINDOW_SIZE: Vec2 = Vec2::new(breakpoint::EXPANDED, breakpoint::MEDIUM);
+
+/// The smallest window, in screen points, at the interface `scale`: the narrowest layout width
+/// of UX-042 under that scale. The scale is taken within its range first.
+#[must_use]
+pub fn min_window_size(scale: f32) -> Vec2 {
+    let scale = Appearance {
+        scale,
+        ..Appearance::default()
+    }
+    .clamped_scale();
+    Vec2::new(MIN_WINDOW_SIZE.x * scale, MIN_WINDOW_SIZE.y * scale)
+}
 
 /// What a host knows when it starts the app, and that does not change while it runs.
 #[derive(Clone, Debug)]
@@ -73,8 +89,8 @@ pub struct Host {
 }
 
 /// What the platform reports about the user's preferences, passed with every frame because it
-/// may change while the app runs. A platform that cannot tell passes the default, which is what
-/// the user gets until they change the setting (UX-125, UX-044).
+/// may change while the app runs. A platform that cannot tell passes the default. The user's
+/// own settings win over it (see [`Preferences::appearance`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct System {
     /// Whether the operating system or browser asks for reduced motion.
@@ -83,52 +99,61 @@ pub struct System {
     pub pointer: Pointer,
 }
 
-/// What the start screen knows about this build, from `app.info`.
-enum BuildState {
-    /// The command runs; the screen shows no version yet.
-    Asking(Invocation<AppInfoOutput>),
-    /// The version, as `app.info` reported it.
-    Known(&'static str),
-    /// `app.info` failed or was cancelled. The screen goes without a version; the engine has
-    /// logged why.
-    Unknown,
+/// The engine invocations the app follows, one field per command it is waiting for. Each is
+/// read once per frame, without waiting (ARC-040), and dropped when it ends.
+#[derive(Default)]
+struct Following {
+    app_info: Option<Invocation<AppInfoOutput>>,
 }
 
 /// The application: all interface state, driven by a host one frame at a time.
 pub struct App {
-    platform: PlatformKind,
-    capabilities: CapabilityReport,
     engine: Engine,
-    appearance: Appearance,
     /// The appearance last written into the egui context, if any.
     applied: Option<Appearance>,
-    /// The interface scale for which the minimum window size was last set.
-    minimum_for_scale: f32,
-    build: BuildState,
-    /// The user pressed "Add connection", which this preview cannot do yet.
-    asked_to_add: bool,
+    /// The interface scale for which the minimum window size was last set, if it was.
+    minimum_for_scale: Option<f32>,
+    following: Following,
+    shell: Shell,
+    screens: Screens,
 }
 
 impl App {
-    /// The app, for the platform and engine of `host`. It asks the engine for `app.info` at once;
-    /// the answer arrives as an engine event.
+    /// The app, for the platform and engine of `host`, with settings for the session only. It
+    /// asks the engine for `app.info` at once; the answer arrives as an engine event.
     #[must_use]
     pub fn new(host: Host) -> Self {
+        Self::with_store(host, Box::new(SessionStore::default()))
+    }
+
+    /// The app, with its settings kept in `store` and read from it now.
+    #[must_use]
+    pub fn with_store(host: Host, store: Box<dyn PreferenceStore>) -> Self {
         let Host {
             platform,
             capabilities,
             engine,
         } = host;
-        let build = BuildState::Asking(engine.call::<AppInfo>(AppInfoParams {}));
+        let following = Following {
+            app_info: Some(engine.call::<AppInfo>(AppInfoParams {})),
+        };
         Self {
-            platform,
-            capabilities,
             engine,
-            appearance: Appearance::default(),
             applied: None,
-            minimum_for_scale: crate::tokens::scale::DEFAULT,
-            build,
-            asked_to_add: false,
+            minimum_for_scale: None,
+            following,
+            shell: Shell::default(),
+            screens: Screens {
+                platform,
+                capabilities,
+                info: Load::Loading,
+                preferences: store.load(),
+                store,
+                libraries: Libraries::embedded(),
+                search: String::new(),
+                about_requested: false,
+                asked_to_add: false,
+            },
         }
     }
 
@@ -136,19 +161,19 @@ impl App {
     /// the appearance. A host calls it once, when the frame gives it the context.
     pub fn start(&mut self, ctx: &egui::Context) {
         crate::install(ctx);
-        self.apply(ctx);
+        self.apply(ctx, self.screens.preferences.appearance(System::default()));
     }
 
     /// The platform this app runs on.
     #[must_use]
     pub const fn platform(&self) -> PlatformKind {
-        self.platform
+        self.screens.platform
     }
 
     /// What the platform's adapters can do.
     #[must_use]
     pub const fn capabilities(&self) -> &CapabilityReport {
-        &self.capabilities
+        &self.screens.capabilities
     }
 
     /// The engine the app sends its commands to.
@@ -157,151 +182,166 @@ impl App {
         &self.engine
     }
 
+    /// The settings as the user chose them.
+    #[must_use]
+    pub const fn preferences(&self) -> Preferences {
+        self.screens.preferences
+    }
+
+    /// Changes the settings, as the Settings screen does, and keeps them in the store. They
+    /// take effect at the next frame (UX-061).
+    pub fn set_preferences(&mut self, preferences: Preferences) {
+        self.screens.set_preferences(preferences);
+    }
+
+    /// The layout class of the last frame.
+    #[must_use]
+    pub const fn layout_class(&self) -> LayoutClass {
+        self.shell.class
+    }
+
+    /// Where the workspace is.
+    #[must_use]
+    pub const fn destination(&self) -> Destination {
+        self.shell.destination
+    }
+
+    /// Whether the navigator or the inspector is open in `class`, and how wide it is.
+    #[must_use]
+    pub const fn side(&self, class: LayoutClass, which: Which) -> shell::Side {
+        let sides = self.shell.sides.get(class);
+        match which {
+            Which::Navigator => sides.navigator,
+            Which::Inspector => sides.inspector,
+        }
+    }
+
+    /// Where `region` was drawn in the last frame, in points, or `None` when it was not
+    /// drawn (a closed side region).
+    #[must_use]
+    pub fn region_rect(&self, region: Region) -> Option<Rect> {
+        self.shell
+            .drawn
+            .iter()
+            .find(|(drawn, _)| *drawn == region)
+            .map(|(_, rect)| *rect)
+    }
+
     /// Runs one frame: takes the platform's preferences and the engine's events, then draws.
     pub fn frame(&mut self, ui: &mut Ui, system: System) {
         let ctx = ui.ctx().clone();
+        self.zoom_shortcuts(&ctx, system);
         self.follow(&ctx, system);
-        if self.appearance.handle_shortcuts(&ctx) {
-            self.applied = Some(self.appearance);
-        }
         self.keep_minimum_size(&ctx);
-        self.read_engine();
-        let panel = Frame::central_panel(ui.style()).inner_margin(Margin::ZERO);
-        CentralPanel::default_margins().frame(panel).show(ui, |ui| {
-            // UX-042: below the narrowest layout width the content keeps its width and the
-            // window scrolls sideways over it.
-            ScrollArea::both()
-                .id_salt(ident!("firecraft-start"))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_min_width(breakpoint::NARROWEST);
-                    self.start_screen(ui);
-                });
-        });
+        self.shell.handle_keys(&ctx);
+        self.follow_engine();
+        // The shell owns the whole window, whatever margin the host's `Ui` has.
+        let window = ctx.content_rect();
+        let mut root = ui.new_child(UiBuilder::new().max_rect(window));
+        root.set_clip_rect(window);
+        let panel = Frame::central_panel(root.style()).inner_margin(Margin::ZERO);
+        CentralPanel::default_margins()
+            .frame(panel)
+            .show(&mut root, |ui| {
+                let layout_width = ui.available_width();
+                // UX-042: below the narrowest layout width the layout keeps that width and the
+                // window scrolls sideways over it.
+                ScrollArea::horizontal()
+                    .id_salt(ident!("firecraft-window"))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let size = Vec2::new(
+                            ui.available_width().max(breakpoint::NARROWEST),
+                            ui.available_height(),
+                        );
+                        let rect = Rect::from_min_size(ui.max_rect().min, size);
+                        self.shell.show(ui, rect, layout_width, &mut self.screens);
+                        let _ = ui.advance_cursor_after_rect(rect);
+                    });
+            });
+        let _ = ui.advance_cursor_after_rect(ui.max_rect());
     }
 
-    /// Takes the platform's preferences into the appearance, and writes the appearance into the
-    /// context when it differs from what was written last.
+    /// The zoom shortcuts change the interface scale setting, as its buttons do (UX-068).
+    fn zoom_shortcuts(&mut self, ctx: &egui::Context, system: System) {
+        let mut appearance = self.screens.preferences.appearance(system);
+        if appearance.handle_shortcuts(ctx) {
+            let mut preferences = self.screens.preferences;
+            preferences.scale = appearance.scale;
+            self.screens.set_preferences(preferences);
+        }
+    }
+
+    /// Combines the settings with the platform's preferences, the user's choice winning, and
+    /// writes the result into the context when it differs from what was written last.
     fn follow(&mut self, ctx: &egui::Context, system: System) {
-        self.appearance.motion = system.motion;
-        self.appearance.pointer = system.pointer;
-        if self.applied != Some(self.appearance) {
-            self.apply(ctx);
+        let appearance = self.screens.preferences.appearance(system);
+        if self.applied != Some(appearance) {
+            self.apply(ctx, appearance);
             // The style of this frame's widgets was taken before the change; draw once more so
             // that the screen shows the new appearance. This happens only on a change.
             ctx.request_repaint();
         }
     }
 
-    fn apply(&mut self, ctx: &egui::Context) {
-        self.appearance.apply(ctx);
-        self.applied = Some(self.appearance);
+    fn apply(&mut self, ctx: &egui::Context, appearance: Appearance) {
+        appearance.apply(ctx);
+        self.applied = Some(appearance);
     }
 
     /// Keeps the minimum window size at the narrowest layout width under the current interface
-    /// scale (UX-042). Only a native window acts on the command; the browser ignores it.
+    /// scale (UX-042), from the first frame on. Only a native window acts on the command; the
+    /// browser ignores it.
     fn keep_minimum_size(&mut self, ctx: &egui::Context) {
-        let scale = self.appearance.clamped_scale();
-        if (scale - self.minimum_for_scale).abs() > f32::EPSILON {
-            self.minimum_for_scale = scale;
-            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(Vec2::new(
-                MIN_WINDOW_SIZE.x * scale,
-                MIN_WINDOW_SIZE.y * scale,
-            )));
+        let scale = self
+            .applied
+            .map_or(crate::tokens::scale::DEFAULT, |applied| {
+                applied.clamped_scale()
+            });
+        let changed = self
+            .minimum_for_scale
+            .is_none_or(|kept| (scale - kept).abs() > f32::EPSILON);
+        if changed {
+            self.minimum_for_scale = Some(scale);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_window_size(scale)));
         }
     }
 
     /// Reads what the engine has delivered since the last frame, without waiting (ARC-040).
-    fn read_engine(&mut self) {
-        let BuildState::Asking(invocation) = &mut self.build else {
-            return;
-        };
-        while let Some(event) = invocation.try_next() {
-            match event {
-                Event::Finished(info) => {
-                    self.build = BuildState::Known(info.version);
-                    return;
-                }
-                Event::Failed(_) | Event::Cancelled => {
-                    self.build = BuildState::Unknown;
-                    return;
-                }
-                Event::Started | Event::Progress(_) | Event::PartialResult(_) => {}
-            }
-        }
-    }
-
-    /// The temporary start screen: one centered column, at most as wide as the Medium class
-    /// begins, with a margin on either side.
-    fn start_screen(&mut self, ui: &mut Ui) {
-        let available = ui.available_width();
-        let column = (available - space::L - space::L)
-            .min(breakpoint::MEDIUM)
-            .max(text::MEASURE.min(available));
-        let side = ((available - column) * shape::HALF).max(0.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(side);
-            ui.allocate_ui_with_layout(
-                Vec2::new(column, 0.0),
-                Layout::top_down(Align::Center),
-                |ui| {
-                    ui.set_width(column);
-                    self.start_column(ui);
-                },
-            );
-        });
-    }
-
-    fn start_column(&mut self, ui: &mut Ui) {
-        let palette = *Palette::of(ui.visuals().dark_mode);
+    fn follow_engine(&mut self) {
+        if let Some(invocation) = &mut self.following.app_info
+            && let Some(result) = take_result(invocation, || {
+                tr!("The version and build of FireCraft could not be read.")
+            })
         {
-            ui.add_space(space::XXL);
-            ui.label(
-                RichText::new(product_name())
-                    .text_style(Type::Display.style())
-                    .color(NAME.color(&palette)),
-            );
-            if let BuildState::Known(version) = self.build {
-                ui.label(
-                    RichText::new(tr!("Version {version}", version = version))
-                        .text_style(Type::Small.style())
-                        .color(VERSION.color(&palette)),
-                );
-            }
-            ui.add_space(space::L);
-            if self.platform == PlatformKind::Web {
-                feedback::banner(ui, Status::Info, &page::accessibility_notice(), None);
-                ui.add_space(space::L);
-            }
-            if feedback::empty_state(
-                ui,
-                Icon::Database,
-                &tr!("No connections yet"),
-                &tr!(
-                    "Connect to a Firebase project or to the emulators on this machine to browse \
-                     and edit its data."
-                ),
-                &tr!("Add connection"),
-            ) {
-                self.asked_to_add = true;
-            }
-            if self.asked_to_add {
-                feedback::banner(
-                    ui,
-                    Status::Info,
-                    &tr!("Adding a connection is not available in this preview yet."),
-                    None,
-                );
-            }
+            self.screens.info = result;
+            self.following.app_info = None;
         }
     }
+}
+
+/// The end of `invocation`, if it has ended: its result, or the error report of why it did not
+/// finish. `what` says what failed, for the report.
+fn take_result<T>(
+    invocation: &mut Invocation<T>,
+    what: impl FnOnce() -> String,
+) -> Option<Load<T>> {
+    while let Some(event) = invocation.try_next() {
+        match event {
+            Event::Finished(value) => return Some(Load::Ready(value)),
+            Event::Failed(error) => return Some(Load::Failed(view::report(&error, &what()))),
+            Event::Cancelled => return Some(Load::Failed(view::cancelled(&what()))),
+            Event::Started | Event::Progress(_) | Event::PartialResult(_) => {}
+        }
+    }
+    None
 }
 
 impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple(std::any::type_name::<Self>())
-            .field(&self.platform)
-            .field(&self.appearance)
+            .field(&self.screens.platform)
+            .field(&self.applied)
             .finish_non_exhaustive()
     }
 }

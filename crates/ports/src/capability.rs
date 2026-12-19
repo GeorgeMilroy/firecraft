@@ -130,6 +130,23 @@ pub enum Support {
     Unsupported(ErrorCode),
 }
 
+/// The reasons an adapter gives for [`Support::Unsupported`], named once so that the interface
+/// can explain each in words (PRD-003) without spelling the code itself.
+pub mod reasons {
+    use firecraft_model::{ErrorCode, error_code};
+
+    /// FireCraft has not built the adapter for this port yet; a later stage brings it.
+    pub const NOT_BUILT_YET: ErrorCode = error_code!("capability.not_built_yet");
+    /// A browser page cannot start programs.
+    pub const BROWSER_CANNOT_RUN_PROGRAMS: ErrorCode =
+        error_code!("platform.browser_cannot_run_programs");
+    /// A browser page cannot accept connections.
+    pub const BROWSER_CANNOT_LISTEN: ErrorCode = error_code!("platform.browser_cannot_listen");
+    /// `fetch` hides where a redirect points.
+    pub const REDIRECT_HIDDEN_BY_BROWSER: ErrorCode =
+        error_code!("http.redirect_hidden_by_browser");
+}
+
 /// One line of a [`CapabilityReport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Capability {

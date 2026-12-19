@@ -371,6 +371,16 @@ pub fn banner(ui: &mut Ui, status: Status, message: &str, action: Option<&str>) 
 /// An empty state: what belongs here and the one action that starts it (UX-160). Returns
 /// whether the action was clicked.
 pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, explanation: &str, action: &str) -> bool {
+    empty(ui, icon, title, explanation, Some(action))
+}
+
+/// An empty state with no action, for a place the user fills from elsewhere: the inspector
+/// with nothing selected, a list with nothing to show yet.
+pub fn empty_note(ui: &mut Ui, icon: Icon, title: &str, explanation: &str) {
+    let _ = empty(ui, icon, title, explanation, None);
+}
+
+fn empty(ui: &mut Ui, icon: Icon, title: &str, explanation: &str, action: Option<&str>) -> bool {
     let palette = *Palette::of(ui.visuals().dark_mode);
     ui.vertical_centered(|ui| {
         ui.add_space(space::L);
@@ -385,8 +395,10 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, explanation: &str, acti
                 .wrapped(explanation)
                 .color(SECONDARY.color(&palette)),
         );
-        ui.add_space(space::S);
-        let clicked = Button::primary(action).icon(Icon::Plus).show(ui).clicked();
+        let clicked = action.is_some_and(|action| {
+            ui.add_space(space::S);
+            Button::primary(action).icon(Icon::Plus).show(ui).clicked()
+        });
         ui.add_space(space::L);
         clicked
     })
@@ -447,23 +459,7 @@ pub fn error_panel(ui: &mut Ui, report: &ErrorReport) -> bool {
                     let mut copy = false;
                     egui::CollapsingHeader::new(tr!("Details"))
                         .id_salt(crate::ident!("error-details"))
-                        .icon(|ui, openness, response| {
-                            // Lucide's chevron, as every other disclosure uses.
-                            let icon = if openness > shape::HALF {
-                                Icon::ChevronDown
-                            } else {
-                                Icon::ChevronRight
-                            };
-                            let color = ui.style().interact(response).fg_stroke.color;
-                            ui.painter().text(
-                                // egui hands the icon its own square.
-                                response.rect.center(),
-                                egui::Align2::CENTER_CENTER,
-                                icon.glyph(),
-                                egui::FontId::new(tokens::icon::S, fonts::icons()),
-                                color,
-                            );
-                        })
+                        .icon(disclosure_icon)
                         .show(ui, |ui| {
                             ui.label(
                                 Type::MonoSmall
@@ -481,6 +477,25 @@ pub fn error_panel(ui: &mut Ui, report: &ErrorReport) -> bool {
         },
     );
     inner.inner
+}
+
+/// The icon of a disclosure (`egui::CollapsingHeader::icon`): Lucide's chevron, pointing right
+/// when closed and down when open, as every disclosure in the app draws it.
+pub fn disclosure_icon(ui: &mut Ui, openness: f32, response: &Response) {
+    let icon = if openness > shape::HALF {
+        Icon::ChevronDown
+    } else {
+        Icon::ChevronRight
+    };
+    let color = ui.style().interact(response).fg_stroke.color;
+    ui.painter().text(
+        // egui hands the icon its own square.
+        response.rect.center(),
+        egui::Align2::CENTER_CENTER,
+        icon.glyph(),
+        egui::FontId::new(tokens::icon::S, fonts::icons()),
+        color,
+    );
 }
 
 /// One entry of the notification list (UX-354).

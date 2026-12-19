@@ -195,6 +195,30 @@ pub mod breakpoint {
     pub const NARROWEST: f32 = 360.0;
 }
 
+/// The application shell's regions (spec 006, section 3), in points.
+pub mod shell {
+    /// The top bar's height.
+    pub const TOP_BAR: f32 = 48.0;
+    /// The status bar's height.
+    pub const STATUS_BAR: f32 = 28.0;
+    /// The rail's width beside the workspace.
+    pub const RAIL: f32 = 56.0;
+    /// The rail's height as the bottom bar of the Compact class.
+    pub const BOTTOM_BAR: f32 = 56.0;
+    /// The navigator's width until the user drags it.
+    pub const NAVIGATOR: f32 = 260.0;
+    /// The inspector's width until the user drags it.
+    pub const INSPECTOR: f32 = 300.0;
+    /// The narrowest a side region may be dragged.
+    pub const SIDE_MIN: f32 = 200.0;
+    /// The widest a side region may be dragged, as a share of the layout width.
+    pub const SIDE_MAX_SHARE: f32 = 0.4;
+    /// The widest a column of reading text and settings grows in the workspace.
+    pub const COLUMN: f32 = 720.0;
+    /// How much of a commit hash About shows.
+    pub const SHORT_HASH: usize = 12;
+}
+
 /// Widths at which every screen is snapshotted (UX-046), in points.
 pub const SNAPSHOT_WIDTHS: [f32; 4] = [360.0, 800.0, 1280.0, 1920.0];
 

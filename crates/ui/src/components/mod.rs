@@ -57,7 +57,11 @@ pub const INKS: &[&[Ink]] = &[
     overlay::INKS,
     tabs::INKS,
     crate::gallery::INKS,
-    crate::app::INKS,
+    crate::app::screens::INKS,
+    crate::app::shell::INKS,
+    crate::app::settings::INKS,
+    crate::app::about::INKS,
+    crate::app::capability::INKS,
 ];
 
 /// Draws `add` with style changes that last only for it, in the same `Ui`.

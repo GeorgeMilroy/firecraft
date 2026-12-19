@@ -22,7 +22,7 @@ pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod system;
 
-use firecraft_model::error_code;
+use firecraft_ports::capability::reasons;
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 
 /// The kind of platform these adapters serve, for `app.info` (ARC-083).
@@ -38,7 +38,7 @@ pub use system::{OsRandom, SystemClock, TokioSpawner};
 /// What the desktop adapters can do (ARC-022).
 #[must_use]
 pub fn capabilities() -> CapabilityReport {
-    let not_built = Support::Unsupported(error_code!("capability.not_built_yet"));
+    let not_built = Support::Unsupported(reasons::NOT_BUILT_YET);
     let mut report = CapabilityReport::new();
     for port in PortKind::ALL {
         let support = match port {

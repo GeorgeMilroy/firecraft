@@ -31,7 +31,7 @@ pub mod page;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
 
-use firecraft_model::error_code;
+use firecraft_ports::capability::reasons;
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 
 /// The operation of `HttpClient` that the browser cannot perform: reading where a redirect
@@ -44,7 +44,7 @@ pub const PLATFORM: PlatformKind = PlatformKind::Web;
 /// What the browser adapters can do (ARC-022).
 #[must_use]
 pub fn capabilities() -> CapabilityReport {
-    let not_built = Support::Unsupported(error_code!("capability.not_built_yet"));
+    let not_built = Support::Unsupported(reasons::NOT_BUILT_YET);
     let mut report = CapabilityReport::new();
     for port in PortKind::ALL {
         let support = match port {
@@ -55,12 +55,8 @@ pub fn capabilities() -> CapabilityReport {
             | PortKind::Random
             | PortKind::Spawner
             | PortKind::LogSink => Support::Supported,
-            PortKind::Process => {
-                Support::Unsupported(error_code!("platform.browser_cannot_run_programs"))
-            }
-            PortKind::LocalListener => {
-                Support::Unsupported(error_code!("platform.browser_cannot_listen"))
-            }
+            PortKind::Process => Support::Unsupported(reasons::BROWSER_CANNOT_RUN_PROGRAMS),
+            PortKind::LocalListener => Support::Unsupported(reasons::BROWSER_CANNOT_LISTEN),
             PortKind::KeyProtector
             | PortKind::Signer
             | PortKind::KvStore
@@ -74,7 +70,7 @@ pub fn capabilities() -> CapabilityReport {
     report.with(
         PortKind::HttpClient,
         Some(REDIRECT_TARGET),
-        Support::Unsupported(error_code!("http.redirect_hidden_by_browser")),
+        Support::Unsupported(reasons::REDIRECT_HIDDEN_BY_BROWSER),
     )
 }
 

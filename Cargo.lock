@@ -1375,6 +1375,7 @@ dependencies = [
  "egui_kittest",
  "firecraft-engine",
  "firecraft-i18n",
+ "firecraft-model",
  "firecraft-ports",
  "firecraft-testkit",
 ]

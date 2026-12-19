@@ -1,0 +1,146 @@
+//! The states every view has (UX-160): loading, empty, partial and error, as pieces that each
+//! screen uses the same way.
+//!
+//! A view that waits for the engine keeps a [`Load`] and draws it with [`show`]: a busy status
+//! with skeleton rows while it loads, the error panel of ARC-050 when it failed, and its content
+//! once it is there. A view with nothing to show draws [`empty`] (what belongs there and the
+//! action that begins it) or, where the user fills it from elsewhere, [`nothing_yet`]. A view that
+//! shows part of what it should says so above it with [`partial`].
+
+use egui::Ui;
+use firecraft_i18n::tr;
+use firecraft_model::{Category, Error};
+
+use crate::components::chip::Status;
+use crate::components::feedback::{self, ErrorReport};
+use crate::icons::Icon;
+use crate::tokens;
+
+/// What a view knows about content it asked the engine for.
+#[derive(Clone, Debug)]
+pub enum Load<T> {
+    /// The engine is working on it.
+    Loading,
+    /// It is here.
+    Ready(T),
+    /// It could not be had; the report says why and what to do.
+    Failed(ErrorReport),
+}
+
+impl<T> Load<T> {
+    /// The content, once it is here.
+    #[must_use]
+    pub const fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Loading | Self::Failed(_) => None,
+        }
+    }
+
+    /// Whether the engine is still working on it.
+    #[must_use]
+    pub const fn is_loading(&self) -> bool {
+        matches!(self, Self::Loading)
+    }
+}
+
+/// Draws `load`: a busy status named `label` while loading, the error panel when it failed, and
+/// `ready` with the content once it is here. Returns what `ready` returned.
+pub fn show<T, R>(
+    ui: &mut Ui,
+    label: &str,
+    load: &Load<T>,
+    ready: impl FnOnce(&mut Ui, &T) -> R,
+) -> Option<R> {
+    match load {
+        Load::Loading => {
+            loading(ui, label);
+            None
+        }
+        Load::Failed(report) => {
+            let _ = feedback::error_panel(ui, report);
+            None
+        }
+        Load::Ready(value) => Some(ready(ui, value)),
+    }
+}
+
+/// The loading state: a named busy status and still skeleton rows, which cost no frames.
+pub fn loading(ui: &mut Ui, label: &str) {
+    ui.horizontal(|ui| {
+        let _ = feedback::spinner(ui, label);
+    });
+    let _ = feedback::skeleton_rows(ui, tokens::SKELETON_ROWS);
+}
+
+/// The empty state: what belongs here and the action that begins it. Returns whether the action
+/// was clicked.
+pub fn empty(ui: &mut Ui, icon: Icon, title: &str, explanation: &str, action: &str) -> bool {
+    feedback::empty_state(ui, icon, title, explanation, action)
+}
+
+/// The empty state of a place the user fills from elsewhere, with no action of its own.
+pub fn nothing_yet(ui: &mut Ui, icon: Icon, title: &str, explanation: &str) {
+    feedback::empty_note(ui, icon, title, explanation);
+}
+
+/// The partial state: a banner above what is shown that says what is missing. Returns whether
+/// its action, if any, was clicked.
+pub fn partial(ui: &mut Ui, message: &str, action: Option<&str>) -> bool {
+    feedback::banner(ui, Status::Warning, message, action)
+}
+
+/// The error report of ARC-050 for an engine `error` met while doing `what`: its category in
+/// words, what failed, the next step, and the code as the detail.
+#[must_use]
+pub fn report(error: &Error, what: &str) -> ErrorReport {
+    ErrorReport {
+        category: category_name(error.category()),
+        message: what.to_owned(),
+        next_step: next_step(error.category()),
+        detail: error.code().as_str().to_owned(),
+    }
+}
+
+/// The error report for a request that was cancelled before it finished.
+#[must_use]
+pub fn cancelled(what: &str) -> ErrorReport {
+    ErrorReport {
+        category: category_name(Category::Cancelled),
+        message: what.to_owned(),
+        next_step: next_step(Category::Cancelled),
+        detail: tr!("The request was cancelled before it finished."),
+    }
+}
+
+fn category_name(category: Category) -> String {
+    match category {
+        Category::Auth => tr!("Sign-in problem"),
+        Category::Permission => tr!("Permission problem"),
+        Category::NotFound => tr!("Not found"),
+        Category::Conflict => tr!("Conflict"),
+        Category::Quota => tr!("Limit reached"),
+        Category::Network => tr!("Network problem"),
+        Category::InvalidInput => tr!("Invalid input"),
+        Category::Unsupported => tr!("Not supported here"),
+        Category::Cancelled => tr!("Cancelled"),
+        Category::Internal => tr!("Internal error"),
+    }
+}
+
+fn next_step(category: Category) -> String {
+    match category {
+        Category::Network => tr!("Check the connection and try again."),
+        Category::Cancelled => tr!("Open this view again to retry."),
+        Category::Unsupported => tr!("This platform cannot do this; the reason is in the details."),
+        Category::Auth
+        | Category::Permission
+        | Category::NotFound
+        | Category::Conflict
+        | Category::Quota
+        | Category::InvalidInput
+        | Category::Internal => {
+            tr!("Restart FireCraft. If this happens again, report it with the details below.")
+        }
+    }
+}

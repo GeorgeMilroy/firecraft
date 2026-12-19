@@ -24,6 +24,10 @@ pub mod web;
 #[cfg(feature = "property")]
 pub mod property;
 
+mod temp;
+
+pub use temp::TempDir;
+
 /// Names the requirements a test proves, and what kind of test it is (QA-030).
 ///
 /// Call it as the first statement of a `#[test]` function. A marker anywhere else is an error

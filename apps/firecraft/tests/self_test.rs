@@ -25,7 +25,7 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use firecraft_testkit::covers;
+use firecraft_testkit::{TempDir, covers};
 
 /// The app's exit code when no display or graphics adapter is available.
 const UNAVAILABLE: i32 = 69;
@@ -50,44 +50,27 @@ fn binary() -> PathBuf {
     path
 }
 
-/// A directory of its own for the app's log, removed when dropped, so that the test leaves
-/// nothing in the user's profile.
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("firecraft-self-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 #[ignore = "needs a display and a graphics adapter; run it with --run-ignored only (see the module \
             documentation)"]
 fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
     covers!(E: "PRD-002");
     let binary = binary();
-    let scratch = Scratch::new();
+    // A directory of its own for the app's log, so that the test leaves nothing in the user's
+    // profile.
+    let scratch = TempDir::new("firecraft-self-test").unwrap();
     let started = Instant::now();
     let output = Command::new(&binary)
         .arg("--self-test")
         // The log goes to the scratch directory on every platform (LOC-005 locations).
-        .env("LOCALAPPDATA", &scratch.0)
-        .env("HOME", &scratch.0)
-        .env("XDG_STATE_HOME", &scratch.0)
+        .env("LOCALAPPDATA", scratch.path())
+        .env("HOME", scratch.path())
+        .env("XDG_STATE_HOME", scratch.path())
         .output()
         .expect("the app could not be started");
     let elapsed = started.elapsed();
     // The app logs its verdict, with the renderer, to its own log in the scratch directory.
-    let log = find_log(&scratch.0)
+    let log = find_log(scratch.path())
         .and_then(|log| std::fs::read_to_string(log).ok())
         .unwrap_or_default();
     let verdict = log

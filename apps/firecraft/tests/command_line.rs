@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use firecraft_testkit::covers;
+use firecraft_testkit::{TempDir, covers};
 
 /// The app's exit code for a command line that is not valid.
 const USAGE: i32 = 2;
@@ -20,25 +20,19 @@ const USAGE: i32 = 2;
 /// Runs the app with `args`, its log in a directory of its own, and returns the exit code and
 /// the log's text.
 fn run(args: &[&str]) -> (Option<i32>, String) {
-    let dir = std::env::temp_dir().join(format!(
-        "firecraft-command-line-{}-{}",
-        std::process::id(),
-        args.len()
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TempDir::new("firecraft-command-line").unwrap();
+    let dir = dir.path();
     let status = Command::new(env!("CARGO_BIN_EXE_firecraft"))
         .args(args)
         // The log goes to this directory on every platform (LOC-005 locations).
-        .env("LOCALAPPDATA", &dir)
-        .env("HOME", &dir)
-        .env("XDG_STATE_HOME", &dir)
+        .env("LOCALAPPDATA", dir)
+        .env("HOME", dir)
+        .env("XDG_STATE_HOME", dir)
         .status()
         .expect("the app could not be started");
-    let log = find_log(&dir)
+    let log = find_log(dir)
         .map(|log| std::fs::read_to_string(log).unwrap())
         .unwrap_or_default();
-    let _ = std::fs::remove_dir_all(&dir);
     (status.code(), log)
 }
 

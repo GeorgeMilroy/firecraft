@@ -1,9 +1,21 @@
 # Changes to these paths need the project owner's approval (QA-101 for specifications and decision
 # records; QA-094 and SEC-101 for workflows and the supply-chain policy). GitHub enforces this only
 # when branch protection requires review from code owners.
+#
+# The second group is everything that decides what the required checks do. A pull request runs its
+# own copy of these files, so a change to any of them is reviewed before its green check is trusted.
 
 /docs/specs/           @GeorgeMilroy
 /docs/decisions/       @GeorgeMilroy
+
 /.github/              @GeorgeMilroy
+/.cargo/               @GeorgeMilroy
+/.config/              @GeorgeMilroy
+/xtask/                @GeorgeMilroy
+/registries/           @GeorgeMilroy
+/Cargo.toml            @GeorgeMilroy
+/Cargo.lock            @GeorgeMilroy
+/clippy.toml           @GeorgeMilroy
 /deny.toml             @GeorgeMilroy
+/rustfmt.toml          @GeorgeMilroy
 /rust-toolchain.toml   @GeorgeMilroy

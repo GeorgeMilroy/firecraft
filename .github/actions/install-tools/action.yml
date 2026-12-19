@@ -5,13 +5,16 @@
 # To update a tool: change its version, URLs and hashes together, in one pull request of its own
 # (QA-094). Take each hash from the project's release page and confirm it by downloading the archive
 # and hashing it. Dependabot does not update this file.
+#
+# The table has an entry only for the runner images the workflows name. Moving a workflow to another
+# image or architecture needs a new entry here first; without one the step fails.
 
 name: Install pinned cargo tools
-description: Installs cargo-nextest, cargo-deny or cargo-audit at pinned versions with verified SHA-256.
+description: Installs cargo-nextest or cargo-deny at pinned versions with verified SHA-256.
 
 inputs:
   tools:
-    description: Space-separated list of tools to install, from nextest, deny and audit.
+    description: Space-separated list of tools to install, from nextest and deny.
     required: true
 
 runs:
@@ -23,10 +26,11 @@ runs:
         TOOLS: ${{ inputs.tools }}
       run: |
         set -euo pipefail
+        # The list is split on spaces below; nothing in it may be expanded as a file pattern.
+        set -f
         bin="$RUNNER_TEMP/cargo-tools/bin"
         mkdir -p "$bin"
         cd "$RUNNER_TEMP/cargo-tools"
-        if command -v sha256sum > /dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
         for tool in $TOOLS; do
           case "$tool/$RUNNER_OS/$RUNNER_ARCH" in
             # cargo-nextest 0.9.154
@@ -49,25 +53,38 @@ runs:
             deny/Linux/X64)
               url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
               sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;;
-            # cargo-audit 0.23.0
-            audit/Linux/X64)
-              url=https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
-              sha=b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 ;;
             *)
-              echo "::error::no pinned build of cargo-$tool for $RUNNER_OS $RUNNER_ARCH"
+              echo "::error::No pinned build of this tool for $RUNNER_OS $RUNNER_ARCH; see the table in install-tools."
               exit 1 ;;
           esac
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
-            --output "$tool.tar.gz" "$url"
-          echo "$sha  $tool.tar.gz" | $sum --check -
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error \
+            --location --retry 3 --output "$tool.tar.gz" "$url"
+          # Compared as text, so the result does not depend on how each platform's tool reads a
+          # check file.
+          if command -v sha256sum > /dev/null; then
+            actual="$(sha256sum "$tool.tar.gz" | cut -d ' ' -f 1)"
+          else
+            actual="$(shasum -a 256 "$tool.tar.gz" | cut -d ' ' -f 1)"
+          fi
+          if [ "$actual" != "$sha" ]; then
+            echo "::error::The archive of cargo-$tool does not have the recorded SHA-256."
+            exit 1
+          fi
           mkdir -p "unpacked-$tool"
           tar -xzf "$tool.tar.gz" -C "unpacked-$tool"
-          find "unpacked-$tool" -type f \( -name "cargo-$tool" -o -name "cargo-$tool.exe" \) \
-            -exec mv {} "$bin/" \;
+          found="$(find "unpacked-$tool" -maxdepth 2 -type f \( -name "cargo-$tool" -o -name "cargo-$tool.exe" \))"
+          if [ -z "$found" ] || [ "$(printf '%s\n' "$found" | wc -l)" -ne 1 ]; then
+            echo "::error::The archive of cargo-$tool does not hold exactly one cargo-$tool program."
+            exit 1
+          fi
+          mv "$found" "$bin/"
         done
         echo "$bin" >> "$GITHUB_PATH"
     - name: Show the installed versions
       shell: bash
       env:
         TOOLS: ${{ inputs.tools }}
-      run: for tool in $TOOLS; do cargo "$tool" --version; done
+      run: |
+        set -euo pipefail
+        set -f
+        for tool in $TOOLS; do cargo "$tool" --version; done

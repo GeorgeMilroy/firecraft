@@ -2,21 +2,27 @@
 # workflows so that all three run exactly what `cargo xtask ci --strict` runs locally (QA-093).
 # It has no trigger of its own.
 #
-# Caching (see `cache` below): only runs of `main` save a cache. Pull requests only restore, so
-# code from a pull request, including one from a fork, never writes a cache that `main` or a
-# release could read. Releases use no cache at all.
+# No cache is used. A cache saved by one run is trusted by every later run that restores it, and
+# any code that runs in a job (a build script, a procedural macro or a test of any dependency) can
+# write one. A poisoned cache could make a later run link code that is not in the repository or
+# report tests as passed, so every run builds from the lock file on a fresh image instead. Add a
+# cache only with a decision record that answers that risk.
 
 name: checks
 
 on:
   workflow_call:
     inputs:
-      cache:
-        description: "none: no cache; restore: read the cache saved by main; save: restore, then save after a successful run."
-        type: string
-        required: true
       ref:
         description: The commit to check out; empty for the commit that triggered the run.
+        type: string
+        required: false
+        default: ""
+      secrets-since:
+        description: >-
+          The revision after which the secret scan reads every commit; empty to scan the commits
+          since the merge base with origin/main. A push to main passes the commit that main pointed
+          at before the push.
         type: string
         required: false
         default: ""
@@ -42,6 +48,8 @@ jobs:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
       RUST_BACKTRACE: "1"
+      # Read by `cargo xtask secrets`; never written into a script.
+      XTASK_SECRETS_SINCE: ${{ inputs.secrets-since }}
     steps:
       - name: Check out with full history
         # The registries and secrets checks compare with the merge base with origin/main, which a
@@ -63,34 +71,6 @@ jobs:
         uses: ./.github/actions/install-tools
         with:
           tools: nextest deny
-
-      - name: Restore the cargo cache saved by main
-        if: inputs.cache == 'restore'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
-
-      - name: Restore and save the cargo cache
-        if: inputs.cache == 'save'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}-
-            cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml') }}-
 
       - name: Run the required checks
         # --strict: a check that cannot run for a missing tool or missing history fails rather

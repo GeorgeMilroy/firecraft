@@ -1,33 +1,35 @@
 # The `release` workflow (QA-090, REL-010): the only producer of release artifacts (SEC-084).
 #
-# It starts from a version tag `vX.Y.Z` (REL-003), checks that the tag is annotated and points at a
-# commit on `main`, runs every required check on that commit, and then waits for the owner: the
-# `publish` job uses the protected environment `release`, so nothing is published without the
-# owner's explicit approval (REL-041).
+# It starts from a pushed version tag `vX.Y.Z` (REL-003). It checks that the tag is annotated, is
+# signed with a key GitHub can verify, was pushed by the repository owner, points at a commit on
+# `main` and matches the workspace version; runs every required check on that commit; and then
+# waits in the `release` environment for the owner's approval (REL-041).
+#
+# What makes this binding is in the repository settings, not in this file. A tag push runs the copy
+# of this file in the tagged commit, so whoever can push a tag can push one whose copy has no
+# checks. Before the first tag the owner must therefore have:
+# - a ruleset on tags `v*` that lets only the owner create them and lets nobody move or delete them;
+# - the environment `release` with the owner as required reviewer, limited to tags `v*.*.*`, and
+#   holding every release secret (there are none yet, and none may ever be a repository secret).
+# The first job refuses to continue when that environment is missing or has no required reviewer.
 #
 # The applications cannot be built or packaged yet, so today the run ends at `publish` with a
 # notice that there is nothing to publish. The places where the packaging work adds its jobs are
 # marked below, each with the permissions it will need. No job may be given more than it needs.
 #
-# Security (SEC-083): actions pinned by commit hash; no cache, so nothing a pull request wrote can
-# reach a release; no secrets yet.
+# Security (SEC-083): actions pinned by commit hash; no cache, so nothing an earlier run wrote can
+# reach a release; no secrets yet; no manual trigger, so the only input is the tag name.
 
 name: release
 
 on:
   push:
     tags: ["v*.*.*"]
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: The existing release tag to run for, such as v0.0.1.
-        type: string
-        required: true
 
 permissions: {}
 
 concurrency:
-  group: release-${{ inputs.tag || github.ref_name }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -37,14 +39,34 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # Reading the protection rules of the `release` environment.
+      actions: read
     outputs:
       commit: ${{ steps.tag.outputs.commit }}
       tag: ${{ steps.tag.outputs.tag }}
     env:
       # Passed through the environment and validated before use, never written into a script.
-      TAG: ${{ inputs.tag || github.ref_name }}
+      TAG: ${{ github.ref_name }}
     steps:
-      - name: Check out with full history
+      - name: Check that the release environment requires approval
+        # A workflow that names an environment that does not exist gets one created without any
+        # rule, and the approval this workflow relies on would silently not happen.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! reviewers="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+            --jq '[.protection_rules[]? | select(.type == "required_reviewers")] | length')"; then
+            echo "::error::The environment 'release' could not be read. Create it with the owner as required reviewer before pushing a release tag (REL-041)."
+            exit 1
+          fi
+          if [ "$reviewers" != 1 ]; then
+            echo "::error::The environment 'release' must have exactly one required-reviewers rule (REL-041)."
+            exit 1
+          fi
+
+      - name: Check out the tagged commit with full history
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -54,18 +76,20 @@ jobs:
         shell: bash
         run: rustup toolchain install
 
-      - name: Check that the tag is an annotated version tag on main
+      - name: Check that the tag is a signed, annotated version tag on main
         id: tag
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # A manual run must use the workflow as it is on main, not as a branch changed it.
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            echo "::error::Start a manual release run from main."
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The tag is not a version tag of the form vX.Y.Z (REL-001, REL-003)."
             exit 1
           fi
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::'$TAG' is not a version tag of the form vX.Y.Z (REL-001, REL-003)."
+          # While one person maintains the project, only the owner releases.
+          if [ "$GITHUB_ACTOR" != "$GITHUB_REPOSITORY_OWNER" ]; then
+            echo "::error::A release tag must be pushed by the repository owner (REL-041)."
             exit 1
           fi
           # Fetch the tag object itself, so that an annotated tag is not seen as a lightweight one.
@@ -74,9 +98,19 @@ jobs:
             echo "::error::$TAG is a lightweight tag; a release tag must be annotated (REL-003)."
             exit 1
           fi
+          tag_object="$(git rev-parse "refs/tags/$TAG")"
           commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if [ "$(git rev-parse HEAD)" != "$commit" ]; then
+            echo "::error::The checkout is not the commit that $TAG points at."
+            exit 1
+          fi
           if ! git merge-base --is-ancestor "$commit" origin/main; then
             echo "::error::$TAG points at $commit, which is not on main (SEC-084)."
+            exit 1
+          fi
+          verified="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq '.verification.verified')"
+          if [ "$verified" != true ]; then
+            echo "::error::$TAG is not signed with a key that GitHub can verify (REL-003)."
             exit 1
           fi
           version="$(cargo metadata --no-deps --format-version 1 --locked \
@@ -87,7 +121,7 @@ jobs:
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "$TAG is annotated, points at $commit on main, and matches the workspace version."
+          echo "$TAG is signed and annotated, points at $commit on main, and matches the workspace version."
 
   checks:
     name: checks
@@ -96,7 +130,6 @@ jobs:
       contents: read
     uses: ./.github/workflows/checks.yml
     with:
-      cache: none
       ref: ${{ needs.verify-tag.outputs.commit }}
 
   # TO ADD (REL-010, SEC-084, SEC-089; packaging work package): `build`, needs [verify-tag,
@@ -124,12 +157,25 @@ jobs:
     # notes, which must say that the artifacts are unsigned. It will need contents: write, and
     # will need `needs: [verify-tag, checks, build, attest]`.
     permissions: {}
+    env:
+      TAG: ${{ needs.verify-tag.outputs.tag }}
+      COMMIT: ${{ needs.verify-tag.outputs.commit }}
     steps:
+      - name: Check that the tag still points at the verified commit
+        # Approval can come days after verification, and a re-run of this job reuses the commit
+        # that the first run verified. A release is attached to the tag name, so the tag is read
+        # again here, without a token (the repository is public).
+        shell: bash
+        run: |
+          set -euo pipefail
+          now="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG^{}" | cut -f1)"
+          if [ "$now" != "$COMMIT" ]; then
+            echo "::error::$TAG no longer points at the commit that was verified."
+            exit 1
+          fi
+
       - name: Nothing to publish yet
         shell: bash
-        env:
-          TAG: ${{ needs.verify-tag.outputs.tag }}
-          COMMIT: ${{ needs.verify-tag.outputs.commit }}
         run: |
           echo "::notice title=Nothing published::$TAG ($COMMIT) passed the tag checks and every required check, but no build or packaging step exists yet, so nothing was built and nothing was published (REL-010)."
 

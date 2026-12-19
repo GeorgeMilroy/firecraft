@@ -78,6 +78,12 @@ to `cargo test`, and the trace and dependency checks do not run. The registries 
 compare your branch with its merge base with `origin/main`, so they need a full clone with
 `origin/main` fetched.
 
+A pull request runs its own copy of the workflows, of `cargo xtask` and of the configuration
+they read. A change to `.github/`, `.cargo/`, `.config/`, `xtask/`, `registries/`, `Cargo.toml`,
+`Cargo.lock`, `clippy.toml`, `deny.toml`, `rustfmt.toml` or `rust-toolchain.toml` therefore decides
+what its own checks do: the reviewer reads those changes first, and a green result means nothing
+until that is done. Keep such a change in a pull request of its own where you can.
+
 ## Licensing of contributions
 
 Code is dual-licensed under MIT or Apache-2.0. By contributing you agree your work is licensed the

@@ -2,6 +2,10 @@
 # demand. A new advisory can make an unchanged `main` fail; that failure is meant to be seen, so no
 # step here may continue on error.
 #
+# Who sees a failure: GitHub notifies the person who last changed the schedule below, and stops
+# scheduled runs after 60 days without activity in the repository. The owner keeps notifications
+# for failed workflows turned on.
+#
 # Security (SEC-083): actions pinned by commit hash, a read-only token not kept in the checkout, no
 # secrets, no cache.
 
@@ -17,8 +21,8 @@ permissions: {}
 
 jobs:
   advisories:
-    # SEC-080: `cargo audit` daily on `main`, and `cargo deny check advisories`, which applies the
-    # policy of deny.toml.
+    # SEC-080: the advisory check against a freshly fetched advisory database, with the policy and
+    # the reasoned exceptions of deny.toml, which is the one place where an advisory is accepted.
     name: advisories
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -28,6 +32,8 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - name: Refuse any branch but main
+        # Stops a mistake, not an attacker: a branch's own copy of this file could drop the step.
+        # Nothing here holds a secret or a write permission.
         if: github.ref != 'refs/heads/main'
         shell: bash
         run: |
@@ -45,18 +51,12 @@ jobs:
           rustup toolchain install
           cargo --version
 
-      - name: Install cargo-audit and cargo-deny
+      - name: Install cargo-deny
         uses: ./.github/actions/install-tools
         with:
-          tools: audit deny
-
-      - name: cargo audit
-        shell: bash
-        run: cargo audit
+          tools: deny
 
       - name: cargo deny check advisories
-        # Runs even when the audit failed, so that both results are in the log.
-        if: success() || failure()
         shell: bash
         run: cargo deny --locked check advisories
 
@@ -72,4 +72,5 @@ jobs:
 
   # TO ADD (QA-064, after OA-6): the live contract tests against the dedicated test project. That
   # job will be the first here to need a secret, so it must stay on `schedule` and
-  # `workflow_dispatch` only and use a protected environment.
+  # `workflow_dispatch` only and take the secret from a protected environment, never from a
+  # repository-level secret.

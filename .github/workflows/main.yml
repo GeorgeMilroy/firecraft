@@ -1,8 +1,7 @@
 # The `main` workflow (QA-090): every check of `pr`, again on each commit that reaches `main`.
-# Its runs are the only ones that save the cargo cache that pull requests restore.
 #
 # Security (SEC-083): actions pinned by commit hash, a read-only token not kept in the checkout, no
-# secrets.
+# secrets, no cache.
 
 name: main
 
@@ -19,7 +18,9 @@ jobs:
       contents: read
     uses: ./.github/workflows/checks.yml
     with:
-      cache: save
+      # On `main` the merge base is the pushed commit itself, so the secret scan is told where
+      # `main` was before the push and reads every commit after it (SEC-086).
+      secrets-since: ${{ github.event.before }}
 
   codeql:
     # SEC-088. Analyzing `main` too keeps the code-scanning alerts of the default branch current.

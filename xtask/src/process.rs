@@ -1,8 +1,12 @@
 //! Running cargo and other tools from the workspace root.
 
 use std::ffi::OsString;
+use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+
+use crate::annotations::{self, Kept};
 
 /// The workspace root: the parent of this crate's directory.
 pub fn workspace_root() -> Result<PathBuf, String> {
@@ -23,16 +27,80 @@ pub fn cargo_command(args: &[&str]) -> Result<Command, String> {
     Ok(command)
 }
 
-/// Runs `cargo <args>` with inherited output and fails unless it exits successfully.
+/// Runs `cargo <args>` with its output shown and fails unless it exits successfully.
+///
+/// In a GitHub Actions workflow the output passes through this program line by line, so that the
+/// lines that explain a failure can be repeated as a public annotation (see `annotations`); the
+/// error then carries them after its first line. Elsewhere the output is inherited, so that a
+/// terminal keeps its colors and progress display.
 pub fn cargo(args: &[&str]) -> Result<(), String> {
     let rendered = format!("cargo {}", args.join(" "));
-    let status = cargo_command(args)?
-        .status()
-        .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
-    if status.success() {
-        Ok(())
+    let command = cargo_command(args)?;
+    let (status, diagnostics) = if annotations::in_a_workflow() {
+        pass_through(command)
     } else {
-        Err(format!("`{rendered}` failed ({status})"))
+        inherit(command)
+    }
+    .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
+    if status.success() {
+        return Ok(());
+    }
+    let mut message = format!("`{rendered}` failed ({status})");
+    for line in diagnostics {
+        message.push('\n');
+        message.push_str(&line);
+    }
+    Err(message)
+}
+
+fn inherit(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String>)> {
+    Ok((command.status()?, Vec::new()))
+}
+
+/// Runs `command`, copies each line of its output to this program's own output as it arrives,
+/// and returns its exit status with the diagnostic lines it printed.
+fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String>)> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let kept = Arc::new(Mutex::new(Kept::default()));
+    // One thread for each stream: reading them in turn could block on one while the child waits
+    // for the other to be read.
+    let out = child.stdout.take().map(|pipe| {
+        let kept = Arc::clone(&kept);
+        std::thread::spawn(move || copy_lines(pipe, std::io::stdout(), &kept))
+    });
+    let err = child.stderr.take().map(|pipe| {
+        let kept = Arc::clone(&kept);
+        std::thread::spawn(move || copy_lines(pipe, std::io::stderr(), &kept))
+    });
+    let status = child.wait()?;
+    for thread in [out, err].into_iter().flatten() {
+        // A copying thread that failed only loses output; the exit status still decides.
+        let _ = thread.join();
+    }
+    let lines = kept.lock().map(|kept| kept.lines()).unwrap_or_default();
+    Ok((status, lines))
+}
+
+/// Copies `from` to `to` line by line, as bytes, and offers each line to `kept`.
+fn copy_lines(from: impl Read, mut to: impl Write, kept: &Mutex<Kept>) {
+    let mut reader = BufReader::new(from);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // Output that cannot be written (a closed pipe) must not stop the reading: the child
+        // would block on a full pipe.
+        let _ = to.write_all(&line);
+        let _ = to.flush();
+        if let Ok(mut kept) = kept.lock() {
+            kept.offer(&String::from_utf8_lossy(&line));
+        }
     }
 }
 

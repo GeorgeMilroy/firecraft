@@ -29,8 +29,8 @@ use proc_macro2::{TokenStream, TokenTree};
 
 use crate::date::Date;
 use crate::{
-    e2e, kc, layers, parity, process, registries, repo, secrets, sources, specs, trace, wasm,
-    workflows,
+    annotations, e2e, kc, layers, parity, process, registries, repo, secrets, sources, specs,
+    trace, wasm, workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -365,6 +365,9 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 ("not run", "stopped after an earlier failure (--fail-fast)")
             }
         };
+        // A failed command's reason may carry its diagnostic lines after the first line; the
+        // table shows the first, and the annotations below show the rest.
+        let detail = detail.lines().next().unwrap_or_default();
         let line = format!(
             "{:<14} {:<9} {:<10} {:>7.1}s  {detail}",
             check.name,
@@ -373,6 +376,22 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
             elapsed.as_secs_f64()
         );
         println!("{}", line.trim_end());
+    }
+    if failed > 0 && annotations::in_a_workflow() {
+        // The job log is not public but annotations are, so say there what failed and why.
+        let failed_checks: Vec<(String, String)> = results
+            .iter()
+            .filter_map(|(check, outcome, _)| match outcome {
+                Outcome::Failed(reason) => Some((
+                    format!("{} ({})", check.name, check.requirement),
+                    reason.clone(),
+                )),
+                _ => None,
+            })
+            .collect();
+        for command in annotations::build(&failed_checks, &annotations::failed_tests()) {
+            println!("{command}");
+        }
     }
     if not_run > 0 {
         println!("\n{not_run} check(s) did not run; they are not counted as passed.");

@@ -1,0 +1,329 @@
+//! Failure annotations for GitHub Actions.
+//!
+//! The log of a job can be read only by someone signed in with rights on the repository, but the
+//! annotations of a run are public and are shown at the top of the run's page. So when
+//! `cargo xtask ci` runs in a workflow it repeats what failed as error annotations: each failed
+//! check with its reason and the diagnostic lines its tool printed, and each failed test with the
+//! message of its failure. Outside a workflow nothing here prints anything.
+//!
+//! An annotation is written as a workflow command on standard output. Its text is escaped, so
+//! that a line of tool or test output cannot end the command early and start one of its own.
+
+use std::collections::VecDeque;
+
+use crate::{junit, repo, trace};
+
+/// GitHub shows at most ten error annotations for one step; further ones are dropped silently.
+const LIMIT: usize = 10;
+
+/// The characters of one annotation's text. An annotation points at the failure; the log holds
+/// the rest.
+const TEXT_LIMIT: usize = 3000;
+
+/// How many diagnostic lines of one command are kept from its start and from its end. A compiler
+/// reports the cause first; a test runner reports its failures last.
+const KEPT_EACH_END: usize = 25;
+
+/// Whether this process runs in a GitHub Actions workflow.
+pub fn in_a_workflow() -> bool {
+    std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true")
+}
+
+/// `text` without terminal color and cursor sequences (`ESC [ … letter`), which the tools still
+/// write in a workflow because the workflow asks for colored logs.
+pub fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        if chars.next() != Some('[') {
+            continue;
+        }
+        // Parameter and intermediate bytes, then one final byte from `@` to `~`.
+        for next in chars.by_ref() {
+            if ('@'..='~').contains(&next) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Whether a line of a tool's output is worth repeating as the reason for a failure: a compiler
+/// or tool error, the place it points to, a panic, or a failed test.
+pub fn is_diagnostic(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("error")
+        || line.starts_with("--> ")
+        || line.starts_with("FAIL ")
+        || line.starts_with("SIGNAL ")
+        || line.starts_with("TIMEOUT ")
+        || line.contains("panicked at")
+        || line.contains("FAILED")
+}
+
+/// How many lines after a panic line are kept with it: they hold the assertion and its values.
+const AFTER_A_PANIC: usize = 6;
+
+/// The diagnostic lines of one command's output: the first and the last few, in order.
+#[derive(Debug, Default)]
+pub struct Kept {
+    first: Vec<String>,
+    last: VecDeque<String>,
+    dropped: usize,
+    /// Lines still to keep because they follow a panic line.
+    following: usize,
+}
+
+impl Kept {
+    /// Looks at one line of output and keeps it if it is a diagnostic.
+    pub fn offer(&mut self, line: &str) {
+        let line = strip_ansi(line);
+        if line.contains("panicked at") {
+            self.following = AFTER_A_PANIC;
+        } else if self.following > 0 && !line.trim().is_empty() {
+            self.following = self.following.saturating_sub(1);
+        } else if !is_diagnostic(&line) {
+            self.following = 0;
+            return;
+        }
+        let line = line.trim_end().to_owned();
+        if self.first.len() < KEPT_EACH_END {
+            self.first.push(line);
+            return;
+        }
+        if self.last.len() >= KEPT_EACH_END {
+            self.last.pop_front();
+            self.dropped = self.dropped.saturating_add(1);
+        }
+        self.last.push_back(line);
+    }
+
+    /// The kept lines, with a line that says how many were left out between the two ends.
+    pub fn lines(&self) -> Vec<String> {
+        let mut lines = self.first.clone();
+        if self.dropped > 0 {
+            lines.push(format!("… {} more diagnostic line(s) …", self.dropped));
+        }
+        lines.extend(self.last.iter().cloned());
+        lines
+    }
+}
+
+/// Escapes the text of a workflow command: a line break would end the command.
+fn escape_text(text: &str) -> String {
+    text.replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A")
+}
+
+/// Escapes a property of a workflow command, where `:` and `,` also have a meaning.
+fn escape_property(text: &str) -> String {
+    escape_text(text).replace(':', "%3A").replace(',', "%2C")
+}
+
+/// One error annotation as a workflow command.
+fn command(title: &str, text: &str) -> String {
+    let mut cut: String = text.chars().take(TEXT_LIMIT).collect();
+    if text.chars().count() > TEXT_LIMIT {
+        cut.push_str("\n… (cut; the job log has the rest)");
+    }
+    format!(
+        "::error title={}::{}",
+        escape_property(title),
+        escape_text(&cut)
+    )
+}
+
+/// The annotations for a run: one for each failed check, then one for each failed test, at most
+/// [`LIMIT`] in all. When there are more, the last one names what the others would have shown.
+pub fn build(failed_checks: &[(String, String)], failed_tests: &[(String, String)]) -> Vec<String> {
+    let entries: Vec<(String, &str)> = failed_checks
+        .iter()
+        .map(|(name, reason)| (format!("cargo xtask ci: {name} failed"), reason.as_str()))
+        .chain(
+            failed_tests
+                .iter()
+                .map(|(name, message)| (format!("test failed: {name}"), message.as_str())),
+        )
+        .collect();
+    if entries.len() <= LIMIT {
+        return entries
+            .iter()
+            .map(|(title, text)| command(title, text))
+            .collect();
+    }
+    let shown = LIMIT.saturating_sub(1);
+    let mut commands: Vec<String> = entries
+        .iter()
+        .take(shown)
+        .map(|(title, text)| command(title, text))
+        .collect();
+    let rest: Vec<&str> = entries
+        .iter()
+        .skip(shown)
+        .map(|(title, _)| title.as_str())
+        .collect();
+    commands.push(command(
+        &format!("{} more failure(s)", rest.len()),
+        &rest.join("\n"),
+    ));
+    commands
+}
+
+/// The failed tests of every report this run wrote, with the message of each failure. A report
+/// that is absent or cannot be read adds none: this is a pointer for people, and the checks
+/// themselves decide whether the run passes.
+pub fn failed_tests() -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    for profile in trace::PROFILES {
+        let path = trace::junit_path(profile);
+        let exists = repo::path(&path).is_ok_and(|absolute| absolute.exists());
+        if !exists {
+            continue;
+        }
+        if let Ok(xml) = repo::read(&path) {
+            failed.extend(junit::failures(&xml));
+        }
+    }
+    failed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kept, build, command, is_diagnostic, strip_ansi};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn color_sequences_are_removed_before_a_line_is_judged() {
+        covers!("QA-093");
+        assert_eq!(
+            strip_ansi("\u{1b}[1m\u{1b}[31merror\u{1b}[0m: no"),
+            "error: no"
+        );
+        assert_eq!(strip_ansi("plain"), "plain");
+        // A sequence cut off at the end of the line takes nothing after it.
+        assert_eq!(strip_ansi("a\u{1b}[3"), "a");
+        assert_eq!(strip_ansi("a\u{1b}"), "a");
+    }
+
+    #[test]
+    fn errors_places_panics_and_failed_tests_are_diagnostics() {
+        covers!("QA-093");
+        for line in [
+            "error[E0425]: cannot find value `x` in this scope",
+            "error: could not compile `firecraft-ui`",
+            "  --> crates/ui/src/lib.rs:10:5",
+            "        FAIL [   0.412s] firecraft-ui::gallery the_gallery_matches",
+            "thread 'main' panicked at crates/ui/tests/gallery.rs:88:9:",
+            "tests: FAILED: `cargo nextest run` failed (exit code: 100)",
+        ] {
+            assert!(is_diagnostic(line), "{line}");
+        }
+        for line in [
+            "   Compiling firecraft-ui v0.0.1",
+            "        PASS [   0.012s] firecraft-model error::tests::accepts_well_formed_codes",
+            "",
+        ] {
+            assert!(!is_diagnostic(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_first_and_the_last_diagnostics_are_kept_and_the_gap_is_counted() {
+        covers!("QA-093");
+        let mut kept = Kept::default();
+        kept.offer("   Compiling something");
+        for number in 0..60 {
+            kept.offer(&format!("\u{1b}[31merror\u{1b}[0m: number {number}"));
+        }
+        let lines = kept.lines();
+        assert_eq!(lines.len(), 51);
+        assert_eq!(lines.first().map(String::as_str), Some("error: number 0"));
+        assert_eq!(lines.get(24).map(String::as_str), Some("error: number 24"));
+        assert_eq!(
+            lines.get(25).map(String::as_str),
+            Some("… 10 more diagnostic line(s) …")
+        );
+        assert_eq!(lines.get(26).map(String::as_str), Some("error: number 35"));
+        assert_eq!(lines.last().map(String::as_str), Some("error: number 59"));
+    }
+
+    #[test]
+    fn the_lines_after_a_panic_are_kept_with_it_up_to_the_next_blank_line() {
+        covers!("QA-093");
+        let mut kept = Kept::default();
+        for line in [
+            "running 1 test",
+            "thread 'main' panicked at crates/ui/tests/gallery.rs:88:9:",
+            "assertion `left == right` failed: 3 pixels differ",
+            "  left: 2",
+            " right: 3",
+            "",
+            "note: run with `RUST_BACKTRACE=1`",
+        ] {
+            kept.offer(line);
+        }
+        assert_eq!(
+            kept.lines(),
+            [
+                "thread 'main' panicked at crates/ui/tests/gallery.rs:88:9:",
+                "assertion `left == right` failed: 3 pixels differ",
+                "  left: 2",
+                " right: 3",
+            ]
+        );
+    }
+
+    #[test]
+    fn output_cannot_end_an_annotation_and_start_a_command_of_its_own() {
+        covers!("QA-093", "SEC-083");
+        let line = command(
+            "test failed: a, b: c",
+            "first\r\n::set-env name=X::1\n100% done",
+        );
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(
+            line,
+            "::error title=test failed%3A a%2C b%3A c::first%0D%0A::set-env name=X::1%0A100%25 done"
+        );
+    }
+
+    #[test]
+    fn long_text_is_cut_with_a_note() {
+        covers!("QA-093");
+        let line = command("t", &"é".repeat(5000));
+        assert!(line.ends_with("%0A… (cut; the job log has the rest)"));
+        assert!(line.chars().count() < 3100);
+    }
+
+    #[test]
+    fn at_most_ten_annotations_and_the_last_names_the_rest() {
+        covers!("QA-093");
+        let checks = vec![(String::from("tests (QA-060)"), String::from("failed"))];
+        let few: Vec<(String, String)> = (0..3)
+            .map(|n| (format!("bin t{n}"), String::from("boom")))
+            .collect();
+        let commands = build(&checks, &few);
+        assert_eq!(commands.len(), 4);
+        assert!(commands.first().is_some_and(|c| {
+            c.starts_with("::error title=cargo xtask ci%3A tests (QA-060) failed::")
+        }));
+
+        let many: Vec<(String, String)> = (0..30)
+            .map(|n| (format!("bin t{n}"), String::from("boom")))
+            .collect();
+        let commands = build(&checks, &many);
+        assert_eq!(commands.len(), 10);
+        let last = commands.last().cloned().unwrap_or_default();
+        assert!(
+            last.starts_with("::error title=22 more failure(s)::"),
+            "{last}"
+        );
+        assert!(last.contains("test failed: bin t8%0A"), "{last}");
+        assert!(last.ends_with("test failed: bin t29"), "{last}");
+    }
+}

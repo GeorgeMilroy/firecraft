@@ -122,6 +122,32 @@ fn unescape(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// The failed test cases of a report, keyed like [`parse`], each with the message of its failure
+/// (nextest puts the panic message there). A report that cannot be read gives none: this feeds a
+/// pointer for people, not a verdict, which [`parse`] gives.
+pub fn failures(xml: &str) -> Vec<(String, String)> {
+    let Ok(tags) = tags(xml) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut suite = String::new();
+    let mut case = String::new();
+    for tag in tags.iter().filter(|tag| !tag.closing) {
+        match tag.name {
+            "testsuite" => suite = attribute(tag.attributes, "name").unwrap_or_default(),
+            "testcase" => case = attribute(tag.attributes, "name").unwrap_or_default(),
+            "failure" | "error" => {
+                let message = attribute(tag.attributes, "message")
+                    .or_else(|| attribute(tag.attributes, "type"))
+                    .unwrap_or_default();
+                found.push((format!("{suite} {case}"), message));
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
 /// Reads the outcome of every test case, keyed `binary test::path`.
 ///
 /// The report must be complete: a run that was killed or ran out of disk can leave a file cut
@@ -229,7 +255,7 @@ pub fn merge(into: &mut Results, from: Results) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, parse};
+    use super::{Outcome, failures, parse};
     use firecraft_testkit::covers;
 
     #[test]
@@ -268,6 +294,37 @@ mod tests {
                 ("xtask::bin/xtask tests::ignored", Outcome::Skipped),
             ]
         );
+    }
+
+    #[test]
+    fn failures_carry_the_test_and_the_message_of_its_failure() {
+        covers!("QA-093");
+        let xml = r#"<?xml version="1.0"?>
+<testsuites tests="3">
+  <testsuite name="firecraft-ui::gallery" tests="2">
+    <testcase name="the_gallery_matches" classname="firecraft-ui::gallery">
+      <failure message="thread &apos;main&apos; panicked at a.rs:1:2:&#10;3 pixels differ" type="test failure with exit code 101">text that &lt;is&gt; skipped</failure>
+    </testcase>
+    <testcase name="passes" classname="firecraft-ui::gallery"/>
+  </testsuite>
+  <testsuite name="firecraft-model" tests="1">
+    <testcase name="log::tests::hangs"><error type="test timeout"/></testcase>
+  </testsuite>
+</testsuites>"#;
+        assert_eq!(
+            failures(xml),
+            [
+                (
+                    String::from("firecraft-ui::gallery the_gallery_matches"),
+                    String::from("thread 'main' panicked at a.rs:1:2:\n3 pixels differ")
+                ),
+                (
+                    String::from("firecraft-model log::tests::hangs"),
+                    String::from("test timeout")
+                ),
+            ]
+        );
+        assert!(failures("<testsuites><!-- cut").is_empty());
     }
 
     #[test]

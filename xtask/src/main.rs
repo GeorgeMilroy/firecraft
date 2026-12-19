@@ -21,6 +21,7 @@
     reason = "xtask is a terminal program whose output is its interface"
 )]
 
+mod annotations;
 mod catalog;
 mod ci;
 mod date;

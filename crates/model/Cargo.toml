@@ -1,0 +1,17 @@
+[package]
+name = "firecraft-model"
+description = "FireCraft data types and pure logic: no I/O, no clock, no randomness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Every dependency of this crate must be on the allow list in `xtask/src/layers.rs` (ARC-014).
+
+[dev-dependencies]
+firecraft-testkit.workspace = true
+
+[lints]
+workspace = true

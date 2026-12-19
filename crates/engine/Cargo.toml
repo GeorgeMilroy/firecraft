@@ -1,0 +1,12 @@
+[package]
+name = "firecraft-engine"
+description = "FireCraft engine: session, command registry, safety policy, jobs, activity log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

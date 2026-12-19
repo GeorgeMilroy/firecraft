@@ -1,0 +1,466 @@
+//! The metadata that describes a command, as defined in section 6 of the architecture spec
+//! (`docs/specs/002-architecture.md`): its identifier, its effect and how it runs.
+
+use std::error::Error;
+use std::fmt;
+use std::str::FromStr;
+
+/// The stable identifier of a command, such as `firestore.documents.query` (ARC-031).
+///
+/// The form is `<service>.<nouns>.<verb>`, or `<nouns>.<verb>` for a command that belongs to no
+/// service (`connections.add_emulator`). Each segment is lower-case ASCII: it starts with a
+/// letter, continues with letters and digits, and joins words with single underscores
+/// (`auth.users.revoke_sessions`). A value of this type has always passed that check.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CommandId(String);
+
+impl CommandId {
+    /// The fewest segments an identifier has: `<nouns>.<verb>`.
+    pub const MIN_SEGMENTS: usize = 2;
+    /// The most segments an identifier has: `<service>.<nouns>.<verb>`.
+    pub const MAX_SEGMENTS: usize = 3;
+
+    /// Checks `id` and wraps it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CommandIdError`] naming the first rule that `id` breaks.
+    pub fn new(id: impl Into<String>) -> Result<Self, CommandIdError> {
+        let id = id.into();
+        validate(&id)?;
+        Ok(Self(id))
+    }
+
+    /// The identifier as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The dot-separated segments, in order.
+    pub fn segments(&self) -> impl Iterator<Item = &str> {
+        self.0.split('.')
+    }
+}
+
+fn validate(id: &str) -> Result<(), CommandIdError> {
+    if id.is_empty() {
+        return Err(CommandIdError::Empty);
+    }
+    let found = id.split('.').count();
+    if !(CommandId::MIN_SEGMENTS..=CommandId::MAX_SEGMENTS).contains(&found) {
+        return Err(CommandIdError::SegmentCount { found });
+    }
+    for (segment, text) in (1_usize..).zip(id.split('.')) {
+        validate_segment(segment, text)?;
+    }
+    Ok(())
+}
+
+fn validate_segment(segment: usize, text: &str) -> Result<(), CommandIdError> {
+    let mut chars = text.chars();
+    match chars.next() {
+        None => return Err(CommandIdError::EmptySegment { segment }),
+        Some('a'..='z') => {}
+        Some(character) => {
+            return Err(CommandIdError::MustStartWithLetter { segment, character });
+        }
+    }
+    let mut after_underscore = false;
+    for character in chars {
+        match character {
+            'a'..='z' | '0'..='9' => after_underscore = false,
+            '_' if after_underscore => return Err(CommandIdError::MisplacedUnderscore { segment }),
+            '_' => after_underscore = true,
+            _ => return Err(CommandIdError::InvalidCharacter { segment, character }),
+        }
+    }
+    if after_underscore {
+        return Err(CommandIdError::MisplacedUnderscore { segment });
+    }
+    Ok(())
+}
+
+impl fmt::Display for CommandId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for CommandId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for CommandId {
+    type Err = CommandIdError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::new(s)
+    }
+}
+
+impl TryFrom<String> for CommandId {
+    type Error = CommandIdError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl TryFrom<&str> for CommandId {
+    type Error = CommandIdError;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<CommandId> for String {
+    fn from(value: CommandId) -> Self {
+        value.0
+    }
+}
+
+/// Why a text is not a valid [`CommandId`]. Segments are numbered from 1.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandIdError {
+    /// The text is empty.
+    Empty,
+    /// The text has fewer than two or more than three dot-separated segments.
+    SegmentCount {
+        /// How many segments the text has.
+        found: usize,
+    },
+    /// Two dots are adjacent, or the text starts or ends with a dot.
+    EmptySegment {
+        /// The empty segment.
+        segment: usize,
+    },
+    /// A segment starts with something other than a lower-case ASCII letter.
+    MustStartWithLetter {
+        /// The offending segment.
+        segment: usize,
+        /// What it starts with.
+        character: char,
+    },
+    /// A segment contains a character other than a lower-case ASCII letter, a digit or `_`.
+    InvalidCharacter {
+        /// The offending segment.
+        segment: usize,
+        /// The first character that is not allowed.
+        character: char,
+    },
+    /// A segment ends with `_` or contains `__`: underscores only join words.
+    MisplacedUnderscore {
+        /// The offending segment.
+        segment: usize,
+    },
+}
+
+impl fmt::Display for CommandIdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("a command ID cannot be empty"),
+            Self::SegmentCount { found } => write!(
+                f,
+                "a command ID has {} or {} dot-separated segments, not {found}",
+                CommandId::MIN_SEGMENTS,
+                CommandId::MAX_SEGMENTS,
+            ),
+            Self::EmptySegment { segment } => {
+                write!(f, "segment {segment} of the command ID is empty")
+            }
+            Self::MustStartWithLetter { segment, character } => write!(
+                f,
+                "segment {segment} of the command ID starts with {character:?}, \
+                 not a lower-case letter"
+            ),
+            Self::InvalidCharacter { segment, character } => write!(
+                f,
+                "segment {segment} of the command ID contains {character:?}; only lower-case \
+                 letters, digits and underscores are allowed"
+            ),
+            Self::MisplacedUnderscore { segment } => write!(
+                f,
+                "segment {segment} of the command ID has an underscore that does not join two words"
+            ),
+        }
+    }
+}
+
+impl Error for CommandIdError {}
+
+/// What a command does to the outside world, as defined in section 6 of the architecture spec.
+///
+/// The variants are declared, and therefore ordered, from weakest to strongest, so a command's
+/// declared effect is the maximum over what its invocations can do, and "at least as strong as"
+/// is `>=` (ARC-032).
+///
+/// Sending data to a host outside Google's APIs is not a step on this scale. The spec calls it
+/// the `external` mark, and a command carries it beside its effect, so it is a separate field of
+/// the command's description and not a variant here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Effect {
+    /// Touches only the local store or the interface. No request to a project.
+    Local,
+    /// Reads remote data. Changes nothing remotely.
+    Read,
+    /// Adds items, fields or values, or changes the values the user named. Removes nothing.
+    Write,
+    /// Removes something, makes it unreachable at its previous address, or replaces existing
+    /// content from another source.
+    Destructive,
+}
+
+impl Effect {
+    /// Every effect, from weakest to strongest.
+    pub const ALL: [Self; 4] = [Self::Local, Self::Read, Self::Write, Self::Destructive];
+
+    /// The name used in command metadata and on the command line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Destructive => "destructive",
+        }
+    }
+}
+
+impl fmt::Display for Effect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Effect {
+    type Err = ParseEffectError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|effect| effect.as_str() == s)
+            .ok_or(ParseEffectError)
+    }
+}
+
+/// The text is not the name of an [`Effect`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseEffectError;
+
+impl fmt::Display for ParseEffectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an effect is one of: local, read, write, destructive")
+    }
+}
+
+impl Error for ParseEffectError {}
+
+/// How a command runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RunsAs {
+    /// Runs to completion and returns its result.
+    Call,
+    /// Reports progress, can be cancelled, and can resume from checkpoints (ARC-038).
+    Job,
+}
+
+impl RunsAs {
+    /// Both ways a command can run.
+    pub const ALL: [Self; 2] = [Self::Call, Self::Job];
+
+    /// The name used in command metadata and on the command line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Job => "job",
+        }
+    }
+}
+
+impl fmt::Display for RunsAs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for RunsAs {
+    type Err = ParseRunsAsError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|runs_as| runs_as.as_str() == s)
+            .ok_or(ParseRunsAsError)
+    }
+}
+
+/// The text is not the name of a [`RunsAs`] value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParseRunsAsError;
+
+impl fmt::Display for ParseRunsAsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a command runs as one of: call, job")
+    }
+}
+
+impl Error for ParseRunsAsError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{CommandId, CommandIdError, Effect, ParseEffectError, ParseRunsAsError, RunsAs};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn command_id_accepts_the_forms_the_spec_shows() {
+        covers!("ARC-031");
+        for id in [
+            "firestore.documents.query",
+            "auth.users.revoke_sessions",
+            "connections.add_emulator",
+            "app.info",
+            "storage.objects2.list",
+        ] {
+            let parsed = CommandId::new(id).unwrap();
+            assert_eq!(parsed.as_str(), id);
+            assert_eq!(parsed.to_string(), id);
+        }
+    }
+
+    #[test]
+    fn command_id_segments_are_in_order() {
+        covers!("ARC-031");
+        let id = CommandId::new("auth.users.revoke_sessions").unwrap();
+        assert_eq!(
+            id.segments().collect::<Vec<_>>(),
+            ["auth", "users", "revoke_sessions"]
+        );
+    }
+
+    #[test]
+    fn command_id_rejects_each_broken_rule() {
+        covers!("ARC-031");
+        let cases = [
+            ("", CommandIdError::Empty),
+            ("info", CommandIdError::SegmentCount { found: 1 }),
+            ("a.b.c.d", CommandIdError::SegmentCount { found: 4 }),
+            ("app..info", CommandIdError::EmptySegment { segment: 2 }),
+            (".info", CommandIdError::EmptySegment { segment: 1 }),
+            ("app.", CommandIdError::EmptySegment { segment: 2 }),
+            (
+                "App.info",
+                CommandIdError::MustStartWithLetter {
+                    segment: 1,
+                    character: 'A',
+                },
+            ),
+            (
+                "app.1info",
+                CommandIdError::MustStartWithLetter {
+                    segment: 2,
+                    character: '1',
+                },
+            ),
+            (
+                "app._info",
+                CommandIdError::MustStartWithLetter {
+                    segment: 2,
+                    character: '_',
+                },
+            ),
+            (
+                "app.in-fo",
+                CommandIdError::InvalidCharacter {
+                    segment: 2,
+                    character: '-',
+                },
+            ),
+            (
+                "app.inFo",
+                CommandIdError::InvalidCharacter {
+                    segment: 2,
+                    character: 'F',
+                },
+            ),
+            (
+                "app.inf\u{f6}",
+                CommandIdError::InvalidCharacter {
+                    segment: 2,
+                    character: '\u{f6}',
+                },
+            ),
+            (
+                "app.in fo",
+                CommandIdError::InvalidCharacter {
+                    segment: 2,
+                    character: ' ',
+                },
+            ),
+            (
+                "app.info_",
+                CommandIdError::MisplacedUnderscore { segment: 2 },
+            ),
+            (
+                "app.in__fo",
+                CommandIdError::MisplacedUnderscore { segment: 2 },
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(CommandId::new(text), Err(expected), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn command_id_conversions_agree() {
+        covers!("ARC-031");
+        let id: CommandId = "app.info".parse().unwrap();
+        assert_eq!(CommandId::try_from("app.info"), Ok(id.clone()));
+        assert_eq!(
+            CommandId::try_from(String::from("app.info")),
+            Ok(id.clone())
+        );
+        assert_eq!(String::from(id), "app.info");
+        assert!("App.info".parse::<CommandId>().is_err());
+    }
+
+    #[test]
+    fn effects_are_ordered_from_weakest_to_strongest() {
+        covers!("ARC-032");
+        assert!(Effect::Local < Effect::Read);
+        assert!(Effect::Read < Effect::Write);
+        assert!(Effect::Write < Effect::Destructive);
+        assert!(Effect::ALL.is_sorted());
+        assert_eq!(Effect::ALL.iter().max(), Some(&Effect::Destructive));
+    }
+
+    #[test]
+    fn effect_names_round_trip() {
+        covers!("ARC-032");
+        let names: Vec<_> = Effect::ALL.iter().map(|effect| effect.as_str()).collect();
+        assert_eq!(names, ["local", "read", "write", "destructive"]);
+        for effect in Effect::ALL {
+            assert_eq!(effect.to_string().parse::<Effect>(), Ok(effect));
+        }
+        // `external` is a mark beside the effect, not an effect.
+        assert_eq!("external".parse::<Effect>(), Err(ParseEffectError));
+        assert_eq!("Read".parse::<Effect>(), Err(ParseEffectError));
+        assert_eq!("".parse::<Effect>(), Err(ParseEffectError));
+    }
+
+    #[test]
+    fn runs_as_names_round_trip() {
+        // The names are what the CLI prints when it lists commands.
+        covers!("ARC-035");
+        assert_eq!(RunsAs::Call.as_str(), "call");
+        assert_eq!(RunsAs::Job.as_str(), "job");
+        for runs_as in RunsAs::ALL {
+            assert_eq!(runs_as.to_string().parse::<RunsAs>(), Ok(runs_as));
+        }
+        assert_eq!("task".parse::<RunsAs>(), Err(ParseRunsAsError));
+    }
+}

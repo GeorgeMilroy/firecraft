@@ -1,0 +1,7 @@
+# ARC-003: the workspace builds with the latest stable toolchain. Raising it is a pull request of
+# its own, together with `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]
+profile = "minimal"

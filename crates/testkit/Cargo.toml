@@ -1,0 +1,16 @@
+[package]
+name = "firecraft-testkit"
+description = "FireCraft test kit: requirement markers, and later fixtures and harnesses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No dependencies without a feature: every crate uses this one as a dev-dependency for `covers!`,
+# so its default build must stay cheap. Heavier parts of the kit (the emulator harness, fixtures,
+# the interface test harness) will each sit behind a cargo feature of their own.
+
+[lints]
+workspace = true

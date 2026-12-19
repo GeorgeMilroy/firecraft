@@ -1,0 +1,8 @@
+# ARC-004 denies panicking constructs outside tests. A failing assertion is how a test reports,
+# so tests are exempt wherever Clippy offers an exemption.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-dbg-in-tests = true
+allow-print-in-tests = true

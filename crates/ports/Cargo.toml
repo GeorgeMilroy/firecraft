@@ -1,0 +1,12 @@
+[package]
+name = "firecraft-ports"
+description = "FireCraft ports: traits for everything outside the process, with in-memory fakes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

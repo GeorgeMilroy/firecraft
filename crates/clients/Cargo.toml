@@ -1,0 +1,12 @@
+[package]
+name = "firecraft-clients"
+description = "FireCraft typed REST clients for the Firebase and Google APIs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

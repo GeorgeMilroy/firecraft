@@ -1,0 +1,10 @@
+# Store schema registry (QA-022).
+#
+# Every version of a record schema in the local store is listed here, one per line, in the order
+# it was allocated. The file is append-only: a line is never edited, reordered or removed, because
+# a released schema version must stay readable by every later build. Two changes that claim the
+# same version then collide in Git, at review time, instead of on a user's device. Continuous
+# integration checks the file against the merge base.
+#
+# Lines starting with `#` are comments; blank lines are ignored. The identifier format is fixed by
+# the work package that introduces the store (docs/specs/004-local-data.md).

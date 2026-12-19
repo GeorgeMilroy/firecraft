@@ -1,0 +1,84 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/model",
+  "crates/ports",
+  "crates/auth",
+  "crates/clients",
+  "crates/store",
+  "crates/engine",
+  "crates/ui",
+  "crates/platform-native",
+  "crates/platform-web",
+  "crates/testkit",
+  "apps/firecraft",
+  "apps/firecraft-web",
+  "apps/firecraft-cli",
+  "xtask",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/GeorgeMilroy/firecraft"
+publish = false
+
+# Every dependency is declared here once, so that versions and features are reviewed in one place
+# (SEC-082). Crates refer to an entry with `workspace = true`. Layering rules for internal crates
+# are enforced by `cargo xtask layers` (ARC-010), not by this table.
+[workspace.dependencies]
+firecraft-model = { path = "crates/model" }
+firecraft-ports = { path = "crates/ports" }
+firecraft-auth = { path = "crates/auth" }
+firecraft-clients = { path = "crates/clients" }
+firecraft-store = { path = "crates/store" }
+firecraft-engine = { path = "crates/engine" }
+firecraft-ui = { path = "crates/ui" }
+firecraft-platform-native = { path = "crates/platform-native" }
+firecraft-platform-web = { path = "crates/platform-web" }
+firecraft-testkit = { path = "crates/testkit" }
+
+# Used only by xtask, to read the output of `cargo metadata`.
+serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+
+[workspace.lints.cargo]
+# The internal crates are listed in [workspace.dependencies] before their first use, so that the
+# skeleton fixes how every crate refers to them. Revisit once every internal crate is used.
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.rust]
+# ARC-002: an exception needs a decision record naming the one module allowed to contain it.
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# ARC-004: non-test code must not panic on any input. clippy.toml exempts tests where Clippy
+# offers it.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# Output goes through the logging facility (ARC-081). Crates whose job is to print, such as xtask,
+# allow these at crate level and say why.
+print_stdout = "deny"
+print_stderr = "deny"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+# SEC-089 (no path of the build machine in a release artifact) cannot be set here yet: the
+# `trim-paths` profile option is unstable in cargo 1.100. The release build remaps paths with
+# `--remap-path-prefix` and checks its binaries instead.
+
+# The browser build is optimized for size, because the module is downloaded on every cold start
+# and has a size budget (ARC-065). "z" measured smaller than "s" for this toolkit (KC-085).
+[profile.release-web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"

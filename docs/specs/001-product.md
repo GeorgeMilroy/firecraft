@@ -151,7 +151,7 @@ The web build is a static site with no server-side code. Anyone may host their o
 | PRD-006 | FireCraft MUST NOT require the user to create an account with the project or sign in to anything other than their own Google Cloud credentials. | M0 | R |
 | PRD-007 | Everything FireCraft saves MUST be stored on the user's device, apart from a settings sync file the user chooses to keep in their own project (LOC-052), and the user MUST be able to export it, import it and erase all of it from within the app. | M1 | E |
 | PRD-008 | The interface MUST offer light and dark themes and follow the operating system or browser preference by default. | M0 | UI |
-| PRD-009 | The interface MUST remain fully usable at every window width from 360 to 3840 logical points and at interface scales from 80% to 200%. | M0 | UI |
+| PRD-009 | The interface MUST remain fully usable at every window width from 360 to 3840 logical points and at interface scales from 80% to 200%. Where the width divided by the scale is below 360 points, the window scrolls sideways over a layout 360 points wide (UX-042), and nothing is clipped, overlapped or lost. | M0 | UI |
 | PRD-010 | Every action MUST be reachable and operable by keyboard alone. | M0 | UI |
 | PRD-011 | The interface MUST meet the accessibility requirements in [spec 006](006-app-shell-design-system.md#9-accessibility), which target WCAG 2.2 level AA where its criteria apply to a native or canvas application. | M13 | UI, M |
 | PRD-012 | The user MUST be able to work with several connections at once, including several projects, several credentials and a mix of real projects and emulators. | M1 | E |

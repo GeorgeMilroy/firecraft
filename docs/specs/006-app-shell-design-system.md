@@ -112,7 +112,9 @@ without being cramped, and unmistakably fast.
 
 ## 5. Responsive layout
 
-Widths are in logical points of the app window or browser viewport.
+Widths are in logical points of the app window or browser viewport, divided by the interface
+scale (UX-068). This is the **layout width**: the space the layout really has. A window 1280 points
+wide at a scale of 200% has a layout width of 640 points and is laid out as Medium.
 
 | Class | Width | Layout |
 | --- | --- | --- |
@@ -125,7 +127,7 @@ Widths are in logical points of the app window or browser viewport.
 | --- | --- | --- | --- |
 | UX-040 | The layout MUST adapt between the four classes as the window is resized, without restarting, losing state or losing focus. | M0 | UI |
 | UX-041 | Every feature MUST remain reachable in every class. A feature may move (for example into a menu or a full-screen page) but MUST NOT disappear. | M0 | UI |
-| UX-042 | A screen MUST NOT require horizontal scrolling of the whole window at any width from 360 points up. Tables scroll horizontally inside their own area. | M0 | UI |
+| UX-042 | A screen MUST NOT require horizontal scrolling of the whole window at any layout width from 360 points up. Tables scroll horizontally inside their own area. Below a layout width of 360 points (a narrow window at a large interface scale) the layout MUST stay 360 points wide and the window MUST scroll sideways over it, with every control still reachable by keyboard and by pointer. | M0 | UI |
 | UX-043 | In the Compact class a table MUST default to a card list showing the row's identifier and its most relevant fields, with a control to switch to the scrolling table. | M2 | UI |
 | UX-044 | With a touch or other coarse pointer, interactive targets MUST be at least 44 by 44 points and hover-only affordances MUST have a tap equivalent. | M0 | UI |
 | UX-045 | Dialogs MUST fit the viewport at every class, becoming full-screen sheets in Compact, and MUST keep their primary and cancel actions visible without scrolling. | M0 | UI |
@@ -133,9 +135,11 @@ Widths are in logical points of the app window or browser viewport.
 
 ## 6. Themes and tokens
 
-Screens never contain a literal color, size, spacing or font. They use **tokens**. The token values
-below are the initial design; the contrast test (UX-064) is the authority, and a value that fails
-it is corrected.
+Screens never contain a literal color, size, spacing or font. They use **tokens**. The contrast
+test (UX-064) is the authority for the values below: a value that fails it is corrected here and in
+the code together. Six values of the first design failed it and were corrected when the tokens were
+built: dark `text-muted`, `border-strong` and `danger`, and light `text-muted`, `accent` and
+`warning`.
 
 ### Color tokens
 
@@ -148,20 +152,28 @@ it is corrected.
 | `hover` | Hovered row or control | `#2E343B` | `#EEEDE9` |
 | `selected` | Selected row or item | accent at 18% over `surface` | accent at 12% over `surface` |
 | `border` | Dividers, resting control edges | `#323841` | `#DEDCD6` |
-| `border-strong` | Control edges that must reach 3:1 | `#5A6472` | `#8E8B84` |
+| `border-strong` | Control edges that must reach 3:1 | `#6E7886` | `#8E8B84` |
 | `text` | Primary text | `#E8EAED` | `#1B1D21` |
 | `text-secondary` | Labels, secondary text | `#B4BAC2` | `#4A4F57` |
-| `text-muted` | Hints, placeholders, disabled | `#8A929C` | `#6B717A` |
-| `accent` | Primary action, focus, selection | `#FF8A3D` | `#D9480F` |
+| `text-muted` | Hints, placeholders, disabled | `#98A0AA` | `#60666F` |
+| `accent` | Primary action, focus, selection | `#FF8A3D` | `#BC3F0B` |
 | `accent-ink` | Text on `accent` | `#1A0F06` | `#FFFFFF` |
-| `danger` | Destructive actions, errors | `#F0524F` | `#C92A2A` |
-| `warning` | Warnings | `#F2B63C` | `#A66A00` |
+| `danger` | Destructive actions, errors | `#FF7370` | `#C92A2A` |
+| `danger-ink` | Text on `danger` | `#1A0F06` | `#FFFFFF` |
+| `warning` | Warnings | `#F2B63C` | `#966000` |
 | `success` | Success | `#3FBF7F` | `#1E7F4F` |
 | `info` | Neutral information | `#4DA3FF` | `#1C6DD0` |
 | `env-production` | Production tag | `danger` | `danger` |
 | `env-staging` | Staging tag | `warning` | `warning` |
 | `env-development` | Development tag | `info` | `info` |
 | `env-local` | Local tag | `success` | `success` |
+| `shadow` | Shadow of the two elevation levels | black at 43% | black at 18% |
+| `backdrop` | Dimming behind a dialog | black at 55% | black at 55% |
+
+Some colors are derived from the tokens above, so that they follow any correction: the hover and
+pressed fills of filled buttons, and the tinted backgrounds of status chips and banners (the status
+color at 14% over the surface beneath). The contrast test covers the derived colors as well, as
+backgrounds for the text and icons drawn on them.
 
 Data-type colors (string, number, boolean, null, timestamp, reference, geopoint, bytes, array, map,
 vector) are a separate token group used only in data views, always paired with a type icon or label.

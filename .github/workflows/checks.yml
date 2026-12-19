@@ -88,3 +88,52 @@ jobs:
             target/trace/
           if-no-files-found: warn
           retention-days: 30
+
+  emulators:
+    # QA-058: the emulator harness of the test kit, proven on every platform with the pinned
+    # Firebase CLI and emulator JARs. It starts the emulators, completes one request against each,
+    # and stops them.
+    name: emulators (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install cargo-nextest
+        uses: ./.github/actions/install-tools
+        with:
+          tools: nextest
+
+      - name: Install the pinned Firebase CLI, emulator JARs and Java 21
+        uses: ./.github/actions/install-emulators
+
+      - name: Run the end-to-end tests against the emulators
+        shell: bash
+        run: cargo nextest run --locked --package firecraft-testkit --features emulators --profile e2e --run-ignored only
+
+      - name: Upload the end-to-end test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report-${{ matrix.os }}
+          path: target/nextest/e2e/junit.xml
+          if-no-files-found: warn
+          retention-days: 30

@@ -41,11 +41,20 @@ runs:
         root="$RUNNER_TEMP/firebase-emulators"
         mkdir -p "$root/bin" "$root/cache"
         cd "$root"
-        if command -v sha256sum > /dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
         fetch() { # url sha256 destination
-          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
-            --output "$3.part" "$1"
-          echo "$2  $3.part" | $sum --check -
+          curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error \
+            --location --retry 3 --output "$3.part" "$1"
+          # Compared as text, so the result does not depend on how each platform's tool reads a
+          # check file. The file takes its final name only after the comparison.
+          if command -v sha256sum > /dev/null; then
+            actual="$(sha256sum "$3.part" | cut -d ' ' -f 1)"
+          else
+            actual="$(shasum -a 256 "$3.part" | cut -d ' ' -f 1)"
+          fi
+          if [ "$actual" != "$2" ]; then
+            echo "::error::A download for the emulators does not have the recorded SHA-256: $3"
+            exit 1
+          fi
           mv "$3.part" "$3"
         }
         release=https://github.com/firebase/firebase-tools/releases/download/v$version

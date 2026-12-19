@@ -1,0 +1,75 @@
+# The `nightly` workflow (QA-090): the slower and time-dependent checks of `main`, daily and on
+# demand. A new advisory can make an unchanged `main` fail; that failure is meant to be seen, so no
+# step here may continue on error.
+#
+# Security (SEC-083): actions pinned by commit hash, a read-only token not kept in the checkout, no
+# secrets, no cache.
+
+name: nightly
+
+on:
+  schedule:
+    # 03:17 UTC daily, off the hour that most scheduled workflows use.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  advisories:
+    # SEC-080: `cargo audit` daily on `main`, and `cargo deny check advisories`, which applies the
+    # policy of deny.toml.
+    name: advisories
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Refuse any branch but main
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::The nightly checks audit main; start them on main."
+          exit 1
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: Install cargo-audit and cargo-deny
+        uses: ./.github/actions/install-tools
+        with:
+          tools: audit deny
+
+      - name: cargo audit
+        shell: bash
+        run: cargo audit
+
+      - name: cargo deny check advisories
+        # Runs even when the audit failed, so that both results are in the log.
+        if: success() || failure()
+        shell: bash
+        run: cargo deny --locked check advisories
+
+  # TO ADD (QA-045, M1): fuzzing. Run every fuzz target of the parsers of external input (SEC-061)
+  # for a fixed time; a crash or hang fails the run and is filed as a security issue.
+
+  # TO ADD (QA-053, M1): the cross-origin canary. Probe every allow-listed Google host, including
+  # the token endpoint, with credential-free cross-origin preflight requests (KC-003, KC-014), and
+  # check the reference deployment's response headers.
+
+  # TO ADD (QA-068, M2): mutation testing, weekly (a second schedule), on `model`, `auth`, `store`
+  # and the safety policy.
+
+  # TO ADD (QA-064, after OA-6): the live contract tests against the dedicated test project. That
+  # job will be the first here to need a secret, so it must stay on `schedule` and
+  # `workflow_dispatch` only and use a protected environment.

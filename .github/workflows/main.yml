@@ -1,0 +1,55 @@
+# The `main` workflow (QA-090): every check of `pr`, again on each commit that reaches `main`.
+# Its runs are the only ones that save the cargo cache that pull requests restore.
+#
+# Security (SEC-083): actions pinned by commit hash, a read-only token not kept in the checkout, no
+# secrets.
+
+name: main
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  checks:
+    name: checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      cache: save
+
+  codeql:
+    # SEC-088. Analyzing `main` too keeps the code-scanning alerts of the default branch current.
+    name: codeql (rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: rust
+          build-mode: none
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:rust
+
+  # TO ADD (QA-069, M1): coverage. Measure line and branch coverage on `main`, report it, and
+  # fail when layers L0 to L4 fall below 85% of lines or the safety policy, codecs, `auth` and the
+  # encryption envelope below 95% of branches.
+
+  # TO ADD (QA-067, M2): benchmarks for ARC-060 to ARC-067 on a fixed class of runner. Exceeding a
+  # budget fails the run; a regression of more than 10% against the recorded baseline warns.
+
+  # TO ADD (QA-054, M1): packaged-artifact smoke tests on Windows and macOS. Unpack the artifacts
+  # that the packaging work builds, start each with `--self-test`, and require status zero.

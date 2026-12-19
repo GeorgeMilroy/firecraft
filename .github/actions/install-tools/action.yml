@@ -1,0 +1,73 @@
+# Installs the cargo subcommands that the lock file does not cover, at pinned versions, from each
+# project's own release archive, and refuses any archive whose SHA-256 differs from the one recorded
+# here (SEC-081). Nothing is compiled and no other tool is downloaded.
+#
+# To update a tool: change its version, URLs and hashes together, in one pull request of its own
+# (QA-094). Take each hash from the project's release page and confirm it by downloading the archive
+# and hashing it. Dependabot does not update this file.
+
+name: Install pinned cargo tools
+description: Installs cargo-nextest, cargo-deny or cargo-audit at pinned versions with verified SHA-256.
+
+inputs:
+  tools:
+    description: Space-separated list of tools to install, from nextest, deny and audit.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Download, verify and install
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        set -euo pipefail
+        bin="$RUNNER_TEMP/cargo-tools/bin"
+        mkdir -p "$bin"
+        cd "$RUNNER_TEMP/cargo-tools"
+        if command -v sha256sum > /dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+        for tool in $TOOLS; do
+          case "$tool/$RUNNER_OS/$RUNNER_ARCH" in
+            # cargo-nextest 0.9.154
+            nextest/Windows/X64)
+              url=https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-pc-windows-msvc.tar.gz
+              sha=f87b8ed439cdcee1a9d623a9535babf964ab02854904c8a25380d8bded267b40 ;;
+            nextest/macOS/ARM64 | nextest/macOS/X64)
+              url=https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-universal-apple-darwin.tar.gz
+              sha=0418664e66de28e13d9e2cf8c3e0db947b2f59c6d5133c593538aef4e23f4ca8 ;;
+            nextest/Linux/X64)
+              url=https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
+              sha=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31 ;;
+            # cargo-deny 0.22.3
+            deny/Windows/X64)
+              url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-pc-windows-msvc.tar.gz
+              sha=244ce1116e926a0c16dec32fffcaac92f6580c14768c8609c3be6861291d724c ;;
+            deny/macOS/ARM64)
+              url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-aarch64-apple-darwin.tar.gz
+              sha=be9bf38764d7b87998a27cd1897e507161bd6ac18fca12609cb292b6853ba4c9 ;;
+            deny/Linux/X64)
+              url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+              sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;;
+            # cargo-audit 0.23.0
+            audit/Linux/X64)
+              url=https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/cargo-audit-x86_64-unknown-linux-gnu-v0.23.0.tgz
+              sha=b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59 ;;
+            *)
+              echo "::error::no pinned build of cargo-$tool for $RUNNER_OS $RUNNER_ARCH"
+              exit 1 ;;
+          esac
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            --output "$tool.tar.gz" "$url"
+          echo "$sha  $tool.tar.gz" | $sum --check -
+          mkdir -p "unpacked-$tool"
+          tar -xzf "$tool.tar.gz" -C "unpacked-$tool"
+          find "unpacked-$tool" -type f \( -name "cargo-$tool" -o -name "cargo-$tool.exe" \) \
+            -exec mv {} "$bin/" \;
+        done
+        echo "$bin" >> "$GITHUB_PATH"
+    - name: Show the installed versions
+      shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: for tool in $TOOLS; do cargo "$tool" --version; done

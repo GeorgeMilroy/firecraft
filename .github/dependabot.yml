@@ -1,0 +1,45 @@
+# Dependency updates arrive as pull requests that are reviewed like any other and are never merged
+# automatically (SEC-081). Each passes `cargo deny check` in the `pr` workflow, and its pull request
+# states what SEC-082 asks for a changed dependency.
+#
+# Dependabot does not update the tool archives pinned in .github/actions/install-tools; those are
+# updated by hand.
+
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    # A release must be a week old before it is proposed, so that a compromised version that is
+    # found and yanked quickly never reaches a pull request.
+    cooldown:
+      default-days: 7
+    groups:
+      # Patch and minor updates together, one pull request a week; a major update, which may break
+      # the build, has a pull request of its own.
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: build
+      include: scope
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      # Every action update in one pull request: a workflow change is its own pull request with a
+      # deep security review (QA-094), so fewer of them is better.
+      github-actions:
+        patterns: ["*"]
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+      include: scope

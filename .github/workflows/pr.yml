@@ -1,0 +1,79 @@
+# The `pr` workflow (QA-090): the required checks of every pull request to `main`.
+#
+# Branch protection requires one check only, "Required checks", which passes only when every job
+# below passed. New jobs join its `needs` list, so the protection rule never has to change.
+#
+# Security (SEC-083, QA-094): actions are pinned by commit hash; the token is read-only and is not
+# kept in the checkout; no secret is used, so code from a fork has none to reach; this workflow runs
+# on `pull_request`, never `pull_request_target`; caches are only restored, never saved.
+
+name: pr
+
+on:
+  pull_request:
+    branches: [main]
+  # Runs the same checks on a merge queue's candidate, if the owner turns the queue on.
+  merge_group:
+    types: [checks_requested]
+
+permissions: {}
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a pull request cancels the run it superseded; merge-queue runs are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: checks
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      cache: restore
+
+  codeql:
+    # The code-scanning analyzer for Rust that SEC-088 requires beside Clippy.
+    name: codeql (rust)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: rust
+          build-mode: none
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:rust
+
+  required:
+    name: Required checks
+    # Runs even when a job it needs failed or was skipped: a skipped required check would count as
+    # passed, so this job must run and fail instead.
+    if: always()
+    needs: [checks, codeql]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Fail unless every job passed
+        shell: bash
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            if [ "$result" != success ]; then
+              echo "::error::A required job ended with '$result'."
+              exit 1
+            fi
+          done

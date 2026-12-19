@@ -1,0 +1,9 @@
+# Changes to these paths need the project owner's approval (QA-101 for specifications and decision
+# records; QA-094 and SEC-101 for workflows and the supply-chain policy). GitHub enforces this only
+# when branch protection requires review from code owners.
+
+/docs/specs/           @GeorgeMilroy
+/docs/decisions/       @GeorgeMilroy
+/.github/              @GeorgeMilroy
+/deny.toml             @GeorgeMilroy
+/rust-toolchain.toml   @GeorgeMilroy

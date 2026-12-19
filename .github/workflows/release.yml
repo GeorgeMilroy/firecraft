@@ -1,0 +1,140 @@
+# The `release` workflow (QA-090, REL-010): the only producer of release artifacts (SEC-084).
+#
+# It starts from a version tag `vX.Y.Z` (REL-003), checks that the tag is annotated and points at a
+# commit on `main`, runs every required check on that commit, and then waits for the owner: the
+# `publish` job uses the protected environment `release`, so nothing is published without the
+# owner's explicit approval (REL-041).
+#
+# The applications cannot be built or packaged yet, so today the run ends at `publish` with a
+# notice that there is nothing to publish. The places where the packaging work adds its jobs are
+# marked below, each with the permissions it will need. No job may be given more than it needs.
+#
+# Security (SEC-083): actions pinned by commit hash; no cache, so nothing a pull request wrote can
+# reach a release; no secrets yet.
+
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The existing release tag to run for, such as v0.0.1.
+        type: string
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify-tag:
+    name: verify the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      # Passed through the environment and validated before use, never written into a script.
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Check out with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Check that the tag is an annotated version tag on main
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A manual run must use the workflow as it is on main, not as a branch changed it.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Start a manual release run from main."
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'$TAG' is not a version tag of the form vX.Y.Z (REL-001, REL-003)."
+            exit 1
+          fi
+          # Fetch the tag object itself, so that an annotated tag is not seen as a lightweight one.
+          git fetch --force --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+          if [ "$(git cat-file -t "refs/tags/$TAG")" != tag ]; then
+            echo "::error::$TAG is a lightweight tag; a release tag must be annotated (REL-003)."
+            exit 1
+          fi
+          commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+          if ! git merge-base --is-ancestor "$commit" origin/main; then
+            echo "::error::$TAG points at $commit, which is not on main (SEC-084)."
+            exit 1
+          fi
+          version="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.packages[] | select(.name == "firecraft") | .version')"
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::$TAG does not match the workspace version $version."
+            exit 1
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "$TAG is annotated, points at $commit on main, and matches the workspace version."
+
+  checks:
+    name: checks
+    needs: verify-tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      cache: none
+      ref: ${{ needs.verify-tag.outputs.commit }}
+
+  # TO ADD (REL-010, SEC-084, SEC-089; packaging work package): `build`, needs [verify-tag,
+  # checks], a matrix over the tier-1 platforms of spec 001 section 7, checking out
+  # needs.verify-tag.outputs.commit with no cache. It builds the Windows installer and portable
+  # archive, the macOS universal disk image and the web archive with the third-party license
+  # bundle; runs the build-path check (SEC-089, KC-204) and the web hash check (SEC-072, KC-203)
+  # on the results; and uploads them as workflow artifacts.
+  # Permissions: contents: read.
+
+  # TO ADD (SEC-084, M0 for checksums, M1 for the rest): `attest`, needs [build]. Writes
+  # `SHA256SUMS` over every artifact, the software bill of materials, and a build provenance
+  # attestation for each artifact.
+  # Permissions: contents: read, id-token: write, attestations: write.
+
+  publish:
+    # REL-041: waits for the owner's approval in the `release` environment.
+    name: publish (owner approval)
+    needs: [verify-tag, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    # TO ADD (REL-013, REL-014, REL-053; packaging work package): this job then creates the draft
+    # GitHub release for needs.verify-tag.outputs.tag with the artifacts, `SHA256SUMS` and the
+    # notes, which must say that the artifacts are unsigned. It will need contents: write, and
+    # will need `needs: [verify-tag, checks, build, attest]`.
+    permissions: {}
+    steps:
+      - name: Nothing to publish yet
+        shell: bash
+        env:
+          TAG: ${{ needs.verify-tag.outputs.tag }}
+          COMMIT: ${{ needs.verify-tag.outputs.commit }}
+        run: |
+          echo "::notice title=Nothing published::$TAG ($COMMIT) passed the tag checks and every required check, but no build or packaging step exists yet, so nothing was built and nothing was published (REL-010)."
+
+  # TO ADD (REL-030, REL-035, REL-041; M1): `deploy-web`, needs [publish], in an environment of its
+  # own that requires the owner's approval, so that deploying the web build is a second explicit
+  # action. It deploys the web archive of this release to the Firebase Hosting site as an identity
+  # that can deploy that site and nothing else, without a long-lived key where the host allows it.
+  # Permissions: contents: read, id-token: write.

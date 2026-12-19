@@ -53,6 +53,11 @@ All notable changes to FireCraft are recorded here. The format follows
 - `cargo xtask licenses`, which keeps the list of bundled Rust libraries current.
 - Property tests showing that no input from a command line, a file, the network or the
   environment makes the code panic.
+- The web smoke tests and the desktop self-test run inside `cargo xtask ci`, before the trace
+  reads their reports, and continuous integration reruns the smoke tests in Firefox
+  (`cargo xtask wasm smoke --browser`). A check can be "not applicable" on a platform, with its
+  reason and the stage that ends it: the desktop self-test on Linux until Linux is a desktop
+  platform.
 
 ### Fixed
 
@@ -60,6 +65,10 @@ All notable changes to FireCraft are recorded here. The format follows
   every entry stays one whole line.
 - `firecraft-cli` reads a map key as an integer only when it is written as JSON writes an integer:
   `"01"`, `"-0"` and `"+1"` are refused, as other JSON tools refuse them.
+- The desktop app no longer loses the last lines of its log when it exits, and says in the log
+  why a command line was refused. Its self-test passes only when a marker painted by the app is
+  read back from the renderer.
+- The web app downloads its WebAssembly module once instead of twice.
 
 ### Security
 
@@ -74,3 +83,11 @@ All notable changes to FireCraft are recorded here. The format follows
   escapes control characters, format characters and line separators in text it prints back.
 - The web app refuses to run inside a frame of another origin, and its policy admits scripts only
   from its own origin and connections only to the hosts of the egress allow list and to loopback.
+- The web app's loader checks the integrity of the WebAssembly module as well as of the script,
+  and the page says that FireCraft could not load when a file fails its check. The policy allows
+  no workers and no inline style other than the toolkit's own two, by their hashes.
+- `cargo xtask wasm` reads the page as a browser does and refuses a page that a browser could
+  read differently, any reference to another origin, and any file that holds a path, a user name
+  or a host name of the build machine.
+- The install action of the workflows refuses an archive member that would be unpacked outside
+  its directory.

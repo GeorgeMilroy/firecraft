@@ -1,0 +1,50 @@
+# Build output
+/target/
+/dist/
+**/*.rs.bk
+
+# Web build
+/apps/*/dist/
+.trunk/
+
+# Test and coverage output
+/coverage/
+*.profraw
+*.profdata
+lcov.info
+# UI snapshot diffs written by failed snapshot tests
+**/tests/snapshots/**/*.new.png
+**/tests/snapshots/**/*.diff.png
+
+# Firebase Emulator Suite
+firebase-debug.log
+firebase-debug.*.log
+firestore-debug.log
+database-debug.log
+ui-debug.log
+pubsub-debug.log
+.firebase/
+
+# Credentials must never be committed. See docs/specs/003-security-privacy.md.
+*.pem
+*.p12
+*.key
+*serviceAccount*.json
+*service-account*.json
+*-firebase-adminsdk-*.json
+application_default_credentials.json
+.env
+.env.*
+
+# Local scratch
+/log/
+/plan/
+/tmp/
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/GeorgeMilroy/firecraft/security/advisories/new
+    about: Report vulnerabilities privately. Never open a public issue for one.
+  - name: Specifications
+    url: https://github.com/GeorgeMilroy/firecraft/tree/main/docs/specs
+    about: Check what FireCraft is specified to do before filing a bug or a proposal.

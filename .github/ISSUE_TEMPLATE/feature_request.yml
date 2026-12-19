@@ -1,0 +1,38 @@
+name: Feature or spec change
+description: Propose new behavior or a change to an existing requirement
+labels: ["spec", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        FireCraft is developed spec-first. Accepted proposals become numbered requirements in
+        `docs/specs` before any code is written.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and what makes it hard today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe what the app should do, from the user's point of view.
+    validations:
+      required: true
+  - type: input
+    id: related
+    attributes:
+      label: Related requirements
+      description: Existing requirement IDs this touches, if any (for example FS-042).
+  - type: checkboxes
+    id: principles
+    attributes:
+      label: Principles
+      description: FireCraft stays free, local and private.
+      options:
+        - label: This needs no FireCraft-operated server and sends no data to third parties
+          required: true
+        - label: I have searched existing issues and the specifications
+          required: true

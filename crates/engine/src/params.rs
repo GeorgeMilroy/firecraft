@@ -29,8 +29,11 @@
 //! - an `f32` refuses a number beyond its range instead of turning it into infinity.
 //!
 //! Map keys that are integers, booleans, unit variants or newtypes are read from the key text as
-//! serde_json reads them; an integer key is digits with an optional leading `-`, as the schema's
-//! pattern says.
+//! serde_json reads them. An integer key is accepted exactly when serde_json accepts it: written as
+//! JSON writes an integer (an optional `-`, no leading zero, not `-0`, no `+`, space, exponent or
+//! fraction) and in range for the type. So `{"1": …, "01": …}` cannot name one key twice, and
+//! the typed reading of a file is what any other JSON tool reads from it. The schema's patterns
+//! for integer keys (`^\d+$`, `^-?\d+$`) still allow a leading zero; such a key is refused.
 //!
 //! Known differences that remain between the schema and what is accepted are listed in
 //! [`crate::registry`]'s documentation of the schema.
@@ -555,12 +558,21 @@ impl<'de> MapAccess<'de> for MapDe<'de> {
 /// flag, a newtype or a unit variant is parsed from its text, as serde_json's own map keys are.
 struct KeyDe<'de>(&'de str);
 
-/// Reads the key as an integer of the type the method asks for: digits with an optional leading
-/// `-`, the pattern the schema gives integer keys.
+/// Whether `text` is an integer as JSON writes one: an optional `-`, then `0` or digits that do
+/// not start with `0`, and not `-0`. Anything else (`01`, `-007`, `+1`, ` 1`, `1e2`, `1.0`) is
+/// refused, as serde_json refuses it, so that two keys of one object cannot name the same integer.
+fn is_canonical_integer(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let all_digits = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    all_digits && (digits == "0" || !digits.starts_with('0')) && text != "-0"
+}
+
+/// Reads the key as an integer of the type the method asks for, written as JSON writes an
+/// integer (see [`is_canonical_integer`]) and in range for the type.
 macro_rules! integer_key {
     ($($method:ident: $type:ty => $visit:ident),* $(,)?) => {$(
         fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
-            if self.0.starts_with('+') {
+            if !is_canonical_integer(self.0) {
                 return Err(de::Error::invalid_type(Unexpected::Other("string"), &"an integer"));
             }
             match self.0.parse::<$type>() {
@@ -896,6 +908,52 @@ mod tests {
         serde_json::from_value(value.clone()).ok()
     }
 
+    /// An integer key is read only when it is written as JSON writes an integer, as serde_json
+    /// reads it. The property `typed_parameters_are_read_as_serde_json_reads_them` found that
+    /// `{"01": null}` and `{"-0": false}` were read as the integers they spell; so `{"1": …,
+    /// "01": …}` named one key twice without being refused.
+    #[test]
+    fn an_integer_key_is_read_only_as_json_writes_an_integer() {
+        covers!("ARC-035", "SEC-040");
+        for key in [
+            "01", "-007", "-0", "+1", " 1", "1 ", "1e2", "1.0", "", "-", "0x1", "１",
+        ] {
+            let value = json!({ key: 1 });
+            let error = from_value::<BTreeMap<i64, u8>>(&value).unwrap_err();
+            assert_eq!(
+                serde_json_reads::<BTreeMap<i64, u8>>(&value),
+                None,
+                "{key:?}"
+            );
+            assert_eq!(
+                error.fact("problem").and_then(|v| v.as_text()),
+                Some("invalid_type"),
+                "{key:?}"
+            );
+            assert_eq!(path(&error), ["*"], "{key:?}");
+            assert!(from_value::<BTreeMap<u64, u8>>(&value).is_err(), "{key:?}");
+            assert!(from_value::<BTreeMap<u128, u8>>(&value).is_err(), "{key:?}");
+        }
+        // Two spellings of one integer are not two keys: the second spelling is refused.
+        let twice = json!({"1": "a", "01": "b"});
+        assert!(from_value::<BTreeMap<u32, String>>(&twice).is_err());
+        assert!(from_value::<BTreeMap<i64, String>>(&twice).is_err());
+        assert_eq!(serde_json_reads::<BTreeMap<u32, String>>(&twice), None);
+
+        // Every width reads 0 and its limits, as serde_json does.
+        macro_rules! limits {
+            ($($type:ty),*) => {$(
+                for number in [<$type>::MIN, 0, <$type>::MAX] {
+                    let value = json!({ number.to_string(): 1 });
+                    let read: BTreeMap<$type, u8> = from_value(&value).unwrap();
+                    assert_eq!(read, BTreeMap::from([(number, 1)]), "{number}");
+                    assert_eq!(Some(read), serde_json_reads::<BTreeMap<$type, u8>>(&value));
+                }
+            )*};
+        }
+        limits!(u8, u16, u32, u64, u128, i8, i16, i32, i64, i128);
+    }
+
     #[test]
     fn map_keys_that_are_not_strings_are_read_as_serde_json_reads_them() {
         covers!("ARC-035");
@@ -943,6 +1001,7 @@ mod tests {
             );
             assert_eq!(path(&error), ["*"]);
         }
+
         let error = from_value::<BTreeMap<Greek, u8>>(&json!({"Beta": 1})).unwrap_err();
         assert_eq!(path(&error), ["*"]);
         let error = from_value::<BTreeMap<Greek, u8>>(&json!({"secret-key": 1})).unwrap_err();

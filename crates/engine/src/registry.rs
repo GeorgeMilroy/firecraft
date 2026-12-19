@@ -153,6 +153,8 @@ impl std::fmt::Debug for Registry {
 ///   schemars does not), so parameter types do not use `alias`;
 /// - `u128` and `i128` get no bounds, which a JSON number in the schema cannot state exactly;
 /// - `usize` and `isize` get the bounds of the platform the schema was generated on;
+/// - the patterns of integer map keys (`^\d+$`, `^-?\d+$`) allow a leading zero, and `-0`,
+///   which the deserializer refuses, as serde_json does;
 /// - a string pattern or length that a type's own `Deserialize` checks is not in the schema
 ///   unless the type says so with `#[schemars(...)]`.
 fn schema<T: JsonSchema>() -> Value {

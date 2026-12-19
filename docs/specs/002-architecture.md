@@ -119,7 +119,7 @@ flowchart TD
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-010 | A crate MUST depend only on crates in lower layers. Adapters depend only on `model` and `ports`. Only apps depend on adapters. `cargo xtask layers` MUST enforce this and run in continuous integration. | M0 | U |
-| ARC-011 | Crates other than `ui` MUST NOT depend on `egui`, `eframe`, `egui_tiles` or any other interface library. | M0 | U |
+| ARC-011 | Crates other than `ui` MUST NOT depend on `egui`, `eframe`, `egui_tiles` or any other interface library. The test kit is the one exception: its interface test harness depends on the toolkit's test library, behind a feature that only tests turn on (ARC-091). | M0 | U |
 | ARC-012 | Crates in layers L0 to L5 MUST compile for `wasm32-unknown-unknown`. `cargo xtask wasm` MUST check this in continuous integration. | M0 | U |
 | ARC-013 | Code that differs between desktop and web MUST live in an adapter behind a port. Layers L0 to L4 MUST NOT contain `cfg(target_arch)` branches except for the `Send` bound described in ARC-041. | M0 | U, R |
 | ARC-014 | `model` MUST have no dependency that performs I/O, reads the clock or generates randomness. Time and randomness reach it as values. | M0 | U |
@@ -165,8 +165,8 @@ CommandSpec
   summary       translation key
   params        Rust type → JSON Schema
   result        Rust type → JSON Schema
-  effect        local | read | write | destructive | external
-                                                   the strongest effect any invocation can have
+  effect        local | read | write | destructive  the strongest effect any invocation can have
+  external      no | yes                            also sends data to a host outside Google's APIs
   scope         app | connection | resource
   runs_as       call | job                          a job reports progress, can be cancelled and resumed
   undo          none | inverse | snapshot           how the activity log can reverse it
@@ -187,6 +187,11 @@ segment: `connections.add_emulator`.
 | `write` | Adds items, fields or values, or changes the values the user named. Nothing is removed and nothing else changes. |
 | `destructive` | Removes something: deletes an item, a field or a subtree; makes it unreachable at its previous address (move, rename of an item or a field); or replaces existing content from another source (overwrite or merge on import, copy, transfer or upload). |
 | `external` | Sends data to a host that is not a Google API for the user's own projects: a model endpoint the user added for the assistant ([spec 016](016-assistant.md), M12), or a host the user approved for a script (SCR-092 in [spec 014](014-scripting-automation.md), M9). It changes nothing remotely by itself. Nothing leaves before the user has seen and approved where it goes, in the form the defining specification states: each send to a remote model endpoint is previewed in full and confirmed (AST-021); the preview may be turned off only for a loopback endpoint (AST-023); an embeddings fill is confirmed once, with a sample (AST-082); and a script reaches only the origins the user approved for that script's exact content, with every request listed as it is made (SCR-092). An invocation can reach only the hosts shown. A command may be `external` and also `write` or `destructive`; the safety policy then applies as well. |
+
+The first four effects are ordered from weakest to strongest, and a command declares exactly one of
+them. `external` is a separate mark that a command carries beside its effect: a script that deletes
+documents and calls an origin the user approved is `destructive` and `external`. Where a command
+table in these specifications gives `external` alone, the effect is `local` with the mark.
 
 A command declares the strongest effect it can have. For a given invocation the engine computes
 the actual effect from the parameters, which may be weaker: an import with "skip existing" is a
@@ -223,7 +228,7 @@ sequenceDiagram
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-030 | Every operation that reads or changes remote data or the local store MUST be a registered command. The interface MUST NOT call clients, the store or adapters directly. Actions that only change what is shown (switching a view, resizing, sorting loaded rows, copying to the clipboard) are interface-only and need no command. | M1 | U, R |
-| ARC-031 | Command IDs MUST be stable. Renaming or removing one is a breaking change that needs a changelog entry and, after 1.0, a deprecation period of one minor release. | M1 | U |
+| ARC-031 | Command IDs MUST have the form given above: two or three segments separated by dots, each starting with a lower-case letter and holding lower-case letters, digits and single underscores between words. They MUST be stable: renaming or removing one is a breaking change that needs a changelog entry and, after 1.0, a deprecation period of one minor release. | M1 | U |
 | ARC-032 | Each command MUST declare its effect as defined above, and the effect computed for an invocation MUST be at least as strong as what that invocation does. Tests MUST fail if a `read` invocation issues a mutating request, a `write` invocation issues a delete or an overwrite, or an `external` invocation reaches a host other than the one shown to the user. | M1 | U, C |
 | ARC-033 | The engine MUST run every invocation whose effect is `write` or `destructive` through the safety policy ([spec 003, section 7](003-security-privacy.md#7-protecting-the-users-data-from-mistakes)) before any request is sent. No caller can bypass it. The gate exists from M1 with the read-only rule (SEC-050), proven with a write command that only test builds register (QA-057); the other rules join it in the milestones spec 003 gives them. | M1 | U, E |
 | ARC-034 | Every action the interface can trigger MUST be a variant of one action enumeration in the `ui` crate. A headless-parity table in the test suite MUST map every variant to either the command that performs it or the mark "interface-only" with the reason. A variant without a row MUST fail the build. | M1 | U |

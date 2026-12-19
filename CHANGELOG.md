@@ -34,7 +34,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - The design system: color, type and spacing tokens for the light and dark themes, two densities
   and an interface scale from 80% to 200%; the components with keyboard operation, a visible focus
   ring and names for assistive technology; and a component gallery with image snapshots at four
-  widths. A test computes the contrast of every text and control color on every surface.
+  widths. Each component declares the colors it draws, and a test computes the contrast of every
+  one on every background it is drawn on.
 - The desktop app and the web app start: each opens the same first screen from one shared entry
   point, in the user's theme, down to a 360-point window. The desktop app has a `--self-test`
   that opens a window, draws through its renderer and reports which one it used.

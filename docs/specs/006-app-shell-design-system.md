@@ -137,9 +137,8 @@ wide at a scale of 200% has a layout width of 640 points and is laid out as Medi
 
 Screens never contain a literal color, size, spacing or font. They use **tokens**. The contrast
 test (UX-064) is the authority for the values below: a value that fails it is corrected here and in
-the code together. Six values of the first design failed it and were corrected when the tokens were
-built: dark `text-muted`, `border-strong` and `danger`, and light `text-muted`, `accent` and
-`warning`.
+the code together. Seven values of the first design failed it and were corrected: dark `text-muted`,
+`border-strong` and `danger`, and light `text-muted`, `border-strong`, `accent` and `warning`.
 
 ### Color tokens
 
@@ -152,12 +151,13 @@ built: dark `text-muted`, `border-strong` and `danger`, and light `text-muted`, 
 | `hover` | Hovered row or control | `#2E343B` | `#EEEDE9` |
 | `selected` | Selected row or item | accent at 18% over `surface` | accent at 12% over `surface` |
 | `border` | Dividers, resting control edges | `#323841` | `#DEDCD6` |
-| `border-strong` | Control edges that must reach 3:1 | `#6E7886` | `#8E8B84` |
+| `border-strong` | Control edges that must reach 3:1 | `#757E8B` | `#85827B` |
 | `text` | Primary text | `#E8EAED` | `#1B1D21` |
 | `text-secondary` | Labels, secondary text | `#B4BAC2` | `#4A4F57` |
 | `text-muted` | Hints, placeholders, disabled | `#98A0AA` | `#60666F` |
-| `accent` | Primary action, focus, selection | `#FF8A3D` | `#BC3F0B` |
-| `accent-ink` | Text on `accent` | `#1A0F06` | `#FFFFFF` |
+| `accent` | Accent text, icons and links, the focus ring, thin marks of selection | `#FF8A3D` | `#BC3F0B` |
+| `accent-fill` | Fill of the primary button, of a switch that is on and of other filled accent controls | `#FF8A3D` | `#FF8A3D` |
+| `accent-fill-ink` | Text and marks on `accent-fill` | `#1A0F06` | `#1A0F06` |
 | `danger` | Destructive actions, errors | `#FF7370` | `#C92A2A` |
 | `danger-ink` | Text on `danger` | `#1A0F06` | `#FFFFFF` |
 | `warning` | Warnings | `#F2B63C` | `#966000` |
@@ -170,10 +170,17 @@ built: dark `text-muted`, `border-strong` and `danger`, and light `text-muted`, 
 | `shadow` | Shadow of the two elevation levels | black at 43% | black at 18% |
 | `backdrop` | Dimming behind a dialog | black at 55% | black at 55% |
 
+The accent has two jobs, which need different colors in the light theme. As text, an icon, a link or
+the focus ring it must reach 4.5:1 on every surface, so the light `accent` is a dark ember. As the
+fill of the primary button it keeps the vivid orange of the dark theme, with dark ink, so that a
+primary button never looks like a danger button. That orange does not reach 3:1 against the light
+surfaces around it, so a filled accent control draws its edge in `accent`.
+
 Some colors are derived from the tokens above, so that they follow any correction: the hover and
-pressed fills of filled buttons, and the tinted backgrounds of status chips and banners (the status
-color at 14% over the surface beneath). The contrast test covers the derived colors as well, as
-backgrounds for the text and icons drawn on them.
+pressed fills of filled buttons (a hover mixes 12% of `text` into the fill, a press 16% of black),
+and the tinted backgrounds of status chips and banners (the status color at 14% over the surface
+beneath). The contrast test covers the derived colors as well, as backgrounds for the text and icons
+drawn on them.
 
 Data-type colors (string, number, boolean, null, timestamp, reference, geopoint, bytes, array, map,
 vector) are a separate token group used only in data views, always paired with a type icon or label.
@@ -206,7 +213,7 @@ Font License and embedded in the app. **Icons.** Lucide, under the ISC license, 
 | UX-061 | Switching theme, density or scale MUST take effect at once, with no restart and no loss of state. | M0 | UI |
 | UX-062 | Every color, size, spacing, radius, duration and font in the `ui` crate MUST come from a token. A test MUST scan the `ui` sources outside the token and component modules and fail on a color literal, or on a numeric literal other than 0 and 1 used as a size, spacing, radius or duration. | M0 | U |
 | UX-063 | A density setting MUST offer Comfortable and Compact, changing row and control heights consistently everywhere. | M0 | UI |
-| UX-064 | A test MUST compute contrast for every text token against every surface token it may appear on, in both themes, and fail below 4.5:1 for text and 3:1 for control edges, icons that carry meaning, and focus rings. | M0 | U |
+| UX-064 | A test MUST compute contrast for every color the interface draws as text or as a meaningful graphic against every background it is drawn on, in both themes, and fail below 4.5:1 for text and 3:1 for control edges, icons that carry meaning, and focus rings. Components declare the pairs they draw and take their colors from those declarations; a check MUST fail on a foreground color taken any other way. | M0 | U |
 | UX-065 | Fonts and icons MUST be embedded in the build. The app loads none from the network (SEC-071). Their licenses are recorded in `NOTICE` and the third-party license bundle. | M0 | U, R |
 | UX-066 | Data MUST be shown exactly as stored. Where the interface cannot render a script or character well, the value MUST still copy, export and round-trip unchanged, and the cell MUST indicate that rendering is approximate. | M2 | U, UI |
 | UX-067 | On desktop, text in scripts not covered by the embedded fonts MUST fall back to fonts installed on the system. On the web, additional font coverage is loaded on demand from the app's own origin. | M2 | UI, W |
@@ -254,7 +261,7 @@ first, not by drawing something ad hoc in a screen.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| UX-080 | Every component MUST define and visibly render its states: rest, hover, pressed, focused, selected, disabled, invalid and busy, as applicable. | M0 | UI |
+| UX-080 | Every component MUST define and visibly render its states: rest, hover, pressed, focused, selected, disabled, invalid and busy, as applicable. A field has no pressed state. A selected item is never marked by color alone: it also carries an edge, a weight or a check mark. | M0 | UI |
 | UX-081 | Every component MUST name itself, state its role and expose its state and value to the accessibility tree (section 9). | M0 | UI |
 | UX-082 | A component gallery MUST render every component in every state, in both themes and both densities. It is the source of the UI snapshot tests and of the screenshots in the documentation. | M0 | UI |
 | UX-083 | A disabled control MUST explain why it is disabled, on hover and on focus. | M0 | UI |

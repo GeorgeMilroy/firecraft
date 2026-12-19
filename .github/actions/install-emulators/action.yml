@@ -1,0 +1,112 @@
+# Installs what the emulator harness of the test kit needs (QA-050, QA-058): the Firebase CLI at
+# the version the harness pins, the emulator JARs that CLI runs, and Java 21. Every download is
+# checked against a SHA-256 recorded here and refused if it differs (SEC-081); the CLI then finds
+# its JARs in place and downloads nothing, and no npm package is resolved.
+#
+# Choices:
+# - The CLI is the standalone binary that each firebase-tools release publishes: one file per
+#   platform with its own Node.js inside, verified by one hash. The alternative, `npm ci` from a
+#   committed lock file, verifies about 700 packages by their integrity hashes but runs their
+#   install scripts and needs the lock file maintained beside this action.
+# - The macOS binary is built for x86-64 only, so on Apple silicon it runs under Rosetta 2, which
+#   this action installs from Apple's software update when the runner lacks it.
+# - The JARs are the ones the pinned CLI lists in `lib/emulator/downloadableEmulatorInfo.json`,
+#   with the SHA-256 it lists there (it checks only MD5 and size itself). They go into
+#   FIREBASE_EMULATORS_PATH, where the CLI looks for them before downloading.
+# - Java 21 is the runner image's own (JAVA_HOME_21_X64 or JAVA_HOME_21_arm64): no setup action.
+#
+# To update: change the version in crates/testkit/src/emulators/cli.rs and here, and every URL and
+# hash below, in one pull request of its own (QA-094). Take the CLI hashes from the release page,
+# the JAR names and hashes from the new CLI's downloadableEmulatorInfo.json, and confirm each by
+# downloading and hashing it. Dependabot does not update this file.
+
+name: Install the pinned Firebase emulators
+description: Installs the pinned Firebase CLI, its emulator JARs and Java 21, each download verified by SHA-256.
+
+runs:
+  using: composite
+  steps:
+    - name: Download, verify and install
+      shell: bash
+      run: |
+        set -euo pipefail
+        version=15.26.0
+        # The harness's pin is the one source of the version; this action must agree with it.
+        pin_file="$GITHUB_WORKSPACE/crates/testkit/src/emulators/cli.rs"
+        pinned=$(sed -n 's/^pub const FIREBASE_CLI_VERSION: &str = "\([^"]*\)";.*/\1/p' "$pin_file")
+        if [ "$pinned" != "$version" ]; then
+          echo "::error::the harness pins Firebase CLI '$pinned' but this action installs $version: update .github/actions/install-emulators/action.yml"
+          exit 1
+        fi
+        root="$RUNNER_TEMP/firebase-emulators"
+        mkdir -p "$root/bin" "$root/cache"
+        cd "$root"
+        if command -v sha256sum > /dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+        fetch() { # url sha256 destination
+          curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location --retry 3 \
+            --output "$3.part" "$1"
+          echo "$2  $3.part" | $sum --check -
+          mv "$3.part" "$3"
+        }
+        release=https://github.com/firebase/firebase-tools/releases/download/v$version
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Windows/X64)
+            cli=firebase-tools-win.exe
+            cli_sha=d65253dfe3f7b6c2127c71adf32bd7ef0955a3d1f48693d08fb32d0050880cf0
+            java_home="${JAVA_HOME_21_X64:-}" ;;
+          macOS/ARM64)
+            cli=firebase-tools-macos
+            cli_sha=6ed4582f7bdc89467dae1ac61440e895c022ffbd47a01773fb7e9cfa47eaff3c
+            java_home="${JAVA_HOME_21_arm64:-}" ;;
+          macOS/X64)
+            cli=firebase-tools-macos
+            cli_sha=6ed4582f7bdc89467dae1ac61440e895c022ffbd47a01773fb7e9cfa47eaff3c
+            java_home="${JAVA_HOME_21_X64:-}" ;;
+          Linux/X64)
+            cli=firebase-tools-linux
+            cli_sha=d6eb340cb4f06dcf5a3015ff588d826ab3bdce75b25855a25866af182417afe7
+            java_home="${JAVA_HOME_21_X64:-}" ;;
+          *)
+            echo "::error::no pinned Firebase CLI for $RUNNER_OS $RUNNER_ARCH"
+            exit 1 ;;
+        esac
+        fetch "$release/$cli" "$cli_sha" "bin/$cli"
+        chmod +x "bin/$cli"
+        # The emulator JARs of firebase-tools 15.26.0, by the names the CLI looks for.
+        jars=https://storage.googleapis.com/firebase-preview-drop/emulator
+        fetch "$jars/cloud-firestore-emulator-v1.22.0.jar" \
+          9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c \
+          cache/cloud-firestore-emulator-v1.22.0.jar
+        fetch "$jars/firebase-database-emulator-v4.11.2.jar" \
+          b70d99344caf17c98b6f910fa8f6edf32a7c016cb1035e8915f70d38901eb97f \
+          cache/firebase-database-emulator-v4.11.2.jar
+        fetch "$jars/cloud-storage-rules-runtime-v1.1.3.jar" \
+          0cd52db6f6271d62078f805220706377c849220b73bd68aa27078d977df9c900 \
+          cache/cloud-storage-rules-runtime-v1.1.3.jar
+        if [ -z "$java_home" ] || { [ ! -e "$java_home/bin/java" ] && [ ! -e "$java_home/bin/java.exe" ]; }; then
+          echo "::error::the runner image has no Java 21 (JAVA_HOME_21_*); the emulators need it"
+          exit 1
+        fi
+        {
+          echo "FIRECRAFT_FIREBASE_CLI=$root/bin/$cli"
+          echo "FIREBASE_EMULATORS_PATH=$root/cache"
+          echo "JAVA_HOME=$java_home"
+        } >> "$GITHUB_ENV"
+        echo "$java_home/bin" >> "$GITHUB_PATH"
+    - name: Install Rosetta 2 for the x86-64 CLI
+      if: runner.os == 'macOS' && runner.arch == 'ARM64'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+          sudo softwareupdate --install-rosetta --agree-to-license
+        fi
+    # The CLI's version is checked by the harness itself, in an environment that keeps the CLI off
+    # the network; run here, the CLI would fetch its message of the day from a Google host.
+    - name: Show what is installed
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "Firebase CLI: $FIRECRAFT_FIREBASE_CLI"
+        echo "Emulator JARs: $FIREBASE_EMULATORS_PATH"
+        java -version

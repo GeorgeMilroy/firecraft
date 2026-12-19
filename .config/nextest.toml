@@ -16,6 +16,8 @@
 [profile.ci]
 fail-fast = false
 retries = 0
+# The emulator tests are marked #[ignore] as well; this keeps them out by name.
+default-filter = "not (package(firecraft-testkit) & binary(emulators))"
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -34,9 +36,15 @@ retries = 0
 [profile.bench.junit]
 path = "junit.xml"
 
+# The emulator tests need Java 21 and the pinned Firebase CLI, are marked #[ignore], and run only
+# with this profile:
+#   cargo nextest run --locked --package firecraft-testkit --features emulators --profile e2e --run-ignored only
 [profile.e2e]
 fail-fast = false
 retries = 0
+default-filter = "package(firecraft-testkit) & binary(emulators)"
+test-threads = 2
+slow-timeout = { period = "60s", terminate-after = 5 }
 
 [profile.e2e.junit]
 path = "junit.xml"

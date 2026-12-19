@@ -9,7 +9,9 @@
 //! - Only apps depend on adapters, and each app only on the adapter of its platform. The CLI does
 //!   not depend on `ui`.
 //! - `firecraft-testkit` may be a dev-dependency of any crate, and a normal dependency of none, so
-//!   that no release build contains it (ARC-091). The test kit itself may depend on layered crates.
+//!   that no release build contains it (ARC-091). The test kit itself may depend on layered crates,
+//!   and its own tests on the desktop adapter: the emulator harness is proven with the app's HTTP
+//!   client (QA-058).
 //! - Nothing depends on an app or on xtask.
 //! - A crate may be a dev-dependency of itself: cargo accepts it, and it is the usual way for a
 //!   crate's tests to turn on its own test-support feature.
@@ -615,6 +617,9 @@ fn direct_violation(
         (Kind::Layer(from_layer), Kind::Layer(to_layer)) => to_layer < from_layer,
         (Kind::Adapter(_), Kind::Layer(to_layer)) => to_layer <= 1,
         (Kind::TestKit, Kind::Layer(_)) => true,
+        // The test kit's own end-to-end tests (QA-058) send their requests through the desktop
+        // HTTP adapter, as the app will. A dev-dependency is never built into the kit itself.
+        (Kind::TestKit, Kind::Adapter(Platform::Native)) => dependency.dev,
         (Kind::App { interface, .. }, Kind::Layer(to_layer)) => interface || to_layer < 5,
         (Kind::App { platform, .. }, Kind::Adapter(adapter)) => platform == adapter,
         _ => false,
@@ -957,6 +962,23 @@ mod tests {
         assert_single(
             &found,
             "firecraft-testkit -> firecraft-platform-web:",
+            "ARC-010",
+        );
+        let found = with_edge("firecraft-testkit", "firecraft-platform-native", false);
+        assert_single(
+            &found,
+            "firecraft-testkit -> firecraft-platform-native:",
+            "ARC-010",
+        );
+        // Its tests may use the desktop adapter; the web adapter stays out.
+        assert_eq!(
+            with_edge("firecraft-testkit", "firecraft-platform-native", true),
+            Vec::<String>::new()
+        );
+        let found = with_edge("firecraft-testkit", "firecraft-platform-web", true);
+        assert_single(
+            &found,
+            "firecraft-testkit -> firecraft-platform-web (dev-dependency):",
             "ARC-010",
         );
     }

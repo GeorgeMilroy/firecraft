@@ -14,3 +14,26 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# The emulator harness of QA-050: starts the Firebase Local Emulator Suite for a test and stops it
+# again. Only tests turn it on, so no release build contains it (ARC-091). `serde_json` writes the
+# emulator configuration and reads the hub's list of running emulators.
+emulators = ["dep:serde_json"]
+
+[dependencies]
+serde_json = { workspace = true, optional = true }
+
+# The proof of QA-058 sends its requests through the desktop HTTP adapter, as the app will, so
+# that the harness is shown to work with the code that will use it.
+[dev-dependencies]
+firecraft-platform-native.workspace = true
+firecraft-ports.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "macros"] }
+
+# Needs Java and the pinned Firebase CLI, so it is marked ignored and runs only where they are
+# installed: with the `e2e` nextest profile (see `src/emulators/mod.rs`).
+[[test]]
+name = "emulators"
+required-features = ["emulators"]

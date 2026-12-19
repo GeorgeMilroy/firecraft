@@ -366,6 +366,12 @@ version = "0.0.1"
 [[package]]
 name = "firecraft-testkit"
 version = "0.0.1"
+dependencies = [
+ "firecraft-platform-native",
+ "firecraft-ports",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "firecraft-ui"

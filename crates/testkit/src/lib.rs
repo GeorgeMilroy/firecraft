@@ -11,6 +11,9 @@
 //! `ui` that may depend on an interface library: the interface test harness uses the toolkit's
 //! test library, behind a feature that only tests turn on (ARC-011).
 
+#[cfg(feature = "emulators")]
+pub mod emulators;
+
 /// Names the requirements a test proves, and what kind of test it is (QA-030).
 ///
 /// Call it as the first statement of a `#[test]` function. A marker anywhere else is an error

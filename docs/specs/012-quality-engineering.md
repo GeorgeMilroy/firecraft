@@ -1,0 +1,208 @@
+# 012 · Quality engineering
+
+| | |
+| --- | --- |
+| Status | Draft |
+| Version | 0.1 |
+| Last updated | 2026-12-19 |
+
+## 1. Purpose
+
+FireCraft holds production credentials and changes production data. A defect can cost a user their
+data, so quality is built into how every change is made, not inspected at the end. This document
+defines the gates each change passes, the test strategy, continuous integration, and what "done"
+means.
+
+## 2. Principles
+
+1. **Specs are the oracle.** A test proves a numbered requirement. A change with no requirement
+   behind it is either a spec change first or not needed.
+2. **Evidence, not assertion.** Every gate leaves a record in the pull request: what was checked,
+   how, and the result. "Looks fine" is not a result.
+3. **Real behavior over mocks.** Remote behavior is tested against the Firebase Local Emulator
+   Suite, and the differences between emulator and production are tracked.
+4. **Fast feedback, then deep checks.** Minutes for a pull request; hours for nightly fuzzing,
+   live-API and mutation runs.
+5. **Honest reporting.** A check that did not run is reported as not run. A test is never weakened
+   to make a check pass.
+6. **The same gates for everyone.** Gates may be carried out by people or by automated tools. Either
+   way the evidence is recorded, and the change is merged only after a review that is independent
+   of its author (QA-101).
+
+## 3. The gates at a glance
+
+| # | Gate | Question it answers | When | Blocks merge |
+| --- | --- | --- | --- | --- |
+| 1 | **Knowledge check** | Is everything we assume about the outside world actually true? | Before design; at review | Yes |
+| 2 | **Cross-PR analysis** | Does this change collide with, duplicate or silently depend on other work? | Before review; again before merge | Yes |
+| 3 | **Functional validation** | Does the real application do what the requirement says, including when things go wrong? | Before review | Yes |
+| 4 | **Security review** | Does this change keep every promise in the security spec? | Every PR; deep review on triggers | Yes |
+| 5 | **End-to-end testing** | Do whole user journeys work through the shipped interfaces against real services? | Every PR; every platform at release | Yes |
+| + | **Automated test suites** | Unit, property, contract, UI, accessibility, performance, fuzz, mutation, migration | Continuous integration and nightly | Yes, per section 9 |
+
+## 4. Gate 1: knowledge check
+
+A specification built on a wrong assumption produces correct code for the wrong behavior. The
+knowledge check makes assumptions explicit and verified. Its record is the
+[knowledge register](../research/knowledge-register.md).
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-010 | Every fact about an external system that a specification or change relies on (an endpoint, a limit, an error, a platform behavior, a library guarantee) MUST have an entry in the knowledge register with its status, a primary source where one exists, and the date checked. Code MUST rely only on entries whose status is Verified or Observed. A specification MAY cite an entry that is Inferred or Open; the entry then names the milestone by which it must be settled (QA-013). The pull request lists the entries it relies on. | M0 | R |
+| QA-011 | An entry with status Observed (true by experiment, not by documentation) MUST be guarded by an automated test that fails if the behavior changes, where a test can observe it. Where none can, as for a fact about a library's ecosystem or another project, the entry MUST be checked again at the start of each milestone that depends on it. | M0 | R, U |
+| QA-012 | `cargo xtask kc` MUST report entries that are Inferred, Open or older than 180 days, with the requirements that cite them. Continuous integration fails when a requirement due in a completed milestone (QA-037) cites an entry that is not Verified or Observed, or when an entry carries a status other than the five the register defines. | M0 | U |
+| QA-013 | At the start of each milestone, every open question marked "Knowledge check needed" in the specifications due in that milestone, and every Inferred or Open register entry that the milestone's requirements cite, MUST be resolved into a Verified or Observed entry before the requirements that depend on it are implemented. | M0 | R |
+| QA-014 | When implementation shows that a register entry is wrong, the entry MUST be corrected first and marked Contradicted with the date, and every specification citing it MUST be reviewed in the same pull request. | M0 | R |
+| QA-015 | Before starting a change, its author MUST record in the pull request: the specification sections read, the requirement IDs addressed, and the result of searching issues, pull requests and recent commits for the same work. | M0 | R |
+| QA-016 | A knowledge check by experiment MUST use synthetic data and no real credentials wherever the fact can be established without them, and MUST record the method so that it can be repeated. | M0 | R |
+
+## 5. Gate 2: cross-PR analysis
+
+Changes are reviewed one at a time but they land together. This gate looks sideways.
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-020 | Before review and again before merge, each pull request MUST be compared with every open pull request and every commit merged to `main` since its branch point, for: the same files or symbols; the same requirement IDs; the same commands, store schemas, tokens or translation keys; dependency changes; and behavior the other change relies on. The findings go in the pull request. | M0 | R |
+| QA-021 | `cargo xtask cross-pr` MUST do the mechanical part: list open pull requests that touch the same crates and files, detect collisions in the registries (QA-022), and print a report for the pull request. | M1 | U |
+| QA-022 | Identifiers that two changes could claim at once MUST be allocated where a collision shows up in Git instead of in production. Command IDs and store schema versions live in append-only registry files, `registries/commands.txt` and `registries/store-schemas.txt`, one identifier per line, checked against the merge base. Requirement IDs, register IDs and decision-record numbers are allocated in the documents themselves, where `cargo xtask specs` rejects duplicates (QA-036). | M0 | U |
+| QA-023 | When two open changes alter the same behavior, their order MUST be decided explicitly. The later one is rebased and its functional validation repeated. | M0 | R |
+| QA-024 | A pull request MUST be merged only when its checks have passed on the result of merging it with the current `main`. | M0 | U |
+| QA-025 | A change that departs from a decision record MUST come with a new decision record that supersedes it. | M0 | R |
+| QA-026 | At the end of each milestone an integration review MUST read the milestone's merged changes together, looking for what no single review could see: duplicated helpers, diverging patterns, dead code, inconsistent wording. Findings become issues. | M1 | R |
+
+## 6. Gate 3: functional validation, and traceability
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-030 | Every test MUST name the requirement IDs it proves, using the `covers` marker that the `testkit` crate provides. `cargo xtask trace` reads the markers, joins them with the test results and builds the matrix from requirement to tests to result. It fails when a requirement due in a completed milestone (QA-037) lacks a passing test of each kind its Verify column names. Requirements verified by review (R) or manual script (M) need an evidence record instead (QA-038). | M0 | U |
+| QA-031 | For each requirement a pull request implements, its author MUST show the behavior on the real application or CLI against the emulators: a command transcript, or for interface changes the snapshot images of the change in both themes. | M1 | R |
+| QA-032 | Functional validation MUST cover the failure paths the requirement implies: permission denied, offline, conflict, invalid input, cancellation, and a read-only or Production connection where the safety policy applies. | M1 | R, E |
+| QA-033 | Each acceptance scenario in a specification MUST exist as an end-to-end test that carries the scenario's name. | M1 | U |
+| QA-034 | Validation MUST run on a built artifact for at least one tier-1 platform per pull request, and on every tier-1 platform at each milestone's exit. | M1 | M |
+| QA-035 | Each milestone MUST end with an exploratory session against a written charter, on every tier-1 platform. Findings become issues before the milestone closes. | M1 | M |
+| QA-036 | `cargo xtask specs` MUST check the specifications themselves: unique and well-formed requirement IDs, a milestone and a Verify code on every requirement, working links between documents, and that every cited requirement, register entry and decision record exists. | M0 | U |
+| QA-037 | Which milestones are completed MUST be recorded in `docs/specs/milestones.toml`, changed only by the pull request that closes a milestone. The tools take "due" and "completed" from that file and from nowhere else. | M0 | U |
+| QA-038 | A requirement verified by review (R) or by manual script (M) MUST have a dated evidence record at `docs/evidence/<requirement ID>/<date>.md`, stating the version or commit examined, the method, the result and who carried it out. `cargo xtask trace` takes the newest record as the requirement's result. | M0 | U |
+
+## 7. Gate 4: security review
+
+The controls are defined in [Security and privacy](003-security-privacy.md). This gate is how they
+are kept.
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-040 | Every pull request MUST answer the security checklist in the pull request template. | M0 | R |
+| QA-041 | A change that meets a trigger in SEC-101 MUST receive a deep security review that is independent of its author in the sense of QA-101, recording the threats considered, the tests added, and whether the threat model needs updating. Changes that received this review without a second person are listed for the outside review of SEC-102. | M0 | R |
+| QA-042 | Continuous integration MUST run on every pull request: dependency advisories, licenses and sources (SEC-080); secret scanning (SEC-086); static analysis (SEC-088); and the tests that prove the egress allow list (SEC-020) and log redaction (SEC-040). | M0 | U |
+| QA-043 | Every fixed vulnerability MUST gain a regression test that fails without the fix. | M0 | R |
+| QA-044 | Before each release, the whole difference since the previous release MUST be reviewed against the threat model, and the result recorded in the release checklist. A release does not ship with an open high or critical finding. | M1 | R |
+| QA-045 | Fuzz targets for every parser of external input (SEC-061) MUST run nightly. A crash or hang is filed as a security issue. | M1 | P |
+| QA-046 | The end-to-end suite MUST fail if any request leaves for a host outside the allow list, as shown by the egress record that test builds write (SEC-090, QA-057). | M1 | E |
+
+## 8. Gate 5: end-to-end testing
+
+End-to-end tests drive the shipped interfaces (the CLI binary, the real interface, the web build)
+against real services running locally. They run on test builds, which differ from release builds
+only by the test-kit feature (QA-057); the packaged release artifacts are checked separately
+(QA-054).
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-050 | End-to-end tests MUST run against the Firebase Local Emulator Suite, started by the test harness with a `demo-` project ID and no real credential. The emulator version is pinned and changed by pull request. | M1 | E |
+| QA-051 | Every command MUST have at least one end-to-end test through the CLI binary. Every command that can have a `write` or `destructive` effect MUST also have a test that the safety policy stops it where it should. | M1 | E |
+| QA-052 | Every acceptance scenario that involves the interface MUST be driven through the real interface, real engine and emulators, headlessly, acting and asserting through the accessibility tree. | M2 | UI, E |
+| QA-053 | The web build MUST be smoke-tested on every pull request in a headless browser: it starts, logs no errors, keeps its Content Security Policy, connects to an emulator and runs the connection test. From the milestone that delivers each service, the smoke test also completes one read and one write for that service. A nightly canary MUST additionally probe every allow-listed Google host, including the token endpoint, with credential-free cross-origin preflight requests, guarding KC-003 and KC-014. | M1 | W |
+| QA-054 | Packaged artifacts MUST be smoke-tested on Windows and macOS: install or unpack, start with `--self-test`, which checks the renderer, the store, a keychain round trip and a loopback request, confirms that the test-kit feature is absent (ARC-091), and exits with status zero. | M1 | E |
+| QA-055 | End-to-end tests MUST be hermetic and safe to run in parallel: each uses its own project ID and leaves nothing behind. | M1 | E |
+| QA-056 | The emulator and its runtime are test tooling only. They MUST NOT become dependencies of the application (ARC-001). | M0 | R |
+| QA-057 | The `testkit` crate MUST provide stand-ins, on loopback, for the Google endpoints that no emulator offers: the token endpoint, project listing, and recorded error responses for permission, quota and disabled-API failures. A compile-time `testkit` feature of the HTTP adapter redirects those hosts to the stand-ins, writes an egress record of every request (method and host), and registers a no-op `write` command for testing the safety policy. Contract and end-to-end tests run on builds with this feature; release builds MUST NOT include it (ARC-091). Every recorded response cites the register entry it was taken from. | M1 | U, R |
+| QA-058 | The emulator harness of QA-050 MUST be proven in continuous integration on Windows and macOS during M0, by starting the pinned emulators, completing one request and stopping them, so that no feature work waits on it. | M0 | E |
+
+## 9. The rest of the test strategy
+
+| Layer | What it proves | Where it runs |
+| --- | --- | --- |
+| Unit | Logic in `model` to `engine`, using fakes; no network, no sleeping | Every PR |
+| Property | Invariants over generated inputs: codecs, paths, query validation, batching, backoff | Every PR |
+| Golden files | The exact bytes of requests and file formats | Every PR |
+| Contract | Each client method against the emulator: accepted, parsed, errors mapped | Every PR |
+| Live contract | The same contracts against a real test project, to catch emulator drift | Nightly |
+| Interface | Every screen and state through the accessibility tree, plus image snapshots | Every PR |
+| Accessibility | Names and roles, contrast, keyboard reachability | Every PR |
+| End-to-end | Whole journeys (section 8) | Every PR |
+| Web smoke | Section 8 | Every PR; canary nightly |
+| Benchmark | The budgets in ARC-060 to ARC-067 | `main`; before release |
+| Fuzz | Parsers of external input | Nightly |
+| Mutation | Whether the tests would notice a bug | Weekly |
+| Migration | Every released store version opens in the current build | Every PR |
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-060 | Unit tests MUST be deterministic: no network, no real clock, no sleeping, no shared state. They use the fakes of ARC-020. | M0 | U |
+| QA-061 | Property tests MUST cover at least, each from the milestone in which its subject is due: the encryption envelope, path parsing and formatting, and retry and backoff bounds (M1); Typed JSON round trips (JOB-040) and query validation against documented limits (M2); and batch sizing (JOB-031, M3). | M1 | P |
+| QA-062 | The serialized form of every request and file format MUST be pinned by golden files. A change to a golden file is called out in the pull request. | M2 | U |
+| QA-063 | Every client method MUST have a contract test covering success, pagination and each mapped error category: against the emulator for what the emulator can produce, and against the test kit's recorded responses (QA-057) for what it cannot, such as permission, quota and disabled-API errors. | M2 | C |
+| QA-064 | Once the owner provides a dedicated test project (OD-5), the contract tests MUST also run nightly against it, on `main` only, with credentials that never reach code from a fork. Until then, known differences between emulator and production are tracked in the knowledge register as risks. | Later | C |
+| QA-065 | Every screen and component state MUST have an interface test and image snapshots in both themes at the four widths of UX-046, at the default density. The component gallery (UX-082) covers both densities. A snapshot may change only with before-and-after images in the pull request. | M0 | UI |
+| QA-066 | Accessibility MUST be tested automatically on every screen: the tree walk of UX-120, the contrast test of UX-064, and a keyboard traversal that reaches every control and can leave every overlay. | M0 | UI |
+| QA-067 | Benchmarks for ARC-060 to ARC-067 MUST run on `main` on a fixed class of runner, and before each release on the reference machines. Exceeding a budget fails the run. A regression of more than 10% against the recorded baseline that stays within its budget raises a warning, which is answered in an issue. | M2 | B |
+| QA-068 | Mutation testing MUST run weekly on `model`, `auth`, `store` and the safety policy. Surviving mutants in the safety policy, the codecs or the cryptographic envelope MUST be triaged before the next release. | M2 | U |
+| QA-069 | Line coverage MUST be measured and reported. Layers L0 to L4 hold at least 85%; the safety policy, codecs, `auth` and the encryption envelope hold at least 95% of branches. A drop of more than one point needs a stated reason. Coverage is a floor, never the goal. | M1 | U |
+| QA-070 | A test that fails and then passes without a change is a defect. It MUST be quarantined within one working day in a visible list with an issue, and fixed or removed within 14 days. Checks MUST NOT be retried automatically to hide it. | M0 | R |
+| QA-071 | Test data MUST be synthetic: generated names, `example.com` addresses, keys created when the test runs (SEC-086). Real data and real credentials never enter the repository or continuous integration logs. | M0 | R, U |
+| QA-072 | A test MUST NOT be deleted, skipped, ignored or weakened to make a check pass. Removing a test is its own pull request that names the test and the reason. | M0 | R |
+| QA-073 | Commands and code samples in the documentation MUST be executed by tests, and links checked. | M7 | U |
+
+## 10. Continuous integration
+
+| Workflow | Runs on | Contains |
+| --- | --- | --- |
+| `pr` | Every pull request | Format, Clippy, layering, spec lint, trace, dependency and secret checks, unit, property, golden, contract, interface, accessibility, end-to-end, WebAssembly build and size, web smoke, migration |
+| `main` | Every merge | Everything in `pr`, plus coverage, benchmarks and packaged-artifact smoke tests |
+| `nightly` | Daily | Fuzzing, advisory audit, cross-origin canary, live contract (when available); mutation weekly |
+| `release` | A version tag | Build, sign, attest, package, publish, deploy the web build |
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-090 | The workflows above MUST exist and their `pr` checks MUST be required for merging. A check whose subject does not exist yet reports "not run" and does not fail. | M0 | R |
+| QA-091 | Pull-request checks MUST run on Windows and macOS and build for WebAssembly. Linux MAY be used as an additional fast lane. | M0 | U |
+| QA-092 | Required pull-request checks SHOULD finish within 20 minutes at the median. A sustained overrun is treated as a defect in the pipeline. | M1 | R |
+| QA-093 | `cargo xtask ci` MUST run the same required checks locally, so that a contributor can know the outcome before pushing. | M0 | U |
+| QA-094 | Workflows MUST follow SEC-083. A change to a workflow MUST be its own pull request and receive a deep security review (SEC-101). The pull requests that first create the workflows are merged before any check can be required; that exception is used once and recorded in them. | M0 | R |
+
+## 11. Pull requests and the definition of done
+
+A change is **done** when all of these are true:
+
+- it implements named requirements, and nothing else;
+- the five gates are recorded in the pull request as passed, or as not applicable with the reason
+  where a gate's tooling is not yet due;
+- the tests its requirements name exist, pass on every tier-1 platform, and appear in the trace matrix;
+- new user-visible actions are registered commands with a headless-parity row (ARC-034);
+- sizes, colors and text come from tokens and the translation layer (UX-062, ARC-070);
+- documentation, specifications and the changelog reflect the change;
+- it has passed a review independent of its author (QA-101).
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-100 | A pull request MUST meet the definition of done above before it is merged. | M0 | R |
+| QA-101 | Every pull request MUST be reviewed before it is merged by a reviewer independent of its author: a person, or an automated reviewer, that took no part in writing the change. The findings, and how each was resolved, are recorded in the pull request. A change to a specification or decision record MUST also be approved by the project owner. While the project has one maintainer, that maintainer's own changes are reviewed by an independent automated review, and this limit is stated among the remaining risks of [spec 003](003-security-privacy.md#13-risks-that-remain). | M0 | R |
+| QA-102 | Pull requests MUST be squash-merged. The title follows Conventional Commits and becomes the commit message. | M0 | U |
+| QA-103 | A change the user can notice MUST add an entry to `CHANGELOG.md`. | M0 | R |
+| QA-104 | Commits and pull requests MUST NOT contain generated attribution trailers. Authorship is the committer's. | M0 | R |
+
+## 12. Release gates
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| QA-110 | A release MUST NOT be published unless: the trace matrix is complete for its milestone; all `main` and `nightly` checks are green; the pre-release security review (QA-044) is recorded with no open high or critical finding; the manual release checklist (REL-042) has been run on every tier-1 platform; and the performance budgets due by that milestone hold. | M1 | M, R |
+| QA-111 | From 1.0, a release MUST additionally have signed artifacts (SEC-085), the screen-reader script (UX-131), and the third-party license bundle. | M7 | M |
+| QA-112 | A release found to be harmful MUST be withdrawn: marked as such on the release page, replaced on the web deployment by the last good release, and followed by an advisory when the cause is a vulnerability. | M1 | R |
+
+## 13. Open questions
+
+| # | Question | Needed by |
+| --- | --- | --- |
+| QQ-1 | OD-5: will the owner provide a dedicated Firebase test project for QA-064? | After M2 |
+| QQ-2 | Which headless browser driver keeps the web smoke test in Rust (ARC-001 applies to the application, not strictly to test tooling)? | M0 |
+| QQ-3 | Are the coverage floors in QA-069 right once real code exists? Review at the end of M2. | M2 |

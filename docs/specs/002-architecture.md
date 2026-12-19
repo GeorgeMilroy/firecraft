@@ -1,0 +1,356 @@
+# 002 · Architecture
+
+| | |
+| --- | --- |
+| Status | Draft |
+| Version | 0.1 |
+| Last updated | 2026-12-19 |
+
+## 1. Purpose
+
+This document fixes the technical shape of FireCraft: the stack, how the code is divided, how the
+interface talks to the logic, where desktop and web differ, and the budgets the result must meet.
+Decisions are justified in the [decision records](../decisions/README.md); this document states the
+outcome as requirements.
+
+## 2. Constraints
+
+These come from the [product spec](001-product.md) and are not open for trade-off inside this
+document.
+
+- One Rust codebase produces the Windows app, the macOS app and the web app.
+- No server of ours exists. The browser build calls Google's APIs directly.
+- Everything saved stays on the device and is encrypted.
+- The interface is responsive, themed, accessible and fast with large data sets.
+- Every operation is available headlessly, so it can be tested and automated.
+
+## 3. Technology choices
+
+| Concern | Choice | Decision |
+| --- | --- | --- |
+| Language | Rust, edition 2024, latest stable toolchain (1.100 at the time of writing), `unsafe` forbidden | [ADR-0001](../decisions/0001-pure-rust-egui.md) |
+| Interface | [egui](https://github.com/emilk/egui) with `eframe`; rendering through `wgpu` (Direct3D 12 or Vulkan on Windows, Metal on macOS, WebGPU with WebGL2 fallback on the web) | ADR-0001 |
+| Tabs and split views | `egui_tiles` | ADR-0001 |
+| Accessibility bridge | AccessKit, through `eframe` | ADR-0001 |
+| Project blueprint | Layered workspace, command registry and design-token discipline modeled on Craft Anything; independent code | [ADR-0002](../decisions/0002-craft-anything-blueprint.md) |
+| Code structure | Layered crates with ports and adapters; one command registry behind GUI and CLI | [ADR-0003](../decisions/0003-layered-workspace-command-registry.md) |
+| Remote APIs | REST with JSON over HTTPS for everything it can do; gRPC only where REST cannot (Firestore live updates, desktop, after 1.0) | [ADR-0004](../decisions/0004-rest-first-transport.md) |
+| HTTP and TLS | `reqwest` with `rustls` on desktop; the browser's `fetch` on the web | ADR-0004 |
+| Async runtime | `tokio` on desktop; the browser event loop on the web | ADR-0003 |
+| Credential protection | On desktop, a device-bound key in the OS keychain that encrypts everything saved; on the web, keys that script cannot read, with saved credentials under a passphrase | [ADR-0005](../decisions/0005-credential-and-data-protection.md) |
+| Local database | `redb` on desktop; IndexedDB on the web; one storage port in front of both | [ADR-0006](../decisions/0006-local-store.md) |
+| Serialization | `serde`, `serde_json`; JSON Schema for command parameters through `schemars` | ADR-0003 |
+| Web build | `trunk`, producing static files with no handwritten JavaScript | ADR-0001 |
+| Desktop packaging | Windows installer and portable archive; macOS universal disk image | [Delivery](013-delivery.md) |
+
+Library versions current when this was written are in the
+[knowledge register, KC-080](../research/knowledge-register.md#rust-ecosystem). The lockfile pins
+the exact versions.
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-001 | The application MUST be written in Rust only. The repository MUST NOT contain handwritten JavaScript or TypeScript, and the app MUST NOT embed a webview or a JavaScript runtime it depends on to function. The generated WebAssembly glue and a static `index.html` are the only web files. | M0 | R, U |
+| ARC-002 | `unsafe` code MUST be forbidden workspace-wide by lint. An exception requires a decision record naming the single module allowed to contain it. | M0 | U |
+| ARC-003 | The workspace MUST build with the latest stable Rust toolchain, declared as `rust-version`. Raising it is a pull request of its own. | M0 | U |
+| ARC-004 | Non-test code MUST NOT panic on any input from a file, the network, the clipboard or the local store. Lints MUST deny `unwrap`, `expect`, `panic!`, unchecked indexing and unchecked arithmetic on such paths outside tests. | M0 | U, P |
+| ARC-005 | Every dependency MUST come from crates.io at a released version, carry a license on the allow list, and be justified in the pull request that adds it. Git dependencies and vendored forks require a decision record. | M0 | U, R |
+
+## 4. Workspace and layering
+
+```text
+crates/
+  model             L0  Data types and pure logic. No I/O, no async, no clock.
+  ports             L1  Traits for everything outside the process, plus in-memory fakes.
+  auth              L2  Turns a credential into access tokens.
+  clients           L2  Typed REST clients: Firestore, Identity Toolkit, Realtime Database,
+                        Cloud Storage, project discovery, emulator hub.
+  store             L3  Local persistence: encryption envelope, record schemas, migrations.
+  engine            L4  Session, connections, command registry, safety policy, jobs,
+                        activity log and undo, cost meter.
+  ui                L5  The egui interface: tokens, components, screens, shell.
+  platform-native   A   Desktop adapters: HTTP, keychain, redb, files, dialogs, processes.
+  platform-web      A   Browser adapters: fetch, WebCrypto, IndexedDB, file pickers.
+  testkit           T   Emulator harness, fixtures, UI test harness.
+apps/
+  firecraft             Desktop app: wires platform-native + engine + ui.
+  firecraft-web         Browser app: wires platform-web + engine + ui.
+  firecraft-cli         Headless CLI: wires platform-native + engine.
+xtask/                  Project automation: ci, fmt, layers, secrets, wasm, trace, e2e, dist.
+```
+
+Crates are published under the names `firecraft-<directory>`.
+
+```mermaid
+flowchart TD
+    subgraph Apps["apps (composition roots)"]
+        D[firecraft<br/>desktop]
+        W[firecraft-web<br/>browser]
+        C[firecraft-cli<br/>headless]
+    end
+    UI[ui · L5]
+    E[engine · L4]
+    S[store · L3]
+    AU[auth · L2]
+    CL[clients · L2]
+    P[ports · L1]
+    M[model · L0]
+    PN[platform-native · adapter]
+    PW[platform-web · adapter]
+
+    D --> UI
+    W --> UI
+    D --> PN
+    C --> PN
+    W --> PW
+    C --> E
+    UI --> E
+    E --> S
+    E --> AU
+    E --> CL
+    S --> P
+    AU --> P
+    CL --> P
+    P --> M
+    PN -.implements.-> P
+    PW -.implements.-> P
+```
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-010 | A crate MUST depend only on crates in lower layers. Adapters depend only on `model` and `ports`. Only apps depend on adapters. `cargo xtask layers` MUST enforce this and run in continuous integration. | M0 | U |
+| ARC-011 | Crates other than `ui` MUST NOT depend on `egui`, `eframe`, `egui_tiles` or any other interface library. | M0 | U |
+| ARC-012 | Crates in layers L0 to L5 MUST compile for `wasm32-unknown-unknown`. `cargo xtask wasm` MUST check this in continuous integration. | M0 | U |
+| ARC-013 | Code that differs between desktop and web MUST live in an adapter behind a port. Layers L0 to L4 MUST NOT contain `cfg(target_arch)` branches except for the `Send` bound described in ARC-041. | M0 | U, R |
+| ARC-014 | `model` MUST have no dependency that performs I/O, reads the clock or generates randomness. Time and randomness reach it as values. | M0 | U |
+
+## 5. Ports and adapters
+
+A port is a trait in `ports`. Layers L2 to L4 see the outside world only through ports, which is
+what lets the same engine run on desktop, on the web and under test with fakes.
+
+| Port | Responsibility | Desktop adapter | Web adapter |
+| --- | --- | --- | --- |
+| `HttpClient` | Send a request, receive a response or a byte stream; enforces the egress allow list | `reqwest` + `rustls` | `fetch` |
+| `KeyProtector` | Create and hold the device's keys; seal and open a record for a record family, and compute keyed hashes, without handing key bytes to callers | Key in the OS keychain; family keys derived in memory | WebCrypto keys that script cannot read |
+| `Signer` | Import a service account private key, return a sealed form that can be stored and loaded again, and sign assertions, without exposing the key to callers | Pure-Rust RSA | WebCrypto `sign` |
+| `KvStore` | Ordered key-value storage with atomic write batches and range scans | `redb` | IndexedDB |
+| `Clock` | Current time; monotonic time | System clock | `performance.now`, `Date` |
+| `Random` | Cryptographically secure random bytes | OS generator | `crypto.getRandomValues` |
+| `FileSource` / `FileSink` | Streamed reading and writing of user-chosen files | Filesystem | File and File System Access APIs |
+| `FilePicker` | Ask the user to choose files or a save location | Native dialogs | Browser pickers |
+| `Opener` | Open a URL in the system browser | OS shell | New tab |
+| `Process` | Run an allow-listed external program (`gcloud`) and capture its output | Child process | Not available |
+| `LocalListener` | Receive a loopback OAuth redirect | Loopback TCP | Not available |
+| `Spawner` | Start a background task; yield so that input and rendering can run | `tokio` | Browser task queue (tasks, not microtasks, which would not let the page render) |
+| `InstanceLock` | Ensure one writer to the store | File lock | Web Locks API |
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-020 | Every port MUST have an in-memory fake in `ports` suitable for deterministic tests, including injectable failures and a controllable clock. | M0 | U |
+| ARC-021 | The `HttpClient` port MUST be the only way any crate performs network I/O. | M0 | U, R |
+| ARC-022 | A capability absent on a platform MUST be reported by its adapter as *unsupported* with a reason, never as an empty success. The engine exposes the set of capabilities so the interface can hide or explain features (PRD-003). | M0 | U, UI |
+| ARC-023 | Key material MUST be held only inside the `KeyProtector` and `Signer` adapters. The `store` crate passes plaintext and associated data to `KeyProtector` and stores what comes back; it never sees key bytes on any platform (CON-012, LOC-014). | M1 | U, R |
+| ARC-024 | A `KvStore` transaction MUST be a batch of writes and deletes prepared beforehand. No port method may read, wait for other work and then write inside one transaction, because the browser's store ends a transaction as soon as it is idle (KC-089). Sequences that need read-modify-write are serialized by the engine under the instance lock. | M1 | U, W |
+
+## 6. The engine: commands, events, jobs
+
+Everything the user can do is a **command**: a named operation with typed parameters, registered
+once in the engine and invoked the same way by the GUI, the CLI and tests.
+
+```text
+CommandSpec
+  id            "firestore.documents.query"        stable; <service>.<nouns>.<verb>
+  title         translation key
+  summary       translation key
+  params        Rust type → JSON Schema
+  result        Rust type → JSON Schema
+  effect        local | read | write | destructive  the strongest effect any invocation can have
+  scope         app | connection | resource
+  runs_as       call | job                          a job reports progress, can be cancelled and resumed
+  undo          none | inverse | snapshot           how the activity log can reverse it
+  confirm       none | required                     for a local command that deletes saved data
+  estimate      optional: predicts items and bytes touched, for previews and cost
+```
+
+Command IDs are lowercase, dot-separated, with a plural noun and words inside a segment joined by
+an underscore: `auth.users.revoke_sessions`. Commands that belong to no service omit the first
+segment: `connections.add_emulator`.
+
+**Effects** are defined once, here, and used by the safety policy:
+
+| Effect | Meaning |
+| --- | --- |
+| `local` | Touches only the local store or the interface. No request to a project. |
+| `read` | Reads remote data. Changes nothing remotely. |
+| `write` | Adds items, fields or values, or changes the values the user named. Nothing is removed and nothing else changes. |
+| `destructive` | Removes something: deletes an item, a field or a subtree; makes it unreachable at its previous address (move, rename of an item or a field); or replaces existing content from another source (overwrite or merge on import, copy, transfer or upload). |
+
+A command declares the strongest effect it can have. For a given invocation the engine computes
+the actual effect from the parameters, which may be weaker: an import with "skip existing" is a
+`write`; the same import with "overwrite" or "merge" is `destructive`. An edit that removes a field
+is `destructive`; one that only changes values is a `write`. An undo has the effect of the requests
+it issues: undoing a creation deletes, so it is `destructive`. The safety policy acts on the
+invocation's actual effect.
+
+The safety policy protects remote data, so `local` commands are outside it. A local command that
+deletes saved data (removing a connection, clearing a record family, erasing everything) declares
+`confirm: required` instead: the interface asks first, and the CLI needs an explicit flag.
+
+```mermaid
+sequenceDiagram
+    participant V as Interface or CLI
+    participant E as Engine
+    participant P as Safety policy
+    participant L as Activity log
+    participant R as Remote API
+
+    V->>E: invoke(command id, params)
+    E->>P: check(effect, connection, estimate)
+    alt needs confirmation
+        P-->>V: confirmation required (what, how many, where)
+        V->>E: confirm(token)
+    end
+    E->>L: begin entry (before-images when undoable)
+    E->>R: request(s) with preconditions
+    R-->>E: response(s)
+    E->>L: complete entry (outcome, after-state)
+    E-->>V: events: started, progress, partial results, finished or failed
+```
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-030 | Every operation that reads or changes remote data or the local store MUST be a registered command. The interface MUST NOT call clients, the store or adapters directly. Actions that only change what is shown (switching a view, resizing, sorting loaded rows, copying to the clipboard) are interface-only and need no command. | M1 | U, R |
+| ARC-031 | Command IDs MUST be stable. Renaming or removing one is a breaking change that needs a changelog entry and, after 1.0, a deprecation period of one minor release. | M1 | U |
+| ARC-032 | Each command MUST declare its effect as defined above, and the effect computed for an invocation MUST be at least as strong as what that invocation does. Tests MUST fail if a `read` invocation issues a mutating request, or a `write` invocation issues a delete or an overwrite. | M1 | U, C |
+| ARC-033 | The engine MUST run every invocation whose effect is `write` or `destructive` through the safety policy ([spec 003, section 7](003-security-privacy.md#7-protecting-the-users-data-from-mistakes)) before any request is sent. No caller can bypass it. The gate exists from M1 with the read-only rule (SEC-050), proven with a write command that only test builds register (QA-057); the other rules join it in the milestones spec 003 gives them. | M1 | U, E |
+| ARC-034 | Every action the interface can trigger MUST be a variant of one action enumeration in the `ui` crate. A headless-parity table in the test suite MUST map every variant to either the command that performs it or the mark "interface-only" with the reason. A variant without a row MUST fail the build. | M1 | U |
+| ARC-035 | The CLI MUST be able to list commands with their schemas and invoke any command by ID with JSON parameters, returning JSON results and a non-zero exit code on failure. | M0 | E |
+| ARC-036 | Commands MUST deliver results as a stream of events (started, progress, partial result, finished, failed, cancelled). The interface renders partial results as they arrive. | M0 | U |
+| ARC-037 | Every command that performs network I/O MUST be cancellable, and cancellation MUST stop further requests within one second. | M1 | U |
+| ARC-038 | A command that runs as a job MUST record checkpoints in the store so that it can resume after cancellation, failure or restart, as specified in [Data jobs](011-data-jobs.md). | M3 | E |
+
+## 7. Concurrency
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-040 | The interface thread MUST NOT block on I/O, locks held across I/O, or computation longer than 4 ms. Such work runs in engine tasks and reports back through events (ARC-036). An instrumented test asserts the frame time of the shell under a slow command. | M0 | U, R |
+| ARC-041 | Engine code MUST be written once for both targets. Futures are `Send` on desktop and need not be on the web; this difference is expressed by a single shared marker trait, not by duplicated code. | M0 | U |
+| ARC-042 | On the web, where there is one thread, CPU-bound work (parsing, encoding, diffing) MUST yield through the `Spawner` port at least every 8 ms. Deriving a key from a passphrase is exempt: it runs only when the user submits the passphrase and shows a progress state while it runs. | M3 | B, W |
+| ARC-043 | The interface MUST repaint only in response to input, an engine event or an animation in progress. It MUST NOT repaint continuously while idle: a test counts the repaints over a period with no input and expects none. | M0 | U |
+| ARC-044 | Concurrent requests to one remote service MUST be bounded per connection (default 8, configurable) and MUST back off on rate-limit responses as in ARC-052. | M2 | U |
+| ARC-045 | Two instances MUST NOT write to the local store at the same time (`InstanceLock`). On desktop a second launch of the app focuses the first, and a CLI command fails at once with a message that the app is running and holds the store. On the web a second tab offers to take over. An instance that does not hold the lock MUST refuse `write` and `destructive` commands and every change to saved data, MUST pause its jobs so that the holder can resume them, and MUST say why. | M1 | E, W |
+
+## 8. Platform capability matrix
+
+The same features ship everywhere unless this table says otherwise. Each row with a difference has
+a technical cause.
+
+| Capability | Desktop | Web | Cause of the difference |
+| --- | --- | --- | --- |
+| Start with no network | Yes | Only if the page is already loaded | The web build has no service worker, which would need handwritten JavaScript (ARC-001) |
+| Connect with a service account key | Yes | Yes | |
+| Connect with the `gcloud` sign-in | Yes | No | A browser cannot read local credential files or run programs |
+| Connect with a pasted access token | Yes | Yes | |
+| Save credentials on the device | Yes | Only under a passphrase (SEC-078); otherwise for the session | The browser has no secret store bound to the user; keys kept by a page live in the same profile as its data |
+| Connect to emulators | Yes | Loopback only | Browsers restrict calls from a secure page to plain-HTTP hosts other than loopback (KC-022), and the page's security policy is fixed when it is built (SEC-070) |
+| Use the CLI while the app is open | No | Not applicable | One instance holds the store (ARC-045) |
+| Find running emulators automatically | Hub probe and locator file | Hub probe on the default port | A browser cannot read the temporary directory (KC-019) |
+| One-click Google sign-in (Later) | Refreshable session | About one hour, then re-consent | Browsers without a backend get no refresh token (KC-005) |
+| Vault | Key in the OS keychain | Browser keys that script cannot read | No OS keychain in the browser |
+| Local store durability | Durable | Durable only if the browser grants persistent storage | Browsers may evict site data under storage pressure |
+| Import from files | Any size, streamed | Any size, streamed | |
+| Export to files | Any size, streamed | Streamed where the File System Access API exists; otherwise built in memory with a size limit | API availability differs by browser |
+| Download a Storage folder | Yes | Only where the browser offers directory access | API availability differs by browser |
+| Resumable Storage upload | Yes | Only once KC-015 is confirmed; otherwise single-request uploads | A response header must be readable cross-origin |
+| Conditional Realtime Database writes | Yes | Only once KC-015 is confirmed; otherwise an explicit unconditional write | A response header must be readable cross-origin |
+| Open a file in the system's default app | Yes | No | A page cannot launch local applications |
+| Background jobs | Run while the app is open | Run while the tab is open; background tabs are slowed by the browser | Browser scheduling |
+| Firestore live updates (Later) | Yes, gRPC | Polling | No documented browser transport (KC-032) |
+| Realtime Database live updates | Yes | Yes | Server-sent events work with `fetch` |
+| Command-line interface | Yes | No | |
+| Native menus, file drag-out, multiple windows (Later) | Yes | Browser tabs | |
+| Update notification | Optional release check | Not needed; shows the served build | |
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-046 | This matrix MUST be kept true. A test MUST compare the capabilities each adapter reports with a checked-in copy of the matrix, so that a difference cannot appear or disappear silently. | M1 | U |
+
+## 9. Errors and retries
+
+Every failure reaches the user as one error type with a category, a message in plain language, the
+technical detail for diagnostics, and what to do next.
+
+| Category | Typical cause | Retried automatically | What the user sees |
+| --- | --- | --- | --- |
+| `Auth` | Credential missing, expired, revoked | Once, after refreshing the token | What to re-connect and how |
+| `Permission` | The credential lacks an IAM permission | No | The permission or role that is missing, when the API names it |
+| `NotFound` | The resource does not exist (any more) | No | What was looked for |
+| `Conflict` | A precondition failed: the data changed since it was read | No | That it changed, with the option to reload and compare |
+| `Quota` | Rate limit or quota exceeded | Yes, with backoff | That FireCraft is waiting, and why |
+| `Network` | Offline, DNS, TLS, timeout | Yes, for idempotent requests | That the network is the problem |
+| `InvalidInput` | A value breaks a documented limit or rule | No | Which value and which rule, before anything is sent where possible |
+| `Unsupported` | The platform, edition or emulator cannot do this | No | Why, and what would work instead |
+| `Cancelled` | The user stopped it | No | What was and was not done |
+| `Internal` | A bug | No | An apology, a diagnostics bundle to copy, and a link to report it |
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-050 | Every error shown to the user MUST carry a category from this table, a translated message, and a next step. Raw API payloads appear only in an expandable detail section, after redaction. | M1 | U, UI |
+| ARC-051 | Google API error responses MUST be mapped to categories by their documented status, not by matching message text. | M1 | U |
+| ARC-052 | Retries MUST use exponential backoff with jitter, honor `Retry-After`, be capped in attempts (default 5) and total time, and be visible to the user while waiting. | M2 | U |
+| ARC-053 | A request that is not idempotent MUST NOT be retried automatically unless it carries a precondition or identifier that makes a repeat safe. | M2 | U, C |
+| ARC-054 | Limits documented by the remote service (sizes, counts, name rules) MUST be validated locally before sending, using the values in the knowledge register. | M2 | U |
+
+## 10. Performance budgets
+
+Budgets are measured on the reference machines (a 2019 four-core laptop with integrated graphics
+for desktop; current Chrome on the same machine for the web) before each release, and tracked by
+benchmarks in continuous integration as an early warning (QA-067). They are initial targets, to be
+confirmed or revised with measurements at the end of M2.
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-060 | Cold start to an interactive window MUST take at most 1.5 s on desktop. On the web, start after the files are cached MUST take at most 3 s. | M7 | B |
+| ARC-061 | Scrolling a table of 100,000 loaded rows and 30 columns MUST hold a frame time of at most 16.7 ms at the 95th percentile and 33 ms at the 99th. Tables, trees and lists render only what is visible. | M2 | B |
+| ARC-062 | With no input and no activity the app MUST NOT repaint, so that rendering uses no CPU while idle (ARC-043). | M0 | U |
+| ARC-063 | With 100,000 documents of 1 KiB loaded, desktop memory use MUST stay under 300 MiB. | M2 | B |
+| ARC-064 | Any user action MUST produce visible feedback within 100 ms. Work that continues shows progress. | M2 | UI, M |
+| ARC-065 | The WebAssembly module MUST be at most 16 MiB uncompressed and 5 MiB with Brotli compression. The build fails beyond 24 MiB uncompressed. | M0 | U |
+| ARC-066 | Imports, exports and transfers MUST use memory that does not grow with the size of the data set: at most 64 MiB above the idle baseline on desktop. | M3 | B |
+| ARC-067 | The desktop installer MUST be at most 40 MiB. | M7 | U |
+
+## 11. Internationalization
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-070 | Every user-facing string MUST be looked up through the translation layer using its English text as the key. A test MUST fail on a hard-coded string in the `ui` crate. | M0 | U |
+| ARC-071 | Messages with variable parts MUST use named placeholders and plural rules, never string concatenation. | M0 | U |
+| ARC-072 | Dates, times and numbers MUST be formatted through one module that honors the user's settings (time zone, 12- or 24-hour clock, digit grouping). Data values are shown exactly; only their presentation is localized. | M2 | U |
+| ARC-073 | Layout MUST tolerate strings 40% longer than English without clipping. Right-to-left layout is out of scope for 1.0 but MUST NOT be precluded by hard-coded directions in components. | M7 | UI |
+| ARC-074 | The translation mechanism (library, catalog format, plural rules) MUST be chosen by a decision record before the first screen is built. The test of ARC-070 MUST flag every string literal that non-test code in the `ui` crate passes to an interface text API outside the translation call. | M0 | R, U |
+
+## 12. Diagnostics and logging
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-080 | The app MUST keep a local, size-capped, rotating log (default 5 files of 2 MiB) on desktop and an in-memory ring buffer on the web. Logs never leave the device unless the user copies them. | M0 | U |
+| ARC-081 | Logging MUST go through one facility that redacts secrets and data values by construction, as required by [SEC-040 to SEC-043](003-security-privacy.md). | M0 | U |
+| ARC-082 | **Settings → About → Copy diagnostics** MUST produce a redacted text bundle: version, build hash, platform, renderer, capabilities, recent errors by category. It contains no project IDs, paths, document data or credentials. | M1 | U, UI |
+| ARC-083 | The app and CLI MUST report their version, commit hash and build date, through the `app.info` command. | M0 | U |
+
+## 13. Configuration
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| ARC-090 | All user settings MUST live in the local store ([spec 004](004-local-data.md)) and be editable in the interface. No setting may require editing a file. Before the store exists (M0), settings last for the session. | M1 | UI |
+| ARC-091 | Features under development MUST be controlled by compile-time feature flags that are off in release builds, never by hidden runtime switches. The test kit's endpoint redirection and egress record (QA-057) are such a feature: release builds MUST NOT include it, and the self-test of packaged artifacts (QA-054) fails if it is present. | M0 | R |
+| ARC-092 | Every default that affects safety, cost or privacy MUST be listed in one table in the user guide, with how to change it. | M7 | R |
+
+## 14. Open questions
+
+| # | Question | Needed by |
+| --- | --- | --- |
+| ARQ-1 | Which pure-Rust RSA signer on desktop (KC-082)? | M1 |
+| ARQ-2 | Are the web bundle budgets in ARC-065 realistic (KC-085)? Measure with the M0 shell. | M0 |
+| ARQ-3 | Does `egui_tiles` meet the tab and split requirements of spec 006, or is a small in-house layout needed (KC-081)? | M0 |
+| ARQ-4 | Which translation mechanism (ARC-074): an existing localization library, or a small macro with standard plural rules? | M0 |

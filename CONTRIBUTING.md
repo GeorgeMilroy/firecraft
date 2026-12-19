@@ -58,6 +58,25 @@ adds `!` after the type and a `BREAKING CHANGE:` footer.
 - **Report honestly.** Say which checks ran and which did not. Never describe a check that did not
   run as passed.
 
+## Property tests
+
+A property test lives in a `properties` module of the crate it tests, compiled only for tests. It
+uses the generator library only through `firecraft_testkit::property` and takes its configuration
+only from `property::config(cases)`: a fixed seed, no stored failure files and a bounded number of
+shrink steps, so the same commit runs the same cases and a failure prints its minimal input
+(QA-074).
+
+- State a rule that is written independently of the code under test: a reference implementation, a
+  list restated from the specification, or the behavior of a trusted library. That the code
+  returns is not a rule.
+- Make the generator favor the inputs that matter (delimiters, format characters, edge values, real
+  host names and language tags with a twist), and show with a plain test that it reaches every
+  outcome.
+- Show that the property can fail: break the code it guards, see the minimal input, restore.
+- Fix a defect the property finds and pin it with a named unit test of the minimal input.
+- Choose the number of cases so that all properties together stay under about 20 seconds. For a
+  deeper run on your machine set `PROPTEST_CASES`; continuous integration sets nothing.
+
 ## Local checks
 
 Run the required checks before asking for review. `cargo xtask ci` runs every check that the `pr`

@@ -44,6 +44,22 @@ All notable changes to FireCraft are recorded here. The format follows
   against its budget and checks that no path of the build machine is left in a release file.
 - Web smoke tests that drive a real browser against the release build, and end-to-end tests
   against the Firebase emulators as part of `cargo xtask ci`.
+- The application shell: top bar, rail, navigator, workspace, inspector and status bar, laid out
+  for four window widths from a phone-sized window to an ultrawide one, with side regions that
+  resize, collapse by shortcut or button, and keep their size and state per width class.
+- Settings, one searchable screen: theme, density, interface scale and motion, each with its
+  default and a reset. About: version, build, the licenses of FireCraft, its fonts and every Rust
+  library it contains, the trademark notice, and what this platform cannot do, with the reason.
+- `cargo xtask licenses`, which keeps the list of bundled Rust libraries current.
+- Property tests showing that no input from a command line, a file, the network or the
+  environment makes the code panic.
+
+### Fixed
+
+- The log file starts a new line after a line that a crash or a full disk left incomplete, so
+  every entry stays one whole line.
+- `firecraft-cli` reads a map key as an integer only when it is written as JSON writes an integer:
+  `"01"`, `"-0"` and `"+1"` are refused, as other JSON tools refuse them.
 
 ### Security
 

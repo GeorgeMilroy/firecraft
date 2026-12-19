@@ -60,6 +60,12 @@ without being cramped, and unmistakably fast.
 | **Inspector** | Details of the current selection |
 | **Status bar** | Environment, read-only lock, session cost meter, job summary, network state |
 
+Each region shows only what exists at a stage, and never a control that does nothing. In M0 the top
+bar holds the app menu, the product name and the buttons that show or hide the navigator and the
+inspector; the rail holds Home, which is the start screen, and Settings; the navigator and the
+inspector say that there is nothing to show yet; and the status bar says that there is no
+connection.
+
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | UX-001 | The shell MUST consist of the regions above. Service screens place their content in the navigator, workspace and inspector; they do not create window chrome of their own. | M0 | UI |
@@ -410,9 +416,9 @@ bound (UX-350).
 | UX-161 | A result that is incomplete (a page of a larger set, a limit reached, a partial failure) MUST say so where the result is shown, with the numbers. | M2 | UI |
 | UX-162 | A confirmation for a risky action MUST state the action, the target connection and its environment tag, and the number of items affected. Its confirm button names the action ("Delete 12 documents"), never "OK". The safe choice has initial focus. | M2 | UI |
 | UX-163 | After a change to remote data, a toast MUST report what changed and offer Undo when the change is undoable. | M2 | UI |
-| UX-164 | Settings MUST be one searchable screen with sections for Appearance, Behavior, Safety, Privacy, Data and About, and MUST show for each setting its default and a reset. | M0 | UI |
+| UX-164 | Settings MUST be one searchable screen with sections for Appearance, Behavior, Safety, Privacy, Data and About, and MUST show for each setting its default and a reset. A section that has no setting yet says so in a sentence and shows no placeholder control. About is the last section and is also reachable from the app menu. | M0 | UI |
 | UX-165 | First run MUST: follow the system theme; show the privacy statement (SEC-093) with the optional release check off; and lead to adding a first connection, with the emulator presented as the risk-free way to try the app. | M1 | UI |
-| UX-166 | The About screen MUST show version, build hash, licenses of FireCraft and of every bundled third-party component, and the trademark notice (PRD-041). | M0 | UI |
+| UX-166 | The About screen MUST show version, build hash, licenses of FireCraft and of every bundled third-party component, and the trademark notice (PRD-041). The build hash is the commit recorded when the app was compiled; a build without one is shown as a development build. The Rust libraries are listed by name, version and license from `crates/ui/assets/rust-libraries.tsv`, which `cargo xtask licenses --write` generates from the dependency graph of the shipped apps on every target they are built for, and which `cargo xtask ci` refuses when it is stale. The full license texts come with every release as the third-party license bundle (spec 013 section 4). | M0 | UI |
 | UX-353 | The user MUST be able to set where toasts appear (any corner), how long they stay (within UX-130's minimum for toasts that offer Undo), and whether toasts for successful actions appear at all. Errors and warnings always appear. | M2 | UI |
 | UX-354 | A **notification center** in the top bar MUST list this session's toasts, job outcomes, errors and warnings with their time, show an unread count, and open each entry's source (job, activity entry, view). It is kept in memory and cleared on exit. | M3 | UI |
 | UX-355 | After an update, the app MUST show once the release notes of the new version, bundled in the build, and Help MUST show them at any time. Nothing is fetched (PRD-004). | M13 | UI, U |

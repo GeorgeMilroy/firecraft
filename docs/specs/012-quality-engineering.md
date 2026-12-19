@@ -124,7 +124,7 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 | Layer | What it proves | Where it runs |
 | --- | --- | --- |
 | Unit | Logic in `model` to `engine`, using fakes; no network, no sleeping | Every PR |
-| Property | Invariants over generated inputs: codecs, paths, query validation, batching, backoff | Every PR |
+| Property | Invariants over generated inputs: codecs, paths, query validation, batching, backoff, and that no outside input makes the code panic (ARC-004). Each states a rule written independently of the code it tests, and the same commit runs the same cases (QA-074) | Every PR |
 | Golden files | The exact bytes of requests and file formats | Every PR |
 | Contract | Each client method against the emulator: accepted, parsed, errors mapped | Every PR |
 | Live contract | The same contracts against a real test project, to catch emulator drift | Nightly |
@@ -153,6 +153,7 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 | QA-071 | Test data MUST be synthetic: generated names, `example.com` addresses, keys created when the test runs (SEC-086). Real data and real credentials never enter the repository or continuous integration logs. | M0 | R, U |
 | QA-072 | A test MUST NOT be deleted, skipped, ignored or weakened to make a check pass. Removing a test is its own pull request that names the test and the reason. | M0 | R |
 | QA-073 | Commands and code samples in the documentation MUST be executed by tests, and links checked. | M13 | U |
+| QA-074 | Property tests MUST take their configuration from the test kit alone, which fixes the seed, stores no failure files and bounds shrinking, so that the same commit runs the same cases and a failure prints its minimal input. A defect that a property finds MUST be pinned by a named unit test of that input (QA-043). | M0 | U |
 
 ## 10. Continuous integration
 

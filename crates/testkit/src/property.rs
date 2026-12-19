@@ -551,7 +551,7 @@ mod tests {
     /// The same configuration gives the same cases, run after run: the seed is fixed.
     #[test]
     fn the_configuration_generates_the_same_cases_every_time() {
-        covers!("QA-030");
+        covers!("QA-030", "QA-074");
         let draw = || {
             let mut runner = TestRunner::new(config(1));
             (0..20)

@@ -28,7 +28,9 @@ Lucide icons, version 1.94.0, as a font
 
 
 Rust libraries
-  The binaries also contain code from the Rust crates in Cargo.lock, among them
-  egui and epaint (MIT OR Apache-2.0). Every crate's license is one that deny.toml
-  allows; `cargo deny check licenses` lists them, and each crate's own source
-  carries its license text and notices.
+  The binaries also contain code from Rust crates, among them egui and epaint
+  (MIT OR Apache-2.0). Every crate compiled into a shipped app is listed with
+  its version and license in crates/ui/assets/rust-libraries.tsv and on the
+  About screen; `cargo xtask licenses` keeps the list current. Every license
+  is one that deny.toml allows, and each crate's own source carries its
+  license text and notices.

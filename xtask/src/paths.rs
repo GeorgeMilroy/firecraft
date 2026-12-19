@@ -14,7 +14,7 @@
 //!
 //! - each path of the machine (home, Cargo home, toolchain, workspace, target directory) with `/`,
 //!   with `\` and with `\\` (a backslash escaped, as in Rust's `Debug` output or JSON);
-//! - the 8.3 short name Windows may give each long component of those paths (`DEVELO~1`), with
+//! - the 8.3 short name Windows may give each long component of those paths (`PROGRA~1`), with
 //!   the suffixes `~1` to `~4`;
 //! - the user name and the host name as a path component on their own (`/name/`, `\name\`,
 //!   `\\name\\`), which also finds a home directory elsewhere than the one this process sees;
@@ -406,7 +406,9 @@ mod tests {
             cargo_home: PathBuf::from(r"C:\Users\Builder\.cargo"),
             sysroot: PathBuf::from(r"C:\Users\Builder\.rustup\toolchains\stable"),
             workspace: PathBuf::from(r"D:\work\firecraft"),
-            target: PathBuf::from(r"D:\work\firecraft\target"),
+            // Joined, not written out: only Windows reads `\` as a separator, and on the other
+            // systems a target written with it would not count as inside the workspace.
+            target: PathBuf::from(r"D:\work\firecraft").join("target"),
             user: Some(String::from("Builder")),
             host: None,
         }
@@ -500,21 +502,21 @@ mod tests {
     #[test]
     fn finds_a_short_name_of_a_long_component() {
         covers!("SEC-089");
-        assert_eq!(short_stem("Developments").as_deref(), Some("develo"));
+        assert_eq!(short_stem("Workshops").as_deref(), Some("worksh"));
         assert_eq!(short_stem(".rustup").as_deref(), Some("rustup"));
         assert_eq!(short_stem("My Files").as_deref(), Some("myfile"));
         assert_eq!(short_stem("Builder"), None);
         assert_eq!(short_stem("notes.txt"), None);
         let machine = Machine {
-            workspace: PathBuf::from(r"D:\Developments\firecraft"),
-            target: PathBuf::from(r"D:\Developments\firecraft\target"),
+            workspace: PathBuf::from(r"D:\Workshops\firecraft"),
+            target: PathBuf::from(r"D:\Workshops\firecraft").join("target"),
             ..windows_machine()
         };
         let needles = needles(&machine);
         for dirty in [
-            br"D:\DEVELO~1\firecraft\src\main.rs".as_slice(),
+            br"D:\WORKSH~1\firecraft\src\main.rs".as_slice(),
             br"C:\Users\Builder\RUSTUP~1\toolchains".as_slice(),
-            br"D:/develo~2/firecr~1".as_slice(),
+            br"D:/worksh~2/firecr~1".as_slice(),
         ] {
             assert!(
                 !scan(dirty, &needles).is_empty(),

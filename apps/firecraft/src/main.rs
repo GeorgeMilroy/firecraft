@@ -30,16 +30,21 @@
 //! | --- | --- |
 //! | 0 | The window was closed, or `--self-test` passed. |
 //! | 1 | The app could not start, or `--self-test` found the renderer missing. |
-//! | 2 | The command line is not valid. |
+//! | 2 | The command line is not valid: the log says what was wrong (an unknown argument, or more than one), never the argument itself. |
 //! | 69 | No window or graphics adapter is available here (`EX_UNAVAILABLE` of BSD's `sysexits.h`): no display, or no adapter that `wgpu` can use. |
 //!
 //! ## `--self-test`
 //!
-//! Starts the app as usual with its window hidden, draws a few frames into it, checks that the
-//! renderer came up, and exits. It is what QA-054 grows from at M1 (the store, the keychain and a
-//! loopback request join it then).
+//! Starts the app as usual with its window hidden, draws a few frames into it through the `wgpu`
+//! renderer, reads one back from the graphics adapter and checks a marker painted into it (see
+//! `self_test.rs` for what that proves), and exits. It is what QA-054 grows from at M1 (the
+//! store, the keychain and a loopback request join it then).
 
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The app has no console on Windows, in debug builds as in release, so that what is tested is
+// what users run; only the unit tests' own harness keeps one. The app prints nothing: its
+// messages go to its log. (`not(test)` rather than `not(debug_assertions)` also keeps the unit
+// tests below unrestricted for the trace, QA-030.)
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod self_test;
 
@@ -76,23 +81,59 @@ enum Mode {
 }
 
 impl Mode {
-    /// The mode named by the command line, or `None` for anything else.
-    fn from_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<Self> {
+    /// The mode named by the command line, or what is wrong with it.
+    fn from_args(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Self, Usage> {
         let mode = match args.next() {
             None => Self::Window,
             Some(arg) if arg == "--self-test" => Self::SelfTest,
-            Some(_) => return None,
+            Some(_) => return Err(Usage::UnknownArgument),
         };
-        args.next().is_none().then_some(mode)
+        match args.next() {
+            None => Ok(mode),
+            Some(_) => Err(Usage::TooManyArguments),
+        }
+    }
+}
+
+/// What is wrong with a command line that is not valid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Usage {
+    /// The first argument is not `--self-test`.
+    UnknownArgument,
+    /// More than one argument.
+    TooManyArguments,
+}
+
+impl Usage {
+    /// The record that says what was wrong and what is accepted. It never holds the argument:
+    /// the log takes text written in the source only (ARC-081), and the release build on Windows
+    /// has no console to print to, so the log is where the reason goes.
+    fn record(self) -> Record {
+        let reason = match self {
+            Self::UnknownArgument => text!("unknown_argument"),
+            Self::TooManyArguments => text!("more_than_one_argument"),
+        };
+        Record::new(Level::Error, text!("the command line is not valid"))
+            .with_fact(text!("reason"), reason)
+            .with_fact(text!("usage"), text!("firecraft [--self-test]"))
     }
 }
 
 fn main() -> ExitCode {
-    let Some(mode) = Mode::from_args(std::env::args_os().skip(1)) else {
-        return ExitCode::from(exit::USAGE);
-    };
+    let (sink, file) = log_sink();
+    let code = run(sink);
+    // The crash hook keeps the sink alive, so it is never dropped, and its writer thread would
+    // end with the process before writing what is queued. Closing it waits for that, so the last
+    // records (why the command line was refused, the self-test's verdict) reach the disk.
+    if let Some(file) = file {
+        file.close();
+    }
+    ExitCode::from(code)
+}
+
+/// The app, from the log on: returns the exit code.
+fn run(sink: Arc<dyn LogSink + Send + Sync>) -> u8 {
     let clock = Arc::new(SystemClock::new());
-    let sink = log_sink();
     install_crash_hook(
         Arc::clone(&sink),
         clock.clone(),
@@ -103,6 +144,13 @@ fn main() -> ExitCode {
         Box::new(|_| {}),
     );
     let logger = Logger::new(sink, clock.clone());
+    let mode = match Mode::from_args(std::env::args_os().skip(1)) {
+        Ok(mode) => mode,
+        Err(usage) => {
+            logger.log(usage.record());
+            return exit::USAGE;
+        }
+    };
     let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("firecraft-engine")
@@ -112,7 +160,7 @@ fn main() -> ExitCode {
             Level::Error,
             text!("the task runtime could not start"),
         ));
-        return ExitCode::from(exit::FAILED);
+        return exit::FAILED;
     };
     let spawner = TokioSpawner::new(runtime.handle().clone());
     let self_test = (mode == Mode::SelfTest).then(|| SelfTest::new(logger.clone()));
@@ -149,7 +197,7 @@ fn main() -> ExitCode {
     );
     // The engine's tasks are abandoned with the window; nothing waits for them.
     runtime.shutdown_background();
-    let code = match (result, verdict) {
+    match (result, verdict) {
         (Err(error), _) => {
             logger.log(
                 Record::new(Level::Error, text!("the window could not start"))
@@ -164,18 +212,29 @@ fn main() -> ExitCode {
         (Ok(()), None) => 0,
         (Ok(()), Some(verdict)) => match verdict.get() {
             Some(Verdict::Passed) => 0,
-            Some(Verdict::NoRenderer) | None => exit::FAILED,
+            Some(Verdict::NoRenderer | Verdict::NotReadBack | Verdict::NoMarker) | None => {
+                exit::FAILED
+            }
         },
-    };
-    ExitCode::from(code)
+    }
 }
 
 /// The rotating log in the log directory, or a ring buffer in memory when there is no such
 /// directory or it cannot be opened: the app runs without a log file rather than not at all.
-fn log_sink() -> Arc<dyn LogSink + Send + Sync> {
+/// The file sink is returned a second time, so that it can be closed before the process ends.
+fn log_sink() -> (
+    Arc<dyn LogSink + Send + Sync>,
+    Option<Arc<RotatingFileSink>>,
+) {
     match log_directory().and_then(|dir| RotatingFileSink::open(&dir, RotationPolicy::default())) {
-        Ok(sink) => Arc::new(sink),
-        Err(_) => Arc::new(RingBufferSink::default()),
+        Ok(sink) => {
+            let file = Arc::new(sink);
+            (
+                Arc::clone(&file) as Arc<dyn LogSink + Send + Sync>,
+                Some(file),
+            )
+        }
+        Err(_) => (Arc::new(RingBufferSink::default()), None),
     }
 }
 
@@ -245,7 +304,37 @@ impl eframe::App for Desktop {
         // crate documentation.
         self.app.frame(ui, System::default());
         if let Some(test) = &mut self.self_test {
-            test.painted();
+            test.paint(ui.ctx());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mode, Usage};
+    use firecraft_testkit::covers;
+    use std::ffi::OsString;
+
+    fn mode(args: &[&str]) -> Result<Mode, Usage> {
+        Mode::from_args(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_command_line_names_a_mode_or_says_what_is_wrong() {
+        covers!("ARC-080");
+        assert_eq!(mode(&[]), Ok(Mode::Window));
+        assert_eq!(mode(&["--self-test"]), Ok(Mode::SelfTest));
+        assert_eq!(mode(&["--selftest"]), Err(Usage::UnknownArgument));
+        assert_eq!(mode(&["--self-test", "x"]), Err(Usage::TooManyArguments));
+        assert_eq!(
+            Usage::UnknownArgument.record().to_string(),
+            "ERROR the command line is not valid reason=unknown_argument usage=firecraft \
+             [--self-test]"
+        );
+        assert_eq!(
+            Usage::TooManyArguments.record().to_string(),
+            "ERROR the command line is not valid reason=more_than_one_argument \
+             usage=firecraft [--self-test]"
+        );
     }
 }

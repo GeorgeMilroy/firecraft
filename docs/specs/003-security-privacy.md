@@ -186,7 +186,7 @@ endpoints) the review approves the kind of host and the controls that bound it, 
 | SEC-040 | Logs and diagnostics MUST NOT contain credentials, tokens, signed assertions, `Authorization` headers, or the content of documents, user records or files. | M0 | U |
 | SEC-041 | Identifiers (project IDs, resource paths, email addresses, user IDs) MUST NOT be logged at the default level. A verbose level that includes them can be enabled only for the current session and shows a visible indicator while on. The diagnostics bundle never includes them. | M1 | U, UI |
 | SEC-042 | HTTP logging MUST record only the method, the host in its log form, a path *template*, status, duration and sizes. The log form of a host is: a host named exactly on the allow list as it is; a host admitted by a wildcard entry as that entry's pattern, such as `*.firebaseio.com`, because its first label names a project or a database (SEC-041); a loopback address as `loopback`; any other host as `other`. | M1 | U |
-| SEC-043 | On an unrecoverable error the app MUST write a local note containing only version, platform and a stack location. Nothing is uploaded. | M0 | U |
+| SEC-043 | On an unrecoverable error the app MUST write a local note containing only version, platform and a stack location: the source file without the folders of the machine that built it, the line and the column. The note MUST NOT contain the error's message, which may hold data. Nothing is uploaded. The CLI also prints the note as the error `app.crashed`. | M0 | U |
 
 ## 7. Protecting the user's data from mistakes
 

@@ -19,8 +19,9 @@ publish.workspace = true
 ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
 # The emulator harness of QA-050: starts the Firebase Local Emulator Suite for a test and stops it
 # again. Only tests turn it on, so no release build contains it (ARC-091). `serde_json` writes the
-# emulator configuration and reads the hub's list of running emulators.
-emulators = ["dep:serde_json"]
+# emulator configuration and reads the hub's list of running emulators; on Windows `process-wrap`
+# runs the CLI in a job object (see the workspace manifest and `src/emulators/process.rs`).
+emulators = ["dep:serde_json", "dep:process-wrap"]
 
 [dependencies]
 firecraft-ui = { workspace = true, optional = true }
@@ -28,6 +29,11 @@ egui = { workspace = true, optional = true }
 egui_kittest = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
+
+# The job object exists on Windows only; macOS and Linux stop the CLI's processes with the
+# operating system's own tools.
+[target.'cfg(windows)'.dependencies]
+process-wrap = { workspace = true, optional = true }
 
 [lints]
 workspace = true

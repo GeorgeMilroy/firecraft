@@ -110,6 +110,16 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "parse"
 # before anything resolves them. MIT OR Apache-2.0; no unsafe code; it has no features, and its two
 # dependencies (`arraydeque`, `thiserror`) run nothing at build time beyond `thiserror`'s derive.
 saphyr-parser = { version = "0.4.1", default-features = false }
+# Test-only, Windows-only: the emulator harness of the test kit puts the Firebase CLI in a job
+# object, so that every process the CLI starts is stopped with it and no process is ever chosen
+# from the process table to be killed (QA-050, QA-055). It starts the CLI suspended, assigns it to
+# the job and only then resumes it, so the CLI cannot start a process outside the job; it sets
+# kill-on-close, so the tree also ends when the test process dies; and it waits for the job to be
+# empty. The workspace forbids `unsafe`, and the job object API has no safe binding in std.
+# MIT OR Apache-2.0, maintained by the watchexec project. `std` is its blocking interface (it also
+# names `indexmap`, and `nix` on Unix, which the harness does not build); `job-object` and
+# `kill-on-drop` are the two parts used. On Windows it adds the `windows` bindings.
+process-wrap = { version = "11.1.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
 # i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
 syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 

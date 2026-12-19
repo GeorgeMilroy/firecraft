@@ -1,6 +1,13 @@
 //! The proof of QA-058: the pinned emulators start, each answers one real request sent through
 //! the app's own HTTP adapter, their data resets, and stopping leaves no process and no open port.
 //!
+//! "Nothing is left" is checked here independently of the harness's own bookkeeping, by code
+//! written in this file: every port the suite configured, and every port its processes were seen
+//! listening on (the Firestore emulator opens two more than it is given), refuses connections,
+//! and a fresh listing of the machine's processes shows none whose command line names the suite's
+//! unique directory or project ID. The listing is first shown to find the suite's processes while
+//! it runs, so that an empty listing cannot pass by finding nothing at all.
+//!
 //! Needs Java 21 and the pinned Firebase CLI, so it is ignored in the ordinary test run; see
 //! `firecraft_testkit::emulators` for the command that runs it.
 
@@ -9,16 +16,322 @@
     clippy::expect_used,
     clippy::panic,
     clippy::indexing_slicing,
+    clippy::string_slice,
+    clippy::arithmetic_side_effects,
+    clippy::print_stderr,
     reason = "test code; a failed assumption fails the test"
 )]
 
-use std::net::TcpStream;
+use std::collections::BTreeSet;
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{Destination, EgressPolicy, HttpClient, HttpRequest, Method, Url};
-use firecraft_testkit::emulators::{ADMIN_TOKEN, EmulatorSuite, Service, still_running};
+use firecraft_testkit::emulators::{ADMIN_TOKEN, EmulatorSuite, Service};
 use serde_json::{Value, json};
+
+/// A process of the machine, as this file lists it.
+#[derive(Clone, Debug)]
+struct Listed {
+    pid: u32,
+    parent: u32,
+    /// The start time as the listing shows it: with the ID it identifies the process.
+    started: String,
+    /// The executable's name, lower-cased, without `.exe`.
+    name: String,
+    command_line: String,
+}
+
+impl Listed {
+    fn same_process(&self, other: &Self) -> bool {
+        self.pid == other.pid && self.started == other.started
+    }
+
+    /// Whether `self` can be a child of `parent`. Windows does not re-parent orphans, so a parent
+    /// ID may name an earlier process with the same ID: a child cannot have started before its
+    /// parent. macOS and Linux re-parent orphans, so the parent ID is always current there.
+    fn child_of(&self, parent: &Self) -> bool {
+        if self.parent != parent.pid || self.pid == parent.pid {
+            return false;
+        }
+        if cfg!(windows) {
+            let (Ok(child), Ok(parent)) =
+                (self.started.parse::<u64>(), parent.started.parse::<u64>())
+            else {
+                return false;
+            };
+            child != 0 && child >= parent
+        } else {
+            true
+        }
+    }
+}
+
+/// Every process of the machine, from a fresh listing made without the harness's code:
+/// PowerShell's `Win32_Process` on Windows, `/proc` on Linux, `ps` on macOS.
+fn all_processes() -> Vec<Listed> {
+    if cfg!(windows) {
+        let output = Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_Process | ForEach-Object { $t = 0; \
+                 if ($_.CreationDate) { $t = $_.CreationDate.ToFileTimeUtc() }; \
+                 '{0}{5}{1}{5}{2}{5}{3}{5}{4}' -f $_.ProcessId, $_.ParentProcessId, $t, $_.Name, \
+                 $_.CommandLine, [char]9 }",
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(5, '\t');
+                Some(Listed {
+                    pid: fields.next()?.trim().parse().ok()?,
+                    parent: fields.next()?.parse().ok()?,
+                    started: fields.next()?.to_owned(),
+                    name: fields.next()?.to_ascii_lowercase().replace(".exe", ""),
+                    command_line: fields.next().unwrap_or_default().to_owned(),
+                })
+            })
+            .collect()
+    } else if cfg!(target_os = "linux") {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let pid = entry.file_name().to_str()?.parse().ok()?;
+                // `pid (comm) state ppid ...`, field 22 the start time in ticks since boot.
+                let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+                let after = &stat[stat.rfind(')')? + 1..];
+                let fields: Vec<&str> = after.split_whitespace().collect();
+                let raw = std::fs::read(entry.path().join("cmdline")).ok()?;
+                let args: Vec<String> = raw
+                    .split(|byte| *byte == 0)
+                    .filter(|arg| !arg.is_empty())
+                    .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                    .collect();
+                Some(Listed {
+                    pid,
+                    parent: fields.get(1)?.parse().ok()?,
+                    started: (*fields.get(19)?).to_owned(),
+                    name: args.first()?.rsplit('/').next()?.to_owned(),
+                    command_line: args.join(" "),
+                })
+            })
+            .collect()
+    } else {
+        let output = Command::new("ps")
+            .args(["-A", "-ww", "-o", "pid=,ppid=,lstart=,args="])
+            .env("TZ", "UTC")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split_whitespace().collect();
+                let args = fields.get(7..)?.join(" ");
+                Some(Listed {
+                    pid: fields.first()?.parse().ok()?,
+                    parent: fields.get(1)?.parse().ok()?,
+                    started: fields.get(2..7)?.join(" "),
+                    name: fields.get(7)?.rsplit('/').next()?.to_owned(),
+                    command_line: args,
+                })
+            })
+            .collect()
+    }
+}
+
+/// The processes whose command line contains one of `markers`, in `all`.
+fn naming(all: &[Listed], markers: &[String]) -> Vec<Listed> {
+    let me = std::process::id();
+    all.iter()
+        .filter(|process| process.pid != me)
+        .filter(|process| {
+            markers
+                .iter()
+                .any(|marker| process.command_line.contains(marker.as_str()))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The suite's processes: those whose command line names one of `markers` (the CLI and the
+/// Firestore emulator do), and every process descended from one of them (the Database and
+/// Storage rules emulators, whose command lines name neither).
+fn suite_processes(markers: &[String]) -> Vec<Listed> {
+    let all = all_processes();
+    let mut found = naming(&all, markers);
+    let mut index = 0;
+    while let Some(parent) = found.get(index).cloned() {
+        for process in &all {
+            if process.child_of(&parent) && !found.iter().any(|known| known.same_process(process)) {
+                found.push(process.clone());
+            }
+        }
+        index += 1;
+    }
+    found
+}
+
+/// The TCP ports on which any of `pids` listens, from the operating system's own listing:
+/// `Get-NetTCPConnection` on Windows, `ss` on Linux, `lsof` on macOS.
+fn listening_ports(pids: &[u32]) -> BTreeSet<u16> {
+    if pids.is_empty() {
+        return BTreeSet::new();
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let output = if cfg!(windows) {
+        Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                &format!(
+                    "Get-NetTCPConnection -State Listen | Where-Object {{ @({list}) -contains \
+                     $_.OwningProcess }} | ForEach-Object {{ $_.LocalPort }}"
+                ),
+            ])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    } else if cfg!(target_os = "linux") {
+        Command::new("ss")
+            .args(["-H", "-l", "-t", "-n", "-p"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    } else {
+        Command::new("lsof")
+            .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", &list, "-F", "n"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let port_of = |address: &str| -> Option<u16> { address.rsplit(':').next()?.parse().ok() };
+    if cfg!(windows) {
+        assert!(output.status.success(), "{output:?}");
+        text.lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect()
+    } else if cfg!(target_os = "linux") {
+        assert!(output.status.success(), "{output:?}");
+        // `LISTEN 0 50 127.0.0.1:8080 0.0.0.0:* users:(("java",pid=123,fd=45))`
+        text.lines()
+            .filter(|line| pids.iter().any(|pid| line.contains(&format!("pid={pid},"))))
+            .filter_map(|line| port_of(line.split_whitespace().nth(3)?))
+            .collect()
+    } else {
+        // `lsof` exits with 1 when nothing matches, which is a valid answer here.
+        text.lines()
+            .filter_map(|line| line.strip_prefix('n'))
+            .filter_map(port_of)
+            .collect()
+    }
+}
+
+/// Whether something accepts a connection on `127.0.0.1:port`.
+fn accepts(port: u16) -> bool {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bare connection attempt to a loopback port of the suite, to show whether \
+                  something listens there"
+    )]
+    let connected = TcpStream::connect_timeout(&address, Duration::from_secs(2));
+    connected.is_ok()
+}
+
+/// What a running suite looks like from outside the harness.
+struct Seen {
+    markers: Vec<String>,
+    processes: Vec<Listed>,
+    ports: BTreeSet<u16>,
+}
+
+/// Lists the suite's processes and ports while it runs, and checks that the listing finds them.
+fn observe(suite: &EmulatorSuite) -> Seen {
+    let markers = vec![
+        suite.project_id().to_owned(),
+        suite.directory().to_string_lossy().into_owned(),
+    ];
+    let processes = suite_processes(&markers);
+    let names: Vec<&str> = processes.iter().map(|p| p.name.as_str()).collect();
+    assert!(
+        names.iter().filter(|name| **name == "java").count() >= 3,
+        "expected the Firestore, Database and Storage rules JVMs among {processes:#?}"
+    );
+    let pids: Vec<u32> = processes.iter().map(|p| p.pid).collect();
+    let mut ports = listening_ports(&pids);
+    let configured = suite.configured_ports();
+    for port in configured {
+        assert!(
+            accepts(port),
+            "configured port {port} does not accept connections"
+        );
+    }
+    // The CLI's own ports are configured; the Firestore JVM opens more.
+    ports.extend(configured);
+    eprintln!(
+        "the suite runs as {} processes ({}) listening on ports {ports:?}",
+        processes.len(),
+        names.join(", "),
+    );
+    Seen {
+        markers,
+        processes,
+        ports,
+    }
+}
+
+/// Checks, without the harness, that nothing of the suite is left: no process names the suite,
+/// none of the processes seen while it ran still exists, and no port it used accepts
+/// connections.
+fn assert_nothing_left(seen: &Seen) {
+    // Windows reports a terminated process for a moment after the job is empty.
+    let started = Instant::now();
+    let left = loop {
+        let all = all_processes();
+        let mut left = naming(&all, &seen.markers);
+        left.extend(
+            all.iter()
+                .filter(|process| seen.processes.iter().any(|p| p.same_process(process)))
+                .cloned(),
+        );
+        if left.is_empty() || started.elapsed() > Duration::from_secs(5) {
+            break left;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    assert!(
+        left.is_empty(),
+        "left running: {left:#?} (of {:#?})",
+        seen.processes
+    );
+    let open: Vec<u16> = seen
+        .ports
+        .iter()
+        .copied()
+        .filter(|port| accepts(*port))
+        .collect();
+    assert!(open.is_empty(), "still accepting connections: {open:?}");
+}
 
 /// Sends one request through the desktop adapter and returns the status and body. Every URL is
 /// first checked to be loopback: the policy also admits the Google hosts, and this test must
@@ -87,7 +400,7 @@ async fn the_pinned_emulators_start_answer_reset_and_stop() {
     firecraft_testkit::covers!(E: "QA-058");
     let started = Instant::now();
     let suite = EmulatorSuite::start().unwrap();
-    eprintln!("the suite answered after {:?}", started.elapsed());
+    eprintln!("the suite was ready after {:?}", started.elapsed());
     let client = NativeHttpClient::new(EgressPolicy::fixed()).unwrap();
     let project = suite.project_id().to_owned();
 
@@ -174,64 +487,29 @@ async fn the_pinned_emulators_start_answer_reset_and_stop() {
     let (status, _) = send(&client, Method::Get, &object_url, "text/plain", Vec::new()).await;
     assert_eq!(status, 404);
 
-    // Stop: no process the harness started is left, and every port is closed.
-    let processes = suite.processes().to_vec();
-    let names: Vec<&str> = processes.iter().map(|p| p.name()).collect();
-    assert!(
-        names.iter().filter(|name| name.starts_with("java")).count() >= 3,
-        "expected the Firestore, Database and Storage rules JVMs among {names:?}"
-    );
-    let endpoints: Vec<_> = Service::ALL
-        .iter()
-        .map(|service| suite.endpoint(*service))
-        .chain([suite.hub()])
-        .collect();
+    // Stop: no process of the suite is left, and no port it used is open.
+    let seen = observe(&suite);
+    let directory = suite.directory().to_path_buf();
     let stopping = Instant::now();
     suite.stop().unwrap();
-    eprintln!(
-        "stopped {} processes ({}) in {:?}",
-        processes.len(),
-        names.join(", "),
-        stopping.elapsed()
-    );
-    assert_eq!(still_running(&processes).unwrap(), []);
-    for endpoint in endpoints {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a bare connection attempt to a loopback port of a stopped emulator, to \
-                      show that nothing listens there any more"
-        )]
-        let connected = TcpStream::connect_timeout(&endpoint.socket_addr(), Duration::from_secs(2));
-        assert!(
-            connected.is_err(),
-            "{} still accepts connections",
-            endpoint.origin()
-        );
-    }
+    eprintln!("stopped in {:?}", stopping.elapsed());
+    assert_nothing_left(&seen);
+    assert!(!directory.exists(), "the suite's directory is left behind");
 }
 
 #[test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
-fn a_test_that_panics_leaves_no_process_and_no_directory() {
+fn a_test_that_panics_leaves_no_process_no_port_and_no_directory() {
     firecraft_testkit::covers!(E: "QA-055");
-    let recorded = std::sync::Mutex::new(Vec::new());
-    let directory = std::env::temp_dir();
+    let observed = std::sync::Mutex::new(None);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let suite = EmulatorSuite::start().unwrap();
-        *recorded.lock().unwrap() = suite.processes().to_vec();
-        let project = suite.project_id().to_owned();
-        panic!("a deliberate failure while the suite of {project} runs");
+        let seen = observe(&suite);
+        *observed.lock().unwrap() = Some((seen, suite.directory().to_path_buf()));
+        panic!("a deliberate failure while the suite runs");
     }));
-    let message = outcome.unwrap_err();
-    let message = message.downcast_ref::<String>().unwrap();
-    let project = message.rsplit(' ').nth(1).unwrap();
-    let processes = recorded.into_inner().unwrap();
-    assert!(processes.len() >= 5, "{processes:?}");
-    assert_eq!(still_running(&processes).unwrap(), []);
-    assert!(
-        !directory
-            .join(format!("firecraft-emulators-{project}"))
-            .exists(),
-        "the suite's directory is left behind"
-    );
+    assert!(outcome.is_err());
+    let (seen, directory) = observed.into_inner().unwrap().unwrap();
+    assert_nothing_left(&seen);
+    assert!(!directory.exists(), "the suite's directory is left behind");
 }

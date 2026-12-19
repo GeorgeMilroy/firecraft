@@ -10,11 +10,90 @@ use super::HarnessError;
 /// each emulator JAR in its own package (`lib/emulator/downloadableEmulatorInfo.json`), so this
 /// pin fixes the whole suite.
 ///
-/// To change it: install the new version locally, run the end-to-end tests, and update
-/// `.github/actions/install-emulators/action.yml` (version, URLs and SHA-256 of the standalone
-/// binaries and of the emulator JARs) in the same pull request. The action reads this constant and
-/// refuses to run when its own version differs.
+/// To change it: install the new version locally, update [`EMULATOR_FILES`] from the new CLI's
+/// list, run the end-to-end tests, and update `.github/actions/install-emulators/action.yml`
+/// (version, URLs and SHA-256 of the standalone binaries and of the emulator JARs) in the same
+/// pull request. The action reads this constant and the file names below, and refuses to run when
+/// its own differ.
 pub const FIREBASE_CLI_VERSION: &str = "15.26.0";
+
+/// One emulator file that the pinned CLI runs, as its `lib/emulator/downloadableEmulatorInfo.json`
+/// lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmulatorFile {
+    /// The emulator, by the CLI's name for it (`firebase setup:emulators:<name>`).
+    pub emulator: &'static str,
+    /// Its version.
+    pub version: &'static str,
+    /// The file's name in the emulator cache (`downloadPathRelativeToCacheDir`).
+    pub file: &'static str,
+    /// Its size in bytes (`expectedSize`).
+    pub size: u64,
+}
+
+/// The emulator files the suite needs, taken from the list inside Firebase CLI
+/// [`FIREBASE_CLI_VERSION`]. The CLI starts an emulator from its cache when the file exists there
+/// and downloads it otherwise, so the harness checks these before it starts the CLI, and never
+/// lets the CLI download (SEC-081). The Authentication and logging emulators run inside the CLI
+/// and need no file.
+pub const EMULATOR_FILES: [EmulatorFile; 3] = [
+    EmulatorFile {
+        emulator: "firestore",
+        version: "1.22.0",
+        file: "cloud-firestore-emulator-v1.22.0.jar",
+        size: 136_707_194,
+    },
+    EmulatorFile {
+        emulator: "database",
+        version: "4.11.2",
+        file: "firebase-database-emulator-v4.11.2.jar",
+        size: 34_495_935,
+    },
+    EmulatorFile {
+        emulator: "storage",
+        version: "1.1.3",
+        file: "cloud-storage-rules-runtime-v1.1.3.jar",
+        size: 52_892_936,
+    },
+];
+
+/// Checks that every file of [`EMULATOR_FILES`] is in `cache` with its expected size.
+///
+/// # Errors
+///
+/// [`HarnessError::EmulatorsMissing`], which says how to install them.
+pub fn check_emulator_files(cache: &Path) -> Result<(), HarnessError> {
+    let missing: Vec<String> = EMULATOR_FILES
+        .iter()
+        .filter(|file| {
+            std::fs::metadata(cache.join(file.file))
+                .map(|metadata| !metadata.is_file() || metadata.len() != file.size)
+                .unwrap_or(true)
+        })
+        .map(|file| format!("{} ({} bytes)", file.file, file.size))
+        .collect();
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(HarnessError::EmulatorsMissing {
+            cache: cache.to_path_buf(),
+            missing,
+        })
+    }
+}
+
+/// How to get the emulator files, for the error message.
+pub(super) fn emulators_hint() -> String {
+    let names: Vec<&str> = EMULATOR_FILES.iter().map(|file| file.emulator).collect();
+    format!(
+        "The harness never lets the CLI download them. Install them once with the pinned CLI: \
+         `firebase setup:emulators:<name>` for each of {}, which places them in \
+         ~/.cache/firebase/emulators; or download the files that \
+         .github/actions/install-emulators names, check their SHA-256 there, and name their \
+         directory in FIREBASE_EMULATORS_PATH.",
+        names.join(", ")
+    )
+}
 
 /// The environment variable that names the Firebase CLI executable. When it is unset or empty
 /// the harness looks for `firebase` on `PATH`.
@@ -119,8 +198,31 @@ pub fn check_version(cli: &Path, output: &str, required: &str) -> Result<(), Har
 mod tests {
     use std::ffi::OsString;
 
-    use super::{FIREBASE_CLI_VERSION, check_version, locate};
+    use super::{
+        EMULATOR_FILES, FIREBASE_CLI_VERSION, check_emulator_files, check_version, locate,
+    };
     use crate::emulators::HarnessError;
+
+    #[test]
+    fn missing_or_truncated_emulator_files_are_an_error_that_says_how_to_install_them() {
+        crate::covers!("QA-050");
+        let dir = std::env::temp_dir().join(format!(
+            "firecraft-emulator-files-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // One file present but truncated, the others absent.
+        std::fs::write(dir.join(EMULATOR_FILES[0].file), b"short").unwrap();
+        let error = check_emulator_files(&dir).unwrap_err();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let message = error.to_string();
+        for file in EMULATOR_FILES {
+            assert!(message.contains(file.file), "{message}");
+        }
+        assert!(message.contains("setup:emulators"), "{message}");
+        assert!(message.contains("FIREBASE_EMULATORS_PATH"), "{message}");
+    }
 
     #[test]
     fn a_missing_cli_is_an_error_that_says_how_to_install_it() {

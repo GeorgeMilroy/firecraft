@@ -19,23 +19,34 @@
 //!   right one; the harness never skips.
 //! - **Four emulators**: Firestore, Authentication, Realtime Database and Cloud Storage, for a
 //!   fresh `demo-` project ID, which the CLI runs without any credential and without contacting
-//!   Google. The CLI's own login, application default credentials and the variables that would
-//!   point it at a real project are hidden from it.
+//!   Google.
+//! - **An environment built from nothing** (the `environment` module): the CLI gets `PATH`, what
+//!   Windows and Java need, and home, configuration, cache and temporary directories inside the
+//!   suite's own directory, and no other variable. So no token, proxy, endpoint override or
+//!   stored credential of the person running the tests can reach it.
 //! - **Free ports** on `127.0.0.1`, chosen when the suite starts, so that the default ports may be
-//!   busy and several suites may run at once (QA-055).
-//! - **One temporary directory** holds the configuration, the rules, the logs and the CLI's
-//!   temporary files, and is removed when the suite stops.
-//! - **Stopping** ends every process the CLI started, on request, on drop and when the test
-//!   panics; see the `process` module for how on each platform. A test process killed from
-//!   outside, as by nextest's `slow-timeout`, cannot run the harness's stop: on Windows nextest's
-//!   job object still ends every process of the tree (seen with nextest 0.9.154), but the suite's
-//!   directory stays in the temporary directory; on macOS and Linux the emulators run in process
-//!   groups and sessions of their own, so they may outlive the test as well.
+//!   busy and several suites may run at once (QA-055). If another process takes one before the
+//!   CLI binds it, the CLI exits, and the harness starts again on new ports, a few times at most.
+//! - **One temporary directory** holds the configuration, the rules, the logs and the CLI's home
+//!   and temporary files, and is removed when the suite stops.
+//! - **Ready** means that the hub lists every emulator on the port the harness gave it, that the
+//!   CLI has printed its "All emulators ready" line, and that the CLI is still running.
+//! - **Stopping** ends every process the CLI started and nothing else, on request, on drop and
+//!   when the test panics; see the `process` module for how on each platform. A test process
+//!   killed from outside, as by nextest's `slow-timeout`, cannot run the harness's stop. On
+//!   Windows the job object still ends the whole tree when the killed process's handles close,
+//!   but the suite's directory stays in the temporary directory. On macOS and Linux the CLI runs
+//!   in a process group of its own and the emulators in sessions of their own, so neither the
+//!   test's death nor the terminal's Ctrl-C reaches them: an interrupted `cargo test` leaves the
+//!   CLI and its Java processes running there until they are killed by hand.
 //!
-//! The emulator JARs are downloaded by the CLI on first use into `~/.cache/firebase/emulators`
-//! (or the directory named by `FIREBASE_EMULATORS_PATH`), checked against the MD5 and size the
-//! CLI carries; continuous integration places them there in advance, checked against SHA-256
-//! (`.github/actions/install-emulators`).
+//! The harness never downloads anything (SEC-081). The pinned CLI starts an emulator from its
+//! cache when the file is there and downloads it otherwise, so before starting the CLI the
+//! harness checks that every file of [`EMULATOR_FILES`] is in the cache, with its expected size,
+//! and fails with instructions if not; and it fails if the CLI's output still shows a download.
+//! The cache is `FIREBASE_EMULATORS_PATH` when set, otherwise `~/.cache/firebase/emulators` of the
+//! person running the tests. Continuous integration places the files there in advance, checked
+//! against SHA-256 (`.github/actions/install-emulators`).
 //!
 //! # Running the end-to-end tests
 //!
@@ -49,6 +60,7 @@
 
 mod cli;
 mod config;
+mod environment;
 mod http;
 mod process;
 
@@ -57,13 +69,16 @@ use std::fs::File;
 use std::io::Read as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub use cli::{CLI_ENV, FIREBASE_CLI_VERSION, check_version, locate};
-pub use process::ProcessRecord;
+pub use cli::{
+    CLI_ENV, EMULATOR_FILES, EmulatorFile, FIREBASE_CLI_VERSION, check_emulator_files,
+    check_version, locate,
+};
 
 use config::{Dirs, Ports};
+use process::Tree;
 
 /// The admin token the emulators accept in `Authorization: Bearer owner`: it bypasses Security
 /// Rules in Firestore and the Realtime Database (KC-020), makes the Authentication emulator treat
@@ -71,55 +86,25 @@ use config::{Dirs, Ports};
 /// in firebase-tools `lib/emulator/storage/rules/utils.js`).
 pub const ADMIN_TOKEN: &str = "owner";
 
-/// How many times the harness tries to start a suite when a port it chose was taken in between.
+/// How many times the harness tries to start a suite whose CLI exits before it is ready, each
+/// time on new ports: another process may have taken a port between its choice and its use.
 const START_ATTEMPTS: u32 = 3;
 
-/// How often the harness looks at the hub, and at the processes while it stops them.
+/// How often the harness looks at the hub and the CLI's output while the suite starts.
 const POLL: Duration = Duration::from_millis(250);
 
 /// How long `firebase --version` may take.
 const VERSION_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long the processes may take to disappear after they were killed.
-const KILL_TIMEOUT: Duration = Duration::from_secs(15);
-
 /// How much of each log an error message quotes, from its end.
 const LOG_TAIL: usize = 6 * 1024;
 
-/// Variables that could give the CLI a credential, point it at a real project or a different
-/// emulator, or change which emulator build it runs. They are removed from its environment.
-const HIDDEN_VARIABLES: &[&str] = &[
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_CLOUD_PROJECT",
-    "GCLOUD_PROJECT",
-    "CLOUDSDK_CORE_PROJECT",
-    "FIREBASE_TOKEN",
-    "FIREBASE_CONFIG",
-    "FIREBASE_PROJECT",
-    "FIREBASE_CLI_EXPERIMENTS",
-    "FIREBASE_EMULATOR_HUB",
-    "FIRESTORE_EMULATOR_HOST",
-    "FIREBASE_AUTH_EMULATOR_HOST",
-    "FIREBASE_DATABASE_EMULATOR_HOST",
-    "FIREBASE_STORAGE_EMULATOR_HOST",
-    "STORAGE_EMULATOR_HOST",
-    // `<NAME>_EMULATOR_VERSION` makes the CLI download another version and skip its checksum;
-    // `<NAME>_EMULATOR_BINARY_PATH` runs an arbitrary file (lib/emulator/downloadableEmulators.js).
-    "FIRESTORE_EMULATOR_VERSION",
-    "DATABASE_EMULATOR_VERSION",
-    "STORAGE_EMULATOR_VERSION",
-    "UI_EMULATOR_VERSION",
-    "FIRESTORE_EMULATOR_BINARY_PATH",
-    "DATABASE_EMULATOR_BINARY_PATH",
-    "STORAGE_EMULATOR_BINARY_PATH",
-    "START_LOGGING_EMULATOR",
-    "DEBUG",
-    // A JVM announces these on standard error, and the CLI takes any such output of the Storage
-    // rules runtime for an error and stops the suite.
-    "JAVA_TOOL_OPTIONS",
-    "JDK_JAVA_OPTIONS",
-    "_JAVA_OPTIONS",
-];
+/// The line the CLI prints once every emulator it started is ready (firebase-tools
+/// `lib/commands/emulators-start.js`).
+const READY_LINE: &str = "All emulators ready";
+
+/// What the CLI prints before it downloads an emulator (firebase-tools `lib/emulator/download.js`).
+const DOWNLOAD_LINE: &str = "downloading ";
 
 /// One of the emulators the harness starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -239,6 +224,18 @@ pub enum HarnessError {
     },
     /// The harness could not prepare a suite.
     Setup(String),
+    /// Emulator files the pinned CLI needs are not in its cache.
+    EmulatorsMissing {
+        /// The cache.
+        cache: PathBuf,
+        /// The files missing or of the wrong size.
+        missing: Vec<String>,
+    },
+    /// The CLI started a download, which the harness never allows (SEC-081).
+    Downloaded {
+        /// The end of the CLI's output.
+        output: String,
+    },
     /// The CLI exited before every emulator answered.
     CliExited {
         /// Its exit status.
@@ -255,7 +252,7 @@ pub enum HarnessError {
     },
     /// The process table could not be read.
     ProcessTable(String),
-    /// Processes the harness started were still running after it killed them.
+    /// Processes the harness started were still running after it stopped them.
     StopFailed {
         /// The processes, as `name (pid N)`.
         survivors: Vec<String>,
@@ -274,16 +271,6 @@ impl HarnessError {
         Self::Io {
             context: context.to_owned(),
             error,
-        }
-    }
-
-    /// Whether the CLI gave up because a port the harness chose was taken in the meantime.
-    fn is_port_conflict(&self) -> bool {
-        match self {
-            Self::CliExited { output, .. } => {
-                output.contains("is not open") || output.contains("already in use")
-            }
-            _ => false,
         }
     }
 }
@@ -308,22 +295,36 @@ impl fmt::Display for HarnessError {
                 cli::install_hint()
             ),
             Self::Io { context, error } => write!(f, "{context}: {error}"),
+            Self::EmulatorsMissing { cache, missing } => write!(
+                f,
+                "these emulator files of Firebase CLI {FIREBASE_CLI_VERSION} are missing from {} \
+                 or have the wrong size: {}. {}",
+                cache.display(),
+                missing.join(", "),
+                cli::emulators_hint()
+            ),
+            Self::Downloaded { output } => write!(
+                f,
+                "the Firebase CLI started to download an emulator, which the harness never \
+                 allows. {} Its output ends with:\n{output}",
+                cli::emulators_hint()
+            ),
             Self::Setup(message) | Self::ProcessTable(message) => f.write_str(message),
             Self::CliExited { status, output } => write!(
                 f,
-                "the Firebase CLI exited ({status}) before every emulator answered. Its output \
+                "the Firebase CLI exited ({status}) before every emulator was ready. Its output \
                  and the emulators' logs end with:\n{output}"
             ),
             Self::StartTimeout { waited, output } => write!(
                 f,
-                "not every emulator answered within {} s. The CLI's output and the emulators' \
-                 logs end with:\n{output}",
+                "the suite was not ready within {} s. The CLI's output and the emulators' logs \
+                 end with:\n{output}",
                 waited.as_secs()
             ),
             Self::StopFailed { survivors } => write!(
                 f,
                 "these processes started by the emulator harness were still running after it \
-                 killed them: {}",
+                 stopped them: {}",
                 survivors.join(", ")
             ),
             Self::Reset { service, detail } => {
@@ -356,11 +357,10 @@ pub struct EmulatorSuite {
     ports: Ports,
     dirs: Dirs,
     options: Options,
-    child: Option<Child>,
-    /// The CLI's process was reaped: its ID may belong to another process now.
-    reaped: bool,
-    /// Every process the harness knows it started.
-    tree: Vec<ProcessRecord>,
+    /// Where the CLI finds the emulator files.
+    emulators: PathBuf,
+    /// The CLI and every process it started, until they are stopped.
+    tree: Option<Tree>,
 }
 
 impl EmulatorSuite {
@@ -368,8 +368,9 @@ impl EmulatorSuite {
     ///
     /// # Errors
     ///
-    /// When the CLI is missing or has another version, when the emulators do not come up in
-    /// time (the error quotes their output), or when a file or process operation fails.
+    /// When the CLI is missing or has another version, when an emulator file is missing, when
+    /// the emulators do not come up in time (the error quotes their output), or when a file or
+    /// process operation fails.
     pub fn start() -> Result<Self, HarnessError> {
         Self::start_with(Options::default())
     }
@@ -381,10 +382,14 @@ impl EmulatorSuite {
     /// As [`EmulatorSuite::start`].
     pub fn start_with(options: Options) -> Result<Self, HarnessError> {
         let cli = cli::locate_from_env()?;
+        let emulators = environment::emulators_path(&environment::from_process)?;
+        cli::check_emulator_files(&emulators)?;
         let mut attempt = 1;
         loop {
-            match Self::start_once(&cli, options) {
-                Err(error) if error.is_port_conflict() && attempt < START_ATTEMPTS => {
+            match Self::start_once(&cli, &emulators, options) {
+                // The CLI exits before it is ready when a port the harness chose was taken in
+                // the meantime; new ports are chosen on every attempt.
+                Err(HarnessError::CliExited { .. }) if attempt < START_ATTEMPTS => {
                     attempt = attempt.saturating_add(1);
                 }
                 result => return result,
@@ -392,7 +397,7 @@ impl EmulatorSuite {
         }
     }
 
-    fn start_once(cli: &Path, options: Options) -> Result<Self, HarnessError> {
+    fn start_once(cli: &Path, emulators: &Path, options: Options) -> Result<Self, HarnessError> {
         let project_id = config::project_id();
         let dirs = Dirs::create(&project_id)?;
         let mut suite = Self {
@@ -400,9 +405,8 @@ impl EmulatorSuite {
             ports: Ports::free()?,
             dirs,
             options,
-            child: None,
-            reaped: false,
-            tree: Vec::new(),
+            emulators: emulators.to_path_buf(),
+            tree: None,
         };
         // From here on, dropping `suite` removes the directory and stops whatever was started.
         suite.dirs.write_files(suite.ports)?;
@@ -418,10 +422,7 @@ impl EmulatorSuite {
             "--project",
             &suite.project_id,
         ]);
-        let child = command
-            .spawn()
-            .map_err(|error| HarnessError::io("cannot start the Firebase CLI", error))?;
-        suite.child = Some(child);
+        suite.tree = Some(process::spawn(command)?);
         if let Err(error) = suite.wait_until_ready() {
             // Stop first, so that the logs are complete, then quote them; dropping `suite`
             // afterwards only removes the directory.
@@ -435,14 +436,16 @@ impl EmulatorSuite {
                     waited,
                     output: suite.output_tail(),
                 },
+                HarnessError::Downloaded { .. } => HarnessError::Downloaded {
+                    output: suite.output_tail(),
+                },
                 other => other,
             };
             stopped?;
             return Err(error);
         }
-        let table = process::table()?;
-        if let Some(root) = suite.child.as_ref().map(Child::id) {
-            process::merge(&mut suite.tree, process::descendants(&table, root));
+        if let Some(tree) = suite.tree.as_mut() {
+            tree.record()?;
         }
         Ok(suite)
     }
@@ -463,18 +466,12 @@ impl EmulatorSuite {
             .stdin(Stdio::null())
             .stdout(output)
             .stderr(errors);
-        for name in HIDDEN_VARIABLES {
-            command.env_remove(name);
-        }
-        command
-            .env("XDG_CONFIG_HOME", &self.dirs.config)
-            .env("CLOUDSDK_CONFIG", &self.dirs.gcloud)
-            .env("TMPDIR", &self.dirs.tmp)
-            .env("TEMP", &self.dirs.tmp)
-            .env("TMP", &self.dirs.tmp)
-            // The update check would ask the npm registry for the latest version.
-            .env("NO_UPDATE_NOTIFIER", "1");
-        process::prepare(&mut command);
+        environment::apply(
+            &mut command,
+            &self.dirs,
+            &self.emulators,
+            &environment::from_process,
+        );
         Ok(command)
     }
 
@@ -482,27 +479,25 @@ impl EmulatorSuite {
     fn run_version(&self, cli: &Path) -> Result<String, HarnessError> {
         let mut command = self.command(cli)?;
         command.arg("--version");
-        let mut child = command
-            .spawn()
-            .map_err(|error| HarnessError::io("cannot run the Firebase CLI", error))?;
-        let deadline = Instant::now().checked_add(VERSION_TIMEOUT);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if deadline.is_some_and(|deadline| Instant::now() < deadline) => {
-                    std::thread::sleep(POLL);
-                }
-                _ => {
-                    process::kill_tree(child.id());
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(HarnessError::Setup(format!(
-                        "`{} --version` did not finish within {} s",
-                        cli.display(),
-                        VERSION_TIMEOUT.as_secs()
-                    )));
-                }
+        let mut tree = process::spawn(command)?;
+        let started = Instant::now();
+        let finished = loop {
+            if tree.root_exit().is_some() {
+                break true;
             }
+            if started.elapsed() >= VERSION_TIMEOUT {
+                break false;
+            }
+            std::thread::sleep(POLL);
+        };
+        // Whatever it started ends with it.
+        tree.stop(Duration::ZERO)?;
+        if !finished {
+            return Err(HarnessError::Setup(format!(
+                "`{} --version` did not finish within {} s",
+                cli.display(),
+                VERSION_TIMEOUT.as_secs()
+            )));
         }
         let text = std::fs::read(&self.dirs.output)
             .map_err(|error| HarnessError::io("cannot read the CLI's output", error))?;
@@ -512,21 +507,17 @@ impl EmulatorSuite {
         Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
-    /// Polls the hub (KC-018) until it lists every emulator on the port the harness gave it.
+    /// Waits until the suite is ready: the hub (KC-018) lists every emulator on the port the
+    /// harness gave it, the CLI has printed its ready line, and the CLI still runs.
     fn wait_until_ready(&mut self) -> Result<(), HarnessError> {
         let started = Instant::now();
         loop {
-            if let Some(child) = self.child.as_mut()
-                && let Ok(Some(status)) = child.try_wait()
-            {
-                self.reaped = true;
-                return Err(HarnessError::CliExited {
-                    status: status.to_string(),
-                    output: String::new(),
-                });
-            }
-            if self.hub_lists_every_emulator() {
-                return Ok(());
+            self.check_no_download()?;
+            self.check_cli_runs()?;
+            if self.cli_says_ready() && self.hub_lists_every_emulator() {
+                // The CLI may have died in the moment between the two checks.
+                self.check_no_download()?;
+                return self.check_cli_runs();
             }
             if started.elapsed() >= self.options.startup_timeout {
                 return Err(HarnessError::StartTimeout {
@@ -535,6 +526,40 @@ impl EmulatorSuite {
                 });
             }
             std::thread::sleep(POLL);
+        }
+    }
+
+    fn check_cli_runs(&mut self) -> Result<(), HarnessError> {
+        match self.tree.as_mut().and_then(Tree::root_exit) {
+            Some(status) => Err(HarnessError::CliExited {
+                status,
+                output: String::new(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    fn cli_output(&self) -> String {
+        std::fs::read(&self.dirs.output)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    }
+
+    fn cli_says_ready(&self) -> bool {
+        self.cli_output().contains(READY_LINE)
+    }
+
+    fn check_no_download(&self) -> Result<(), HarnessError> {
+        if self
+            .cli_output()
+            .to_ascii_lowercase()
+            .contains(DOWNLOAD_LINE)
+        {
+            Err(HarnessError::Downloaded {
+                output: String::new(),
+            })
+        } else {
+            Ok(())
         }
     }
 
@@ -603,6 +628,13 @@ impl EmulatorSuite {
         &self.project_id
     }
 
+    /// The suite's own directory: its configuration, logs, and the CLI's home and temporary
+    /// directories. No other suite uses it.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.dirs.root
+    }
+
     /// Where `service` listens.
     #[must_use]
     pub const fn endpoint(&self, service: Service) -> Endpoint {
@@ -619,6 +651,21 @@ impl EmulatorSuite {
         }
     }
 
+    /// Every port the suite's configuration gives the CLI: the hub, the four emulators, the
+    /// Firestore emulator's WebSocket and the logging emulator.
+    #[must_use]
+    pub const fn configured_ports(&self) -> [u16; 7] {
+        [
+            self.ports.hub,
+            self.ports.firestore,
+            self.ports.firestore_websocket,
+            self.ports.auth,
+            self.ports.database,
+            self.ports.storage,
+            self.ports.logging,
+        ]
+    }
+
     /// The Realtime Database namespace of the project's default instance, for the `ns` query
     /// parameter (KC-066).
     #[must_use]
@@ -630,12 +677,6 @@ impl EmulatorSuite {
     #[must_use]
     pub fn storage_bucket(&self) -> String {
         format!("{}.appspot.com", self.project_id)
-    }
-
-    /// The processes the harness started for this suite, recorded once every emulator answered.
-    #[must_use]
-    pub fn processes(&self) -> &[ProcessRecord] {
-        &self.tree
     }
 
     /// Clears the data of `service`: the emulator-only endpoints of KC-021 for Firestore and
@@ -710,70 +751,23 @@ impl EmulatorSuite {
     ///
     /// # Errors
     ///
-    /// [`HarnessError::StopFailed`] when a process survives being killed, or an I/O error when
-    /// the directory cannot be removed.
+    /// [`HarnessError::StopFailed`] when a process survives being stopped, an error naming the
+    /// processes whose state cannot be confirmed, or an I/O error when the directory cannot be
+    /// removed.
     pub fn stop(mut self) -> Result<(), HarnessError> {
         self.shutdown(true)
     }
 
     /// Stops the processes and, when `remove` holds, removes the directory. Safe to call twice.
     fn shutdown(&mut self, remove: bool) -> Result<(), HarnessError> {
-        let stopped = match self.child.take() {
-            Some(child) => self.stop_processes(child),
+        let stopped = match self.tree.take() {
+            Some(mut tree) => tree.stop(self.options.stop_grace),
             None => Ok(()),
         };
         if remove && self.dirs.root.exists() {
             remove_dir(&self.dirs.root)?;
         }
         stopped
-    }
-
-    fn stop_processes(&mut self, mut child: Child) -> Result<(), HarnessError> {
-        let root = child.id();
-        if !self.reaped && matches!(child.try_wait(), Ok(Some(_))) {
-            self.reaped = true;
-        }
-        // Record the tree again: a process started since the suite became ready, or whose
-        // parent has exited, is known from one of the two records.
-        let table = process::table()?;
-        if !self.reaped {
-            process::merge(&mut self.tree, process::descendants(&table, root));
-        }
-        if !self.reaped && process::interrupt_tree(root) {
-            let grace = Instant::now();
-            while grace.elapsed() < self.options.stop_grace {
-                if matches!(child.try_wait(), Ok(Some(_))) {
-                    self.reaped = true;
-                }
-                if process::still_running(&self.tree, &process::table()?).is_empty() {
-                    break;
-                }
-                std::thread::sleep(POLL);
-            }
-        }
-        if !self.reaped {
-            // The root has not been reaped, so its ID, and its process group's, are still ours.
-            process::kill_tree(root);
-            let _ = child.kill();
-        }
-        let _ = child.wait();
-        self.reaped = true;
-        let deadline = Instant::now();
-        loop {
-            let survivors = process::still_running(&self.tree, &process::table()?);
-            if survivors.is_empty() {
-                return Ok(());
-            }
-            if deadline.elapsed() >= KILL_TIMEOUT {
-                return Err(HarnessError::StopFailed {
-                    survivors: survivors.iter().map(ToString::to_string).collect(),
-                });
-            }
-            for survivor in &survivors {
-                process::kill(survivor.pid());
-            }
-            std::thread::sleep(POLL);
-        }
     }
 }
 
@@ -806,24 +800,15 @@ impl Drop for EmulatorSuite {
     }
 }
 
-/// Which of `processes` still run. A test uses it to show that a stopped suite left nothing.
-///
-/// # Errors
-///
-/// When the process table cannot be read.
-pub fn still_running(processes: &[ProcessRecord]) -> Result<Vec<ProcessRecord>, HarnessError> {
-    Ok(process::still_running(processes, &process::table()?))
-}
-
-/// Removes a directory, retrying for a while: on Windows a killed process's files stay open for
-/// a moment after `taskkill` returns.
+/// Removes a directory, retrying for a while: on Windows a terminated process's files stay open
+/// for a moment after it has exited.
 fn remove_dir(dir: &Path) -> Result<(), HarnessError> {
     let started = Instant::now();
     loop {
         match std::fs::remove_dir_all(dir) {
             Ok(()) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) if started.elapsed() >= KILL_TIMEOUT => {
+            Err(error) if started.elapsed() >= process::KILL_TIMEOUT => {
                 return Err(HarnessError::io(
                     &format!("cannot remove {}", dir.display()),
                     error,

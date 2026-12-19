@@ -29,8 +29,10 @@ pub struct Ports {
 
 impl Ports {
     /// Seven ports that are free now. They are held open together, so that the operating system
-    /// gives seven different ports, and released just before the CLI binds them. Another process
-    /// could take one in between; the harness then retries with new ports.
+    /// gives seven different ports, and released when this function returns: before the suite's
+    /// files are written and before `firebase --version` runs, a second or more before the CLI
+    /// binds them. Another process can take one in between; the CLI then exits before it is
+    /// ready, and the harness starts again with new ports.
     pub fn free() -> Result<Self, HarnessError> {
         let listeners = (0..7)
             .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
@@ -119,7 +121,8 @@ service firebase.storage {
 #[derive(Clone, Debug)]
 pub struct Dirs {
     /// The temporary directory itself; also the CLI's working directory, where it finds
-    /// `firebase.json` and writes its debug logs.
+    /// `firebase.json` and writes its debug logs. Only its owner may enter it on macOS and Linux,
+    /// so other users of a shared machine cannot read the logs.
     pub root: PathBuf,
     /// The CLI's temporary directory (`TMPDIR`, `TEMP`, `TMP`): the hub locator file of KC-019 and
     /// the Storage emulator's blobs (and on Windows the JVMs' performance data) go here instead of
@@ -127,12 +130,22 @@ pub struct Dirs {
     /// behind. On macOS and Linux a JVM keeps its performance data in `/tmp/hsperfdata_<user>`,
     /// removes it when it exits, and removes what a killed JVM left when the next one starts.
     pub tmp: PathBuf,
-    /// The CLI's configuration directory (`XDG_CONFIG_HOME`), so that it never reads the login
-    /// of the developer's own Firebase CLI.
+    /// The CLI's home directory (`HOME`, `USERPROFILE`), empty but for the seeded configuration:
+    /// the CLI's login, the Google Cloud SDK's application default credentials
+    /// (`~/.config/gcloud`) and every other file that could hold a credential of the person
+    /// running the tests are looked up under the home directory or the three below, so none of
+    /// them is found.
+    pub home: PathBuf,
+    /// `APPDATA`: on Windows the Google libraries look for application default credentials in
+    /// `%APPDATA%\gcloud`, and the CLI for its own in `%APPDATA%\firebase`.
+    pub appdata: PathBuf,
+    /// `LOCALAPPDATA`.
+    pub local_appdata: PathBuf,
+    /// The CLI's configuration directory (`XDG_CONFIG_HOME`), where it keeps its login and the
+    /// seeded configuration.
     pub config: PathBuf,
-    /// An empty Google Cloud SDK configuration directory (`CLOUDSDK_CONFIG`), so that no
-    /// application default credentials are found either.
-    pub gcloud: PathBuf,
+    /// `XDG_CACHE_HOME`.
+    pub cache: PathBuf,
     /// Where the CLI's output goes.
     pub output: PathBuf,
 }
@@ -142,17 +155,27 @@ impl Dirs {
     /// shared.
     pub fn create(project: &str) -> Result<Self, HarnessError> {
         let root = std::env::temp_dir().join(format!("firecraft-emulators-{project}"));
-        std::fs::create_dir(&root).map_err(|error| {
+        create_private(&root).map_err(|error| {
             HarnessError::io(&format!("cannot create {}", root.display()), error)
         })?;
+        let home = root.join("home");
         let dirs = Self {
             tmp: root.join("tmp"),
-            config: root.join("config"),
-            gcloud: root.join("gcloud"),
+            appdata: home.join("AppData").join("Roaming"),
+            local_appdata: home.join("AppData").join("Local"),
+            config: home.join(".config"),
+            cache: home.join(".cache"),
+            home,
             output: root.join("cli-output.log"),
             root,
         };
-        for dir in [&dirs.tmp, &dirs.config.join("configstore"), &dirs.gcloud] {
+        for dir in [
+            &dirs.tmp,
+            &dirs.config.join("configstore"),
+            &dirs.cache,
+            &dirs.appdata,
+            &dirs.local_appdata,
+        ] {
             std::fs::create_dir_all(dir).map_err(|error| {
                 HarnessError::io(&format!("cannot create {}", dir.display()), error)
             })?;
@@ -211,6 +234,19 @@ impl Dirs {
             write(&path, &text)?;
         }
         Ok(())
+    }
+}
+
+/// Creates `dir`, which must not exist yet; on macOS and Linux with mode 0700.
+fn create_private(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::DirBuilder::new().create(dir)
     }
 }
 

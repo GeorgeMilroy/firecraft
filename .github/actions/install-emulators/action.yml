@@ -1,27 +1,38 @@
 # Installs what the emulator harness of the test kit needs (QA-050, QA-058): the Firebase CLI at
-# the version the harness pins, the emulator JARs that CLI runs, and Java 21. Every download is
-# checked against a SHA-256 recorded here and refused if it differs (SEC-081); the CLI then finds
-# its JARs in place and downloads nothing, and no npm package is resolved.
+# the version the harness pins, and the emulator JARs that CLI runs. Every file this action
+# downloads is checked against a SHA-256 recorded here and refused if it differs (SEC-081), and no
+# npm package is resolved. The CLI downloads an emulator only when its file is missing from
+# FIREBASE_EMULATORS_PATH; the harness checks before it starts the CLI that every file the pinned
+# CLI needs is there with its expected size (`EMULATOR_FILES` in
+# crates/testkit/src/emulators/cli.rs, whose file names this action checks below), and fails the
+# test if the CLI's output still shows a download.
 #
-# Choices:
+# What the hashes do and do not establish:
+# - They were recorded when the files were first downloaded for this pin (trust on first use).
+#   Two anchors outside this repository agree with them: GitHub's own `digest` of each release
+#   asset, on a release marked immutable, and, for the JARs, the SHA-256 that the pinned CLI
+#   itself lists in `lib/emulator/downloadableEmulatorInfo.json`. No signature or attestation is
+#   checked: Google's release account publishes the binaries without one.
 # - The CLI is the standalone binary that each firebase-tools release publishes: one file per
-#   platform with its own Node.js inside, verified by one hash. The alternative, `npm ci` from a
-#   committed lock file, verifies about 700 packages by their integrity hashes but runs their
-#   install scripts and needs the lock file maintained beside this action.
-# - The macOS binary is built for x86-64 only, so on Apple silicon it runs under Rosetta 2, which
-#   this action installs from Apple's software update when the runner lacks it.
-# - The JARs are the ones the pinned CLI lists in `lib/emulator/downloadableEmulatorInfo.json`,
-#   with the SHA-256 it lists there (it checks only MD5 and size itself). They go into
-#   FIREBASE_EMULATORS_PATH, where the CLI looks for them before downloading.
-# - Java 21 is the runner image's own (JAVA_HOME_21_X64 or JAVA_HOME_21_arm64): no setup action.
+#   platform with its own Node.js runtime and about 700 npm packages bundled inside. The hash fixes
+#   that whole bundle, but nothing here verifies those packages one by one. The alternative,
+#   `npm ci` from a committed lock file, verifies each package by its integrity hash but runs
+#   their install scripts and needs the lock file maintained beside this action.
 #
-# To update: change the version in crates/testkit/src/emulators/cli.rs and here, and every URL and
-# hash below, in one pull request of its own (QA-094). Take the CLI hashes from the release page,
-# the JAR names and hashes from the new CLI's downloadableEmulatorInfo.json, and confirm each by
-# downloading and hashing it. Dependabot does not update this file.
+# Taken from the runner image and not verified here (an accepted trust in the image):
+# - Java 21 (JAVA_HOME_21_X64 or JAVA_HOME_21_arm64): no setup action.
+# - Rosetta 2: the macOS binary is built for x86-64 only, so on Apple silicon it runs under
+#   Rosetta, which this action installs with Apple's `softwareupdate` when the image lacks it.
+#   That download is signed by Apple and checked by macOS, not by a hash recorded here.
+#
+# To update: change the version and EMULATOR_FILES in crates/testkit/src/emulators/cli.rs, and
+# here the version and every URL and hash below, in one pull request of its own (QA-094). Take the
+# CLI hashes from the release page, the JAR names and hashes from the new CLI's
+# downloadableEmulatorInfo.json, and confirm each by downloading and hashing it. Dependabot does
+# not update this file.
 
 name: Install the pinned Firebase emulators
-description: Installs the pinned Firebase CLI, its emulator JARs and Java 21, each download verified by SHA-256.
+description: Installs the pinned Firebase CLI and its emulator JARs, each verified by SHA-256, and selects the runner image's Java 21.
 
 runs:
   using: composite
@@ -81,7 +92,15 @@ runs:
         esac
         fetch "$release/$cli" "$cli_sha" "bin/$cli"
         chmod +x "bin/$cli"
-        # The emulator JARs of firebase-tools 15.26.0, by the names the CLI looks for.
+        # The emulator JARs of firebase-tools 15.26.0, by the names the CLI looks for. The harness
+        # lists the same names beside its pin; a name missing there means the two disagree.
+        for jar in cloud-firestore-emulator-v1.22.0.jar firebase-database-emulator-v4.11.2.jar \
+          cloud-storage-rules-runtime-v1.1.3.jar; do
+          if ! grep -q "file: \"$jar\"" "$pin_file"; then
+            echo "::error::the harness does not list $jar in EMULATOR_FILES: update .github/actions/install-emulators/action.yml"
+            exit 1
+          fi
+        done
         jars=https://storage.googleapis.com/firebase-preview-drop/emulator
         fetch "$jars/cloud-firestore-emulator-v1.22.0.jar" \
           9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c \

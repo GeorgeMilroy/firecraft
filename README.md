@@ -6,25 +6,32 @@ FireCraft lets you browse, query, edit, import, export and move data in Cloud Fi
 Authentication, Cloud Storage for Firebase and Realtime Database from one fast, keyboard-friendly
 interface with light and dark themes.
 
-> **Status: specification phase.** There is nothing to download yet. The project is built
-> spec-first: the [specifications](docs/specs/README.md) are written, reviewed and approved before
-> the code that implements them. Follow the [delivery plan](docs/specs/013-delivery.md) for progress.
+> **Status: early development.** There is nothing to download yet. The project is built spec-first:
+> the [specifications](docs/specs/README.md) are approved, apart from outlines for the last stages, and the app is being built in stages that
+> each end in a release. Follow the [delivery plan](docs/specs/013-delivery.md) for progress.
 
 ## Principles
 
 - **Free, with nothing held back.** No paid tier, license key, account, trial or project limit.
-- **Local and private.** There is no FireCraft server. The app talks only to Google's APIs for your
-  own projects and to emulators you point it at. No telemetry, analytics or crash upload.
+- **Local and private.** There is no FireCraft server. The app talks to Google's APIs for your
+  own projects and to emulators you point it at, and to nothing else that you have not set up yourself,
+  such as the optional release check or, in later stages, a model endpoint for the assistant. No telemetry, analytics or crash upload.
 - **Your credentials stay on your device.** On desktop, everything the app saves is encrypted with
   a key held in the operating system's keychain. In the browser, credentials last for the session
   unless you choose to save them under a passphrase.
 - **Safe by default.** Read-only connections, production warnings, previews before bulk changes, and
   a local activity log with undo.
-- **One codebase, three targets.** The same Rust code runs natively on Windows and macOS and in the
-  browser as WebAssembly, with a responsive layout from phone width to ultrawide.
+- **One codebase.** The same Rust code runs natively on Windows and macOS and in the browser as
+  WebAssembly, with a responsive layout from phone width to ultrawide. Linux packages follow in a
+  later stage. The desktop apps work with screen readers; the web build cannot yet, because the
+  interface toolkit does not offer it in the browser.
 - **Honest.** The app never reports partial or unsupported work as success.
 
-## Planned scope for 1.0
+## Planned scope
+
+The goal for 1.0 is everything that five established Firebase admin tools offer between them, free
+and in one app. The [parity matrix](docs/research/parity-matrix.md) lists every capability and the
+stage it arrives in. The first stages deliver the core:
 
 | Area | What you will be able to do |
 | --- | --- |
@@ -34,6 +41,17 @@ interface with light and dark themes.
 | Cloud Storage | Browse buckets and folders; upload, download, preview, move and delete; edit metadata and download tokens |
 | Realtime Database | Lazy tree browsing of large databases; edit, import and export; queries; live updates |
 | Everywhere | Tabs and split views, command palette, keyboard shortcuts, background jobs, activity log with undo |
+
+The stages after that add:
+
+| Stage | What you will be able to do |
+| --- | --- |
+| Firestore operations | Live updates; document history and restore; index management; query explain; Security Rules viewing |
+| Firestore Enterprise and analysis | Pipeline queries, vector search, charts, schema tools, code generation |
+| Scripting and automation | Scripts in JavaScript and TypeScript under the same safety rules as the interface; saved jobs; an automation interface for other programs |
+| Service depth | Tenants, second factors and password hashes; object versions and signed URLs; database rules; masking of personal data |
+| Workspace and reach | Google sign-in, several windows, global search, bookmarks, dashboards, settings sync to your own project, Linux packages, more languages |
+| Assistant and browser companion | An assistant that works with a model you choose, local first; a browser extension that works beside the app |
 
 The full, numbered requirements are in [docs/specs](docs/specs/README.md).
 

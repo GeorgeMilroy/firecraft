@@ -6,3 +6,48 @@
 //! May depend only on `firecraft-model` and `firecraft-ports` (ARC-010). Only the desktop app and
 //! the CLI may depend on it. It must not depend on any other FireCraft crate or on an interface
 //! library.
+//!
+//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`] and [`TokioSpawner`]. The
+//! other ports arrive with the stages that need them; until then [`capabilities`] reports them
+//! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
+//!
+//! The adapters are compiled for desktop targets only; for WebAssembly the crate holds just the
+//! capability report, which is plain data.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub mod http;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod system;
+
+use firecraft_model::error_code;
+use firecraft_ports::{CapabilityReport, PortKind, Support};
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use http::NativeHttpClient;
+#[cfg(not(target_arch = "wasm32"))]
+pub use system::{OsRandom, SystemClock, TokioSpawner};
+
+/// What the desktop adapters can do (ARC-022).
+#[must_use]
+pub fn capabilities() -> CapabilityReport {
+    let not_built = Support::Unsupported(error_code!("capability.not_built_yet"));
+    let mut report = CapabilityReport::new();
+    for port in PortKind::ALL {
+        let support = match port {
+            PortKind::HttpClient | PortKind::Clock | PortKind::Random | PortKind::Spawner => {
+                Support::Supported
+            }
+            PortKind::KeyProtector
+            | PortKind::Signer
+            | PortKind::KvStore
+            | PortKind::Files
+            | PortKind::FilePicker
+            | PortKind::Opener
+            | PortKind::Process
+            | PortKind::LocalListener
+            | PortKind::InstanceLock => not_built,
+        };
+        report = report.with(port, None, support);
+    }
+    report
+}

@@ -8,5 +8,18 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The in-memory fakes of ARC-020. Other crates turn this on in their `[dev-dependencies]` only, so
+# no production build contains a fake (ARC-091). The crate's own unit tests see the fakes without
+# the feature.
+fakes = []
+
+[dependencies]
+firecraft-model.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+firecraft-testkit.workspace = true
+
 [lints]
 workspace = true

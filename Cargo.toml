@@ -47,6 +47,40 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 # line numbers that problems are reported with.
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 
+# The WHATWG URL parser. `reqwest` takes its requests as `url::Url`, and the browser's `fetch`
+# implements the same standard, so the egress policy in `ports` checks the host that is contacted
+# (SEC-020). `std` brings IDNA, which turns an international name into the punycode that is looked
+# up.
+url = { version = "2.5.9", default-features = false, features = ["std"] }
+
+# Desktop HTTP (ARC-021, spec 002 section 3). `rustls-no-provider`: rustls with the platform
+# verifier and no built-in crypto provider, so that `platform-native` chooses `ring` itself instead
+# of `aws-lc-rs`, which needs CMake or NASM on some targets. No proxy, compression, cookie, HTTP/2
+# or charset support: see `crates/platform-native/src/http.rs`.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+# The same rustls that reqwest uses, with the `ring` provider and TLS 1.2 and 1.3 only (SEC-021).
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+# Certificate validation against the operating system's trust store (SEC-021).
+rustls-platform-verifier = { version = "0.7.1", default-features = false }
+# Desktop task runtime (spec 002 section 3). Features are added per crate.
+tokio = { version = "1.54.2", default-features = false }
+# The operating system's random generator. The version already in the build graph (`jobserver` uses it
+# while building `aws-lc-sys`), so no second copy is compiled.
+getrandom = { version = "0.4.4", default-features = false }
+
+# Browser bindings for `platform-web` (no handwritten JavaScript, ARC-001). `js-sys` without its
+# default `unsafe-eval` feature, which would only add bindings to `eval` that the page's content
+# security policy forbids anyway (SEC-070).
+wasm-bindgen = { version = "0.2.130", default-features = false, features = ["std"] }
+js-sys = { version = "0.3.107", default-features = false, features = ["std"] }
+web-sys = { version = "0.3.107", default-features = false }
+
+# Test-only: a certificate generated while a test runs, for the TLS refusal test of SEC-021.
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+# Test-only: the `http` crate's URI parser, which `reqwest` uses below the `url` crate, so that a
+# test can show both parsers agree on the host of every URL the egress policy accepts.
+http = { version = "1.6.0", default-features = false, features = ["std"] }
+
 [workspace.lints.cargo]
 # The internal crates are listed in [workspace.dependencies] before their first use, so that the
 # skeleton fixes how every crate refers to them. Revisit once every internal crate is used.

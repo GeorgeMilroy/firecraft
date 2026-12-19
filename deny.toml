@@ -40,6 +40,15 @@ confidence-threshold = 0.93
 # is expected.
 unused-allowed-license = "allow"
 
+# One crate, one license, with the reason. Nothing here widens the allow list for other crates.
+exceptions = [
+  # Mozilla's root certificates as data. `rustls-platform-verifier` uses them only when built for
+  # WebAssembly, which FireCraft never does with it: the desktop adapter is desktop-only and the
+  # browser verifies certificates itself. cargo-deny judges each dependency edge against the
+  # union of the targets above, so the WebAssembly-only edge still counts.
+  { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
+
 [licenses.private]
 # The workspace crates are not published; their own license is in the repository root.
 ignore = true

@@ -9,5 +9,11 @@
 //! that `cargo xtask layers` enforces.
 
 pub mod command;
+pub mod error;
+pub mod secret;
+pub mod time;
 
 pub use command::{CommandId, CommandIdError, Effect, ParseEffectError, ParseRunsAsError, RunsAs};
+pub use error::{Category, Error, ErrorCode, Fact, FactValue, Retry};
+pub use secret::SecretBytes;
+pub use time::{MonotonicTime, UtcTime};

@@ -7,6 +7,89 @@
 //! under test.
 //!
 //! May depend only on `firecraft-model`. It must not depend on any higher layer, on an adapter, on
-//! an interface library, or on a crate that performs I/O itself: adapters provide the I/O.
+//! an interface library, or on a crate that performs I/O itself: adapters provide the I/O. Its one
+//! external dependency is `url`, the parser whose view of a host the egress policy must share with
+//! the HTTP stack.
 //!
-//! The ports and their fakes arrive in a later work package.
+//! Every port is object-safe, so the engine holds `Arc<dyn Port>`. Asynchronous methods return
+//! [`BoxFuture`], which is `Send` on desktop and not on the web ([`maybe_send`], ARC-041).
+//!
+//! The fakes are in [`fakes`], compiled only for this crate's tests and behind the `fakes`
+//! feature, which other crates enable as a dev-dependency only (ARC-091).
+
+pub mod capability;
+pub mod egress;
+pub mod files;
+pub mod http;
+pub mod keys;
+pub mod kv;
+pub mod maybe_send;
+pub mod system;
+
+#[cfg(any(test, feature = "fakes"))]
+pub mod fakes;
+
+pub use capability::{Capability, CapabilityReport, PortKind, Support, Unsupported};
+pub use egress::{Destination, EgressPolicy, EgressRefusal, Redirect};
+pub use files::{FileFilter, FilePicker, FileSink, FileSource};
+pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};
+pub use keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
+pub use kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};
+pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync};
+pub use system::{
+    Clock, InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener,
+    Process, ProcessOutput, Program, Random, Spawner,
+};
+pub use url::Url;
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::fakes::{
+        FakeClock, FakeFilePicker, FakeHttpClient, FakeInstanceLock, FakeKeyProtector, FakeKvStore,
+        FakeLocalListener, FakeOpener, FakeProcess, FakeRandom, FakeSigner, FakeSpawner,
+    };
+    use super::{
+        BoxFuture, Clock, FilePicker, HttpClient, InstanceLock, KeyProtector, KvStore,
+        LocalListener, Opener, Process, Random, Signer, Spawner,
+    };
+    use firecraft_testkit::covers;
+
+    /// Compiles only if every port can be held as `Arc<dyn Port>`, and, on desktop, only if that
+    /// handle and the futures it returns can move between threads.
+    #[test]
+    fn every_port_is_object_safe_and_shareable() {
+        covers!("ARC-020", "ARC-041");
+        fn shareable<T: Send + Sync + ?Sized>(_: &Arc<T>) {}
+        fn sendable<T: Send>(_: &T) {}
+
+        let http: Arc<dyn HttpClient> = Arc::new(FakeHttpClient::default());
+        let keys: Arc<dyn KeyProtector> = Arc::new(FakeKeyProtector::new());
+        let signer: Arc<dyn Signer> = Arc::new(FakeSigner::new());
+        let kv: Arc<dyn KvStore> = Arc::new(FakeKvStore::new());
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::default());
+        let random: Arc<dyn Random> = Arc::new(FakeRandom::with_seed(0));
+        let picker: Arc<dyn FilePicker> = Arc::new(FakeFilePicker::new());
+        let opener: Arc<dyn Opener> = Arc::new(FakeOpener::new());
+        let process: Arc<dyn Process> = Arc::new(FakeProcess::new());
+        let listener: Arc<dyn LocalListener> = Arc::new(FakeLocalListener::new());
+        let spawner: Arc<dyn Spawner> = Arc::new(FakeSpawner::new());
+        let lock: Arc<dyn InstanceLock> = Arc::new(FakeInstanceLock::new());
+        shareable(&http);
+        shareable(&keys);
+        shareable(&signer);
+        shareable(&kv);
+        shareable(&clock);
+        shareable(&random);
+        shareable(&picker);
+        shareable(&opener);
+        shareable(&process);
+        shareable(&listener);
+        shareable(&spawner);
+        shareable(&lock);
+
+        let future: BoxFuture<'static, ()> = spawner.yield_now();
+        sendable(&future);
+    }
+}

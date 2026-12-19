@@ -1,0 +1,280 @@
+//! The desktop `HttpClient`: `reqwest` over `rustls`, with certificates validated against the
+//! operating system's trust store (spec 002 section 3, SEC-020 to SEC-026).
+//!
+//! The policy is enforced in two places:
+//!
+//! 1. [`admit`] runs before `reqwest` sees the request, so a refused URL never reaches a name
+//!    lookup or a socket (SEC-020).
+//! 2. The adapter's own DNS resolver refuses to look up any name the policy does not list, and
+//!    `localhost` is pinned to `127.0.0.1` and `::1` so that it is never looked up at all. This
+//!    second line catches a bypass of the first should one ever be introduced.
+//!
+//! Decisions, each for a stated reason:
+//!
+//! - **TLS**: `rustls` with the `aws-lc-rs` provider, TLS 1.2 and 1.3 only (SEC-021), preferring
+//!   the hybrid post-quantum key exchange X25519MLKEM768, so that recorded traffic stays private
+//!   later. `ring`, the other provider, lacks it and its provider is deprecated since rustls
+//!   0.23.48. `aws-lc-sys` needs a C compiler; it ships prebuilt NASM objects for Windows x86-64
+//!   and generated bindings, so neither NASM nor CMake is needed on the shipped targets. The
+//!   `ClientConfig` is built here and handed to `reqwest`, so no process-wide default provider is
+//!   involved.
+//! - **Certificates**: `rustls-platform-verifier`, which asks the operating system (CryptoAPI on
+//!   Windows, the Security framework on macOS). No method that weakens validation is called, and
+//!   `clippy.toml` bans them all; there is no setting, flag or environment variable that turns it
+//!   off.
+//! - **Redirects**: never followed here (`redirect::Policy::none()`): the caller applies
+//!   `EgressPolicy::redirect`, which can refuse the target and drops credentials (SEC-023).
+//! - **Proxies**: none. `reqwest` would otherwise read `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`
+//!   from the environment, so an environment variable could route all traffic, tokens included,
+//!   through a host outside the allow list, and would also catch loopback traffic. Users behind a
+//!   mandatory proxy cannot connect yet; spec 003 has no rule for proxies.
+//! - **Retries**: none (`retry::never()`); `reqwest` 0.13 otherwise retries some failures by
+//!   itself, while retries are the engine's, visible and bounded (ARC-052, ARC-053).
+//! - **Identification**: `User-Agent: FireCraft/<version>` and no `Referer`; callers cannot set
+//!   either (SEC-026). No cookies are stored (`reqwest` is built without cookie support).
+//! - **Timeouts**: 10 s to connect, 30 s between reads of a response. No overall limit, so that a
+//!   long streamed download is not cut off; cancellation is the engine's (ARC-037).
+//! - **HTTP/1.1 only** for now: HTTP/2 would add the `h2` crate tree, and the per-service
+//!   concurrency bound of ARC-044 (M2) is where its benefit can be measured.
+
+use std::error::Error as StdError;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_ports::http::{CREDENTIAL_HEADERS, admit};
+use firecraft_ports::{
+    BodyStream, BoxFuture, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse, Method,
+    USER_AGENT,
+};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use rustls_platform_verifier::BuilderVerifierExt;
+
+/// How long to wait for a TCP connection and TLS handshake.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long to wait between two reads of a response.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// How deep to look into an error's chain of causes.
+const MAX_ERROR_DEPTH: usize = 16;
+
+/// The desktop [`HttpClient`].
+#[derive(Clone, Debug)]
+pub struct NativeHttpClient {
+    client: reqwest::Client,
+    policy: EgressPolicy,
+    lookups: Arc<AtomicU64>,
+}
+
+impl NativeHttpClient {
+    /// A client that enforces `policy`.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` with code `http.client_setup` if the TLS configuration or the platform verifier
+    /// cannot be created.
+    pub fn new(policy: EgressPolicy) -> Result<Self, Error> {
+        let lookups = Arc::new(AtomicU64::new(0));
+        let resolver = PolicyResolver {
+            policy: policy.clone(),
+            lookups: Arc::clone(&lookups),
+        };
+        let loopback = [
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+        ];
+        let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls_config()?)
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .no_proxy()
+            .referer(false)
+            .user_agent(USER_AGENT)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(READ_TIMEOUT)
+            .http1_only()
+            .dns_resolver(Arc::new(resolver))
+            .resolve_to_addrs(firecraft_ports::egress::LOOPBACK_NAME, &loopback)
+            .build()
+            .map_err(|_| setup_error())?;
+        Ok(Self {
+            client,
+            policy,
+            lookups,
+        })
+    }
+
+    /// How many DNS lookups this client has started (refused ones included). A diagnostic for
+    /// the network log of SEC-042, and how the egress tests prove that a refused request never
+    /// reached a lookup.
+    #[must_use]
+    pub fn dns_lookups_started(&self) -> u64 {
+        self.lookups.load(Ordering::SeqCst)
+    }
+
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, Error> {
+        admit(&self.policy, &request)?;
+        let mut builder = self
+            .client
+            .request(method(request.method()), request.url().clone());
+        for header in request.headers() {
+            let mut value = reqwest::header::HeaderValue::from_bytes(header.value())
+                .map_err(|_| invalid_request())?;
+            value.set_sensitive(CREDENTIAL_HEADERS.contains(&header.name()));
+            builder = builder.header(header.name(), value);
+        }
+        let response = builder
+            .body(request.body().to_vec())
+            .send()
+            .await
+            .map_err(|error| map_error(&error))?;
+        let mut headers = Vec::with_capacity(response.headers().len());
+        for (name, value) in response.headers() {
+            headers.push(Header::new(name.as_str(), value.as_bytes())?);
+        }
+        Ok(HttpResponse {
+            status: response.status().as_u16(),
+            headers,
+            body: Box::new(NativeBody { response }),
+        })
+    }
+}
+
+impl HttpClient for NativeHttpClient {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        Box::pin(self.execute(request))
+    }
+}
+
+/// TLS 1.2 and 1.3 with the `ring` provider and the operating system's verifier.
+fn tls_config() -> Result<rustls::ClientConfig, Error> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| setup_error())?
+        .with_platform_verifier()
+        .map_err(|_| setup_error())?
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(config)
+}
+
+fn setup_error() -> Error {
+    Error::new(Category::Internal, error_code!("http.client_setup"))
+}
+
+fn invalid_request() -> Error {
+    Error::new(Category::InvalidInput, error_code!("http.request_invalid"))
+}
+
+const fn method(method: Method) -> reqwest::Method {
+    match method {
+        Method::Get => reqwest::Method::GET,
+        Method::Head => reqwest::Method::HEAD,
+        Method::Post => reqwest::Method::POST,
+        Method::Put => reqwest::Method::PUT,
+        Method::Patch => reqwest::Method::PATCH,
+        Method::Delete => reqwest::Method::DELETE,
+    }
+}
+
+/// Maps a `reqwest` failure to a FireCraft error. Only the kind of failure is kept: `reqwest`'s
+/// message can contain the URL, which may hold identifiers (SEC-041).
+fn map_error(error: &reqwest::Error) -> Error {
+    if let Some(ours) = find_cause::<Error>(error) {
+        return ours.clone();
+    }
+    if let Some(tls) = find_tls_cause(error) {
+        let code = match tls {
+            rustls::Error::InvalidCertificate(_) => error_code!("network.tls_certificate"),
+            _ => error_code!("network.tls"),
+        };
+        return network(code);
+    }
+    if error.is_builder() {
+        return invalid_request();
+    }
+    let code: ErrorCode = if error.is_timeout() {
+        error_code!("network.timeout")
+    } else if error.is_connect() {
+        error_code!("network.connect")
+    } else if error.is_body() || error.is_decode() {
+        error_code!("network.body")
+    } else {
+        error_code!("network.request")
+    };
+    network(code)
+}
+
+const fn network(code: ErrorCode) -> Error {
+    Error::new(Category::Network, code)
+}
+
+/// The first cause of type `T` in `error`'s chain. An `io::Error` that wraps another error is
+/// stepped into explicitly: its `source()` skips the wrapped error and returns that error's own
+/// source, and the TLS stack wraps `rustls::Error` in two such layers.
+fn find_cause<'a, T: StdError + 'static>(error: &'a (dyn StdError + 'static)) -> Option<&'a T> {
+    let mut current: Option<&(dyn StdError + 'static)> = Some(error);
+    for _ in 0..MAX_ERROR_DEPTH {
+        let cause = current?;
+        if let Some(found) = cause.downcast_ref::<T>() {
+            return Some(found);
+        }
+        current = match cause
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            Some(inner) => Some(inner),
+            None => cause.source(),
+        };
+    }
+    None
+}
+
+fn find_tls_cause(error: &reqwest::Error) -> Option<&rustls::Error> {
+    find_cause::<rustls::Error>(error)
+}
+
+/// The response body, read with `reqwest::Response::chunk`.
+struct NativeBody {
+    response: reqwest::Response,
+}
+
+impl BodyStream for NativeBody {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        Box::pin(async move {
+            loop {
+                match self.response.chunk().await {
+                    Ok(Some(chunk)) if chunk.is_empty() => {}
+                    Ok(Some(chunk)) => return Ok(Some(chunk.into())),
+                    Ok(None) => return Ok(None),
+                    Err(error) => return Err(map_error(&error)),
+                }
+            }
+        })
+    }
+}
+
+/// Looks up only the names the policy lists, and counts every lookup it starts.
+struct PolicyResolver {
+    policy: EgressPolicy,
+    lookups: Arc<AtomicU64>,
+}
+
+impl Resolve for PolicyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
+        let host = name.as_str().to_owned();
+        if !self.policy.may_resolve(&host) {
+            let refused = Error::from(firecraft_ports::EgressRefusal::HostNotAllowed);
+            return Box::pin(async move { Err(refused.into()) });
+        }
+        Box::pin(async move {
+            let addresses: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let addresses: Addrs = Box::new(addresses.into_iter());
+            Ok(addresses)
+        })
+    }
+}

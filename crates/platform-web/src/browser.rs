@@ -1,0 +1,263 @@
+//! The browser adapters. Compiled for `wasm32` only.
+//!
+//! **What `fetch` cannot do that the desktop adapter does, and how the policy still holds:**
+//!
+//! - *Read a redirect's target.* With `redirect: "manual"` the browser does not follow a redirect
+//!   but returns an opaque response whose status and `Location` script cannot read. The adapter
+//!   turns it into an `Unsupported` error (`http.redirect_hidden_by_browser`): no redirect is
+//!   followed on the web, so none can leave the allow list (SEC-023). Google's REST APIs do not
+//!   redirect in normal use; the capability report lists this operation as unsupported.
+//! - *Set `User-Agent`.* The browser sends its own `User-Agent`, plus an `Origin` header that CORS
+//!   requires. The adapter adds no identifier of its own, sends no cookies
+//!   (`credentials: "omit"`) and no `Referer` (`referrerPolicy: "no-referrer"`), and uses no HTTP
+//!   cache (`cache: "no-store"`), which is the most SEC-026 allows on the web.
+//! - *Choose the trust store, the TLS version or the proxy.* The browser decides all three, as
+//!   it does for every page; certificate validation cannot be turned off from a page.
+//! - *Stop a request before DNS.* The adapter still runs `admit` before calling `fetch`, and the
+//!   page's content security policy (SEC-070), which the build generates from the same allow list,
+//!   is a second line that the browser enforces.
+//! - *Time out.* Without an `AbortController` the browser's own limits apply; per-request
+//!   timeouts and cancellation arrive with ARC-037 (M1).
+
+use firecraft_model::{Category, Error, ErrorCode, MonotonicTime, UtcTime, error_code};
+use firecraft_ports::http::admit;
+use firecraft_ports::{
+    BodyStream, BoxFuture, Clock, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse,
+    Random, Spawner,
+};
+use js_sys::futures::JsFuture;
+use js_sys::{Promise, Uint8Array};
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{
+    ReadableStreamDefaultReader, ReadableStreamReadResult, ReferrerPolicy, Request, RequestCache,
+    RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response, ResponseType,
+};
+
+/// The most bytes `crypto.getRandomValues` fills in one call.
+const MAX_RANDOM_CHUNK: usize = 65_536;
+
+fn browser_error(code: ErrorCode) -> Error {
+    Error::new(Category::Internal, code)
+}
+
+fn no_window() -> Error {
+    browser_error(error_code!("browser.no_window"))
+}
+
+fn window() -> Result<web_sys::Window, Error> {
+    web_sys::window().ok_or_else(no_window)
+}
+
+/// The browser's `fetch`, behind the egress policy.
+#[derive(Clone, Debug, Default)]
+pub struct WebHttpClient {
+    policy: EgressPolicy,
+}
+
+impl WebHttpClient {
+    /// A client that enforces `policy`.
+    #[must_use]
+    pub const fn new(policy: EgressPolicy) -> Self {
+        Self { policy }
+    }
+
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, Error> {
+        admit(&self.policy, &request)?;
+        let init = RequestInit::new();
+        init.set_method(request.method().as_str());
+        init.set_redirect(RequestRedirect::Manual);
+        init.set_credentials(RequestCredentials::Omit);
+        init.set_mode(RequestMode::Cors);
+        init.set_cache(RequestCache::NoStore);
+        init.set_referrer_policy(ReferrerPolicy::NoReferrer);
+        let headers = web_sys::Headers::new().map_err(|_| invalid_request())?;
+        for header in request.headers() {
+            let value = std::str::from_utf8(header.value()).map_err(|_| invalid_request())?;
+            headers
+                .append(header.name(), value)
+                .map_err(|_| invalid_request())?;
+        }
+        init.set_headers(&headers);
+        if !request.body().is_empty() {
+            init.set_body(&Uint8Array::new_from_slice(request.body()));
+        }
+        let fetch_request = Request::new_with_str_and_init(request.url().as_str(), &init)
+            .map_err(|_| invalid_request())?;
+        let promise = window()?.fetch_with_request(&fetch_request);
+        // A rejected `fetch` is a network failure, a CORS refusal or a policy refusal by the
+        // browser; script cannot tell them apart, and its message is not kept (SEC-040).
+        let response: Response = JsFuture::from(promise)
+            .await
+            .map_err(|_| network(error_code!("network.fetch_failed")))?
+            .dyn_into()
+            .map_err(|_| browser_error(error_code!("browser.unexpected_value")))?;
+        if response.type_() == ResponseType::Opaqueredirect {
+            return Err(Error::new(
+                Category::Unsupported,
+                error_code!("http.redirect_hidden_by_browser"),
+            ));
+        }
+        let headers = read_headers(&response.headers())?;
+        let reader = match response.body() {
+            Some(stream) => Some(
+                ReadableStreamDefaultReader::new(&stream)
+                    .map_err(|_| browser_error(error_code!("browser.stream_locked")))?,
+            ),
+            None => None,
+        };
+        Ok(HttpResponse {
+            status: response.status(),
+            headers,
+            body: Box::new(WebBody { reader }),
+        })
+    }
+}
+
+impl HttpClient for WebHttpClient {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        Box::pin(self.execute(request))
+    }
+}
+
+fn invalid_request() -> Error {
+    Error::new(Category::InvalidInput, error_code!("http.request_invalid"))
+}
+
+const fn network(code: ErrorCode) -> Error {
+    Error::new(Category::Network, code)
+}
+
+/// The response headers that CORS lets script read.
+fn read_headers(headers: &web_sys::Headers) -> Result<Vec<Header>, Error> {
+    let unexpected = || browser_error(error_code!("browser.unexpected_value"));
+    let mut out = Vec::new();
+    let Some(entries) = js_sys::try_iter(headers).map_err(|_| unexpected())? else {
+        return Ok(out);
+    };
+    for entry in entries {
+        let pair: js_sys::Array = entry
+            .map_err(|_| unexpected())?
+            .dyn_into()
+            .map_err(|_| unexpected())?;
+        let name = pair.get(0).as_string().ok_or_else(unexpected)?;
+        let value = pair.get(1).as_string().ok_or_else(unexpected)?;
+        out.push(Header::new(&name, value.into_bytes())?);
+    }
+    Ok(out)
+}
+
+/// A response body read from the stream's reader.
+struct WebBody {
+    reader: Option<ReadableStreamDefaultReader>,
+}
+
+impl BodyStream for WebBody {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        Box::pin(async move {
+            let Some(reader) = &self.reader else {
+                return Ok(None);
+            };
+            loop {
+                let result: ReadableStreamReadResult = JsFuture::from(reader.read())
+                    .await
+                    .map_err(|_| network(error_code!("network.body")))?
+                    .unchecked_into();
+                if result.get_done().unwrap_or(true) {
+                    self.reader = None;
+                    return Ok(None);
+                }
+                let chunk: Uint8Array = result
+                    .get_value()
+                    .dyn_into()
+                    .map_err(|_| browser_error(error_code!("browser.unexpected_value")))?;
+                if chunk.length() > 0 {
+                    return Ok(Some(chunk.to_vec()));
+                }
+            }
+        })
+    }
+}
+
+/// `Date.now()` for wall-clock time and `performance.now()` for monotonic time.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrowserClock;
+
+impl Clock for BrowserClock {
+    fn now_utc(&self) -> UtcTime {
+        UtcTime::from_millis_since_epoch(float_to_i64(js_sys::Date::now()))
+    }
+
+    fn monotonic(&self) -> MonotonicTime {
+        // Milliseconds with a fractional part; a page without `performance` falls back to the
+        // wall clock, which every supported browser makes unnecessary.
+        let millis = web_sys::window()
+            .and_then(|window| window.performance())
+            .map_or_else(js_sys::Date::now, |performance| performance.now());
+        let nanos = float_to_i64(millis * 1_000_000.0);
+        MonotonicTime::from_nanos(u64::try_from(nanos).unwrap_or(0))
+    }
+}
+
+/// Converts a float to an integer. `as` from float to integer saturates at the bounds and maps
+/// `NaN` to zero, which is the wanted behavior for a clock reading.
+fn float_to_i64(value: f64) -> i64 {
+    value as i64
+}
+
+/// `crypto.getRandomValues`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrowserRandom;
+
+impl Random for BrowserRandom {
+    fn fill(&self, buffer: &mut [u8]) -> Result<(), Error> {
+        let unavailable = || browser_error(error_code!("random.unavailable"));
+        let crypto = window()?.crypto().map_err(|_| unavailable())?;
+        for chunk in buffer.chunks_mut(MAX_RANDOM_CHUNK) {
+            crypto
+                .get_random_values_with_u8_array(chunk)
+                .map_err(|_| unavailable())?;
+        }
+        Ok(())
+    }
+}
+
+/// Runs tasks on the browser's event loop. A task starts, and [`Spawner::yield_now`] resumes, in
+/// a new browser *task* posted through a `MessageChannel`, not in a microtask: microtasks run
+/// before the page renders, so yielding through them would never let a frame through (ARC-042).
+/// A `MessageChannel` message is used rather than `setTimeout(0)`, which browsers clamp to at
+/// least 4 ms once timeouts nest.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrowserSpawner;
+
+impl Spawner for BrowserSpawner {
+    fn spawn(&self, task: BoxFuture<'static, ()>) -> Result<(), Error> {
+        js_sys::futures::spawn_local(async move {
+            next_task().await;
+            task.await;
+        });
+        Ok(())
+    }
+
+    fn yield_now(&self) -> BoxFuture<'static, ()> {
+        Box::pin(next_task())
+    }
+}
+
+/// Completes in a later browser task.
+async fn next_task() {
+    let Ok(channel) = web_sys::MessageChannel::new() else {
+        return;
+    };
+    let receiver = channel.port1();
+    let sender = channel.port2();
+    let promise = Promise::new(&mut |resolve, _reject| {
+        receiver.set_onmessage(Some(&resolve));
+    });
+    if sender.post_message(&JsValue::UNDEFINED).is_ok() {
+        // The channel stays alive until the message has arrived, because `channel` is held by
+        // this future until then.
+        let _ = JsFuture::from(promise).await;
+    }
+    receiver.set_onmessage(None);
+    drop(channel);
+}

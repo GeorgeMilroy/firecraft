@@ -8,5 +8,38 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+
+# The browser bindings exist only in the WebAssembly build. On desktop the crate compiles to its
+# capability report alone, so that workspace-wide checks still cover it (see `src/lib.rs`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = [
+  "Crypto",
+  "Headers",
+  "MessageChannel",
+  "MessagePort",
+  "Performance",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "ReadableStreamReadResult",
+  "ReferrerPolicy",
+  "Request",
+  "RequestCache",
+  "RequestCredentials",
+  "RequestInit",
+  "RequestMode",
+  "RequestRedirect",
+  "Response",
+  "ResponseType",
+  "Window",
+] }
+
+[dev-dependencies]
+firecraft-testkit.workspace = true
+
 [lints]
 workspace = true

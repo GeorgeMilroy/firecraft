@@ -1,0 +1,402 @@
+//! Fakes of `Opener`, `Process`, `LocalListener` and `InstanceLock`.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use firecraft_model::{Category, Error, SecretBytes, error_code};
+use url::Url;
+
+use super::{Faults, lock};
+use crate::maybe_send::BoxFuture;
+use crate::system::{
+    InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener, Process,
+    ProcessOutput, Program,
+};
+
+/// An [`Opener`] that records what it was asked to open, and refuses schemes other than `http`
+/// and `https` as a real opener must (SEC-032).
+#[derive(Clone, Debug, Default)]
+pub struct FakeOpener {
+    opened: Arc<Mutex<Vec<Url>>>,
+    faults: Faults,
+}
+
+impl FakeOpener {
+    /// The operation name of `open_url`, for [`Faults::fail_next`].
+    pub const OPEN_URL: &'static str = "open_url";
+
+    /// An opener that has opened nothing.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The fault queue.
+    #[must_use]
+    pub const fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// Every URL opened, in order.
+    #[must_use]
+    pub fn opened(&self) -> Vec<Url> {
+        lock(&self.opened).clone()
+    }
+}
+
+impl Opener for FakeOpener {
+    fn open_url(&self, url: &Url) -> BoxFuture<'_, Result<(), Error>> {
+        let result = if let Some(error) = self.faults.take(Self::OPEN_URL) {
+            Err(error)
+        } else if matches!(url.scheme(), "http" | "https") {
+            lock(&self.opened).push(url.clone());
+            Ok(())
+        } else {
+            Err(Error::new(
+                Category::InvalidInput,
+                error_code!("opener.scheme_not_allowed"),
+            ))
+        };
+        Box::pin(async move { result })
+    }
+}
+
+/// One scripted program run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptedRun {
+    exit_code: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+#[derive(Default)]
+struct ProcessState {
+    script: VecDeque<(Program, ScriptedRun)>,
+    runs: Vec<(Program, &'static [&'static str])>,
+}
+
+/// A [`Process`] that returns scripted output and records what was run.
+#[derive(Clone, Default)]
+pub struct FakeProcess {
+    state: Arc<Mutex<ProcessState>>,
+    faults: Faults,
+}
+
+impl FakeProcess {
+    /// The operation name of `run`, for [`Faults::fail_next`].
+    pub const RUN: &'static str = "run";
+
+    /// A process port with nothing scripted.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The fault queue.
+    #[must_use]
+    pub const fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// Queues the result of the next run of `program`.
+    pub fn script(&self, program: Program, exit_code: Option<i32>, stdout: &[u8], stderr: &[u8]) {
+        lock(&self.state).script.push_back((
+            program,
+            ScriptedRun {
+                exit_code,
+                stdout: stdout.to_vec(),
+                stderr: stderr.to_vec(),
+            },
+        ));
+    }
+
+    /// Every run, in order.
+    #[must_use]
+    pub fn runs(&self) -> Vec<(Program, &'static [&'static str])> {
+        lock(&self.state).runs.clone()
+    }
+}
+
+impl std::fmt::Debug for FakeProcess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeProcess").finish_non_exhaustive()
+    }
+}
+
+impl Process for FakeProcess {
+    fn run(
+        &self,
+        program: Program,
+        args: &'static [&'static str],
+    ) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
+        let result = match self.faults.take(Self::RUN) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                state.runs.push((program, args));
+                let position = state.script.iter().position(|(p, _)| *p == program);
+                position
+                    .and_then(|index| state.script.remove(index))
+                    .map(|(_, run)| ProcessOutput {
+                        exit_code: run.exit_code,
+                        stdout: SecretBytes::new(run.stdout),
+                        stderr: SecretBytes::new(run.stderr),
+                    })
+                    .ok_or_else(|| {
+                        Error::new(Category::Internal, error_code!("fake.process.unscripted"))
+                    })
+            }
+        };
+        Box::pin(async move { result })
+    }
+}
+
+/// The test's side of a fake loopback connection: what the peer sends, and what the app wrote.
+#[derive(Clone, Debug, Default)]
+pub struct FakeConnection {
+    inbound: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    written: Arc<Mutex<Vec<u8>>>,
+}
+
+impl FakeConnection {
+    /// A connection whose peer sends `chunks` and then closes its side.
+    #[must_use]
+    pub fn with_inbound(chunks: Vec<Vec<u8>>) -> Self {
+        Self {
+            inbound: Arc::new(Mutex::new(chunks.into())),
+            written: Arc::default(),
+        }
+    }
+
+    /// Everything the app wrote to the connection.
+    #[must_use]
+    pub fn written(&self) -> Vec<u8> {
+        lock(&self.written).clone()
+    }
+}
+
+impl LoopbackStream for FakeConnection {
+    fn read(&mut self, max: usize) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        let mut inbound = lock(&self.inbound);
+        let chunk = match inbound.pop_front() {
+            Some(mut chunk) if chunk.len() > max => {
+                let rest = chunk.split_off(max);
+                inbound.push_front(rest);
+                Some(chunk)
+            }
+            other => other,
+        };
+        drop(inbound);
+        Box::pin(async move { Ok(chunk) })
+    }
+
+    fn write(&mut self, bytes: Vec<u8>) -> BoxFuture<'_, Result<(), Error>> {
+        lock(&self.written).extend_from_slice(&bytes);
+        Box::pin(async move { Ok(()) })
+    }
+}
+
+/// A [`LocalListener`] whose connections are the ones the test queued with
+/// [`FakeLocalListener::connect`]. `accept` with nothing queued fails at once rather than
+/// waiting, so that a test cannot hang.
+#[derive(Clone, Debug, Default)]
+pub struct FakeLocalListener {
+    pending: Arc<Mutex<VecDeque<FakeConnection>>>,
+    faults: Faults,
+}
+
+impl FakeLocalListener {
+    /// The operation name of `bind`, for [`Faults::fail_next`].
+    pub const BIND: &'static str = "bind";
+    /// The port every fake listener reports.
+    pub const PORT: u16 = 49_152;
+
+    /// A listener with no connections queued.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The fault queue.
+    #[must_use]
+    pub const fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// Queues a connection for the next `accept`.
+    pub fn connect(&self, connection: FakeConnection) {
+        lock(&self.pending).push_back(connection);
+    }
+}
+
+impl LocalListener for FakeLocalListener {
+    fn bind(&self) -> BoxFuture<'_, Result<Box<dyn LoopbackListener>, Error>> {
+        let result = match self.faults.take(Self::BIND) {
+            Some(error) => Err(error),
+            None => Ok(Box::new(FakeBound {
+                pending: Arc::clone(&self.pending),
+            }) as Box<dyn LoopbackListener>),
+        };
+        Box::pin(async move { result })
+    }
+}
+
+struct FakeBound {
+    pending: Arc<Mutex<VecDeque<FakeConnection>>>,
+}
+
+impl LoopbackListener for FakeBound {
+    fn port(&self) -> u16 {
+        FakeLocalListener::PORT
+    }
+
+    fn accept(&mut self) -> BoxFuture<'_, Result<Box<dyn LoopbackStream>, Error>> {
+        let result = lock(&self.pending)
+            .pop_front()
+            .map(|connection| Box::new(connection) as Box<dyn LoopbackStream>)
+            .ok_or_else(|| {
+                Error::new(
+                    Category::Internal,
+                    error_code!("fake.listener.no_connection"),
+                )
+            });
+        Box::pin(async move { result })
+    }
+}
+
+/// An [`InstanceLock`] shared by its clones: each clone is one "instance", and only one holds the
+/// lock at a time.
+#[derive(Clone, Debug, Default)]
+pub struct FakeInstanceLock {
+    held: Arc<Mutex<bool>>,
+    faults: Faults,
+}
+
+impl FakeInstanceLock {
+    /// The operation name of `try_acquire`, for [`Faults::fail_next`].
+    pub const TRY_ACQUIRE: &'static str = "try_acquire";
+
+    /// A lock nobody holds.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The fault queue.
+    #[must_use]
+    pub const fn faults(&self) -> &Faults {
+        &self.faults
+    }
+
+    /// Whether some instance holds the lock.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        *lock(&self.held)
+    }
+}
+
+impl InstanceLock for FakeInstanceLock {
+    fn try_acquire(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        let result = match self.faults.take(Self::TRY_ACQUIRE) {
+            Some(error) => Err(error),
+            None => {
+                let mut held = lock(&self.held);
+                if *held {
+                    Ok(None)
+                } else {
+                    *held = true;
+                    Ok(Some(Box::new(FakeGuard {
+                        held: Arc::clone(&self.held),
+                    }) as Box<dyn InstanceGuard>))
+                }
+            }
+        };
+        Box::pin(async move { result })
+    }
+}
+
+struct FakeGuard {
+    held: Arc<Mutex<bool>>,
+}
+
+impl InstanceGuard for FakeGuard {}
+
+impl Drop for FakeGuard {
+    fn drop(&mut self) {
+        *lock(&self.held) = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FakeConnection, FakeInstanceLock, FakeLocalListener, FakeOpener, FakeProcess};
+    use crate::fakes::block_on;
+    use crate::system::{InstanceLock, LocalListener, Opener, Process, Program};
+    use firecraft_testkit::covers;
+    use url::Url;
+
+    #[test]
+    fn opener_records_web_links_and_refuses_other_schemes() {
+        covers!("ARC-020", "SEC-032");
+        let opener = FakeOpener::new();
+        let web = Url::parse("https://console.firebase.google.com/").unwrap();
+        block_on(opener.open_url(&web)).unwrap().unwrap();
+        let file = Url::parse("file:///etc/passwd").unwrap();
+        assert!(block_on(opener.open_url(&file)).unwrap().is_err());
+        assert_eq!(opener.opened(), [web]);
+    }
+
+    #[test]
+    fn process_plays_scripted_runs() {
+        covers!("ARC-020");
+        let process = FakeProcess::new();
+        process.script(Program::Gcloud, Some(0), b"ya29.token\n", b"");
+        let output = block_on(process.run(Program::Gcloud, &["auth", "print-access-token"]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.exit_code, Some(0));
+        assert_eq!(output.stdout.expose(), b"ya29.token\n");
+        assert!(!format!("{output:?}").contains("ya29"));
+        assert!(
+            block_on(process.run(Program::Gcloud, &[]))
+                .unwrap()
+                .is_err()
+        );
+        assert_eq!(process.runs().len(), 2);
+    }
+
+    #[test]
+    fn listener_hands_out_queued_connections() {
+        covers!("ARC-020");
+        let listener = FakeLocalListener::new();
+        let connection = FakeConnection::with_inbound(vec![b"GET /?code=x HTTP/1.1\r\n".to_vec()]);
+        listener.connect(connection.clone());
+        let mut bound = block_on(listener.bind()).unwrap().unwrap();
+        assert_eq!(bound.port(), FakeLocalListener::PORT);
+        let mut stream = block_on(bound.accept()).unwrap().unwrap();
+        assert_eq!(
+            block_on(stream.read(4)).unwrap().unwrap(),
+            Some(b"GET ".to_vec())
+        );
+        assert!(block_on(stream.read(100)).unwrap().unwrap().is_some());
+        assert_eq!(block_on(stream.read(100)).unwrap().unwrap(), None);
+        block_on(stream.write(b"HTTP/1.1 200 OK\r\n".to_vec()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(connection.written(), b"HTTP/1.1 200 OK\r\n");
+        assert!(block_on(bound.accept()).unwrap().is_err());
+    }
+
+    #[test]
+    fn instance_lock_admits_one_holder() {
+        covers!("ARC-020", "ARC-045");
+        let first = FakeInstanceLock::new();
+        let second = first.clone();
+        let guard = block_on(first.try_acquire()).unwrap().unwrap();
+        assert!(guard.is_some());
+        assert!(block_on(second.try_acquire()).unwrap().unwrap().is_none());
+        drop(guard);
+        assert!(!first.is_held());
+        assert!(block_on(second.try_acquire()).unwrap().unwrap().is_some());
+    }
+}

@@ -1,0 +1,330 @@
+//! What each platform can do (ARC-022): an adapter set reports, for every port and for the
+//! operations that differ, whether it is supported, and if not, why. The engine lists the report
+//! so that the interface can hide or explain a feature (PRD-003), and the capability-matrix test
+//! of ARC-046 (M1) compares it with spec 002 section 8.
+//!
+//! A port that a platform lacks is still wired, to [`Unsupported`], which fails every call with an
+//! `Unsupported` error carrying the reason. Nothing answers with an empty success.
+
+use firecraft_model::{Category, Error, ErrorCode, SecretBytes};
+use url::Url;
+
+use crate::files::{FileFilter, FilePicker, FileSink, FileSource};
+use crate::http::{HttpClient, HttpRequest, HttpResponse};
+use crate::keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
+use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch};
+use crate::maybe_send::BoxFuture;
+use crate::system::{
+    InstanceGuard, InstanceLock, LocalListener, LoopbackListener, Opener, Process, ProcessOutput,
+    Program,
+};
+
+/// The ports of spec 002, section 5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum PortKind {
+    /// `HttpClient`
+    HttpClient,
+    /// `KeyProtector`
+    KeyProtector,
+    /// `Signer`
+    Signer,
+    /// `KvStore`
+    KvStore,
+    /// `Clock`
+    Clock,
+    /// `Random`
+    Random,
+    /// `FileSource` and `FileSink`
+    Files,
+    /// `FilePicker`
+    FilePicker,
+    /// `Opener`
+    Opener,
+    /// `Process`
+    Process,
+    /// `LocalListener`
+    LocalListener,
+    /// `Spawner`
+    Spawner,
+    /// `InstanceLock`
+    InstanceLock,
+}
+
+impl PortKind {
+    /// Every port.
+    pub const ALL: [Self; 13] = [
+        Self::HttpClient,
+        Self::KeyProtector,
+        Self::Signer,
+        Self::KvStore,
+        Self::Clock,
+        Self::Random,
+        Self::Files,
+        Self::FilePicker,
+        Self::Opener,
+        Self::Process,
+        Self::LocalListener,
+        Self::Spawner,
+        Self::InstanceLock,
+    ];
+}
+
+/// Whether a port or an operation works on this platform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Support {
+    /// It works.
+    Supported,
+    /// It does not, for the reason the code names (for example
+    /// `platform.browser_cannot_run_programs`). The interface translates the code.
+    Unsupported(ErrorCode),
+}
+
+/// One line of a [`CapabilityReport`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Capability {
+    /// The port.
+    pub port: PortKind,
+    /// An operation of the port, when only that operation differs; `None` for the whole port.
+    pub operation: Option<&'static str>,
+    /// Whether it works.
+    pub support: Support,
+}
+
+/// Everything one adapter set says about itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CapabilityReport {
+    entries: Vec<Capability>,
+}
+
+impl CapabilityReport {
+    /// An empty report.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+
+    /// Adds a line, replacing an earlier one for the same port and operation.
+    #[must_use]
+    pub fn with(
+        mut self,
+        port: PortKind,
+        operation: Option<&'static str>,
+        support: Support,
+    ) -> Self {
+        self.entries
+            .retain(|entry| !(entry.port == port && entry.operation == operation));
+        self.entries.push(Capability {
+            port,
+            operation,
+            support,
+        });
+        self
+    }
+
+    /// Every line, in the order added.
+    #[must_use]
+    pub fn entries(&self) -> &[Capability] {
+        &self.entries
+    }
+
+    /// What the report says about `port` (and `operation`), if anything.
+    #[must_use]
+    pub fn support(&self, port: PortKind, operation: Option<&str>) -> Option<Support> {
+        self.entries
+            .iter()
+            .find(|entry| entry.port == port && entry.operation == operation)
+            .map(|entry| entry.support)
+    }
+
+    /// The ports the report says nothing about as a whole. A complete report has none.
+    #[must_use]
+    pub fn missing_ports(&self) -> Vec<PortKind> {
+        PortKind::ALL
+            .into_iter()
+            .filter(|port| self.support(*port, None).is_none())
+            .collect()
+    }
+}
+
+/// A port implementation for a platform that lacks the capability: every call fails with an
+/// `Unsupported` error whose code is the reason (ARC-022).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unsupported {
+    reason: ErrorCode,
+}
+
+impl Unsupported {
+    /// Fails every call with `reason`.
+    #[must_use]
+    pub const fn new(reason: ErrorCode) -> Self {
+        Self { reason }
+    }
+
+    /// The reason.
+    #[must_use]
+    pub const fn reason(&self) -> ErrorCode {
+        self.reason
+    }
+
+    /// The error every call returns.
+    #[must_use]
+    pub const fn error(&self) -> Error {
+        Error::new(Category::Unsupported, self.reason)
+    }
+
+    fn fail<'a, T: 'a>(&self) -> BoxFuture<'a, Result<T, Error>> {
+        let error = self.error();
+        Box::pin(async move { Err(error) })
+    }
+}
+
+impl HttpClient for Unsupported {
+    fn send(&self, _request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        self.fail()
+    }
+}
+
+impl KeyProtector for Unsupported {
+    fn seal(&self, _: KeyFamily, _: &[u8], _: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        self.fail()
+    }
+
+    fn open(&self, _: KeyFamily, _: &[u8], _: &[u8]) -> BoxFuture<'_, Result<SecretBytes, Error>> {
+        self.fail()
+    }
+
+    fn keyed_hash(&self, _: KeyFamily, _: &[u8]) -> BoxFuture<'_, Result<[u8; 32], Error>> {
+        self.fail()
+    }
+}
+
+impl Signer for Unsupported {
+    fn import(&self, _: SecretBytes) -> BoxFuture<'_, Result<SealedSigningKey, Error>> {
+        self.fail()
+    }
+
+    fn sign(&self, _: &SealedSigningKey, _: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        self.fail()
+    }
+}
+
+impl KvStore for Unsupported {
+    fn get(&self, _: Table, _: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        self.fail()
+    }
+
+    fn scan(&self, _: Table, _: KeyRange, _: usize) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
+        self.fail()
+    }
+
+    fn write(&self, _: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+}
+
+impl FilePicker for Unsupported {
+    fn pick_open(
+        &self,
+        _: Vec<FileFilter>,
+        _: bool,
+    ) -> BoxFuture<'_, Result<Vec<Box<dyn FileSource>>, Error>> {
+        self.fail()
+    }
+
+    fn pick_save(
+        &self,
+        _: String,
+        _: Vec<FileFilter>,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn FileSink>>, Error>> {
+        self.fail()
+    }
+}
+
+impl Opener for Unsupported {
+    fn open_url(&self, _: &Url) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+}
+
+impl Process for Unsupported {
+    fn run(
+        &self,
+        _: Program,
+        _: &'static [&'static str],
+    ) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
+        self.fail()
+    }
+}
+
+impl LocalListener for Unsupported {
+    fn bind(&self) -> BoxFuture<'_, Result<Box<dyn LoopbackListener>, Error>> {
+        self.fail()
+    }
+}
+
+impl InstanceLock for Unsupported {
+    fn try_acquire(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.fail()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CapabilityReport, PortKind, Support, Unsupported};
+    use crate::fakes::block_on;
+    use crate::system::{LocalListener, Process, Program};
+    use firecraft_model::{Category, error_code};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn unsupported_fails_with_its_reason_never_with_success() {
+        covers!("ARC-022");
+        let reason = error_code!("platform.browser_cannot_run_programs");
+        let port = Unsupported::new(reason);
+        let error = block_on(port.run(Program::Gcloud, &["version"]))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.category(), Category::Unsupported);
+        assert_eq!(error.code(), reason);
+        let error = block_on(port.bind()).unwrap().err().unwrap();
+        assert_eq!(error.code(), reason);
+    }
+
+    #[test]
+    fn report_lists_ports_and_operations_and_finds_gaps() {
+        covers!("ARC-022");
+        let no = error_code!("platform.browser_cannot_listen");
+        let mut report = CapabilityReport::new();
+        for port in PortKind::ALL {
+            report = report.with(port, None, Support::Supported);
+        }
+        assert!(report.missing_ports().is_empty());
+        let report = report
+            .with(PortKind::LocalListener, None, Support::Unsupported(no))
+            .with(
+                PortKind::HttpClient,
+                Some("redirect_target"),
+                Support::Unsupported(no),
+            );
+        assert_eq!(
+            report.support(PortKind::LocalListener, None),
+            Some(Support::Unsupported(no))
+        );
+        assert_eq!(
+            report.support(PortKind::HttpClient, Some("redirect_target")),
+            Some(Support::Unsupported(no))
+        );
+        assert_eq!(
+            report.support(PortKind::HttpClient, None),
+            Some(Support::Supported)
+        );
+        // Replacing keeps one line per port and operation.
+        assert_eq!(report.entries().len(), 14);
+        assert_eq!(
+            CapabilityReport::new().missing_ports(),
+            PortKind::ALL.to_vec()
+        );
+    }
+}

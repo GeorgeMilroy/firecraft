@@ -19,6 +19,9 @@ impl CommandId {
     pub const MIN_SEGMENTS: usize = 2;
     /// The most segments an identifier has: `<service>.<nouns>.<verb>`.
     pub const MAX_SEGMENTS: usize = 3;
+    /// The longest identifier, in characters (all of which are ASCII, so also in bytes). It bounds
+    /// what the CLI and automation clients can make the engine store and log.
+    pub const MAX_LEN: usize = 64;
 
     /// Checks `id` and wraps it.
     ///
@@ -46,6 +49,12 @@ impl CommandId {
 fn validate(id: &str) -> Result<(), CommandIdError> {
     if id.is_empty() {
         return Err(CommandIdError::Empty);
+    }
+    // Checked first, so that an oversized input is refused before it is scanned. `len` counts
+    // bytes; a character is at least one byte, so this also bounds the character count, and a
+    // valid identifier is ASCII, where the two agree.
+    if id.len() > CommandId::MAX_LEN {
+        return Err(CommandIdError::TooLong { length: id.len() });
     }
     let found = id.split('.').count();
     if !(CommandId::MIN_SEGMENTS..=CommandId::MAX_SEGMENTS).contains(&found) {
@@ -128,6 +137,11 @@ impl From<CommandId> for String {
 pub enum CommandIdError {
     /// The text is empty.
     Empty,
+    /// The text is longer than [`CommandId::MAX_LEN`] bytes.
+    TooLong {
+        /// The length of the text, in bytes.
+        length: usize,
+    },
     /// The text has fewer than two or more than three dot-separated segments.
     SegmentCount {
         /// How many segments the text has.
@@ -163,6 +177,11 @@ impl fmt::Display for CommandIdError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty => f.write_str("a command ID cannot be empty"),
+            Self::TooLong { length } => write!(
+                f,
+                "a command ID has at most {} characters, not {length}",
+                CommandId::MAX_LEN,
+            ),
             Self::SegmentCount { found } => write!(
                 f,
                 "a command ID has {} or {} dot-separated segments, not {found}",
@@ -413,6 +432,38 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(CommandId::new(text), Err(expected), "{text:?}");
         }
+    }
+
+    #[test]
+    fn command_id_length_is_limited() {
+        covers!("ARC-031", "ARC-004");
+        // 64 characters exactly: "abc.def." plus 56 letters.
+        let longest = format!("abc.def.{}", "x".repeat(56));
+        assert_eq!(longest.len(), CommandId::MAX_LEN);
+        assert!(CommandId::new(longest.as_str()).is_ok());
+
+        let too_long = format!("{longest}y");
+        assert_eq!(
+            CommandId::new(too_long),
+            Err(CommandIdError::TooLong { length: 65 })
+        );
+        // The limit applies before any other rule, so a huge input is refused at once.
+        let huge = "A".repeat(1_000_000);
+        assert_eq!(
+            CommandId::new(huge),
+            Err(CommandIdError::TooLong { length: 1_000_000 })
+        );
+        // Multi-byte characters count by their bytes, which can only refuse earlier.
+        let wide = format!("abc.def.{}", "\u{f6}".repeat(30));
+        assert!(matches!(
+            CommandId::new(wide),
+            Err(CommandIdError::TooLong { length: 68 })
+        ));
+        assert!(
+            CommandIdError::TooLong { length: 65 }
+                .to_string()
+                .contains("64")
+        );
     }
 
     #[test]

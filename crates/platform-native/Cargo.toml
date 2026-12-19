@@ -8,5 +8,28 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+
+# The adapters exist only in desktop builds. Declaring their libraries for non-WebAssembly targets
+# keeps the browser-only parts of those libraries (the bundled root certificates that
+# `rustls-platform-verifier` uses in a browser) out of the build graph and out of `cargo deny`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+getrandom.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+# `rt` for spawning and yielding (the `Spawner` adapter); `net` for the name lookups of the HTTP
+# adapter's resolver.
+tokio = { workspace = true, features = ["rt", "net"] }
+
+[dev-dependencies]
+firecraft-ports = { workspace = true, features = ["fakes"] }
+firecraft-testkit.workspace = true
+http.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time"] }
+
 [lints]
 workspace = true

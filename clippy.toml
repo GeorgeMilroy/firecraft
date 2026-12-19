@@ -6,3 +6,25 @@ allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
+
+# SEC-021: certificate validation against the operating system's trust store cannot be weakened,
+# and SEC-020: traffic goes only to allow-listed hosts. These methods would turn validation off,
+# replace or extend the trust store, write session keys to a file, or route traffic through a
+# proxy. `crates/platform-native/src/http.rs` uses none of them; the ban keeps it that way.
+disallowed-methods = [
+  { path = "reqwest::ClientBuilder::danger_accept_invalid_certs", reason = "SEC-021: certificate validation must never be disabled" },
+  { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_certs", reason = "SEC-021: certificate validation must never be disabled" },
+  { path = "reqwest::ClientBuilder::danger_accept_invalid_hostnames", reason = "SEC-021: host name validation must never be disabled" },
+  { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_hostnames", reason = "SEC-021: host name validation must never be disabled" },
+  { path = "reqwest::ClientBuilder::add_root_certificate", reason = "SEC-021: only the operating system's trust store is used" },
+  { path = "reqwest::ClientBuilder::tls_certs_merge", reason = "SEC-021: only the operating system's trust store is used" },
+  { path = "reqwest::ClientBuilder::tls_certs_only", reason = "SEC-021: only the operating system's trust store is used" },
+  { path = "reqwest::ClientBuilder::tls_crls_only", reason = "SEC-021: revocation is the operating system verifier's job" },
+  { path = "reqwest::ClientBuilder::tls_sni", reason = "SEC-021: SNI stays on; turning it off breaks validation for shared hosts" },
+  { path = "reqwest::ClientBuilder::tls_version_max", reason = "SEC-021: TLS 1.3 must stay available" },
+  { path = "reqwest::ClientBuilder::tls_sslkeylogfile", reason = "SEC-021: session keys must never be written to a file named by an environment variable" },
+  { path = "reqwest::ClientBuilder::proxy", reason = "SEC-020: a proxy is an egress host outside the allow list" },
+  { path = "rustls::ConfigBuilder::dangerous", reason = "SEC-021: use rustls_platform_verifier::BuilderVerifierExt::with_platform_verifier" },
+  { path = "rustls::ClientConfig::dangerous", reason = "SEC-021: certificate validation must never be replaced" },
+  { path = "rustls::KeyLogFile::new", reason = "SEC-021: session keys must never be written to a file" },
+]

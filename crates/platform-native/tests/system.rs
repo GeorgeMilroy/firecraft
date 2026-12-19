@@ -1,0 +1,87 @@
+//! The desktop `Clock`, `Random` and `Spawner`, and the capability report.
+
+#![allow(
+    clippy::unwrap_used,
+    reason = "test code; a failed assumption fails the test"
+)]
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use firecraft_platform_native::{OsRandom, SystemClock, TokioSpawner, capabilities};
+use firecraft_ports::{Clock, PortKind, Random, Spawner, Support};
+use firecraft_testkit::covers;
+
+#[test]
+fn monotonic_time_never_goes_back_and_utc_is_after_2026() {
+    covers!("ARC-014");
+    let clock = SystemClock::new();
+    let mut last = clock.monotonic();
+    for _ in 0..1_000 {
+        let now = clock.monotonic();
+        assert!(now >= last);
+        last = now;
+    }
+    // 2026-01-01T00:00:00Z.
+    assert!(clock.now_utc().millis_since_epoch() > 1_767_225_600_000);
+}
+
+#[test]
+fn random_bytes_differ_between_calls() {
+    covers!("ARC-020");
+    let mut a = [0_u8; 32];
+    let mut b = [0_u8; 32];
+    OsRandom.fill(&mut a).unwrap();
+    OsRandom.fill(&mut b).unwrap();
+    assert_ne!(a, b);
+    assert_ne!(a, [0_u8; 32]);
+    OsRandom.fill(&mut []).unwrap();
+}
+
+#[tokio::test]
+async fn spawned_tasks_run_and_yield() {
+    covers!("ARC-040", "ARC-041");
+    let spawner = TokioSpawner::current().unwrap();
+    let count = Arc::new(AtomicUsize::new(0));
+    let (done, finished) = tokio::sync::oneshot::channel();
+    let counter = Arc::clone(&count);
+    let inner = spawner.clone();
+    spawner
+        .spawn(Box::pin(async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            inner.yield_now().await;
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = done.send(());
+        }))
+        .unwrap();
+    finished.await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn spawner_needs_a_runtime() {
+    covers!("ARC-022");
+    let error = TokioSpawner::current().unwrap_err();
+    assert_eq!(error.code().as_str(), "spawner.no_runtime");
+}
+
+#[test]
+fn the_capability_report_covers_every_port_and_never_claims_what_is_not_built() {
+    covers!("ARC-022");
+    let report = capabilities();
+    assert!(report.missing_ports().is_empty());
+    for port in [
+        PortKind::HttpClient,
+        PortKind::Clock,
+        PortKind::Random,
+        PortKind::Spawner,
+    ] {
+        assert_eq!(report.support(port, None), Some(Support::Supported));
+    }
+    for port in [PortKind::KvStore, PortKind::KeyProtector, PortKind::Process] {
+        assert!(matches!(
+            report.support(port, None),
+            Some(Support::Unsupported(_))
+        ));
+    }
+}

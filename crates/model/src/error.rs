@@ -1,0 +1,456 @@
+//! The one error type of section 9 of the architecture spec (`docs/specs/002-architecture.md`).
+//!
+//! An [`Error`] carries a [`Category`] from the table of that section, a stable machine-readable
+//! [`ErrorCode`], and a list of [`Fact`]s for diagnostics. It deliberately carries no sentence: the
+//! `ui` layer turns the code and the facts into a translated message and a next step (ARC-050).
+//!
+//! The facts can hold only compile-time text, numbers and flags. No runtime string can enter an
+//! error, so an error can never carry a credential, a token, a header value, a document value or
+//! an identifier read at run time (SEC-040, SEC-041). Callers that need to say *which* value was
+//! wrong use a static name for it ("`field`": "`bucket_name`") and leave the value out.
+
+use std::error::Error as StdError;
+use std::fmt;
+
+/// The category of an error: what kind of failure it is, which decides whether it may be retried
+/// automatically and what the user is told (the table of spec 002, section 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Category {
+    /// Credential missing, expired or revoked.
+    Auth,
+    /// The credential lacks a permission.
+    Permission,
+    /// The resource does not exist (any more).
+    NotFound,
+    /// A precondition failed: the data changed since it was read.
+    Conflict,
+    /// Rate limit or quota exceeded.
+    Quota,
+    /// Offline, DNS, TLS, timeout.
+    Network,
+    /// A value breaks a documented limit or rule.
+    InvalidInput,
+    /// The platform, edition or emulator cannot do this.
+    Unsupported,
+    /// The user stopped it.
+    Cancelled,
+    /// A bug.
+    Internal,
+}
+
+impl Category {
+    /// Every category, in the order of the table.
+    pub const ALL: [Self; 10] = [
+        Self::Auth,
+        Self::Permission,
+        Self::NotFound,
+        Self::Conflict,
+        Self::Quota,
+        Self::Network,
+        Self::InvalidInput,
+        Self::Unsupported,
+        Self::Cancelled,
+        Self::Internal,
+    ];
+
+    /// Whether, and how, a failure of this category may be retried automatically, as the column
+    /// "Retried automatically" of the table states. The backoff itself is ARC-052 (M2).
+    #[must_use]
+    pub const fn retry(self) -> Retry {
+        match self {
+            Self::Auth => Retry::OnceAfterTokenRefresh,
+            Self::Quota => Retry::WithBackoff,
+            Self::Network => Retry::WithBackoffIfIdempotent,
+            Self::Permission
+            | Self::NotFound
+            | Self::Conflict
+            | Self::InvalidInput
+            | Self::Unsupported
+            | Self::Cancelled
+            | Self::Internal => Retry::Never,
+        }
+    }
+
+    /// The category's stable name in lower case, for logs and diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auth => "auth",
+            Self::Permission => "permission",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
+            Self::Quota => "quota",
+            Self::Network => "network",
+            Self::InvalidInput => "invalid_input",
+            Self::Unsupported => "unsupported",
+            Self::Cancelled => "cancelled",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+impl fmt::Display for Category {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Whether a failed operation may be repeated without asking the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Retry {
+    /// Never retried automatically.
+    Never,
+    /// Retried once, after the access token has been refreshed.
+    OnceAfterTokenRefresh,
+    /// Retried with exponential backoff (ARC-052).
+    WithBackoff,
+    /// Retried with backoff, but only when the request is idempotent or carries a precondition
+    /// that makes a repeat safe (ARC-053).
+    WithBackoffIfIdempotent,
+}
+
+/// A stable, machine-readable error code such as `egress.host_not_allowed`.
+///
+/// Codes are what tests, the translation catalog and diagnostics key on, so they never change
+/// once released. A code is two to four dot-separated segments; each segment starts with a
+/// lower-case ASCII letter and continues with lower-case letters, digits and single underscores.
+/// Create one with [`error_code!`](crate::error_code), which checks the shape while compiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ErrorCode(&'static str);
+
+impl ErrorCode {
+    /// Wraps `code` without checking it. Use [`error_code!`](crate::error_code) instead, which
+    /// checks the shape at compile time; this exists so that the macro can build a constant.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn from_checked_literal(code: &'static str) -> Self {
+        Self(code)
+    }
+
+    /// The code as text.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+
+    /// Whether `code` has the shape of an error code (see the type's documentation). A `const fn`
+    /// so that [`error_code!`](crate::error_code) can reject a malformed code while compiling.
+    #[must_use]
+    pub const fn is_well_formed(code: &str) -> bool {
+        let mut rest = code.as_bytes();
+        let mut segments = 1_usize;
+        let mut at_segment_start = true;
+        let mut after_underscore = false;
+        while let [byte, tail @ ..] = rest {
+            let byte = *byte;
+            rest = tail;
+            if at_segment_start {
+                if !byte.is_ascii_lowercase() {
+                    return false;
+                }
+                at_segment_start = false;
+            } else if byte == b'.' {
+                if after_underscore {
+                    return false;
+                }
+                segments = segments.saturating_add(1);
+                at_segment_start = true;
+            } else if byte == b'_' {
+                if after_underscore {
+                    return false;
+                }
+                after_underscore = true;
+            } else if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
+                after_underscore = false;
+            } else {
+                return false;
+            }
+        }
+        !at_segment_start && !after_underscore && segments >= 2 && segments <= 4
+    }
+}
+
+impl fmt::Display for ErrorCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+/// Builds an [`ErrorCode`] constant from a string literal, and fails to compile if the literal
+/// is not shaped like an error code.
+///
+/// ```
+/// use firecraft_model::{ErrorCode, error_code};
+///
+/// const NOT_FOUND: ErrorCode = error_code!("store.record.not_found");
+/// assert_eq!(NOT_FOUND.as_str(), "store.record.not_found");
+/// ```
+///
+/// ```compile_fail
+/// use firecraft_model::error_code;
+///
+/// let bad = error_code!("Not A Code");
+/// ```
+#[macro_export]
+macro_rules! error_code {
+    ($code:literal) => {{
+        const CODE: $crate::ErrorCode = {
+            assert!(
+                $crate::ErrorCode::is_well_formed($code),
+                concat!("error_code!: not an error code: ", $code),
+            );
+            $crate::ErrorCode::from_checked_literal($code)
+        };
+        CODE
+    }};
+}
+
+/// The value of one diagnostic fact. There is deliberately no variant for text known only at run
+/// time: see the module documentation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FactValue {
+    /// Text fixed at compile time, such as the name of a rule or a field.
+    Static(&'static str),
+    /// An unsigned number, such as an HTTP status, a size or a count.
+    Unsigned(u64),
+    /// A signed number.
+    Signed(i64),
+    /// A flag.
+    Flag(bool),
+}
+
+impl fmt::Display for FactValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Static(text) => f.write_str(text),
+            Self::Unsigned(number) => write!(f, "{number}"),
+            Self::Signed(number) => write!(f, "{number}"),
+            Self::Flag(flag) => write!(f, "{flag}"),
+        }
+    }
+}
+
+impl From<&'static str> for FactValue {
+    fn from(value: &'static str) -> Self {
+        Self::Static(value)
+    }
+}
+
+impl From<u64> for FactValue {
+    fn from(value: u64) -> Self {
+        Self::Unsigned(value)
+    }
+}
+
+impl From<u32> for FactValue {
+    fn from(value: u32) -> Self {
+        Self::Unsigned(u64::from(value))
+    }
+}
+
+impl From<u16> for FactValue {
+    fn from(value: u16) -> Self {
+        Self::Unsigned(u64::from(value))
+    }
+}
+
+impl From<usize> for FactValue {
+    fn from(value: usize) -> Self {
+        Self::Unsigned(u64::try_from(value).unwrap_or(u64::MAX))
+    }
+}
+
+impl From<i64> for FactValue {
+    fn from(value: i64) -> Self {
+        Self::Signed(value)
+    }
+}
+
+impl From<bool> for FactValue {
+    fn from(value: bool) -> Self {
+        Self::Flag(value)
+    }
+}
+
+/// One named diagnostic fact, such as `status = 503` or `rule = "https_required"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Fact {
+    /// The fact's name, fixed at compile time.
+    pub name: &'static str,
+    /// Its value.
+    pub value: FactValue,
+}
+
+/// The error every FireCraft operation returns.
+///
+/// It is small and cheap to clone, so that fakes can hand out the same scripted error many
+/// times. Its [`Display`](fmt::Display) form is for logs and diagnostics only: the category, the
+/// code and the facts, never a sentence for the user.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Error {
+    category: Category,
+    code: ErrorCode,
+    facts: Vec<Fact>,
+}
+
+impl Error {
+    /// An error of `category`, identified by `code`, with no facts yet.
+    #[must_use]
+    pub const fn new(category: Category, code: ErrorCode) -> Self {
+        Self {
+            category,
+            code,
+            facts: Vec::new(),
+        }
+    }
+
+    /// Adds a diagnostic fact. Facts keep the order in which they were added.
+    #[must_use]
+    pub fn with_fact(mut self, name: &'static str, value: impl Into<FactValue>) -> Self {
+        self.facts.push(Fact {
+            name,
+            value: value.into(),
+        });
+        self
+    }
+
+    /// The category.
+    #[must_use]
+    pub const fn category(&self) -> Category {
+        self.category
+    }
+
+    /// The stable code.
+    #[must_use]
+    pub const fn code(&self) -> ErrorCode {
+        self.code
+    }
+
+    /// The diagnostic facts, in the order they were added.
+    #[must_use]
+    pub fn facts(&self) -> &[Fact] {
+        &self.facts
+    }
+
+    /// The first fact called `name`, if any.
+    #[must_use]
+    pub fn fact(&self, name: &str) -> Option<FactValue> {
+        self.facts
+            .iter()
+            .find(|fact| fact.name == name)
+            .map(|fact| fact.value)
+    }
+
+    /// Whether this error may be retried automatically, from its category (spec 002, section 9).
+    #[must_use]
+    pub const fn retry(&self) -> Retry {
+        self.category.retry()
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.category, self.code)?;
+        for fact in &self.facts {
+            write!(f, " {}={}", fact.name, fact.value)?;
+        }
+        Ok(())
+    }
+}
+
+impl StdError for Error {}
+
+#[cfg(test)]
+mod tests {
+    use super::{Category, Error, ErrorCode, FactValue, Retry};
+
+    #[test]
+    fn retry_follows_the_table() {
+        firecraft_testkit::covers!("ARC-050", "ARC-053");
+        let expected = [
+            (Category::Auth, Retry::OnceAfterTokenRefresh),
+            (Category::Permission, Retry::Never),
+            (Category::NotFound, Retry::Never),
+            (Category::Conflict, Retry::Never),
+            (Category::Quota, Retry::WithBackoff),
+            (Category::Network, Retry::WithBackoffIfIdempotent),
+            (Category::InvalidInput, Retry::Never),
+            (Category::Unsupported, Retry::Never),
+            (Category::Cancelled, Retry::Never),
+            (Category::Internal, Retry::Never),
+        ];
+        assert_eq!(expected.len(), Category::ALL.len());
+        for (category, retry) in expected {
+            assert_eq!(category.retry(), retry, "{category}");
+            let error = Error::new(category, crate::error_code!("test.code"));
+            assert_eq!(error.retry(), retry);
+        }
+    }
+
+    #[test]
+    fn category_names_are_distinct_and_lower_case() {
+        firecraft_testkit::covers!("ARC-050");
+        let mut names: Vec<&str> = Category::ALL.iter().map(|c| c.as_str()).collect();
+        for name in &names {
+            assert!(ErrorCode::is_well_formed(&format!("x.{name}")), "{name}");
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Category::ALL.len());
+    }
+
+    #[test]
+    fn accepts_well_formed_codes() {
+        firecraft_testkit::covers!("ARC-050");
+        for code in [
+            "a.b",
+            "egress.host_not_allowed",
+            "network.tls.certificate",
+            "a1.b2.c3.d4",
+            "http.status_5xx",
+        ] {
+            assert!(ErrorCode::is_well_formed(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_codes() {
+        firecraft_testkit::covers!("ARC-050");
+        for code in [
+            "",
+            "single",
+            "a.",
+            ".a",
+            "a..b",
+            "A.b",
+            "a.B",
+            "1a.b",
+            "a._b",
+            "a.b_",
+            "a.b__c",
+            "a.b-c",
+            "a.b c",
+            "a.b.c.d.e",
+            "a.b\n",
+            "é.b",
+        ] {
+            assert!(!ErrorCode::is_well_formed(code), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn display_shows_category_code_and_facts_only() {
+        firecraft_testkit::covers!("SEC-040");
+        let error = Error::new(Category::Network, crate::error_code!("network.timeout"))
+            .with_fact("phase", "connect")
+            .with_fact("status", 503_u16)
+            .with_fact("idempotent", true);
+        assert_eq!(
+            error.to_string(),
+            "network: network.timeout phase=connect status=503 idempotent=true"
+        );
+        assert_eq!(error.fact("status"), Some(FactValue::Unsigned(503)));
+        assert_eq!(error.fact("missing"), None);
+        assert_eq!(error.facts().len(), 3);
+    }
+}

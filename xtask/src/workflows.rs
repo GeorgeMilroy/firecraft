@@ -20,7 +20,10 @@
 //! 8. Every job that runs steps has `timeout-minutes` and runs on a pinned image of
 //!    [`RUNNER_IMAGES`]; `continue-on-error` is refused (QA-070, QA-091).
 //! 9. The workflows contain what the requirements ask for (QA-090, QA-091, QA-093, SEC-080,
-//!    SEC-088, REL-041).
+//!    SEC-088, REL-041). In `checks.yml`, no step runs tests with `cargo nextest` or `cargo test`
+//!    outside `cargo xtask`, since their results would never reach the trace matrix, and the job
+//!    that runs `cargo xtask ci --strict` uploads every report it writes and the matrix, whatever
+//!    the outcome (QA-030).
 //! 10. A composite action downloads only from the places [`DOWNLOADS`] gives it, over HTTPS even
 //!     after a redirect, at the versions the table expects, with every recorded hash a SHA-256
 //!     that is compared before the file is used; a version that the Rust code also names agrees
@@ -40,8 +43,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
 
-use crate::process;
 use crate::yaml::{self, Node, Style, Value, printable};
+use crate::{process, trace};
 
 /// A broken rule, with the file and line to fix.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1419,6 +1422,7 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
                 );
                 return;
             };
+            check_reports(context, root, job);
             let images: Vec<&str> = job
                 .get("strategy")
                 .and_then(|strategy| strategy.get("matrix"))
@@ -1492,6 +1496,68 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
         }
         "release.yml" => check_release_gate(context, root, jobs_line),
         _ => {}
+    }
+}
+
+/// What a job must upload so that a failure can be judged after the run: every test report of
+/// `cargo xtask ci` and the trace matrix.
+fn required_uploads() -> Vec<String> {
+    trace::GATE_PROFILES
+        .iter()
+        .map(|profile| trace::junit_path(profile))
+        .chain(std::iter::once(format!("{}/", trace::OUTPUT_DIR)))
+        .collect()
+}
+
+/// QA-030, in `checks.yml`: every test runs inside `cargo xtask`, which writes the reports the
+/// trace reads, and the job of `cargo xtask ci --strict` (`gate`) uploads them all, even after a
+/// failure.
+fn check_reports(context: &mut Context<'_>, root: &Node, gate: &Node) {
+    for (id, job) in jobs(root) {
+        for command in ["cargo nextest", "cargo test"] {
+            if runs_command(job, command) {
+                context.add(
+                    id.line,
+                    "QA-030",
+                    format!(
+                        "the job `{}` runs `{command}` outside `cargo xtask`, so the trace matrix \
+                         never sees its results; make it a row of `cargo xtask ci`",
+                        printable(&id.text)
+                    ),
+                );
+            }
+        }
+    }
+    let upload = uses_action(gate, "actions/upload-artifact@");
+    let listed = upload
+        .and_then(|step| step.get("with"))
+        .and_then(|with| with.get("path"))
+        .and_then(Node::text)
+        .unwrap_or_default();
+    let listed: BTreeSet<&str> = listed.lines().map(str::trim).collect();
+    for path in required_uploads() {
+        if !listed.contains(path.as_str()) {
+            context.add(
+                gate.line,
+                "QA-030",
+                format!(
+                    "the job that runs `cargo xtask ci --strict` does not upload {path}, which it \
+                     writes"
+                ),
+            );
+        }
+    }
+    let always = upload
+        .and_then(|step| step.get("if"))
+        .and_then(Node::text)
+        .is_some_and(|condition| matches!(condition, "always()" | "${{ always() }}"));
+    if upload.is_some() && !always {
+        context.add(
+            gate.line,
+            "QA-030",
+            "the reports of `cargo xtask ci --strict` must be uploaded with `if: always()`: they \
+             matter most when a check failed",
+        );
     }
 }
 

@@ -68,6 +68,15 @@ jobs:
           persist-credentials: false
       - shell: bash
         run: cargo xtask ci --strict
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: |
+            target/nextest/ci/junit.xml
+            target/nextest/e2e/junit.xml
+            target/nextest/web/junit.xml
+            target/nextest/desktop/junit.xml
+            target/trace/
 "#;
 
 /// A `pr.yml` that follows every rule.
@@ -806,6 +815,59 @@ fn the_shared_checks_run_the_local_checks_on_three_systems() {
         "does not run on macOS",
         "QA-091",
     );
+}
+
+#[test]
+fn every_test_runs_inside_xtask_and_every_report_of_the_gate_is_uploaded() {
+    covers!("QA-030", "QA-093");
+    // H2 of the review of the apps: a test step after the gate is never seen by the trace.
+    let step_after = edit(
+        CHECKS,
+        "      - if: always()",
+        "      - shell: bash\n        run: cargo nextest run --package firecraft --profile e2e\n      - if: always()",
+    );
+    assert_found(
+        &workflow("checks.yml", &step_after),
+        "the job `ci` runs `cargo nextest` outside `cargo xtask`",
+        "QA-030",
+    );
+    let cargo_test = edit(
+        CHECKS,
+        "run: cargo xtask ci --strict",
+        "run: |\n          cargo xtask ci --strict\n          cargo test --workspace",
+    );
+    assert_found(
+        &workflow("checks.yml", &cargo_test),
+        "runs `cargo test` outside `cargo xtask`",
+        "QA-030",
+    );
+    for report in [
+        "target/nextest/ci/junit.xml",
+        "target/nextest/e2e/junit.xml",
+        "target/nextest/web/junit.xml",
+        "target/nextest/desktop/junit.xml",
+        "target/trace/",
+    ] {
+        let missing = edit(CHECKS, &format!("            {report}\n"), "");
+        assert_found(
+            &workflow("checks.yml", &missing),
+            &format!("does not upload {report}, which it writes"),
+            "QA-030",
+        );
+    }
+    let only_on_success = edit(CHECKS, "      - if: always()\n        uses", "      - uses");
+    assert_found(
+        &workflow("checks.yml", &only_on_success),
+        "must be uploaded with `if: always()`",
+        "QA-030",
+    );
+    // `cargo xtask wasm smoke` runs nextest inside xtask, and is allowed.
+    let smoke = edit(
+        CHECKS,
+        "run: cargo xtask ci --strict",
+        "run: |\n          cargo xtask ci --strict\n          cargo xtask wasm smoke --browser firefox",
+    );
+    assert_eq!(workflow("checks.yml", &smoke), Vec::<String>::new());
 }
 
 #[test]

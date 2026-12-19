@@ -37,6 +37,32 @@ runs:
         bin="$RUNNER_TEMP/cargo-tools/bin"
         mkdir -p "$bin"
         cd "$RUNNER_TEMP/cargo-tools"
+        # Refuses an archive with a member that would land outside the directory it is unpacked
+        # into: an absolute path (`/x`, `\x`, `C:x`) or a `..` component, with either separator.
+        # The hash already ties each archive to the one reviewed; this keeps a mistake in that
+        # review from writing anywhere else on the runner. The member names come on stdin.
+        check_members() {
+          local member normal count=0
+          while IFS= read -r member; do
+            [ -n "$member" ] || continue
+            count=$((count + 1))
+            case "$member" in
+              /* | \\* | [A-Za-z]:*)
+                echo "::error::The archive of $1 holds a member with an absolute path; it is not unpacked."
+                exit 1 ;;
+            esac
+            normal="/${member//\\//}/"
+            case "$normal" in
+              */../*)
+                echo "::error::The archive of $1 holds a member with a .. component; it is not unpacked."
+                exit 1 ;;
+            esac
+          done
+          if [ "$count" -eq 0 ]; then
+            echo "::error::The archive of $1 lists no member."
+            exit 1
+          fi
+        }
         for tool in $TOOLS; do
           case "$tool/$RUNNER_OS/$RUNNER_ARCH" in
             # cargo-nextest 0.9.154
@@ -111,15 +137,25 @@ runs:
             exit 1
           fi
           mkdir -p "unpacked-$tool"
+          # The member names are listed and checked first, with the same program that unpacks.
+          # They are read into a variable rather than piped, so that a refusal ends the script.
           case "$archive" in
             *.zip)
               if command -v unzip > /dev/null; then
+                members="$(unzip -Z1 "$archive")"
+                check_members "$tool" <<< "$members"
                 unzip -q "$archive" -d "unpacked-$tool"
               else
                 # Windows' own tar reads zip archives; the one that comes with Git does not.
-                "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$archive" -C "unpacked-$tool"
+                windows_tar="${SYSTEMROOT:-C:/Windows}/System32/tar.exe"
+                members="$("$windows_tar" -tf "$archive")"
+                check_members "$tool" <<< "$members"
+                "$windows_tar" -xf "$archive" -C "unpacked-$tool"
               fi ;;
-            *) tar -xzf "$archive" -C "unpacked-$tool" ;;
+            *)
+              members="$(tar -tzf "$archive")"
+              check_members "$tool" <<< "$members"
+              tar -xzf "$archive" -C "unpacked-$tool" ;;
           esac
           case "$tool" in
             nextest | deny) program="cargo-$tool" ;;
@@ -127,13 +163,38 @@ runs:
           esac
           if [ "$tool" = wasm-opt ]; then
             # Binaryen's wasm-opt finds its library in ../lib (on macOS), so its release directory
-            # is kept whole and its bin directory goes on PATH.
+            # is kept whole where it was unpacked. Only wasm-opt goes on PATH, not the other
+            # programs of Binaryen's bin directory: it is reached from the tools' own bin
+            # directory, on Windows as a copy (the Windows build links its library statically;
+            # any DLL beside it is copied too, since Windows looks for one beside the program),
+            # elsewhere through a script that runs the program in its place, so that the library
+            # is still found relative to the program's real directory.
+            binaryen="$RUNNER_TEMP/cargo-tools/binaryen"
             if [ ! -d "unpacked-$tool/binaryen-version_131/bin" ]; then
               echo "::error::The archive of Binaryen does not hold binaryen-version_131/bin."
               exit 1
             fi
-            mv "unpacked-$tool/binaryen-version_131" binaryen
-            echo "$RUNNER_TEMP/cargo-tools/binaryen/bin" >> "$GITHUB_PATH"
+            mv "unpacked-$tool/binaryen-version_131" "$binaryen"
+            if [ "$RUNNER_OS" = Windows ]; then
+              if [ ! -f "$binaryen/bin/wasm-opt.exe" ]; then
+                echo "::error::The archive of Binaryen does not hold bin/wasm-opt.exe."
+                exit 1
+              fi
+              cp "$binaryen/bin/wasm-opt.exe" "$bin/"
+              find "$binaryen/bin" -maxdepth 1 -type f -name '*.dll' -exec cp {} "$bin/" \;
+            else
+              if [ ! -f "$binaryen/bin/wasm-opt" ]; then
+                echo "::error::The archive of Binaryen does not hold bin/wasm-opt."
+                exit 1
+              fi
+              case "$binaryen" in
+                *"'"*)
+                  echo "::error::The runner's temporary directory has a quote in its path."
+                  exit 1 ;;
+              esac
+              printf '#!/bin/sh\nexec '\''%s/bin/wasm-opt'\'' "$@"\n' "$binaryen" > "$bin/wasm-opt"
+              chmod +x "$bin/wasm-opt"
+            fi
             continue
           fi
           found="$(find "unpacked-$tool" -maxdepth 2 -type f \( -name "$program" -o -name "$program.exe" \))"

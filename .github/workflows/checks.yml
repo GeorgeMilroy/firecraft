@@ -41,7 +41,9 @@ jobs:
         # and these are the images whose browsers KC-208 verified.
         os: [windows-2025, macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # The gate builds and tests everything, then the browser and release builds, then the web
+    # smoke tests and the desktop self-test against those builds.
+    timeout-minutes: 75
     permissions:
       contents: read
     env:
@@ -69,7 +71,8 @@ jobs:
 
       - name: Install cargo-nextest, cargo-deny and the web build's tools
         # Trunk, wasm-bindgen and wasm-opt build the browser app for the `wasm size`, `web hashes`
-        # and `build paths` checks; without them those checks fail under --strict.
+        # and `build paths` checks and the build the `web smoke` check tests; without them those
+        # checks fail under --strict.
         uses: ./.github/actions/install-tools
         with:
           tools: nextest deny trunk wasm-bindgen wasm-opt
@@ -81,17 +84,14 @@ jobs:
 
       - name: Run the required checks
         # --strict: a check that cannot run for a missing tool or missing history fails rather
-        # than passing silently. Tests are never retried (QA-070; .config/nextest.toml).
+        # than passing silently. Tests are never retried (QA-070; .config/nextest.toml). Every
+        # proof runs inside this one command, before the trace reads the reports: the emulator
+        # tests, the web smoke tests (QA-053) in the browser whose WebDriver the image has, and
+        # the desktop app's self-test against its release binary (PRD-002). On Linux the self-test
+        # is "not applicable" until M11: the runner has no display or graphics driver, and Linux
+        # is not a tier-1 desktop platform before then (PLATFORM_BOUND in xtask/src/trace.rs).
         shell: bash
         run: cargo xtask ci --strict
-
-      - name: Run the desktop app's end-to-end self-test
-        # PRD-002: the release of the desktop app opens a window and draws through its renderer.
-        # It needs a display and a graphics adapter, which the Linux runner lacks, so the test is
-        # marked ignored and runs here on Windows and macOS only. Its report is target/nextest/e2e.
-        if: runner.os != 'Linux'
-        shell: bash
-        run: cargo nextest run --locked --package firecraft --profile e2e --ignore-default-filter -E 'binary(self_test)' --run-ignored only
 
       - name: Upload the test reports, the trace matrix and any image that differed
         # A snapshot test that fails writes the image it rendered and the difference beside the
@@ -103,6 +103,8 @@ jobs:
           path: |
             target/nextest/ci/junit.xml
             target/nextest/e2e/junit.xml
+            target/nextest/web/junit.xml
+            target/nextest/desktop/junit.xml
             target/trace/
             crates/ui/tests/snapshots/**/*.new.png
             crates/ui/tests/snapshots/**/*.diff.png
@@ -110,13 +112,16 @@ jobs:
           retention-days: 30
 
   web:
-    # QA-053: the web smoke tests, in a real browser through the WebDriver the runner image
-    # already has (CHROMEWEBDRIVER; nothing is downloaded), against the release build served from
-    # loopback: the app starts, no policy violation is reported, every request stays on the
-    # page's origin, the files match their names and integrity values, a page of another origin
-    # cannot frame the app, and the accessibility notice is shown. Without a driver the smoke
-    # command exits with "not run" (code 3), which fails this job.
-    name: web (ubuntu-24.04)
+    # QA-053 in a second browser. The `ci` job runs the web smoke tests inside the gate on every
+    # system, in the browser whose WebDriver the image offers first (Chrome), and the trace
+    # judges them there. This job runs the same tests in Firefox, through the geckodriver the
+    # runner image already has (GECKOWEBDRIVER; nothing is downloaded), so that a failure only
+    # Gecko shows also blocks merging: the app starts, no policy violation is reported, every
+    # request stays on the page's origin, the files match their names and integrity values, a
+    # page of another origin cannot frame the app, and the accessibility notice is shown. Its
+    # report is uploaded but not traced: the trace reads the reports of `cargo xtask ci`. Without
+    # the driver the smoke command exits with "not run" (code 3), which fails this job.
+    name: web (firefox, ubuntu-24.04)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -145,15 +150,15 @@ jobs:
         shell: bash
         run: cargo xtask wasm
 
-      - name: Run the web smoke tests
+      - name: Run the web smoke tests in Firefox
         shell: bash
-        run: cargo xtask wasm smoke
+        run: cargo xtask wasm smoke --browser firefox
 
       - name: Upload the web smoke test report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: web-report
+          name: web-report-firefox
           path: target/nextest/web/junit.xml
           if-no-files-found: warn
           retention-days: 30

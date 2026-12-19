@@ -30,7 +30,7 @@ pub mod system;
 pub mod fakes;
 
 pub use capability::{Capability, CapabilityReport, PortKind, Support, Unsupported};
-pub use egress::{Destination, EgressPolicy, EgressRefusal, Redirect};
+pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
 pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};
 pub use keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};

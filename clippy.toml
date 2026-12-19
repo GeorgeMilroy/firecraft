@@ -7,11 +7,35 @@ allow-indexing-slicing-in-tests = true
 allow-dbg-in-tests = true
 allow-print-in-tests = true
 
-# SEC-021: certificate validation against the operating system's trust store cannot be weakened,
-# and SEC-020: traffic goes only to allow-listed hosts. These methods would turn validation off,
-# replace or extend the trust store, write session keys to a file, or route traffic through a
-# proxy. `crates/platform-native/src/http.rs` uses none of them; the ban keeps it that way.
+# SEC-020, SEC-021, SEC-026, SEC-040 and ARC-021: the HTTP adapter in
+# `crates/platform-native/src/http.rs` is the one place that builds an HTTP client, and its
+# certificate validation, trust store, proxy, resolver and logging cannot be weakened. These
+# methods would build a client outside the adapter, turn validation off, replace or extend the
+# trust store, write session keys or raw traffic somewhere, route traffic past the egress policy,
+# or add identifying headers. The adapter calls a few of them itself, each with a local
+# `#[expect]` that gives the reason.
+#
+# A path that does not resolve is a mistake that bans nothing. Clippy reports one as "does not
+# refer to a reachable function", which `-D warnings` turns into a failure, and each entry was
+# also proved to fire with a probe file when it was added. Entries marked `allow-invalid` name a
+# method that exists only on some targets (`unix_socket`, `windows_named_pipe`) or behind a
+# `reqwest` feature that is off (`blocking`, `cookies`, `native-tls`, `http3`); they take effect
+# wherever the method exists.
+#
+# L4 of the WP3 security review: `leak` turns text made at run time into `&'static str`, the only
+# text that error codes, error facts and log records accept, so it would let a secret or a data
+# value through the types that are meant to keep them out.
 disallowed-methods = [
+  # Clients built outside the adapter have no egress policy and read proxy variables.
+  { path = "reqwest::Client::new", reason = "ARC-021: requests go through the HttpClient port; this client has no egress policy and reads proxy variables" },
+  { path = "reqwest::Client::builder", reason = "ARC-021: only the HTTP adapter builds a client" },
+  { path = "reqwest::ClientBuilder::new", reason = "ARC-021: only the HTTP adapter builds a client" },
+  { path = "reqwest::get", reason = "ARC-021: requests go through the HttpClient port; this client has no egress policy and reads proxy variables" },
+  { path = "reqwest::blocking::get", reason = "ARC-021: requests go through the HttpClient port", allow-invalid = true },
+  { path = "reqwest::blocking::Client::new", reason = "ARC-021: requests go through the HttpClient port", allow-invalid = true },
+  { path = "reqwest::blocking::Client::builder", reason = "ARC-021: requests go through the HttpClient port", allow-invalid = true },
+  { path = "reqwest::blocking::ClientBuilder::new", reason = "ARC-021: requests go through the HttpClient port", allow-invalid = true },
+  # Certificate validation and the TLS configuration.
   { path = "reqwest::ClientBuilder::danger_accept_invalid_certs", reason = "SEC-021: certificate validation must never be disabled" },
   { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_certs", reason = "SEC-021: certificate validation must never be disabled" },
   { path = "reqwest::ClientBuilder::danger_accept_invalid_hostnames", reason = "SEC-021: host name validation must never be disabled" },
@@ -20,11 +44,60 @@ disallowed-methods = [
   { path = "reqwest::ClientBuilder::tls_certs_merge", reason = "SEC-021: only the operating system's trust store is used" },
   { path = "reqwest::ClientBuilder::tls_certs_only", reason = "SEC-021: only the operating system's trust store is used" },
   { path = "reqwest::ClientBuilder::tls_crls_only", reason = "SEC-021: revocation is the operating system verifier's job" },
+  { path = "reqwest::ClientBuilder::add_crl", reason = "SEC-021: revocation is the operating system verifier's job" },
+  { path = "reqwest::ClientBuilder::add_crls", reason = "SEC-021: revocation is the operating system verifier's job" },
+  { path = "reqwest::ClientBuilder::identity", reason = "SEC-026: a client certificate identifies the client" },
   { path = "reqwest::ClientBuilder::tls_sni", reason = "SEC-021: SNI stays on; turning it off breaks validation for shared hosts" },
-  { path = "reqwest::ClientBuilder::tls_version_max", reason = "SEC-021: TLS 1.3 must stay available" },
+  { path = "reqwest::ClientBuilder::tls_version_max", reason = "SEC-021: TLS versions come from the adapter's tls_config()" },
+  { path = "reqwest::ClientBuilder::max_tls_version", reason = "SEC-021: TLS versions come from the adapter's tls_config()" },
+  { path = "reqwest::ClientBuilder::tls_version_min", reason = "SEC-021: TLS versions come from the adapter's tls_config()" },
+  { path = "reqwest::ClientBuilder::min_tls_version", reason = "SEC-021: TLS versions come from the adapter's tls_config()" },
   { path = "reqwest::ClientBuilder::tls_sslkeylogfile", reason = "SEC-021: session keys must never be written to a file named by an environment variable" },
-  { path = "reqwest::ClientBuilder::proxy", reason = "SEC-020: a proxy is an egress host outside the allow list" },
+  { path = "reqwest::ClientBuilder::tls_backend_preconfigured", reason = "SEC-021: only the adapter hands its tls_config() to reqwest" },
+  { path = "reqwest::ClientBuilder::use_preconfigured_tls", reason = "SEC-021: only the adapter hands its tls_config() to reqwest" },
+  { path = "reqwest::ClientBuilder::tls_backend_rustls", reason = "SEC-021: the TLS configuration is the adapter's tls_config(), not reqwest's default" },
+  { path = "reqwest::ClientBuilder::use_rustls_tls", reason = "SEC-021: the TLS configuration is the adapter's tls_config(), not reqwest's default" },
+  { path = "reqwest::ClientBuilder::tls_backend_native", reason = "SEC-021: the TLS configuration is the adapter's tls_config()", allow-invalid = true },
+  { path = "reqwest::ClientBuilder::use_native_tls", reason = "SEC-021: the TLS configuration is the adapter's tls_config()", allow-invalid = true },
+  { path = "reqwest::ClientBuilder::tls_early_data", reason = "SEC-021: 0-RTT data can be replayed", allow-invalid = true },
   { path = "rustls::ConfigBuilder::dangerous", reason = "SEC-021: use rustls_platform_verifier::BuilderVerifierExt::with_platform_verifier" },
   { path = "rustls::ClientConfig::dangerous", reason = "SEC-021: certificate validation must never be replaced" },
+  { path = "rustls::ConfigBuilder::with_root_certificates", reason = "SEC-021: only the operating system's trust store is used; use with_platform_verifier" },
+  { path = "rustls::ConfigBuilder::with_webpki_verifier", reason = "SEC-021: only the operating system's trust store is used; use with_platform_verifier" },
+  { path = "rustls::ConfigBuilder::with_protocol_versions", reason = "SEC-021: use with_safe_default_protocol_versions (TLS 1.2 and 1.3)" },
+  { path = "rustls::ClientConfig::builder", reason = "SEC-021: name the aws-lc-rs provider with builder_with_provider; the process-wide default is not used" },
+  { path = "rustls::ClientConfig::builder_with_protocol_versions", reason = "SEC-021: name the aws-lc-rs provider with builder_with_provider; the process-wide default is not used" },
+  { path = "rustls::client::WebPkiServerVerifier::builder", reason = "SEC-021: only the operating system's verifier is used" },
+  { path = "rustls::client::WebPkiServerVerifier::builder_with_provider", reason = "SEC-021: only the operating system's verifier is used" },
+  { path = "rustls_platform_verifier::Verifier::new_with_extra_roots", reason = "SEC-021: only the operating system's trust store is used" },
   { path = "rustls::KeyLogFile::new", reason = "SEC-021: session keys must never be written to a file" },
+  # Routing: where a request goes is decided by the egress policy and the adapter's resolver.
+  { path = "reqwest::ClientBuilder::proxy", reason = "SEC-020, SEC-028: a proxy is an egress host outside the allow list" },
+  { path = "reqwest::ClientBuilder::resolve", reason = "SEC-020: names are resolved by the adapter's policy resolver only" },
+  { path = "reqwest::ClientBuilder::resolve_to_addrs", reason = "SEC-020: names are resolved by the adapter's policy resolver only" },
+  { path = "reqwest::ClientBuilder::dns_resolver", reason = "SEC-020: names are resolved by the adapter's policy resolver only" },
+  { path = "reqwest::ClientBuilder::connector_layer", reason = "SEC-020: a connector layer can send a connection anywhere" },
+  { path = "reqwest::ClientBuilder::windows_named_pipe", reason = "SEC-020: every connection would go to a local pipe, past DNS and the resolver", allow-invalid = true },
+  { path = "reqwest::ClientBuilder::unix_socket", reason = "SEC-020: every connection would go to a local socket, past DNS and the resolver", allow-invalid = true },
+  { path = "reqwest::redirect::Policy::limited", reason = "SEC-023: the adapter follows no redirect; the caller uses EgressPolicy::redirect and HttpRequest::follow" },
+  { path = "reqwest::redirect::Policy::custom", reason = "SEC-023: the adapter follows no redirect; the caller uses EgressPolicy::redirect and HttpRequest::follow" },
+  { path = "std::net::TcpStream::connect", reason = "ARC-021: outbound connections go through the HttpClient port" },
+  { path = "std::net::TcpStream::connect_timeout", reason = "ARC-021: outbound connections go through the HttpClient port" },
+  { path = "tokio::net::TcpStream::connect", reason = "ARC-021: outbound connections go through the HttpClient port" },
+  { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
+  { path = "tokio::net::lookup_host", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
+  # What is sent and logged.
+  { path = "reqwest::ClientBuilder::default_headers", reason = "SEC-026: headers come from HttpRequest, which refuses identifying ones" },
+  { path = "reqwest::ClientBuilder::connection_verbose", reason = "SEC-040: logs every byte read and written, Authorization headers and bodies included" },
+  { path = "reqwest::ClientBuilder::cookie_store", reason = "SEC-026: no cookies are stored or sent", allow-invalid = true },
+  { path = "reqwest::ClientBuilder::cookie_provider", reason = "SEC-026: no cookies are stored or sent", allow-invalid = true },
+  # Lenient response parsing lets a hostile server make one response read as another.
+  { path = "reqwest::ClientBuilder::http09_responses", reason = "SEC-020: responses are parsed strictly" },
+  { path = "reqwest::ClientBuilder::http1_ignore_invalid_headers_in_responses", reason = "SEC-020: responses are parsed strictly" },
+  { path = "reqwest::ClientBuilder::http1_allow_obsolete_multiline_headers_in_responses", reason = "SEC-020: responses are parsed strictly" },
+  { path = "reqwest::ClientBuilder::http1_allow_spaces_after_header_name_in_responses", reason = "SEC-020: responses are parsed strictly" },
+  # Run-time text must not become static text (L4).
+  { path = "std::boxed::Box::leak", reason = "SEC-040: a leaked string is &'static str, which error codes, facts and log records accept" },
+  { path = "std::string::String::leak", reason = "SEC-040: a leaked string is &'static str, which error codes, facts and log records accept" },
+  { path = "std::vec::Vec::leak", reason = "SEC-040: a leaked buffer is 'static, which error facts and log records accept" },
 ]

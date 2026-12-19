@@ -11,7 +11,7 @@ use crate::http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, adm
 use crate::maybe_send::BoxFuture;
 
 /// A response for [`FakeHttpClient`] to return.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ScriptedResponse {
     /// The status code.
     pub status: u16,
@@ -47,6 +47,21 @@ impl ScriptedResponse {
     pub fn with_chunk(mut self, chunk: impl Into<Vec<u8>>) -> Self {
         self.chunks.push(chunk.into());
         self
+    }
+}
+
+/// Shows the status, the header names and the chunk sizes: a scripted body stands for a real
+/// one, which may hold a token or a document (SEC-040).
+impl std::fmt::Debug for ScriptedResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field(
+                "chunk_lens",
+                &self.chunks.iter().map(Vec::len).collect::<Vec<_>>(),
+            )
+            .finish()
     }
 }
 
@@ -243,6 +258,15 @@ mod tests {
         let result = block_on(client.send(get("http://127.0.0.1:9/"))).unwrap();
         assert_eq!(result.unwrap_err().code().as_str(), "fake.http.unscripted");
         assert_eq!(client.sent().len(), 2);
+    }
+
+    #[test]
+    fn a_scripted_body_is_not_shown() {
+        covers!("SEC-040");
+        let scripted = ScriptedResponse::new(200).with_chunk("{\"refresh_token\":\"value\"}");
+        let shown = format!("{scripted:?}");
+        assert!(!shown.contains("refresh_token"), "{shown}");
+        assert!(shown.contains("200"), "{shown}");
     }
 
     #[test]

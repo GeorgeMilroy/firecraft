@@ -23,15 +23,19 @@
 //!   `clippy.toml` bans them all; there is no setting, flag or environment variable that turns it
 //!   off.
 //! - **Redirects**: never followed here (`redirect::Policy::none()`): the caller applies
-//!   `EgressPolicy::redirect`, which can refuse the target and drops credentials (SEC-023).
+//!   `EgressPolicy::redirect`, which can refuse the target, and `HttpRequest::follow`, which
+//!   decides what the next request carries (SEC-023).
 //! - **Proxies**: none. `reqwest` would otherwise read `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`
 //!   from the environment, so an environment variable could route all traffic, tokens included,
 //!   through a host outside the allow list, and would also catch loopback traffic. Users behind a
 //!   mandatory proxy cannot connect yet; spec 003 has no rule for proxies.
 //! - **Retries**: none (`retry::never()`); `reqwest` 0.13 otherwise retries some failures by
 //!   itself, while retries are the engine's, visible and bounded (ARC-052, ARC-053).
-//! - **Identification**: `User-Agent: FireCraft/<version>` and no `Referer`; callers cannot set
-//!   either (SEC-026). No cookies are stored (`reqwest` is built without cookie support).
+//! - **Identification**: `User-Agent: FireCraft/<version>`, set here, and no `Referer`
+//!   (`referer(false)`). Callers cannot add either, nor `Origin`, `Cookie`, `Forwarded`, `Via` or
+//!   an `X-Forwarded-*` header, nor repeat a header: `HttpRequest::with_header` refuses them
+//!   before a request reaches any adapter (SEC-026). No cookies are stored (`reqwest` is built
+//!   without cookie support).
 //! - **Timeouts**: 10 s to connect, 30 s between reads of a response. No overall limit, so that a
 //!   long streamed download is not cut off; cancellation is the engine's (ARC-037).
 //! - **HTTP/1.1 only** for now: HTTP/2 would add the `h2` crate tree, and the per-service
@@ -44,7 +48,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, ErrorCode, error_code};
-use firecraft_ports::http::{CREDENTIAL_HEADERS, admit};
+use firecraft_ports::http::admit;
 use firecraft_ports::{
     BodyStream, BoxFuture, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse, Method,
     USER_AGENT,
@@ -84,8 +88,29 @@ impl NativeHttpClient {
             SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
             SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
         ];
-        let client = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls_config()?)
+        // `clippy.toml` bans the next four calls everywhere else; each is allowed here alone, on a
+        // statement of its own, so that no other call can hide under the exemption.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "ARC-021: this adapter is the one place that builds an HTTP client"
+        )]
+        let builder = reqwest::Client::builder();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SEC-021: hands over the reviewed configuration of tls_config()"
+        )]
+        let builder = builder.tls_backend_preconfigured(tls_config()?);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SEC-020: installs the resolver that looks up only names the policy lists"
+        )]
+        let builder = builder.dns_resolver(Arc::new(resolver));
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SEC-020: pins `localhost` to the loopback addresses, so it is never looked up"
+        )]
+        let builder = builder.resolve_to_addrs(firecraft_ports::egress::LOOPBACK_NAME, &loopback);
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .no_proxy()
@@ -94,8 +119,6 @@ impl NativeHttpClient {
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(READ_TIMEOUT)
             .http1_only()
-            .dns_resolver(Arc::new(resolver))
-            .resolve_to_addrs(firecraft_ports::egress::LOOPBACK_NAME, &loopback)
             .build()
             .map_err(|_| setup_error())?;
         Ok(Self {
@@ -121,7 +144,7 @@ impl NativeHttpClient {
         for header in request.headers() {
             let mut value = reqwest::header::HeaderValue::from_bytes(header.value())
                 .map_err(|_| invalid_request())?;
-            value.set_sensitive(CREDENTIAL_HEADERS.contains(&header.name()));
+            value.set_sensitive(header.is_credential());
             builder = builder.header(header.name(), value);
         }
         let response = builder
@@ -147,7 +170,9 @@ impl HttpClient for NativeHttpClient {
     }
 }
 
-/// TLS 1.2 and 1.3 with the `ring` provider and the operating system's verifier.
+/// TLS 1.2 and 1.3 with the `aws-lc-rs` provider and the operating system's verifier. The
+/// configuration's public fields keep rustls's defaults except ALPN; the tests below pin each of
+/// them, because a field write cannot be caught by the method bans of `clippy.toml`.
 fn tls_config() -> Result<rustls::ClientConfig, Error> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -270,11 +295,53 @@ impl Resolve for PolicyResolver {
             let refused = Error::from(firecraft_ports::EgressRefusal::HostNotAllowed);
             return Box::pin(async move { Err(refused.into()) });
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SEC-020: the policy resolver's own lookup, reached only for a listed name"
+        )]
+        let lookup = tokio::net::lookup_host((host, 0));
         Box::pin(async move {
-            let addresses: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let addresses: Vec<SocketAddr> = lookup.await?.collect();
             let addresses: Addrs = Box::new(addresses.into_iter());
             Ok(addresses)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tls_config;
+    use firecraft_testkit::covers;
+    use rustls::NamedGroup;
+
+    /// The TLS configuration as the adapter hands it to `reqwest`. Every security-relevant public
+    /// field is pinned here: a later write to one of them would weaken the connection without
+    /// calling any method that `clippy.toml` bans.
+    #[test]
+    fn the_tls_configuration_is_the_reviewed_one() {
+        covers!("SEC-021", "SEC-040");
+        let config = tls_config().unwrap();
+        let shown = format!("{config:?}");
+        // TLS 1.2 and 1.3, nothing older (the `versions` field is private; its `Debug` shows it).
+        assert!(shown.contains("versions: [TLSv1_2, TLSv1_3]"), "{shown}");
+        // The operating system's verifier, with no extra trust anchor.
+        assert!(shown.contains("verifier: Verifier"), "{shown}");
+        assert!(!shown.contains("extra_roots: Some"), "{shown}");
+        // No session keys are written anywhere.
+        assert!(format!("{:?}", config.key_log).contains("NoKeyLog"));
+        assert!(!config.enable_secret_extraction);
+        // SNI on, no 0-RTT data (it can be replayed), HTTP/1.1 only, as negotiated by ALPN.
+        assert!(config.enable_sni);
+        assert!(!config.enable_early_data);
+        assert_eq!(config.alpn_protocols, [b"http/1.1".to_vec()]);
+        assert!(config.check_selected_alpn);
+        // No client certificate is ever offered.
+        assert!(!config.client_auth_cert_resolver.has_certs());
+        // The aws-lc-rs provider, preferring the hybrid post-quantum key exchange.
+        let provider = config.crypto_provider();
+        assert_eq!(
+            provider.kx_groups.first().map(|group| group.name()),
+            Some(NamedGroup::X25519MLKEM768)
+        );
     }
 }

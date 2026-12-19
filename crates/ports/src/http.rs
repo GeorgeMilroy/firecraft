@@ -2,36 +2,89 @@
 
 use std::fmt;
 
-use firecraft_model::{Category, Error, error_code};
+use firecraft_model::{Category, Error, ErrorCode, error_code};
 use url::Url;
 
-use crate::egress::{Destination, EgressPolicy, Redirect};
+use crate::egress::{Destination, EgressPolicy, EgressRefusal, Redirect};
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
 /// The only client identification FireCraft sends (SEC-026): `FireCraft/<version>`.
 pub const USER_AGENT: &str = concat!("FireCraft/", env!("CARGO_PKG_VERSION"));
 
-/// Header names a caller may not set. The adapter sets `user-agent` itself (SEC-026); the others
-/// decide where a request goes or how it is framed, which belongs to the HTTP stack alone: a
-/// caller-chosen `host` would let a request name one host and reach another.
+/// Header names a caller may not set (SEC-026, SEC-020). Each belongs to the HTTP stack or the
+/// browser, not to a request FireCraft builds:
+///
+/// - `user-agent` is set by the adapter to [`USER_AGENT`], the only identification sent;
+/// - `referer`, `origin`, `forwarded` and `via`, with every `x-forwarded-*` name
+///   ([`RESERVED_HEADER_PREFIXES`]), would identify the user, the device or a network path;
+/// - `cookie` and `proxy-authorization` are credentials FireCraft never holds;
+/// - `host` and the framing and connection headers decide where a request goes and how it is
+///   read: a caller-chosen `host` would let a request name one host and reach another.
 pub const RESERVED_HEADERS: &[&str] = &[
-    "user-agent",
     "host",
+    "user-agent",
+    "referer",
+    "origin",
+    "cookie",
+    "proxy-authorization",
+    "forwarded",
+    "via",
     "content-length",
     "transfer-encoding",
     "connection",
-    "keep-alive",
-    "proxy-connection",
-    "proxy-authorization",
+    "upgrade",
     "te",
     "trailer",
-    "upgrade",
+    "keep-alive",
+    "proxy-connection",
     "expect",
 ];
 
-/// Header names that carry a credential. They are dropped when a redirect leaves the original
-/// origin (SEC-023), and their values never appear in a `Debug` form (SEC-040).
-pub const CREDENTIAL_HEADERS: &[&str] = &["authorization", "cookie", "x-goog-api-key"];
+/// Prefixes of header names a caller may not set: proxies use them to name the client.
+pub const RESERVED_HEADER_PREFIXES: &[&str] = &["x-forwarded-"];
+
+/// Header names that carry a credential or a secret key. Their values are marked sensitive in the
+/// HTTP stack, so that its own `Debug` never shows them (SEC-040). A redirect to another origin
+/// drops them, as it drops every header outside [`CROSS_ORIGIN_HEADERS`] (SEC-023).
+///
+/// - `authorization`: the OAuth access token or ID token (SEC-024);
+/// - `x-goog-api-key`: an API key;
+/// - `x-goog-iam-authorization-token`: an IAM token, the older form of `authorization` that some
+///   Google APIs still accept;
+/// - `x-firebase-appcheck`: an App Check token;
+/// - `x-goog-encryption-key` and `x-goog-copy-source-encryption-key`: Cloud Storage
+///   customer-supplied encryption keys;
+/// - `cookie` and `proxy-authorization`: refused as request headers ([`RESERVED_HEADERS`]), listed
+///   so that the rule holds should either ever be allowed.
+///
+/// `x-goog-user-project` names a project rather than granting access: it is not listed, but a
+/// cross-origin redirect drops it all the same.
+pub const CREDENTIAL_HEADERS: &[&str] = &[
+    "authorization",
+    "x-goog-api-key",
+    "x-goog-iam-authorization-token",
+    "x-firebase-appcheck",
+    "x-goog-encryption-key",
+    "x-goog-copy-source-encryption-key",
+    "cookie",
+    "proxy-authorization",
+];
+
+/// The only caller headers that go with a request to another origin after a redirect, besides the
+/// adapter's own `user-agent`. They describe what the caller wants back and carry nothing about
+/// the user or the project; every other header is dropped, so a credential header that nobody
+/// thought to list can never leak (SEC-023).
+pub const CROSS_ORIGIN_HEADERS: &[&str] = &[
+    "accept",
+    "accept-language",
+    "range",
+    "if-none-match",
+    "if-modified-since",
+];
+
+/// The most redirects one request follows. Google's REST APIs do not redirect in normal use; a
+/// longer chain is a loop or an attack, and the caller gets the last redirect unfollowed.
+pub const MAX_REDIRECTS: u8 = 5;
 
 /// The request methods FireCraft uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,8 +127,10 @@ pub struct Header {
 }
 
 impl Header {
-    /// A header, after checking that the name is an HTTP token and that the value contains no
-    /// line break or NUL, which could split it into two headers.
+    /// A header, after checking it against the HTTP field grammar: the name is a token, and the
+    /// value holds no control character other than a tab. A line break could split the value into
+    /// two headers; NUL and the other control characters are refused by the HTTP stacks, and
+    /// refusing them here makes the desktop and the browser agree.
     ///
     /// # Errors
     ///
@@ -83,7 +138,9 @@ impl Header {
     pub fn new(name: &str, value: impl Into<Vec<u8>>) -> Result<Self, Error> {
         let value = value.into();
         let name_ok = !name.is_empty() && name.bytes().all(is_token_byte);
-        let value_ok = !value.iter().any(|b| matches!(b, b'\r' | b'\n' | 0));
+        let value_ok = value
+            .iter()
+            .all(|b| *b == b'\t' || (*b >= 0x20 && *b != 0x7f));
         if !name_ok || !value_ok {
             return Err(Error::new(
                 Category::InvalidInput,
@@ -113,6 +170,15 @@ impl Header {
     pub fn is_credential(&self) -> bool {
         CREDENTIAL_HEADERS.contains(&self.name.as_str())
     }
+
+    /// Whether a caller may not set this header (see [`RESERVED_HEADERS`]).
+    #[must_use]
+    pub fn is_reserved(&self) -> bool {
+        RESERVED_HEADERS.contains(&self.name.as_str())
+            || RESERVED_HEADER_PREFIXES
+                .iter()
+                .any(|prefix| self.name.starts_with(prefix))
+    }
 }
 
 /// Shows the name only: a value may be a credential or carry data (SEC-040).
@@ -134,6 +200,7 @@ pub struct HttpRequest {
     url: Url,
     headers: Vec<Header>,
     body: Vec<u8>,
+    redirects: u8,
 }
 
 impl HttpRequest {
@@ -145,21 +212,33 @@ impl HttpRequest {
             url,
             headers: Vec::new(),
             body: Vec::new(),
+            redirects: 0,
         }
     }
 
-    /// Adds a header.
+    /// Adds a header. The rules hold for every adapter, the browser's included, because they are
+    /// checked here, before any adapter sees the request.
     ///
     /// # Errors
     ///
-    /// `InvalidInput`: `http.header_invalid` for a malformed header, `http.header_reserved` for a
-    /// name in [`RESERVED_HEADERS`].
+    /// `InvalidInput`, with no part of the name or value in the error: `http.header_invalid` for
+    /// a name or value outside the HTTP grammar, `http.header_reserved` for a name a caller may
+    /// not set ([`RESERVED_HEADERS`], [`RESERVED_HEADER_PREFIXES`]), and `http.header_repeated`
+    /// for a second header of the same name. FireCraft builds no request that repeats a header:
+    /// a second `authorization` would leave which credential counts to the server, and a list
+    /// goes in one comma-separated value.
     pub fn with_header(mut self, name: &str, value: impl Into<Vec<u8>>) -> Result<Self, Error> {
         let header = Header::new(name, value)?;
-        if RESERVED_HEADERS.contains(&header.name()) {
+        if header.is_reserved() {
             return Err(Error::new(
                 Category::InvalidInput,
                 error_code!("http.header_reserved"),
+            ));
+        }
+        if self.headers.iter().any(|known| known.name == header.name) {
+            return Err(Error::new(
+                Category::InvalidInput,
+                error_code!("http.header_repeated"),
             ));
         }
         self.headers.push(header);
@@ -197,36 +276,99 @@ impl HttpRequest {
         &self.body
     }
 
-    /// The request to send to a redirect's target: the same request at the new URL, without its
-    /// credential headers when the redirect leaves the origin, and turned into a `GET` without a
-    /// body when the redirect says so. Get `redirect` from [`EgressPolicy::redirect`].
-    #[must_use]
-    pub fn follow(&self, redirect: &Redirect) -> Self {
-        let mut next = self.clone();
-        next.url = redirect.target.clone();
-        if !redirect.keep_credentials {
-            next.headers.retain(|header| !header.is_credential());
+    /// The request to send to a redirect's target (SEC-023). Get `redirect` from
+    /// [`EgressPolicy::redirect`] for this request's URL; this method then decides from the two
+    /// URLs alone, and trusts nothing else:
+    ///
+    /// - **Same origin** (scheme, host and port): the request goes on with its headers. A 303
+    ///   becomes a `GET` without a body (a `HEAD` stays a `HEAD`), as does a `POST` under 301 or
+    ///   302; 307 and 308 keep the method and the body. A request that loses its body loses its
+    ///   `content-*` headers too.
+    /// - **Another origin**: only a `GET` or `HEAD` without a body is followed, whatever the
+    ///   status, and it takes only the headers of [`CROSS_ORIGIN_HEADERS`]. A body can hold a
+    ///   refresh token or a client secret, and a header nobody listed can hold a credential, so
+    ///   neither ever reaches another origin.
+    ///
+    /// The policy has already refused a target outside the allow list, a downgrade to HTTP and a
+    /// change of destination class. A chain is bounded by [`MAX_REDIRECTS`], and each hop is
+    /// decided afresh against the request as the previous hop left it, so a header dropped once
+    /// never comes back.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput`, and the redirect is not followed: `http.redirect_not_for_request` when
+    /// `redirect` was decided for another URL, `egress.redirect_downgrade` from HTTPS to HTTP,
+    /// `http.redirect_limit` past [`MAX_REDIRECTS`], and `http.redirect_unsafe_cross_origin` for
+    /// a request to another origin that is not a `GET` or `HEAD` without a body.
+    pub fn follow(&self, redirect: &Redirect) -> Result<Self, Error> {
+        let target = redirect.target();
+        if *redirect.from_url() != self.url {
+            return Err(refuse_redirect(error_code!(
+                "http.redirect_not_for_request"
+            )));
         }
-        if redirect.changes_to_get {
+        if self.url.scheme() == "https" && target.scheme() != "https" {
+            return Err(EgressRefusal::RedirectDowngrade.into());
+        }
+        let redirects = self
+            .redirects
+            .checked_add(1)
+            .filter(|count| *count <= MAX_REDIRECTS)
+            .ok_or_else(|| refuse_redirect(error_code!("http.redirect_limit")))?;
+        if self.url.origin() != target.origin() {
+            let safe = matches!(self.method, Method::Get | Method::Head) && self.body.is_empty();
+            if !safe {
+                return Err(refuse_redirect(error_code!(
+                    "http.redirect_unsafe_cross_origin"
+                )));
+            }
+            return Ok(Self {
+                method: self.method,
+                url: target.clone(),
+                headers: self
+                    .headers
+                    .iter()
+                    .filter(|header| CROSS_ORIGIN_HEADERS.contains(&header.name()))
+                    .cloned()
+                    .collect(),
+                body: Vec::new(),
+                redirects,
+            });
+        }
+        let becomes_get = match redirect.status() {
+            303 => self.method != Method::Head,
+            301 | 302 => self.method == Method::Post,
+            _ => false,
+        };
+        let mut next = self.clone();
+        next.url = target.clone();
+        next.redirects = redirects;
+        if becomes_get {
             next.method = Method::Get;
             next.body = Vec::new();
             next.headers
                 .retain(|header| !header.name().starts_with("content-"));
         }
-        next
+        Ok(next)
     }
 }
 
-/// Shows the method, the origin, the header names and the body size. The path and query may
-/// hold identifiers (SEC-041) and header values may hold credentials (SEC-040), so neither is
-/// shown.
+fn refuse_redirect(code: ErrorCode) -> Error {
+    Error::new(Category::InvalidInput, code)
+}
+
+/// Shows the method, the scheme, the host in its log form ([`EgressPolicy::host_for_log`]), the
+/// header names and the body size. The host's own label, the path and the query may hold
+/// identifiers (SEC-041) and header values may hold credentials (SEC-040), so none is shown.
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
-            .field("origin", &self.url.origin().ascii_serialization())
+            .field("scheme", &self.url.scheme())
+            .field("host", &EgressPolicy::host_for_log(&self.url))
             .field("headers", &self.headers)
             .field("body_len", &self.body.len())
+            .field("redirects", &self.redirects)
             .finish()
     }
 }
@@ -238,7 +380,8 @@ pub trait BodyStream: MaybeSend {
 }
 
 /// A response. Redirects are returned as they are, never followed by the adapter: the caller
-/// decides with [`EgressPolicy::redirect`] and sends [`HttpRequest::follow`].
+/// decides with [`EgressPolicy::redirect`] and sends what [`HttpRequest::follow`] returns, or
+/// keeps the redirect response when either refuses.
 pub struct HttpResponse {
     /// The status code.
     pub status: u16,
@@ -336,24 +479,62 @@ pub fn admit(policy: &EgressPolicy, request: &HttpRequest) -> Result<Destination
 
 #[cfg(test)]
 mod tests {
-    use super::{CREDENTIAL_HEADERS, Header, HttpRequest, Method, RESERVED_HEADERS, USER_AGENT};
+    use super::{
+        CREDENTIAL_HEADERS, CROSS_ORIGIN_HEADERS, Header, HttpRequest, MAX_REDIRECTS, Method,
+        RESERVED_HEADERS, USER_AGENT,
+    };
     use crate::egress::EgressPolicy;
-    use firecraft_model::Category;
+    use firecraft_model::{Category, Error};
     use firecraft_testkit::covers;
     use url::Url;
+
+    /// A value that stands for a secret, built at run time so that no literal looks like one.
+    fn synthetic(kind: &str) -> String {
+        format!("synthetic-{kind}")
+    }
 
     fn request() -> HttpRequest {
         HttpRequest::new(
             Method::Post,
             Url::parse("https://firestore.googleapis.com/v1/projects/secret-project").unwrap(),
         )
-        .with_header("Authorization", "Bearer ya29.secret-token")
+        .with_header("Authorization", format!("Bearer {}", synthetic("access")))
         .unwrap()
         .with_header("Content-Type", "application/json")
         .unwrap()
         .with_header("x-goog-user-project", "billing")
         .unwrap()
         .with_body(b"{\"document\":\"private\"}".to_vec())
+    }
+
+    /// A `GET` carrying every kind of header: credentials, a project, and the harmless ones.
+    fn get_with_everything(url: &str) -> HttpRequest {
+        let mut request = HttpRequest::new(Method::Get, Url::parse(url).unwrap());
+        for name in CREDENTIAL_HEADERS
+            .iter()
+            .filter(|name| !RESERVED_HEADERS.contains(name))
+        {
+            request = request.with_header(name, synthetic(name)).unwrap();
+        }
+        for name in CROSS_ORIGIN_HEADERS {
+            request = request.with_header(name, "v").unwrap();
+        }
+        request
+            .with_header("x-goog-user-project", "billing")
+            .unwrap()
+            .with_header("x-made-up-secret", synthetic("unlisted"))
+            .unwrap()
+    }
+
+    fn follow(request: &HttpRequest, status: u16, location: &str) -> Result<HttpRequest, Error> {
+        let redirect = EgressPolicy::fixed()
+            .redirect(request.url(), status, location)
+            .map_err(Error::from)?;
+        request.follow(&redirect)
+    }
+
+    fn names(request: &HttpRequest) -> Vec<&str> {
+        request.headers().iter().map(Header::name).collect()
     }
 
     #[test]
@@ -367,13 +548,63 @@ mod tests {
     #[test]
     fn reserved_headers_cannot_be_set() {
         covers!("SEC-026", "SEC-020");
-        for name in RESERVED_HEADERS {
+        let mut names: Vec<String> = RESERVED_HEADERS.iter().map(|n| (*n).to_owned()).collect();
+        names.extend(
+            [
+                "x-forwarded-for",
+                "x-forwarded-host",
+                "x-forwarded-proto",
+                "X-Forwarded-Anything",
+            ]
+            .map(String::from),
+        );
+        for name in [
+            "host",
+            "user-agent",
+            "referer",
+            "origin",
+            "cookie",
+            "proxy-authorization",
+            "forwarded",
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "upgrade",
+            "te",
+            "trailer",
+            "keep-alive",
+            "proxy-connection",
+        ] {
+            assert!(RESERVED_HEADERS.contains(&name), "{name}");
+        }
+        for name in &names {
             let upper = name.to_ascii_uppercase();
-            for spelling in [*name, upper.as_str()] {
+            for spelling in [name.as_str(), upper.as_str()] {
                 let error = request().with_header(spelling, "x").unwrap_err();
                 assert_eq!(error.category(), Category::InvalidInput);
                 assert_eq!(error.code().as_str(), "http.header_reserved", "{spelling}");
+                assert!(error.facts().is_empty());
             }
+        }
+    }
+
+    /// The reviewer's finding L1: two `Authorization` headers, and identifying headers.
+    #[test]
+    fn identifying_and_repeated_headers_are_refused() {
+        covers!("SEC-026");
+        for name in ["referer", "origin", "x-forwarded-for", "forwarded", "via"] {
+            assert!(request().with_header(name, "x").is_err(), "{name}");
+        }
+        for name in [
+            "authorization",
+            "AUTHORIZATION",
+            "content-type",
+            "x-goog-user-project",
+        ] {
+            let error = request().with_header(name, "second").unwrap_err();
+            assert_eq!(error.category(), Category::InvalidInput);
+            assert_eq!(error.code().as_str(), "http.header_repeated", "{name}");
+            assert!(error.facts().is_empty());
         }
     }
 
@@ -384,60 +615,203 @@ mod tests {
             ("", "x"),
             ("bad name", "x"),
             ("bad:name", "x"),
+            ("bad\nname", "x"),
+            ("bad\0name", "x"),
             ("x", "a\r\nhost: evil.example"),
+            ("x", "a\rb"),
             ("x", "a\nb"),
             ("x", "a\0b"),
+            ("x", "a\u{1}b"),
+            ("x", "a\u{1b}b"),
+            ("x", "a\u{7f}b"),
             ("caf\u{e9}", "x"),
         ] {
-            assert!(Header::new(name, value).is_err(), "{name:?} {value:?}");
+            let error = Header::new(name, value).unwrap_err();
+            assert_eq!(
+                error.code().as_str(),
+                "http.header_invalid",
+                "{name:?} {value:?}"
+            );
+            assert!(error.facts().is_empty());
+            assert!(request().with_header(name, value).is_err());
+        }
+        // A tab, a space and bytes above ASCII are allowed in a value by the HTTP grammar.
+        assert!(Header::new("x", "a\tb c").is_ok());
+        assert!(Header::new("x", vec![b'a', 0x80, 0xff]).is_ok());
+    }
+
+    /// The reviewer's finding M3: Google's other credential headers.
+    #[test]
+    fn google_credential_headers_are_credentials() {
+        covers!("SEC-040", "SEC-023");
+        for name in [
+            "authorization",
+            "x-goog-api-key",
+            "x-goog-iam-authorization-token",
+            "x-firebase-appcheck",
+            "x-goog-encryption-key",
+            "x-goog-copy-source-encryption-key",
+        ] {
+            assert!(Header::new(name, "v").unwrap().is_credential(), "{name}");
+        }
+        for name in ["x-goog-user-project", "content-type", "accept"] {
+            assert!(!Header::new(name, "v").unwrap().is_credential(), "{name}");
         }
     }
 
     #[test]
-    fn debug_form_hides_credentials_paths_and_bodies() {
+    fn debug_form_hides_credentials_paths_bodies_and_project_names() {
         covers!("SEC-040", "SEC-041");
         let shown = format!("{:?}", request());
-        assert!(!shown.contains("ya29"), "{shown}");
+        let token = synthetic("access");
+        assert!(!shown.contains(&token), "{shown}");
         assert!(!shown.contains("secret-project"), "{shown}");
         assert!(!shown.contains("private"), "{shown}");
         assert!(!shown.contains("billing"), "{shown}");
         assert!(shown.contains("authorization"));
-        assert!(shown.contains("https://firestore.googleapis.com"));
+        assert!(shown.contains("firestore.googleapis.com"));
+        // A Realtime Database host names the project: only the wildcard is shown.
+        let rtdb = HttpRequest::new(
+            Method::Get,
+            Url::parse("https://wombat-ledger-5150-default-rtdb.firebaseio.com/a.json?b=c")
+                .unwrap(),
+        );
+        let shown = format!("{rtdb:?}");
+        assert!(!shown.contains("wombat"), "{shown}");
+        assert!(!shown.contains("a.json"), "{shown}");
+        assert!(shown.contains("*.firebaseio.com"), "{shown}");
+    }
+
+    /// The reviewer's finding M1, as pure logic: a `POST` with a secret body and a 307 or 308 to
+    /// another allowed origin.
+    #[test]
+    fn a_cross_origin_redirect_never_resends_a_body() {
+        covers!("SEC-023");
+        let original = request();
+        for status in [301, 302, 303, 307, 308] {
+            for location in [
+                "https://storage.googleapis.com/x",
+                "https://x.firebaseio.com/collect",
+            ] {
+                let error = follow(&original, status, location).unwrap_err();
+                assert_eq!(error.category(), Category::InvalidInput);
+                assert_eq!(
+                    error.code().as_str(),
+                    "http.redirect_unsafe_cross_origin",
+                    "{status} {location}"
+                );
+            }
+        }
+        // Even a `GET` with a body is not sent on to another origin.
+        let get_with_body = HttpRequest::new(
+            Method::Get,
+            Url::parse("https://firestore.googleapis.com/a").unwrap(),
+        )
+        .with_body(b"x".to_vec());
+        assert!(follow(&get_with_body, 302, "https://storage.googleapis.com/b").is_err());
     }
 
     #[test]
-    fn following_a_cross_origin_redirect_drops_credentials() {
+    fn a_cross_origin_redirect_keeps_only_the_listed_headers() {
         covers!("SEC-023");
-        let original = request();
-        let redirect = EgressPolicy::fixed()
-            .redirect(original.url(), 307, "https://storage.googleapis.com/x")
-            .unwrap();
-        let next = original.follow(&redirect);
-        assert_eq!(next.url().as_str(), "https://storage.googleapis.com/x");
-        assert!(next.headers().iter().all(|h| !h.is_credential()));
-        assert!(
-            next.headers()
-                .iter()
-                .any(|h| h.name() == "x-goog-user-project")
-        );
-        assert_eq!(next.method(), Method::Post);
-        assert_eq!(next.body(), original.body());
-        for name in CREDENTIAL_HEADERS {
-            assert!(next.headers().iter().all(|h| h.name() != *name));
+        for method in [Method::Get, Method::Head] {
+            let mut original = get_with_everything("https://firestore.googleapis.com/a");
+            original.method = method;
+            for status in [301, 302, 303, 307, 308] {
+                let next = follow(&original, status, "https://storage.googleapis.com/x").unwrap();
+                assert_eq!(next.url().as_str(), "https://storage.googleapis.com/x");
+                assert_eq!(next.method(), method, "{status}");
+                assert!(next.body().is_empty());
+                assert_eq!(names(&next), CROSS_ORIGIN_HEADERS, "{status}");
+            }
+        }
+        // Another port, or `localhost` for `127.0.0.1`, is another origin.
+        let original = get_with_everything("http://127.0.0.1:8080/a");
+        for location in ["http://127.0.0.1:9090/a", "http://localhost:8080/a"] {
+            let next = follow(&original, 307, location).unwrap();
+            assert_eq!(names(&next), CROSS_ORIGIN_HEADERS, "{location}");
         }
     }
 
     #[test]
-    fn following_a_same_origin_see_other_keeps_credentials_and_drops_the_body() {
+    fn a_same_origin_redirect_keeps_what_the_status_says() {
         covers!("SEC-023");
         let original = request();
+        for (status, method, has_body) in [
+            (301, Method::Get, false),
+            (302, Method::Get, false),
+            (303, Method::Get, false),
+            (307, Method::Post, true),
+            (308, Method::Post, true),
+        ] {
+            let next = follow(&original, status, "/v1/other").unwrap();
+            assert_eq!(
+                next.url().as_str(),
+                "https://firestore.googleapis.com/v1/other"
+            );
+            assert_eq!(next.method(), method, "{status}");
+            assert_eq!(!next.body().is_empty(), has_body, "{status}");
+            assert!(names(&next).contains(&"authorization"), "{status}");
+            assert!(names(&next).contains(&"x-goog-user-project"), "{status}");
+            assert_eq!(names(&next).contains(&"content-type"), has_body, "{status}");
+        }
+        // `PUT` keeps its method under 301 and 302; `HEAD` stays `HEAD` under 303.
+        let put = HttpRequest::new(Method::Put, original.url().clone()).with_body(b"x".to_vec());
+        assert_eq!(follow(&put, 301, "/b").unwrap().method(), Method::Put);
+        let head = HttpRequest::new(Method::Head, original.url().clone());
+        assert_eq!(follow(&head, 303, "/b").unwrap().method(), Method::Head);
+        // The default port written out is the same origin.
+        let next = follow(&original, 307, "https://FIRESTORE.googleapis.com:443/b").unwrap();
+        assert!(names(&next).contains(&"authorization"));
+    }
+
+    /// The reviewer's finding L2: a redirect decided for another URL, or a stale one.
+    #[test]
+    fn a_redirect_decided_for_another_request_is_refused() {
+        covers!("SEC-023");
+        let original = request();
+        let elsewhere = Url::parse("https://storage.googleapis.com/a").unwrap();
         let redirect = EgressPolicy::fixed()
-            .redirect(original.url(), 303, "/v1/other")
+            .redirect(&elsewhere, 307, "/b")
             .unwrap();
-        let next = original.follow(&redirect);
-        assert_eq!(next.method(), Method::Get);
-        assert!(next.body().is_empty());
-        assert!(next.headers().iter().any(|h| h.name() == "authorization"));
-        assert!(next.headers().iter().all(|h| h.name() != "content-type"));
+        let error = original.follow(&redirect).unwrap_err();
+        assert_eq!(error.code().as_str(), "http.redirect_not_for_request");
+        // After a cross-origin hop, a redirect decided for the first URL does not apply to the
+        // second request, so the dropped credential cannot come back.
+        let first = get_with_everything("https://firestore.googleapis.com/a");
+        let back_home = EgressPolicy::fixed()
+            .redirect(first.url(), 307, "/b")
+            .unwrap();
+        let second = follow(&first, 302, "https://storage.googleapis.com/x").unwrap();
+        assert!(second.follow(&back_home).is_err());
+        // And a hop back to the first origin starts from what the second request kept.
+        let third = follow(&second, 302, "https://firestore.googleapis.com/c").unwrap();
+        assert!(third.headers().iter().all(|h| !h.is_credential()));
+    }
+
+    #[test]
+    fn a_redirect_chain_is_bounded() {
+        covers!("SEC-023");
+        let mut request = get_with_everything("http://127.0.0.1:8080/0");
+        for hop in 1..=MAX_REDIRECTS {
+            request = follow(&request, 307, &format!("/{hop}")).unwrap();
+        }
+        let error = follow(&request, 307, "/again").unwrap_err();
+        assert_eq!(error.code().as_str(), "http.redirect_limit");
+    }
+
+    #[test]
+    fn a_downgrade_is_never_followed() {
+        covers!("SEC-023");
+        // The policy refuses this redirect before `follow`, which checks the two URLs again
+        // rather than rely on that.
+        let original = get_with_everything("https://127.0.0.1:8443/a");
+        assert_eq!(
+            follow(&original, 302, "http://127.0.0.1:8443/a")
+                .unwrap_err()
+                .code()
+                .as_str(),
+            "egress.redirect_downgrade"
+        );
     }
 }

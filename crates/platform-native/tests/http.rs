@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use firecraft_model::Category;
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
-    EgressPolicy, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT, Url,
+    EgressPolicy, EgressRefusal, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT, Url,
 };
 use firecraft_testkit::covers;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -27,7 +27,8 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 /// A plain-HTTP server on `127.0.0.1` that answers every request with `response` and reports the
-/// raw head of each request it receives. Counts accepted connections.
+/// raw text of each request it receives: the head and as much of the body as `content-length`
+/// announces. Counts accepted connections.
 struct Server {
     address: SocketAddr,
     connections: Arc<AtomicUsize>,
@@ -51,10 +52,24 @@ async fn serve(response: String) -> Server {
             tokio::spawn(async move {
                 let mut head = Vec::new();
                 let mut buffer = [0_u8; 1024];
-                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let end = loop {
+                    if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break at + 4;
+                    }
                     let read = stream.read(&mut buffer).await.unwrap_or(0);
                     if read == 0 {
                         return;
+                    }
+                    head.extend_from_slice(&buffer[..read]);
+                };
+                let announced =
+                    header_value(&String::from_utf8_lossy(&head[..end]), "content-length")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                while head.len() < end + announced {
+                    let read = stream.read(&mut buffer).await.unwrap_or(0);
+                    if read == 0 {
+                        break;
                     }
                     head.extend_from_slice(&buffer[..read]);
                 }
@@ -102,16 +117,19 @@ fn with_token(request: HttpRequest) -> HttpRequest {
 fn header_names(head: &str) -> Vec<String> {
     head.split("\r\n")
         .skip(1)
-        .filter(|line| !line.is_empty())
+        .take_while(|line| !line.is_empty())
         .map(|line| line.split(':').next().unwrap().to_ascii_lowercase())
         .collect()
 }
 
 fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
-    head.split("\r\n").skip(1).find_map(|line| {
-        let (key, value) = line.split_once(':')?;
-        key.eq_ignore_ascii_case(name).then(|| value.trim())
-    })
+    head.split("\r\n")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case(name).then(|| value.trim())
+        })
 }
 
 async fn body(response: HttpResponse) -> Vec<u8> {
@@ -239,17 +257,21 @@ async fn a_redirect_is_returned_not_followed_and_credentials_do_not_cross_hosts(
         "the adapter must not follow the redirect itself"
     );
 
-    // The caller applies the policy: `127.0.0.1` and `localhost` are different hosts, so the
-    // credential is dropped.
+    // The caller applies the policy: `127.0.0.1` and `localhost` are different origins, so
+    // only the harmless headers go on.
     let redirect = policy
         .redirect(first.url(), response.status, response.location().unwrap())
         .unwrap();
-    assert!(!redirect.keep_credentials);
-    let response = client.send(first.follow(&redirect)).await.unwrap();
+    let response = client.send(first.follow(&redirect).unwrap()).await.unwrap();
     assert_eq!(body(response).await, b"target");
     let head = target.requests.recv().await.unwrap();
     assert!(head.starts_with("GET /next "), "{head}");
     assert_eq!(header_value(&head, "authorization"), None, "{head}");
+    assert_eq!(
+        header_names(&head),
+        ["accept", "user-agent", "host"],
+        "{head}"
+    );
 }
 
 #[tokio::test]
@@ -285,10 +307,55 @@ async fn caller_headers_cannot_override_identification_or_routing() {
         "Host",
         "Transfer-Encoding",
         "Proxy-Authorization",
+        "Referer",
+        "Origin",
+        "Cookie",
+        "Forwarded",
+        "X-Forwarded-For",
     ] {
         let error = request.clone().with_header(name, "x").unwrap_err();
         assert_eq!(error.code().as_str(), "http.header_reserved", "{name}");
     }
+}
+
+/// The reviewer's wire capture (L1): two `Authorization` headers, a `Referer` and a `Cookie`
+/// reached the server. Now none can be built, and what goes on the wire is exactly what the
+/// caller set plus the adapter's own headers.
+#[tokio::test]
+async fn only_the_callers_single_headers_and_the_adapters_reach_the_wire() {
+    covers!("SEC-026");
+    let mut server = serve(ok("")).await;
+    let url = format!("http://127.0.0.1:{}/", server.address.port());
+    let request = with_token(get(&url));
+    assert_eq!(
+        request
+            .clone()
+            .with_header("authorization", "Bearer second")
+            .unwrap_err()
+            .code()
+            .as_str(),
+        "http.header_repeated"
+    );
+    for name in ["referer", "cookie"] {
+        assert!(request.clone().with_header(name, "x").is_err(), "{name}");
+    }
+    let request = request
+        .with_header("x-goog-user-project", "billing")
+        .unwrap();
+    let response = client().send(request).await.unwrap();
+    assert_eq!(response.status, 200);
+    let head = server.requests.recv().await.unwrap();
+    assert_eq!(
+        header_names(&head),
+        [
+            "authorization",
+            "x-goog-user-project",
+            "accept",
+            "user-agent",
+            "host"
+        ],
+        "{head}"
+    );
 }
 
 /// A TLS server with a certificate generated now, which no trust store contains. Returns the
@@ -449,4 +516,141 @@ fn the_http_stack_sees_the_host_the_policy_checked() {
         assert_eq!(uri.scheme_str(), Some(url.scheme()), "{text}");
     }
     assert!(checked > 4_000, "only {checked} URLs were accepted");
+}
+
+fn redirect_with(status: u16, location: &str) -> String {
+    format!(
+        "HTTP/1.1 {status} Redirect\r\nlocation: {location}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+    )
+}
+
+/// A value that stands for a secret, built while the test runs so that no literal in the source
+/// looks like one.
+fn synthetic(kind: &str) -> String {
+    format!("synthetic-{kind}-{}", std::process::id())
+}
+
+/// The reviewer's attack (M1): a token request answered with a 307 to another allowed origin.
+#[tokio::test]
+async fn a_cross_origin_307_never_carries_the_body_or_a_secret_header() {
+    covers!("SEC-023");
+    let mut target = serve(ok("collected")).await;
+    let location = format!("http://localhost:{}/collect", target.address.port());
+    let client = client();
+    let refresh = synthetic("refresh");
+    let client_secret = synthetic("client-secret");
+    let iam = synthetic("iam");
+    let app_check = synthetic("app-check");
+    for status in [307, 308] {
+        let mut origin = serve(redirect_with(status, &location)).await;
+        let first = HttpRequest::new(
+            Method::Post,
+            Url::parse(&format!("http://127.0.0.1:{}/token", origin.address.port())).unwrap(),
+        )
+        .with_header("authorization", format!("Bearer {}", synthetic("access")))
+        .unwrap()
+        .with_header("x-goog-iam-authorization-token", iam.clone())
+        .unwrap()
+        .with_header("x-firebase-appcheck", app_check.clone())
+        .unwrap()
+        .with_header("content-type", "application/x-www-form-urlencoded")
+        .unwrap()
+        .with_body(
+            format!(
+                "grant_type=refresh_token&refresh_token={refresh}&client_secret={client_secret}"
+            )
+            .into_bytes(),
+        );
+        let response = client.send(first.clone()).await.unwrap();
+        assert_eq!(response.status, status);
+        let seen = origin.requests.recv().await.unwrap();
+        assert!(seen.contains(&refresh), "the origin itself gets the body");
+
+        // The target passes the policy (loopback to loopback), but `follow` refuses to send a
+        // body or any secret header to another origin: the caller keeps the redirect response.
+        let redirect = EgressPolicy::fixed()
+            .redirect(first.url(), response.status, response.location().unwrap())
+            .unwrap();
+        let error = first.follow(&redirect).unwrap_err();
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(error.code().as_str(), "http.redirect_unsafe_cross_origin");
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(target.connections.load(Ordering::SeqCst), 0);
+    assert!(target.requests.try_recv().is_err());
+}
+
+/// The same server, answering a `GET` that carries every credential header: the cross-origin hop
+/// is followed, and only the listed harmless headers arrive.
+#[tokio::test]
+async fn a_cross_origin_get_arrives_with_the_harmless_headers_only() {
+    covers!("SEC-023", "SEC-040");
+    let mut target = serve(ok("collected")).await;
+    let location = format!("http://localhost:{}/collect", target.address.port());
+    let mut origin = serve(redirect_with(307, &location)).await;
+    let client = client();
+    let mut first = get(&format!("http://127.0.0.1:{}/v1/x", origin.address.port()));
+    let mut secrets = Vec::new();
+    for name in [
+        "authorization",
+        "x-goog-api-key",
+        "x-goog-iam-authorization-token",
+        "x-firebase-appcheck",
+        "x-goog-encryption-key",
+        "x-goog-user-project",
+        "x-made-up-secret",
+    ] {
+        let value = synthetic(name);
+        first = first.with_header(name, value.clone()).unwrap();
+        secrets.push(value);
+    }
+    let first = first
+        .with_header("accept", "application/json")
+        .unwrap()
+        .with_header("range", "bytes=0-9")
+        .unwrap();
+    let response = client.send(first.clone()).await.unwrap();
+    assert!(origin.requests.recv().await.is_some());
+    let redirect = EgressPolicy::fixed()
+        .redirect(first.url(), response.status, response.location().unwrap())
+        .unwrap();
+    let response = client.send(first.follow(&redirect).unwrap()).await.unwrap();
+    assert_eq!(body(response).await, b"collected");
+    let seen = target.requests.recv().await.unwrap();
+    for secret in &secrets {
+        assert!(!seen.contains(secret.as_str()), "{secret} reached:\n{seen}");
+    }
+    assert_eq!(
+        header_names(&seen),
+        ["accept", "range", "user-agent", "host"],
+        "{seen}"
+    );
+}
+
+/// The reviewer's attack (M2), from the local side: an "emulator" on loopback redirects a
+/// request to a Google host.
+#[tokio::test]
+async fn a_loopback_server_cannot_redirect_to_a_google_host() {
+    covers!("SEC-023");
+    for status in [301, 302, 303, 307, 308] {
+        let mut origin = serve(redirect_with(status, "https://oauth2.googleapis.com/token")).await;
+        let client = client();
+        let first = with_token(get(&format!(
+            "http://127.0.0.1:{}/v1/x",
+            origin.address.port()
+        )));
+        let response = client.send(first.clone()).await.unwrap();
+        assert!(origin.requests.recv().await.is_some());
+        let decision = EgressPolicy::fixed().redirect(
+            first.url(),
+            response.status,
+            response.location().unwrap(),
+        );
+        assert_eq!(
+            decision,
+            Err(EgressRefusal::RedirectCrossesClass),
+            "{status}"
+        );
+        assert_eq!(client.dns_lookups_started(), 0);
+    }
 }

@@ -10,7 +10,10 @@
 //! - *Set `User-Agent`.* The browser sends its own `User-Agent`, plus an `Origin` header that CORS
 //!   requires. The adapter adds no identifier of its own, sends no cookies
 //!   (`credentials: "omit"`) and no `Referer` (`referrerPolicy: "no-referrer"`), and uses no HTTP
-//!   cache (`cache: "no-store"`), which is the most SEC-026 allows on the web.
+//!   cache (`cache: "no-store"`), which is the most SEC-026 allows on the web. The request's own
+//!   headers have passed the same rules as on desktop (`HttpRequest::with_header`: no reserved
+//!   or identifying name, no repeated name, nothing outside the HTTP grammar), so the two
+//!   adapters send the same caller headers.
 //! - *Choose the trust store, the TLS version or the proxy.* The browser decides all three, as
 //!   it does for every page; certificate validation cannot be turned off from a page.
 //! - *Stop a request before DNS.* The adapter still runs `admit` before calling `fetch`, and the

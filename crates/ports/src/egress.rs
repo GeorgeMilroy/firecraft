@@ -20,7 +20,11 @@
 //!   which is empty until a later stage fills it. Such hosts are reached over HTTPS on the default
 //!   port only.
 //! - A redirect is followed only to a URL that passes the same check, never from HTTPS to HTTP,
-//!   and credentials are dropped when it leaves the original origin (SEC-023).
+//!   and never into another [`DestinationClass`]: a Google host never sends a request on to this
+//!   machine or to an emulator, and the reverse (SEC-023, SEC-054). What the followed request may
+//!   carry is decided by `HttpRequest::follow`, from the two URLs.
+//! - A host appears in logs and `Debug` output only in the form [`EgressPolicy::host_for_log`]
+//!   gives, which never names a project (SEC-041, SEC-042).
 //!
 //! The hosts planned for later stages (`firebaserules.googleapis.com`, `iamcredentials…`,
 //! `github.com` and the others in spec 003) are deliberately absent: they join only through the
@@ -47,6 +51,16 @@ pub const FIXED_HOSTS: &[&str] = &[
 /// one or more valid DNS labels followed by `.` and the suffix: `my-db.firebaseio.com` and
 /// `my-db.europe-west1.firebasedatabase.app` match, `firebaseio.com` itself does not.
 pub const WILDCARD_SUFFIXES: &[&str] = &["firebaseio.com", "firebasedatabase.app"];
+
+/// The wildcard entries as the allow list writes them, in the order of [`WILDCARD_SUFFIXES`]. A
+/// host admitted by a wildcard is logged as its pattern: the label in front of the suffix is the
+/// project's instance name, an identifier (SEC-041).
+const WILDCARD_PATTERNS: &[&str] = &["*.firebaseio.com", "*.firebasedatabase.app"];
+
+/// How a loopback host appears in logs.
+const LOG_LOOPBACK: &str = "loopback";
+/// How any host outside the fixed tables appears in logs, user-added emulator hosts included.
+const LOG_OTHER: &str = "other";
 
 /// The one host name that means loopback.
 pub const LOOPBACK_NAME: &str = "localhost";
@@ -80,6 +94,8 @@ pub enum EgressRefusal {
     NotARedirect,
     /// The redirect goes from HTTPS to plain HTTP.
     RedirectDowngrade,
+    /// The redirect leaves the request's [`DestinationClass`].
+    RedirectCrossesClass,
 }
 
 impl EgressRefusal {
@@ -96,6 +112,7 @@ impl EgressRefusal {
             Self::PortNotAllowed => error_code!("egress.port_not_allowed"),
             Self::NotARedirect => error_code!("egress.not_a_redirect"),
             Self::RedirectDowngrade => error_code!("egress.redirect_downgrade"),
+            Self::RedirectCrossesClass => error_code!("egress.redirect_crosses_class"),
         }
     }
 }
@@ -127,11 +144,42 @@ pub enum Destination {
     ReleaseApi,
 }
 
+impl Destination {
+    /// The class this destination belongs to.
+    #[must_use]
+    pub const fn class(self) -> DestinationClass {
+        match self {
+            Self::AllowListed => DestinationClass::Google,
+            Self::Loopback | Self::UserEmulator => DestinationClass::Local,
+            Self::ReleaseApi => DestinationClass::Release,
+        }
+    }
+}
+
+/// The groups of destinations that a redirect may never move a request between (SEC-023,
+/// SEC-054). They follow the policy's own tables:
+///
+/// - [`Google`](Self::Google): the hosts of [`FIXED_HOSTS`] and the subdomains of
+///   [`WILDCARD_SUFFIXES`], where real projects and their tokens live;
+/// - [`Local`](Self::Local): loopback (`127.0.0.1`, `::1`, `localhost`) and the emulator hosts of
+///   [`ConditionalHosts`], where emulators and any other local service live;
+/// - [`Release`](Self::Release): the release API, which carries no credential and belongs to
+///   neither.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DestinationClass {
+    /// Google and Firebase hosts.
+    Google,
+    /// This machine and the emulators the user added.
+    Local,
+    /// The release API.
+    Release,
+}
+
 /// The conditional entries of the allow list: emulator hosts the user added (CON-035, SEC-022)
 /// and `api.github.com` while the release check is on (SEC-025). Empty by default, and there is
 /// deliberately no way yet to fill it: the stages that bring those features add the methods,
 /// together with the interface that shows the user what was added.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ConditionalHosts {
     emulator_hosts: Vec<(Host<String>, u16)>,
     release_check: bool,
@@ -153,6 +201,17 @@ impl ConditionalHosts {
                 .iter()
                 .any(|(known, known_port)| *known_port == port && same_host(known, host))
         })
+    }
+}
+
+/// Shows how many emulator hosts there are, not their names: a host the user typed may name a
+/// machine or a project (SEC-041).
+impl fmt::Debug for ConditionalHosts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConditionalHosts")
+            .field("emulator_hosts", &self.emulator_hosts.len())
+            .field("release_check", &self.release_check)
+            .finish()
     }
 }
 
@@ -257,53 +316,121 @@ impl EgressPolicy {
     /// Decides whether a redirect from `from` may be followed (SEC-023).
     ///
     /// `status` must be 301, 302, 303, 307 or 308 and `location` the response's `Location`
-    /// header. The target is resolved against `from`, then it must pass [`EgressPolicy::check`]
-    /// and must not go from HTTPS to HTTP.
+    /// header. The target is resolved against `from`, then it must pass [`EgressPolicy::check`],
+    /// must not go from HTTPS to HTTP, and must be in the same [`DestinationClass`] as `from`.
+    ///
+    /// The result says only that the target may be contacted. What goes with it (method, body,
+    /// headers) is decided by `HttpRequest::follow`, which compares the request's own URL with the
+    /// target and refuses a request other than the one at `from`.
     ///
     /// # Errors
     ///
     /// [`EgressRefusal::NotARedirect`] for another status or an unusable `Location`, otherwise
-    /// the rule the target breaks.
+    /// the rule `from` or the target breaks.
     pub fn redirect(
         &self,
         from: &Url,
         status: u16,
         location: &str,
     ) -> Result<Redirect, EgressRefusal> {
-        let changes_to_get = match status {
-            303 => true,
-            301 | 302 | 307 | 308 => false,
-            _ => return Err(EgressRefusal::NotARedirect),
-        };
+        if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Err(EgressRefusal::NotARedirect);
+        }
         if location.is_empty() || !is_clean(location) {
             return Err(EgressRefusal::NotARedirect);
         }
         let target = from
             .join(location)
             .map_err(|_| EgressRefusal::NotARedirect)?;
-        self.check(&target)?;
+        let to = self.check(&target)?;
         if from.scheme() == "https" && target.scheme() != "https" {
             return Err(EgressRefusal::RedirectDowngrade);
         }
-        let keep_credentials = from.origin() == target.origin();
+        let from_destination = self.check(from)?;
+        if from_destination.class() != to.class() {
+            return Err(EgressRefusal::RedirectCrossesClass);
+        }
         Ok(Redirect {
+            from: from.clone(),
             target,
-            keep_credentials,
-            changes_to_get,
+            status,
         })
+    }
+
+    /// The form of a URL's host that logs and `Debug` output may show (SEC-041, SEC-042): a fixed
+    /// allow-list host as it is, a host admitted by a wildcard entry as that entry's pattern (for
+    /// example `*.firebaseio.com`), the release API host as it is, any loopback address as
+    /// `loopback`, and anything else, user-added emulator hosts included, as `other`. It never
+    /// returns text taken from the URL, so a project or instance name cannot reach a log through
+    /// it.
+    #[must_use]
+    pub fn host_for_log(url: &Url) -> &'static str {
+        let Some(host) = url.host() else {
+            return LOG_OTHER;
+        };
+        if is_loopback(&host) {
+            return LOG_LOOPBACK;
+        }
+        let Host::Domain(name) = host else {
+            return LOG_OTHER;
+        };
+        if let Some(fixed) = FIXED_HOSTS.iter().find(|fixed| **fixed == name) {
+            return fixed;
+        }
+        if name == RELEASE_API_HOST {
+            return RELEASE_API_HOST;
+        }
+        WILDCARD_PATTERNS
+            .iter()
+            .find(|pattern| {
+                pattern
+                    .strip_prefix("*.")
+                    .is_some_and(|suffix| is_strict_subdomain(name, suffix))
+            })
+            .copied()
+            .unwrap_or(LOG_OTHER)
     }
 }
 
-/// A redirect that the policy allows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A redirect that the policy allows from one URL to another. Only [`EgressPolicy::redirect`]
+/// makes one, and its fields are private, so that `HttpRequest::follow` works only from what the
+/// policy decided.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Redirect {
+    from: Url,
+    target: Url,
+    status: u16,
+}
+
+impl Redirect {
+    /// The URL of the request that received the redirect.
+    #[must_use]
+    pub const fn from_url(&self) -> &Url {
+        &self.from
+    }
+
     /// The absolute target.
-    pub target: Url,
-    /// Whether credentials may be sent to the target: only when it has the same scheme, host and
-    /// port as the original request. Otherwise every credential header is dropped (SEC-023).
-    pub keep_credentials: bool,
-    /// Whether the request becomes a `GET` without a body (status 303).
-    pub changes_to_get: bool,
+    #[must_use]
+    pub const fn target(&self) -> &Url {
+        &self.target
+    }
+
+    /// The status code: 301, 302, 303, 307 or 308.
+    #[must_use]
+    pub const fn status(&self) -> u16 {
+        self.status
+    }
+}
+
+/// Shows the status and the two hosts in their log form only (SEC-041).
+impl fmt::Debug for Redirect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Redirect")
+            .field("status", &self.status)
+            .field("from", &EgressPolicy::host_for_log(&self.from))
+            .field("target", &EgressPolicy::host_for_log(&self.target))
+            .finish()
+    }
 }
 
 /// Parses a URL after refusing what a URL built by FireCraft never contains.
@@ -367,8 +494,8 @@ mod tests {
     )]
 
     use super::{
-        ConditionalHosts, Destination, EgressPolicy, EgressRefusal, FIXED_HOSTS, MAX_URL_LEN,
-        RELEASE_API_HOST, WILDCARD_SUFFIXES,
+        ConditionalHosts, Destination, DestinationClass, EgressPolicy, EgressRefusal, FIXED_HOSTS,
+        MAX_URL_LEN, RELEASE_API_HOST, WILDCARD_PATTERNS, WILDCARD_SUFFIXES,
     };
     use crate::fakes::FakeRandom;
     use crate::system::Random;
@@ -746,37 +873,139 @@ mod tests {
     }
 
     #[test]
-    fn redirect_within_the_origin_keeps_credentials() {
+    fn redirect_targets_within_a_class_are_resolved_and_recorded() {
+        // What a followed request carries is decided by `HttpRequest::follow`; its tests are in
+        // `http.rs`. Here: the target is resolved, and every hop inside one class is allowed.
         covers!("SEC-023");
+        let policy = EgressPolicy::fixed();
         let from = Url::parse("https://firestore.googleapis.com/v1/a").unwrap();
-        let redirect = EgressPolicy::fixed().redirect(&from, 307, "/v1/b").unwrap();
+        let redirect = policy.redirect(&from, 307, "/v1/b").unwrap();
         assert_eq!(
-            redirect.target.as_str(),
+            redirect.target().as_str(),
             "https://firestore.googleapis.com/v1/b"
         );
-        assert!(redirect.keep_credentials);
-        assert!(!redirect.changes_to_get);
+        assert_eq!(redirect.from_url(), &from);
+        assert_eq!(redirect.status(), 307);
+        for (from, location) in [
+            (
+                "https://firestore.googleapis.com/v1/a",
+                "https://storage.googleapis.com/b",
+            ),
+            (
+                "https://firestore.googleapis.com/v1/a",
+                "https://db.firebaseio.com/b",
+            ),
+            ("http://127.0.0.1:8080/a", "http://127.0.0.1:9090/a"),
+            ("http://127.0.0.1:8080/a", "http://localhost:8080/a"),
+            ("http://[::1]:8080/a", "https://localhost:8443/a"),
+        ] {
+            let from = Url::parse(from).unwrap();
+            assert!(
+                policy.redirect(&from, 308, location).is_ok(),
+                "{from} {location}"
+            );
+        }
     }
 
     #[test]
-    fn redirect_to_another_allowed_host_drops_credentials() {
-        covers!("SEC-023");
-        let from = Url::parse("https://firestore.googleapis.com/v1/a").unwrap();
-        let redirect = EgressPolicy::fixed()
-            .redirect(&from, 302, "https://storage.googleapis.com/b")
+    fn classes_follow_the_policy_tables() {
+        covers!("SEC-023", "SEC-054");
+        assert_eq!(Destination::AllowListed.class(), DestinationClass::Google);
+        assert_eq!(Destination::Loopback.class(), DestinationClass::Local);
+        assert_eq!(Destination::UserEmulator.class(), DestinationClass::Local);
+        assert_eq!(Destination::ReleaseApi.class(), DestinationClass::Release);
+        // A user-added emulator and loopback are one class; the release API is apart from both.
+        let policy = EgressPolicy::with_conditional(ConditionalHosts {
+            emulator_hosts: vec![(Host::Domain(String::from("devbox.lan")), 8080)],
+            release_check: true,
+        });
+        let local = Url::parse("http://127.0.0.1:9099/a").unwrap();
+        assert!(
+            policy
+                .redirect(&local, 307, "http://devbox.lan:8080/b")
+                .is_ok()
+        );
+        assert_eq!(
+            policy.redirect(&local, 307, "https://api.github.com/x"),
+            Err(EgressRefusal::RedirectCrossesClass)
+        );
+        let emulator = Url::parse("http://devbox.lan:8080/a").unwrap();
+        assert_eq!(
+            policy.redirect(&emulator, 307, "https://firestore.googleapis.com/x"),
+            Err(EgressRefusal::RedirectCrossesClass)
+        );
+        let release = Url::parse("https://api.github.com/x").unwrap();
+        assert_eq!(
+            policy.redirect(&release, 302, "https://storage.googleapis.com/x"),
+            Err(EgressRefusal::RedirectCrossesClass)
+        );
+    }
+
+    #[test]
+    fn hosts_appear_in_logs_without_a_project_name() {
+        covers!("SEC-041", "SEC-042");
+        // A made-up project and instance name, which must never be shown.
+        let project = "quokka-orchard-7731";
+        let form = |text: &str| EgressPolicy::host_for_log(&Url::parse(text).unwrap());
+        assert_eq!(
+            form(&format!(
+                "https://{project}-default-rtdb.firebaseio.com/a.json"
+            )),
+            "*.firebaseio.com"
+        );
+        assert_eq!(
+            form(&format!(
+                "https://{project}.europe-west1.firebasedatabase.app/a.json"
+            )),
+            "*.firebasedatabase.app"
+        );
+        assert_eq!(
+            form(&format!(
+                "https://firestore.googleapis.com/v1/projects/{project}/databases"
+            )),
+            "firestore.googleapis.com"
+        );
+        for fixed in FIXED_HOSTS {
+            assert_eq!(form(&format!("https://{fixed}/")), *fixed);
+        }
+        assert_eq!(form("https://api.github.com/x"), "api.github.com");
+        for loopback in [
+            "http://127.0.0.1:8080/",
+            "http://[::1]:1/",
+            "http://localhost:9099/",
+        ] {
+            assert_eq!(form(loopback), "loopback");
+        }
+        for other in [
+            format!("https://{project}.example/"),
+            format!("http://{project}.lan:8080/"),
+            String::from("http://10.0.0.1/"),
+            String::from("https://firebaseio.com/"),
+            String::from("file:///x"),
+        ] {
+            assert_eq!(form(&other), "other", "{other}");
+        }
+        // The `Debug` forms of the policy and of a redirect use the same rule.
+        let policy = EgressPolicy::with_conditional(ConditionalHosts {
+            emulator_hosts: vec![(Host::Domain(format!("{project}.lan")), 8080)],
+            release_check: false,
+        });
+        let from = Url::parse(&format!("https://{project}.firebaseio.com/a")).unwrap();
+        let redirect = policy
+            .redirect(&from, 302, &format!("/{project}/b"))
             .unwrap();
-        assert!(!redirect.keep_credentials);
-        // A different port on loopback is a different origin too.
-        let from = Url::parse("http://127.0.0.1:8080/a").unwrap();
-        let redirect = EgressPolicy::fixed()
-            .redirect(&from, 308, "http://127.0.0.1:9090/a")
-            .unwrap();
-        assert!(!redirect.keep_credentials);
-        // `localhost` and `127.0.0.1` are different origins.
-        let redirect = EgressPolicy::fixed()
-            .redirect(&from, 308, "http://localhost:8080/a")
-            .unwrap();
-        assert!(!redirect.keep_credentials);
+        let shown = format!("{policy:?} {redirect:?}");
+        assert!(!shown.contains(project), "{shown}");
+        assert!(shown.contains("*.firebaseio.com"), "{shown}");
+    }
+
+    #[test]
+    fn wildcard_patterns_match_the_suffixes() {
+        covers!("SEC-020");
+        assert_eq!(WILDCARD_PATTERNS.len(), WILDCARD_SUFFIXES.len());
+        for (pattern, suffix) in WILDCARD_PATTERNS.iter().zip(WILDCARD_SUFFIXES) {
+            assert_eq!(*pattern, format!("*.{suffix}"));
+        }
     }
 
     #[test]
@@ -834,6 +1063,38 @@ mod tests {
         );
     }
 
+    /// The reviewer's attack (M2): a redirect that changes the destination class.
+    #[test]
+    fn a_redirect_never_crosses_between_google_and_loopback() {
+        covers!("SEC-023");
+        let policy = EgressPolicy::fixed();
+        let google = Url::parse("https://firestore.googleapis.com/v1/a").unwrap();
+        for location in [
+            "https://127.0.0.1:5000/admin",
+            "https://[::1]:22/",
+            "https://localhost:9099/",
+        ] {
+            for status in [301, 302, 303, 307, 308] {
+                assert!(
+                    policy.redirect(&google, status, location).is_err(),
+                    "{status} {location}"
+                );
+            }
+        }
+        let local = Url::parse("http://127.0.0.1:8080/a").unwrap();
+        for location in [
+            "https://oauth2.googleapis.com/token",
+            "https://x.firebaseio.com/collect",
+        ] {
+            for status in [301, 302, 303, 307, 308] {
+                assert!(
+                    policy.redirect(&local, status, location).is_err(),
+                    "{status} {location}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn only_listed_names_may_be_resolved() {
         covers!("SEC-020");
@@ -859,12 +1120,12 @@ mod tests {
     }
 
     #[test]
-    fn see_other_becomes_get() {
+    fn see_other_is_a_redirect_like_the_others() {
         covers!("SEC-023");
         let from = Url::parse("http://127.0.0.1:8080/a").unwrap();
         let redirect = EgressPolicy::fixed().redirect(&from, 303, "/b").unwrap();
-        assert!(redirect.changes_to_get);
-        assert!(redirect.keep_credentials);
+        assert_eq!(redirect.status(), 303);
+        assert_eq!(redirect.target().as_str(), "http://127.0.0.1:8080/b");
     }
 
     /// A seeded search around the allowed hosts: random edits of allowed URLs must either be

@@ -149,6 +149,7 @@ what lets the same engine run on desktop, on the web and under test with fakes.
 | `LocalListener` | Accept loopback connections: the OAuth redirect (SEC-012) and the automation server (SCR-124) | Loopback TCP | Not available |
 | `Spawner` | Start a background task; yield so that input and rendering can run | `tokio` | Browser task queue (tasks, not microtasks, which would not let the page render) |
 | `InstanceLock` | Ensure one writer to the store | File lock | Web Locks API |
+| `LogSink` | Keep log records, which are already free of secrets and data values when they reach it (ARC-081) | Rotating files (ARC-080) | A ring buffer in memory |
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |

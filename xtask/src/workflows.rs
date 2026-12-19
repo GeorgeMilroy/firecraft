@@ -1363,7 +1363,7 @@ fn skip_string(chars: &[char], start: usize) -> (String, usize) {
 
 // Rule 9: what the requirements ask the workflows to contain.
 
-fn jobs(root: &Node) -> &[(yaml::Key, Node)] {
+pub fn jobs(root: &Node) -> &[(yaml::Key, Node)] {
     root.get("jobs").map(Node::entries).unwrap_or_default()
 }
 
@@ -1372,7 +1372,7 @@ fn steps(job: &Node) -> &[Node] {
 }
 
 /// Whether a job has a step whose script has a line that is `command`, alone or with arguments.
-fn runs_command(job: &Node, command: &str) -> bool {
+pub fn runs_command(job: &Node, command: &str) -> bool {
     steps(job).iter().any(|step| {
         step.get("run").and_then(Node::text).is_some_and(|script| {
             script.lines().any(|line| {
@@ -1387,7 +1387,7 @@ fn runs_command(job: &Node, command: &str) -> bool {
 }
 
 /// Whether a job has a step that uses the action `prefix` (`owner/repository[/path]@`).
-fn uses_action<'a>(job: &'a Node, prefix: &str) -> Option<&'a Node> {
+pub fn uses_action<'a>(job: &'a Node, prefix: &str) -> Option<&'a Node> {
     steps(job).iter().find(|step| {
         step.get("uses")
             .and_then(Node::text)

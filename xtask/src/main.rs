@@ -34,6 +34,7 @@ mod parity;
 mod process;
 mod registries;
 mod repo;
+mod rules;
 mod secrets;
 mod sources;
 mod specs;
@@ -67,6 +68,8 @@ Commands:
   registries    Check the append-only registries (QA-022)
   kc            Report on the knowledge register (QA-012)
   parity        Check the parity matrix (QA-039)
+  rules         Check the rules about the repository itself (ARC-003, ARC-005, PRD-005, QA-011,
+                QA-042, QA-071)
   secrets [--since <revision>]
                 Scan every file, and the lines added by each commit of a range, for credentials
                 (SEC-086). Without --since, the range is the commits since the merge base with
@@ -124,6 +127,7 @@ fn main() -> ExitCode {
         ["registries"] => registries::run(),
         ["kc"] => kc::run(today).map(|()| Ran::Passed),
         ["parity"] => parity::run().map(|()| Ran::Passed),
+        ["rules"] => rules::run().map(|()| Ran::Passed),
         ["secrets"] => secrets::run(None),
         ["secrets", "--since", revision] => secrets::run(Some(*revision)),
         ["trace"] => trace::run(false, today).map(|()| Ran::Passed),

@@ -194,6 +194,11 @@ const CHECKS: &[Check] = &[
         action: Action::InProcess(|_| passed(parity::run())),
     },
     Check {
+        name: "rules",
+        requirement: "QA-090",
+        action: Action::InProcess(|_| passed(crate::rules::run())),
+    },
+    Check {
         name: "secrets",
         requirement: "SEC-086",
         action: Action::InProcess(|inputs| secrets::run(inputs.since.as_deref())),

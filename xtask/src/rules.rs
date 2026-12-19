@@ -1,0 +1,165 @@
+//! `cargo xtask rules`: the requirements that are rules about the repository itself, which no
+//! other check covers.
+//!
+//! | Module | Requirement | What it checks |
+//! | --- | --- | --- |
+//! | [`toolchain`] | ARC-003 | the pinned toolchain, `rust-version`, and what every crate inherits |
+//! | [`dependencies`] | ARC-005 | where every dependency comes from, and the policy in `deny.toml` |
+//! | [`telemetry`] | PRD-005 | the telemetry crates `deny.toml` bans, and the egress allow list |
+//! | [`guards`] | QA-011 | that every Observed register entry names its test or its recheck |
+//! | [`pull_requests`] | QA-042 | what the `pr` workflow runs on every pull request |
+//! | [`test_data`] | QA-071 | real e-mail addresses, project IDs and API keys in tracked files |
+//!
+//! Each rule is a pure function over file contents, tested with fixtures, and has one test that
+//! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`
+//! runs all six in its `rules` row. Every problem is printed as `path:line: message [ID]`.
+
+mod dependencies;
+mod guards;
+mod pull_requests;
+mod telemetry;
+mod test_data;
+mod toolchain;
+
+pub use crate::workflows::Finding;
+
+use crate::repo;
+
+/// A finding at `path:line` for `requirement`.
+fn finding(
+    path: &str,
+    line: usize,
+    requirement: &'static str,
+    message: impl Into<String>,
+) -> Finding {
+    Finding {
+        file: path.to_owned(),
+        line,
+        requirement,
+        message: message.into(),
+    }
+}
+
+/// The number, from 1, of the first line of `text` that contains `needle` outside a `#` comment,
+/// or 1 when none does. The TOML files are read with the `toml` crate, which does not give lines;
+/// this points the reader at the right place in the common case, and at the top of the file
+/// otherwise.
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|line| {
+            line.split('#')
+                .next()
+                .is_some_and(|code| code.contains(needle))
+        })
+        .map_or(1, |index| index.saturating_add(1))
+}
+
+/// The line of the TOML key `key` written at the start of a line (`key =`, `key.sub =`, or
+/// quoted), or [`line_of`] when there is none.
+fn key_line(text: &str, key: &str) -> usize {
+    let quoted = format!("\"{key}\"");
+    text.lines()
+        .position(|line| {
+            let line = line.trim_start();
+            [key, quoted.as_str()].into_iter().any(|form| {
+                line.strip_prefix(form)
+                    .is_some_and(|rest| rest.trim_start().starts_with(['=', '.']))
+            })
+        })
+        .map_or_else(|| line_of(text, key), |index| index.saturating_add(1))
+}
+
+pub const ROOT_MANIFEST: &str = "Cargo.toml";
+
+/// A manifest of the workspace, by its repository path.
+#[derive(Clone, Debug)]
+pub struct Manifest {
+    /// `crates/model/Cargo.toml`, or `Cargo.toml` for the root.
+    pub path: String,
+    pub text: String,
+}
+
+impl Manifest {
+    /// The directory the manifest is in, as repository path components: none for the root.
+    fn dir(&self) -> Vec<&str> {
+        let mut parts: Vec<&str> = self.path.split('/').collect();
+        parts.pop();
+        parts
+    }
+}
+
+/// The members listed in `[workspace] members` of the root manifest. A glob is refused rather
+/// than expanded, so that what is checked is exactly what the list names.
+fn member_dirs(root: &str) -> Result<Vec<String>, String> {
+    let table: toml::Table = root
+        .parse()
+        .map_err(|error| format!("{ROOT_MANIFEST} is not valid TOML: {error}"))?;
+    let members = table
+        .get("workspace")
+        .and_then(|workspace| workspace.get("members"))
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| format!("{ROOT_MANIFEST} has no `[workspace] members` list"))?;
+    members
+        .iter()
+        .map(|member| match member.as_str() {
+            Some(dir) if !dir.contains(['*', '?', '[']) => Ok(dir.trim_end_matches('/').to_owned()),
+            _ => Err(format!(
+                "{ROOT_MANIFEST}: the member {member:?} is not a plain path; the rules read each \
+                 member's manifest by the path the list gives"
+            )),
+        })
+        .collect()
+}
+
+/// The root manifest and the manifest of every workspace member, read from the repository.
+fn manifests() -> Result<(Manifest, Vec<Manifest>), String> {
+    let root = Manifest {
+        path: ROOT_MANIFEST.to_owned(),
+        text: repo::read(ROOT_MANIFEST)?,
+    };
+    let mut members = Vec::new();
+    for dir in member_dirs(&root.text)? {
+        let path = format!("{dir}/Cargo.toml");
+        let text = repo::read(&path)?;
+        members.push(Manifest { path, text });
+    }
+    Ok((root, members))
+}
+
+/// Runs every rule on the repository and prints what it finds.
+pub fn run() -> Result<(), String> {
+    let mut findings = Vec::new();
+    findings.extend(toolchain::run()?);
+    findings.extend(dependencies::run()?);
+    findings.extend(telemetry::run()?);
+    findings.extend(guards::run()?);
+    findings.extend(pull_requests::run()?);
+    findings.extend(test_data::run()?);
+    if findings.is_empty() {
+        println!(
+            "rules: the repository follows ARC-003, ARC-005, PRD-005, QA-011, QA-042 and QA-071"
+        );
+        return Ok(());
+    }
+    for found in &findings {
+        eprintln!("{found}");
+    }
+    Err(format!(
+        "rules: {} problem(s); see the rules in xtask/src/rules.rs",
+        findings.len()
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_of;
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn a_line_is_found_outside_comments_only() {
+        covers!("ARC-003", "ARC-005");
+        let text = "# channel = \"x\"\n[toolchain]\nchannel = \"1.100.1\"\n";
+        assert_eq!(line_of(text, "channel"), 3);
+        assert_eq!(line_of(text, "missing"), 1);
+    }
+}

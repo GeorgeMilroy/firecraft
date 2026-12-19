@@ -59,6 +59,112 @@ wildcards = "deny"
 # Path dependencies between the workspace's own unpublished crates carry no version.
 allow-wildcard-paths = true
 highlight = "all"
+# PRD-005: FireCraft collects and sends no telemetry, analytics, usage statistics or crash
+# reports, so the crates whose purpose is to send them are banned outright. The list is kept in
+# step with TELEMETRY_CRATES in xtask/src/rules/telemetry.rs, which fails when an entry is lost.
+# Crates that only record or format data locally (`tracing`, `log`, the OpenTelemetry API and
+# SDK, the local minidump writers) are not telemetry crates and are not listed.
+deny = [
+  # Sentry: the client and its integrations, which capture events and send them to Sentry.
+  { crate = "sentry", reason = "PRD-005: sends error and crash reports to Sentry" },
+  { crate = "sentry-core", reason = "PRD-005: the Sentry client hub that captures and sends events" },
+  { crate = "sentry-rs", reason = "PRD-005: an older Sentry client that sends error reports" },
+  { crate = "sentry-panic", reason = "PRD-005: reports panics to Sentry" },
+  { crate = "sentry-backtrace", reason = "PRD-005: attaches backtraces to Sentry reports" },
+  { crate = "sentry-contexts", reason = "PRD-005: adds device and operating system details to Sentry reports" },
+  { crate = "sentry-debug-images", reason = "PRD-005: adds the loaded libraries to Sentry reports" },
+  { crate = "sentry-tracing", reason = "PRD-005: forwards tracing events to Sentry" },
+  { crate = "sentry-log", reason = "PRD-005: forwards log records to Sentry" },
+  { crate = "sentry-slog", reason = "PRD-005: forwards slog records to Sentry" },
+  { crate = "sentry-anyhow", reason = "PRD-005: reports anyhow errors to Sentry" },
+  { crate = "sentry-failure", reason = "PRD-005: reports failure errors to Sentry" },
+  { crate = "sentry-error-chain", reason = "PRD-005: reports error-chain errors to Sentry" },
+  { crate = "sentry-tower", reason = "PRD-005: reports HTTP service errors to Sentry" },
+  { crate = "sentry-actix", reason = "PRD-005: reports actix-web errors to Sentry" },
+  { crate = "sentry-opentelemetry", reason = "PRD-005: forwards OpenTelemetry spans to Sentry" },
+  { crate = "sentry-minidump", reason = "PRD-005: uploads native crash minidumps to Sentry" },
+  { crate = "sentry-rust-minidump", reason = "PRD-005: uploads native crash minidumps to Sentry" },
+  { crate = "sentry-contrib-breakpad", reason = "PRD-005: collects crashes for upload to Sentry" },
+  { crate = "sentry-contrib-native", reason = "PRD-005: binds the Sentry Native SDK, which uploads crash reports" },
+  { crate = "sentry-contrib-native-sys", reason = "PRD-005: binds the Sentry Native SDK, which uploads crash reports" },
+  { crate = "sentry-tauri", reason = "PRD-005: reports Tauri application errors to Sentry" },
+  { crate = "tauri-plugin-sentry", reason = "PRD-005: reports Tauri application errors to Sentry" },
+  { crate = "rocket-sentry", reason = "PRD-005: reports Rocket application errors to Sentry" },
+  # OpenTelemetry exporters, which ship traces, metrics and logs off the machine.
+  { crate = "opentelemetry-otlp", reason = "PRD-005: exports telemetry to an OpenTelemetry collector" },
+  { crate = "opentelemetry-jaeger", reason = "PRD-005: exports traces to Jaeger" },
+  { crate = "opentelemetry-zipkin", reason = "PRD-005: exports traces to Zipkin" },
+  { crate = "opentelemetry-datadog", reason = "PRD-005: exports traces to Datadog" },
+  { crate = "opentelemetry-application-insights", reason = "PRD-005: exports telemetry to Azure Application Insights" },
+  { crate = "opentelemetry-aws", reason = "PRD-005: exports traces to AWS X-Ray" },
+  { crate = "opentelemetry-stackdriver", reason = "PRD-005: exports traces to Google Cloud Trace" },
+  { crate = "opentelemetry-gcloud-trace", reason = "PRD-005: exports traces to Google Cloud Trace" },
+  { crate = "gcloud-observability", reason = "PRD-005: exports traces to Google Cloud Trace" },
+  { crate = "opentelemetry-honeycomb", reason = "PRD-005: exports telemetry to Honeycomb" },
+  { crate = "opentelemetry-dynatrace", reason = "PRD-005: exports telemetry to Dynatrace" },
+  { crate = "easy_init_newrelic_opentelemetry", reason = "PRD-005: exports telemetry to New Relic" },
+  # Error and crash reporting services.
+  { crate = "bugsnag", reason = "PRD-005: sends error reports to Bugsnag" },
+  { crate = "lemon_bugsnag_rs", reason = "PRD-005: sends error reports and sessions to Bugsnag" },
+  { crate = "rollbar", reason = "PRD-005: sends error reports to Rollbar" },
+  { crate = "honeybadger", reason = "PRD-005: sends error reports to Honeybadger" },
+  { crate = "crashreport", reason = "PRD-005: turns a crash into a report filed on GitHub" },
+  { crate = "re_crash_handler", reason = "PRD-005: may send panic and crash details to an analytics service" },
+  { crate = "whisker-firebase-crashlytics", reason = "PRD-005: sends crash reports to Firebase Crashlytics" },
+  { crate = "nsh-firebase-crashlytics", reason = "PRD-005: sends crash reports to Firebase Crashlytics" },
+  # Product analytics.
+  { crate = "posthog", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "posthog-rs", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "posthog-unofficial", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "posthog514client-rs", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "better-posthog", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "tauri-plugin-posthog", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "tauri-plugin-better-posthog", reason = "PRD-005: sends product analytics to PostHog" },
+  { crate = "segment", reason = "PRD-005: sends analytics events to Segment" },
+  { crate = "analytics", reason = "PRD-005: sends analytics events to Segment" },
+  { crate = "segment-analytics", reason = "PRD-005: sends analytics events to Segment" },
+  { crate = "amplitude", reason = "PRD-005: sends analytics events to Amplitude" },
+  { crate = "amplitude-rs", reason = "PRD-005: sends analytics events to Amplitude" },
+  { crate = "mixpanel", reason = "PRD-005: sends analytics events to Mixpanel" },
+  { crate = "mixpanel-rs", reason = "PRD-005: sends analytics events to Mixpanel" },
+  { crate = "tauri-plugin-mixpanel", reason = "PRD-005: sends analytics events to Mixpanel" },
+  { crate = "tauri-plugin-aptabase", reason = "PRD-005: sends usage analytics to Aptabase" },
+  { crate = "whisker-firebase-analytics", reason = "PRD-005: sends events to Google Analytics for Firebase" },
+  { crate = "nsh-firebase-analytics", reason = "PRD-005: sends events to Google Analytics for Firebase" },
+  # Google Analytics clients: FireCraft has no reason to talk to Analytics at all.
+  { crate = "google-analytics3", reason = "PRD-005: a Google Analytics client" },
+  { crate = "google-analyticsdata1_beta", reason = "PRD-005: a Google Analytics client" },
+  { crate = "google-analyticsreporting4", reason = "PRD-005: a Google Analytics client" },
+  { crate = "google-analyticsadmin1_alpha", reason = "PRD-005: a Google Analytics client" },
+  { crate = "google-analytics-api-ga4", reason = "PRD-005: a Google Analytics client" },
+  # Datadog.
+  { crate = "datadog-opentelemetry", reason = "PRD-005: exports telemetry to Datadog" },
+  { crate = "datadog-api-client", reason = "PRD-005: submits metrics, logs and events to Datadog" },
+  { crate = "datadog-tracing", reason = "PRD-005: sends traces to Datadog" },
+  { crate = "datadog-logs", reason = "PRD-005: sends logs to Datadog" },
+  { crate = "datadog-statsd", reason = "PRD-005: sends metrics to Datadog" },
+  { crate = "datadog-apm", reason = "PRD-005: sends traces to Datadog" },
+  { crate = "datadog-apm-sync", reason = "PRD-005: sends traces to Datadog" },
+  { crate = "dogstatsd", reason = "PRD-005: sends metrics to Datadog" },
+  { crate = "libdd-telemetry", reason = "PRD-005: sends telemetry to Datadog" },
+  { crate = "prima_datadog", reason = "PRD-005: sends metrics to Datadog" },
+  # Honeycomb.
+  { crate = "libhoney-rust", reason = "PRD-005: sends events to Honeycomb" },
+  { crate = "tracing-honeycomb", reason = "PRD-005: sends traces to Honeycomb" },
+  { crate = "eaze-tracing-honeycomb", reason = "PRD-005: sends traces to Honeycomb" },
+  { crate = "honeycomb-tracing", reason = "PRD-005: sends traces to Honeycomb" },
+  # New Relic.
+  { crate = "newrelic", reason = "PRD-005: an agent that sends telemetry to New Relic" },
+  { crate = "newrelic-sys", reason = "PRD-005: an agent that sends telemetry to New Relic" },
+  { crate = "newrelic-sdk", reason = "PRD-005: an agent that sends telemetry to New Relic" },
+  { crate = "newrelic-unofficial", reason = "PRD-005: an agent that sends telemetry to New Relic" },
+  { crate = "tracing-newrelic", reason = "PRD-005: sends traces to New Relic" },
+  { crate = "metrics-exporter-newrelic", reason = "PRD-005: sends metrics to New Relic" },
+  { crate = "rocket_newrelic", reason = "PRD-005: sends request telemetry to New Relic" },
+  { crate = "tokio-newrelic", reason = "PRD-005: an agent that sends telemetry to New Relic" },
+  # Generic metrics senders.
+  { crate = "cadence", reason = "PRD-005: sends metrics to a StatsD server over the network" },
+]
 
 [sources]
 # Only released versions from crates.io (ARC-005). A git source needs a decision record.

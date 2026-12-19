@@ -41,6 +41,7 @@ document.
 | Credential protection | On desktop, a device-bound key in the OS keychain that encrypts everything saved; on the web, keys that script cannot read, with saved credentials under a passphrase | [ADR-0005](../decisions/0005-credential-and-data-protection.md) |
 | Local database | `redb` on desktop; IndexedDB on the web; one storage port in front of both | [ADR-0006](../decisions/0006-local-store.md) |
 | Serialization | `serde`, `serde_json`; JSON Schema for command parameters through `schemars` | ADR-0003 |
+| Translation | A `tr!` macro of our own with plural categories from `icu_plurals`; catalogs compiled into the program | [ADR-0011](../decisions/0011-translation-macro-with-standard-plural-rules.md) |
 | Web build | `trunk`, producing static files with no handwritten JavaScript | ADR-0001 |
 | Desktop packaging | Windows installer and portable archive; macOS universal disk image | [Delivery](013-delivery.md) |
 
@@ -61,6 +62,7 @@ the exact versions.
 ```text
 crates/
   model             L0  Data types and pure logic. No I/O, no async, no clock.
+  i18n              L0  The translation layer: the `tr!` macro, catalogs, plural rules.
   ports             L1  Traits for everything outside the process, plus in-memory fakes.
   auth              L2  Turns a credential into access tokens.
   clients           L2  Typed REST clients: Firestore, Identity Toolkit, Realtime Database,
@@ -95,6 +97,7 @@ flowchart TD
     CL[clients · L2]
     P[ports · L1]
     M[model · L0]
+    I[i18n · L0]
     PN[platform-native · adapter]
     PW[platform-web · adapter]
 
@@ -112,6 +115,8 @@ flowchart TD
     AU --> P
     CL --> P
     P --> M
+    UI --> I
+    C --> I
     PN -.implements.-> P
     PW -.implements.-> P
 ```
@@ -355,7 +360,7 @@ confirmed or revised with measurements at the end of M2.
 | ARC-071 | Messages with variable parts MUST use named placeholders and plural rules, never string concatenation. | M0 | U |
 | ARC-072 | Dates, times and numbers MUST be formatted through one module that honors the user's settings (time zone, 12- or 24-hour clock, digit grouping). Data values are shown exactly; only their presentation is localized. | M2 | U |
 | ARC-073 | Layout MUST tolerate strings 40% longer than English without clipping. Right-to-left layout is out of scope for 1.0 but MUST NOT be precluded by hard-coded directions in components. | M13 | UI |
-| ARC-074 | The translation mechanism (library, catalog format, plural rules) MUST be chosen by a decision record before the first screen is built. The test of ARC-070 MUST flag every string literal that non-test code in the `ui` crate passes to an interface text API outside the translation call. | M0 | R, U |
+| ARC-074 | The translation mechanism (library, catalog format, plural rules) MUST be chosen by a decision record before the first screen is built (ADR-0011). The test of ARC-070 MUST flag every string literal that non-test code in the `ui` crate passes to an interface text API outside the translation call. | M0 | R, U |
 
 ## 12. Diagnostics and logging
 
@@ -380,5 +385,5 @@ confirmed or revised with measurements at the end of M2.
 | --- | --- | --- |
 | ARQ-1 | Which pure-Rust RSA signer on desktop (KC-082)? | M1 |
 | ARQ-2 | Answered 2026-12-19: the toolkit baseline uses about 30% of each budget in ARC-065 (KC-085). The budgets stand and are measured at every build. | M0 |
-| ARQ-3 | Does `egui_tiles` meet the tab and split requirements of spec 006, or is a small in-house layout needed (KC-081)? | M0 |
-| ARQ-4 | Which translation mechanism (ARC-074): an existing localization library, or a small macro with standard plural rules? | M0 |
+| ARQ-3 | Answered 2026-12-19: `egui_tiles` 0.19 is used, with the workarounds that KC-081 lists for accessible names and roles, pane focus and the Compact class. | M0 |
+| ARQ-4 | Answered 2026-12-19: a small macro with standard plural rules (ADR-0011). | M0 |

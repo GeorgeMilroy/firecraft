@@ -205,5 +205,5 @@ A change is **done** when all of these are true:
 | # | Question | Needed by |
 | --- | --- | --- |
 | QQ-1 | OD-5: will the owner provide a dedicated Firebase test project for QA-064? | After M2 |
-| QQ-2 | Which headless browser driver keeps the web smoke test in Rust (ARC-001 applies to the application, not strictly to test tooling)? | M0 |
+| QQ-2 | Answered 2026-12-19: WebDriver through the `thirtyfour` crate, with a server inside the test that receives the policy's violation reports (KC-207). The Firefox and Safari paths are confirmed in continuous integration before M1. | M0 |
 | QQ-3 | Are the coverage floors in QA-069 right once real code exists? Review at the end of M2. | M2 |

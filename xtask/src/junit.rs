@@ -26,6 +26,8 @@ struct Tag<'a> {
     attributes: &'a str,
     closing: bool,
     empty: bool,
+    /// The document after the tag.
+    after: &'a str,
 }
 
 /// Every tag in document order.
@@ -63,6 +65,7 @@ fn tags(xml: &str) -> Result<Vec<Tag<'_>>, String> {
                 attributes: inner.get(name_end..).unwrap_or_default(),
                 closing,
                 empty,
+                after: rest.get(end..).unwrap_or_default(),
             });
             end
         };
@@ -122,9 +125,40 @@ fn unescape(text: &str) -> Option<String> {
     Some(out)
 }
 
+/// The most lines of a failure's text that [`failures`] adds to its message.
+const DETAIL_LINES: usize = 8;
+
+/// What a test printed after the line that says where it panicked, up to the first blank line or
+/// the stack trace: the panic's own message. `after` is the document after the failure's tag;
+/// the text is looked for in the rest of that test case, whether nextest put it in the failure
+/// element or in the captured output.
+fn detail(after: &str) -> String {
+    let end = after.find("</testcase").unwrap_or(after.len());
+    let scope = after.get(..end).unwrap_or_default();
+    let text = unescape(scope).unwrap_or_else(|| scope.to_owned());
+    let mut lines = text
+        .lines()
+        .skip_while(|line| !line.contains("panicked at"));
+    // The message attribute already holds this line.
+    let _ = lines.next();
+    lines
+        .map(str::trim)
+        .take_while(|line| {
+            !line.is_empty()
+                && !line.starts_with("stack backtrace")
+                && !line.starts_with("note: ")
+                && !line.starts_with('<')
+                && !line.starts_with("]]>")
+        })
+        .take(DETAIL_LINES)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The failed test cases of a report, keyed like [`parse`], each with the message of its failure
-/// (nextest puts the panic message there). A report that cannot be read gives none: this feeds a
-/// pointer for people, not a verdict, which [`parse`] gives.
+/// (nextest puts the place of the panic there) and the first lines of what the panic said. A
+/// report that cannot be read gives none: this feeds a pointer for people, not a verdict, which
+/// [`parse`] gives.
 pub fn failures(xml: &str) -> Vec<(String, String)> {
     let Ok(tags) = tags(xml) else {
         return Vec::new();
@@ -137,9 +171,14 @@ pub fn failures(xml: &str) -> Vec<(String, String)> {
             "testsuite" => suite = attribute(tag.attributes, "name").unwrap_or_default(),
             "testcase" => case = attribute(tag.attributes, "name").unwrap_or_default(),
             "failure" | "error" => {
-                let message = attribute(tag.attributes, "message")
+                let mut message = attribute(tag.attributes, "message")
                     .or_else(|| attribute(tag.attributes, "type"))
                     .unwrap_or_default();
+                let detail = detail(tag.after);
+                if !detail.is_empty() {
+                    message.push('\n');
+                    message.push_str(&detail);
+                }
                 found.push((format!("{suite} {case}"), message));
             }
             _ => {}
@@ -325,6 +364,68 @@ mod tests {
             ]
         );
         assert!(failures("<testsuites><!-- cut").is_empty());
+    }
+
+    #[test]
+    fn a_failure_carries_what_the_panic_said_wherever_the_report_holds_it() {
+        covers!("QA-093");
+        // The text in the failure element, as nextest writes a failed test.
+        let in_the_failure = r#"<testsuites tests="1">
+  <testsuite name="firecraft-testkit::web" tests="1">
+    <testcase name="the_app_starts">
+      <failure message="thread &apos;the_app_starts&apos; panicked at tests/web.rs:56:26" type="test failure">thread &apos;the_app_starts&apos; panicked at tests/web.rs:56:26:
+called `Result::unwrap()` on an `Err` value: "chromedriver did not become ready"
+second line of the message
+
+stack backtrace:
+   0: rust_begin_unwind
+</failure>
+    </testcase>
+  </testsuite>
+</testsuites>"#;
+        assert_eq!(
+            failures(in_the_failure),
+            [(
+                String::from("firecraft-testkit::web the_app_starts"),
+                String::from(
+                    "thread 'the_app_starts' panicked at tests/web.rs:56:26\n\
+                     called `Result::unwrap()` on an `Err` value: \"chromedriver did not become \
+                     ready\"\nsecond line of the message"
+                )
+            )]
+        );
+        // The text only in the captured output of the test case, and cut at the stack trace.
+        let in_the_output = r#"<testsuites tests="2">
+  <testsuite name="b" tests="2">
+    <testcase name="first">
+      <failure message="thread &apos;first&apos; panicked at a.rs:1:2" type="test failure"/>
+      <system-err>running 1 test
+thread &apos;first&apos; panicked at a.rs:1:2:
+no start mark
+stack backtrace:
+   0: x
+</system-err>
+    </testcase>
+    <testcase name="second">
+      <failure message="other" type="test failure">thread &apos;second&apos; panicked at b.rs:3:4:
+not the first test&apos;s text
+</failure>
+    </testcase>
+  </testsuite>
+</testsuites>"#;
+        assert_eq!(
+            failures(in_the_output),
+            [
+                (
+                    String::from("b first"),
+                    String::from("thread 'first' panicked at a.rs:1:2\nno start mark")
+                ),
+                (
+                    String::from("b second"),
+                    String::from("other\nnot the first test's text")
+                ),
+            ]
+        );
     }
 
     #[test]

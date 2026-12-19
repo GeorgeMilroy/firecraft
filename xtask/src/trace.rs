@@ -22,6 +22,17 @@
 //! fails when a requirement due in a completed milestone (`docs/specs/milestones.toml`) lacks a
 //! passing test of each kind its Verify column names, or a passing evidence record; and when a
 //! marker, a test or an evidence record is malformed.
+//!
+//! One gap is not a failure but **not judged**: the tests of E, W and B need tools a contributor
+//! may not have (Java and the Firebase CLI, a browser, a quiet machine), and their reports are
+//! often absent. A kind is not judged when it is a test kind without a passing test, a report its
+//! results can come from is absent ([`report_profiles`]), and at least one test names the
+//! requirement with that kind but has no result in the reports read, so the absent report could
+//! still prove it. A requirement whose every unproven kind is not judged has the status "not
+//! judged"; when it is due, the check reports "not run" (exit code 3) instead of failing, naming
+//! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
+//! stays a failure, and a failure outranks "not run". `--strict` in `cargo xtask ci` fails a
+//! "not run", so continuous integration still needs every report.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -29,6 +40,7 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 
 use crate::catalog::{Catalog, Milestone, Problem, Verify};
+use crate::ci::Ran;
 use crate::date::Date;
 use crate::evidence::{self, Record};
 use crate::junit::{self, Outcome, Results};
@@ -45,6 +57,19 @@ pub const PROFILES: [&str; 4] = ["ci", "web", "bench", "e2e"];
 /// The profile `cargo xtask ci` and `cargo xtask trace --run` run.
 pub const CI_PROFILE: &str = "ci";
 
+/// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
+/// may lack what those tests need: E (the emulators) from `ci` or `e2e`, W from `web`, B from
+/// `bench`. The other test kinds run everywhere, in the `ci` profile, so a gap in them is never
+/// excused by a missing report.
+pub const fn report_profiles(verify: Verify) -> &'static [&'static str] {
+    match verify {
+        Verify::E => &["ci", "e2e"],
+        Verify::W => &["web"],
+        Verify::B => &["bench"],
+        Verify::U | Verify::P | Verify::C | Verify::Ui | Verify::R | Verify::M => &[],
+    }
+}
+
 /// The JUnit report of a nextest profile.
 pub fn junit_path(profile: &str) -> String {
     format!("target/nextest/{profile}/junit.xml")
@@ -58,6 +83,9 @@ pub struct KindResult {
     pub tests: Vec<(String, Option<Outcome>)>,
     /// The newest evidence record, for R and M.
     pub evidence: Option<Record>,
+    /// When the kind is not judged: the absent reports that could still prove it. Empty
+    /// otherwise.
+    pub absent: Vec<String>,
 }
 
 impl KindResult {
@@ -77,6 +105,11 @@ impl KindResult {
                 .is_some_and(|record| record.verdict.passes())
         }
     }
+
+    /// Unproven only because a report that could prove it is absent.
+    pub fn not_judged(&self) -> bool {
+        !self.absent.is_empty()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +120,9 @@ pub enum Status {
     Partial,
     /// None is.
     Unverified,
+    /// Every Verify code not satisfied is not judged, because a report that could prove it is
+    /// absent.
+    NotJudged,
     /// Withdrawn; nothing to verify.
     Withdrawn,
 }
@@ -97,6 +133,7 @@ impl Status {
             Self::Verified => "verified",
             Self::Partial => "partial",
             Self::Unverified => "unverified",
+            Self::NotJudged => "not judged",
             Self::Withdrawn => "withdrawn",
         }
     }
@@ -119,6 +156,10 @@ pub struct Matrix {
     pub problems: Vec<Problem>,
     pub markers: usize,
     pub tests: usize,
+    /// The due requirements that are not judged.
+    pub not_judged: Vec<String>,
+    /// The absent reports that the requirements of `not_judged` wait for.
+    pub absent_reports: BTreeSet<String>,
 }
 
 /// Inputs of the matrix, all as values.
@@ -128,6 +169,8 @@ pub struct Input<'a> {
     pub markers: &'a [Marker],
     /// `None` when there is no report.
     pub results: Option<&'a Results>,
+    /// The profiles of [`PROFILES`] whose report was not read because it does not exist.
+    pub absent: &'a [&'a str],
     pub evidence: &'a [Record],
     /// Today's date: an evidence record cannot be dated after it.
     pub today: Date,
@@ -257,7 +300,22 @@ pub fn build(input: &Input<'_>) -> Matrix {
                             .map(|record| (*record).clone())
                     })
                     .flatten();
-                (*verify, KindResult { tests, evidence })
+                let mut result = KindResult {
+                    tests,
+                    evidence,
+                    absent: Vec::new(),
+                };
+                if verify.is_test()
+                    && !result.satisfied(*verify)
+                    && result.tests.iter().any(|(_, outcome)| outcome.is_none())
+                {
+                    result.absent = report_profiles(*verify)
+                        .iter()
+                        .filter(|profile| input.absent.contains(profile))
+                        .map(|profile| junit_path(profile))
+                        .collect();
+                }
+                (*verify, result)
             })
             .collect();
         let other_kinds = found
@@ -274,18 +332,35 @@ pub fn build(input: &Input<'_>) -> Matrix {
             Status::Withdrawn
         } else if satisfied == kinds.len() {
             Status::Verified
+        } else if kinds
+            .iter()
+            .all(|(verify, result)| result.satisfied(*verify) || result.not_judged())
+        {
+            Status::NotJudged
         } else if satisfied > 0 {
             Status::Partial
         } else {
             Status::Unverified
         };
         let due = !requirement.withdrawn && input.completed.contains(&requirement.milestone);
-        if due && status != Status::Verified {
+        if due && status == Status::NotJudged {
+            matrix.not_judged.push(requirement.id.clone());
+            matrix.absent_reports.extend(
+                kinds
+                    .iter()
+                    .flat_map(|(_, result)| result.absent.iter().cloned()),
+            );
+        } else if due && status != Status::Verified {
             let missing: Vec<String> = kinds
                 .iter()
                 .filter(|(verify, result)| !result.satisfied(*verify))
-                .map(|(verify, _)| {
-                    if verify.is_test() {
+                .map(|(verify, result)| {
+                    if result.not_judged() {
+                        format!(
+                            "a passing {verify} test (not judged: {} absent)",
+                            result.absent.join(", ")
+                        )
+                    } else if verify.is_test() {
                         format!("a passing {verify} test")
                     } else {
                         format!("a passing {verify} evidence record")
@@ -315,18 +390,19 @@ pub fn build(input: &Input<'_>) -> Matrix {
     matrix
 }
 
-/// Totals per milestone: requirements, verified, partial, unverified.
-pub fn totals(matrix: &Matrix) -> BTreeMap<Milestone, [usize; 4]> {
-    let mut totals: BTreeMap<Milestone, [usize; 4]> = BTreeMap::new();
+/// Totals per milestone: requirements, verified, partial, unverified, not judged.
+pub fn totals(matrix: &Matrix) -> BTreeMap<Milestone, [usize; 5]> {
+    let mut totals: BTreeMap<Milestone, [usize; 5]> = BTreeMap::new();
     for row in &matrix.rows {
         if row.status == Status::Withdrawn {
             continue;
         }
-        let counts = totals.entry(row.milestone).or_insert([0; 4]);
+        let counts = totals.entry(row.milestone).or_insert([0; 5]);
         let slot = match row.status {
             Status::Verified => 1,
             Status::Partial => 2,
-            _ => 3,
+            Status::NotJudged => 4,
+            Status::Unverified | Status::Withdrawn => 3,
         };
         for index in [0, slot] {
             if let Some(count) = counts.get_mut(index) {
@@ -346,6 +422,13 @@ fn describe(verify: Verify, result: &KindResult, have_results: bool) -> String {
     }
     if result.tests.is_empty() {
         return format!("{verify}: no test");
+    }
+    if result.not_judged() {
+        return format!(
+            "{verify}: {} test(s), not judged (no {})",
+            result.tests.len(),
+            result.absent.join(", ")
+        );
     }
     if !have_results {
         return format!("{verify}: {} test(s), no results", result.tests.len());
@@ -375,11 +458,11 @@ pub fn markdown(matrix: &Matrix, completed: &[Milestone], have_results: bool) ->
             "\nNo test report was read: test results are not included."
         );
     }
-    out.push_str("\n| Milestone | Requirements | Verified | Partial | Unverified |\n| --- | --- | --- | --- | --- |\n");
-    for (milestone, [all, verified, partial, unverified]) in totals(matrix) {
+    out.push_str("\n| Milestone | Requirements | Verified | Partial | Unverified | Not judged |\n| --- | --- | --- | --- | --- | --- |\n");
+    for (milestone, [all, verified, partial, unverified, not_judged]) in totals(matrix) {
         let _ = writeln!(
             out,
-            "| {milestone} | {all} | {verified} | {partial} | {unverified} |"
+            "| {milestone} | {all} | {verified} | {partial} | {unverified} | {not_judged} |"
         );
     }
     let mut current: Option<Milestone> = None;
@@ -470,6 +553,8 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
                         verify.code().to_owned(),
                         json!({
                             "satisfied": result.satisfied(*verify),
+                            "not_judged": result.not_judged(),
+                            "absent_reports": result.absent,
                             "tests": tests,
                             "evidence": evidence,
                         }),
@@ -490,6 +575,8 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
         "test_results": have_results,
         "markers": matrix.markers,
         "tests": matrix.tests,
+        "not_judged": matrix.not_judged,
+        "absent_reports": matrix.absent_reports,
         "requirements": requirements,
     })
 }
@@ -641,7 +728,7 @@ pub fn remove_reports() -> Result<(), String> {
     Ok(())
 }
 
-pub fn run(run_tests: bool, today: Date) -> Result<(), String> {
+pub fn run(run_tests: bool, today: Date) -> Result<Ran, String> {
     if run_tests {
         run_nextest()?;
     }
@@ -670,8 +757,8 @@ pub fn run_nextest() -> Result<(), String> {
 }
 
 /// Builds and writes the matrix from the results given, read from the reports `read`, and
-/// prints the summary.
-pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result<(), String> {
+/// prints the summary. "Not run" when no problem was found but a due requirement is not judged.
+pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result<Ran, String> {
     let (_, catalog) = repo::catalog()?;
     let completed = repo::completed()?;
     let scan = markers::scan(
@@ -681,11 +768,16 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
     );
     let (evidence, mut problems) = evidence_records(&catalog)?;
     problems.extend(scan.problems);
+    let absent: Vec<&str> = PROFILES
+        .into_iter()
+        .filter(|profile| !read.contains(&junit_path(profile)))
+        .collect();
     let matrix = build(&Input {
         catalog: &catalog,
         completed: &completed,
         markers: &scan.markers,
         results,
+        absent: &absent,
         evidence: &evidence,
         today,
         tests: &scan.tests,
@@ -733,22 +825,28 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         );
     }
     println!(
-        "trace: {:<9} {:>12} {:>9} {:>8} {:>11}",
-        "Milestone", "Requirements", "Verified", "Partial", "Unverified"
+        "trace: {:<9} {:>12} {:>9} {:>8} {:>11} {:>11}",
+        "Milestone", "Requirements", "Verified", "Partial", "Unverified", "Not judged"
     );
-    for (milestone, [all, verified, partial, unverified]) in totals(&matrix) {
+    for (milestone, [all, verified, partial, unverified, not_judged]) in totals(&matrix) {
         let due = if completed.contains(&milestone) {
             " due"
         } else {
             ""
         };
         println!(
-            "trace: {:<9} {all:>12} {verified:>9} {partial:>8} {unverified:>11}",
+            "trace: {:<9} {all:>12} {verified:>9} {partial:>8} {unverified:>11} {not_judged:>11}",
             format!("{milestone}{due}")
         );
     }
     println!("trace: wrote {OUTPUT_DIR}/trace.md and {OUTPUT_DIR}/trace.json");
+    for id in &matrix.not_judged {
+        println!("trace: not judged: {id}");
+    }
     repo::report("trace", &problems)?;
+    if !matrix.not_judged.is_empty() {
+        return Ok(Ran::NotRun(not_judged_reason(&matrix)));
+    }
     println!(
         "trace: passed ({})",
         if completed.is_empty() {
@@ -757,12 +855,25 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
             String::from("every requirement due is verified")
         }
     );
-    Ok(())
+    Ok(Ran::Passed)
+}
+
+/// Why the check did not run: how many due requirements are not judged, and which absent
+/// reports they wait for.
+fn not_judged_reason(matrix: &Matrix) -> String {
+    let reports: Vec<&str> = matrix.absent_reports.iter().map(String::as_str).collect();
+    format!(
+        "{} requirement(s) due are not judged ({}): the reports that could prove them are \
+         absent: {}",
+        matrix.not_judged.len(),
+        matrix.not_judged.join(", "),
+        reports.join(", ")
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Input, Status, build, markdown, to_json, totals};
+    use super::{Input, Matrix, Status, build, markdown, not_judged_reason, to_json, totals};
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
     use crate::date::Date;
@@ -832,6 +943,7 @@ mod tests {
             completed,
             markers: &markers,
             results: Some(results),
+            absent: &[],
             evidence,
             today: today(),
             tests: &sources(),
@@ -991,6 +1103,7 @@ mod tests {
             completed: &[],
             markers: &markers,
             results: Some(&results),
+            absent: &[],
             evidence: &[],
             today: today(),
             tests: &sources(),
@@ -1011,8 +1124,8 @@ mod tests {
             ]
         );
         let totals = totals(&matrix);
-        assert_eq!(totals[&Milestone::Stage(0)], [2, 1, 1, 0]);
-        assert_eq!(totals[&Milestone::Stage(1)], [1, 0, 0, 1]);
+        assert_eq!(totals[&Milestone::Stage(0)], [2, 1, 1, 0, 0]);
+        assert_eq!(totals[&Milestone::Stage(1)], [1, 0, 0, 1, 0]);
         let text = markdown(&matrix, &[], true);
         assert!(
             text.contains(
@@ -1032,5 +1145,151 @@ mod tests {
             json["requirements"][1]["verify"]["U"]["tests"][0]["outcome"],
             "passed"
         );
+    }
+
+    /// Requirements whose proof needs a report a contributor may lack: QA-001 and QA-004 need an
+    /// emulator test (E), QA-002 a web test (W); QA-003 needs an E test that does not exist.
+    const SLOW_SPEC: &str = "\
+| QA-001 | It MUST a. | M0 | U, E |
+| QA-002 | It MUST b. | M0 | W |
+| QA-003 | It MUST c. | M0 | E |
+| QA-004 | It MUST d. | M0 | U, E |
+";
+
+    /// The matrix of `SLOW_SPEC` with the profiles `absent` not read: `pkg a` (U) proves QA-001,
+    /// `pkg c` (U) is QA-004's unit test, `pkg x` the emulator test of QA-001 and QA-004, and
+    /// `pkg b` the web test of QA-002.
+    fn slow(completed: &[Milestone], results: &Results, absent: &[&str]) -> Matrix {
+        let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", SLOW_SPEC)]);
+        assert_eq!(problems, Vec::<String>::new());
+        let markers = [
+            marker("pkg a", Verify::U, &["QA-001"]),
+            marker("pkg c", Verify::U, &["QA-004"]),
+            marker("pkg x", Verify::E, &["QA-001", "QA-004"]),
+            marker("pkg b", Verify::W, &["QA-002"]),
+        ];
+        build(&Input {
+            catalog: &catalog,
+            completed,
+            markers: &markers,
+            results: Some(results),
+            absent,
+            evidence: &[],
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
+        })
+    }
+
+    fn statuses(matrix: &Matrix) -> Vec<&'static str> {
+        matrix.rows.iter().map(|row| row.status.name()).collect()
+    }
+
+    fn problems(matrix: &Matrix) -> Vec<String> {
+        matrix.problems.iter().map(ToString::to_string).collect()
+    }
+
+    const M0: [Milestone; 1] = [Milestone::Stage(0)];
+    const E2E: &str = "target/nextest/e2e/junit.xml";
+    const WEB: &str = "target/nextest/web/junit.xml";
+
+    #[test]
+    fn a_gap_only_an_absent_report_could_fill_is_not_judged() {
+        covers!("QA-030", "QA-093");
+        // The ci report was read; the e2e, web and bench reports do not exist.
+        let unit = results(&[("pkg a", Outcome::Passed), ("pkg c", Outcome::Failed)]);
+        let matrix = slow(&M0, &unit, &["web", "bench", "e2e"]);
+        assert_eq!(
+            statuses(&matrix),
+            ["not judged", "not judged", "unverified", "unverified"]
+        );
+        assert_eq!(matrix.not_judged, ["QA-001", "QA-002"]);
+        assert_eq!(matrix.absent_reports.iter().collect::<Vec<_>>(), [E2E, WEB]);
+        // A kind with no test at all, and any other gap beside an absent report, still fail.
+        assert_eq!(
+            problems(&matrix),
+            [
+                "docs/specs/012-quality.md:3: QA-003 is due in the completed milestone M0 but \
+                 lacks a passing E test (QA-030, QA-038)",
+                "docs/specs/012-quality.md:4: QA-004 is due in the completed milestone M0 but \
+                 lacks a passing U test and a passing E test (not judged: \
+                 target/nextest/e2e/junit.xml absent) (QA-030, QA-038)",
+            ]
+        );
+        assert_eq!(
+            not_judged_reason(&matrix),
+            "2 requirement(s) due are not judged (QA-001, QA-002): the reports that could prove \
+             them are absent: target/nextest/e2e/junit.xml, target/nextest/web/junit.xml"
+        );
+    }
+
+    #[test]
+    fn with_every_report_present_a_missing_result_is_a_failure() {
+        covers!("QA-030", "QA-093");
+        let unit = results(&[("pkg a", Outcome::Passed), ("pkg c", Outcome::Passed)]);
+        // Every report exists, but none lists the emulator or web tests.
+        let matrix = slow(&M0, &unit, &[]);
+        assert_eq!(
+            statuses(&matrix),
+            ["partial", "unverified", "unverified", "partial"]
+        );
+        assert!(matrix.not_judged.is_empty());
+        assert_eq!(problems(&matrix).len(), 4);
+        // A test of the kind that ran and failed is judged, even with its report absent: the
+        // results it has are known.
+        let failed = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+            ("pkg x", Outcome::Failed),
+        ]);
+        let matrix = slow(&M0, &failed, &["e2e"]);
+        assert_eq!(statuses(&matrix)[0], "partial");
+        assert!(!matrix.not_judged.contains(&String::from("QA-001")));
+        // The emulator report proves them once it is read.
+        let all = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+            ("pkg x", Outcome::Passed),
+            ("pkg b", Outcome::Passed),
+        ]);
+        let matrix = slow(&M0, &all, &["bench"]);
+        assert_eq!(
+            statuses(&matrix),
+            ["verified", "verified", "unverified", "verified"]
+        );
+    }
+
+    #[test]
+    fn the_matrix_files_show_not_judged_as_a_status_of_its_own() {
+        covers!("QA-030");
+        let unit = results(&[("pkg a", Outcome::Passed), ("pkg c", Outcome::Passed)]);
+        // Not due: the status still says why the row is unproven, but nothing is reported.
+        let matrix = slow(&[], &unit, &["web", "bench", "e2e"]);
+        assert!(matrix.not_judged.is_empty());
+        assert_eq!(problems(&matrix), Vec::<String>::new());
+        assert_eq!(totals(&matrix)[&Milestone::Stage(0)], [4, 0, 0, 1, 3]);
+        let text = markdown(&matrix, &[], true);
+        assert!(
+            text.contains(
+                "| Milestone | Requirements | Verified | Partial | Unverified | Not judged |"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("| M0 | 4 | 0 | 0 | 1 | 3 |"), "{text}");
+        assert!(
+            text.contains(
+                "| QA-001 | not judged | U: 1/1 passing; E: 1 test(s), not judged (no \
+                 target/nextest/e2e/junit.xml) |"
+            ),
+            "{text}"
+        );
+        let json = to_json(&matrix, &[], true);
+        assert_eq!(json["requirements"][0]["status"], "not judged");
+        assert_eq!(json["requirements"][0]["verify"]["E"]["not_judged"], true);
+        assert_eq!(
+            json["requirements"][0]["verify"]["E"]["absent_reports"][0],
+            E2E
+        );
+        assert_eq!(json["requirements"][0]["verify"]["U"]["not_judged"], false);
     }
 }

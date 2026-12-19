@@ -24,6 +24,7 @@
 mod catalog;
 mod ci;
 mod date;
+mod e2e;
 mod evidence;
 mod junit;
 mod kc;
@@ -54,9 +55,14 @@ Usage: cargo xtask <command>
 
 Commands:
   ci [--strict] [--fail-fast] [--since <revision>]
-                Run every required check and print a summary (QA-093). --strict fails a check
-                that could not run for a missing tool or Git history; --fail-fast stops at the
-                first failure; --since is passed to the secret scan
+                Run every required check and print a summary (QA-093). It removes the four test
+                reports first, and runs the emulator tests (row `emulators`, as `e2e` below)
+                when cargo-nextest, the Firebase CLI (FIRECRAFT_FIREBASE_CLI or PATH) and java
+                are present; otherwise that row does not run. XTASK_NO_EMULATORS=1 keeps the
+                emulators from starting, for machines where they must not be started: the row
+                does not run, and `e2e` refuses. --strict fails a check that could not run for
+                a missing tool, report or Git history, or XTASK_NO_EMULATORS; --fail-fast stops
+                at the first failure; --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
   layers        Check the crate layering rules and workspace lints (ARC-010, ARC-011, ARC-014)
@@ -81,7 +87,9 @@ Commands:
   trace         Build the requirement trace matrix from the test reports (QA-030):
                 target/nextest/<profile>/junit.xml for the profiles ci, web, bench and e2e,
                 each read when it exists. A report older than the newest Rust source is
-                refused
+                refused. A due requirement that lacks only E, W or B proof whose report is
+                absent (E: ci or e2e, W: web, B: bench) is not judged: the check does not
+                run (exit code 3) rather than fail
   trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012)
   workflows     Check the workflow files, the composite actions and the nextest configuration
@@ -98,7 +106,7 @@ Commands:
                 Run the end-to-end tests against the Firebase emulators (QA-058): `cargo nextest
                 run --locked --package firecraft-testkit --features emulators --profile e2e
                 --run-ignored only`, with any further arguments passed on. Needs cargo-nextest,
-                Java 21 and the pinned Firebase CLI. Not part of `ci`
+                Java 21 and the pinned Firebase CLI. `ci` runs the same command
   help          Show this message";
 
 fn main() -> ExitCode {
@@ -130,8 +138,8 @@ fn main() -> ExitCode {
         ["rules"] => rules::run().map(|()| Ran::Passed),
         ["secrets"] => secrets::run(None),
         ["secrets", "--since", revision] => secrets::run(Some(*revision)),
-        ["trace"] => trace::run(false, today).map(|()| Ran::Passed),
-        ["trace", "--run"] => trace::run(true, today).map(|()| Ran::Passed),
+        ["trace"] => trace::run(false, today),
+        ["trace", "--run"] => trace::run(true, today),
         ["wasm"] => wasm::run().map(|()| Ran::Passed),
         ["workflows"] => workflows::run().map(|()| Ran::Passed),
         ["title"] => title::run().map(|()| Ran::Passed),
@@ -184,19 +192,8 @@ fn e2e(extra: &[&str]) -> Result<(), String> {
              cargo-nextest --locked`, or as the workflows do with .github/actions/install-tools",
         ));
     }
-    let mut args = vec![
-        "nextest",
-        "run",
-        "--locked",
-        "--package",
-        "firecraft-testkit",
-        "--features",
-        "emulators",
-        "--profile",
-        "e2e",
-        "--run-ignored",
-        "only",
-    ];
-    args.extend_from_slice(extra);
-    process::cargo(&args)
+    if let Some(refusal) = e2e::refused_here() {
+        return Err(refusal);
+    }
+    e2e::run(extra)
 }

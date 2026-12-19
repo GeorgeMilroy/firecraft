@@ -3,8 +3,9 @@
 //!
 //! The order puts cheap, deterministic checks first, so that the common mistakes show in
 //! seconds: formatting, then the scans of the dependency graph, the sources and the documents,
-//! then the secret scan. Clippy and the tests follow; the trace needs the tests' report; the
-//! WebAssembly build and the supply-chain check, which may download, come last.
+//! then the secret scan. Clippy and the tests follow, then the tests against the Firebase
+//! emulators (QA-058), which need Java and the Firebase CLI; the trace needs the reports of both;
+//! the WebAssembly build and the supply-chain check, which may download, come last.
 //!
 //! Every check runs, and every failure is reported; `--fail-fast` stops at the first one instead.
 //!
@@ -14,9 +15,11 @@
 //!   any mode (QA-090). Whether the subject exists is decided from the repository each time (see
 //!   [`subject_exists`]): once it exists and the check is still not written, the check fails,
 //!   so that "not yet" cannot outlive its reason.
-//! - **not run**: it could not run here, because a tool is missing (cargo-deny, cargo-nextest) or
-//!   the Git history it compares against is (no merge base with `origin/main`). It is never
-//!   counted as passed. With `--strict`, which the workflows use, it fails.
+//! - **not run**: it could not run here, because a tool is missing (cargo-deny, cargo-nextest,
+//!   Java, the Firebase CLI), a test report the trace needs is absent because its tests did not
+//!   run, the Git history it compares against is (no merge base with `origin/main`), or
+//!   `XTASK_NO_EMULATORS=1` forbids starting the emulators on this machine. It is never counted
+//!   as passed. With `--strict`, which the workflows use, it fails.
 
 use std::path::Path;
 use std::str::FromStr;
@@ -26,7 +29,8 @@ use proc_macro2::{TokenStream, TokenTree};
 
 use crate::date::Date;
 use crate::{
-    kc, layers, parity, process, registries, repo, secrets, sources, specs, trace, wasm, workflows,
+    e2e, kc, layers, parity, process, registries, repo, secrets, sources, specs, trace, wasm,
+    workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -229,6 +233,13 @@ const CHECKS: &[Check] = &[
         action: Action::Cargo(&["test", "--workspace", "--doc", "--all-features", "--locked"]),
     },
     Check {
+        // The same command as `cargo xtask e2e`. It writes the e2e report, from which the trace
+        // learns the results of the tests of Verify code E.
+        name: "emulators",
+        requirement: "QA-058",
+        action: Action::InProcess(|_| e2e::run_in_ci()),
+    },
+    Check {
         name: "trace",
         requirement: "QA-030",
         action: Action::InProcess(|inputs| run_trace(inputs.today)),
@@ -263,8 +274,10 @@ const CHECKS: &[Check] = &[
     },
 ];
 
-/// The trace reads the reports the tests step wrote. Without the `ci` report (nextest missing),
-/// it cannot say which tests passed, so it does not run rather than pass.
+/// The trace reads the reports the test steps wrote. Without the `ci` report (nextest missing),
+/// it cannot say which tests passed, so it does not run rather than pass. Without the `e2e`
+/// report (the emulator tests did not run), the requirements due that wait only for it are not
+/// judged, and the trace reports "not run" rather than a failure; see `trace::build`.
 fn run_trace(today: Date) -> Result<Ran, String> {
     let ci_report = trace::junit_path(trace::CI_PROFILE);
     if !repo::path(&ci_report)?.exists() {
@@ -274,10 +287,10 @@ fn run_trace(today: Date) -> Result<Ran, String> {
     }
     // Every report was removed before the tests ran, so whatever exists now is this run's.
     let (results, read) = trace::read_reports(trace::Age::Fresh)?;
-    trace::report(results.as_ref(), &read, today)?;
+    let ran = trace::report(results.as_ref(), &read, today)?;
     // The parity check ran before the trace; now that the trace exists, show its verified rows.
     parity::run()?;
-    Ok(Ran::Passed)
+    Ok(ran)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -412,7 +425,7 @@ fn run_check(action: &Action, inputs: &Inputs, root: &Path) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{Outcome, Subject, pending_outcome, subject_exists};
+    use super::{CHECKS, Outcome, Subject, pending_outcome, subject_exists};
     use firecraft_testkit::covers;
     use std::path::PathBuf;
 
@@ -471,5 +484,16 @@ mod tests {
         assert_eq!(outcomes(&root), ["not yet", "failed"]);
         root.write("apps/firecraft-web/index.html", "<!DOCTYPE html>\n");
         assert_eq!(outcomes(&root), ["failed", "failed"]);
+    }
+
+    #[test]
+    fn the_emulator_tests_run_after_the_tests_and_before_the_trace() {
+        covers!("QA-093");
+        let names: Vec<&str> = CHECKS.iter().map(|check| check.name).collect();
+        let at = |name: &str| names.iter().position(|found| *found == name).unwrap();
+        assert!(at("tests") < at("emulators"));
+        assert!(at("doc tests") < at("emulators"));
+        assert!(at("emulators") < at("trace"));
+        assert_eq!(CHECKS[at("emulators")].requirement, "QA-058");
     }
 }

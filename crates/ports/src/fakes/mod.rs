@@ -16,6 +16,7 @@ mod files;
 mod http;
 mod keys;
 mod kv;
+mod log;
 mod spawner;
 mod system;
 
@@ -32,6 +33,7 @@ pub use files::{FakeFilePicker, FakeFileSink, FakeFileSource, SinkContents};
 pub use http::{FakeHttpClient, ScriptedResponse};
 pub use keys::{FakeKeyProtector, FakeSigner};
 pub use kv::FakeKvStore;
+pub use log::FakeLogSink;
 pub use spawner::FakeSpawner;
 pub use system::{FakeConnection, FakeInstanceLock, FakeLocalListener, FakeOpener, FakeProcess};
 

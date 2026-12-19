@@ -10,10 +10,15 @@
 
 pub mod command;
 pub mod error;
+pub mod log;
 pub mod secret;
 pub mod time;
 
-pub use command::{CommandId, CommandIdError, Effect, ParseEffectError, ParseRunsAsError, RunsAs};
+pub use command::{
+    CommandId, CommandIdError, Confirm, Effect, ParseEffectError, ParseRunsAsError, RunsAs, Scope,
+    Undo,
+};
 pub use error::{Category, Error, ErrorCode, Fact, FactValue, Retry};
+pub use log::{Level, Record};
 pub use secret::SecretBytes;
-pub use time::{MonotonicTime, UtcTime};
+pub use time::{CivilDate, CivilDateTime, MonotonicTime, UtcTime};

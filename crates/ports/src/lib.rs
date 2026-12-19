@@ -1,7 +1,8 @@
 //! # firecraft-ports (layer L1)
 //!
 //! Traits for everything outside the process (HTTP, key protection, signing, key-value storage,
-//! clock, randomness, files, pickers, opener, processes, local listener, spawner, instance lock),
+//! clock, randomness, files, pickers, opener, processes, local listener, spawner, instance lock,
+//! log sink),
 //! each with an in-memory fake for deterministic tests (ARC-020). Layers L2 to L4 see the outside
 //! world only through these traits, which is what lets one engine run on desktop, on the web and
 //! under test.
@@ -23,19 +24,21 @@ pub mod files;
 pub mod http;
 pub mod keys;
 pub mod kv;
+pub mod log;
 pub mod maybe_send;
 pub mod system;
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;
 
-pub use capability::{Capability, CapabilityReport, PortKind, Support, Unsupported};
+pub use capability::{Capability, CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
 pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
 pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};
 pub use keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
 pub use kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};
-pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync};
+pub use log::{LogEntry, LogSink, Logger, RingBufferSink};
+pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync, shared};
 pub use system::{
     Clock, InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener,
     Process, ProcessOutput, Program, Random, Spawner,
@@ -48,11 +51,12 @@ mod tests {
 
     use super::fakes::{
         FakeClock, FakeFilePicker, FakeHttpClient, FakeInstanceLock, FakeKeyProtector, FakeKvStore,
-        FakeLocalListener, FakeOpener, FakeProcess, FakeRandom, FakeSigner, FakeSpawner,
+        FakeLocalListener, FakeLogSink, FakeOpener, FakeProcess, FakeRandom, FakeSigner,
+        FakeSpawner,
     };
     use super::{
         BoxFuture, Clock, FilePicker, HttpClient, InstanceLock, KeyProtector, KvStore,
-        LocalListener, Opener, Process, Random, Signer, Spawner,
+        LocalListener, LogSink, Opener, Process, Random, Signer, Spawner,
     };
     use firecraft_testkit::covers;
 
@@ -76,6 +80,7 @@ mod tests {
         let listener: Arc<dyn LocalListener> = Arc::new(FakeLocalListener::new());
         let spawner: Arc<dyn Spawner> = Arc::new(FakeSpawner::new());
         let lock: Arc<dyn InstanceLock> = Arc::new(FakeInstanceLock::new());
+        let log: Arc<dyn LogSink> = Arc::new(FakeLogSink::new());
         shareable(&http);
         shareable(&keys);
         shareable(&signer);
@@ -88,6 +93,7 @@ mod tests {
         shareable(&listener);
         shareable(&spawner);
         shareable(&lock);
+        shareable(&log);
 
         let future: BoxFuture<'static, ()> = spawner.yield_now();
         sendable(&future);

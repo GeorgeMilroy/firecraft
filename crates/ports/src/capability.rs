@@ -48,11 +48,13 @@ pub enum PortKind {
     Spawner,
     /// `InstanceLock`
     InstanceLock,
+    /// `LogSink`
+    LogSink,
 }
 
 impl PortKind {
     /// Every port.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::HttpClient,
         Self::KeyProtector,
         Self::Signer,
@@ -66,7 +68,50 @@ impl PortKind {
         Self::LocalListener,
         Self::Spawner,
         Self::InstanceLock,
+        Self::LogSink,
     ];
+
+    /// The port's name in lower case with underscores, as `app.info` and diagnostics show it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::HttpClient => "http_client",
+            Self::KeyProtector => "key_protector",
+            Self::Signer => "signer",
+            Self::KvStore => "kv_store",
+            Self::Clock => "clock",
+            Self::Random => "random",
+            Self::Files => "files",
+            Self::FilePicker => "file_picker",
+            Self::Opener => "opener",
+            Self::Process => "process",
+            Self::LocalListener => "local_listener",
+            Self::Spawner => "spawner",
+            Self::InstanceLock => "instance_lock",
+            Self::LogSink => "log_sink",
+        }
+    }
+}
+
+/// Which kind of platform an adapter set serves. The composition root passes its adapters' kind
+/// to the engine, which reports it through `app.info` (ARC-083).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PlatformKind {
+    /// The native Windows, macOS or Linux app, or the CLI.
+    Desktop,
+    /// The browser build.
+    Web,
+}
+
+impl PlatformKind {
+    /// The kind's name in lower case.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Web => "web",
+        }
+    }
 }
 
 /// Whether a port or an operation works on this platform.
@@ -272,7 +317,7 @@ impl InstanceLock for Unsupported {
 
 #[cfg(test)]
 mod tests {
-    use super::{CapabilityReport, PortKind, Support, Unsupported};
+    use super::{CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
     use crate::fakes::block_on;
     use crate::system::{LocalListener, Process, Program};
     use firecraft_model::{Category, error_code};
@@ -290,6 +335,22 @@ mod tests {
         assert_eq!(error.code(), reason);
         let error = block_on(port.bind()).unwrap().err().unwrap();
         assert_eq!(error.code(), reason);
+    }
+
+    #[test]
+    fn port_and_platform_names_are_distinct_and_lower_case() {
+        covers!("ARC-022", "ARC-083");
+        let mut names: Vec<&str> = PortKind::ALL.iter().map(|port| port.as_str()).collect();
+        assert!(
+            names
+                .iter()
+                .all(|name| name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        );
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), PortKind::ALL.len());
+        assert_eq!(PlatformKind::Desktop.as_str(), "desktop");
+        assert_eq!(PlatformKind::Web.as_str(), "web");
     }
 
     #[test]
@@ -321,7 +382,7 @@ mod tests {
             Some(Support::Supported)
         );
         // Replacing keeps one line per port and operation.
-        assert_eq!(report.entries().len(), 14);
+        assert_eq!(report.entries().len(), 15);
         assert_eq!(
             CapabilityReport::new().missing_ports(),
             PortKind::ALL.to_vec()

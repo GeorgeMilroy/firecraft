@@ -330,9 +330,106 @@ impl fmt::Display for ParseRunsAsError {
 
 impl Error for ParseRunsAsError {}
 
+/// What a command acts on, which decides what it needs before it can run (spec 002, section 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// The application itself: no connection is needed.
+    App,
+    /// One connection to a project or an emulator.
+    Connection,
+    /// One resource inside a connection, such as a collection or a bucket.
+    Resource,
+}
+
+impl Scope {
+    /// Every scope.
+    pub const ALL: [Self; 3] = [Self::App, Self::Connection, Self::Resource];
+
+    /// The name used in command metadata and on the command line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::App => "app",
+            Self::Connection => "connection",
+            Self::Resource => "resource",
+        }
+    }
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How the activity log can reverse a command (spec 002, section 6; spec 011).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Undo {
+    /// It cannot be undone, or there is nothing to undo.
+    None,
+    /// It is undone by running its inverse, such as a delete for a create.
+    Inverse,
+    /// It is undone by restoring the before-images saved when it ran.
+    Snapshot,
+}
+
+impl Undo {
+    /// Every kind of undo.
+    pub const ALL: [Self; 3] = [Self::None, Self::Inverse, Self::Snapshot];
+
+    /// The name used in command metadata and on the command line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Inverse => "inverse",
+            Self::Snapshot => "snapshot",
+        }
+    }
+}
+
+impl fmt::Display for Undo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Whether a `local` command must be confirmed before it runs, because it deletes saved data
+/// (spec 002, section 6). Remote effects are confirmed by the safety policy instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Confirm {
+    /// It runs without asking.
+    None,
+    /// The interface asks first, and the CLI needs an explicit flag.
+    Required,
+}
+
+impl Confirm {
+    /// Both values.
+    pub const ALL: [Self; 2] = [Self::None, Self::Required];
+
+    /// The name used in command metadata and on the command line.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Required => "required",
+        }
+    }
+}
+
+impl fmt::Display for Confirm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommandId, CommandIdError, Effect, ParseEffectError, ParseRunsAsError, RunsAs};
+    use super::{
+        CommandId, CommandIdError, Confirm, Effect, ParseEffectError, ParseRunsAsError, RunsAs,
+        Scope, Undo,
+    };
     use firecraft_testkit::covers;
 
     #[test]
@@ -513,5 +610,17 @@ mod tests {
             assert_eq!(runs_as.to_string().parse::<RunsAs>(), Ok(runs_as));
         }
         assert_eq!("task".parse::<RunsAs>(), Err(ParseRunsAsError));
+    }
+
+    #[test]
+    fn scope_undo_and_confirm_names_are_the_specs_words() {
+        // The names are what the CLI prints when it lists commands.
+        covers!("ARC-035");
+        let scopes: Vec<_> = Scope::ALL.iter().map(|scope| scope.to_string()).collect();
+        assert_eq!(scopes, ["app", "connection", "resource"]);
+        let undos: Vec<_> = Undo::ALL.iter().map(|undo| undo.to_string()).collect();
+        assert_eq!(undos, ["none", "inverse", "snapshot"]);
+        let confirms: Vec<_> = Confirm::ALL.iter().map(|c| c.to_string()).collect();
+        assert_eq!(confirms, ["none", "required"]);
     }
 }

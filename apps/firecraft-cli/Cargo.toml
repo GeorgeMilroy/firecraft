@@ -12,5 +12,20 @@ publish.workspace = true
 name = "firecraft-cli"
 path = "src/main.rs"
 
+[dependencies]
+clap.workspace = true
+firecraft-engine.workspace = true
+firecraft-i18n.workspace = true
+firecraft-model.workspace = true
+firecraft-platform-native.workspace = true
+firecraft-ports.workspace = true
+serde_json.workspace = true
+# A current-thread runtime for the engine's tasks (`rt`), and Ctrl+C to cancel the running
+# command (`signal`, whose driver needs the I/O driver that `net` provides on Unix).
+tokio = { workspace = true, features = ["rt", "signal", "net"] }
+
+[dev-dependencies]
+firecraft-testkit.workspace = true
+
 [lints]
 workspace = true

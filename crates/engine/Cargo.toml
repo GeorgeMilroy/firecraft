@@ -7,6 +7,23 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# The build script records the commit and its date for `app.info` (ARC-083); it formats the date
+# with the same code that formats log times.
+[build-dependencies]
+firecraft-model.workspace = true
+
+[dev-dependencies]
+firecraft-ports = { workspace = true, features = ["fakes"] }
+firecraft-testkit.workspace = true
 
 [lints]
 workspace = true

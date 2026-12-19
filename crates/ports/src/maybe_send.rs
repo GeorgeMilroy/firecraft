@@ -13,6 +13,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 
 /// `Send` on desktop; no requirement on WebAssembly.
 #[cfg(not(target_arch = "wasm32"))]
@@ -49,3 +50,18 @@ impl<F: Future + MaybeSend + ?Sized> MaybeSendFuture for F {}
 /// The boxed future that every asynchronous port method returns: `Send` on desktop, not
 /// necessarily on the web. Create one with `Box::pin(async move { … })`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn MaybeSendFuture<Output = T> + 'a>>;
+
+/// `Arc::new` for a value that tasks share, such as the engine's state or an invocation's queue.
+///
+/// On desktop the bound makes the value `Send` and `Sync`, as sharing between threads requires. On
+/// WebAssembly there is one thread, the platform's handles are neither, and Clippy's
+/// `arc_with_non_send_sync` would ask for `Rc` instead, which would make the shared code differ
+/// between the targets. This is the one place where that lint is allowed, for the same reason as
+/// the rest of this module (ARC-041).
+#[allow(
+    clippy::arc_with_non_send_sync,
+    reason = "on WebAssembly `MaybeSend` and `MaybeSync` are empty by design (ARC-041)"
+)]
+pub fn shared<T: MaybeSend + MaybeSync>(value: T) -> Arc<T> {
+    Arc::new(value)
+}

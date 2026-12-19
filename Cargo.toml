@@ -42,8 +42,22 @@ firecraft-platform-native = { path = "crates/platform-native" }
 firecraft-platform-web = { path = "crates/platform-web" }
 firecraft-testkit = { path = "crates/testkit" }
 
-# Used only by xtask, to read the output of `cargo metadata` and write the trace matrix.
+# Command parameters and results are typed Rust values that cross the CLI, and later the
+# automation interface, as JSON (spec 002, section 3). `derive` for the parameter and result
+# types; `std` for the standard library impls.
+serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
+# xtask reads the output of `cargo metadata` and writes the trace matrix with it; the engine
+# carries command parameters, results and schemas as JSON values.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+# The JSON Schemas of command parameters and results, generated from the Rust types so that they
+# cannot drift (spec 002, section 3). Default features are `derive` and `std`, both needed.
+schemars = { version = "1.2.3", default-features = false, features = ["std", "derive"] }
+# The CLI's argument parser, through its builder interface so that no derive macro is compiled.
+# Without colour, suggestions or terminal-width wrapping: `help` and `usage` render `--help`;
+# `error-context` names the offending argument so that the CLI can say which one in its own,
+# translated words (PRD-018); `string` accepts the translated headings and value names, which are
+# built at run time. None of these adds a dependency.
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 # Tokenizes Rust sources: for `cargo xtask trace` and `target-cfg`, and for the i18n catalog
 # checker. The `proc-macro` feature is off because neither is a procedural macro;
 # `span-locations` gives the line numbers that problems are reported with.

@@ -1,6 +1,7 @@
 //! Points in time as plain values. `model` never reads a clock (ARC-014): the `Clock` port of the
 //! `ports` crate produces these values, and everything else receives them as arguments.
 
+use std::fmt;
 use std::time::Duration;
 
 /// A wall-clock instant: milliseconds since 1970-01-01T00:00:00Z, ignoring leap seconds.
@@ -35,6 +36,133 @@ impl UtcTime {
     pub fn saturating_add(self, duration: Duration) -> Self {
         let millis = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
         Self::from_millis_since_epoch(self.millis_since_epoch.saturating_add(millis))
+    }
+
+    /// The calendar date and time of day in UTC, in the proleptic Gregorian calendar.
+    #[must_use]
+    pub const fn to_civil(self) -> CivilDateTime {
+        const MILLIS_PER_DAY: i64 = 86_400_000;
+        let days = self.millis_since_epoch.div_euclid(MILLIS_PER_DAY);
+        // Between 0 and 86_399_999, so every conversion below is lossless.
+        let millis_of_day = self.millis_since_epoch.rem_euclid(MILLIS_PER_DAY);
+        let (year, month, day) = civil_from_days(days);
+        let seconds_of_day = millis_of_day.div_euclid(1_000);
+        CivilDateTime {
+            year,
+            month,
+            day,
+            hour: seconds_of_day.div_euclid(3_600) as u8,
+            minute: seconds_of_day.rem_euclid(3_600).div_euclid(60) as u8,
+            second: seconds_of_day.rem_euclid(60) as u8,
+            millisecond: millis_of_day.rem_euclid(1_000) as u16,
+        }
+    }
+}
+
+/// The date of `days` days after 1970-01-01, by Howard Hinnant's `civil_from_days` algorithm
+/// (<https://howardhinnant.github.io/date_algorithms.html>). Every intermediate value stays far
+/// inside `i64` for any day count that a millisecond `i64` can produce (about ±1e11 days), so
+/// the wrapping operations never wrap; they are written as methods only because the workspace
+/// lints refuse operators whose overflow is not ruled out by the type alone. Month and day are in
+/// 1 to 12 and 1 to 31 by construction, so the casts at the end are lossless.
+const fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    let z = days.wrapping_add(719_468);
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.wrapping_sub(era.wrapping_mul(146_097));
+    let year_of_era = day_of_era
+        .wrapping_sub(day_of_era.div_euclid(1_460))
+        .wrapping_add(day_of_era.div_euclid(36_524))
+        .wrapping_sub(day_of_era.div_euclid(146_096))
+        .div_euclid(365);
+    let day_of_year = day_of_era.wrapping_sub(
+        year_of_era
+            .wrapping_mul(365)
+            .wrapping_add(year_of_era.div_euclid(4))
+            .wrapping_sub(year_of_era.div_euclid(100)),
+    );
+    let shifted_month = day_of_year.wrapping_mul(5).wrapping_add(2).div_euclid(153);
+    let day = day_of_year
+        .wrapping_sub(
+            shifted_month
+                .wrapping_mul(153)
+                .wrapping_add(2)
+                .div_euclid(5),
+        )
+        .wrapping_add(1);
+    let month = if shifted_month < 10 {
+        shifted_month.wrapping_add(3)
+    } else {
+        shifted_month.wrapping_sub(9)
+    };
+    let year = year_of_era.wrapping_add(era.wrapping_mul(400));
+    let year = if month <= 2 {
+        year.wrapping_add(1)
+    } else {
+        year
+    };
+    (year, month as u8, day as u8)
+}
+
+/// A UTC instant broken into calendar fields, for display in logs and build information.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CivilDateTime {
+    /// The year; negative before year 1 in the proleptic calendar's astronomical numbering.
+    pub year: i64,
+    /// 1 to 12.
+    pub month: u8,
+    /// 1 to 31.
+    pub day: u8,
+    /// 0 to 23.
+    pub hour: u8,
+    /// 0 to 59.
+    pub minute: u8,
+    /// 0 to 59.
+    pub second: u8,
+    /// 0 to 999.
+    pub millisecond: u16,
+}
+
+impl CivilDateTime {
+    /// The date alone, as `YYYY-MM-DD` (ISO 8601).
+    #[must_use]
+    pub const fn date(self) -> CivilDate {
+        CivilDate(self)
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` (RFC 3339, UTC).
+impl fmt::Display for CivilDateTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}T{:02}:{:02}:{:02}.{:03}Z",
+            self.date(),
+            self.hour,
+            self.minute,
+            self.second,
+            self.millisecond
+        )
+    }
+}
+
+/// The date part of a [`CivilDateTime`], shown as `YYYY-MM-DD`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CivilDate(CivilDateTime);
+
+impl fmt::Display for CivilDate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:04}-{:02}-{:02}",
+            self.0.year, self.0.month, self.0.day
+        )
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` (RFC 3339, UTC).
+impl fmt::Display for UtcTime {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.to_civil().fmt(f)
     }
 }
 
@@ -98,6 +226,31 @@ mod tests {
             MonotonicTime::from_nanos(u64::MAX).saturating_add(Duration::MAX),
             MonotonicTime::from_nanos(u64::MAX)
         );
+    }
+
+    #[test]
+    fn utc_time_shows_as_rfc_3339_in_utc() {
+        firecraft_testkit::covers!("ARC-083", "ARC-004");
+        let cases = [
+            (0, "1970-01-01T00:00:00.000Z"),
+            (-1, "1969-12-31T23:59:59.999Z"),
+            // 2000-02-29, a leap day in a century year that is a leap year.
+            (951_782_400_000, "2000-02-29T00:00:00.000Z"),
+            (1_766_102_400_123, "2025-12-19T00:00:00.123Z"),
+            (1_798_761_599_999, "2026-12-31T23:59:59.999Z"),
+            (4_102_444_800_000, "2100-01-01T00:00:00.000Z"),
+        ];
+        for (millis, expected) in cases {
+            let time = UtcTime::from_millis_since_epoch(millis);
+            assert_eq!(time.to_string(), expected, "{millis}");
+        }
+        let date = UtcTime::from_millis_since_epoch(951_782_400_000)
+            .to_civil()
+            .date();
+        assert_eq!(date.to_string(), "2000-02-29");
+        // The extremes do not overflow.
+        let _ = UtcTime::from_millis_since_epoch(i64::MAX).to_string();
+        let _ = UtcTime::from_millis_since_epoch(i64::MIN).to_string();
     }
 
     #[test]

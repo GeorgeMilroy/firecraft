@@ -1,0 +1,151 @@
+//! The engine: invokes registered commands as tasks on the `Spawner` port and hands back an
+//! [`Invocation`] at once (ARC-036, ARC-040).
+
+use std::sync::Arc;
+
+use firecraft_model::{Category, Error, Level, Record, error_code};
+use firecraft_ports::{BoxFuture, MaybeSend, shared};
+use serde_json::Value;
+
+use crate::command::{Command, Context, Ports};
+use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
+use crate::registry::{Entry, Registry};
+use crate::spec::CommandMeta;
+
+/// The code of the error for a command ID that is not registered.
+pub const NOT_FOUND: firecraft_model::ErrorCode = error_code!("command.not_found");
+
+/// The engine. Cheap to clone; clones share everything.
+#[derive(Clone)]
+pub struct Engine {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    registry: Registry,
+    ports: Ports,
+    notify: Option<Arc<dyn Notify>>,
+}
+
+impl Engine {
+    /// An engine that runs the commands of `registry` with `ports`. `notify`, when given, is
+    /// called whenever any invocation has a new event, so that the interface repaints on demand
+    /// and never while idle (ARC-043).
+    #[must_use]
+    pub fn new(registry: Registry, ports: Ports, notify: Option<Arc<dyn Notify>>) -> Self {
+        Self {
+            inner: shared(Inner {
+                registry,
+                ports,
+                notify,
+            }),
+        }
+    }
+
+    /// The registered commands.
+    #[must_use]
+    pub fn registry(&self) -> &Registry {
+        &self.inner.registry
+    }
+
+    /// Invokes the command `id` with JSON parameters, as the CLI and automation clients do.
+    ///
+    /// Returns at once. The parameters are checked first; the command then runs as a task on the
+    /// `Spawner` port, and its events arrive through the handle. A refusal is the handle's only
+    /// event, [`Event::Failed`]: `NotFound` with code [`NOT_FOUND`] for an unknown ID, and
+    /// `InvalidInput` with code `command.params.invalid` and the path of the offending field for
+    /// parameters that do not fit (see [`params`](crate::params)).
+    #[must_use]
+    pub fn invoke(&self, id: &str, params: &Value) -> Invocation<Value> {
+        let channel = shared(Channel::new(self.inner.notify.clone()));
+        let Some(entry) = self.inner.registry.get(id) else {
+            self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
+            return Invocation::new(channel);
+        };
+        let meta = *entry.meta();
+        let context = self.context(&channel);
+        match entry.start_json(params, context) {
+            Ok(work) => self.spawn(&channel, work, &meta),
+            Err(error) => self.refuse(&channel, Some(&meta), error),
+        }
+        Invocation::new(channel)
+    }
+
+    /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
+    /// Behaves as [`Engine::invoke`] does, without going through JSON.
+    #[must_use]
+    pub fn call<C: Command>(&self, params: C::Params) -> Invocation<C::Output> {
+        let channel = shared(Channel::new(self.inner.notify.clone()));
+        let command = self
+            .inner
+            .registry
+            .get(C::META.id)
+            .and_then(|entry| entry.as_any().downcast_ref::<Entry<C>>())
+            .map(|entry| Arc::clone(&entry.command));
+        let Some(command) = command else {
+            self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
+            return Invocation::new(channel);
+        };
+        let context = self.context(&channel);
+        let work: BoxFuture<'static, Result<C::Output, Error>> =
+            Box::pin(async move { command.run(params, context).await });
+        self.spawn(&channel, work, &C::META);
+        Invocation::new(channel)
+    }
+
+    fn context<T: MaybeSend + 'static>(&self, channel: &Arc<Channel<T>>) -> Context {
+        let events: Arc<dyn Emitter> = channel.clone();
+        Context::new(self.inner.ports.clone(), events)
+    }
+
+    fn spawn<T: MaybeSend + 'static>(
+        &self,
+        channel: &Arc<Channel<T>>,
+        work: BoxFuture<'static, Result<T, Error>>,
+        meta: &CommandMeta,
+    ) {
+        let ports = &self.inner.ports;
+        let run = Run {
+            channel: Arc::clone(channel),
+            work: Some(work),
+            log: RunLog {
+                logger: ports.logger.clone(),
+                clock: Arc::clone(&ports.clock),
+                command: meta.id,
+                effect: meta.effect,
+                started: None,
+            },
+        };
+        if let Err(error) = ports.spawner.spawn(Box::pin(run)) {
+            // The task was dropped unrun, which has already ended the invocation with
+            // `command.abandoned`; the spawner's reason is logged beside it.
+            ports.logger.log(
+                Record::new(Level::Error, "command could not be spawned")
+                    .with_command(meta.id)
+                    .with_code(error.code())
+                    .with_fact("category", error.category().as_str()),
+            );
+        }
+    }
+
+    fn refuse<T>(&self, channel: &Channel<T>, meta: Option<&CommandMeta>, error: Error) {
+        let mut record = Record::new(Level::Warn, "command refused")
+            .with_code(error.code())
+            .with_fact("category", error.category().as_str());
+        if let Some(meta) = meta {
+            record = record
+                .with_command(meta.id)
+                .with_fact("effect", meta.effect.as_str());
+        }
+        self.inner.ports.logger.log(record);
+        channel.push(Event::Failed(error));
+    }
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("registry", &self.inner.registry)
+            .finish_non_exhaustive()
+    }
+}

@@ -8,3 +8,4 @@
 #
 # Lines starting with `#` are comments; blank lines are ignored. IDs follow the form in section 6
 # of docs/specs/002-architecture.md, for example `firestore.documents.query`.
+app.info

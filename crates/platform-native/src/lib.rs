@@ -7,7 +7,8 @@
 //! the CLI may depend on it. It must not depend on any other FireCraft crate or on an interface
 //! library.
 //!
-//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`] and [`TokioSpawner`]. The
+//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`] and the
+//! rotating log, [`RotatingFileSink`] in the location [`log_directory`] gives. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
 //!
@@ -17,13 +18,20 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod log;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod system;
 
 use firecraft_model::error_code;
-use firecraft_ports::{CapabilityReport, PortKind, Support};
+use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
+
+/// The kind of platform these adapters serve, for `app.info` (ARC-083).
+pub const PLATFORM: PlatformKind = PlatformKind::Desktop;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::NativeHttpClient;
+#[cfg(not(target_arch = "wasm32"))]
+pub use log::{RotatingFileSink, RotationPolicy, log_directory};
 #[cfg(not(target_arch = "wasm32"))]
 pub use system::{OsRandom, SystemClock, TokioSpawner};
 
@@ -34,9 +42,11 @@ pub fn capabilities() -> CapabilityReport {
     let mut report = CapabilityReport::new();
     for port in PortKind::ALL {
         let support = match port {
-            PortKind::HttpClient | PortKind::Clock | PortKind::Random | PortKind::Spawner => {
-                Support::Supported
-            }
+            PortKind::HttpClient
+            | PortKind::Clock
+            | PortKind::Random
+            | PortKind::Spawner
+            | PortKind::LogSink => Support::Supported,
             PortKind::KeyProtector
             | PortKind::Signer
             | PortKind::KvStore

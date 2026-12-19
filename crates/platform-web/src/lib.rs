@@ -7,6 +7,9 @@
 //! May depend only on `firecraft-model` and `firecraft-ports` (ARC-010). Only the browser app may
 //! depend on it. It must not depend on any other FireCraft crate or on an interface library.
 //!
+//! The log sink of the web build is `firecraft_ports::RingBufferSink`, which needs no browser API
+//! (ARC-080).
+//!
 //! Built so far: `WebHttpClient`, `BrowserClock`, `BrowserRandom` and `BrowserSpawner`, in the
 //! `browser` module, which exists only in the WebAssembly build because the browser's handles
 //! are not `Send` and the desktop build requires it of every port. The [`capabilities`] report is
@@ -24,11 +27,14 @@ mod browser;
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
 
 use firecraft_model::error_code;
-use firecraft_ports::{CapabilityReport, PortKind, Support};
+use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 
 /// The operation of `HttpClient` that the browser cannot perform: reading where a redirect
 /// points. `fetch` with `redirect: "manual"` returns an opaque response that hides the target.
 pub const REDIRECT_TARGET: &str = "redirect_target";
+
+/// The kind of platform these adapters serve, for `app.info` (ARC-083).
+pub const PLATFORM: PlatformKind = PlatformKind::Web;
 
 /// What the browser adapters can do (ARC-022).
 #[must_use]
@@ -37,9 +43,13 @@ pub fn capabilities() -> CapabilityReport {
     let mut report = CapabilityReport::new();
     for port in PortKind::ALL {
         let support = match port {
-            PortKind::HttpClient | PortKind::Clock | PortKind::Random | PortKind::Spawner => {
-                Support::Supported
-            }
+            // The log is the ring buffer of `firecraft-ports`, which needs nothing from the
+            // browser (ARC-080).
+            PortKind::HttpClient
+            | PortKind::Clock
+            | PortKind::Random
+            | PortKind::Spawner
+            | PortKind::LogSink => Support::Supported,
             PortKind::Process => {
                 Support::Unsupported(error_code!("platform.browser_cannot_run_programs"))
             }

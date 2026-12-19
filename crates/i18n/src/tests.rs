@@ -8,7 +8,7 @@ use crate::language::{Language, with_language};
 use crate::{language, test_catalogs};
 
 fn pseudo() -> Language {
-    language("en-XA").expect("the pseudo-language is compiled in")
+    language("en-XA").expect("the `pseudo` feature is on in tests")
 }
 
 fn test_language(tag: &str) -> Language {
@@ -44,7 +44,7 @@ fn selected(count: usize) -> String {
 
 #[test]
 fn english_is_the_text_at_the_call_site() {
-    covers!("ARC-070", "ARC-071", "PRD-018");
+    covers!("ARC-071", "PRD-018");
     with_language(Language::ENGLISH, || {
         let project = String::from("shop-prod");
         assert_eq!(tr!("Open"), "Open");
@@ -96,26 +96,32 @@ fn delete_signed(count: i32) -> String {
 }
 
 #[test]
-fn the_pseudo_language_translates_every_call_form() {
-    covers!("ARC-070", "ARC-071", "UX-347");
+fn the_pseudo_language_generates_every_call_form_from_english() {
+    covers!("ARC-071", "UX-347", "PRD-018");
     with_language(pseudo(), || {
-        assert_eq!(tr!("Open"), "[Öpéñ ··]");
-        assert_eq!(
-            tr!(context: "document state", "Open"),
-            "[Öpéñ, ñöţ çļöšéð ······]"
-        );
+        assert_eq!(tr!("Open"), "[Öþéñ ·]");
+        // A context changes nothing: the text is made from the English text.
+        assert_eq!(tr!(context: "document state", "Open"), "[Öþéñ ·]");
         assert_eq!(
             tr!("Connected to {project}", project = "shop-prod"),
-            "[Çöññéçţéð ţö shop-prod ········]"
+            "[Çöññéçţéð ţö shop-prod ······]"
         );
         assert_eq!(
             tr!("Fields look like {{name}}"),
-            "[Fîéļðš ļööķ ļîķé {ñámé} ·········]"
+            "[Fîéļðš ļööķ ļîķé {ñámé} ·······]"
         );
-        assert_eq!(moved(1), "[Mövéð 1 ðöçüméñţ ţö archive ·············]");
-        assert_eq!(moved(3), "[Mövéð 3 ðöçüméñţš ţö archive ·············]");
-        assert_eq!(delete(1), "[Ðéļéţé ţĥîš ðöçüméñţ ·······]");
-        assert_eq!(selected(2), "[2 ðöçüméñţš šéļéçţéð ··········]");
+        // The English rules choose the form: `one` for 1, `other` for 0 and 3.
+        assert_eq!(moved(1), "[Mövéð 1 ðöçüméñţ ţö archive ···········]");
+        assert_eq!(moved(0), "[Mövéð 0 ðöçüméñţš ţö archive ···········]");
+        assert_eq!(moved(3), "[Mövéð 3 ðöçüméñţš ţö archive ···········]");
+        assert_eq!(delete(1), "[Ðéļéţé ţĥîš ðöçüméñţ ·····]");
+        assert_eq!(selected(2), "[2 ðöçüméñţš šéļéçţéð ········]");
+        // A message no catalog has ever seen is translated too, so the pseudo-language is
+        // complete without upkeep.
+        assert_eq!(
+            tr!("Written today, {name}", name = "Ada"),
+            "[Ŵŕîţţéñ ţöðáý, Ada ······]"
+        );
     });
 }
 
@@ -165,7 +171,7 @@ fn a_translation_that_cannot_serve_the_call_falls_back_to_english() {
 
 #[test]
 fn a_language_change_applies_to_the_next_call() {
-    covers!("UX-347", "UX-061");
+    covers!("UX-347");
     let mut shown = Vec::new();
     for language in [
         Language::ENGLISH,
@@ -175,5 +181,97 @@ fn a_language_change_applies_to_the_next_call() {
     ] {
         with_language(language, || shown.push(tr!("Open")));
     }
-    assert_eq!(shown, ["Open", "[Öpéñ ··]", "Otwórz", "Open"]);
+    assert_eq!(shown, ["Open", "[Öþéñ ·]", "Otwórz", "Open"]);
+}
+
+/// A new, empty directory for one test, removed when dropped.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("firecraft-i18n-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("a scratch directory");
+        Self(path)
+    }
+
+    fn file(&self, name: &str) -> &Self {
+        std::fs::write(self.0.join(name), "").expect("a scratch file");
+        self
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_catalog_directory_holds_only_catalogs_and_other_files() {
+    covers!("UX-348");
+    let fine = Scratch::new("fine");
+    fine.file("README.md").file("fr.toml").file("de.toml");
+    let files = crate::build_rules::catalog_files(&fine.0).expect("a valid directory");
+    let names: Vec<String> = files
+        .iter()
+        .map(|path| {
+            path.file_name()
+                .expect("a file")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names, ["de.toml", "fr.toml"]);
+
+    let upper = Scratch::new("upper");
+    upper.file("fr.toml").file("de.TOML");
+    let error = crate::build_rules::catalog_files(&upper.0).expect_err("an upper-case extension");
+    assert!(error.contains("de.TOML"), "{error}");
+    assert!(
+        error.ends_with("write the extension of a catalog in lower case, `.toml`"),
+        "{error}"
+    );
+
+    let nested = Scratch::new("nested");
+    std::fs::create_dir(nested.0.join("old")).expect("a subdirectory");
+    let error = crate::build_rules::catalog_files(&nested.0).expect_err("a subdirectory");
+    assert!(error.contains("old"), "{error}");
+    assert!(
+        error.contains("a catalog directory holds no subdirectories"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_catalog_is_named_by_a_well_formed_language_tag() {
+    covers!("UX-348");
+    let tag = |name: &str| crate::build_rules::file_tag(std::path::Path::new(name));
+    assert_eq!(
+        tag("pt-BR.toml"),
+        Ok((String::from("pt-BR"), String::from("pt")))
+    );
+    assert_eq!(
+        tag("zh-Hant.toml"),
+        Ok((String::from("zh-Hant"), String::from("zh")))
+    );
+    assert_eq!(
+        tag("es-419.toml"),
+        Ok((String::from("es-419"), String::from("es")))
+    );
+    for (name, rule) in [
+        ("123.toml", "is not a well-formed BCP 47 language tag"),
+        ("fr.x.toml", "is not a well-formed BCP 47 language tag"),
+        ("en_US.toml", "is not a well-formed BCP 47 language tag"),
+        ("pt-br.toml", "in its canonical form, `pt-BR.toml`"),
+        (
+            "En.toml",
+            "English is the language of the keys and needs no catalog",
+        ),
+    ] {
+        let error = tag(name).expect_err(name);
+        assert!(error.starts_with(name), "{error}");
+        assert!(error.contains(rule), "{error}");
+    }
 }

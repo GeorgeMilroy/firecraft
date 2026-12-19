@@ -132,6 +132,8 @@ const fn is_listed(names: &[&str], name: &[u8]) -> bool {
 pub enum Problem<'a> {
     /// A brace that is neither doubled nor part of a `{name}` placeholder.
     Malformed,
+    /// `{...}` whose name is not an ASCII identifier, such as `{größe}`, `{1}` or `{}`.
+    BadName,
     /// A placeholder without an argument of its name.
     NoArgument(&'a [u8]),
     /// An argument whose name appears in no placeholder.
@@ -173,6 +175,10 @@ impl<'a> Diagnosis<'a> {
             Some(Problem::Malformed) => message.push(
                 b"tr!: malformed placeholder; write {name} with a letter or underscore first, \
                   and {{ or }} for a literal brace",
+            ),
+            Some(Problem::BadName) => message.push(
+                b"tr!: a placeholder name may contain only ASCII letters, digits and `_`, and \
+                  starts with a letter or `_`; write {{ or }} for a literal brace",
             ),
             Some(Problem::NoArgument(name)) => {
                 message.push(b"tr!: the placeholder {");
@@ -310,6 +316,9 @@ const fn form_problem<'a>(text: &'a [u8], names: &[&str]) -> Option<Problem<'a>>
     let mut rest = text;
     while let Some((piece, tail)) = next_piece(rest) {
         match piece {
+            // A `{` closed before the next `{` was meant as a placeholder, so its name is what
+            // is wrong; any other stray brace is malformed text.
+            Piece::Stray(b'{') if closes_before_opening(tail) => return Some(Problem::BadName),
             Piece::Stray(_) => return Some(Problem::Malformed),
             Piece::Placeholder(name) if !is_listed(names, name) => {
                 return Some(Problem::NoArgument(name));
@@ -319,6 +328,19 @@ const fn form_problem<'a>(text: &'a [u8], names: &[&str]) -> Option<Problem<'a>>
         rest = tail;
     }
     None
+}
+
+/// Whether `text` has a `}` before any `{`.
+const fn closes_before_opening(text: &[u8]) -> bool {
+    let mut rest = text;
+    while let [byte, tail @ ..] = rest {
+        match *byte {
+            b'}' => return true,
+            b'{' => return false,
+            _ => rest = tail,
+        }
+    }
+    false
 }
 
 /// An argument given twice, or an argument without a placeholder (unless it is listed in
@@ -444,7 +466,7 @@ mod tests {
         let ok = check_text("Connected to {project}", &["project"]);
         assert!(ok.is_ok());
         assert_eq!(ok.message().as_str(), "");
-        let cases: [(super::Diagnosis<'_>, Problem<'_>, &str); 6] = [
+        let cases: [(super::Diagnosis<'_>, Problem<'_>, &str); 9] = [
             (
                 check_text("Delete {count} documents", &["count"]),
                 Problem::CountNeedsPlural,
@@ -471,6 +493,24 @@ mod tests {
                 Problem::Malformed,
                 "tr!: malformed placeholder; write {name} with a letter or underscore first, \
                  and {{ or }} for a literal brace",
+            ),
+            (
+                check_text("Größe {größe}", &["größe"]),
+                Problem::BadName,
+                "tr!: a placeholder name may contain only ASCII letters, digits and `_`, and \
+                 starts with a letter or `_`; write {{ or }} for a literal brace",
+            ),
+            (
+                check_text("Row {1}", &[]),
+                Problem::BadName,
+                "tr!: a placeholder name may contain only ASCII letters, digits and `_`, and \
+                 starts with a letter or `_`; write {{ or }} for a literal brace",
+            ),
+            (
+                check_text("Empty {} here", &[]),
+                Problem::BadName,
+                "tr!: a placeholder name may contain only ASCII letters, digits and `_`, and \
+                 starts with a letter or `_`; write {{ or }} for a literal brace",
             ),
             (
                 check_context(""),

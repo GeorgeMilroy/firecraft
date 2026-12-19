@@ -240,6 +240,7 @@ version = "0.0.1"
 name = "firecraft-i18n"
 version = "0.0.1"
 dependencies = [
+ "firecraft-i18n",
  "firecraft-testkit",
  "icu_locale_core",
  "icu_plurals",

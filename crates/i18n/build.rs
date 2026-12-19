@@ -1,11 +1,17 @@
 //! Turns the TOML catalogs into static, sorted Rust tables (ADR-0011), so that the program never
 //! reads or parses a catalog at run time, on any platform.
 //!
-//! `catalogs/` holds the shipped catalogs and becomes `catalogs.rs`; `test-catalogs/` holds
-//! catalogs that only the crate's own tests use and becomes `test_catalogs.rs`. A catalog whose
-//! shape is wrong (an unknown table, a plural form that is not a CLDR category, a plural message
-//! without `other`, a value that is not text) fails the build with the file and the key. Whether
-//! the content matches the program's messages is the catalog checker's job, in the tests.
+//! `catalogs/` holds the shipped catalogs and becomes `catalogs.rs`. `test-catalogs/` holds
+//! catalogs that only the crate's own tests use; it becomes `test_catalogs.rs`, and is read only
+//! when the `test-catalogs` feature is on, so that a release or browser build never depends on
+//! it. With the `pseudo` feature, the generated pseudo-language (`src/pseudo.rs`) is listed after
+//! the real languages.
+//!
+//! A catalog whose shape is wrong (an unknown table, a plural form that is not a CLDR category, a
+//! plural message without `other`, a value that is not text), a file name that is not a
+//! well-formed language tag, a `.toml` extension in another letter case and a subdirectory each
+//! fail the build with the file and the rule. Other files, such as a `README.md`, are left alone.
+//! Whether the content matches the program's messages is the catalog checker's job, in the tests.
 
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -14,6 +20,9 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
 use toml::{Table, Value};
+
+#[path = "build/rules.rs"]
+mod rules;
 
 /// A build failure, shown by cargo as the build script's error.
 struct Failure(String);
@@ -30,28 +39,41 @@ impl From<String> for Failure {
     }
 }
 
-const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
-
-fn main() -> Result<(), Failure> {
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("cargo did not set OUT_DIR")?);
-    for (source, target) in [
-        ("catalogs", "catalogs.rs"),
-        ("test-catalogs", "test_catalogs.rs"),
-    ] {
-        writeln!(io::stdout(), "cargo::rerun-if-changed={source}")
-            .map_err(|error| format!("cannot talk to cargo: {error}"))?;
-        let code = generate(Path::new(source))?;
-        let path = out_dir.join(target);
-        fs::write(&path, code)
-            .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    }
-    Ok(())
-}
-
 impl From<&str> for Failure {
     fn from(message: &str) -> Self {
         Self(message.to_owned())
     }
+}
+
+const CATEGORIES: [&str; 6] = ["zero", "one", "two", "few", "many", "other"];
+
+fn main() -> Result<(), Failure> {
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("cargo did not set OUT_DIR")?);
+    // Cargo reruns the build script when the set of features changes, so these need no
+    // `rerun-if-env-changed`.
+    let pseudo = env::var_os("CARGO_FEATURE_PSEUDO").is_some();
+    let test_catalogs = env::var_os("CARGO_FEATURE_TEST_CATALOGS").is_some();
+
+    rerun_if_changed("build/rules.rs")?;
+    rerun_if_changed("catalogs")?;
+    let code = generate(Path::new("catalogs"), pseudo)?;
+    write(&out_dir.join("catalogs.rs"), &code)?;
+    if test_catalogs {
+        rerun_if_changed("test-catalogs")?;
+        let code = generate(Path::new("test-catalogs"), false)?;
+        write(&out_dir.join("test_catalogs.rs"), &code)?;
+    }
+    Ok(())
+}
+
+fn rerun_if_changed(path: &str) -> Result<(), Failure> {
+    writeln!(io::stdout(), "cargo::rerun-if-changed={path}")
+        .map_err(|error| Failure(format!("cannot talk to cargo: {error}")))
+}
+
+fn write(path: &Path, code: &str) -> Result<(), Failure> {
+    fs::write(path, code)
+        .map_err(|error| Failure(format!("cannot write {}: {error}", path.display())))
 }
 
 /// One message of a catalog.
@@ -63,43 +85,32 @@ enum Message {
 
 struct Catalog {
     tag: String,
+    /// The base language subtag, such as `pt` for `pt-BR`.
+    base: String,
     name: String,
     complete: bool,
     reviewed: bool,
-    pseudo: bool,
+    default_for_language: bool,
     /// By context (empty for none), then key: the order of the runtime binary search.
     entries: BTreeMap<(String, String), Message>,
 }
 
 /// The Rust code for every catalog in `dir`, English first, the others in the order of their
-/// tags.
-fn generate(dir: &Path) -> Result<String, Failure> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    let listing =
-        fs::read_dir(dir).map_err(|error| format!("cannot list {}: {error}", dir.display()))?;
-    for item in listing {
-        let path = item
-            .map_err(|error| format!("cannot list {}: {error}", dir.display()))?
-            .path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "toml")
-        {
-            files.push(path);
-        }
-    }
-    files.sort();
+/// tags, then the pseudo-language when `pseudo` is set.
+fn generate(dir: &Path, pseudo: bool) -> Result<String, Failure> {
     let mut catalogs = Vec::new();
-    for path in &files {
+    for path in &rules::catalog_files(dir)? {
         catalogs.push(read_catalog(path)?);
     }
     catalogs.sort_by(|a, b| a.tag.cmp(&b.tag));
+    check_defaults(dir, &catalogs)?;
 
     let mut code =
         String::from("// Generated by build.rs from the TOML catalogs. Do not edit.\n\n");
     code.push_str(
         "pub(crate) static ENGLISH: Catalog = Catalog { tag: \"en\", name: \"English\", \
-         complete: true, reviewed: true, pseudo: false, entries: &[] };\n\n",
+         complete: true, reviewed: true, pseudo: false, default_for_language: true, \
+         entries: &[] };\n\n",
     );
     let mut languages = String::from("pub(crate) static LANGUAGES: &[Language] = &[\n");
     languages.push_str("    Language { catalog: &ENGLISH },\n");
@@ -108,9 +119,33 @@ fn generate(dir: &Path) -> Result<String, Failure> {
         write_catalog(&mut code, &name, catalog)?;
         writeln!(languages, "    Language {{ catalog: &{name} }},").map_err(text_error)?;
     }
+    if pseudo {
+        languages.push_str("    Language { catalog: &crate::pseudo::CATALOG },\n");
+    }
     languages.push_str("];\n");
     code.push_str(&languages);
     Ok(code)
+}
+
+/// At most one catalog of each base language may be its default, the one `resolve` picks for a
+/// tag that names only the base language or a region without a catalog.
+fn check_defaults(dir: &Path, catalogs: &[Catalog]) -> Result<(), Failure> {
+    let mut defaults: BTreeMap<&str, &str> = BTreeMap::new();
+    for catalog in catalogs
+        .iter()
+        .filter(|catalog| catalog.default_for_language)
+    {
+        if let Some(first) = defaults.insert(&catalog.base, &catalog.tag) {
+            return Err(Failure(format!(
+                "{}: both {first} and {} are marked `default = true` for the language `{}`; mark \
+                 at most one",
+                dir.display(),
+                catalog.tag,
+                catalog.base
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn text_error(error: fmt::Error) -> Failure {
@@ -121,23 +156,26 @@ fn write_catalog(code: &mut String, name: &str, catalog: &Catalog) -> Result<(),
     writeln!(
         code,
         "static {name}: Catalog = Catalog {{\n    tag: {:?},\n    name: {:?},\n    \
-         complete: {},\n    reviewed: {},\n    pseudo: {},\n    entries: &[",
-        catalog.tag, catalog.name, catalog.complete, catalog.reviewed, catalog.pseudo
+         complete: {},\n    reviewed: {},\n    pseudo: false,\n    \
+         default_for_language: {},\n    entries: &[",
+        catalog.tag, catalog.name, catalog.complete, catalog.reviewed, catalog.default_for_language
     )
     .map_err(text_error)?;
     for ((context, key), message) in &catalog.entries {
         write!(
             code,
-            "        Entry {{ context: {context:?}, key: {key:?}, message: "
+            "        crate::catalog::Entry {{ context: {context:?}, key: {key:?}, message: "
         )
         .map_err(text_error)?;
         match message {
-            Message::Text(text) => write!(code, "Message::Text({text:?})").map_err(text_error)?,
+            Message::Text(text) => {
+                write!(code, "crate::catalog::Message::Text({text:?})").map_err(text_error)?
+            }
             Message::Plural([zero, one, two, few, many, other]) => {
                 let other = other.as_deref().unwrap_or_default();
                 write!(
                     code,
-                    "Message::Plural(Forms {{ zero: {zero:?}, one: {one:?}, two: {two:?}, \
+                    "crate::catalog::Message::Plural(crate::catalog::Forms {{ zero: {zero:?}, one: {one:?}, two: {two:?}, \
                      few: {few:?}, many: {many:?}, other: {other:?} }})"
                 )
                 .map_err(text_error)?;
@@ -151,25 +189,7 @@ fn write_catalog(code: &mut String, name: &str, catalog: &Catalog) -> Result<(),
 
 fn read_catalog(path: &Path) -> Result<Catalog, Failure> {
     let file = path.display().to_string();
-    let tag = path
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .ok_or_else(|| format!("{file}: the file name is not a language tag"))?
-        .to_owned();
-    let tag_is_plausible = !tag.is_empty()
-        && !tag.starts_with('-')
-        && !tag.ends_with('-')
-        && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    if !tag_is_plausible {
-        return Err(Failure(format!(
-            "{file}: the file name must be a BCP 47 language tag such as `pt-BR`"
-        )));
-    }
-    if tag.eq_ignore_ascii_case("en") {
-        return Err(Failure(format!(
-            "{file}: English is the language of the keys and needs no catalog"
-        )));
-    }
+    let (tag, base) = rules::file_tag(path)?;
     let text = fs::read_to_string(path).map_err(|error| format!("cannot read {file}: {error}"))?;
     let table: Table = text
         .parse()
@@ -177,10 +197,11 @@ fn read_catalog(path: &Path) -> Result<Catalog, Failure> {
 
     let mut catalog = Catalog {
         tag,
+        base,
         name: String::new(),
         complete: false,
         reviewed: false,
-        pseudo: false,
+        default_for_language: false,
         entries: BTreeMap::new(),
     };
     for (section, value) in &table {
@@ -224,11 +245,11 @@ fn read_language(file: &str, language: &Table, catalog: &mut Catalog) -> Result<
             ("name", Value::String(name)) => catalog.name.clone_from(name),
             ("complete", Value::Boolean(flag)) => catalog.complete = *flag,
             ("reviewed", Value::Boolean(flag)) => catalog.reviewed = *flag,
-            ("pseudo", Value::Boolean(flag)) => catalog.pseudo = *flag,
+            ("default", Value::Boolean(flag)) => catalog.default_for_language = *flag,
             _ => {
                 return Err(Failure(format!(
                     "{file}: unexpected [language] entry `{key}`; expected `name` (text), and \
-                     `complete`, `reviewed` or `pseudo` (true or false)"
+                     `complete`, `reviewed` or `default` (true or false)"
                 )));
             }
         }

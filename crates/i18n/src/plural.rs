@@ -98,6 +98,13 @@ macro_rules! counts {
 // Negative numbers take the category of their absolute value, as CLDR specifies.
 counts!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
 
+/// A count passed by reference, such as `count = &n` or an item of `iter()`, at any depth.
+impl<T: Count> Count for &T {
+    fn operands(self) -> PluralOperands {
+        (*self).operands()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Category, Count, categories, category};
@@ -153,6 +160,26 @@ mod tests {
         assert_eq!(of("fr", 0_u32), Category::One);
         assert_eq!(of("fr", 1_000_000_usize), Category::Many);
         assert_eq!(of("fr", 2_u8), Category::Other);
+    }
+
+    #[test]
+    fn a_count_may_be_passed_by_reference() {
+        covers!("ARC-071");
+        let n: usize = 1;
+        let reference: &usize = &n;
+        let twice: &&u32 = &&5;
+        assert_eq!(of("en", reference), Category::One);
+        assert_eq!(of("pl", twice), Category::Many);
+        let text = crate::language::with_language(
+            crate::Language::ENGLISH,
+            || crate::tr!(one: "{count} item", other: "{count} items", count = reference),
+        );
+        assert_eq!(text, "1 item");
+        let text = crate::language::with_language(
+            crate::Language::ENGLISH,
+            || crate::tr!(one: "{count} item", other: "{count} items", count = twice),
+        );
+        assert_eq!(text, "5 items");
     }
 
     #[test]

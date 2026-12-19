@@ -12,6 +12,13 @@ publish.workspace = true
 # The catalog checker (UX-348) and what the hard-coded-text scan of the `ui` crate (ARC-070)
 # needs from this crate. Only tests turn it on, so the application build carries no parser.
 checker = ["dep:syn", "dep:proc-macro2"]
+# The generated pseudo-language `en-XA`: accented, bracketed and lengthened English, made from
+# the English text when it is looked up, for tests of lookup and of layout with longer text
+# (ARC-073). Only tests turn it on, so no user is ever offered it.
+pseudo = []
+# The catalogs in `test-catalogs/`, which only this crate's own tests use. Off in every other
+# build, so that a release or browser build never reads them.
+test-catalogs = []
 
 [dependencies]
 icu_plurals.workspace = true
@@ -21,12 +28,15 @@ proc-macro2 = { workspace = true, optional = true }
 
 [dev-dependencies]
 firecraft-testkit.workspace = true
-# The crate's own tests run the checker without the feature being named on the command line.
-syn.workspace = true
-proc-macro2.workspace = true
+# The crate's own tests turn on its test features through itself, so that `cargo test` needs no
+# feature named on the command line. `cargo xtask layers` allows a crate as its own
+# dev-dependency for exactly this.
+firecraft-i18n = { workspace = true, features = ["checker", "pseudo", "test-catalogs"] }
 
 [build-dependencies]
 toml.workspace = true
+# Checks that each catalog's file name is a well-formed language tag; `alloc` brings the parser.
+icu_locale_core = { workspace = true, features = ["alloc"] }
 
 [lints]
 workspace = true

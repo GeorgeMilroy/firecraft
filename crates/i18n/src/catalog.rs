@@ -14,8 +14,12 @@ pub(crate) struct Catalog {
     pub complete: bool,
     /// Whether a fluent speaker has reviewed the catalog (UX-347 labels it otherwise).
     pub reviewed: bool,
-    /// Whether this is an artificial language for tests, which no user should be offered.
+    /// Whether this is the generated pseudo-language, whose text is made from the English text
+    /// when it is looked up, so that it has no entries.
     pub pseudo: bool,
+    /// Whether `resolve` picks this catalog for its base language when the requested tag matches
+    /// no catalog more closely and several share the base language (`default = true`).
+    pub default_for_language: bool,
     /// Sorted by context, then key, byte-wise, for binary search.
     pub entries: &'static [Entry],
 }
@@ -29,6 +33,15 @@ pub(crate) struct Entry {
     pub message: Message,
 }
 
+// Only the generated tables construct these, and no catalog ships until the languages of UX-347
+// arrive; the crate's tests construct them from the test catalogs.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "constructed only by catalog tables, none of which ships yet"
+    )
+)]
 #[derive(Debug)]
 pub(crate) enum Message {
     Text(&'static str),

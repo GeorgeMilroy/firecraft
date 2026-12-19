@@ -87,6 +87,7 @@
 //! name = "Français"   # the language's own name, for the language chooser
 //! complete = false    # true: the catalog checker reports every missing message
 //! reviewed = false    # false: the chooser labels the catalog machine-translated (UX-347)
+//! default = false     # true: `resolve` picks it for its base language among several (`pt-BR`)
 //!
 //! [messages]
 //! "Open" = "Ouvrir"
@@ -110,15 +111,38 @@
 //! So the fallback order of ADR-0011 (the language, English, the key) needs no English catalog:
 //! the English text and the key are the same.
 //!
-//! A pseudo-language (`pseudo = true` in `[language]`) is for tests and is never chosen by
-//! [`resolve`] except by its exact tag.
+//! A catalog file is named by its language tag in canonical form (`pt-BR.toml`). A file name that
+//! is not a well-formed tag, a `.toml` extension in another letter case and a subdirectory fail
+//! the build. No catalog is shipped yet; they arrive with the languages of UX-347.
 //!
-//! The only catalog shipped today is `en-XA`, an artificial pseudo-language with accented text
-//! about 40% longer than English, for testing lookup and, later, layout (ARC-073).
+//! ## The pseudo-language
+//!
+//! With the `pseudo` feature, [`languages`] lists `en-XA` after the real languages. Its text is
+//! generated from the English text when it is looked up: letters accented, wrapped in brackets
+//! and padded to about 40% longer, with placeholders, `{{` and `}}`, and the English choice of
+//! plural form untouched. It needs no catalog, so it is complete for every message, and tests
+//! can see at once which text went through `tr!` and whether layout survives longer text
+//! (ARC-073). [`resolve`] finds it only by its exact tag. A crate that wants it in its tests
+//! turns the feature on in its dev-dependencies:
+//!
+//! ```toml
+//! [dev-dependencies]
+//! firecraft-i18n = { workspace = true, features = ["pseudo"] }
+//! ```
+//!
+//! ```
+//! # #[cfg(feature = "pseudo")] {
+//! use firecraft_i18n::{language, tr, with_language};
+//!
+//! let pseudo = language("en-XA").expect("the `pseudo` feature is on");
+//! let text = with_language(pseudo, || tr!("Connected to {project}", project = "shop-prod"));
+//! assert_eq!(text, "[Çöññéçţéð ţö shop-prod ······]");
+//! # }
+//! ```
 //!
 //! ## The current language
 //!
-//! [`set_language`] changes it for the whole program at once (UX-347, UX-061); [`resolve`] finds
+//! [`set_language`] changes it for the whole program at once (UX-347); [`resolve`] finds
 //! the best available language for the system's language tag; [`with_language`] overrides it for
 //! one thread for the length of a closure.
 //!
@@ -140,6 +164,8 @@ pub mod checker;
 mod language;
 mod placeholder;
 mod plural;
+#[cfg(feature = "pseudo")]
+mod pseudo;
 
 pub use language::with_language;
 pub use language::{Language, current_language, language, languages, resolve, set_language};
@@ -147,17 +173,18 @@ pub use plural::{Category, Count};
 
 /// The tables the build script writes from `catalogs/`.
 mod compiled {
-    use crate::catalog::{Catalog, Entry, Forms, Message};
+    use crate::catalog::Catalog;
     use crate::language::Language;
 
     include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 }
 
 /// Test catalogs from `test-catalogs/`: a Polish one, for a language with four plural forms,
-/// and a deliberately broken French one for the checker. They are never shipped.
-#[cfg(test)]
+/// and a deliberately broken French one for the checker. Only the `test-catalogs` feature, which
+/// the crate's own tests turn on, compiles them; they are never shipped.
+#[cfg(all(test, feature = "test-catalogs"))]
 mod test_catalogs {
-    use crate::catalog::{Catalog, Entry, Forms, Message};
+    use crate::catalog::Catalog;
     use crate::language::Language;
 
     include!(concat!(env!("OUT_DIR"), "/test_catalogs.rs"));
@@ -197,6 +224,19 @@ mod test_catalogs {
 /// let _ = tr!(one: "Moved one document", other: "Moved {count} documents"); // no count
 /// ```
 ///
+/// ```compile_fail,E0080
+/// # use firecraft_i18n::tr;
+/// // A placeholder name is ASCII letters, digits and `_`, although Rust accepts `größe` as an
+/// // argument name: "tr!: a placeholder name may contain only ASCII letters, digits and `_`".
+/// let _ = tr!("Größe {größe}", größe = 1);
+/// ```
+///
+/// ```compile_fail,E0080
+/// # use firecraft_i18n::tr;
+/// // The helper behind `tr!` is not called directly, but it still checks placeholders.
+/// let _ = firecraft_i18n::__tr!(@text "", "Connected to {project}");
+/// ```
+///
 /// ```compile_fail
 /// # use firecraft_i18n::tr;
 /// let n = 2;
@@ -216,7 +256,7 @@ macro_rules! tr {
             let diagnosis = $crate::__private::check_context($context);
             ::core::assert!(diagnosis.is_ok(), "{}", diagnosis.message().as_str());
         };
-        $crate::tr!(@plural $context, $one, $other, $count $(, $name = $value)*)
+        $crate::__tr!(@plural $context, $one, $other, $count $(, $name = $value)*)
     }};
     (
         one: $one:literal,
@@ -224,18 +264,26 @@ macro_rules! tr {
         count = $count:expr
         $(, $name:ident = $value:expr)* $(,)?
     ) => {
-        $crate::tr!(@plural "", $one, $other, $count $(, $name = $value)*)
+        $crate::__tr!(@plural "", $one, $other, $count $(, $name = $value)*)
     };
     (context: $context:literal, $key:literal $(, $name:ident = $value:expr)* $(,)?) => {{
         const _: () = {
             let diagnosis = $crate::__private::check_context($context);
             ::core::assert!(diagnosis.is_ok(), "{}", diagnosis.message().as_str());
         };
-        $crate::tr!(@text $context, $key $(, $name = $value)*)
+        $crate::__tr!(@text $context, $key $(, $name = $value)*)
     }};
     ($key:literal $(, $name:ident = $value:expr)* $(,)?) => {
-        $crate::tr!(@text "", $key $(, $name = $value)*)
+        $crate::__tr!(@text "", $key $(, $name = $value)*)
     };
+}
+
+/// The internal arms of [`tr!`], after it has checked the context. Not part of the public
+/// interface: calling it directly would skip that check, and the catalog checker reports a call
+/// that does not come from `tr!` itself.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __tr {
     (@text $context:literal, $key:literal $(, $name:ident = $value:expr)*) => {{
         const _: () = {
             let diagnosis = $crate::__private::check_text($key, &[$(::core::stringify!($name)),*]);
@@ -297,6 +345,10 @@ pub mod __private {
         key: &'static str,
         args: &[(&str, &dyn Display)],
     ) -> String {
+        #[cfg(feature = "pseudo")]
+        if language.catalog.pseudo {
+            return render(&crate::pseudo::pattern(key), args);
+        }
         let pattern = match language.catalog.lookup(context, key) {
             Some(Message::Text(translation)) => translation,
             _ => key,
@@ -325,18 +377,28 @@ pub mod __private {
         count: PluralOperands,
         args: &[(&str, &dyn Display)],
     ) -> String {
+        let english = || match category(Language::ENGLISH.tag(), count) {
+            Category::One => one,
+            _ => other,
+        };
+        // The pseudo-language takes the English form and generates its text from it.
+        #[cfg(feature = "pseudo")]
+        if language.catalog.pseudo {
+            return render(&crate::pseudo::pattern(english()), args);
+        }
         let translated = match language.catalog.lookup(context, other) {
             Some(Message::Plural(forms)) => forms.get(category(language.tag(), count)),
             _ => None,
         };
-        let pattern =
-            translated.unwrap_or_else(|| match category(Language::ENGLISH.tag(), count) {
-                Category::One => one,
-                _ => other,
-            });
-        render(pattern, args)
+        render(translated.unwrap_or_else(english), args)
     }
 }
+
+/// The build script's rules for catalog file names, included here so that the tests can check
+/// each rule without running a build.
+#[cfg(test)]
+#[path = "../build/rules.rs"]
+mod build_rules;
 
 #[cfg(test)]
 mod tests;

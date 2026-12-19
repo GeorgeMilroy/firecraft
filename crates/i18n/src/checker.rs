@@ -13,7 +13,19 @@
 //! - for a catalog marked `complete`, a message it lacks.
 //!
 //! It also reports a source it cannot read, a `tr!` call it cannot parse, and one English text
-//! used both as a plural and as a plain message.
+//! used both as a plural and as a plain message. So that no call escapes it unseen, it reports
+//! too:
+//!
+//! - a `tr!` call inside a `macro_rules!` body whose arguments use a `$` variable, since its key
+//!   is known only where the macro is used, and the checker does not expand macros;
+//! - `tr` or `firecraft_i18n` imported under another name, since calls through that name are
+//!   not found;
+//! - a direct call of `__tr!`, the helper behind `tr!`.
+//!
+//! A call counts when it is written `tr!`, `firecraft_i18n::tr!`, `::firecraft_i18n::tr!` or,
+//! inside this crate, `crate::tr!`. A `tr!` reached through any other path is another macro and
+//! is not counted. `tr!` in documentation comments is example text, not a call, and is not
+//! counted either.
 //!
 //! The checker is available to other crates' tests through the `checker` feature; the crate's
 //! own tests run it over the crate's sources and catalogs. It parses sources with `syn`, so that
@@ -142,6 +154,20 @@ pub enum Problem {
     },
     /// A language whose tag has no CLDR plural rules.
     NoPluralRules { language: String },
+    /// A `tr!` call inside a `macro_rules!` body whose arguments use a `$` variable. Its key is
+    /// known only where the macro is used, so the call is not checked.
+    MacroVariable { file: String, line: usize },
+    /// `use ... tr as other` or `use firecraft_i18n as other`: calls through the other name are
+    /// not found.
+    RenamedImport {
+        file: String,
+        line: usize,
+        /// `tr` or `firecraft_i18n`.
+        item: String,
+        alias: String,
+    },
+    /// A direct call of `__tr!`, the helper behind `tr!`, which skips the checks `tr!` makes.
+    InternalMacro { file: String, line: usize },
 }
 
 /// `"key"`, or `"key" (context "…")`.
@@ -289,18 +315,58 @@ impl fmt::Display for Problem {
             Self::NoPluralRules { language } => {
                 write!(f, "{language}: no CLDR plural rules for this language tag")
             }
+            Self::MacroVariable { file, line } => write!(
+                f,
+                "{file}:{line}: this tr! call in a macro_rules! body takes `$` variables, so its \
+                 message cannot be checked; pass the macro the translated text instead"
+            ),
+            Self::RenamedImport {
+                file,
+                line,
+                item,
+                alias,
+            } => write!(
+                f,
+                "{file}:{line}: `{item}` is imported as `{alias}`; import `{item}` under its own \
+                 name, so the catalog check can find its calls"
+            ),
+            Self::InternalMacro { file, line } => write!(
+                f,
+                "{file}:{line}: __tr! is the helper behind tr! and skips its checks; call tr! \
+                 instead"
+            ),
         }
     }
 }
 
-/// Whether a macro call is `tr!`, under any path (`tr!`, `firecraft_i18n::tr!`).
+/// Whether a macro call is this crate's `tr!`: written `tr!`, `firecraft_i18n::tr!`,
+/// `::firecraft_i18n::tr!`, or `crate::tr!` (inside this crate). Another path ending in `tr` names
+/// another macro.
 #[must_use]
 pub fn is_tr_macro(mac: &syn::Macro) -> bool {
-    mac.path
+    let segments: Vec<String> = mac
+        .path
         .segments
-        .last()
-        .is_some_and(|segment| segment.ident == "tr")
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect();
+    let Some((last, prefix)) = segments.split_last() else {
+        return false;
+    };
+    last == "tr" && names_this_crate(prefix, mac.path.leading_colon.is_some())
 }
+
+/// Whether the path before `tr` in a macro call leads to this crate.
+fn names_this_crate(prefix: &[String], leading_colons: bool) -> bool {
+    match prefix {
+        [] => !leading_colons,
+        [only] => only == CRATE || (only == "crate" && !leading_colons),
+        _ => false,
+    }
+}
+
+/// This crate's name as other crates' sources write it.
+const CRATE: &str = "firecraft_i18n";
 
 /// Reads the arguments of a `tr!` call: the tokens between its parentheses.
 ///
@@ -366,70 +432,197 @@ fn labelled(input: ParseStream<'_>, label: &str) -> syn::Result<Option<String>> 
 }
 
 /// Every `tr!` call in one source file, including calls inside other macros, such as
-/// `assert_eq!(tr!("Open"), …)`. The bodies of `macro_rules!` definitions are skipped: they hold
-/// patterns, not calls.
+/// `assert_eq!(tr!("Open"), …)`, and inside `macro_rules!` bodies. A call there whose arguments
+/// use a `$` variable cannot be read; it is reported as a problem, as are a renamed import and a
+/// direct call of `__tr!` (see the [module documentation](self)).
 ///
 /// # Errors
 ///
-/// A problem for a file that is not valid Rust tokens. A call that cannot be parsed is returned
-/// in the list of problems, beside the calls that could.
+/// A problem for a file that is not valid Rust tokens, with the line and column where reading
+/// stopped. A call that cannot be parsed is returned in the list of problems, beside the calls
+/// that could.
 pub fn find_calls(file: &str, source: &str) -> Result<(Vec<Call>, Vec<Problem>), Problem> {
-    let tokens = TokenStream::from_str(source).map_err(|error| Problem::UnreadableSource {
-        file: file.to_owned(),
-        reason: error.to_string(),
+    let tokens = TokenStream::from_str(source).map_err(|error| {
+        let start = error.span().start();
+        Problem::UnreadableSource {
+            file: file.to_owned(),
+            reason: format!(
+                "{error} at line {}, column {}",
+                start.line,
+                start.column.saturating_add(1)
+            ),
+        }
     })?;
-    let mut calls = Vec::new();
-    let mut problems = Vec::new();
-    walk(file, tokens, &mut calls, &mut problems);
-    Ok((calls, problems))
+    let mut found = Found {
+        file,
+        calls: Vec::new(),
+        problems: Vec::new(),
+    };
+    found.walk(tokens);
+    Ok((found.calls, found.problems))
 }
 
-fn walk(file: &str, tokens: TokenStream, calls: &mut Vec<Call>, problems: &mut Vec<Problem>) {
-    let trees: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut position = 0_usize;
-    while let Some(tree) = trees.get(position) {
-        let next = trees.get(position.saturating_add(1));
-        let after = trees.get(position.saturating_add(2));
-        match (tree, next, after) {
-            (TokenTree::Ident(name), Some(TokenTree::Punct(bang)), Some(TokenTree::Ident(_)))
-                if name == "macro_rules" && bang.as_char() == '!' =>
-            {
-                // `macro_rules! name { ... }`: skip the name and the body.
-                position = position.saturating_add(4);
-                continue;
-            }
-            (
-                TokenTree::Ident(name),
-                Some(TokenTree::Punct(bang)),
-                Some(TokenTree::Group(group)),
-            ) if name == "tr" && bang.as_char() == '!' => {
-                let line = name.span().start().line;
-                match parse_call(group.stream()) {
-                    Ok(message) => calls.push(Call {
-                        file: file.to_owned(),
-                        line,
-                        message,
-                    }),
-                    Err(error) => problems.push(Problem::UnreadableCall {
-                        file: file.to_owned(),
-                        line,
-                        reason: error.to_string(),
-                    }),
+/// What the walk over one file has found so far.
+struct Found<'a> {
+    file: &'a str,
+    calls: Vec<Call>,
+    problems: Vec<Problem>,
+}
+
+impl Found<'_> {
+    fn walk(&mut self, tokens: TokenStream) {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        for (position, tree) in trees.iter().enumerate() {
+            let after = position.saturating_add(1);
+            match tree {
+                // Arguments of a call, macro bodies and blocks may all hold further calls.
+                TokenTree::Group(group) => self.walk(group.stream()),
+                TokenTree::Ident(keyword) if keyword == "use" => {
+                    self.check_import(trees.get(after..).unwrap_or_default());
                 }
-                // Arguments may contain further calls.
-                walk(file, group.stream(), calls, problems);
-                position = position.saturating_add(3);
-                continue;
+                TokenTree::Ident(name) => {
+                    if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(arguments))) =
+                        (trees.get(after), trees.get(position.saturating_add(2)))
+                        && bang.as_char() == '!'
+                    {
+                        self.macro_call(name, &path_before(&trees, position), arguments.stream());
+                    }
+                }
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
             }
-            (TokenTree::Group(group), _, _) => walk(file, group.stream(), calls, problems),
-            _ => {}
         }
-        position = position.saturating_add(1);
+    }
+
+    fn macro_call(&mut self, name: &Ident, path: &MacroPath, arguments: TokenStream) {
+        let line = name.span().start().line;
+        let file = self.file.to_owned();
+        if name == "__tr" {
+            // `$crate::__tr!` is the expansion of `tr!` itself.
+            if path.segments != ["$crate"] {
+                self.problems.push(Problem::InternalMacro { file, line });
+            }
+            return;
+        }
+        if name != "tr" || !names_this_crate(&path.segments, path.leading_colons) {
+            return;
+        }
+        if has_dollar(arguments.clone()) {
+            self.problems.push(Problem::MacroVariable { file, line });
+            return;
+        }
+        match parse_call(arguments) {
+            Ok(message) => self.calls.push(Call {
+                file,
+                line,
+                message,
+            }),
+            Err(error) => self.problems.push(Problem::UnreadableCall {
+                file,
+                line,
+                reason: error.to_string(),
+            }),
+        }
+    }
+
+    /// Reports `tr as other` and `firecraft_i18n as other` in the `use` declaration that starts
+    /// with `rest`.
+    fn check_import(&mut self, rest: &[TokenTree]) {
+        let declaration: Vec<TokenTree> = rest
+            .iter()
+            .take_while(|tree| !matches!(tree, TokenTree::Punct(punct) if punct.as_char() == ';'))
+            .cloned()
+            .collect();
+        let flat = flatten(declaration.into_iter().collect());
+        for window in flat.windows(3) {
+            if let [
+                TokenTree::Ident(item),
+                TokenTree::Ident(keyword),
+                TokenTree::Ident(alias),
+            ] = window
+                && keyword == "as"
+                && (item == "tr" || item == CRATE)
+                && alias != item
+            {
+                self.problems.push(Problem::RenamedImport {
+                    file: self.file.to_owned(),
+                    line: alias.span().start().line,
+                    item: item.to_string(),
+                    alias: alias.to_string(),
+                });
+            }
+        }
     }
 }
 
+/// The path written before a macro name: its segments (`$crate` as one), and whether it starts
+/// with `::`.
+struct MacroPath {
+    segments: Vec<String>,
+    leading_colons: bool,
+}
+
+/// The path before the macro name at `position` in `trees`, read backwards over `segment ::`.
+fn path_before(trees: &[TokenTree], position: usize) -> MacroPath {
+    let mut segments = Vec::new();
+    let mut leading_colons = false;
+    let mut at = position;
+    let back = |at: usize, by: usize| at.checked_sub(by).and_then(|index| trees.get(index));
+    loop {
+        let colons = matches!(
+            (back(at, 2), back(at, 1)),
+            (Some(TokenTree::Punct(first)), Some(TokenTree::Punct(second)))
+                if first.as_char() == ':' && second.as_char() == ':'
+        );
+        if !colons {
+            break;
+        }
+        match back(at, 3) {
+            Some(TokenTree::Ident(segment)) => {
+                at = at.saturating_sub(3);
+                let dollar =
+                    matches!(back(at, 1), Some(TokenTree::Punct(punct)) if punct.as_char() == '$');
+                if dollar && segment == "crate" {
+                    segments.push(String::from("$crate"));
+                    at = at.saturating_sub(1);
+                } else {
+                    segments.push(segment.to_string());
+                }
+            }
+            _ => {
+                leading_colons = true;
+                break;
+            }
+        }
+    }
+    segments.reverse();
+    MacroPath {
+        segments,
+        leading_colons,
+    }
+}
+
+/// Whether the tokens hold a `$`, that is a macro variable, at any depth.
+fn has_dollar(tokens: TokenStream) -> bool {
+    flatten(tokens)
+        .iter()
+        .any(|tree| matches!(tree, TokenTree::Punct(punct) if punct.as_char() == '$'))
+}
+
+/// The tokens with every group replaced by its contents, at any depth.
+fn flatten(tokens: TokenStream) -> Vec<TokenTree> {
+    let mut flat = Vec::new();
+    for tree in tokens {
+        match tree {
+            TokenTree::Group(group) => flat.extend(flatten(group.stream())),
+            other => flat.push(other),
+        }
+    }
+    flat
+}
+
 /// Checks `languages` against the `tr!` calls of `sources`, given as (file name, text) pairs.
-/// The file name only appears in reports. English, which has no catalog, is skipped.
+/// The file name only appears in reports. English, which has no catalog, and the generated
+/// pseudo-language are skipped.
 #[must_use]
 pub fn check_sources(sources: &[(&str, &str)], languages: &[Language]) -> Vec<Problem> {
     let mut calls = Vec::new();
@@ -447,7 +640,8 @@ pub fn check_sources(sources: &[(&str, &str)], languages: &[Language]) -> Vec<Pr
     problems
 }
 
-/// Checks `languages` against `calls`. English, which has no catalog, is skipped.
+/// Checks `languages` against `calls`. English, which has no catalog, and the generated
+/// pseudo-language are skipped.
 #[must_use]
 pub fn check(calls: &[Call], languages: &[Language]) -> Vec<Problem> {
     let mut problems = Vec::new();
@@ -476,7 +670,8 @@ pub fn check(calls: &[Call], languages: &[Language]) -> Vec<Problem> {
         }
     }
     for language in languages {
-        if *language != Language::ENGLISH {
+        // English has no catalog, and the pseudo-language's text is generated from English.
+        if *language != Language::ENGLISH && !language.is_pseudo() {
             check_catalog(language.catalog, &messages, &mut problems);
         }
     }

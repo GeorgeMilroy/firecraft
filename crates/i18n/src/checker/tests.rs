@@ -118,6 +118,7 @@ static PER_FORM: Catalog = Catalog {
     complete: false,
     reviewed: false,
     pseudo: false,
+    default_for_language: false,
     entries: &[Entry {
         context: "",
         key: "Moved {count} documents to {folder}",
@@ -154,7 +155,7 @@ fn placeholder_differences_are_reported_per_plural_form() {
 
 #[test]
 fn calls_are_found_inside_other_macros_with_their_lines() {
-    covers!("UX-348", "ARC-070");
+    covers!("UX-348");
     let source = "fn f() {\n    assert_eq!(tr!(\"Open\"), x);\n    let v = vec![\
                   firecraft_i18n::tr!(context: \"tab\", \"Close\",)];\n}\n\
                   macro_rules! tr { ($k:literal) => { $crate::tr!(@text $k) }; }\n";
@@ -225,7 +226,15 @@ fn an_unreadable_call_or_source_is_reported_with_its_place() {
     assert!(
         unreadable
             .to_string()
-            .starts_with("worse.rs: cannot read the source: ")
+            .starts_with("worse.rs: cannot read the source: "),
+        "{unreadable}"
+    );
+    let unterminated = find_calls("bad.rs", "fn f() {\n    let s = \"unterminated }\n")
+        .expect_err("an unterminated string");
+    assert_eq!(
+        unterminated.to_string(),
+        "bad.rs: cannot read the source: cannot parse string into token stream at line 2, \
+         column 13"
     );
 }
 
@@ -246,7 +255,7 @@ fn one_text_used_as_plural_and_as_text_is_reported() {
 
 #[test]
 fn the_tr_macro_is_recognised_in_a_syntax_tree() {
-    covers!("ARC-070");
+    covers!("ARC-074");
     let expression: syn::Expr =
         syn::parse_str("firecraft_i18n::tr!(\"Open\")").expect("an expression");
     let syn::Expr::Macro(call) = expression else {
@@ -254,9 +263,131 @@ fn the_tr_macro_is_recognised_in_a_syntax_tree() {
     };
     assert!(is_tr_macro(&call.mac));
     assert_eq!(parse_call(call.mac.tokens).expect("a tr! call").key, "Open");
-    let other: syn::Expr = syn::parse_str("format!(\"Open\")").expect("an expression");
-    let syn::Expr::Macro(other) = other else {
-        panic!("a macro call");
-    };
-    assert!(!is_tr_macro(&other.mac));
+    for (call, ours) in [
+        ("tr!(\"Open\")", true),
+        ("::firecraft_i18n::tr!(\"Open\")", true),
+        ("crate::tr!(\"Open\")", true),
+        ("format!(\"Open\")", false),
+        ("other::tr!(\"Open\")", false),
+        ("::tr!(\"Open\")", false),
+        ("firecraft_i18n::nested::tr!(\"Open\")", false),
+    ] {
+        let expression: syn::Expr = syn::parse_str(call).expect("an expression");
+        let syn::Expr::Macro(expression) = expression else {
+            panic!("a macro call");
+        };
+        assert_eq!(is_tr_macro(&expression.mac), ours, "{call}");
+    }
+}
+
+/// Lines of the calls `find_calls` found, with their keys.
+fn found(calls: &[Call]) -> Vec<(usize, &str)> {
+    calls
+        .iter()
+        .map(|call| (call.line, call.message.key.as_str()))
+        .collect()
+}
+
+#[test]
+fn calls_in_macro_rules_bodies_are_found_unless_they_take_macro_variables() {
+    covers!("UX-348");
+    let source = "macro_rules! title { () => { tr!(\"In macro_rules body\") }; }\n\
+                  macro_rules! label { ($text:literal) => { tr!($text) }; }\n\
+                  macro_rules! named {\n\
+                      ($value:expr) => { tr!(\"Hello {name}\", name = $value) };\n\
+                  }\n";
+    let (calls, problems) = find_calls("macros.rs", source).expect("valid tokens");
+    assert_eq!(found(&calls), [(1, "In macro_rules body")]);
+    assert_eq!(
+        problems,
+        [
+            Problem::MacroVariable {
+                file: String::from("macros.rs"),
+                line: 2,
+            },
+            Problem::MacroVariable {
+                file: String::from("macros.rs"),
+                line: 4,
+            },
+        ]
+    );
+    assert_eq!(
+        problems[0].to_string(),
+        "macros.rs:2: this tr! call in a macro_rules! body takes `$` variables, so its message \
+         cannot be checked; pass the macro the translated text instead"
+    );
+    // The key used only through the macro is no longer reported unused by a catalog that
+    // translates it.
+    let polish = test_language("pl");
+    let source = "macro_rules! open { () => { tr!(\"Open\") }; }";
+    let problems = check_sources(&[("open.rs", source)], &[polish]);
+    assert!(
+        !problems.iter().any(|problem| matches!(
+            problem,
+            Problem::Unused { key, context, .. } if key == "Open" && context.is_empty()
+        )),
+        "{problems:#?}"
+    );
+}
+
+#[test]
+fn only_this_crates_tr_counts_and_a_renamed_import_is_reported() {
+    covers!("UX-348");
+    let source = "use firecraft_i18n::tr as t;\n\
+                  use firecraft_i18n::{Language, tr as translate};\n\
+                  use firecraft_i18n as i18n;\n\
+                  use firecraft_i18n::tr;\n\
+                  fn f(tr: u8) -> u8 {\n\
+                      other::tr!(\"Not ours\");\n\
+                      ::other::tr!(\"Not ours either\");\n\
+                      firecraft_i18n::tr!(\"A\");\n\
+                      ::firecraft_i18n::tr!(\"B\");\n\
+                      crate::tr!(\"C\");\n\
+                      tr!(\"D\");\n\
+                      t!(\"Through the alias\");\n\
+                      tr as u8\n\
+                  }\n";
+    let (calls, problems) = find_calls("use.rs", source).expect("valid tokens");
+    assert_eq!(found(&calls), [(8, "A"), (9, "B"), (10, "C"), (11, "D")]);
+    let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        [
+            "use.rs:1: `tr` is imported as `t`; import `tr` under its own name, so the catalog \
+             check can find its calls",
+            "use.rs:2: `tr` is imported as `translate`; import `tr` under its own name, so the \
+             catalog check can find its calls",
+            "use.rs:3: `firecraft_i18n` is imported as `i18n`; import `firecraft_i18n` under its \
+             own name, so the catalog check can find its calls",
+        ]
+    );
+}
+
+#[test]
+fn a_direct_call_of_the_helper_macro_is_reported() {
+    covers!("UX-348");
+    let source = "fn f() {\n\
+                      firecraft_i18n::__tr!(@text \"\", \"Unchecked\");\n\
+                      __tr!(@text \"\", \"Unchecked too\");\n\
+                  }\n\
+                  macro_rules! tr { ($k:literal) => { $crate::__tr!(@text \"\", $k) }; }\n";
+    let (calls, problems) = find_calls("helper.rs", source).expect("valid tokens");
+    assert_eq!(calls, []);
+    assert_eq!(
+        problems,
+        [
+            Problem::InternalMacro {
+                file: String::from("helper.rs"),
+                line: 2,
+            },
+            Problem::InternalMacro {
+                file: String::from("helper.rs"),
+                line: 3,
+            },
+        ]
+    );
+    assert_eq!(
+        problems[0].to_string(),
+        "helper.rs:2: __tr! is the helper behind tr! and skips its checks; call tr! instead"
+    );
 }

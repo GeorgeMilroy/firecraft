@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
@@ -20,7 +20,8 @@ document.
 
 - One Rust codebase produces the Windows app, the macOS app and the web app.
 - No server of ours exists. The browser build calls Google's APIs directly.
-- Everything saved stays on the device and is encrypted.
+- Everything saved stays on the device and is encrypted, except a settings sync file the user places in
+  their own project (LOC-052).
 - The interface is responsive, themed, accessible and fast with large data sets.
 - Every operation is available headlessly, so it can be tested and automated.
 
@@ -34,7 +35,7 @@ document.
 | Accessibility bridge | AccessKit, through `eframe` | ADR-0001 |
 | Project blueprint | Layered workspace, command registry and design-token discipline modeled on Craft Anything; independent code | [ADR-0002](../decisions/0002-craft-anything-blueprint.md) |
 | Code structure | Layered crates with ports and adapters; one command registry behind GUI and CLI | [ADR-0003](../decisions/0003-layered-workspace-command-registry.md) |
-| Remote APIs | REST with JSON over HTTPS for everything it can do; gRPC only where REST cannot (Firestore live updates, desktop, after 1.0) | [ADR-0004](../decisions/0004-rest-first-transport.md) |
+| Remote APIs | REST with JSON over HTTPS for everything it can do; gRPC only where REST cannot (Firestore live updates, desktop, from M7) | [ADR-0004](../decisions/0004-rest-first-transport.md) |
 | HTTP and TLS | `reqwest` with `rustls` on desktop; the browser's `fetch` on the web | ADR-0004 |
 | Async runtime | `tokio` on desktop; the browser event loop on the web | ADR-0003 |
 | Credential protection | On desktop, a device-bound key in the OS keychain that encrypts everything saved; on the web, keys that script cannot read, with saved credentials under a passphrase | [ADR-0005](../decisions/0005-credential-and-data-protection.md) |
@@ -49,7 +50,7 @@ the exact versions.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| ARC-001 | The application MUST be written in Rust only. The repository MUST NOT contain handwritten JavaScript or TypeScript, and the app MUST NOT embed a webview or a JavaScript runtime it depends on to function. The generated WebAssembly glue and a static `index.html` are the only web files. | M0 | R, U |
+| ARC-001 | The application MUST be written in Rust only. The repository MUST NOT contain handwritten JavaScript or TypeScript, and the app MUST NOT embed a webview. The only JavaScript engine the app may contain is an interpreter written in Rust that runs user scripts (spec 014, ADR-0010); no other feature may depend on it. The generated WebAssembly glue and a static `index.html` are the only web files of the app. The browser companion (spec 017) is a separate deliverable: the entry-point JavaScript that browsers require of an extension is allowed only in its own directory, under the decision record that EXT-001 requires. | M0 | R, U |
 | ARC-002 | `unsafe` code MUST be forbidden workspace-wide by lint. An exception requires a decision record naming the single module allowed to contain it. | M0 | U |
 | ARC-003 | The workspace MUST build with the latest stable Rust toolchain, declared as `rust-version`. Raising it is a pull request of its own. | M0 | U |
 | ARC-004 | Non-test code MUST NOT panic on any input from a file, the network, the clipboard or the local store. Lints MUST deny `unwrap`, `expect`, `panic!`, unchecked indexing and unchecked arithmetic on such paths outside tests. | M0 | U, P |
@@ -139,15 +140,15 @@ what lets the same engine run on desktop, on the web and under test with fakes.
 | `FileSource` / `FileSink` | Streamed reading and writing of user-chosen files | Filesystem | File and File System Access APIs |
 | `FilePicker` | Ask the user to choose files or a save location | Native dialogs | Browser pickers |
 | `Opener` | Open a URL in the system browser | OS shell | New tab |
-| `Process` | Run an allow-listed external program (`gcloud`) and capture its output | Child process | Not available |
-| `LocalListener` | Receive a loopback OAuth redirect | Loopback TCP | Not available |
+| `Process` | Run an allow-listed external program (`gcloud`, and the Firebase CLI under CON-124) and capture its output | Child process | Not available |
+| `LocalListener` | Accept loopback connections: the OAuth redirect (SEC-012) and the automation server (SCR-124) | Loopback TCP | Not available |
 | `Spawner` | Start a background task; yield so that input and rendering can run | `tokio` | Browser task queue (tasks, not microtasks, which would not let the page render) |
 | `InstanceLock` | Ensure one writer to the store | File lock | Web Locks API |
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-020 | Every port MUST have an in-memory fake in `ports` suitable for deterministic tests, including injectable failures and a controllable clock. | M0 | U |
-| ARC-021 | The `HttpClient` port MUST be the only way any crate performs network I/O. | M0 | U, R |
+| ARC-021 | The `HttpClient` port MUST be the only way any crate opens an outbound network connection, and inbound connections MUST be accepted only through the `LocalListener` port, on loopback (SEC-012, SCR-124). A protocol that is not plain request and response over HTTP (the gRPC listener of FS-250, the MongoDB protocol of FS-269) MUST go through a port that enforces the egress allow list and the resource set exactly as `HttpClient` does (SEC-020, SEC-027). | M0 | U, R |
 | ARC-022 | A capability absent on a platform MUST be reported by its adapter as *unsupported* with a reason, never as an empty success. The engine exposes the set of capabilities so the interface can hide or explain features (PRD-003). | M0 | U, UI |
 | ARC-023 | Key material MUST be held only inside the `KeyProtector` and `Signer` adapters. The `store` crate passes plaintext and associated data to `KeyProtector` and stores what comes back; it never sees key bytes on any platform (CON-012, LOC-014). | M1 | U, R |
 | ARC-024 | A `KvStore` transaction MUST be a batch of writes and deletes prepared beforehand. No port method may read, wait for other work and then write inside one transaction, because the browser's store ends a transaction as soon as it is idle (KC-089). Sequences that need read-modify-write are serialized by the engine under the instance lock. | M1 | U, W |
@@ -164,7 +165,8 @@ CommandSpec
   summary       translation key
   params        Rust type → JSON Schema
   result        Rust type → JSON Schema
-  effect        local | read | write | destructive  the strongest effect any invocation can have
+  effect        local | read | write | destructive | external
+                                                   the strongest effect any invocation can have
   scope         app | connection | resource
   runs_as       call | job                          a job reports progress, can be cancelled and resumed
   undo          none | inverse | snapshot           how the activity log can reverse it
@@ -184,6 +186,7 @@ segment: `connections.add_emulator`.
 | `read` | Reads remote data. Changes nothing remotely. |
 | `write` | Adds items, fields or values, or changes the values the user named. Nothing is removed and nothing else changes. |
 | `destructive` | Removes something: deletes an item, a field or a subtree; makes it unreachable at its previous address (move, rename of an item or a field); or replaces existing content from another source (overwrite or merge on import, copy, transfer or upload). |
+| `external` | Sends data to a host that is not a Google API for the user's own projects: a model endpoint the user added for the assistant ([spec 016](016-assistant.md), M12), or a host the user approved for a script (SCR-092 in [spec 014](014-scripting-automation.md), M9). It changes nothing remotely by itself. Nothing leaves before the user has seen and approved where it goes, in the form the defining specification states: each send to a remote model endpoint is previewed in full and confirmed (AST-021); the preview may be turned off only for a loopback endpoint (AST-023); an embeddings fill is confirmed once, with a sample (AST-082); and a script reaches only the origins the user approved for that script's exact content, with every request listed as it is made (SCR-092). An invocation can reach only the hosts shown. A command may be `external` and also `write` or `destructive`; the safety policy then applies as well. |
 
 A command declares the strongest effect it can have. For a given invocation the engine computes
 the actual effect from the parameters, which may be weaker: an import with "skip existing" is a
@@ -192,7 +195,7 @@ is `destructive`; one that only changes values is a `write`. An undo has the eff
 it issues: undoing a creation deletes, so it is `destructive`. The safety policy acts on the
 invocation's actual effect.
 
-The safety policy protects remote data, so `local` commands are outside it. A local command that
+The safety policy protects remote data, so `local` commands are outside it. An `external` invocation is gated by the approval described above, as the specification that defines it states. A local command that
 deletes saved data (removing a connection, clearing a record family, erasing everything) declares
 `confirm: required` instead: the interface asks first, and the CLI needs an explicit flag.
 
@@ -221,13 +224,14 @@ sequenceDiagram
 | --- | --- | --- | --- |
 | ARC-030 | Every operation that reads or changes remote data or the local store MUST be a registered command. The interface MUST NOT call clients, the store or adapters directly. Actions that only change what is shown (switching a view, resizing, sorting loaded rows, copying to the clipboard) are interface-only and need no command. | M1 | U, R |
 | ARC-031 | Command IDs MUST be stable. Renaming or removing one is a breaking change that needs a changelog entry and, after 1.0, a deprecation period of one minor release. | M1 | U |
-| ARC-032 | Each command MUST declare its effect as defined above, and the effect computed for an invocation MUST be at least as strong as what that invocation does. Tests MUST fail if a `read` invocation issues a mutating request, or a `write` invocation issues a delete or an overwrite. | M1 | U, C |
+| ARC-032 | Each command MUST declare its effect as defined above, and the effect computed for an invocation MUST be at least as strong as what that invocation does. Tests MUST fail if a `read` invocation issues a mutating request, a `write` invocation issues a delete or an overwrite, or an `external` invocation reaches a host other than the one shown to the user. | M1 | U, C |
 | ARC-033 | The engine MUST run every invocation whose effect is `write` or `destructive` through the safety policy ([spec 003, section 7](003-security-privacy.md#7-protecting-the-users-data-from-mistakes)) before any request is sent. No caller can bypass it. The gate exists from M1 with the read-only rule (SEC-050), proven with a write command that only test builds register (QA-057); the other rules join it in the milestones spec 003 gives them. | M1 | U, E |
 | ARC-034 | Every action the interface can trigger MUST be a variant of one action enumeration in the `ui` crate. A headless-parity table in the test suite MUST map every variant to either the command that performs it or the mark "interface-only" with the reason. A variant without a row MUST fail the build. | M1 | U |
 | ARC-035 | The CLI MUST be able to list commands with their schemas and invoke any command by ID with JSON parameters, returning JSON results and a non-zero exit code on failure. | M0 | E |
 | ARC-036 | Commands MUST deliver results as a stream of events (started, progress, partial result, finished, failed, cancelled). The interface renders partial results as they arrive. | M0 | U |
 | ARC-037 | Every command that performs network I/O MUST be cancellable, and cancellation MUST stop further requests within one second. | M1 | U |
 | ARC-038 | A command that runs as a job MUST record checkpoints in the store so that it can resume after cancellation, failure or restart, as specified in [Data jobs](011-data-jobs.md). | M3 | E |
+| ARC-039 | A command MUST be declared `interactive_only` when it changes what protects the user or hands out a credential: one that changes connections, credentials, settings, automation or assistant settings, or the activity log; one that changes a read-only mark, an environment tag, a resource set or masking rules (SEC-050, SEC-051, SEC-110, SEC-111, SEC-027, JOB-254); one that hands out a credential for someone else to use (SEC-116); and every `local` command that requires a confirmation. The engine MUST refuse an `interactive_only` command invoked by a script, an automation client or the assistant, whatever their settings; only the interface and the CLI may invoke it. A test MUST list the commands of each of these classes and fail if one lacks the mark. | M1 | U |
 
 ## 7. Concurrency
 
@@ -238,7 +242,7 @@ sequenceDiagram
 | ARC-042 | On the web, where there is one thread, CPU-bound work (parsing, encoding, diffing) MUST yield through the `Spawner` port at least every 8 ms. Deriving a key from a passphrase is exempt: it runs only when the user submits the passphrase and shows a progress state while it runs. | M3 | B, W |
 | ARC-043 | The interface MUST repaint only in response to input, an engine event or an animation in progress. It MUST NOT repaint continuously while idle: a test counts the repaints over a period with no input and expects none. | M0 | U |
 | ARC-044 | Concurrent requests to one remote service MUST be bounded per connection (default 8, configurable) and MUST back off on rate-limit responses as in ARC-052. | M2 | U |
-| ARC-045 | Two instances MUST NOT write to the local store at the same time (`InstanceLock`). On desktop a second launch of the app focuses the first, and a CLI command fails at once with a message that the app is running and holds the store. On the web a second tab offers to take over. An instance that does not hold the lock MUST refuse `write` and `destructive` commands and every change to saved data, MUST pause its jobs so that the holder can resume them, and MUST say why. | M1 | E, W |
+| ARC-045 | Two instances MUST NOT write to the local store at the same time (`InstanceLock`). On desktop a second launch of the app focuses the first. A CLI command run while the app holds the store fails at once with a message that the app is running and holds the store; from M9 it is instead handed to the app over a local channel that only the same operating-system user can open, and runs there (SCR-109). On the web a second tab offers to take over. An instance that does not hold the lock MUST refuse `write` and `destructive` commands and every change to saved data, MUST pause its jobs so that the holder can resume them, and MUST say why. | M1 | E, W |
 
 ## 8. Platform capability matrix
 
@@ -251,12 +255,13 @@ a technical cause.
 | Connect with a service account key | Yes | Yes | |
 | Connect with the `gcloud` sign-in | Yes | No | A browser cannot read local credential files or run programs |
 | Connect with a pasted access token | Yes | Yes | |
+| Connect with the Firebase CLI sign-in (CON-124) | Yes, if KC-170 holds | No | A browser cannot run programs |
 | Save credentials on the device | Yes | Only under a passphrase (SEC-078); otherwise for the session | The browser has no secret store bound to the user; keys kept by a page live in the same profile as its data |
 | Connect to emulators | Yes | Loopback only | Browsers restrict calls from a secure page to plain-HTTP hosts other than loopback (KC-022), and the page's security policy is fixed when it is built (SEC-070) |
-| Use the CLI while the app is open | No | Not applicable | One instance holds the store (ARC-045) |
+| Use the CLI while the app is open | Through the running app (SCR-109) | Not applicable | One instance holds the store (ARC-045), so the CLI passes its commands to the app |
 | Find running emulators automatically | Hub probe and locator file | Hub probe on the default port | A browser cannot read the temporary directory (KC-019) |
-| One-click Google sign-in (Later) | Refreshable session | About one hour, then re-consent | Browsers without a backend get no refresh token (KC-005) |
-| Vault | Key in the OS keychain | Browser keys that script cannot read | No OS keychain in the browser |
+| One-click Google sign-in (M11) | Refreshable session | About one hour, then re-consent | Browsers without a backend get no refresh token (KC-005) |
+| Vault | Key in the OS keychain; on Linux without a Secret Service, credentials for the session only, or under a passphrase from M13 (SEC-114) | Browser keys that script cannot read | No OS keychain in the browser |
 | Local store durability | Durable | Durable only if the browser grants persistent storage | Browsers may evict site data under storage pressure |
 | Import from files | Any size, streamed | Any size, streamed | |
 | Export to files | Any size, streamed | Streamed where the File System Access API exists; otherwise built in memory with a size limit | API availability differs by browser |
@@ -265,11 +270,29 @@ a technical cause.
 | Conditional Realtime Database writes | Yes | Only once KC-015 is confirmed; otherwise an explicit unconditional write | A response header must be readable cross-origin |
 | Open a file in the system's default app | Yes | No | A page cannot launch local applications |
 | Background jobs | Run while the app is open | Run while the tab is open; background tabs are slowed by the browser | Browser scheduling |
-| Firestore live updates (Later) | Yes, gRPC | Polling | No documented browser transport (KC-032) |
+| Firestore live updates (FS-250, from M7) | Yes, gRPC (KC-122) | Polling at an interval the user sets | No documented browser transport (KC-032) |
+| Copy a chart as an image (DSH-063, from M8) | Yes | Where the browser allows writing images to the clipboard | Clipboard support for images differs by browser |
 | Realtime Database live updates | Yes | Yes | Server-sent events work with `fetch` |
 | Command-line interface | Yes | No | |
-| Native menus, file drag-out, multiple windows (Later) | Yes | Browser tabs | |
+| Install the CLI from the app | Yes | No | There is no CLI on the web |
+| User scripts and job transforms | Yes | Yes, once KC-135 confirms that the interpreter builds for WebAssembly | Interpreter support (SCR-005) |
+| Script file access | File picker and save dialog | File picker and download | Browser file APIs |
+| A folder granted to a script run | Yes | No | A browser offers no folder grant whose links and relative paths FireCraft can check (SCR-093) |
+| HTTPS requests from a script to origins the user approved (SCR-092) | Yes | Not in the reference deployment; a self-hosted build may add origins to its own policy | The page's security policy is fixed when it is built (SEC-070) |
+| Enterprise databases over the MongoDB protocol (FS-269) | Once KC-126 is verified | No | A page cannot open the connection the protocol needs |
+| Automation server over standard input and output | Yes | No | It is started from the CLI |
+| Automation server over HTTP | Yes, loopback only | No | A browser page cannot listen for connections |
+| Native menus, file drag-out | Yes | Browser tabs | |
+| Several windows (UX-300, UX-302) | Native windows of one process, sharing state | A second browser tab runs a second instance that cannot write while another holds the store, and offers to take over | One store, one writer (ARC-045) |
+| Open FireCraft links (UX-335, UX-336) | `firecraft://` links | `https` links to the app's origin with the target after `#` | A page cannot register a custom scheme (KC-187) |
+| Always-on-top window (UX-303) | Yes | No | A page cannot set its window's level |
+| Model endpoints for the assistant (AST-100) | Loopback, and hosts the user adds | Loopback, if the local server allows the app's origin; a self-hosted build may add hosts to its own policy (ASQ-1) | The page's security policy is fixed when it is built (SEC-070) |
+| Native messaging host for the browser companion (EXT-081) | Optional, off by default | Not applicable | A page cannot install programs |
 | Update notification | Optional release check | Not needed; shows the served build | |
+| Emulators on other hosts or over HTTPS (CON-035, CON-122) | Yes | No | The page's security policy is fixed when it is built (SEC-070) |
+| Settings sync to the user's own project (LOC-052) | Yes | Yes | |
+| Download and verify an update (REL-052) | Yes | Not needed | The web build is always the served version |
+| Register the link scheme and bundle file type (REL-059, REL-060) | Installers, deb and rpm | No | A page cannot register handlers outside the browser |
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
@@ -310,14 +333,14 @@ confirmed or revised with measurements at the end of M2.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| ARC-060 | Cold start to an interactive window MUST take at most 1.5 s on desktop. On the web, start after the files are cached MUST take at most 3 s. | M7 | B |
+| ARC-060 | Cold start to an interactive window MUST take at most 1.5 s on desktop. On the web, start after the files are cached MUST take at most 3 s. | M13 | B |
 | ARC-061 | Scrolling a table of 100,000 loaded rows and 30 columns MUST hold a frame time of at most 16.7 ms at the 95th percentile and 33 ms at the 99th. Tables, trees and lists render only what is visible. | M2 | B |
 | ARC-062 | With no input and no activity the app MUST NOT repaint, so that rendering uses no CPU while idle (ARC-043). | M0 | U |
 | ARC-063 | With 100,000 documents of 1 KiB loaded, desktop memory use MUST stay under 300 MiB. | M2 | B |
 | ARC-064 | Any user action MUST produce visible feedback within 100 ms. Work that continues shows progress. | M2 | UI, M |
 | ARC-065 | The WebAssembly module MUST be at most 16 MiB uncompressed and 5 MiB with Brotli compression. The build fails beyond 24 MiB uncompressed. | M0 | U |
 | ARC-066 | Imports, exports and transfers MUST use memory that does not grow with the size of the data set: at most 64 MiB above the idle baseline on desktop. | M3 | B |
-| ARC-067 | The desktop installer MUST be at most 40 MiB. | M7 | U |
+| ARC-067 | The desktop installer MUST be at most 40 MiB. | M13 | U |
 
 ## 11. Internationalization
 
@@ -326,7 +349,7 @@ confirmed or revised with measurements at the end of M2.
 | ARC-070 | Every user-facing string MUST be looked up through the translation layer using its English text as the key. A test MUST fail on a hard-coded string in the `ui` crate. | M0 | U |
 | ARC-071 | Messages with variable parts MUST use named placeholders and plural rules, never string concatenation. | M0 | U |
 | ARC-072 | Dates, times and numbers MUST be formatted through one module that honors the user's settings (time zone, 12- or 24-hour clock, digit grouping). Data values are shown exactly; only their presentation is localized. | M2 | U |
-| ARC-073 | Layout MUST tolerate strings 40% longer than English without clipping. Right-to-left layout is out of scope for 1.0 but MUST NOT be precluded by hard-coded directions in components. | M7 | UI |
+| ARC-073 | Layout MUST tolerate strings 40% longer than English without clipping. Right-to-left layout is out of scope for 1.0 but MUST NOT be precluded by hard-coded directions in components. | M13 | UI |
 | ARC-074 | The translation mechanism (library, catalog format, plural rules) MUST be chosen by a decision record before the first screen is built. The test of ARC-070 MUST flag every string literal that non-test code in the `ui` crate passes to an interface text API outside the translation call. | M0 | R, U |
 
 ## 12. Diagnostics and logging
@@ -344,13 +367,13 @@ confirmed or revised with measurements at the end of M2.
 | --- | --- | --- | --- |
 | ARC-090 | All user settings MUST live in the local store ([spec 004](004-local-data.md)) and be editable in the interface. No setting may require editing a file. Before the store exists (M0), settings last for the session. | M1 | UI |
 | ARC-091 | Features under development MUST be controlled by compile-time feature flags that are off in release builds, never by hidden runtime switches. The test kit's endpoint redirection and egress record (QA-057) are such a feature: release builds MUST NOT include it, and the self-test of packaged artifacts (QA-054) fails if it is present. | M0 | R |
-| ARC-092 | Every default that affects safety, cost or privacy MUST be listed in one table in the user guide, with how to change it. | M7 | R |
+| ARC-092 | Every default that affects safety, cost or privacy MUST be listed in one table in the user guide, with how to change it. | M13 | R |
 
 ## 14. Open questions
 
 | # | Question | Needed by |
 | --- | --- | --- |
 | ARQ-1 | Which pure-Rust RSA signer on desktop (KC-082)? | M1 |
-| ARQ-2 | Are the web bundle budgets in ARC-065 realistic (KC-085)? Measure with the M0 shell. | M0 |
+| ARQ-2 | Answered 2026-12-19: the toolkit baseline uses about 30% of each budget in ARC-065 (KC-085). The budgets stand and are measured at every build. | M0 |
 | ARQ-3 | Does `egui_tiles` meet the tab and split requirements of spec 006, or is a small in-house layout needed (KC-081)? | M0 |
 | ARQ-4 | Which translation mechanism (ARC-074): an existing localization library, or a small macro with standard plural rules? | M0 |

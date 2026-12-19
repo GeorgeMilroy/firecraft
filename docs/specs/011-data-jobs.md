@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
@@ -36,9 +36,12 @@ queued → running ⇄ paused → completed
 | JOB-007 | Every job that writes MUST offer a **dry run** that performs all reads and validation and reports exactly what a real run would do, without writing. | M3 | E |
 | JOB-008 | A Jobs panel MUST list running, queued and recent jobs with their progress, plan, outcome and report, and allow pause, resume, cancel and retry. Job history is kept for 30 days by default. | M3 | UI |
 | JOB-009 | At most two jobs MUST run at once by default, with the others queued. Jobs on the same connection MUST share that connection's request budget (ARC-044). | M3 | U |
-| JOB-010 | When a job finishes while the user is elsewhere in the app, they MUST be told by a toast and an announcement (UX-127). On desktop a system notification SHOULD be offered as a setting. | M3 | UI |
+| JOB-010 | When a job finishes while the user is elsewhere in the app, they MUST be told by a toast and an announcement (UX-127). On desktop a system notification SHOULD be offered as a setting. The outcome also appears in the notification center (UX-354). | M3 | UI |
 | JOB-011 | On the web, closing the tab while a job runs MUST prompt the user, and the Jobs panel MUST state that jobs run only while the tab is open. | M3 | W |
 | JOB-012 | A job's writes MUST pass the safety policy for the job as a whole, with the true totals (SEC-052, SEC-053), and again on every transition to running: start, resume, restart, and retry of failed items. A job on a read-only connection is rejected before it is queued; making a connection read-only pauses its writing jobs at once; and changing a connection's environment tag requires its jobs to be confirmed again before they continue. A count confirmed in the plan is an upper bound: a job that would exceed it pauses and asks. | M3 | U, E |
+| JOB-200 | When the app starts, jobs that a quit, crash or restart interrupted MUST be listed with their progress and offered for resuming (JOB-004), and they MUST NOT resume without the user's choice. | M3 | E, UI |
+| JOB-201 | Any job in the history MUST offer **Run again**, which opens a new plan with the same parameters, editable before it starts, and passes the safety policy anew (JOB-012). | M3 | UI, E |
+| JOB-202 | Import, export, transfer, bulk change and backup dialogs MUST remember the options last used for the same scope (collection pattern, database and connection) and the last folder used, in the local store, holding no data from documents. The choices that SEC-058 requires for each operation (the conflict rule of JOB-073, recursive deletion and deletion of enabled users) MUST NOT be remembered and are asked anew each time. | M3 | U, UI |
 
 ## 3. Batching and throughput
 
@@ -53,8 +56,10 @@ queued → running ⇄ paused → completed
 
 ## 4. File formats
 
-FireCraft reads and writes four formats. Exactly one, **Typed JSON**, is lossless for every Firestore
-value; the interface says so wherever a format is chosen.
+FireCraft reads and writes six formats. Exactly one, **Typed JSON**, is lossless for every Firestore
+value on its own; YAML and nested JSON are lossless only when they carry its markers. The interface
+says so wherever a format is chosen. Files written by other tools are read through the import
+profiles of the section "Files from other tools".
 
 | Format | Extension | Lossless | Meant for |
 | --- | --- | --- | --- |
@@ -62,6 +67,8 @@ value; the interface says so wherever a format is chosen.
 | Typed JSON | `.json` | Yes | Small sets edited by hand |
 | Plain JSON / JSON Lines | `.json`, `.jsonl` | No | Feeding other tools |
 | CSV | `.csv` | No | Spreadsheets |
+| YAML | `.yaml`, `.yml` | Only with Typed JSON markers | Other tools |
+| Nested JSON (JOB-205) | `.json` | Only with Typed JSON markers | Trees edited by hand, other tools |
 
 ### Typed JSON
 
@@ -109,6 +116,13 @@ A Typed JSON Lines file begins with one header line, then one envelope per line:
 | JOB-045 | CSV export MUST offer: delimiter, a byte-order mark for spreadsheet compatibility, nested values either as JSON text in one cell or flattened to dotted columns up to a chosen depth, timestamp format, inclusion of the document path and of create and update times, and formula neutralization (SEC-062, on by default). | M3 | U |
 | JOB-046 | Reading any format MUST be streamed and bounded in memory (ARC-066, SEC-061), report the line and column of a malformed record, and continue or stop according to the user's choice. | M3 | U, P |
 | JOB-047 | Gzip-compressed input and output MUST be supported for JSON Lines, detected by content and not only by file name. | M3 | U |
+| JOB-203 | FireCraft MUST read and write YAML (KC-145): a sequence of records, a map keyed by ID or by path, and a stream of several YAML documents. Values are written as in plain JSON, or with the Typed JSON markers when the user chooses the lossless form. | M3 | U, P |
+| JOB-204 | JSON export MUST offer these shapes: an array of records, a map keyed by document ID, a map keyed by document path, and JSON Lines with one record per line. In each shape the user chooses whether the path, the ID and the metadata appear in the record. | M3 | U |
+| JOB-205 | FireCraft MUST read and write a **nested JSON** shape in which documents are keyed by ID and each document's subcollections sit under the reserved key `$collections`, keyed by collection ID, to any depth. | M3 | U, P |
+| JOB-206 | Plain JSON, YAML and CSV export MUST let the user choose: the field name that holds the document ID, or none; the format of timestamps (RFC 3339 in UTC, RFC 3339 with the offset of a chosen time zone, `YYYY-MM-DD HH:MM:SS` in a chosen time zone, Unix seconds, Unix milliseconds); of references (path relative to the database, or full resource name); of geopoints (an object, two fields, or one `latitude,longitude` text); of integers outside ±2⁵³ (exact decimal text, or a number labeled as losing precision); and of bytes (base64 or hex). | M3 | U |
+| JOB-207 | CSV export MUST additionally offer: arrays flattened to numbered columns (`tags.0`, `tags.1`) alongside dotted map columns; a document ID column and a path column, each separately; a read time column; the column set (all fields, or chosen fields) and order (as found, alphabetical, the table's order, or an order the user arranges); and text encoding (UTF-8 with or without byte-order mark, UTF-16LE with byte-order mark; KC-146). A header row is written even when there are no rows. | M3 | U |
+| JOB-208 | A **spreadsheet** choice for CSV MUST set in one step: UTF-8 with byte-order mark, timestamps as `YYYY-MM-DD HH:MM:SS` in the user's time zone, maps and arrays flattened, the delimiter that the user's locale uses for lists, and formula neutralization (SEC-062). The individual options stay visible and changeable. | M3 | U, UI |
+| JOB-209 | Export MUST write document IDs and field names exactly as stored, including leading zeros, surrounding spaces and line breaks (quoted in CSV, always strings in JSON), MUST keep documents that have no fields and geopoints at 0,0, and MUST let the user choose how CSV writes an absent field and a null (default: an empty cell and `null`). | M3 | U, P |
 
 The same formats carry Realtime Database values (plain JSON is lossless there), Authentication
 users and Storage object metadata; the service specifications define those record shapes.
@@ -122,6 +136,11 @@ users and Storage object metadata; the service specifications define those recor
 | JOB-062 | Export MUST offer the choice of fields, whether to include nested data (subcollections, to a chosen depth), and the format options of section 4. | M3 | UI, E |
 | JOB-063 | Export MUST write as it reads, without holding the data set in memory, to a destination the user chooses (ARC-066 and the capability matrix for the web). | M3 | B |
 | JOB-064 | "Export what I see" (loaded rows, visible columns, current sort) and "export everything that matches" MUST be distinct, clearly named choices. | M3 | UI |
+| JOB-217 | Exported records MUST be ordered by document path, unless the export's scope is a query with an order of its own, which is then kept. | M3 | U, C |
+| JOB-218 | Export, transfer and backup MUST accept a maximum number of documents per collection, applied at every depth, and the plan MUST state it. | M3 | U, E |
+| JOB-219 | Export MUST write to a temporary name beside the destination and give the file its final name only when the export completes. On cancel or failure the user chooses to delete the partial file or keep it under a name ending in `.partial`; a partial file is never left under the final name. | M3 | E |
+| JOB-220 | The suggested file name of an export MUST be formed from the scope, the database ID and the UTC time, and MUST be valid on every desktop platform (SEC-064). | M3 | U |
+| JOB-221 | The user MUST be able to export the result of an aggregation (count, sum, average) as JSON or CSV, recording the query, the database and the read time with the values. | M3 | U, E |
 
 ## 6. Import
 
@@ -132,13 +151,27 @@ choose file(s) → detect format → map fields and types → choose IDs and con
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| JOB-070 | Import MUST accept Typed JSON, plain JSON, JSON Lines and CSV, from files and from pasted text, detecting the format and letting the user correct the detection. | M3 | E |
+| JOB-070 | Import MUST accept Typed JSON, plain JSON in the shapes of JOB-222, JSON Lines, YAML (JOB-203) and CSV, from files and from pasted text, detecting the format and the import profile (JOB-210) and letting the user correct the detection. | M3 | E |
 | JOB-071 | For formats that do not carry types, the user MUST be able to set the target type of each field, with a suggestion inferred from a sample that is shown, never applied silently. | M3 | UI, U |
 | JOB-072 | The user MUST choose where item identifiers come from: a field or column, the path recorded in the file, or generated. | M3 | UI |
-| JOB-073 | The user MUST choose what happens when an item already exists: skip, overwrite, merge fields, or stop. There is no default; the choice is required (SEC-058). | M3 | UI, C |
+| JOB-073 | The user MUST choose what happens when an item already exists: skip, overwrite, merge fields (JOB-226), update existing only (JOB-226), or stop. There is no default; the choice is required (SEC-058). | M3 | UI, C |
 | JOB-074 | Every record MUST be validated against the service's documented limits (ARC-054) during the dry run, so that a real run does not fail on data that could have been checked. | M3 | U, E |
 | JOB-075 | Import MUST be resumable (JOB-004) and MUST produce a failure report (JOB-005). | M3 | E |
 | JOB-076 | A Typed JSON Lines file with paths MUST be restorable to its original locations or under a different parent path chosen by the user. | M3 | E |
+| JOB-222 | Import MUST accept, and detect, these JSON shapes: a root array of records, a root object keyed by document ID, a root object keyed by document path, a single record, JSON Lines, the nested shape of JOB-205, and YAML in the shapes of JOB-203. | M3 | U |
+| JOB-223 | Reading MUST accept a single record up to the destination database's document size limit plus 1 MiB (KC-036), whatever the line length, and refuse a larger one as a located error (JOB-046). | M3 | U |
+| JOB-224 | Besides the sources of JOB-072, document IDs MUST be takeable from the keys of a root object, from a nested field named by a dotted path, and from a path column read either relative to the import's target or from the database root; for a path the user may take only the last segment. The user chooses whether the field used for the ID is also kept in the document. | M3 | U, UI |
+| JOB-225 | The dry run MUST find records that resolve to the same document and list them; the user chooses that the last one wins, the first one wins, or all of them fail. | M3 | U, E |
+| JOB-226 | Besides the choices of JOB-073, the user MUST be able to choose **update existing only**, which skips or fails records whose document does not exist, and for **merge** MUST choose between replacing each top-level field named in the record and merging maps key by key at every depth. The plan states the choice in words. | M3 | UI, C |
+| JOB-227 | CSV import MUST offer: delimiter (comma, semicolon, tab, pipe, another character, or detected), quote character, and encoding (UTF-8 with or without byte-order mark, UTF-16 with byte-order mark, ISO-8859-1, Windows-1252; KC-146), detected where possible and correctable. A header row is required. | M3 | U |
+| JOB-228 | CSV column names MUST be read as field paths: dotted names create nested maps, numeric segments create arrays (`tags.0`), and a segment in backticks keeps its dots as part of the name. A column whose type is map or array MAY hold JSON text instead. | M3 | U, P |
+| JOB-229 | The mapping step MUST let the user skip any column or field, rename its target field, and convert all target names at once to a naming style (camelCase, snake_case, kebab-case, PascalCase, SCREAMING_SNAKE_CASE, lower case, upper case), showing the resulting names before applying them. | M3 | UI, U |
+| JOB-230 | The type suggestion of JOB-071 MUST be made from a sample of the first 2,000 records by default, configurable. A column MUST accept an ordered list of types tried in turn (for example integer, then double, then string) and a "keep as text" choice that disables conversion. | M3 | U, UI |
+| JOB-231 | Conversion from text MUST support: boolean (`true`/`false`, `yes`/`no`, `1`/`0`, any case, lists editable); 64-bit integer; double, including `NaN` and both infinities; timestamp (RFC 3339 and ISO 8601 to the microsecond, date only, `YYYY-MM-DD HH:MM:SS` in a chosen time zone, Unix seconds, Unix milliseconds, RFC 2822, or a pattern the user gives); null (tokens editable); reference (relative path or full resource name); geopoint (two columns, an object, or `latitude,longitude` text); bytes (base64 or hex); array and map (numbered or dotted columns, or JSON text). | M3 | U, P |
+| JOB-232 | For each column or field the user MUST choose what happens to a value that does not convert (omit the field, write null, keep it as a string, skip the record, fail the record, or stop the job) and to an empty value (omit the field, empty string, or null). The defaults are shown, and every record affected is counted in the dry run. | M3 | U, UI |
+| JOB-233 | Import MUST offer two placeholders, off by default, whose tokens the user sets: one that deletes the field and one that sets it to the server's time. A delete placeholder is accepted only with update or merge, and the dry run counts each placeholder used. | M3 | U, C |
+| JOB-234 | Before the dry run, the import dialog MUST show a preview of the first records (20 by default) as documents with their resolved paths and typed values, updated as the mapping changes. | M3 | UI |
+| JOB-235 | Pasted text MUST be accepted up to 64 MiB, with a message suggesting a file above that; files have no size limit beyond the record limit of JOB-223. | M3 | U |
 
 ## 7. Transfer
 
@@ -152,7 +185,15 @@ between databases of a project, between a real project and an emulator, or betwe
 | JOB-082 | The plan (JOB-006) for a transfer MUST show source and destination connections with their environment tags side by side, and the direction. A transfer *into* a Production connection is subject to SEC-052 whatever its source. | M3 | UI, E |
 | JOB-083 | "Copy to the emulator" MUST be offered as a one-step preset wherever a Local connection for the same project exists. | M3 | UI |
 | JOB-084 | **Move** MUST be implemented as copy, verify, then delete the source, and MUST NOT delete a source item whose copy was not confirmed. | M3 | C, E |
-| JOB-085 | Transfers SHOULD support replacing chosen fields with masked or generated values on the way, for copying production data to lower environments without personal data. | Later | E |
+| JOB-085 | Transfer MUST offer masking of personal data on the way, as JOB-257 specifies. | M10 | E |
+| JOB-236 | One export, transfer or deletion job MUST be able to hold several source paths, each optionally narrowed by its own query (conditions, order and limit), and the plan lists each source with its estimate. | M3 | UI, E |
+| JOB-237 | A transfer MUST offer to **clean the target first**: delete the documents of each target collection, with nested data if the user chooses, before writing. This makes the transfer `destructive`, is stated in the plan with counts, and is preceded by the export offer of JOB-094. | M3 | E, UI |
+| JOB-238 | The user MUST be able to give each source of a transfer its own destination path, including under a document, and to apply a prefix rule to all sources at once. A mapping whose destination lies inside its own source on the same database is refused. | M3 | U, E |
+| JOB-239 | A transfer MUST rewrite reference values that point inside the source database so that they point inside the destination database (default on), and MUST offer to rewrite references to paths that the transfer remaps (JOB-238) to the new paths. Both choices are stated in the plan. | M3 | U, C |
+| JOB-240 | A move MUST let the user choose to delete sources after all copies are verified (default) or each source as soon as its copy is verified. A source deleted by a move MUST carry a precondition that it is unchanged since it was read; a changed source is kept and reported. | M3 | C, E |
+| JOB-241 | Moving or renaming a whole collection MUST require typing the collection ID, on any connection, in addition to SEC-052. If the destination already holds documents, the plan MUST say how many and require the conflict choice of JOB-073; a move never overwrites by default. | M3 | UI, E |
+| JOB-242 | When moving a document with its nested data fits in one atomic commit (JOB-031, KC-133), the move MUST be done as one commit, so that it either happens entirely or not at all; the plan shows the read and write counts first. | M3 | C |
+| JOB-243 | Dragging a collection or document onto another location, database, connection or tab MUST open a transfer plan with that source and destination, and dropping a supported file onto the app MUST open the import dialog. Neither starts work without the plan. | M3 | UI |
 
 ## 8. Bulk change and deletion
 
@@ -163,6 +204,15 @@ between databases of a project, between a real project and an emulator, or betwe
 | JOB-092 | Bulk changes MUST use field-level updates that leave other fields untouched. Each update is conditional on its item being unchanged since it was read: by default for every change, and always, with no option to turn it off, for changes whose result depends on how often they are applied (adding to a number, array operations). | M3 | C |
 | JOB-093 | Deleting an item that has nested data MUST state what nested data exists and ask whether to delete it too. Recursive deletion is never the default (SEC-058). | M3 | UI, C |
 | JOB-094 | Before a deletion of more than a configurable number of items (default 100), FireCraft MUST offer to export what will be deleted first. | M3 | UI |
+| JOB-244 | A bulk set MUST offer three modes: set the field on every item, only on items where it is absent, or only on items where it is present. | M3 | C |
+| JOB-245 | The value of a bulk set MUST come from one of: a typed static value; another field of the same item, at any depth; another field converted (JOB-248); a generated value (JOB-247); a server-side transform (JOB-246); or, once scripting exists (M9), a script (SCR-070). | M3 | U, C |
+| JOB-246 | Bulk change MUST offer the server-side transforms of KC-132: increment by an integer or a double, maximum, minimum, add to an array without duplicates, remove from an array, and set to the server's time. | M3 | C |
+| JOB-247 | Generated values MUST include: the item's create time, the item's update time, a UUID version 4 or 7, a KSUID, a NanoID, a 20-character Firestore-style ID, and a random integer or double in a range (KC-149), generated per item from the `Random` port. | M3 | U |
+| JOB-248 | Conversions MUST include: to integer, double, string and boolean; to timestamp from the text forms of JOB-231 and from Unix seconds or milliseconds; to reference from a path; to geopoint from a map, two fields or `latitude,longitude` text; to a geohash of chosen precision from a geopoint (KC-149); and case changes (lower, upper, capitalized, camel, kebab, Pascal, snake, screaming snake, swapped). | M3 | U, P |
+| JOB-249 | The user MUST choose what happens when a conversion fails for an item: write null, leave the item unchanged, delete the field, fail the item (reported), or stop the job. | M3 | U, E |
+| JOB-250 | A bulk set SHOULD be able to take its value from an embedding of another field computed by the model endpoint the user configured for the assistant, under that feature's rules on what leaves the device. | M12 | C, UI |
+| JOB-251 | The user MUST be able to delete the documents chosen by a selection or by a query with `firestore.documents.delete_many`, which runs as a job above the size of JOB-001, choosing whether their subcollections are deleted too (JOB-093). | M3 | C, E |
+| JOB-252 | One bulk change job MUST be able to hold an ordered list of changes that are applied to each item in a single conditional update. | M3 | C |
 
 ## 9. Backups
 
@@ -172,6 +222,7 @@ between databases of a project, between a real project and an emulator, or betwe
 | JOB-101 | A backup MUST be restorable into any connection with the import choices of section 6, and a restore into an empty emulator followed by a second backup MUST produce the same records. | M3 | E, P |
 | JOB-102 | The plan for a backup MUST state the estimated number of documents and billable reads before it starts. | M3 | UI |
 | JOB-103 | FireCraft MUST state plainly that its backups are client-side copies made by reading documents, and point to the platform's managed export and point-in-time recovery for disaster recovery. | M3 | UI |
+| JOB-253 | A destructive job SHOULD offer "export first" as a step of the job itself, so that the export of JOB-094 runs and completes before the first write, and the job stops if the export fails. | M3 | E |
 
 ## 10. Activity log
 
@@ -210,6 +261,10 @@ Undo restores what an operation changed, using state captured before the change.
 | `jobs.list` / `jobs.get` / `jobs.report` | local | call | JOB-005, JOB-008 |
 | `jobs.pause` / `jobs.resume` / `jobs.cancel` | local | call | Resuming passes the safety policy again (JOB-012) |
 | `jobs.retry_failed` | The effect of the original job | job | Passes the safety policy again (JOB-012) |
+| `jobs.rerun` | The effect of the original job | job | Opens a new plan with the same parameters and passes the safety policy again (JOB-201) |
+| `data.files.inspect` | local | call | Detects the format, import profile and encoding of a file the user chose, and returns a sample (JOB-210, JOB-227, JOB-234) |
+| `masking.rules.list` / `masking.rules.save` | local | call | JOB-254; due in M10 |
+| `masking.rules.delete` | local, confirm required | call | JOB-254; due in M10 |
 
 ## 12. Open questions
 
@@ -217,3 +272,46 @@ Undo restores what an operation changed, using state captured before the change.
 | --- | --- | --- |
 | JQ-1 | What ramp-up should bulk writes into a new collection follow (KC-043)? | M3 |
 | JQ-2 | Should large backups be split into several files for the web when no streaming file API is available? | M3 |
+| JQ-3 | Knowledge check needed (KC-130): confirm the type markers of other tools' export files with sample files from their public documentation, including how each writes null, empty arrays and nested markers. Shapes JOB-210 to JOB-213. | M3 |
+| JQ-4 | Knowledge check needed (KC-131): whether Firestore reserves field names of the form `__name__`, which keeps marker detection unambiguous (JOB-210). | M3 |
+| JQ-5 | Knowledge check needed (KC-132): which field transforms a REST write accepts, for JOB-246. | M3 |
+| JQ-6 | Knowledge check needed (KC-133): whether a commit is limited to a number of writes as well as by size, for JOB-242. | M3 |
+| JQ-7 | Knowledge check needed (KC-145): which maintained pure-Rust YAML library reads multi-document streams with bounded memory, for JOB-203. | M3 |
+| JQ-8 | Knowledge check needed (KC-146): which text encodings the encoding library reads and writes, and how it treats the ISO-8859-1 label, for JOB-207 and JOB-227. | M3 |
+| JQ-9 | Knowledge check needed (KC-149): the exact formats of the generated identifiers and of geohashes, for JOB-247 and JOB-248. | M3 |
+| JQ-10 | Knowledge check needed (KC-147): the canonical and relaxed forms of MongoDB Extended JSON, for JOB-214. | M8 |
+| JQ-11 | Knowledge check needed (KC-144): whether a pure-Rust runtime can run a user-supplied name-recognition model on desktop and web, for JOB-259. | M10 |
+
+## 13. Files from other tools
+
+Other tools write their own type markers. FireCraft reads them through **import profiles**. The
+markers below are taken from those tools' public documentation (KC-130); Firestore reserves field
+names of the form `__name__` (KC-131), which keeps detection unambiguous for real Firestore data.
+
+| Profile | Markers |
+| --- | --- |
+| Double-underscore markers, `__lon__` | `{"__time__": iso}`, `{"__lat__": n, "__lon__": n}`, `{"__ref__": path}`, `{"__bytes__": base64}`, `{"__double__": "NaN" or "Infinity" or "-Infinity"}`; nested subcollections under `__collections__`; `__path__` in JSON Lines records; CSV columns `__id__` and `__path__`, and `field.__lat__` with `field.__lon__` for geopoints |
+| Double-underscore markers, `__lng__`, typed headers | `{"__time__": iso}`, `{"__lat__": n, "__lng__": n}`, `{"__ref__": path}`, `{"__bytes__": base64}`, `{"__double__": n}`, `{"__int64__": text}`; `__path__` for full paths; CSV header suffixes `.__time__`, `.__ref__`, `.__lat__` and `.__lng__`, `.__int__`, `.__double__`; cell placeholders `__DELETE__` and `__SERVER_TIMESTAMP__` |
+| REST typed values | Values in the Firestore REST `Value` form (`{"stringValue": …}`, `{"integerValue": "…"}`, KC-035), with `createTime` and `updateTime` beside the fields; CSV with a first column named `Document ID` and an optional `Document Path` column |
+| Extended JSON | MongoDB Extended JSON, canonical and relaxed (KC-147), for MongoDB-compatible databases |
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| JOB-210 | Import MUST detect the profile of a file from its content, show the detected profile with the evidence (for example "`__time__` found in 312 records"), and let the user choose another profile or none. | M3 | U, UI |
+| JOB-211 | The "double-underscore markers, `__lon__`" profile MUST map each of its markers, its nested `__collections__` key, its `__path__` field and its CSV columns to the Firestore values and paths they stand for. | M3 | U, P |
+| JOB-212 | The "double-underscore markers, `__lng__`, typed headers" profile MUST map each of its markers and CSV header suffixes to Firestore values, and its placeholders to JOB-233's delete-field and server-time actions, which stay off until the user turns them on. | M3 | U, P |
+| JOB-213 | The "REST typed values" profile MUST map every REST value form to its Firestore value, and MUST offer to ignore or keep the recorded create and update times as fields. | M3 | U, P |
+| JOB-214 | The "Extended JSON" profile SHOULD read and write MongoDB Extended JSON for MongoDB-compatible databases, in both its canonical and relaxed forms. | M8 | U |
+| JOB-215 | A marker that the chosen profile does not define MUST be imported as an ordinary map and counted as a warning in the dry run, naming the marker and the first records where it occurs. | M3 | U |
+| JOB-216 | Export MAY write with the markers of a profile, labeled with what each profile cannot represent losslessly, so that files can go back to the tools that use those markers. | M3 | U |
+
+## 14. Masking of personal data
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| JOB-254 | The user MUST be able to define masking rules per connection: detectors for email addresses, phone numbers, IP addresses, payment card numbers (with a Luhn check) and field names matching patterns, plus chosen field paths and excluded collections. | M10 | U |
+| JOB-255 | Masking MUST offer these methods: a mask that keeps length and character classes, a fixed placeholder, a fake value of the same kind that is the same for the same input, and a keyed hash. The repeatable methods use a key held in the vault, so the same input gives the same output across runs. | M10 | U, P |
+| JOB-256 | A tab MUST offer a **masked view** switch that masks every view, copy and export from that tab. While it is on, the tab is read-only and says so. | M10 | UI |
+| JOB-257 | Export and transfer of any service MUST offer to apply masking rules on the way, before any transform (SCR-074), and the plan lists the fields masked. | M10 | E |
+| JOB-258 | FireCraft MUST refuse any write that would send a value produced by masking back to a project, and say why. | M10 | U |
+| JOB-259 | Masking MAY use a name-recognition model that the user supplies as a local file (KC-144). FireCraft never downloads a model. | M10 | U, R |

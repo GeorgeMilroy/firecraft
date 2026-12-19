@@ -13,7 +13,7 @@ raw gRPC connections.
 
 The knowledge checks established that:
 
-- every administrative operation FireCraft needs for 1.0 exists in REST: Firestore documents,
+- every administrative operation FireCraft needs for its four core services exists in REST: Firestore documents,
   queries and aggregations (KC-030), Identity Toolkit user management (KC-050 to KC-055), the
   Realtime Database including streaming by server-sent events (KC-060 to KC-062), and the Cloud
   Storage JSON API (KC-070, KC-071);
@@ -26,19 +26,20 @@ The knowledge checks established that:
 
 Implement every service client against the **REST APIs**, through the single `HttpClient` port, so
 that the same client code runs on desktop and in the browser. Do not depend on third-party Rust
-SDKs for these services. Add **gRPC only for Firestore live updates, on desktop, after 1.0**; the
+SDKs for these services. Add **gRPC only for Firestore live updates, on desktop, in stage M7**; the
 web build refreshes by polling.
 
 ## Consequences
 
 - One transport, one place to enforce the egress allow list, TLS policy, retries and redaction.
-- The web build has feature parity for everything in 1.0.
+- The web build has feature parity for everything except Firestore live updates.
 - We own the request and response types. They are pinned by golden files and contract tests, which
   is more work than using an SDK and gives exact control over what is sent.
 - JSON is larger and slower to parse than protocol buffers. Streaming parsers and virtualized views
   keep this within the performance budgets; it is measured in M2.
-- Firestore live updates are not in 1.0, and never real-time on the web unless Google documents a
-  browser transport.
+- Firestore live updates arrive in M7, and are never real-time on the web unless Google documents
+  a browser transport. The gRPC client is a second transport on desktop: it gets the same egress
+  allow list, TLS policy and redaction as the `HttpClient`, and its own deep security review.
 - Reliance on undocumented cross-origin behavior of the token endpoint (KC-003) is guarded by a
   nightly canary (QA-053).
 

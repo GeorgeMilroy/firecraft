@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
@@ -14,11 +14,20 @@ do.
 
 ## 2. Milestones
 
-A milestone is finished only when every requirement due in it is verified in the trace matrix
-([QA-030](012-quality-engineering.md)) on every tier-1 platform and the release gates of QA-110
-pass. The tables below say what each milestone delivers and which checks matter most; they
-summarize that criterion and do not replace it. M1 ends in a tagged preview for testers, and M2 to
-M6 each end in a public pre-release (OD-8).
+A milestone, also called a stage, is finished only when every requirement due in it is verified in
+the trace matrix ([QA-030](012-quality-engineering.md)) on every tier-1 platform and the release
+gates of QA-110 pass. The tables below say what each stage delivers and which checks matter most;
+they summarize that criterion and do not replace it.
+
+The owner decided on 2026-12-19 that FireCraft is released in stages, and that 1.0 is the release at
+which it offers everything the five tools in the [parity matrix](../research/parity-matrix.md) offer
+(OD-8, OD-9). M1 ends in a tagged preview for testers, M2 to M12 each end in a public pre-release,
+and M13 ends in 1.0. When a stage's exit criteria hold, its gates are run and recorded, and work on
+the next stage starts without waiting for a further go-ahead (REL-007).
+
+M0 to M6 are specified in full. M7 to M12 are specified as outlines: one requirement for each
+capability a user would name. Each outline is refined and reviewed as the first task of its stage
+(REL-006).
 
 ### M0 · Foundation
 
@@ -84,10 +93,62 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | --- | --- |
 | Everything in [spec 010](010-realtime-database.md) due in M6 | Its acceptance scenarios pass; KC-015 resolved for conditional writes on the web |
 
-### M7 · Hardening → release 1.0
+### M7 · Firestore operations → release 0.7
 
 | Delivers | Exit criteria |
 | --- | --- |
+| Live updates of open collections, documents and query results | Requirements of [spec 007](007-firestore.md) due in M7 verified; the desktop transport confirmed against [ADR-0004](../decisions/0004-rest-first-transport.md); the web's refresh by polling stated in the capability matrix |
+| Document history, reads at a past time, and restore of documents and selections | Restore proven on a database that keeps history, in the test project (OD-5), or the limits of proving it on the emulator alone stated in the release notes |
+| Index management, index review and query explain | Contract tests against recorded responses (QA-057) for what the emulator does not offer |
+| Security Rules viewing and export; creating and cloning databases | Any new host on the egress allow list has had its deep security review (SEC-020) |
+
+### M8 · Firestore Enterprise and analysis → release 0.8
+
+| Delivers | Exit criteria |
+| --- | --- |
+| Pipeline queries with a stage builder; vector search and vector values | Requirements of spec 007 due in M8 verified; KC-035a and KC-041 confirmed against an Enterprise database |
+| Charts of results; schema analysis and validation; type and code generation | Requirements of [spec 015](015-dashboards.md) due in M8 verified |
+| A map of GeoPoints drawn from bundled data; document comparison | The map data's license recorded in the third-party bundle; a test proves that showing the map sends no request |
+
+### M9 · Scripting and automation → release 0.9
+
+| Delivers | Exit criteria |
+| --- | --- |
+| User scripts in an embedded interpreter, on desktop and web | Requirements of [spec 014](014-scripting-automation.md) due in M9 verified; a decision record names the interpreter; the sandbox has had a deep security review (SEC-101) |
+| Scripts inside jobs; saved job definitions | The acceptance scenarios of spec 014 pass |
+| The local automation interface; CLI extras; links and shareable files | An end-to-end test proves that nothing reaching the app through the automation interface, a link or a shared file can perform a write the safety policy would refuse |
+
+### M10 · Service depth → release 0.10
+
+| Delivers | Exit criteria |
+| --- | --- |
+| Advanced Authentication: tenants, second factors, password hashes, tokens and action links | Requirements of [spec 008](008-authentication.md) due in M10 verified |
+| Advanced Cloud Storage: versions, soft-deleted objects, signed URLs, media previews | Requirements of [spec 009](009-storage.md) due in M10 verified |
+| Advanced Realtime Database: rules, reading as a user, priorities, server values | Requirements of [spec 010](010-realtime-database.md) due in M10 verified; KC-065 resolved |
+| Masking of personal data in views, exports and transfers | Requirements of [spec 011](011-data-jobs.md) due in M10 verified |
+
+### M11 · Workspace and reach → release 0.11
+
+| Delivers | Exit criteria |
+| --- | --- |
+| Google sign-in on desktop and web | Requirements of [spec 005](005-connections.md) due in M11 verified. One-click sign-in ships only if Google has verified the owner's OAuth client (OA-7, KC-006); sign-in with a client the user supplies ships regardless |
+| Several windows, global search, bookmarks, saved workspaces | Requirements of [spec 006](006-app-shell-design-system.md) due in M11 verified |
+| Dashboards | Requirements of spec 015 due in M11 verified |
+| Settings sync to the user's own project | A test proves that no credential is ever written to the sync target (LOC-053, SEC-065) |
+| Linux packages; more interface languages; customizable shortcuts | Linux joins the platforms on which release checks run; each added language passes the layout test of ARC-073 and the catalog test of UX-348, and is reviewed by a fluent speaker (OA-12) or labeled machine-translated |
+
+### M12 · Assistant and browser companion → release 0.12
+
+| Delivers | Exit criteria |
+| --- | --- |
+| An assistant that works with a model the user chooses, local first; embeddings for vector search | Requirements of [spec 016](016-assistant.md) verified; OD-12 answered; a deep security review of everything that can leave the device |
+| The browser extension | Requirements of [spec 017](017-browser-companion.md) verified; its decision record written and accepted; published in the three browser stores (OA-11, EXT-090) |
+
+### M13 · Hardening → release 1.0
+
+| Delivers | Exit criteria |
+| --- | --- |
+| Full parity | Every row of the parity matrix verified, or set aside by a recorded owner decision (REL-008) |
 | Passphrase lock and idle timeout | SEC-004 verified |
 | Accessibility audit and fixes | UX-120 to UX-133 verified; screen-reader script run on Windows and macOS (UX-131) |
 | Every performance budget | ARC-060 to ARC-067 met |
@@ -103,16 +164,23 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | REL-001 | Versions MUST follow Semantic Versioning. Before 1.0, minor versions MAY break compatibility of commands and file formats, with a changelog entry; store data is always migrated (LOC-021). | M0 | R |
 | REL-002 | `main` MUST always be releasable. Work happens on short-lived branches and reaches `main` only by pull request (SEC-087). | M0 | R |
 | REL-003 | A release MUST be a signed, annotated tag `vX.Y.Z` on `main`, created only after the release gates pass. | M0 | R |
-| REL-004 | After 1.0, the latest minor release MUST receive security fixes; a fix is released as a patch version from a release branch when `main` has moved on. | M7 | R |
-| REL-005 | Compatibility that users rely on (command IDs, Typed JSON `formatVersion`, the settings export format) MUST change only with a deprecation announced one minor release ahead, from 1.0. | M7 | R |
+| REL-004 | After 1.0, the latest minor release MUST receive security fixes; a fix is released as a patch version from a release branch when `main` has moved on. | M13 | R |
+| REL-005 | Compatibility that users rely on (command IDs, Typed JSON `formatVersion`, the settings export format) MUST change only with a deprecation announced one minor release ahead, from 1.0. | M13 | R |
+| REL-006 | Before work on a stage starts, its requirements MUST be refined to the level of detail of the stages before it, pass an implementation-readiness review by a reviewer who did not write them (QA-101), and have every knowledge check they depend on resolved or assigned (QA-013). For M7 to M12, whose requirements are outlines, this refinement is the first task of the stage. | M0 | R |
+| REL-007 | A stage MUST be closed by a pull request that records its gates: the trace matrix for the stage, the integration review (QA-026), the security review (QA-044), the end-to-end run, and the exploratory session (QA-035), each with its evidence record (QA-038). The next stage MAY start as soon as that pull request is merged. A failed gate keeps the stage open. | M0 | R |
+| REL-008 | Release 1.0 MUST NOT be published while any row of the parity matrix lacks a verified requirement or a recorded owner decision that sets it aside (QA-039). | M13 | R |
+| REL-009 | Parity is measured against the matrix as compiled on 2026-12-19. The matrix MUST be refreshed from the tools' public pages once, when M12 closes. What the tools added in the meantime is listed for the owner, who decides what joins 1.0 and what goes to the backlog. | M12 | R |
 
 ## 4. What is released
 
 | Artifact | Contents | From |
 | --- | --- | --- |
-| Windows installer and portable archive, x64 | Desktop app and CLI | M0 (unsigned), M7 (signed) |
-| Windows ARM64 archive | Desktop app and CLI | Tier 2 |
-| macOS disk image, universal | Desktop app with the CLI inside the bundle | M0 (unsigned), M7 (signed and notarized) |
+| Windows installer and portable archive, x64 | Desktop app and CLI | M0 (unsigned), M13 (signed) |
+| Windows MSI package, x64 | Desktop app and CLI | M13 (REL-054) |
+| Windows ARM64 installer and portable archive | Desktop app and CLI | Tier 2; the installer from M13 (REL-055) |
+| macOS disk image, universal | Desktop app with the CLI inside the bundle | M0 (unsigned), M13 (signed and notarized) |
+| Linux AppImage, deb, rpm and tar archive, x64 and ARM64 | Desktop app and CLI | M11 (REL-057) |
+| Browser extension package | The browser companion of spec 017 | M12 |
 | Web archive | The static site, with sample server header files | M0 |
 | Web deployment | The same files, served | M1 |
 | `SHA256SUMS` | Integrity of every artifact | M0 |
@@ -126,23 +194,44 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | REL-012 | Installing or updating MUST NOT require administrator rights on Windows, and MUST preserve the user's store and keychain item. | M1 | M |
 | REL-013 | Every release MUST have notes written for users: what is new, what changed, what was fixed, known problems, and how to verify the download. | M1 | R |
 | REL-014 | Until artifacts are signed, the release notes and download page MUST say so and explain the operating-system warnings the user will see, including any keychain prompt that follows an update of an unsigned macOS build (KC-093). | M0 | R |
+| REL-053 | Every published release's artifacts and checksums MUST stay downloadable from its release page, so that the user can return to an earlier version. | M1 | R |
+| REL-054 | Windows x64 MUST also be released as an MSI package for managed deployment, installing per user without administrator rights by default (REL-012). | M13 | M |
+| REL-055 | Windows ARM64 MUST be released as an installer and a portable archive, like x64. | M13 | M |
+| REL-056 | The Windows installer MUST add a Start menu entry, offer a desktop shortcut and offer to start the app when it finishes. | M1 | M |
+| REL-057 | Each release from M11 MUST include Linux x64 and ARM64 artifacts as an AppImage, a deb package, an rpm package and a tar archive, each listed in `SHA256SUMS` and attested (SEC-084). | M11 | M, U |
+| REL-058 | Linux packages MUST install a desktop entry and an icon, and the deb and rpm packages MUST declare their runtime dependencies (KC-179). | M11 | M |
+| REL-059 | The Windows installer and the macOS app bundle MUST register the `firecraft://` link scheme and FireCraft's bundle file extension for the current user (KC-183). The portable archive registers nothing, and the app says how to open links without it. | M9 | M |
+| REL-060 | The deb and rpm packages MUST register the same link scheme and file extension through their desktop entry. The AppImage and the tar archive do not, and the app says so. | M11 | M |
 
 ## 5. Signing
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| REL-020 | The owner decides how Windows and macOS artifacts are signed (OD-3). Options MUST be recorded in a decision record before M7 starts, with their cost and what each requires of the owner. | M7 | R |
-| REL-021 | Signing credentials MUST be usable only by the `release` workflow on a protected tag, and MUST NOT be exportable from wherever they are held. | M7 | R |
-| REL-022 | Signed macOS artifacts MUST be notarized and stapled; signed Windows artifacts MUST carry a timestamp so that they stay valid after the certificate expires. | M7 | M |
+| REL-020 | The owner decides how Windows and macOS artifacts are signed (OD-3). Options MUST be recorded in a decision record before M13 starts, with their cost and what each requires of the owner. | M13 | R |
+| REL-021 | Signing credentials MUST be usable only by the `release` workflow on a protected tag, and MUST NOT be exportable from wherever they are held. | M13 | R |
+| REL-022 | Signed macOS artifacts MUST be notarized and stapled; signed Windows artifacts MUST carry a timestamp so that they stay valid after the certificate expires. | M13 | M |
 
 ## 6. The web deployment
 
+The owner placed the reference deployment on Firebase Hosting (OD-4). A Hosting site has host names
+of its own, which gives the app the origin of its own that its stored keys need. Hosting also has
+properties that the requirements below answer: one site answers at two host names, Google serves
+helper files on every site, and the host sees every visitor's address (KC-097 to KC-104).
+
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| REL-030 | The reference web deployment MUST be served from an origin that serves nothing else: a custom domain, or a hosting account used only for FireCraft (OD-4). A path under an origin shared with other sites MUST NOT be used, because every page on an origin can use the app's stored keys and data (T13 in [spec 003](003-security-privacy.md)). The deployment is published by the `release` workflow. | M1 | R |
+| REL-030 | The reference web deployment MUST be a Firebase Hosting site that serves the app and nothing else, in a Firebase project kept for FireCraft's own hosting (OD-4). A path under an origin shared with other content MUST NOT be used, because every page on an origin can use the app's stored keys and data (T13 in [spec 003](003-security-privacy.md)). The deployment is published by the `release` workflow. | M1 | R |
 | REL-031 | The deployment's origin MUST serve only the newest release, which shows its version. Earlier releases stay available as archives to download and self-host, not as pages on the same origin, so that an old version with a known flaw cannot act on current data. | M1 | W, M |
-| REL-032 | Where the host cannot send response headers, the security policy of SEC-070 MUST be declared in the page itself, and the limits of doing so MUST be stated in the security documentation. | M1 | W, R |
+| REL-032 | The reference deployment MUST send the policy of SEC-070 and its other security headers as response headers, set in a `firebase.json` kept in the repository (KC-098). For hosts that cannot send headers, the policy MUST also be declared in the page itself, and the limits of doing so MUST be stated in the security documentation. | M1 | W, R |
 | REL-033 | The web archive MUST be deployable to any static host. The user guide documents the required MIME types, recommended headers and how to verify the files (SEC-073). | M1 | M |
+| REL-034 | The reference deployment MUST have one canonical origin: the site's `web.app` host name, or a custom domain if the owner connects one. Opened at any other host name that serves the same files (KC-097), the app MUST NOT read or save local data and MUST send the user to the canonical origin. | M1 | W |
+| REL-035 | Deploys MUST run as an identity that can deploy this site and nothing else, without a long-lived key in the repository's secrets where the host allows it (KC-102). Web tests before a release MUST run on a preview channel, whose origin is separate from the live site's (KC-101). | M1 | R |
+| REL-036 | The app's site MUST NOT carry analytics, tracking or any other code that is not part of the release (SEC-071, PRD-005). | M1 | W, R |
+| REL-037 | Use of the hosted app MAY be measured only from the host's own request logs, which need no code in the page (KC-100). When the owner turns them on, the privacy statement (SEC-093) MUST say what is logged, including IP addresses, for how long, and who can read it. | M1 | R |
+| REL-038 | A project site that presents FireCraft, links to the downloads and to the web app, and carries the privacy statement SHOULD be published as a second Hosting site with an origin of its own, so that nothing on it can reach what the app stores. It MAY use Google Analytics, loaded only after the visitor agrees (KC-105, OD-11). | M2 | W, R |
+
+The project site is ordinary static HTML. The Rust-only rule of
+[ADR-0001](../decisions/0001-pure-rust-egui.md) concerns the app, not this site.
 
 ## 7. The release process
 
@@ -166,29 +255,30 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | --- | --- | --- | --- |
 | OA-1 | Turn on branch protection for `main` with required checks. Required approvals stay at zero until there is a second maintainer, because an author cannot approve their own pull request (QA-101) | SEC-087 | M0 |
 | OA-2 | Turn on secret scanning with push protection, private vulnerability reporting, and dependency alerts | SEC-086, SECURITY.md | Now |
-| OA-3 | Provide an origin of its own for the web build: a custom domain, or a GitHub organization used for nothing else, with Pages enabled (OD-4) | REL-030 | M1 |
+| OA-3 | Create the Firebase project and the Hosting site for the web build on a Google account the owner controls, and give the release workflow an identity that can deploy to it (OD-4, REL-035) | REL-030 | M1 |
 | OA-4 | Confirm the license (OD-1) and the name (OD-7) | ADR-0008, PRD-040 | Before outside contributions |
-| OA-5 | Decide on code signing and obtain what it needs (OD-3) | REL-020 | Before M7 |
-| OA-6 | Provide a dedicated Firebase test project for nightly live tests (OD-5) | QA-064 | After M2 |
-| OA-7 | Decide whether to register and verify an OAuth client for one-click sign-in (OD-2) | CON-082 | After 1.0 |
+| OA-5 | Decide on code signing and obtain what it needs (OD-3) | REL-020 | Before M13; sooner means signed pre-releases |
+| OA-6 | Provide a dedicated Firebase test project for nightly live tests (OD-5). Point-in-time history, Enterprise databases and Identity Platform tenants cannot be proven on the emulators alone | QA-064 | After M2; needed by M7 |
+| OA-7 | Register an OAuth client for one-click Google sign-in and take it through Google's verification, which can take months (OD-2, KC-006) | CON-082 | Start by M8; needed in M11 |
 | OA-8 | Add a code of conduct with a private contact route | Community health | Before outside contributions |
+| OA-9 | Say what "analytics" should cover (OD-11). If request logs for the hosted app or analytics on the project site are wanted, turn them on in the Firebase project | REL-037, REL-038 | M1 |
+| OA-10 | Say whether features that can send data to a destination the user chooses are wanted as drafted: the assistant, and network access from scripts (OD-12) | Specs 014, 016 | Before M9 |
+| OA-11 | Open publisher accounts for the Chrome Web Store, Microsoft Edge Add-ons and Firefox Browser Add-ons, so that the browser companion can be published | EXT-090 | M12 |
+| OA-12 | Find a fluent reviewer for each interface language catalog; a catalog without one ships labeled as machine-translated | UX-347 | M11 |
 
 ## 9. After 1.0
 
-Unscheduled, in the order currently proposed (OD-6). Each becomes a specification before it becomes
-code.
+Everything that one of the five compared tools offers is scheduled in a stage above. What none of
+them offers stays unscheduled, in the order currently proposed (OD-6). Each item becomes a
+specification before it becomes code.
 
-1. Firestore live updates (desktop) and polling refresh (web).
-2. Firestore index management, query explain and point-in-time views.
-3. Security Rules for Firestore, Storage and Realtime Database: view, edit, test.
-4. Google sign-in on desktop with a user-supplied OAuth client; one-click sign-in if OD-2 is accepted.
-5. Storage object versions, soft-delete restore and signed URLs.
-6. A local automation interface so that scripts and agents can use the command registry under the
-   same safety policy.
-7. User scripts over the command registry, in a sandbox with no network or file access of its own.
-8. Remote Config, Cloud Messaging test sends, Cloud Functions listing and logs.
-9. Firestore Enterprise pipelines and vector search.
-10. Linux packages; additional interface languages; data masking in transfers.
+1. Editing, testing and deploying Security Rules for Firestore and Cloud Storage.
+2. Remote Config, Cloud Messaging test sends, Cloud Functions listing and logs.
+3. Managed export and import between Firestore and Cloud Storage.
+4. Bucket configuration: lifecycle, cross-origin settings, retention.
+5. Right-to-left layout and further interface languages.
+6. What the compared tools add after the parity matrix was compiled and the owner leaves out of 1.0
+   (REL-009).
 
 ## 10. Risks to delivery
 
@@ -201,5 +291,17 @@ code.
 | Emulator and production differ | Tests pass, production fails | Live contract tests once a test project exists (QA-064) |
 | Unsigned pre-releases trigger operating-system warnings | Fewer people try early versions | Explain in release notes (REL-014); the web build needs no install |
 | A single maintainer | Reviews and releases stall, and no second person checks security-sensitive changes | Gates are automated where possible; independent automated review until a second maintainer exists (QA-101); an outside review before 1.0 (SEC-102); the specs let others contribute safely |
-| No origin of its own is available for the web build (OD-4) | No hosted web app | Every release still carries the web archive for self-hosting or local use; the hosted app waits for OA-3 |
+| The hosted app exceeds the no-cost plan's monthly transfer allowance (KC-103) | The host switches the site off until the next month | Long cache lifetimes for content-hashed files; the owner watches usage and decides whether to move to the paid plan; the desktop apps and the web archive are unaffected |
+| Full parity is a large scope: the union of five tools, one of them several years into development | 1.0 is far away | Each stage ends in a release that is useful on its own; the parity matrix shows progress row by row; the owner can set a row aside by a recorded decision |
+| Google's verification of the sign-in client takes months (KC-006) | One-click sign-in misses its stage | Start early (OA-7); sign-in with a client the user supplies needs no verification |
+| No suitable pure-Rust script interpreter exists, or it is too large for the web build | Scripting is delayed or limited on the web | Settled by knowledge check before M9 starts; the platform difference would be stated in the capability matrix |
+| The hosting platform changes what it serves on the app's origin (KC-099) | The app's content security policy admits code the project did not ship | The policy names the app's own files (SEC-070); the nightly web canary checks the response headers and the reserved paths |
 | The web key design does not work as designed (KC-084, KC-089, KC-091) | Saved data or saved credentials on the web are delayed | A prototype comes first in M1 (LQ-4 in spec 004); session-only credentials need none of it |
+
+## 11. Updates
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| REL-050 | The Help menu MUST offer **Check for updates**, which performs the release check of SEC-025 once, on request, even when the automatic check is off, and reports the result, including a failed check. It is the command `app.check_updates` (effect `local`, runs as a call; no request to a project). | M13 | U, UI |
+| REL-051 | An update notice MUST show the new version and its release notes from the release check's response (KC-180), rendered as inert text (SEC-030), and MUST open the release page in the system browser only when the user asks. | M13 | UI |
+| REL-052 | The update notice SHOULD offer to download the installer for the current platform and verify it against the release's checksum and provenance attestation before showing it in the file manager, once its download hosts are on the allow list (KC-180). FireCraft MUST NOT start the installer or replace itself (SEC-025); the download is the command `app.download_update` (effect `local`, runs as a job). | M13 | U, M |

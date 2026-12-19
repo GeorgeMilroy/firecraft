@@ -3,6 +3,6 @@
 # A requirement is "due" when its milestone is listed here as completed. This file is changed only
 # by the pull request that closes a milestone, after its exit criteria in 013-delivery.md hold.
 #
-# Milestones in order: M0, M1, M2, M3, M4, M5, M6, M7.
+# Milestones in order: M0, M1, M2, M3, M4, M5, M6, M7, M8, M9, M10, M11, M12, M13.
 
 completed = []

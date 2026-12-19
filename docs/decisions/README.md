@@ -6,7 +6,7 @@ built this way*.
 
 | # | Decision | Status |
 | --- | --- | --- |
-| [0001](0001-pure-rust-egui.md) | Pure Rust with egui for every platform | Proposed |
+| [0001](0001-pure-rust-egui.md) | Pure Rust with egui for every platform | Accepted |
 | [0002](0002-craft-anything-blueprint.md) | Follow Craft Anything's blueprint with independent code | Proposed |
 | [0003](0003-layered-workspace-command-registry.md) | Layered workspace with ports, adapters and one command registry | Proposed |
 | [0004](0004-rest-first-transport.md) | REST first; gRPC only where REST cannot do the job | Proposed |
@@ -14,6 +14,8 @@ built this way*.
 | [0006](0006-local-store.md) | redb on desktop, IndexedDB on the web, one storage port | Proposed |
 | [0007](0007-connection-methods.md) | Service account, `gcloud`, pasted token and emulator first; Google sign-in later | Proposed |
 | [0008](0008-license.md) | Dual license: MIT OR Apache-2.0 | Proposed |
+| [0009](0009-firebase-hosting-for-the-web-build.md) | Firebase Hosting for the reference web deployment | Accepted |
+| [0010](0010-embedded-interpreter-for-user-scripts.md) | An embedded interpreter, written in Rust, for user scripts | Proposed |
 
 ## Rules
 
@@ -21,6 +23,9 @@ built this way*.
   ([QA-022](../specs/012-quality-engineering.md)).
 - **Status** is *Proposed* until the project owner approves it, then *Accepted*. A decision is never
   edited to mean something else: it is *Superseded by* a later record, which says what changed.
+- Work may build on a *Proposed* record once the specifications that rest on it are Approved. The
+  record itself stays *Proposed* until the owner confirms it by name, so that it is always clear
+  which choices the owner has looked at.
 - A record is short. If it needs more than a page, the detail belongs in a specification.
 
 ## Template

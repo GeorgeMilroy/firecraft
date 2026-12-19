@@ -9,6 +9,11 @@ FireCraft's specifications cover what people already rely on, and to show where 
 differently. Product names are used only to identify the tools. Prices and features change; treat
 every cell as "as published on that date".
 
+This document is the overview. The row-by-row record of every capability, with the FireCraft
+requirement that delivers it and the stage it arrives in, is the [parity matrix](parity-matrix.md).
+The project owner has decided that FireCraft 1.0 offers everything these five tools offer between
+them, so the last column of each table below gives a stage, never "not planned".
+
 ## The tools
 
 | Tool | Form | Site |
@@ -26,14 +31,14 @@ is not proof that it is absent. "Planned" means the site says so.
 
 ### Services
 
-| | Firefoo | FirePilot | Firelize | Firexport | Fuego | FireCraft 1.0 |
+| | Firefoo | FirePilot | Firelize | Firexport | Fuego | FireCraft |
 | --- | --- | --- | --- | --- | --- | --- |
-| Cloud Firestore | Yes | Yes | Yes | Yes | Yes | **Yes** |
-| Authentication users | Yes | Yes | Yes | Yes | Yes | **Yes** |
-| Cloud Storage | — | Yes | — | — | Yes | **Yes** |
-| Realtime Database | — | — | — | — | Yes | **Yes** |
-| Local emulators | Yes | — | Yes | — | Yes | **Yes** |
-| Runs in a browser | — | — | — | Inside the console only | — | **Yes, standalone** |
+| Cloud Firestore | Yes | Yes | Yes | Yes | Yes | M2, M3 |
+| Authentication users | Yes | Yes | Yes | Yes | Yes | M4 |
+| Cloud Storage | — | Yes | — | — | Yes | M5 |
+| Realtime Database | — | — | — | — | Yes | M6 |
+| Local emulators | Yes | — | Yes | — | Yes | M1 |
+| Runs in a browser | — | — | — | Inside the console only | — | M0, standalone |
 
 ### Firestore
 
@@ -54,13 +59,16 @@ is not proof that it is absent. "Planned" means the site says so.
 | Bulk field changes | Yes | — | Yes | — | Yes | M3 |
 | Rename or move documents and collections | Yes | — | — | Yes | Yes | M3 |
 | Local backup | Yes | — | — | — | — | M3 |
-| Scripting | JavaScript | — | TypeScript | JavaScript | JavaScript in bulk jobs | Later |
-| Point-in-time recovery views | — | — | Yes | Yes | Yes | Later |
-| Index management or export | — | — | — | Export | Yes | Later |
-| Query explain | — | — | — | Yes | Yes | Later |
-| Pipeline queries (Enterprise edition) | — | — | — | Yes | Yes | Later |
-| Vector search | — | — | — | — | Yes | Later |
-| Live updates | — | — | — | — | Yes | Later (desktop) |
+| Scripting | JavaScript | — | TypeScript | JavaScript | JavaScript in jobs | M9 |
+| Document history and point-in-time reads | — | — | Yes | Yes | Yes | M7 |
+| Index management or export | — | — | — | Export | Yes | M7 |
+| Query explain | — | — | — | Yes | Yes | M7 |
+| Security Rules export | — | — | — | Yes | — | M7 |
+| Pipeline queries (Enterprise edition) | — | — | — | Yes | Yes | M8 |
+| Vector search | — | — | — | — | Yes | M8 |
+| Charts of results | — | — | — | Yes | In dashboards | M8 |
+| Schema analysis, type or code generation | Yes | — | — | — | Yes | M8 |
+| Live updates | — | — | — | — | Yes | M7 (live on desktop; by polling on the web) |
 
 ### Working safely
 
@@ -76,9 +84,10 @@ is not proof that it is absent. "Planned" means the site says so.
 
 | | Firefoo | FirePilot | Firelize | Firexport | Fuego | FireCraft |
 | --- | --- | --- | --- | --- | --- | --- |
-| Google sign-in | Yes | Not stated | — | Yes | Yes | Later |
-| Service account key | Yes | Not stated | Yes (only method) | — | Yes | M1 |
-| Existing `gcloud` credentials | — | Not stated | — | — | Yes | M1 |
+| Google sign-in | Yes | — | — | Yes | Yes | M11 |
+| Service account key | Yes | Yes | Yes (only method) | — | Yes | M1 |
+| Existing `gcloud` credentials | — | — | — | — | Yes | M1 |
+| An existing Firebase CLI sign-in | Yes | — | — | — | — | M1, if the CLI offers a documented way (CON-124); otherwise a pointer to `gcloud` |
 | Emulator | Yes | — | Yes | — | Yes | M1 |
 | How stored credentials are protected, as documented | Files in the home directory; encryption not mentioned | Not stated | Encrypted, using the OS keychain or data protection | Browser session storage | Encrypted since a recent version | OS keychain-held key encrypts everything ([ADR-0005](../decisions/0005-credential-and-data-protection.md)) |
 | Outbound traffic besides Google, as documented | Update and license checks | Not stated | License check | Usage analytics and cloud-saved settings | Not read | None by default; optional release check |
@@ -88,11 +97,15 @@ is not proof that it is absent. "Planned" means the site says so.
 | | Firefoo | FirePilot | Firelize | Firexport | Fuego | FireCraft |
 | --- | --- | --- | --- | --- | --- | --- |
 | Tabs | Yes | — | Yes | — | Yes | M2 |
-| Split views or several windows | Split | — | Windows | — | Windows | Splits M2; windows Later |
+| Split views or several windows | Split | — | Windows | — | Windows | Splits M2; windows M11 |
 | Command palette | Yes | Yes | — | — | Yes | M1 |
 | Keyboard-first operation | — | Yes | Browser-like shortcuts | — | — | M2 |
 | Light and dark themes | Dark | Both | — | Both | Themes | M0 |
-| Global search across services | — | — | — | — | Yes | Later |
+| Global search across services | — | — | — | — | Yes | M11 |
+| Dashboards | — | — | — | — | Yes | M11 |
+| An automation interface for other programs | — | — | — | — | Yes | M9 |
+| An AI assistant | — | — | — | Through the console's | Yes | M12, with a model the user chooses |
+| A browser extension | — | — | — | Is one | Yes | M12 |
 
 ### Price
 
@@ -134,10 +147,11 @@ having because they change how safe or pleasant the work is.
 | A license server, update pings, or analytics | No outbound traffic except to the user's own projects | Product principle 1 |
 | Closed source | Open source, public threat model, reproducible releases | Trust in a tool that holds production keys |
 | Desktop apps built on web technology, or a browser extension | One pure-Rust codebase for desktop and a standalone web app | [ADR-0001](../decisions/0001-pure-rust-egui.md) |
-| A bundled AI assistant that reads project data | Not included; a local automation interface is in the backlog | Data would leave the device |
-| Maps with online tiles, automatic image previews from URLs | Not included | SEC-031 |
-| Settings synchronized through the vendor's cloud | Settings export and import by file | Product principle 1 |
-| Scripts run in a bundled JavaScript runtime with full access | Deferred; when built, sandboxed and routed through the command registry | Safety policy must apply to scripts too |
+| An assistant wired to providers of the vendor's choosing | An assistant that works with a model endpoint the user configures, local first, and shows each send before it leaves | The user decides where data goes (OD-12) |
+| Maps with online tiles, automatic image previews from URLs | A map drawn from bundled outline data; previews of values and of files in the user's own buckets only | SEC-031 |
+| Settings synchronized through the vendor's cloud | Settings export and import by file, and sync to a bucket or collection in the user's own project | Product principle 1 |
+| Scripts run in a bundled JavaScript runtime with full network and file access | Scripts run in an embedded interpreter and act only through the command registry | Safety policy must apply to scripts too |
+| Updates that install themselves | The app checks when asked to and offers the new release; it never installs silently | The user stays in control of what runs |
 | Batch sizes assumed fixed at 500 writes | Batches sized by bytes against documented limits | [KC-031](knowledge-register.md) |
 
 ## Sources
@@ -146,8 +160,8 @@ All read on 2026-12-19.
 
 - Firefoo: home page, pricing, and documentation pages on getting started, adding a project,
   security, views, JavaScript queries and the authentication tool.
-- FirePilot: home page and privacy page. Its frequently-asked-questions answers did not load, so how
-  it connects and stores credentials is recorded as "not stated".
+- FirePilot: home page, including its frequently-asked-questions answers, privacy page, its public
+  product listing and its public release list. It publishes no documentation or changelog.
 - Firelize: home page, pricing, and documentation pages on adding a project, the interface, security
   and queries.
 - Firexport: home page, privacy policy and changelog.

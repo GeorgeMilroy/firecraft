@@ -2,16 +2,17 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
 
 FireCraft is a free, open-source desktop and web application for administering Firebase projects.
 It replaces slow, click-heavy work in the Firebase console, and the paid desktop tools that fill
-that gap, with one fast, safe and good-looking interface whose data and credentials never leave the
-user's device.
+that gap, with one fast, safe and good-looking interface whose credentials never leave the
+user's device and whose data goes nowhere but the user's own Google projects, unless the user sends it to a
+destination they set up themselves (principle 1).
 
 This document states what FireCraft is for, who it serves, what is in and out of scope, and the
 product-level requirements every other specification inherits.
@@ -33,7 +34,7 @@ records what five of them offer. The gaps FireCraft closes:
 | Gap in the field | FireCraft's answer |
 | --- | --- |
 | The capable tools are paid, by subscription, seat or project count | Free, with nothing gated |
-| Each covers a different subset of services | Firestore, Authentication, Storage and Realtime Database in one tool at 1.0 |
+| Each covers a different subset of services and features | Firestore, Authentication, Storage and Realtime Database in one tool, with everything the five tools offer between them by 1.0 |
 | None offers the same app on desktop and in the browser | One codebase: Windows, macOS and web |
 | Credential handling varies and is often undocumented; some send usage data to third parties | Keychain-backed vault, encrypted local store, no telemetry, a public threat model |
 | Safety features are uneven: undo, read-only and production warnings rarely come together | Safety rails are built into the command layer, so every feature inherits them |
@@ -45,6 +46,8 @@ These rank above any single feature. When two requirements conflict, the earlier
 
 1. **Private and local.** No FireCraft server exists. Nothing about the user, their projects or
    their usage is sent anywhere except the Google endpoints needed to carry out what they asked.
+   A feature that can send data anywhere else exists only where the user set that destination up
+   themselves, and it shows what leaves, and where, in the forms that [spec 002](002-architecture.md#6-the-engine-commands-events-jobs) defines for the `external` effect. This is the default assumed under OD-12, which awaits the owner's answer.
 2. **Safe by default.** The easy path cannot silently damage production. Destructive power is
    present but deliberate.
 3. **Honest.** The interface says what really happened: partial results, unsupported cases, costs
@@ -69,11 +72,14 @@ These rank above any single feature. When two requirements conflict, the earlier
 
 ### Goals for 1.0
 
-- Cover the everyday administration of **Cloud Firestore, Firebase Authentication, Cloud Storage for
+- Offer **everything the five compared tools offer between them**, as listed row by row in the
+  [parity matrix](../research/parity-matrix.md), delivered in stages that each end in a release.
+- Cover the administration of **Cloud Firestore, Firebase Authentication, Cloud Storage for
   Firebase and Realtime Database**.
 - Connect with a **service account key**, an existing **`gcloud` sign-in** (desktop), a
   **temporary access token**, or the **Firebase Local Emulator Suite**.
-- Ship for **Windows, macOS and the web** from one Rust codebase.
+- Sign in with **Google** as well, from M11.
+- Ship for **Windows, macOS and the web** from one Rust codebase, and for **Linux** from M11.
 - Meet the security, accessibility, performance and quality bars set in specs 002, 003, 006 and 012.
 
 ### Non-goals
@@ -81,21 +87,21 @@ These rank above any single feature. When two requirements conflict, the earlier
 | Not doing | Why |
 | --- | --- |
 | A hosted service, accounts, sync or collaboration through a FireCraft server | Breaks principle 1 |
-| Telemetry, analytics or automatic crash reporting | Breaks principle 1 |
+| Telemetry, analytics or automatic crash reporting in the app | Breaks principle 1. The separate project site may count its own visitors (REL-038) |
 | Paid features, license keys or usage limits | Breaks principle 7 |
 | Replacing the Firebase console for project setup, billing, IAM or product configuration | Rare tasks the console already does well |
 | Firestore in Datastore mode | A different data model and API |
 | Acting as an end-user client that is subject to Security Rules | FireCraft is an admin tool; rule-simulation features are separate and explicit |
 | Maps with third-party tiles, link previews, or anything that fetches third-party content automatically | Breaks principle 1; see [SEC-031](003-security-privacy.md) |
-| A built-in AI assistant | Would send project data to a third party. A local automation interface is in the backlog instead |
+| An assistant that sends project data anywhere the user did not choose, or without showing what is sent | Breaks principle 1. The assistant of [spec 016](016-assistant.md) works with a model the user configures, local first |
+| License keys, device limits, seat management | Nothing is licensed, so there is nothing to manage |
 
 ### After 1.0 (backlog, unscheduled)
 
-Real-time listeners for Firestore, point-in-time recovery views, index and Security Rules
-management, query explain, Firestore Enterprise pipelines and vector search, one-click Google
-sign-in, user scripts, a local automation (MCP) server, Remote Config, Cloud Messaging, Cloud
-Functions, Linux packages, additional languages, data masking during transfer. See
-[Delivery](013-delivery.md).
+What none of the five compared tools offers stays unscheduled: editing, testing and deploying
+Security Rules for Firestore and Cloud Storage, Remote Config, Cloud Messaging test sends, Cloud
+Functions listing and logs, managed export and import to Cloud Storage, and bucket configuration.
+See [Delivery](013-delivery.md).
 
 ## 6. Scope by milestone
 
@@ -108,10 +114,16 @@ Functions, Linux packages, additional languages, data masking during transfer. S
 | M4 | Authentication | Find, create, edit, disable, delete, import and export users |
 | M5 | Cloud Storage | Browse, upload, download, preview and manage files and metadata |
 | M6 | Realtime Database | Browse large trees, edit, query, import, export and watch live changes |
-| M7 | 1.0 hardening | Accessibility and security audits, performance budgets met, signed installers, user guide |
+| M7 | Firestore operations | Live updates, document history and restore, index management and review, query explain, Security Rules viewing and export, creating and cloning databases |
+| M8 | Firestore Enterprise and analysis | Pipeline queries, vector search, charts, schema tools, type and code generation, a map of GeoPoints, comparing documents, image previews |
+| M9 | Scripting and automation | Scripts in JavaScript and TypeScript, scripts inside jobs, saved jobs, an automation interface for other programs |
+| M10 | Service depth | Tenants, second factors, password hashes and tokens for Authentication; versions, signed URLs and media previews for Storage; rules and reading as a user for Realtime Database; masking of personal data |
+| M11 | Workspace and reach | Google sign-in, several windows, global search, bookmarks, dashboards, settings sync to the user's own project, Linux, more languages |
+| M12 | Assistant and browser companion | An assistant that works with a model the user chooses; a browser extension that works beside the app |
+| M13 | 1.0 hardening | Accessibility and security audits, performance budgets met, signed installers, user guide, full parity confirmed |
 
-Each of M1 to M6 ends in a public pre-release (0.x). Detailed exit criteria are in
-[Delivery](013-delivery.md).
+M1 ends in a preview for testers. Each of M2 to M12 ends in a public pre-release (0.x), and M13 in
+1.0. Detailed exit criteria are in [Delivery](013-delivery.md).
 
 ## 7. Platforms
 
@@ -121,7 +133,9 @@ Each of M1 to M6 ends in a public pre-release (0.x). Detailed exit criteria are 
 | 1 | macOS 13 and later, Apple silicon and Intel (universal binary) | Built, tested and released on every version |
 | 1 | Web: current and previous major versions of Chrome, Edge, Firefox and Safari, with WebGPU or WebGL2 | Built, smoke-tested and deployed on every version |
 | 2 | Windows 11 on ARM64 | Built on every version; tested before each minor release |
-| 3 | Linux x64 and ARM64 | Expected to build because the stack supports it; packaged after 1.0 |
+| 2, then 1 from M11 | Linux x64 | Built and tested in continuous integration from M0, so that it never falls behind; packaged, tested and released on every version from M11 (PRD-060) |
+| 2 from M11 | Linux ARM64 | Built on every version and tested before each minor release from M11 (PRD-060) |
+| 3 | macOS 11 and 12 | The build is set to start there where the toolchain allows (PRD-062); not tested, and listed as untested |
 
 The web build is a static site with no server-side code. Anyone may host their own copy.
 
@@ -135,22 +149,23 @@ The web build is a static site with no server-side code. Anyone may host their o
 | PRD-004 | FireCraft MUST work without any server operated by the project. It MUST NOT contact any host other than those on the egress allow list in [SEC-020](003-security-privacy.md). | M0 | U, E, R |
 | PRD-005 | FireCraft MUST NOT collect or transmit telemetry, analytics, usage statistics or crash reports. | M0 | U, R |
 | PRD-006 | FireCraft MUST NOT require the user to create an account with the project or sign in to anything other than their own Google Cloud credentials. | M0 | R |
-| PRD-007 | Everything FireCraft saves MUST be stored on the user's device, and the user MUST be able to export it, import it and erase all of it from within the app. | M1 | E |
+| PRD-007 | Everything FireCraft saves MUST be stored on the user's device, apart from a settings sync file the user chooses to keep in their own project (LOC-052), and the user MUST be able to export it, import it and erase all of it from within the app. | M1 | E |
 | PRD-008 | The interface MUST offer light and dark themes and follow the operating system or browser preference by default. | M0 | UI |
 | PRD-009 | The interface MUST remain fully usable at every window width from 360 to 3840 logical points and at interface scales from 80% to 200%. | M0 | UI |
 | PRD-010 | Every action MUST be reachable and operable by keyboard alone. | M0 | UI |
-| PRD-011 | The interface MUST meet the accessibility requirements in [spec 006](006-app-shell-design-system.md#9-accessibility), which target WCAG 2.2 level AA where its criteria apply to a native or canvas application. | M7 | UI, M |
+| PRD-011 | The interface MUST meet the accessibility requirements in [spec 006](006-app-shell-design-system.md#9-accessibility), which target WCAG 2.2 level AA where its criteria apply to a native or canvas application. | M13 | UI, M |
 | PRD-012 | The user MUST be able to work with several connections at once, including several projects, several credentials and a mix of real projects and emulators. | M1 | E |
 | PRD-013 | Every operation that changes remote data MUST pass through the safety policy in [spec 003, section 7](003-security-privacy.md#7-protecting-the-users-data-from-mistakes): read-only connections, production confirmation and the activity log. | M2 | U, E |
 | PRD-014 | The interface MUST NOT present partial, skipped, unsupported or failed work as success. Counts of what succeeded, failed and was skipped MUST be shown for every multi-item operation. | M2 | U, UI |
 | PRD-015 | Before an operation that will read or write more than a configurable number of items (default 1,000) or more than a configurable volume of data, FireCraft MUST show the expected size and ask to continue. | M2 | UI, E |
 | PRD-016 | FireCraft MUST show a running **session cost meter** per connection: what it has issued in the units each service is billed by (reads, writes and deletes for Firestore; bytes downloaded for Realtime Database; requests and bytes transferred for Storage). A session runs from the start of the app, or the loading of the page, until it closes, and the user can reset the meter at any time. The meter counts what FireCraft caused. It is not a bill, and it marks figures that are estimates. | M2 | U, UI |
 | PRD-017 | With no network connection, the desktop app MUST start, and the web app MUST keep working once loaded, letting the user see and manage local data (connections, saved queries, settings, activity log). Remote operations MUST then fail with a message that names the cause. | M1 | E |
-| PRD-018 | All user-facing text MUST go through the translation layer. English is the only language required for 1.0. | M0 | U |
-| PRD-019 | FireCraft MUST meet the performance budgets in [ARC-060 to ARC-066](002-architecture.md#10-performance-budgets). | M7 | B |
+| PRD-018 | All user-facing text MUST go through the translation layer. English is required from M0; the ten languages of UX-347 are required from M11 (spec 006). | M0 | U |
+| PRD-019 | FireCraft MUST meet the performance budgets in [ARC-060 to ARC-066](002-architecture.md#10-performance-budgets). | M13 | B |
 | PRD-020 | Every command (ARC-030) MUST be available headlessly through the command-line interface. | M1 | U, E |
-| PRD-021 | A user guide covering installation, connecting, each service and the safety features MUST ship with 1.0, in the repository and reachable from the app's Help menu without requiring a network connection for the core pages. | M7 | M |
+| PRD-021 | A user guide covering installation, connecting, each service and the safety features MUST ship with 1.0, in the repository and reachable from the app's Help menu without requiring a network connection for the core pages. | M13 | M |
 | PRD-022 | Destructive and bulk operations MUST offer a preview of what will change before they run. | M3 | UI, E |
+| PRD-023 | By 1.0 FireCraft MUST offer every capability listed in the [parity matrix](../research/parity-matrix.md), in the same form or in the different form the matrix records, except rows the owner has set aside by a recorded decision. | M13 | R |
 
 ### Name and identity
 
@@ -160,6 +175,16 @@ The web build is a static site with no server-side code. Anyone may host their o
 | PRD-041 | The name, icon and interface MUST NOT use Google's or Firebase's logos or suggest endorsement. "Firebase" and product names appear only as plain text describing the services supported. Every About screen and the README MUST carry the trademark notice. | M0 | R |
 | PRD-042 | Feature names MUST be FireCraft's own plain descriptions. They MUST NOT reuse another product's coined or trademarked feature names. | M0 | R |
 | PRD-043 | FireCraft MUST NOT present itself as part of, or affiliated with, the ArtCraft "Craft" application family. Its icon and visual identity MUST be original. | M0 | R |
+| PRD-060 | From M11 Linux MUST be a supported platform: x64 built, tested and released on every version, and ARM64 built on every version and tested before each minor release, with the minimum distribution baseline stated (KC-179). | M11 | E, M |
+| PRD-061 | The download page and the user guide MUST state the system requirements of each platform: operating-system versions, architectures, graphics support, memory and disk space, measured on a release build. | M13 | M, R |
+| PRD-062 | The macOS build SHOULD set its minimum system version to macOS 11, where the toolchain and the dependencies allow (KC-200), so that the app also starts on macOS 11 and 12. Continuous integration does not test those versions, and the download page MUST list them as untested. | M1 | R, M |
+| PRD-050 | Every tab MUST show what its own requests have cost in the meter's units (PRD-016), beside the connection's session totals. | M2 | UI |
+| PRD-051 | FireCraft MUST keep a **usage history** in the local store: daily counts per connection, database and service, kept for 30 days by default and clearable, viewable for today, yesterday, the last 7 days and the last 30 days. | M2 | U, UI |
+| PRD-052 | The usage history MUST break counts down by collection or path and by source: interactive action, job, script and automation. | M2 | U, UI |
+| PRD-053 | Each counter MUST have a short explanation of what it counts and what it cannot see, such as use of the same project by the Firebase console or other clients. | M2 | UI |
+| PRD-054 | On an Enterprise database the meter SHOULD show read units where the API reports them (KC-134), and otherwise an estimate marked `~`. | M8 | C, UI |
+| PRD-055 | The user MUST be able to hide the meter from the status bar; the usage history stays reachable from the menu and the command palette. | M2 | UI |
+| PRD-056 | For Realtime Database the meter MUST count bytes uploaded as well as bytes downloaded. | M6 | U |
 
 ## 9. How success is judged
 
@@ -176,4 +201,4 @@ There is no telemetry, so success is judged by things that can be checked direct
 | # | Question | Needed by |
 | --- | --- | --- |
 | PQ-1 | Is "FireCraft" clear to use as a name (OD-7)? A trademark search is the owner's call. | M0 |
-| PQ-2 | Which post-1.0 service comes first (OD-6)? | M7 |
+| PQ-2 | Which post-1.0 service comes first (OD-6)? | M13 |

@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
@@ -83,6 +83,7 @@ Changes are reviewed one at a time but they land together. This gate looks sidew
 | QA-036 | `cargo xtask specs` MUST check the specifications themselves: unique and well-formed requirement IDs, a milestone and a Verify code on every requirement, working links between documents, and that every cited requirement, register entry and decision record exists. | M0 | U |
 | QA-037 | Which milestones are completed MUST be recorded in `docs/specs/milestones.toml`, changed only by the pull request that closes a milestone. The tools take "due" and "completed" from that file and from nowhere else. | M0 | U |
 | QA-038 | A requirement verified by review (R) or by manual script (M) MUST have a dated evidence record at `docs/evidence/<requirement ID>/<date>.md`, stating the version or commit examined, the method, the result and who carried it out. `cargo xtask trace` takes the newest record as the requirement's result. | M0 | U |
+| QA-039 | `cargo xtask parity` MUST check the [parity matrix](../research/parity-matrix.md): every row cites requirements that exist or carries a recorded owner decision, and no cited requirement is left at `Later`. It reports, for each stage, how many rows are verified. Continuous integration runs it with the specification checks (QA-036). | M0 | U |
 
 ## 7. Gate 4: security review
 
@@ -142,7 +143,7 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 | QA-061 | Property tests MUST cover at least, each from the milestone in which its subject is due: the encryption envelope, path parsing and formatting, and retry and backoff bounds (M1); Typed JSON round trips (JOB-040) and query validation against documented limits (M2); and batch sizing (JOB-031, M3). | M1 | P |
 | QA-062 | The serialized form of every request and file format MUST be pinned by golden files. A change to a golden file is called out in the pull request. | M2 | U |
 | QA-063 | Every client method MUST have a contract test covering success, pagination and each mapped error category: against the emulator for what the emulator can produce, and against the test kit's recorded responses (QA-057) for what it cannot, such as permission, quota and disabled-API errors. | M2 | C |
-| QA-064 | Once the owner provides a dedicated test project (OD-5), the contract tests MUST also run nightly against it, on `main` only, with credentials that never reach code from a fork. Until then, known differences between emulator and production are tracked in the knowledge register as risks. | Later | C |
+| QA-064 | Once the owner provides a dedicated test project (OD-5), the contract tests MUST also run nightly against it, on `main` only, with credentials that never reach code from a fork. Until then, known differences between emulator and production are tracked in the knowledge register as risks. | M7 | C |
 | QA-065 | Every screen and component state MUST have an interface test and image snapshots in both themes at the four widths of UX-046, at the default density. The component gallery (UX-082) covers both densities. A snapshot may change only with before-and-after images in the pull request. | M0 | UI |
 | QA-066 | Accessibility MUST be tested automatically on every screen: the tree walk of UX-120, the contrast test of UX-064, and a keyboard traversal that reaches every control and can leave every overlay. | M0 | UI |
 | QA-067 | Benchmarks for ARC-060 to ARC-067 MUST run on `main` on a fixed class of runner, and before each release on the reference machines. Exceeding a budget fails the run. A regression of more than 10% against the recorded baseline that stays within its budget raises a warning, which is answered in an issue. | M2 | B |
@@ -151,7 +152,7 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 | QA-070 | A test that fails and then passes without a change is a defect. It MUST be quarantined within one working day in a visible list with an issue, and fixed or removed within 14 days. Checks MUST NOT be retried automatically to hide it. | M0 | R |
 | QA-071 | Test data MUST be synthetic: generated names, `example.com` addresses, keys created when the test runs (SEC-086). Real data and real credentials never enter the repository or continuous integration logs. | M0 | R, U |
 | QA-072 | A test MUST NOT be deleted, skipped, ignored or weakened to make a check pass. Removing a test is its own pull request that names the test and the reason. | M0 | R |
-| QA-073 | Commands and code samples in the documentation MUST be executed by tests, and links checked. | M7 | U |
+| QA-073 | Commands and code samples in the documentation MUST be executed by tests, and links checked. | M13 | U |
 
 ## 10. Continuous integration
 
@@ -165,7 +166,7 @@ only by the test-kit feature (QA-057); the packaged release artifacts are checke
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | QA-090 | The workflows above MUST exist and their `pr` checks MUST be required for merging. A check whose subject does not exist yet reports "not run" and does not fail. | M0 | R |
-| QA-091 | Pull-request checks MUST run on Windows and macOS and build for WebAssembly. Linux MAY be used as an additional fast lane. | M0 | U |
+| QA-091 | Pull-request checks MUST run on Windows and macOS and build for WebAssembly. Linux x64 MUST also be built and tested in continuous integration from M0, as section 7 of spec 001 commits. | M0 | U |
 | QA-092 | Required pull-request checks SHOULD finish within 20 minutes at the median. A sustained overrun is treated as a defect in the pipeline. | M1 | R |
 | QA-093 | `cargo xtask ci` MUST run the same required checks locally, so that a contributor can know the outcome before pushing. | M0 | U |
 | QA-094 | Workflows MUST follow SEC-083. A change to a workflow MUST be its own pull request and receive a deep security review (SEC-101). The pull requests that first create the workflows are merged before any check can be required; that exception is used once and recorded in them. | M0 | R |
@@ -186,7 +187,7 @@ A change is **done** when all of these are true:
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | QA-100 | A pull request MUST meet the definition of done above before it is merged. | M0 | R |
-| QA-101 | Every pull request MUST be reviewed before it is merged by a reviewer independent of its author: a person, or an automated reviewer, that took no part in writing the change. The findings, and how each was resolved, are recorded in the pull request. A change to a specification or decision record MUST also be approved by the project owner. While the project has one maintainer, that maintainer's own changes are reviewed by an independent automated review, and this limit is stated among the remaining risks of [spec 003](003-security-privacy.md#13-risks-that-remain). | M0 | R |
+| QA-101 | Every pull request MUST be reviewed before it is merged by a reviewer independent of its author: a person, or an automated reviewer, that took no part in writing the change. The findings, and how each was resolved, are recorded in the pull request. A change to a specification or decision record MUST also be approved by the project owner, with one delegation while OD-8 and OD-10 stand: the refinement of a stage's own requirements (REL-006) is approved by the independent review and reported to the owner with the stage's result (REL-007). A change that weakens a principle of spec 001 or a control of spec 003, that takes an open owner decision, or that changes a decision record always waits for the owner. While the project has one maintainer, that maintainer's own changes are reviewed by an independent automated review, and this limit is stated among the remaining risks of [spec 003](003-security-privacy.md#13-risks-that-remain). | M0 | R |
 | QA-102 | Pull requests MUST be squash-merged. The title follows Conventional Commits and becomes the commit message. | M0 | U |
 | QA-103 | A change the user can notice MUST add an entry to `CHANGELOG.md`. | M0 | R |
 | QA-104 | Commits and pull requests MUST NOT contain generated attribution trailers. Authorship is the committer's. | M0 | R |
@@ -196,7 +197,7 @@ A change is **done** when all of these are true:
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | QA-110 | A release MUST NOT be published unless: the trace matrix is complete for its milestone; all `main` and `nightly` checks are green; the pre-release security review (QA-044) is recorded with no open high or critical finding; the manual release checklist (REL-042) has been run on every tier-1 platform; and the performance budgets due by that milestone hold. | M1 | M, R |
-| QA-111 | From 1.0, a release MUST additionally have signed artifacts (SEC-085), the screen-reader script (UX-131), and the third-party license bundle. | M7 | M |
+| QA-111 | From 1.0, a release MUST additionally have signed artifacts (SEC-085), the screen-reader script (UX-131), and the third-party license bundle. | M13 | M |
 | QA-112 | A release found to be harmful MUST be withdrawn: marked as such on the release page, replaced on the web deployment by the last good release, and followed by an advisory when the cause is a vulnerability. | M1 | R |
 
 ## 13. Open questions

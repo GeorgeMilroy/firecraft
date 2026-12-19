@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
@@ -39,7 +39,10 @@ tool with production keys should be able to check how it works.
 | T10 | The OAuth redirect on the loopback interface is intercepted by another local program | PKCE, state, single use, loopback-only binding (SEC-012) |
 | T11 | The user thinks they are in the emulator but are in production, or the reverse | Hosts fixed per connection, persistent environment marking (SEC-051, SEC-054) |
 | T12 | Someone uses an unlocked, unattended machine | Optional passphrase lock with idle timeout (SEC-004) |
-| T13 | Other content served from the same web origin, including an older FireCraft release, uses the app's stored keys and data | A dedicated origin that serves only the current release (REL-030, REL-031); no saved credentials when the app is not at the root of its origin (SEC-079) |
+| T13 | Other content served from the same web origin, including an older FireCraft release or the helper pages a hosting platform serves on every site (KC-099), uses the app's stored keys and data | A dedicated origin that serves only the current release (REL-030, REL-031); a policy that admits the app's own script files and no others (SEC-070); no saved credentials when the app is not at the root of its origin (SEC-079) |
+| T14 | A script, a link, a shared file or a program using the automation interface makes the app do something the user did not intend | All of them reach remote data only through registered commands, so the safety policy of section 7 applies; opening a file or a link never runs anything by itself ([spec 014](014-scripting-automation.md), [spec 006](006-app-shell-design-system.md)) |
+| T15 | Data read from a project carries hidden instructions that steer the assistant | The assistant can act only through registered commands, its writes are off by default and each one is confirmed by the user, and no tool it has can send data anywhere ([spec 016](016-assistant.md)) |
+| T16 | Data leaves through a destination the user configured: an assistant's model provider, a host a script was allowed to reach, a settings sync target | Each destination is added by the user and named in the interface; what is sent is shown before it leaves; credentials are never among it (SEC-065, OD-12) |
 
 **Out of scope:** an attacker who already runs code as the user's operating-system account, or who
 controls the operating system or browser. Such an attacker can use the keychain as the user and
@@ -85,19 +88,20 @@ only under a passphrase.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| SEC-001 | Secrets (service account private keys, refresh tokens, client secrets) MUST be persisted only encrypted: under the device-bound key on desktop, and on the web only under a key derived from the user's passphrase (SEC-078). They MUST NOT appear in plain form on disk, in settings exports, logs, diagnostics, error messages, URLs, window titles or the clipboard. The interface offers no way to view or copy a stored secret. | M1 | U, E, R |
+| SEC-001 | Secrets (service account private keys, refresh tokens, client secrets, model API keys, the masking key and the automation token) MUST be persisted only encrypted: under the device-bound key on desktop, and on the web only under a key derived from the user's passphrase (SEC-078). They MUST NOT appear in plain form on disk, in settings exports, logs, diagnostics, error messages, URLs, window titles or the clipboard. The interface offers no way to view or copy a stored secret, with one exception: the automation token, which the user must hand to a client, is shown once, when it is generated or regenerated (SCR-124), and copied only by an explicit action that offers to clear the clipboard afterwards (SEC-033). | M1 | U, E, R |
 | SEC-002 | On desktop the device-bound key MUST be generated from the OS random source on first run and stored only in the OS keychain (Windows Credential Manager, macOS Keychain) under the application identifier. | M1 | U, M |
 | SEC-003 | On the web, application code MUST NOT hold the bytes of any key it stores or reuses. Data keys are generated inside WebCrypto as keys that script cannot read, and a service account private key is imported as such a signing key, after which the app discards every copy of the key material it held. This rests on KC-084 and KC-091, which MUST be proven by a web test before the web vault is built. | M1 | W, R |
-| SEC-004 | On desktop the user MUST be able to set a passphrase that additionally wraps the device-bound key using Argon2id (at least 64 MiB memory, 3 passes). With a passphrase set, the app asks for it at start and locks after a configurable idle time (default 15 minutes). The idle lock applies on the web as well wherever a passphrase is set (SEC-078). | M7 | U, UI |
+| SEC-004 | On desktop the user MUST be able to set a passphrase that additionally wraps the device-bound key using Argon2id (at least 64 MiB memory, 3 passes). With a passphrase set, the app asks for it at start and locks after a configurable idle time (default 15 minutes). The idle lock applies on the web as well wherever a passphrase is set (SEC-078). | M13 | U, UI |
 | SEC-005 | Secrets in memory MUST be held in types that erase themselves when dropped and that cannot be formatted, logged or serialized. Access tokens are cached in memory only and never persisted. | M1 | U |
 | SEC-006 | After importing a service account key file, FireCraft MUST NOT keep a reference to the file or read it again, and MUST tell the user the file is no longer needed. It MUST NOT delete or modify the user's file. | M1 | U, UI |
 | SEC-007 | Removing a connection MUST delete its credential at once. **Erase all data** MUST delete the device-bound key on desktop, which makes any remaining ciphertext unreadable, and the whole database with its keys on the web. | M1 | E |
 | SEC-008 | Tokens SHOULD be requested with the narrowest scopes that cover the services a connection uses. A read-only connection MUST request read-only scopes wherever the API offers them. With a `gcloud` sign-in or a pasted token, the scopes are those the user's credential already has (KC-095): read-only is then enforced by the engine alone, and the connection says so. | M1 | U, C |
 | SEC-009 | For each connection the interface MUST show the credential type, the principal (service account or user email), when it was added and last used, and how to revoke it at Google. | M1 | UI |
 | SEC-010 | FireCraft MUST NOT copy credentials belonging to the `gcloud` CLI into its own storage. It obtains tokens from `gcloud` when needed and holds them in memory only. | M1 | U, R |
-| SEC-011 | FireCraft MUST NOT run any external program, with two exceptions. The first is `gcloud`, from a location the user has confirmed, with a fixed set of constant arguments that contain no text supplied by the user or by remote data, its output treated as a secret. It is run without a shell where its entry point is an executable; on Windows, where the entry point is a batch file (KC-088), it is run through the command interpreter, which the constant arguments make safe. The second is the operating system's opener, for a link or file the user explicitly asks to open (SEC-032, ST-057). | M1 | U, R |
-| SEC-012 | A loopback OAuth redirect listener (Later) MUST bind only to the loopback address on an ephemeral port, use PKCE (S256) and a random `state`, accept one request, time out after five minutes and close immediately afterwards. | Later | U |
+| SEC-011 | FireCraft MUST NOT run any external program, with three exceptions. The first is `gcloud`, and the second the Firebase CLI where CON-124 allows it (KC-170, KC-171), each from a location the user has confirmed, with a fixed set of constant arguments that contain no text supplied by the user or by remote data, its output treated as a secret. Each is run without a shell where its entry point is an executable; on Windows, where the entry point is a batch file (KC-088), it is run through the command interpreter, which the constant arguments make safe. The third is the operating system's opener, for a link or file the user explicitly asks to open (SEC-032, ST-057). | M1 | U, R |
+| SEC-012 | A loopback OAuth redirect listener MUST bind only to the loopback address on an ephemeral port, use PKCE (S256) and a random `state`, accept one request, time out after five minutes and close immediately afterwards. | M11 | U |
 | SEC-013 | FireCraft MUST warn, when a service account key is added, that such keys are long-lived and powerful, and recommend a least-privilege role and, where available, the `gcloud` method or a temporary access token (CON-026) instead. | M1 | UI |
+| SEC-114 | On Linux the device-bound key MUST be held in the Secret Service of the user's session (KC-178). Where none is available, FireCraft MUST say so and keep credentials for the session only, until the desktop passphrase of SEC-004 exists (M13); from then on it MUST also offer to save them under that passphrase. | M11 | U, M |
 
 ## 6. Network, content and logs
 
@@ -110,7 +114,7 @@ only under a passphrase.
 | SEC-022 | Plain HTTP MUST be used only for loopback addresses and, on desktop, for emulator hosts the user has added explicitly, each of which shows a persistent "not encrypted" marker. | M1 | U, UI |
 | SEC-023 | Redirects MUST NOT be followed to a host outside the allow list, and credentials MUST NOT be sent to a redirect target on a different host. | M0 | U |
 | SEC-024 | Access tokens MUST be sent only in the `Authorization` header, never in a URL. | M1 | U, C |
-| SEC-025 | Checking for a new release MUST be off until the user turns it on. When on, it is one request to the release API carrying no identifier. FireCraft never downloads or installs an update by itself; it shows the release page. | M7 | U, UI |
+| SEC-025 | Checking for a new release MUST be off until the user turns it on. When on, it is one request to the release API carrying no identifier. The user can also run the check once on request (REL-050). FireCraft never installs an update by itself; it shows the release page. | M13 | U, UI |
 | SEC-026 | Requests MUST identify the client only as `FireCraft/<version>`. No device, installation or user identifier is ever generated or sent. | M0 | U |
 | SEC-027 | Each connection MUST have a **resource set**: the Realtime Database instance hosts and the bucket names that discovery returned for its project, or that the user added and confirmed (CON-042). The `HttpClient` MUST refuse a request made with a connection's credential to an instance or bucket outside that set, so that one project's token and data cannot reach another project's database or bucket by mistake or by a crafted name. | M2 | U |
 
@@ -126,20 +130,38 @@ only under a passphrase.
 | `*.firebaseio.com`, `*.firebasedatabase.app` | Realtime Database instances in a connection's resource set (SEC-027) |
 | `storage.googleapis.com` | Cloud Storage objects in buckets of a connection's resource set (SEC-027) |
 | `firebasestorage.googleapis.com` | Listing buckets linked to Firebase |
-| Loopback (`127.0.0.1`, `::1`, `localhost`) | Local emulators; the OAuth redirect (Later) |
+| Loopback (`127.0.0.1`, `::1`, `localhost`) | Local emulators; the OAuth redirect (M11) |
 | Emulator hosts added by the user | Emulators on another machine (desktop only, CON-035) |
 | `api.github.com` | Release check, only if the user enabled it (desktop) |
 
 Adding a host to this list is a specification change that requires a deep security review.
+
+**Hosts planned for later stages.** The capabilities below need hosts that are not on the list. A
+row here is a plan, not a permission: a host joins the list above only through the deep security
+review held when its stage is refined (REL-006), and until then the `HttpClient` refuses it. If a
+review turns a host down, the capability that needs it goes to the owner under PRD-023. For hosts
+that the user adds while the app runs (emulator hosts, the origins a script may reach, model
+endpoints) the review approves the kind of host and the controls that bound it, not each host.
+
+| Host | Used for | Stage |
+| --- | --- | --- |
+| `firebaserules.googleapis.com` | Reading Firestore Security Rules and rulesets (FS-270 to FS-273, KC-127) | M7 |
+| `serviceusage.googleapis.com` | Turning on the Firestore API for a project when the user asks (FS-268, KC-125) | M7 |
+| The source of Firestore query insights, once KC-119 names it | Exporting query insights (FS-247) | M7 |
+| The MongoDB-compatible endpoint of a connection's own Enterprise database (KC-126) | Reading such a database over the MongoDB protocol, desktop only (FS-269) | M8 |
+| HTTPS origins the user approved for one library script | HTTP requests from that script, never carrying a FireCraft credential (SCR-092, OD-12) | M9 |
+| `iamcredentials.googleapis.com` | Signing custom tokens and signed URLs as a service account the user names (AU-218, ST-215, KC-154, KC-161) | M10 |
+| Model endpoints the user added | The assistant's requests only (AST-100, OD-12) | M12 |
+| `github.com`, for the release files of FireCraft's own repository only, and the content host those downloads redirect to (KC-180) | Downloading an update the user asked for, verified before it is shown (REL-052). The redirect is followed only from that path to that host (SEC-023) | M13 |
 
 ### Content from remote data
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | SEC-030 | Data read from a project MUST be displayed as inert text or as a decoded image. FireCraft MUST NOT interpret it as markup, script or a command. | M2 | U, UI |
-| SEC-031 | FireCraft MUST NOT fetch any URL found in data. This rules out image previews from URL fields, user avatars, link previews, map tiles and web fonts. A URL found in data can only be opened in the system browser, under SEC-032. | M2 | U, R |
+| SEC-031 | FireCraft MUST NOT fetch any URL found in data. This rules out image previews from URL fields, user avatars, link previews, map tiles and web fonts. A URL found in data can only be opened in the system browser, under SEC-032. Reading an object of the connection's own resource set (SEC-027) that a `gs://` URI or a Firebase Storage download URL in the data names is not fetching that URL: FireCraft reads the object through the Storage API with the connection's credential, only when the user asks (FS-299). | M2 | U, R |
 | SEC-032 | Opening a link found in data MUST require a confirmation that shows the full URL, MUST allow only `http` and `https`, and MUST open it in the system browser. | M2 | U, UI |
-| SEC-033 | FireCraft MUST read the clipboard only when the user pastes, and write to it only when the user copies, or accepts FireCraft's offer to clear a secret they pasted (CON-010). | M0 | R |
+| SEC-033 | FireCraft MUST read the clipboard only when the user pastes, and write to it only when the user copies, or accepts FireCraft's offer to clear a secret they pasted (CON-010) or a credential they copied (AU-221). | M0 | R |
 
 ### Logs and diagnostics
 
@@ -159,15 +181,20 @@ These rules are the **safety policy**. The engine applies them to every command 
 | --- | --- | --- | --- |
 | SEC-050 | A connection can be marked **read-only**. The engine MUST then reject every `write` and `destructive` command before any request is sent. The interface shows a lock and disables, rather than hides, the affected actions, with the reason on hover or focus. | M1 | U, E, UI |
 | SEC-051 | Every connection MUST carry an **environment tag**: Production, Staging, Development or Local. A real project that reaches the app without a tag, for example through a settings import, is treated as Production. An emulator is always Local. The tag is shown persistently wherever that connection's data is visible, by text and icon as well as color. | M1 | UI |
-| SEC-052 | On a Production connection: a `destructive` invocation on a single item MUST require an explicit confirmation that names the item; a `destructive` invocation on more than one item, or on anything with nested data, MUST require the user to type the project ID; and a `write` invocation touching more than a configurable number of items (default 25) MUST require an explicit confirmation that states the count. A count that is not known is treated as above every threshold. These confirmations cannot be switched off or remembered. On other connections every `destructive` invocation requires an explicit confirmation. A step that already shows the item and exactly what will be removed, such as the difference shown before an edit is saved, counts as the single-item confirmation. | M2 | U, E, UI |
+| SEC-052 | On a Production connection: a `destructive` invocation on a single item MUST require an explicit confirmation that names the item; a `destructive` invocation on more than one item, or on anything with nested data, MUST require the user to type the project ID; and a `write` invocation touching more than a configurable number of items (default 25) MUST require an explicit confirmation that states the count. A count that is not known is treated as above every threshold. These confirmations cannot be switched off, skipped or remembered. On other connections every `destructive` invocation requires an explicit confirmation, except where the user turned on the skip of SEC-113 on a Local or Development connection. A step that already shows the item and exactly what will be removed, such as the difference shown before an edit is saved, counts as the single-item confirmation. | M2 | U, E, UI |
 | SEC-053 | Before any command writes or deletes more than a configurable number of items (default 1,000, lower on Production per SEC-052), FireCraft MUST show how many items are affected and a sample of the change. | M3 | UI, E |
 | SEC-054 | A connection's hosts are fixed when it is created. An emulator connection MUST be unable to send a request to a Google host, and a real connection MUST be unable to send one to an emulator. | M1 | U |
 | SEC-055 | Every `write` and `destructive` command MUST be recorded in the local activity log before its first request and completed afterwards with the outcome, as specified in [Data jobs](011-data-jobs.md). | M2 | U, E |
 | SEC-056 | Undo MUST NOT overwrite a change made after the logged write, unless the user decides so for that item after seeing both versions. Where the service offers a server-side precondition, undo MUST use it. Where it offers none, undo MUST re-read the item immediately before writing and compare it with the logged state, and the interface MUST say that this check leaves a short window in which a concurrent change could be lost. | M2 | C, E |
 | SEC-057 | Editing a single item MUST by default be conditional on the item not having changed since it was read, by the same means as SEC-056. If it has changed, the user sees both versions and chooses. | M2 | C, UI |
 | SEC-058 | Recursive deletion, overwrite on import and deletion of enabled user accounts MUST be chosen explicitly for each operation. None may be a default. | M3 | U, UI |
-| SEC-059 | The CLI MUST enforce the same policy. Commands that would need a confirmation in the interface require an explicit flag carrying the same information (for example the project ID), and fail without it. | M2 | E |
+| SEC-059 | The CLI MUST enforce the same policy. Commands that would need a confirmation in the interface require an explicit flag carrying the same information (for example the project ID), and fail without it. The automation interface MUST NOT accept a confirmation from its client; the user confirms in the app, and without the app the call is refused (SCR-123). | M2 | E |
 | SEC-060 | Emulator-only operations that wipe data (KC-021) MUST NOT be reachable as user commands. | M1 | U |
+| SEC-110 | The user MUST be able to mark one resource of a connection read-only: a Firestore database, a Realtime Database instance or a bucket. The engine MUST then reject `write` and `destructive` commands on that resource as SEC-050 does for a connection, and the lock is shown wherever the resource appears. | M2 | U, E, UI |
+| SEC-111 | The user MUST be able to mark path prefixes of a resource read-only: a Firestore collection or document path, a Realtime Database path or a Storage prefix. The engine MUST reject any `write` or `destructive` invocation that would touch an item at or below such a prefix, including a recursive operation started above it. | M6 | U, E |
+| SEC-112 | A typed confirmation (SEC-052) MUST put focus in its input, show as the user types whether each character matches by a mark that does not rely on colour alone, enable its confirm button only on an exact match, and accept the confirm shortcut once enabled. | M2 | UI |
+| SEC-113 | The user MAY turn on, for a connection tagged Local or Development, a setting that lets a held modifier skip the single-item confirmation of an action. It MUST be off by default, MUST NOT be offered for Staging or Production connections or for typed confirmations, and the change is still logged (SEC-055). | M2 | U, UI |
+| SEC-116 | A command that hands the user a credential for someone else to use (a download token, a custom token, an ID token, an action link or a signed URL, each from the stage of its feature) MUST declare at least the strongest effect that the credential allows its holder: `write` when the holder can act as a user, `read` when the holder can only read. It MUST be refused on a read-only connection when its effect is `write`, MUST require on a Production connection a confirmation that states what the holder will be able to do and until when, MUST NOT store or log the credential or any part of it, and MUST be `interactive_only` (ARC-039), so that no script, automation client or assistant can obtain one (ST-025, AU-221 to AU-223, ST-216). | M5 | U, E |
 
 ## 8. Input handling
 
@@ -177,7 +204,8 @@ These rules are the **safety policy**. The engine applies them to every command 
 | SEC-062 | CSV export MUST by default neutralize values that a spreadsheet would treat as a formula (those starting with `=`, `+`, `-`, `@`, tab or carriage return). The option is labeled as changing the data, and the lossless formats are offered alongside. | M3 | U |
 | SEC-063 | Reading an archive MUST reject entries with absolute paths or parent-directory components and MUST enforce limits on total uncompressed size and compression ratio. | M3 | U, P |
 | SEC-064 | A remote name used as a local file name (for example a Storage object name) MUST be sanitized against path traversal, reserved device names and over-long paths. An existing local file is never overwritten without confirmation. | M5 | U |
-| SEC-065 | Exported settings and connection lists MUST NOT contain credentials. Importing one validates its schema and version before anything is applied. | M1 | U |
+| SEC-065 | Exported settings and connection lists MUST NOT contain credentials. Importing one, or opening a FireCraft file (UX-342), validates its schema and version before anything is applied, and MUST show for the user to confirm item by item: every connection it would add; every change to a connection's hosts, environment tag, resource set (SEC-027) or read-only state; every read-only mark on a resource or path it would remove (SEC-110, SEC-111); every model endpoint or script origin it would add; and every setting it would make less safe or less private (the thresholds of PRD-015, SEC-052 and SEC-053, the skip of SEC-113, the release check of SEC-025, retention periods). A library script that an imported or synced file adds or changes MUST be listed in the same way, never brings origin approvals with it (SCR-092), and MUST NOT run from a schedule or as a job's transform until the user has opened and confirmed its new content. | M1 | U |
+| SEC-115 | A settings file read from a sync target (LOC-052) MUST be treated as untrusted input like an imported file (SEC-061), and every change that SEC-065 lists MUST be shown and confirmed item by item before it is applied, whatever conflict strategy the user chose (LOC-055). A scheduled sync (LOC-056) MUST NOT apply such a change unattended; it waits for the user. | M11 | U, UI |
 
 ## 9. The web build
 
@@ -186,9 +214,9 @@ designed so that a careful user or organization can host it themselves and check
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| SEC-070 | The web build MUST declare a Content Security Policy that allows scripts only from its own origin (and the loader by its hash, if the loader is inline), allows WebAssembly to be compiled (KC-094), allows connections only to its own origin, the fixed hosts of the egress allow list and loopback addresses, and allows no frames, plugins, form submissions or other sources. Because the policy is fixed when the app is built, hosts added later cannot be reached from the web build. | M0 | W |
+| SEC-070 | The web build MUST declare a Content Security Policy that allows scripts only from its own origin and the build tool's inline loader by its hash (KC-203), allows WebAssembly to be compiled (KC-094), allows connections only to its own origin (the WebAssembly module is itself fetched as a connection), the fixed hosts of the egress allow list and loopback addresses, and allows no frames, plugins, form submissions or other sources. The policy MUST be generated by the build, because the loader's hash and the file names change with every build. Because the policy is fixed when the app is built, hosts added later cannot be reached from the web build. Where the host serves files of its own on the app's origin, as the reference deployment's does (KC-099), the policy sent by that deployment MUST admit the app's script files one by one, by exact URL, instead of the whole origin, if every supported browser allows it (KC-107). | M0 | W |
 | SEC-071 | The web build MUST load nothing from another origin: no third-party scripts, fonts, analytics or CDNs. | M0 | W, R |
-| SEC-072 | Script and WebAssembly files MUST have content-hashed names and integrity attributes. | M0 | W |
+| SEC-072 | Script and WebAssembly files MUST have names that contain a hash of the bytes actually served, and integrity attributes wherever the browser honors them. Because the build tool hashes a file before it is optimized, and browsers ignore the integrity attribute on a WebAssembly preload (KC-203), `cargo xtask wasm` MUST recompute the names and hashes from the final files and fail the build if a name, an integrity value or the loader hash in the policy does not match. | M0 | W |
 | SEC-073 | The web app MUST show the origin it was served from and its build hash, labeled as information that an altered copy could falsify. Verification happens outside the page: each release publishes the hashes of its web files, and the user guide explains how to self-host from an archive that was verified first. | M1 | UI, M |
 | SEC-074 | On first use, and whenever a credential is added, the web app MUST state plainly that the desktop app or a self-hosted copy is the safer choice for production credentials. | M1 | UI |
 | SEC-075 | The web app MUST refuse to run when it is embedded in a frame of a different origin. This MUST be enforced in code as well as by policy, because a policy declared inside the page cannot restrict framing (KC-094, REL-032). | M0 | W |
@@ -202,31 +230,32 @@ designed so that a careful user or organization can host it themselves and check
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | SEC-080 | Continuous integration MUST run `cargo deny check` (advisories, licenses, bans, sources) on every pull request and `cargo audit` daily on `main`. A known vulnerability with a fix available blocks merging. | M0 | U |
-| SEC-081 | `Cargo.lock` MUST be committed and every build MUST use it unchanged. Dependency updates arrive as reviewed pull requests and are never merged automatically. | M0 | U, R |
+| SEC-081 | `Cargo.lock` MUST be committed and every build MUST use it unchanged. Dependency updates arrive as reviewed pull requests and are never merged automatically. Build tools that the lockfile does not cover (Trunk, the `wasm-bindgen` command and `wasm-opt`) MUST be installed at pinned versions with verified checksums before the build, which MUST NOT let a tool download another (KC-203). | M0 | U, R |
 | SEC-082 | A pull request that adds a dependency MUST state why it is needed, its license, its maintenance state, and whether it runs code at build time. Default features are disabled unless needed. | M0 | R |
 | SEC-083 | Workflow actions MUST be pinned by commit hash. Each job declares the minimum `permissions`. No secret is available to code from a fork. `pull_request_target` MUST NOT be combined with checking out the pull request's code. | M0 | U, R |
 | SEC-084 | Release artifacts MUST be built only by continuous integration from a tagged commit on `main`, and published with SHA-256 checksums, build provenance attestations and a software bill of materials. | M1 | U, M |
-| SEC-085 | From 1.0, Windows artifacts MUST be Authenticode-signed and macOS artifacts MUST be signed with a Developer ID and notarized. Signing keys are held outside the repository. | M7 | M |
+| SEC-085 | From 1.0, Windows artifacts MUST be Authenticode-signed and macOS artifacts MUST be signed with a Developer ID and notarized. Signing keys are held outside the repository. | M13 | M |
 | SEC-086 | Secret scanning with push protection MUST be enabled on the repository, and `cargo xtask secrets` MUST check every commit. Test keys are generated when tests run and are never committed. | M0 | U |
 | SEC-087 | `main` MUST be protected: changes arrive by pull request, required checks pass, force-pushes are refused. | M0 | R |
 | SEC-088 | Static analysis MUST run on every pull request: Clippy with warnings denied, and a code-scanning analyzer for Rust. | M0 | U |
+| SEC-089 | A release artifact MUST NOT contain a path of the machine that built it. Builds remap source and registry paths, and a check MUST fail the build if a home-directory path is found in a binary or WebAssembly file (KC-204). | M0 | U |
 
 ## 11. Privacy
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | SEC-090 | The end-to-end suite MUST fail if any outbound request goes to a host outside the allow list or carries an identifier not required by the API. It reads the egress record that test builds write for every request (QA-057). | M1 | E |
-| SEC-091 | Remote data MUST NOT be persisted locally except: in the record families that the inventory of [spec 004](004-local-data.md#2-what-is-stored-and-what-is-not) marks as holding it (undo snapshots, which are encrypted, time-limited and can be turned off; and the identifiers, names and literal values in saved queries, history, known names, the activity log and job reports); in files the user explicitly exports or downloads; and, on desktop, in a temporary copy made when the user explicitly opens a file in another application, which is removed on exit and at the next start. Query results, documents, user records and file contents are otherwise held in memory only. | M2 | U, R |
+| SEC-091 | Remote data MUST NOT be persisted locally except: in the record families that the inventory of [spec 004](004-local-data.md#2-what-is-stored-and-what-is-not) marks as holding it (undo snapshots, which are encrypted, time-limited and can be turned off; and the identifiers, names and literal values in saved queries, history, known names, the activity log and job reports); assistant conversations and the assistant's request log, which are encrypted, time-limited and can be turned off (AST-090, AST-091); in files the user explicitly exports or downloads; and, on desktop, in a temporary copy made when the user explicitly opens a file in another application, which is removed on exit and at the next start. Query results, documents, user records and file contents are otherwise held in memory only. | M2 | U, R |
 | SEC-092 | **Erase all data** MUST remove the store, its keys and the logs in one confirmed action. A test MUST show that nothing readable remains: on desktop, that the device-bound key and the store files are gone; on the web, that the database and its keys are deleted. The user guide states that a browser may keep deleted bytes on disk until it compacts its storage. | M1 | E |
-| SEC-093 | The app and the repository MUST carry a short privacy statement listing exactly what leaves the device, to which hosts, and when. | M1 | R |
+| SEC-093 | The app and the repository MUST carry a short privacy statement listing exactly what leaves the device, to which hosts, and when. It MUST also say what the host of the reference web deployment records about visitors, as every web host does (KC-100). From M12 it MUST describe what the assistant can send, to which endpoint and when (AST-026), and state that the browser companion sends nothing (EXT-004). | M1 | R |
 
 ## 12. Process
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | SEC-100 | This threat model MUST be reviewed whenever a trust boundary, a credential type or an allow-listed host changes, and before every minor release. | M1 | R |
-| SEC-101 | A **deep security review** MUST be carried out for any change that touches `auth`, the vault, the store's encryption, the `HttpClient` adapters, a parser of external input, the update check, or a workflow that builds or releases. Its outcome is recorded in the pull request. | M0 | R |
-| SEC-102 | Before 1.0 the project SHOULD obtain a review of the credential and storage design by someone who did not write it. | M7 | R |
+| SEC-101 | A **deep security review** MUST be carried out for any change that touches `auth`, the vault, the store's encryption, the `HttpClient` and `LocalListener` adapters, a parser of external input, the update check, the script interpreter and the script API's boundary with the engine, the automation interface, the handling of links and FireCraft files, settings sync, the assistant's requests to model endpoints, the browser companion and its native messaging host, or a workflow that builds or releases. Its outcome is recorded in the pull request. | M0 | R |
+| SEC-102 | Before 1.0 the project SHOULD obtain a review of the credential and storage design by someone who did not write it. | M13 | R |
 | SEC-103 | Vulnerabilities MUST be handled as described in [SECURITY.md](../../SECURITY.md): private report, fix, advisory, patched release. | M0 | R |
 
 ## 13. Risks that remain
@@ -237,6 +266,16 @@ Stated so that nobody assumes more protection than exists.
   raises the cost; it does not remove the risk.
 - **A compromised web host** can serve altered code to everyone who visits it. Self-hosting and
   published hashes let a user avoid this; they do not protect a user who does not check.
+- **The reference web deployment's host serves files of its own on the app's origin.** Firebase
+  Hosting answers under a reserved path on every site with Google's scripts and sign-in helper
+  pages, and offers no way to turn them off (KC-099). The app never loads them, and its policy is
+  written to refuse them (SEC-070), but a flaw in one of those pages would be a flaw on the app's
+  origin. Google already holds the data of every project the app connects to, so this adds a way
+  in for others, not a new party to trust. A self-hosted copy on a plain static host does not have
+  this property.
+- **Whoever hosts the web build sees who loads it.** A web host receives the address of every
+  visitor. The app sends it nothing else, and the privacy statement says what the reference host
+  keeps (SEC-093).
 - **On the web, saved data without a passphrase is only as protected as the browser profile.** The
   keys are in the same profile as the data, and a script on the same origin can use them even
   though it cannot read them. This is why credentials are never saved on the web without a

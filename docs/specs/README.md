@@ -4,30 +4,40 @@ These documents are the source of truth for what FireCraft does. Code implements
 written here; it does not introduce behavior on its own. When code and spec disagree, one of them
 has a bug, and the pull request that fixes it says which.
 
-**Spec set version:** 0.1 (draft for owner review) · **Last updated:** 2026-12-19
+**Spec set version:** 0.2 · **Last updated:** 2026-12-19
+
+Version 0.1 went to the project owner for review. Version 0.2 records the owner's decisions of
+2026-12-19 (see [Decisions taken](#decisions-taken-by-the-project-owner)) and what follows from
+them: Firebase Hosting for the web build, and a staged plan that ends in full parity with the five
+tools of the [parity matrix](../research/parity-matrix.md).
 
 ## Index
 
 | # | Specification | Covers | Status |
 | --- | --- | --- | --- |
-| 001 | [Product](001-product.md) | Vision, principles, users, scope, platforms | Draft |
-| 002 | [Architecture](002-architecture.md) | Stack, workspace layering, engine and commands, platform seams, budgets | Draft |
-| 003 | [Security and privacy](003-security-privacy.md) | Threat model, controls, supply chain | Draft |
-| 004 | [Local data](004-local-data.md) | What is stored on the device, how it is encrypted, kept and removed | Draft |
-| 005 | [Connections](005-connections.md) | Credentials, tokens, project and emulator discovery | Draft |
-| 006 | [App shell and design system](006-app-shell-design-system.md) | Layout, navigation, themes, tokens, components, responsiveness, accessibility | Draft |
-| 007 | [Cloud Firestore](007-firestore.md) | Browsing, querying, editing | Draft |
-| 008 | [Authentication](008-authentication.md) | User management | Draft |
-| 009 | [Cloud Storage](009-storage.md) | Buckets, files, metadata | Draft |
-| 010 | [Realtime Database](010-realtime-database.md) | Tree browsing, editing, live updates | Draft |
-| 011 | [Data jobs](011-data-jobs.md) | Import, export, transfer, bulk changes, backups, activity log and undo | Draft |
-| 012 | [Quality engineering](012-quality-engineering.md) | Gates, test strategy, CI, definition of done | Draft |
-| 013 | [Delivery](013-delivery.md) | Milestones, release engineering, owner actions | Draft |
+| 001 | [Product](001-product.md) | Vision, principles, users, scope, platforms | Approved |
+| 002 | [Architecture](002-architecture.md) | Stack, workspace layering, engine and commands, platform seams, budgets | Approved |
+| 003 | [Security and privacy](003-security-privacy.md) | Threat model, controls, supply chain | Approved |
+| 004 | [Local data](004-local-data.md) | What is stored on the device, how it is encrypted, kept and removed | Approved |
+| 005 | [Connections](005-connections.md) | Credentials, tokens, project and emulator discovery | Approved |
+| 006 | [App shell and design system](006-app-shell-design-system.md) | Layout, navigation, themes, tokens, components, responsiveness, accessibility | Approved |
+| 007 | [Cloud Firestore](007-firestore.md) | Browsing, querying, editing, indexes, history, pipelines | Approved |
+| 008 | [Authentication](008-authentication.md) | User management | Approved |
+| 009 | [Cloud Storage](009-storage.md) | Buckets, files, metadata | Approved |
+| 010 | [Realtime Database](010-realtime-database.md) | Tree browsing, editing, live updates | Approved |
+| 011 | [Data jobs](011-data-jobs.md) | Import, export, transfer, bulk changes, backups, activity log and undo | Approved |
+| 012 | [Quality engineering](012-quality-engineering.md) | Gates, test strategy, CI, definition of done | Approved |
+| 013 | [Delivery](013-delivery.md) | Stages, release engineering, hosting, owner actions | Approved |
+| 014 | [Scripting and automation](014-scripting-automation.md) | User scripts, scripts in jobs, saved jobs, the automation interface | Outline |
+| 015 | [Dashboards](015-dashboards.md) | Charts, widgets, dashboards | Outline |
+| 016 | [Assistant](016-assistant.md) | An assistant that works with a model the user chooses | Outline |
+| 017 | [Browser companion](017-browser-companion.md) | A browser extension that works beside the app | Outline |
 
 Supporting material:
 
 - [Decision records](../decisions/README.md): why the significant choices were made.
 - [Competitive analysis](../research/competitive-analysis.md): what existing tools offer and what FireCraft takes from the field.
+- [Parity matrix](../research/parity-matrix.md): every capability of the five tools, the requirement that delivers it and the stage it arrives in.
 - [Knowledge register](../research/knowledge-register.md): every external fact the specs rely on, with its source and verification status.
 
 ## How to read a requirement
@@ -40,8 +50,9 @@ Supporting material:
   in place, marked *Withdrawn* with the reason.
 - **Statement.** One testable sentence. MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in
   [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174).
-- **Milestone.** When it is due: `M0`…`M7`, or `Later` (after 1.0, unscheduled). Milestones are
-  defined in [Delivery](013-delivery.md).
+- **Milestone.** When it is due: `M0`…`M13`, or `Later` (after 1.0, unscheduled). Milestones, also
+  called stages, are defined in [Delivery](013-delivery.md). Nothing that a tool in the parity
+  matrix offers is left at `Later` (QA-039).
 - **Verify.** How it is proven, using the codes below. Every requirement names at least one.
 
 | Code | Method |
@@ -73,6 +84,10 @@ Supporting material:
 | JOB | Data jobs, activity log, undo | 011 |
 | QA | Quality engineering | 012 |
 | REL | Delivery and release | 013 |
+| SCR | Scripting and automation | 014 |
+| DSH | Dashboards and charts | 015 |
+| AST | Assistant | 016 |
+| EXT | Browser companion | 017 |
 | KC | Knowledge-register entry (not a requirement) | research |
 | ADR | Decision record (not a requirement) | decisions |
 
@@ -81,12 +96,20 @@ Supporting material:
 | Status | Meaning |
 | --- | --- |
 | Draft | Being written or awaiting review. Not yet a basis for implementation. |
-| Approved | Reviewed and accepted by the project owner. Implementation may start. |
+| Outline | Holds one requirement for each capability a user would name, for a stage that has not started. It is refined and reviewed as the first task of that stage ([REL-006](013-delivery.md)), and then becomes Approved. |
+| Approved | Accepted by the project owner as the basis for implementation. |
 | Implemented | Every requirement due so far is implemented and verified. |
 
-A spec moves from *Draft* to *Approved* only by a pull request that the project owner approves. Each
-requirement additionally carries its own state in the traceability matrix generated by
-`cargo xtask trace` (see [QA-030](012-quality-engineering.md)).
+A spec becomes *Approved* by the project owner's decision, given in a pull request review or
+recorded under [Decisions taken](#decisions-taken-by-the-project-owner). On 2026-12-19 the owner
+answered the decisions that spec set 0.1 put to them and directed that the product be built in
+stages; specs 001 to 013 are Approved on that basis, including the requirements version 0.2 adds for
+parity, which the owner asked for. Within an Approved spec, requirements due in M7 to M12 are still
+outlines and go through REL-006 like the Outline specs. Under OD-8 and OD-10 that refinement is
+approved by the independent review and reported to the owner with the stage's result, and the owner
+can reverse any of it ([QA-101](012-quality-engineering.md)). Each requirement additionally carries its
+own state in the traceability matrix generated by `cargo xtask trace` (see
+[QA-030](012-quality-engineering.md)).
 
 ## Changing a specification
 
@@ -107,28 +130,40 @@ Small clarifications that change no behavior may ride with the code pull request
 | Vault | The component that keeps credentials. On desktop they are stored encrypted under a key held in the operating-system keychain. On the web they are kept for the session, or saved under the user's passphrase |
 | Store | The local database of everything else FireCraft saves on the device |
 | Command | A registered, named operation with typed parameters that the GUI, the CLI and automation all invoke the same way |
-| Effect | What a command does to the outside world: `local`, `read`, `write` or `destructive`, as defined in [Architecture](002-architecture.md#6-the-engine-commands-events-jobs) |
+| Effect | What a command does to the outside world: `local`, `read`, `write`, `destructive` or `external`, as defined in [Architecture](002-architecture.md#6-the-engine-commands-events-jobs) |
 | Job | A long-running, cancellable command that reports progress and can resume |
 | Activity log | The local record of every change FireCraft made, with what is needed to undo it |
 | Environment tag | A label on a connection: Production, Staging, Development or Local |
 | Typed JSON | FireCraft's lossless JSON encoding of Firestore values, defined in [Data jobs](011-data-jobs.md) |
-| Desktop | The native Windows and macOS apps |
+| Stage | A milestone: a set of requirements that ends in a release, checked by its gates before the next one starts |
+| Parity matrix | The list of every capability the five compared tools offer, each with the requirement that delivers it in FireCraft and its stage |
+| Desktop | The native Windows and macOS apps, and from M11 the Linux app |
 | Web | The browser build: the same app compiled to WebAssembly and served as static files |
+
+## Decisions taken by the project owner
+
+| # | Decision | Taken | Recorded in |
+| --- | --- | --- | --- |
+| [ADR-0001](../decisions/0001-pure-rust-egui.md) | egui on all three platforms | 2026-12-19 | The decision record |
+| OD-4 | The web build is hosted on Firebase Hosting | 2026-12-19 | [Delivery, section 6](013-delivery.md#6-the-web-deployment) |
+| OD-8 | FireCraft is released in stages. The gates of a stage are run and recorded when its work is done, and the next stage then starts without a further go-ahead | 2026-12-19 | [REL-006, REL-007](013-delivery.md) |
+| OD-9 | 1.0 is the release with full parity: everything the five compared tools offer between them | 2026-12-19 | [PRD-023](001-product.md), [REL-008](013-delivery.md), the [parity matrix](../research/parity-matrix.md) |
+| OD-10 | With one maintainer, review is carried out by independent automated reviewers | 2026-12-19 | [QA-101](012-quality-engineering.md) |
 
 ## Open decisions for the project owner
 
-These are choices only the owner can make. Each has a recommended default that the specs currently
-assume, so none of them blocks review.
+These are choices only the owner can make. Each has a default that the specs currently assume, so
+none of them blocks the work in progress.
 
 | # | Decision | Default assumed | Where |
 | --- | --- | --- | --- |
 | OD-1 | License | MIT OR Apache-2.0 | [ADR-0008](../decisions/0008-license.md) |
-| OD-2 | "Sign in with Google" using a FireCraft-owned OAuth client, which needs a Google Cloud project and Google's app verification | Not in 1.0; service account, `gcloud` and emulator connections ship first | [ADR-0007](../decisions/0007-connection-methods.md) |
-| OD-3 | Code signing: an Apple Developer ID (macOS notarization) and a Windows signing certificate | Unsigned pre-releases; signing required before 1.0 | [REL-020](013-delivery.md) |
-| OD-4 | Where the web build is hosted. It needs an origin of its own: a custom domain, or a GitHub organization used for nothing else | None until provided; every release carries the web build as an archive meanwhile | [REL-030](013-delivery.md) |
+| OD-2 | "Sign in with Google" in one click needs an OAuth client that the owner registers and Google verifies, which can take months. Full parity includes it | Sign-in with a client the user supplies ships in M11 regardless; one-click sign-in ships when the owner's client is verified | [ADR-0007](../decisions/0007-connection-methods.md), OA-7 |
+| OD-3 | Code signing: an Apple Developer ID (macOS notarization) and a Windows signing certificate | Unsigned pre-releases; signing required for 1.0 | [REL-020](013-delivery.md) |
 | OD-5 | A dedicated Firebase test project for nightly live-API contract tests | None until provided; emulator-only testing meanwhile | [QA-064](012-quality-engineering.md) |
-| OD-6 | Order of post-1.0 services (Security Rules and indexes, Remote Config, Cloud Messaging, Cloud Functions) | As listed in the delivery backlog | [Delivery](013-delivery.md) |
+| OD-6 | Order of what comes after 1.0 | As listed in the delivery backlog | [Delivery](013-delivery.md) |
 | OD-7 | Product name and icon: confirm "FireCraft" is clear to use | "FireCraft" | [PRD-040](001-product.md) |
-| OD-8 | Shape of the early releases: whether M1 is published at all, and whether the first public release should be a read-only Firestore explorer that ships before editing | M1 is a tagged preview for testers; M2 is the first public pre-release and includes editing | [Delivery](013-delivery.md) |
-| OD-9 | Whether 1.0 waits for all four services, or ships after Authentication with Cloud Storage and Realtime Database following in 1.x | All four services in 1.0 | [Product](001-product.md) |
-| OD-10 | Whether independent automated review may stand in for a second human reviewer while the project has one maintainer | Yes, with the limit stated openly | [QA-101](012-quality-engineering.md) |
+| OD-11 | What "analytics" covers. The owner asked for the web build to be hosted "with analytics". Google Analytics inside the app would put third-party code on the origin that holds users' credentials and would end the promise that the app sends nothing about its users anywhere (KC-105, KC-106) | The app carries no analytics. Use of the hosted app can be counted from the host's request logs, with no code in the page. A separate project site, on an origin of its own, may use Google Analytics with consent | [REL-036 to REL-038](013-delivery.md) |
+| OD-12 | Whether features that can send data to a destination the user chooses are wanted as drafted. Some of the compared tools offer an AI assistant and let scripts make network requests; both conflict with "nothing leaves the device except to the user's own Google projects" | Built in the form that keeps the user in control: a model endpoint the user configures, local first; every send shown before it leaves; network access from a script only to hosts the user approved for that script | Specs [014](014-scripting-automation.md) and [016](016-assistant.md) |
+| OD-13 | Whether FireCraft may renew a user's Application Default Credentials file by itself, without running `gcloud`. Doing so reuses `gcloud`'s own OAuth client, which ADR-0007 rejected. One compared tool reads such files | No: FireCraft runs `gcloud` for user credentials, and imports a service account key that the environment variable names | [CON-025](005-connections.md) |
+| OD-14 | Whether the local automation server may announce itself on the local network so that other programs find it. One compared tool offers this | Not offered: FireCraft contacts no host the user did not choose, and shows the server's address in Settings instead | [SCR-132](014-scripting-automation.md) |

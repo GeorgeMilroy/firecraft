@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| Status | Draft |
-| Version | 0.1 |
+| Status | Approved |
+| Version | 0.2 |
 | Last updated | 2026-12-19 |
 
 ## 1. Purpose
@@ -53,7 +53,7 @@ without being cramped, and unmistakably fast.
 
 | Region | Holds |
 | --- | --- |
-| **Top bar** | App menu, connection switcher with environment tag, command field, job indicator, activity log, settings |
+| **Top bar** | App menu, connection switcher with environment tag, command field and global search, job indicator, notification center, activity log, settings |
 | **Rail** | One icon per service of the active connection (Firestore, Authentication, Storage, Realtime Database); below them Jobs, Activity and Settings |
 | **Navigator** | The resource tree of the selected service, and saved items for it |
 | **Workspace** | Tabs, optionally split into panes. Each tab is one view of one resource of one connection |
@@ -68,7 +68,17 @@ without being cramped, and unmistakably fast.
 | UX-004 | Every tab MUST show which connection it belongs to and that connection's environment tag (stripe, icon and tooltip). Tabs of different connections can sit side by side. | M1 | UI |
 | UX-005 | The status bar MUST show, for the connection of the focused tab: the environment tag, the read-only lock, the session cost meter (PRD-016), and a summary of running jobs. | M2 | UI |
 | UX-006 | When the app is offline or a connection's credential has failed, a persistent banner in the affected tabs MUST say so and offer the next step. | M1 | UI |
-| UX-007 | On desktop the app MUST integrate with the platform: a native title bar or a custom one that keeps native window controls, the macOS menu bar, standard window shortcuts, and, once the store exists (M1), remembered window size and position. | M0 | M |
+| UX-007 | On desktop the app MUST integrate with the platform: a native title bar or a custom one that keeps native window controls, the macOS menu bar, standard window shortcuts, and, once the store exists (M1), remembered window size and position. From M11 the user chooses between the two (UX-304). | M0 | M |
+
+### Windows
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-300 | On desktop the user MUST be able to open several native windows (`Mod+Shift+N`), open any item or connection in a new window, and drag a tab from one window to another. All windows run in one process and share the engine, store, connections, jobs and cost meter, so a change made in one window appears at once in every window that shows the same item (KC-185). | M11 | UI, E |
+| UX-301 | On restart the app MUST restore every window with its size, position, tabs and splits, under the rule of UX-024 that restored tabs issue no remote request until the user loads them. | M11 | UI, E |
+| UX-302 | On the web, "Open in new window" MUST open a new browser tab running a second instance of the app. Under ARC-045 that instance cannot write while another holds the store, and it MUST say so and offer to take over. The web interface MUST present splits (UX-022) as the way to see items side by side, and the platform capability matrix MUST carry this difference. | M11 | W, UI |
+| UX-303 | On desktop each window MUST offer always-on-top and fullscreen, from the window menu, the command palette and a bindable shortcut. On the web, fullscreen MUST use the browser's fullscreen mode where the browser allows it, and always-on-top MUST be shown as unavailable with the reason (ARC-022). | M11 | UI, M |
+| UX-304 | On desktop the user MUST be able to choose between the native title bar and FireCraft's own title bar, which keeps native window controls in the platform's position (UX-007). With FireCraft's title bar on Windows, `F10` and `Alt` MUST open the app menu from the keyboard. | M11 | UI, M |
 
 ## 4. Navigation
 
@@ -78,11 +88,27 @@ without being cramped, and unmistakably fast.
 | UX-021 | Tabs MUST be reorderable by dragging, closable, duplicable and pinnable, with "close others" and "close to the right". When tabs overflow, they scroll and a menu lists them all. | M2 | UI |
 | UX-022 | From the Medium breakpoint up, the workspace MUST support splitting into panes horizontally and vertically, moving tabs between panes by dragging, and resizing panes. | M2 | UI |
 | UX-023 | Each tab MUST keep back and forward history of the resources visited in it. | M2 | UI |
-| UX-024 | On restart the app MUST restore open tabs, splits and selections. Restored tabs MUST NOT issue remote requests until the user focuses them and chooses to load, so that reopening the app costs nothing. | M2 | UI, E |
-| UX-025 | The **command palette** MUST open with one shortcut and list, with fuzzy matching: every command available in the current context with its shortcut, open tabs, connections, known resources of the active connection, saved queries and settings. Recently used entries rank first. | M1 | UI |
+| UX-024 | On restart the app MUST restore every window with its open tabs, splits and selections (UX-301). Restored tabs MUST NOT issue remote requests until the user focuses them and chooses to load, so that reopening the app costs nothing. | M2 | UI, E |
+| UX-025 | The **command palette** MUST open with one shortcut and list, with fuzzy matching: every command available in the current context with its shortcut, open tabs, connections, known resources of every connection (UX-316), saved queries and settings. Recently used entries rank first. | M1 | UI |
 | UX-026 | **Go to path** MUST accept a typed or pasted resource path for the active service, with completion from names already known locally, and open it. | M2 | UI |
 | UX-027 | Every resource view MUST show its full path as an editable breadcrumb with a copy action. | M2 | UI |
 | UX-028 | Context menus MUST offer every action that applies to the item under the pointer or focus, and MUST be openable from the keyboard. Every context-menu action is also in the command palette. | M2 | UI |
+| UX-305 | Opening an item that is already open in a tab of the same pane MUST focus that tab instead of opening a second one, unless the user asks for a new tab (UX-020). | M2 | UI |
+| UX-306 | Every tab MUST have a type, shown by icon and accessible name: collection or listing, query result, collection-group query, single item (document, user, file, node), and the app's own views (Jobs, Activity, Settings, and later dashboards, scripts and the assistant). Each service specification lists the tab types it adds. | M2 | UI |
+| UX-307 | The user MUST be able to rename a tab, and to return it to its automatic title. A custom title is kept when the tab is restored (UX-024). | M2 | UI |
+| UX-308 | The user MUST be able to reopen recently closed tabs, most recent first, by shortcut and from a menu that lists at least the last 20 closed in the session. A reopened tab returns with its query, view and scroll position and loads only when the user asks (UX-024). | M2 | UI |
+| UX-309 | The user MUST be able to change the connection of a tab in place, for example from Production to the matching emulator, keeping the path and the query. The tab's environment marking changes at once (UX-004), and no request is sent until the user runs or loads. | M2 | UI |
+| UX-310 | The user MUST be able to move focus to the next and previous pane, and move the current tab to the next pane, by shortcut and from the tab's context menu. | M2 | UI |
+| UX-311 | A tab's toolbar MUST offer **Clear results**, which empties the loaded results and frees their memory while keeping the query and view settings. | M2 | UI |
+| UX-312 | **Peek** MUST show any item (document, user, file, node, saved query) in an overlay above the current tab, leaving the tab's query, selection and scroll position unchanged. Peek is read-only and opens from context menus, a shortcut, a modifier-click, the path bar, references, global search and bookmarks; Escape closes it, and it can be promoted to a tab or, on desktop, a window. | M2 | UI |
+| UX-313 | The context menu of every item MUST offer Open, Open in new tab, Open in new window (desktop), Peek, Bookmark, Copy path, Copy ID and Copy link, each as soon as its feature exists. | M11 | UI |
+| UX-314 | Each segment of the path bar (UX-027) MUST have a context menu with Open, Open in new tab, Peek, Copy path up to this segment and Bookmark. Editing the path inline MUST pre-select the last segment when it is a document ID, and on a collection MUST place the caret after a trailing slash ready for a document ID. | M2 | UI |
+| UX-315 | **Find in page** (`Mod+F`) MUST search the visible text of the focused view of any kind (table, tree, JSON, inspector, Storage listing, Realtime Database tree), show the match count, step forward and back, and close with Escape. It MUST say that it searches loaded content only. It extends UX-108. | M2 | UI |
+| UX-316 | The command palette (UX-025) MUST group its entries as Recent, Commands, Go to and Utilities, let a typed prefix restrict it to one group, and list the known resources of every connection, each labeled with its connection and environment tag. | M2 | UI |
+| UX-317 | The palette's Utilities MUST generate, locally from the `Random` and `Clock` ports: UUID version 4 and version 7, a short random ID, a NanoID, a KSUID, a Firestore-style document ID (FS-080), a Realtime Database push ID and a random number in a chosen range. The result is copied to the clipboard or inserted into the focused field, at the user's choice. | M2 | U, UI |
+| UX-318 | Pasting into the command palette or Go to path (UX-026) a Firebase console URL for a Firestore document or collection, an Authentication user, a Cloud Storage object or folder, or a Realtime Database node, or a FireCraft link (UX-333), MUST open the matching item in a connection for that project: the user chooses when several match, and is offered to add a connection when none does. A URL that FireCraft cannot map MUST be reported as such, never guessed (KC-188). | M9 | U, UI |
+| UX-319 | A collapsed navigator MUST be revealable for a moment, by resting the pointer at its edge of the window or by shortcut, and MUST hide again when focus leaves it. The tap equivalent of UX-044 applies. | M11 | UI |
+| UX-320 | Each connection MUST have a home view that lists its services, bookmarks, saved workspaces, dashboards and recently opened items, and shows the first step for any service that has nothing yet (UX-160). | M11 | UI |
 
 ## 5. Responsive layout
 
@@ -140,6 +166,10 @@ it is corrected.
 Data-type colors (string, number, boolean, null, timestamp, reference, geopoint, bytes, array, map,
 vector) are a separate token group used only in data views, always paired with a type icon or label.
 
+Chart series colors are a further categorical group (DSH-064). The accent may be chosen from a set
+of accent tokens (UX-345), each of which passes UX-064 in every theme; the environment colors never
+follow the accent. The Midnight theme (UX-344) adds its own column of values, set when M11 starts.
+
 ### Scale tokens
 
 | Group | Tokens |
@@ -169,6 +199,11 @@ Font License and embedded in the app. **Icons.** Lucide, under the ISC license, 
 | UX-066 | Data MUST be shown exactly as stored. Where the interface cannot render a script or character well, the value MUST still copy, export and round-trip unchanged, and the cell MUST indicate that rendering is approximate. | M2 | U, UI |
 | UX-067 | On desktop, text in scripts not covered by the embedded fonts MUST fall back to fonts installed on the system. On the web, additional font coverage is loaded on demand from the app's own origin. | M2 | UI, W |
 | UX-068 | The interface scale MUST be adjustable from 80% to 200% by setting and by shortcut, in addition to honoring the operating system's display scale. | M0 | UI |
+| UX-344 | The app MUST offer a second dark theme, **Midnight**, with blue-black surfaces, alongside Light, Dark and System; System MUST let the user choose which dark theme it uses. Midnight passes the contrast test of UX-064 and appears in the gallery and snapshots (UX-082, UX-046). | M11 | U, UI |
+| UX-345 | The user MUST be able to choose the accent color from a set of accent tokens, each of which passes UX-064 in every theme. The environment colors MUST NOT change with the accent. | M11 | U, UI |
+| UX-346 | Data values MUST be shown in the monospace face by default, and the user MUST be able to switch data views to the interface face and to change the data text size within the type scale. | M2 | UI |
+| UX-347 | The interface MUST be offered in English, Spanish, Brazilian Portuguese, German, French, Italian, Japanese, Korean, Simplified Chinese and Traditional Chinese. It MUST follow the operating system or browser language by default, change language at once without restart (UX-061), and show English for any string a catalog lacks. A catalog that no fluent speaker has reviewed MUST be labeled as machine-translated in the language chooser. | M11 | UI, R |
+| UX-348 | A test MUST check every language catalog for missing keys, unused keys and placeholders that differ from English. Text in a script that the embedded fonts do not cover MUST render through UX-067. | M11 | U, W |
 
 ## 7. Components
 
@@ -200,6 +235,10 @@ first, not by drawing something ad hoc in a screen.
 | Splitter | Resizes adjacent regions |
 | Card | A bounded group of related content |
 | Key-value list | Label and value pairs in the inspector |
+| Peek overlay | An item shown read-only above the current tab (UX-312) |
+| Chart | Every chart in the app ([spec 015](015-dashboards.md), DSH-060) |
+| Dashboard grid | Widgets placed and resized on a grid (DSH-003) |
+| Notification list | The notification center's entries (UX-354) |
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
@@ -225,7 +264,16 @@ same way everywhere.
 | UX-105 | Cells MUST be navigable with the arrow keys, copyable singly or as a block (tab-separated text and JSON), and editable in place where the service allows it. | M2 | UI |
 | UX-106 | Nested maps MUST be viewable both collapsed into one cell and expanded into one column per nested field, per column, at the user's choice. | M2 | UI |
 | UX-107 | Long values MUST be truncated with an indication and expandable without leaving the table. | M2 | UI |
-| UX-108 | **Find in view** MUST search the loaded rows, highlight matches and step through them, and MUST say that it searches loaded rows only. | M2 | UI |
+| UX-108 | **Find in view** MUST search the loaded rows, highlight matches and step through them, and MUST say that it searches loaded rows only. Find in page (UX-315) extends this to every view. | M2 | UI |
+| UX-200 | The column chooser MUST let the user add a column for any field path, including a nested path and a field that no loaded row has yet. Rows that lack the field show it as absent (UX-102). | M2 | UI |
+| UX-201 | Column widths MUST be set automatically from the content of the rows first shown, within a minimum and a maximum, unless the user chose fixed-width columns in Settings. Dragging a column edge resizes the column, and double-clicking the edge restores the automatic width. | M2 | UI |
+| UX-202 | The user MUST be able to sort by several columns, adding a column with a modifier-click on its header; each header shows its direction and its position in the sort, and UX-103 applies to the whole sort. Sorting loaded rows MUST compare numbers by value and all-digit identifiers as numbers, and say that this order can differ from the server's. | M2 | U, UI |
+| UX-203 | A service MAY supply metadata columns (for Firestore, FS-203). They MUST be offered in the column chooser and hidden by default, and the user MUST be able to choose which columns, metadata included, a new view of a resource pattern shows by default. | M2 | UI |
+| UX-204 | Cells and tree nodes that hold a map or an array MUST be able to show a one-line inline preview of their keys and leading values, truncated per UX-107, switched on or off in Settings and per view. | M2 | UI |
+| UX-205 | Each column header MUST have a menu with: sort ascending, sort descending, filter by this column, hide, pin, split or unsplit a map column (UX-106), unsplit all, and the field actions the service allows (FS-218). Filter by this column adds a server condition when the source can run one and otherwise a local filter, and says which it did. | M2 | UI |
+| UX-206 | Pasting into a cell or a block of cells MUST parse each value with the editor of its column's current type, show the resulting changes as a diff (UX-114) and apply them only after confirmation, under the same rules as editing in place. | M2 | U, UI |
+| UX-207 | Rows and tree nodes MUST be selectable by dragging a rectangle, which Escape cancels. When the result is loaded again (run or refresh), the selection MUST be cleared. | M2 | UI |
+| UX-217 | The user MUST be able to copy the values of one or more columns from the selected rows as CSV, JSON or JSON Lines, with an option to keep only unique values. | M2 | U, UI |
 
 ### Tree, JSON and value editing
 
@@ -236,6 +284,26 @@ same way everywhere.
 | UX-112 | JSON editing MUST validate as the user types, mark the position of an error, and refuse to save invalid input, saying why. | M2 | UI |
 | UX-113 | Each data type MUST have a dedicated editor that prevents invalid values and makes the type explicit. Changing a value's type is a deliberate, separate action. | M2 | UI |
 | UX-114 | A diff view MUST show two versions of a value or record side by side or inline, marking additions, removals and changes by symbol as well as color. It is used for conflicts, undo previews and bulk-change previews. | M2 | UI |
+| UX-208 | The tree MUST offer Expand all and Collapse all on a node; Expand all expands what is loaded and MUST ask before it would issue more than 20 requests. The name column MUST size to its content, be resizable by dragging, keep its width per resource pattern, and return to automatic width on double-click. | M2 | UI |
+| UX-209 | Each collapsed record node in the tree MUST show a one-line preview chosen by the user: none, the whole record, chosen fields, or a template (UX-210). The choice MUST be settable app-wide and per resource pattern, from the column header, the toolbar or the context menu, and a per-pattern choice applies to every path that matches the pattern. | M2 | UI |
+| UX-210 | A preview template MUST support placeholders for field paths, including nested paths and array indexes, the system fields the service defines, and a format after a pipe for dates and numbers; a doubled brace writes a literal brace. A template that does not parse MUST show its error where it is edited, and its output is inert text (SEC-030). | M2 | U, UI |
+| UX-211 | Values in the tree view MUST be editable in place under the same rules as the table (UX-105) and the inspector. | M2 | UI |
+| UX-214 | A panel view MUST show a path as adjacent columns, one per level (collection, document, subcollection, fields), each loaded progressively with its own filter and context menu, and MUST let the user switch the focused panel to the table, tree or JSON view. | M2 | UI |
+| UX-216 | The JSON editor MUST offer a Format action, a line-wrap toggle, and opening a URL in a string value through SEC-032. | M2 | UI |
+| UX-218 | The tree view MUST offer, as an opt-in, selection of items under different parents. Every action offered on such a selection MUST state that it applies to each selected path. | M2 | UI |
+
+### Display options and saved views
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-212 | Display settings MUST offer: timestamp format (ISO 8601, locale or a custom pattern) and time zone; number format (grouping, fixed fraction digits); geopoint format (decimal degrees, or degrees, minutes and seconds); how long identifiers are shortened; quotes around strings; the label for an empty string; grid lines; and whether data uses the monospace or the interface font. These settings MUST change only what is displayed: copy, edit and export use the exact value (UX-066). | M2 | U, UI |
+| UX-213 | The user MUST be able to save the state of a data view (view kind; columns with order, width, visibility, pinning and splitting; sort; local filter; preview mode) under a name for a resource pattern, mark one as the pattern's default, and apply, rename or delete saved views. Saved views are kept in the store and hold no data. | M2 | U, UI |
+
+### Maps
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-220 | A map view MUST plot points on an outline map drawn from public-domain geographic data bundled with the app (KC-128) and MUST NOT fetch tiles or any other map data (SEC-031). It supports pan, zoom and selecting a point to select its record, and states how many records could not be plotted and why. | M8 | U, UI, R |
 
 ## 9. Accessibility
 
@@ -255,14 +323,16 @@ application.
 | UX-128 | Virtualized tables and trees MUST expose their total size and each visible item's position to assistive technology. | M2 | UI |
 | UX-129 | Validation errors MUST be stated in text next to the field and associated with it. A placeholder is never the only label. | M0 | UI |
 | UX-130 | The interface MUST NOT time out on the user, except for the security lock. Confirmations wait indefinitely. A toast that offers Undo stays at least ten seconds and the action remains available in the activity log afterwards. | M2 | UI |
-| UX-131 | Before each minor release, a written screen-reader script covering the main journeys MUST be run on Windows and macOS and its result recorded. | M7 | M |
-| UX-132 | If the web build cannot expose an accessibility tree to browser assistive technology (KC-086), its start screen MUST say so and point to the desktop app. | M0 | W, UI |
-| UX-133 | An increased-contrast variant of each theme SHOULD be offered and SHOULD follow the operating system's contrast preference. | M7 | UI |
+| UX-131 | Before each minor release, a written screen-reader script covering the main journeys MUST be run on Windows and macOS and its result recorded. | M13 | M |
+| UX-132 | The web build exposes no accessibility tree to browser assistive technology (KC-086). Its start screen MUST say so and point to the desktop app, until a toolkit version that exposes one is adopted. The web build MAY offer the toolkit's spoken description of the focused control as an experimental setting, off by default. | M0 | W, UI |
+| UX-133 | An increased-contrast variant of each theme SHOULD be offered and SHOULD follow the operating system's contrast preference. | M13 | UI |
 
 ## 10. Keyboard
 
-`Mod` is Ctrl on Windows and the web, Cmd on macOS. Browsers reserve some combinations; the web
-build uses the alternatives shown.
+`Mod` is Ctrl on Windows, Linux and the web, Cmd on macOS. Browsers reserve some combinations; the
+web build uses the alternatives shown. The web column is checked in each tier-1 browser on each
+platform before M2 (KC-205): a combination that a browser keeps for itself is replaced or left
+without a default, and every action stays reachable from a menu or the command palette.
 
 | Action | Desktop | Web |
 | --- | --- | --- |
@@ -271,7 +341,12 @@ build uses the alternatives shown.
 | New tab | `Mod+T` | `Alt+T` |
 | Close tab | `Mod+W` | `Alt+W` |
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` | `Alt+]` / `Alt+[` |
-| Go to tab 1…9 | `Mod+1`…`Mod+9` | `Alt+1`…`Alt+9` |
+| Go to tab 1…8 | `Mod+1`…`Mod+8` | `Alt+1`…`Alt+8` |
+| Go to last tab | `Mod+9` | `Alt+9` |
+| Reopen closed tab | `Mod+Shift+T` | no default; tab menu and palette |
+| Focus next / previous pane | `Mod+Alt+]` / `Mod+Alt+[` | same |
+| Move tab to next pane | `Mod+Alt+Shift+]` | same |
+| New window | `Mod+Shift+N` | not offered (UX-302) |
 | Split pane | `Mod+\` | `Mod+\` |
 | Toggle navigator / inspector | `Mod+B` / `Mod+I` | `Mod+B` / `Mod+I` |
 | Run | `Mod+Enter` | `Mod+Enter` |
@@ -280,17 +355,33 @@ build uses the alternatives shown.
 | New item | `Mod+N` | `Alt+N` |
 | Edit / commit / cancel | `Enter` or `F2` / `Mod+S` or `Enter` / `Esc` | same |
 | Delete selection (asks first) | `Delete` | `Delete` |
-| Copy / copy as JSON | `Mod+C` / `Mod+Shift+C` | same |
+| Copy / copy as JSON | `Mod+C` / `Mod+Shift+C` | `Mod+C` / `Alt+Shift+C` |
 | Zoom in / out / reset | `Mod+=` / `Mod+-` / `Mod+0` | same |
 | Settings | `Mod+,` | `Mod+,` |
 | Keyboard shortcut reference | `F1` | `F1` |
+| User guide | `Shift+F1` | `Shift+F1` |
+| Peek the selected item | `Shift+Space` | `Shift+Space` |
+| Global search | `Mod+Shift+F` | `Mod+Shift+F` |
+| Bookmark the current item | `Mod+D` | `Alt+Shift+D` |
+| Bookmarks | `Mod+Shift+O` | `Alt+Shift+O` |
+| Reload all | `Mod+Shift+R` | `Alt+Shift+R` |
+| Fullscreen | `F11` (Windows, Linux), `Ctrl+Cmd+F` (macOS) | the browser's own |
+| Assistant / assistant request log | `Mod+J` / `Mod+Shift+J` | `Alt+J` / `Alt+Shift+J` |
+| Quit | `Cmd+Q` (macOS), `Alt+F4` (Windows), `Ctrl+Q` (Linux) | not applicable |
+
+Always-on-top, saving a workspace and the notification center have no default shortcut and can be
+bound (UX-350).
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | UX-140 | The shortcuts above MUST work as listed. Each is shown next to its action in menus and the command palette. | M2 | UI |
 | UX-141 | A shortcut MUST NOT trigger a destructive action without the confirmation that the same action needs when invoked by pointer. | M2 | UI |
 | UX-142 | The shortcut reference MUST list every shortcut for the current platform and be searchable. | M2 | UI |
-| UX-143 | The user SHOULD be able to change shortcuts, with conflicts detected. | Later | UI |
+| UX-143 | The user MUST be able to change shortcuts, with conflicts detected (UX-350). | M11 | UI |
+| UX-349 | The shortcut table of this section also lists shortcuts of features that arrive in later stages; each MUST work from the milestone of the feature it invokes. | M11 | UI |
+| UX-350 | The user MUST be able to assign one or more shortcuts to any command and interface action, including a command with fixed parameters (for example "switch to connection *shop-prod*" or "open bookmark *Unpaid orders*"), remove a default, and reset one or all. A conflict with another binding or, on the web, with a combination the browser reserves MUST be shown before it is saved. It details UX-143. | M11 | U, UI |
+| UX-351 | Custom shortcuts MUST be part of the settings export and import (LOC-040). | M11 | U |
+| UX-352 | **Reload all** MUST refresh every loaded view in the current window, re-establish live updates and re-check each connection's credential, and say what it reloaded. | M11 | UI |
 
 ## 11. Feedback, settings and first run
 
@@ -303,11 +394,78 @@ build uses the alternatives shown.
 | UX-164 | Settings MUST be one searchable screen with sections for Appearance, Behavior, Safety, Privacy, Data and About, and MUST show for each setting its default and a reset. | M0 | UI |
 | UX-165 | First run MUST: follow the system theme; show the privacy statement (SEC-093) with the optional release check off; and lead to adding a first connection, with the emulator presented as the risk-free way to try the app. | M1 | UI |
 | UX-166 | The About screen MUST show version, build hash, licenses of FireCraft and of every bundled third-party component, and the trademark notice (PRD-041). | M0 | UI |
+| UX-353 | The user MUST be able to set where toasts appear (any corner), how long they stay (within UX-130's minimum for toasts that offer Undo), and whether toasts for successful actions appear at all. Errors and warnings always appear. | M2 | UI |
+| UX-354 | A **notification center** in the top bar MUST list this session's toasts, job outcomes, errors and warnings with their time, show an unread count, and open each entry's source (job, activity entry, view). It is kept in memory and cleared on exit. | M3 | UI |
+| UX-355 | After an update, the app MUST show once the release notes of the new version, bundled in the build, and Help MUST show them at any time. Nothing is fetched (PRD-004). | M13 | UI, U |
+| UX-356 | The app MUST offer one-time hints for the command palette, peek, environment tags, the safety policy and the cost meter. Each hint is dismissible, never blocks work, and hints can be turned off and reset in Settings. | M13 | UI |
+| UX-357 | Help MUST list every feature area with a one-line description, its shortcut and a link to its page in the bundled user guide (PRD-021). | M13 | UI |
+| UX-358 | **Help → Report a problem** MUST copy the diagnostics bundle (ARC-082) and, after confirmation, open the project's public issue tracker in the system browser. The app itself sends nothing. | M13 | UI, R |
 
 ## 12. Open questions
 
 | # | Question | Needed by |
 | --- | --- | --- |
-| UQ-1 | Can `eframe` expose an accessibility tree in the browser (KC-086)? This decides UX-132. | M0 |
+| UQ-1 | Answered 2026-12-19: `eframe` 0.38 exposes no accessibility tree in the browser (KC-086), so UX-132 applies. Checked again at every toolkit upgrade. | M0 |
 | UQ-2 | How well does the toolkit shape complex scripts and right-to-left text (KC-087)? This bounds UX-066. | M2 |
 | UQ-3 | Final palette values after the contrast test and a review on real displays. | M0 |
+| UQ-4 | Can `eframe` open several native windows that share state, with always-on-top, fullscreen and a custom title bar (KC-185)? This decides UX-300 to UX-304. | M11 |
+| UQ-5 | How does a link or a file opened by the operating system reach the running app (KC-186)? This decides UX-335 and UX-342. | M9 |
+| UQ-6 | Who reviews each language catalog (OA-12)? Until a fluent speaker has, the catalog is labeled machine-translated (UX-347). | M11 |
+
+## 13. Global search
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-321 | **Global search** MUST search, with one query, these sources: collection names (root collections read with `listCollectionIds`, and deeper names known locally); document IDs in root collections, exactly or by prefix (KC-189); Authentication users by exact user ID, email or phone number (KC-052); Cloud Storage object paths by prefix or glob (KC-070); Realtime Database keys by prefix at a chosen path (KC-190); and saved queries marked as search sources (UX-325). | M11 | C, UI |
+| UX-322 | The user MUST choose the scope (all connections, the current connection, or chosen connections) and the sources. Before searching, FireCraft MUST show the number of requests and the estimated reads each source will issue; the requests are counted by the cost meter (PRD-016), results stream in per source (ARC-036), and the search is cancellable (ARC-037). | M11 | U, UI |
+| UX-323 | Each source MUST state how it matches (exact, prefix, glob, or local names only) and what it cannot search, for example "users by part of a name" or "subcollection names under documents not yet visited". | M11 | UI |
+| UX-324 | A result MUST open in the current tab, a new tab, a new window or a peek, and a collection name MUST also open as a collection-group query over every collection with that ID. | M11 | UI |
+| UX-325 | A saved query MAY be marked as a search source with one text parameter (FS-057); global search then fills that parameter with the search text and runs the query in each connection of the scope. | M11 | U, UI |
+| UX-326 | When nothing in the command palette matches the typed text, the palette MUST offer to run it as a global search. | M11 | UI |
+
+## 14. Bookmarks and saved workspaces
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-327 | The user MUST be able to bookmark any item: database, collection, collection group, document, saved query, user, bucket, folder, file, Realtime Database node, index, dashboard and saved workspace. A bookmark stores the connection, the path and a display name, and no remote data. | M11 | U, UI |
+| UX-328 | Bookmarks MUST appear in the navigator, on the connection's home view (UX-320), in the command palette and global search, and in a dashboard widget (DSH-031). They MUST be renamable, reorderable and groupable, and each MAY carry an icon and a color drawn from tokens. | M11 | UI |
+| UX-329 | Opening a bookmark whose connection is missing or whose item no longer exists MUST say which, and offer to remove or re-target the bookmark. | M11 | UI |
+| UX-330 | The user MUST be able to save the tabs, splits and connections of the current window as a named **saved workspace** with an icon and a color, update it, rename it, delete it, and open it in the current window (after asking, when tabs are open) or in a new window. A saved workspace MAY be marked local-only, which keeps it out of settings sync (LOC-052). | M11 | UI |
+| UX-331 | Opening a saved workspace MUST NOT issue a remote request until the user focuses and loads each tab (UX-024). | M11 | E |
+| UX-332 | A saved workspace MAY be tied to one connection, and is then listed on that connection's home view. A workspace whose connection is missing MUST open with those tabs marked as needing a connection, with the action to add it (LOC-041). | M11 | UI |
+
+## 15. Links and shareable files
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-333 | The user MUST be able to copy a link to any item, query, saved job, dashboard or saved workspace, both as a `firecraft://` link and as a link to the web app's origin (UX-336). A link names the project ID, the database, instance or bucket, the path, and for a query its definition. It MUST NOT contain a credential, a token, a local connection ID or remote data other than the literal values of a query. | M9 | U |
+| UX-334 | Copying a link or a file that contains literal query values MUST state that they may include personal data. | M9 | UI |
+| UX-335 | The desktop installers MUST register the `firecraft://` scheme for the current user on Windows and macOS, and the portable build MUST offer to register it. A link opened while the app runs MUST go to the running instance (ARC-045) and open there (REL-059, REL-060, KC-183, KC-186). | M9 | E, M |
+| UX-336 | The web app MUST open links of the form `https://<origin>/#open=<link>`, where the part after `#` never reaches the server (KC-187). The web app MUST NOT try to register `firecraft://`, and the platform capability matrix states why. | M9 | W |
+| UX-337 | Opening a link MUST only navigate: it opens the target in a tab, with its connection and environment tag, in the not-loaded state of UX-024. It MUST NOT write, run a job, a script or a query, or change a setting. | M9 | U, E |
+| UX-338 | A link MUST resolve to a connection by project ID and database, instance or bucket. When several connections match, the user chooses; when none does, FireCraft offers to add a connection for that project, with the credential supplied by the user. Links are untrusted input and are parsed with the bounds of SEC-061. | M9 | U, P |
+| UX-339 | The user MUST be able to copy the Firebase console URL of any item that the console can show, and open it in the system browser. | M9 | U, UI |
+| UX-340 | A **FireCraft file** (extension `.firecraft`) MUST be able to carry any selection of saved queries, saved jobs, dashboards, saved workspaces and bookmarks. It extends the settings file of LOC-045 with a manifest that lists each item with its SHA-256 digest; a reader MUST verify every digest before applying anything and refuse a file that fails. The interface states that the digest detects damage, not who made the file. | M9 | U, P |
+| UX-341 | A FireCraft file MUST NOT contain credentials, tokens, model API keys, query results or undo snapshots. The writer MUST check its output and refuse to write a file that would. | M9 | U |
+| UX-342 | A FireCraft file MUST open by file dialog, by dropping it on a window, and on desktop by double-clicking it (the installers and Linux packages register the extension: REL-059, REL-060). Before applying, FireCraft shows the items and lets the user choose them and settle conflicts as in LOC-045. Items for projects with no connection are kept and marked. | M9 | UI, E |
+| UX-343 | The user MUST be able to copy a query as JSON (FS-050) and paste query JSON into the query builder of any tab of the same service, by menu and by shortcut. Pasted JSON is validated before it replaces the current query. | M2 | U, UI |
+
+## 16. Commands
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-359 | The commands below MUST be registered (ARC-030). Copying a link to the clipboard, peek, find in page and the notification center are interface-only (ARC-034). | M2 | U |
+
+| Command | Effect | Runs as | Confirm | Requirement | Milestone |
+| --- | --- | --- | --- | --- | --- |
+| `utilities.ids.generate` | local | call | none | UX-317 | M2 |
+| `data_views.list` / `data_views.save` | local | call | none | UX-213 | M2 |
+| `data_views.delete` | local | call | required | UX-213 | M2 |
+| `search.global` | read | call | none | UX-321 to UX-325 | M11 |
+| `bookmarks.list` / `bookmarks.save` | local | call | none | UX-327, UX-328 | M11 |
+| `bookmarks.delete` | local | call | required | UX-327 | M11 |
+| `workspaces.list` / `workspaces.save` / `workspaces.open` | local | call | none | UX-330 to UX-332 | M11 |
+| `workspaces.delete` | local | call | required | UX-330 | M11 |
+| `links.resolve` | local | call | none | UX-338; used by the CLI's `open` and the browser companion | M9 |
+| `bundles.export` | local | call | none | UX-340, UX-341 | M9 |
+| `bundles.import` | local | call | none | UX-342; shows what it will change first | M9 |

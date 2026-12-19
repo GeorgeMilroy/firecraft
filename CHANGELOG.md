@@ -35,6 +35,14 @@ All notable changes to FireCraft are recorded here. The format follows
   and an interface scale from 80% to 200%; the components with keyboard operation, a visible focus
   ring and names for assistive technology; and a component gallery with image snapshots at four
   widths. A test computes the contrast of every text and control color on every surface.
+- The desktop app and the web app start: each opens the same first screen from one shared entry
+  point, in the user's theme, down to a 360-point window. The desktop app has a `--self-test`
+  that opens a window, draws through its renderer and reports which one it used.
+- `cargo xtask wasm` builds the web app offline with pinned tools, names every file by a hash of
+  the bytes that are served, writes the content security policy into the page, measures the size
+  against its budget and checks that no path of the build machine is left in a release file.
+- Web smoke tests that drive a real browser against the release build, and end-to-end tests
+  against the Firebase emulators as part of `cargo xtask ci`.
 
 ### Security
 
@@ -46,4 +54,6 @@ All notable changes to FireCraft are recorded here. The format follows
   code, so a value met at run time cannot reach a log through them. A crash writes a note with
   the version, the platform and a source location, and never the error's message.
 - The CLI writes no log file, limits the size of its parameters, refuses a key given twice and
-  strips control characters from text it prints back.
+  escapes control characters, format characters and line separators in text it prints back.
+- The web app refuses to run inside a frame of another origin, and its policy admits scripts only
+  from its own origin and connections only to the hosts of the egress allow list and to loopback.

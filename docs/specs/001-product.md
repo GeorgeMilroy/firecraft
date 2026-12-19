@@ -144,7 +144,7 @@ The web build is a static site with no server-side code. Anyone may host their o
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | PRD-001 | FireCraft MUST be free of charge. No feature, project count, data volume or time period may be gated by payment, license key, registration or account. | M0 | R |
-| PRD-002 | FireCraft MUST run on every tier-1 platform in section 7 from a single codebase. | M0 | E, W |
+| PRD-002 | FireCraft MUST run on every tier-1 platform in section 7 from a single codebase. The end-to-end proof is the release build of the desktop app opening a window and drawing through its renderer on Windows and macOS, and the web build starting in a browser. Linux, built and tested from M0, joins the desktop proof when its runner has a display and a graphics driver. | M0 | E, W |
 | PRD-003 | Every feature MUST be available on both desktop and web unless the [platform capability matrix](002-architecture.md#8-platform-capability-matrix) lists a technical reason. Where a feature is missing, the interface MUST say so and say why. | M0 | R, UI |
 | PRD-004 | FireCraft MUST work without any server operated by the project. It MUST NOT contact any host other than those on the egress allow list in [SEC-020](003-security-privacy.md). | M0 | U, E, R |
 | PRD-005 | FireCraft MUST NOT collect or transmit telemetry, analytics, usage statistics or crash reports. | M0 | U, R |

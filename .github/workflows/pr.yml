@@ -21,6 +21,8 @@ name: pr
 on:
   pull_request:
     branches: [main]
+    # `edited` is added to the default types so that a changed title is checked again.
+    types: [opened, synchronize, reopened, edited]
   # Runs the same checks on a merge queue's candidate, if the owner turns the queue on.
   merge_group:
     types: [checks_requested]
@@ -62,12 +64,37 @@ jobs:
         with:
           category: /language:rust
 
+  title:
+    # QA-102: pull requests are squash-merged, so the title becomes the commit message on `main`.
+    name: pull request title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+      - name: Check the title
+        # A merge-queue run has no pull request title; the title was checked on the pull request.
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          # The title is text an outsider writes. It reaches the check through the environment
+          # only, and the check never repeats a control character from it.
+          XTASK_PR_TITLE: ${{ github.event.pull_request.title }}
+        run: cargo xtask title
+
   required:
     name: Required checks
     # Runs even when a job it needs failed or was skipped: a skipped required check would count as
     # passed, so this job must run and fail instead.
     if: always()
-    needs: [checks, codeql]
+    needs: [checks, codeql, title]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -78,10 +105,11 @@ jobs:
           # Each result is named, so a job dropped from `needs` shows up as an empty value and fails.
           CHECKS: ${{ needs.checks.result }}
           CODEQL: ${{ needs.codeql.result }}
+          TITLE: ${{ needs.title.result }}
         run: |
           set -euo pipefail
-          echo "checks: '$CHECKS'  codeql: '$CODEQL'"
-          for result in "$CHECKS" "$CODEQL"; do
+          echo "checks: '$CHECKS'  codeql: '$CODEQL'  title: '$TITLE'"
+          for result in "$CHECKS" "$CODEQL" "$TITLE"; do
             if [ "$result" != success ]; then
               echo "::error::A required job did not succeed."
               exit 1

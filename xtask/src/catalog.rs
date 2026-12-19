@@ -214,7 +214,12 @@ impl Catalog {
         for prefix in OWNER_PREFIXES {
             catalog.prefixes.insert(prefix.to_owned(), Area::Owner);
         }
-        for doc in docs {
+        // The specifications are read first, so that when an ID is defined twice, the definition
+        // reported as the first is the one in its home document, not whichever path sorts first.
+        let (specifications, others): (Vec<&Doc>, Vec<&Doc>) = docs
+            .iter()
+            .partition(|doc| doc.path.starts_with("docs/specs/"));
+        for doc in specifications.into_iter().chain(others) {
             if let Some(id) = decision_record_id(&doc.path) {
                 catalog.define_other(&id, doc, 1, &mut problems);
             }
@@ -284,6 +289,23 @@ impl Catalog {
             };
             let id = markdown::unemphasize(first);
             let Some(prefix) = id_prefix(id) else {
+                // `| QA-010 *(dup)* | … |`: an ID with more text would be neither a definition
+                // nor a citation that anything checks.
+                if let Some(cited) =
+                    markdown::cited_ids(id, &|prefix| self.prefixes.contains_key(prefix))
+                        .first()
+                        .filter(|cited| cited.start == 0)
+                {
+                    problems.push(Problem::new(
+                        &doc.path,
+                        line.number,
+                        format!(
+                            "the first cell starts with {} but holds more ({id:?}); a definition's \
+                             first cell is the ID alone",
+                            cited.id
+                        ),
+                    ));
+                }
                 continue;
             };
             let Some(area) = self.prefixes.get(prefix).cloned() else {
@@ -306,6 +328,17 @@ impl Catalog {
                     line.number,
                     format!("{id}: decision records are defined by their file in docs/decisions"),
                 )),
+                Area::Register if doc.path != crate::kc::REGISTER => {
+                    problems.push(Problem::new(
+                        &doc.path,
+                        line.number,
+                        format!(
+                            "{id}: knowledge-register entries are defined only in {}, where \
+                             `cargo xtask kc` judges them",
+                            crate::kc::REGISTER
+                        ),
+                    ));
+                }
                 Area::Register | Area::Owner => {
                     self.define_other(id, doc, line.number, problems);
                 }
@@ -458,9 +491,12 @@ fn is_withdrawn(text: &str) -> bool {
     text.starts_with("Withdrawn")
 }
 
-/// MUST, SHOULD or MAY as a word of its own; MUST NOT and SHOULD NOT contain the first two.
+/// MUST, SHOULD or MAY as a word of its own, outside code spans (where it is a quotation, not
+/// the requirement's own word); MUST NOT and SHOULD NOT contain the first two.
 fn has_rfc2119_keyword(text: &str) -> bool {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
+    text.split('`')
+        .step_by(2)
+        .flat_map(|prose| prose.split(|c: char| !c.is_ascii_alphanumeric()))
         .any(|word| matches!(word, "MUST" | "SHOULD" | "MAY"))
 }
 
@@ -497,9 +533,10 @@ pub fn parse_completed(text: &str) -> Result<Vec<Milestone>, String> {
         if item.is_empty() {
             continue;
         }
-        let name = item
-            .strip_prefix('"')
-            .and_then(|item| item.strip_suffix('"'))
+        // A basic string ("M0") or a literal string ('M0'), the two one-line forms of TOML.
+        let name = ['"', '\'']
+            .into_iter()
+            .find_map(|quote| item.strip_prefix(quote)?.strip_suffix(quote))
             .ok_or_else(|| format!("{item}: each entry is a quoted stage name such as \"M0\""))?;
         match Milestone::parse(name) {
             Some(Milestone::Stage(stage)) if !completed.contains(&Milestone::Stage(stage)) => {
@@ -511,6 +548,16 @@ pub fn parse_completed(text: &str) -> Result<Vec<Milestone>, String> {
                     "{name:?} is not a stage; expected M0 to M{LAST_STAGE}"
                 ));
             }
+        }
+    }
+    // Stages are delivered in order (spec 013), so the completed ones are M0, M1, … with no gap,
+    // listed in that order.
+    for (expected, found) in (0_u8..).zip(&completed) {
+        if *found != Milestone::Stage(expected) {
+            return Err(format!(
+                "`completed` lists {found} where M{expected} belongs: stages are completed in \
+                 order, so the list is M0, M1, … with none missing"
+            ));
         }
     }
     if inner
@@ -645,8 +692,69 @@ pub mod tests {
             "completed = [\"M14\"]",
             "completed = [\"M0\",,\"M1\"]",
             "completed = \"M0\"",
+            "completed = [\"M2\", \"M0\"]",
+            "completed = [\"M1\"]",
+            "completed = [\"M0\", \"M2\"]",
+            "completed = [\"M1\", \"M0\"]",
         ] {
             assert!(parse_completed(bad).is_err(), "{bad:?}");
         }
+        assert_eq!(
+            parse_completed("completed = ['M0', \"M1\"]"),
+            Ok(vec![Milestone::Stage(0), Milestone::Stage(1)])
+        );
+    }
+
+    #[test]
+    fn register_entries_are_defined_only_in_the_register() {
+        covers!("QA-012", "QA-036");
+        // The reviewer's probe: a KC row in another document was accepted and never judged.
+        let (catalog, problems) = build(&[
+            doc(
+                "docs/research/README.md",
+                "| KC-998 | A fact | Open | — | |\n",
+            ),
+            doc(
+                "docs/research/knowledge-register.md",
+                "| KC-001 | A fact | Verified | x · 2026-12-19 | |\n",
+            ),
+        ]);
+        assert_eq!(
+            problems,
+            [
+                "docs/research/README.md:1: KC-998: knowledge-register entries are defined only in \
+                 docs/research/knowledge-register.md, where `cargo xtask kc` judges them"
+            ]
+        );
+        assert!(catalog.exists("KC-001"));
+        assert!(!catalog.exists("KC-998"));
+    }
+
+    #[test]
+    fn a_decorated_definition_and_a_quoted_keyword_are_errors() {
+        covers!("QA-036");
+        let (_, problems) = build(&[
+            doc(
+                "docs/research/a.md",
+                "| QA-010 | It MUST be here. | M0 | U |\n",
+            ),
+            doc(
+                "docs/specs/012-quality.md",
+                "| QA-010 | It MUST hold. | M0 | U |\n\
+                 | QA-010 *(dup)* | It MUST dup. | M0 | U |\n\
+                 | QA-011 | It `MUST` hold. | M0 | U |\n",
+            ),
+        ]);
+        assert_eq!(
+            problems,
+            [
+                "docs/specs/012-quality.md:2: the first cell starts with QA-010 but holds more \
+                 (\"QA-010 *(dup)*\"); a definition's first cell is the ID alone",
+                "docs/specs/012-quality.md:3: QA-011 has no RFC 2119 keyword (MUST, MUST NOT, \
+                 SHOULD, SHOULD NOT or MAY)",
+                "docs/research/a.md:1: QA-010 is defined again; first defined at \
+                 docs/specs/012-quality.md:1",
+            ]
+        );
     }
 }

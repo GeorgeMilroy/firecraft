@@ -5,10 +5,15 @@
 //!   keyword (a withdrawn requirement keeps its row without a keyword).
 //! - Every cited requirement, register entry (`KC-`), decision record (`ADR-`), owner decision
 //!   (`OD-`) and owner action (`OA-`) exists.
-//! - Every relative link resolves to a file in the repository, and every `#anchor` to a heading.
+//! - Every relative link of every Markdown file in the repository, not only under `docs/`,
+//!   resolves to a file, and every `#anchor` to a heading. Inline links, links with a title and
+//!   reference-style links (`[text][label]` with `[label]: target`) are read; a reference whose
+//!   label has no definition is an error, and so is a code fence that is never closed, which
+//!   would hide the rest of the file. Links written as HTML (`<a href>`) are not checked.
 //!
-//! Citations are checked everywhere, code blocks included, because an example that cites an ID
-//! should cite a real one. Definitions are read outside code blocks only.
+//! Citations are checked everywhere under `docs/`, code blocks included, because an example
+//! that cites an ID should cite a real one. Definitions are read under `docs/`, outside code
+//! blocks only.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -29,6 +34,8 @@ pub struct Report {
     pub other_definitions: usize,
     pub citations: usize,
     pub links: usize,
+    /// Markdown files whose links were checked: every one in the repository.
+    pub linked_files: usize,
     pub problems: Vec<Problem>,
 }
 
@@ -41,12 +48,14 @@ pub fn run() -> Result<(), String> {
         eprintln!("specs: {problem}");
     }
     println!(
-        "specs: {} documents, {} requirements, {} other definitions, {} citations, {} links",
+        "specs: {} documents, {} requirements, {} other definitions, {} citations; {} links in \
+         {} Markdown files (links written as HTML are not checked)",
         report.documents,
         report.requirements,
         report.other_definitions,
         report.citations,
-        report.links
+        report.links,
+        report.linked_files
     );
     if report.problems.is_empty() {
         println!("specs: passed");
@@ -81,7 +90,6 @@ pub fn check(input: &Input) -> Report {
         other_definitions: catalog.others.len(),
         ..Report::default()
     };
-    let mut anchors: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for doc in &docs {
         for line in markdown::lines(&doc.text) {
             for cited in markdown::cited_ids(line.text, &|prefix| catalog.is_known_prefix(prefix)) {
@@ -94,13 +102,44 @@ pub fn check(input: &Input) -> Report {
                     ));
                 }
             }
-            if line.fenced {
-                continue;
+        }
+    }
+    // Links are checked in every Markdown file of the repository, the README and the
+    // contribution guide included: a reader follows them from there into the documents.
+    let mut anchors: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (path, text) in &input.markdown {
+        report.linked_files = report.linked_files.saturating_add(1);
+        if let Some(line) = markdown::unclosed_fence(text) {
+            problems.push(Problem::new(
+                path,
+                line,
+                "this code fence is never closed, so the rest of the file would be read as code \
+                 and its links not checked",
+            ));
+        }
+        let lines = markdown::lines(text);
+        let mut labels: BTreeSet<String> = BTreeSet::new();
+        for line in lines.iter().filter(|line| !line.fenced) {
+            let mut targets = markdown::link_targets(line.text);
+            if let Some((label, target)) = markdown::reference_definition(line.text) {
+                labels.insert(label);
+                targets.push(target);
             }
-            for target in markdown::link_targets(line.text) {
+            for target in targets {
                 report.links = report.links.saturating_add(1);
-                if let Some(message) = check_link(input, &mut anchors, &doc.path, target) {
-                    problems.push(Problem::new(&doc.path, line.number, message));
+                if let Some(message) = check_link(input, &mut anchors, path, target) {
+                    problems.push(Problem::new(path, line.number, message));
+                }
+            }
+        }
+        for line in lines.iter().filter(|line| !line.fenced) {
+            for label in markdown::reference_uses(line.text) {
+                if !labels.contains(&label) {
+                    problems.push(Problem::new(
+                        path,
+                        line.number,
+                        format!("the reference link [{label}] has no definition in this file"),
+                    ));
                 }
             }
         }
@@ -311,6 +350,41 @@ mod tests {
                  docs/specs/007-firestore.md has the anchor #3-editing",
                 "docs/a.md:1: link specs/missing.md: docs/specs/missing.md does not exist",
                 "docs/a.md:2: link ../../outside.md leaves the repository",
+            ]
+        );
+    }
+
+    #[test]
+    fn checks_links_in_every_markdown_file_and_in_every_form() {
+        covers!("QA-036");
+        // The reviewer's probes: links from the root README, a reference link, a titled link,
+        // and a broken link after a fence that is never closed.
+        let spec = SPEC.replace(" (KC-001, ADR-0001, OD-4)", "");
+        let found = problems(&[
+            ("docs/specs/007-firestore.md", spec.as_str()),
+            (
+                "README.md",
+                "[x](docs/nope.md) [y](docs/specs/README.md#no-such-anchor) \
+                 [ok](docs/specs/007-firestore.md \"Firestore\")\n",
+            ),
+            (
+                "docs/a.md",
+                "[ref][r1] and [ok][] and [t](missing.md \"title\") and [u][nowhere]\n\n\
+                 [r1]: ../nope-ref.md\n[OK]: specs/README.md\n[^1]: a footnote\n\n\
+                 ```text\n[z](missing2.md)\n",
+            ),
+        ]);
+        assert_eq!(
+            found,
+            [
+                "README.md:1: link docs/nope.md: docs/nope.md does not exist",
+                "README.md:1: link docs/specs/README.md#no-such-anchor: no heading in \
+                 docs/specs/README.md has the anchor #no-such-anchor",
+                "docs/a.md:1: link missing.md: docs/missing.md does not exist",
+                "docs/a.md:1: the reference link [nowhere] has no definition in this file",
+                "docs/a.md:3: link ../nope-ref.md: nope-ref.md does not exist",
+                "docs/a.md:7: this code fence is never closed, so the rest of the file would be \
+                 read as code and its links not checked",
             ]
         );
     }

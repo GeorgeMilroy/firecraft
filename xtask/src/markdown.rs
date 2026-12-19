@@ -52,6 +52,92 @@ pub fn lines(text: &str) -> Vec<Line<'_>> {
     out
 }
 
+/// The line of a code fence that is opened and never closed, if there is one. Everything after
+/// it would be read as code, so its links and definitions would go unchecked.
+pub fn unclosed_fence(text: &str) -> Option<usize> {
+    // The same reading as [`lines`].
+    let mut fence: Option<(&str, usize)> = None;
+    for (index, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        let marker = ["```", "~~~"]
+            .into_iter()
+            .find(|marker| trimmed.starts_with(marker));
+        match (fence, marker) {
+            (None, Some(marker)) => fence = Some((marker, index.saturating_add(1))),
+            (Some((open, _)), Some(marker)) if open == marker => fence = None,
+            _ => {}
+        }
+    }
+    fence.map(|(_, line)| line)
+}
+
+/// A link reference definition, `[label]: target`, as its normalized label and its target.
+/// Footnotes (`[^1]: …`) are not links.
+pub fn reference_definition(line: &str) -> Option<(String, &str)> {
+    let indent = line
+        .len()
+        .saturating_sub(line.trim_start_matches(' ').len());
+    if indent > 3 {
+        return None;
+    }
+    let rest = line.trim_start().strip_prefix('[')?;
+    let (label, after) = rest.split_once("]:")?;
+    if label.starts_with('^') || label.trim().is_empty() || label.contains('[') {
+        return None;
+    }
+    let target = after.split_whitespace().next()?;
+    let target = target
+        .strip_prefix('<')
+        .and_then(|inner| inner.strip_suffix('>'))
+        .unwrap_or(target);
+    Some((normalize_label(label), target))
+}
+
+/// A reference label as Markdown compares it: case and runs of white space do not matter.
+pub fn normalize_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The labels of the reference links in a line, `[text][label]` and `[label][]`, outside code
+/// spans.
+pub fn reference_uses(line: &str) -> Vec<String> {
+    let mut labels = Vec::new();
+    for (index, segment) in line.split('`').enumerate() {
+        if index % 2 == 1 {
+            continue;
+        }
+        let mut rest = segment;
+        while let Some(open) = rest.find('[') {
+            let after_open = rest.get(open.saturating_add(1)..).unwrap_or_default();
+            let Some(close) = after_open.find(']') else {
+                break;
+            };
+            let text = after_open.get(..close).unwrap_or_default();
+            let after_text = after_open
+                .get(close.saturating_add(1)..)
+                .unwrap_or_default();
+            if let Some(reference) = after_text.strip_prefix('[')
+                && let Some(end) = reference.find(']')
+                && !text.contains('[')
+            {
+                let label = reference.get(..end).unwrap_or_default();
+                let label = if label.is_empty() { text } else { label };
+                if !label.trim().is_empty() {
+                    labels.push(normalize_label(label));
+                }
+                rest = reference.get(end.saturating_add(1)..).unwrap_or_default();
+                continue;
+            }
+            rest = after_open;
+        }
+    }
+    labels
+}
+
 /// The trimmed cells of a table row, or `None` when the line is not one. An escaped pipe (`\|`)
 /// stays inside its cell, as GitHub renders it.
 pub fn table_cells(line: &str) -> Option<Vec<String>> {
@@ -174,8 +260,33 @@ struct Link<'a> {
     target: &'a str,
 }
 
-/// The first `[text](target)` in `text`, where the text holds no `]` and the target no space or
-/// `)`.
+/// The length of a link title with the white space before it and the `)` after it, such as
+/// ` "Title")`, at the start of `rest`.
+fn title_end(rest: &str) -> Option<usize> {
+    let trimmed = rest.trim_start();
+    let space = rest.len().checked_sub(trimmed.len())?;
+    if space == 0 {
+        return None;
+    }
+    let close = match trimmed.chars().next()? {
+        '"' => '"',
+        '\'' => '\'',
+        '(' => ')',
+        _ => return None,
+    };
+    let body = trimmed.get(1..)?;
+    let end = body.find(close)?;
+    let after = body.get(end.checked_add(1)?..)?;
+    let after_trimmed = after.trim_start();
+    after_trimmed.starts_with(')').then(|| {
+        rest.len()
+            .saturating_sub(after_trimmed.len())
+            .saturating_add(1)
+    })
+}
+
+/// The first `[text](target)` or `[text](target "title")` in `text`, where the text holds no
+/// `]` and the target no space or `)`.
 fn next_link(text: &str) -> Option<Link<'_>> {
     let mut from = 0_usize;
     loop {
@@ -189,10 +300,18 @@ fn next_link(text: &str) -> Option<Link<'_>> {
             let length = rest
                 .find(|c: char| c == ')' || c.is_whitespace())
                 .unwrap_or(rest.len());
-            if length > 0 && rest.get(length..)?.starts_with(')') {
+            let after_target = rest.get(length..)?;
+            let tail = if after_target.starts_with(')') {
+                Some(1)
+            } else {
+                title_end(after_target)
+            };
+            if length > 0
+                && let Some(tail) = tail
+            {
                 return Some(Link {
                     start: open,
-                    end: target_start.checked_add(length)?.checked_add(1)?,
+                    end: target_start.checked_add(length)?.checked_add(tail)?,
                     text: text.get(after_open..close)?,
                     target: rest.get(..length)?,
                 });

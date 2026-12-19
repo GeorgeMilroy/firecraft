@@ -68,6 +68,28 @@ pub fn record_path(path: &str) -> Option<(&str, &str)> {
     (!file.contains('/')).then_some((id, date))
 }
 
+/// The directory's own README, the one file in it that is not a record.
+pub const README: &str = "docs/evidence/README.md";
+
+/// Problems for the files under `docs/evidence/` that are not at a record's path, such as a
+/// record in a subdirectory or with another extension: they would otherwise be ignored without a
+/// word, and the requirement they were meant for would look unchecked.
+pub fn misplaced(paths: &[String]) -> Vec<Problem> {
+    paths
+        .iter()
+        .filter(|path| path.starts_with(DIR) && path.as_str() != README)
+        .filter(|path| record_path(path).is_none())
+        .map(|path| {
+            Problem::new(
+                path,
+                0,
+                "not an evidence record: records are at docs/evidence/<ID>/<YYYY-MM-DD>.md, and \
+                 nothing else belongs in docs/evidence/ besides its README (QA-038)",
+            )
+        })
+        .collect()
+}
+
 /// Reads one record. `is_requirement` says whether an ID names a requirement.
 pub fn parse(
     path: &str,
@@ -213,6 +235,28 @@ mod tests {
                 "{problem:?} should contain {expected:?}"
             );
         }
+        let misplaced: Vec<String> = super::misplaced(
+            &[
+                "docs/evidence/README.md",
+                "docs/evidence/ARC-013/2026-12-19.md",
+                "docs/evidence/ARC-013/old/2026-12-19.md",
+                "docs/evidence/ARC-013/2026-12-19.txt",
+                "docs/evidence/notes.md",
+                "docs/other.md",
+            ]
+            .map(String::from),
+        )
+        .iter()
+        .map(|problem| problem.path.clone())
+        .collect();
+        assert_eq!(
+            misplaced,
+            [
+                "docs/evidence/ARC-013/old/2026-12-19.md",
+                "docs/evidence/ARC-013/2026-12-19.txt",
+                "docs/evidence/notes.md",
+            ]
+        );
         let fail = GOOD.replace("pass with findings: #12", "fail (see #3)");
         assert_eq!(
             parse(path, &fail, &requirement).unwrap().verdict,

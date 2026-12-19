@@ -152,13 +152,13 @@ pub fn run() -> Result<Ran, String> {
     let not_run = match process::merge_base() {
         Ok(base) => {
             for (path, text) in &texts {
-                let spec = format!("{base}:{path}");
-                // A registry that did not exist at the merge base is entirely new.
-                let old = process::git_capture(&["show", &spec])?;
-                let old = if old.success {
-                    old.stdout
-                } else {
+                // A registry that did not exist at the merge base is entirely new. Any other
+                // failure of git is an error, never taken for an empty registry.
+                let listed = process::git(&["ls-tree", "--name-only", &base, "--", path])?;
+                let old = if listed.trim().is_empty() {
                     String::new()
+                } else {
+                    process::git(&["show", &format!("{base}:{path}")])?
                 };
                 problems.extend(check_append_only(path, &old, text));
             }

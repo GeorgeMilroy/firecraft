@@ -5,7 +5,7 @@
 //! register defines, when a row is malformed, or when a requirement due in a completed milestone
 //! (QA-037) cites an entry that is not Verified or Observed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::catalog::{Catalog, Doc, Milestone, Problem};
@@ -177,26 +177,69 @@ fn checked_date(source: &str) -> Result<Option<Date>, String> {
         .ok_or_else(|| format!("the date checked in {source:?} is not a date in YYYY-MM-DD form"))
 }
 
+/// The number of a register ID, without its letter: 114 for `KC-114a`.
+fn entry_number(id: &str) -> Option<u32> {
+    let digits: String = id
+        .strip_prefix("KC-")?
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// The register entries a requirement's text cites, once each and in order. A range such as
+/// `KC-114 to KC-117` cites every entry from the first to the last, letters included.
+fn cited_entries(text: &str, entries: &[Entry]) -> BTreeSet<String> {
+    let found = markdown::cited_ids(text, &|prefix| prefix == "KC");
+    let mut cited: BTreeSet<String> = found.iter().map(|cited| cited.id.to_owned()).collect();
+    for pair in found.windows(2) {
+        let [low, high] = pair else {
+            continue;
+        };
+        let between = text.get(low.start.saturating_add(low.id.len())..high.start);
+        if between != Some(" to ") {
+            continue;
+        }
+        if let (Some(from), Some(to)) = (entry_number(low.id), entry_number(high.id)) {
+            cited.extend(
+                entries
+                    .iter()
+                    .filter(|entry| entry_number(&entry.id).is_some_and(|n| from <= n && n <= to))
+                    .map(|entry| entry.id.clone()),
+            );
+        }
+    }
+    cited
+}
+
 pub fn check(register: &Doc, catalog: &Catalog, completed: &[Milestone]) -> Report {
     let mut report = Report::default();
     report.entries = read_entries(register, &mut report.problems);
+    let known: BTreeSet<&str> = report
+        .entries
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let mut missing = Vec::new();
     for requirement in catalog.requirements.values() {
         let due = completed.contains(&requirement.milestone) && !requirement.withdrawn;
-        let mut cited: Vec<&str> = markdown::cited_ids(&requirement.text, &|prefix| prefix == "KC")
-            .iter()
-            .map(|cited| cited.id)
-            .collect();
-        cited.dedup();
+        let cited = cited_entries(&requirement.text, &report.entries);
         for id in cited {
-            report
-                .citations
-                .entry(id.to_owned())
-                .or_default()
-                .push(Citation {
-                    requirement: requirement.id.clone(),
-                    milestone: requirement.milestone,
-                    due,
-                });
+            if !known.contains(id.as_str()) {
+                missing.push(Problem::new(
+                    &requirement.path,
+                    requirement.line,
+                    format!(
+                        "{} cites {id}, which has no entry in {REGISTER} (QA-010, QA-012)",
+                        requirement.id
+                    ),
+                ));
+            }
+            report.citations.entry(id).or_default().push(Citation {
+                requirement: requirement.id.clone(),
+                milestone: requirement.milestone,
+                due,
+            });
         }
     }
     let mut problems = Vec::new();
@@ -219,6 +262,7 @@ pub fn check(register: &Doc, catalog: &Catalog, completed: &[Milestone]) -> Repo
         }
     }
     report.problems.extend(problems);
+    report.problems.extend(missing);
     report
 }
 
@@ -402,6 +446,43 @@ mod tests {
                  5: ID, Fact, Status, Source · checked, Guards / notes",
             ]
         );
+    }
+
+    #[test]
+    fn a_cited_entry_must_exist_and_citations_are_listed_once() {
+        covers!("QA-012", "QA-010");
+        let register = doc("docs/research/knowledge-register.md", REGISTER);
+        let (catalog, problems) = build(&[
+            doc(
+                "docs/specs/007-firestore.md",
+                "| FS-001 | It MUST page (KC-001, KC-003, KC-001). | M2 | U |\n\
+                 | FS-002 | It MUST rely on KC-998. | M0 | U |\n\
+                 | FS-003 | It MUST sort (KC-002 to KC-004). | M3 | U |\n",
+            ),
+            register.clone(),
+        ]);
+        // The catalog does not know KC-998 either; `cargo xtask specs` reports that citation.
+        assert_eq!(problems, Vec::<String>::new());
+        let report = check(&register, &catalog, &[]);
+        assert_eq!(
+            messages(&report),
+            [
+                "docs/specs/007-firestore.md:2: FS-002 cites KC-998, which has no entry in \
+                 docs/research/knowledge-register.md (QA-010, QA-012)"
+            ]
+        );
+        let cited = |id: &str| -> Vec<String> {
+            report
+                .cited_by(id)
+                .iter()
+                .map(|citation| citation.requirement.clone())
+                .collect()
+        };
+        assert_eq!(cited("KC-001"), ["FS-001"]);
+        assert_eq!(cited("KC-003"), ["FS-001", "FS-003"]);
+        assert_eq!(cited("KC-002"), ["FS-003"]);
+        assert_eq!(cited("KC-004"), ["FS-003"]);
+        assert_eq!(cited("KC-005"), Vec::<String>::new());
     }
 
     #[test]

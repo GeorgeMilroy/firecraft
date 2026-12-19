@@ -1,14 +1,42 @@
 # cargo-nextest configuration.
 #
-# The `ci` profile is the one `cargo xtask ci` and `cargo xtask trace --run` use. It runs every
-# test even after a failure, so that the trace matrix sees every result, and writes a JUnit report
-# to target/nextest/ci/junit.xml, from which `cargo xtask trace` reads which tests passed
-# (QA-030).
+# Every profile below writes a JUnit report to target/nextest/<profile>/junit.xml, and
+# `cargo xtask trace` reads each report that exists to learn which tests passed (QA-030). The list
+# of profiles it reads is `PROFILES` in xtask/src/trace.rs; a new profile belongs in both places.
+#
+# - `ci`: the ordinary tests. `cargo xtask ci` and `cargo xtask trace --run` use it.
+# - `web`: the web smoke tests (Verify code W), ordinary Rust tests that drive a browser.
+# - `bench`: the benchmarks with a budget (Verify code B), run as tests.
+# - `e2e`: the tests against the Firebase emulators (Verify code E, QA-058).
+#
+# Each runs every test even after a failure, so that the trace matrix sees every result, and never
+# retries: a test that passes only on a retry is a defect to quarantine, not a pass to hide
+# (QA-070).
 
 [profile.ci]
 fail-fast = false
-# A test that passes only on a retry is a defect to quarantine, not a pass to hide (QA-070).
 retries = 0
 
 [profile.ci.junit]
+path = "junit.xml"
+
+[profile.web]
+fail-fast = false
+retries = 0
+
+[profile.web.junit]
+path = "junit.xml"
+
+[profile.bench]
+fail-fast = false
+retries = 0
+
+[profile.bench.junit]
+path = "junit.xml"
+
+[profile.e2e]
+fail-fast = false
+retries = 0
+
+[profile.e2e.junit]
 path = "junit.xml"

@@ -4,9 +4,12 @@
 //! needs none when its coverage is "Not applicable" (the legend: it exists only because the tool
 //! is sold or runs a vendor service), or when it cites an owner decision recorded in the
 //! "Decisions taken" table of the spec README. Ranges such as `FS-200 to FS-204` cover every
-//! requirement defined between the two ends. No cited requirement may be at `Later`, and a row's
-//! stage may not be earlier than the latest milestone among its requirements. The summary tables
-//! must match the rows.
+//! requirement defined between the two ends; a ` to ` that does not join two IDs of one prefix
+//! is an error. A withdrawn requirement delivers nothing, so a row that rests only on withdrawn
+//! requirements fails. No cited requirement may be at `Later`, and a row's stage may not be
+//! earlier than the latest milestone among its requirements. Every table outside "Summary" and
+//! "How to read a row" is a capability table and must have exactly the capability header, so
+//! that no table is skipped for a header that differs. The summary tables must match the rows.
 //!
 //! It reports, for each stage, how many rows there are and, when `target/trace/trace.json`
 //! exists, how many are verified: a row is verified when every requirement it cites is.
@@ -28,6 +31,10 @@ const HEADER: [&str; 5] = [
     "Coverage",
 ];
 const COVERAGE: [&str; 4] = ["Same", "Differently", "Decision needed", "Not applicable"];
+
+/// The section whose table explains the columns; with "Summary", the only tables that are not
+/// capability tables.
+const EXPLANATORY: [&str; 1] = ["How to read a row"];
 
 /// A capability row.
 #[derive(Clone, Debug)]
@@ -83,6 +90,25 @@ fn cited(
     let ids = markdown::cited_ids(cell, &|prefix| catalog.is_known_prefix(prefix));
     let mut requirements = BTreeSet::new();
     let mut others = BTreeSet::new();
+    // Every ` to ` must join two IDs of one prefix; anything else, such as `FS-200 to 204`,
+    // would silently cover only the first.
+    for (at, _) in cell.match_indices(" to ") {
+        let joins = ids.iter().any(|low| {
+            low.start.saturating_add(low.id.len()) == at
+                && ids.iter().any(|high| {
+                    high.start == at.saturating_add(" to ".len()) && high.prefix == low.prefix
+                })
+        });
+        if !joins {
+            problems.push(Problem::new(
+                path,
+                line,
+                format!(
+                    "` to ` in {cell:?} must join two IDs of one prefix, as in `FS-200 to FS-204`"
+                ),
+            ));
+        }
+    }
     for (index, id) in ids.iter().enumerate() {
         let is_requirement = matches!(catalog.area_of(id.id), Some(crate::catalog::Area::Spec(_)));
         if !is_requirement {
@@ -107,11 +133,7 @@ fn cited(
             continue;
         }
         if next.prefix != id.prefix {
-            problems.push(Problem::new(
-                path,
-                line,
-                format!("range {} to {} spans two prefixes", id.id, next.id),
-            ));
+            // Reported above.
             continue;
         }
         let (Some(low), Some(high)) = (number(id.id), number(next.id)) else {
@@ -142,31 +164,56 @@ fn number(id: &str) -> Option<u32> {
 pub fn check(matrix: &Doc, readme: &Doc, catalog: &Catalog) -> Report {
     let taken = decisions_taken(readme);
     let mut report = Report::default();
-    let mut in_table = false;
+    // Whether the current table is a capability table; `None` outside a table.
+    let mut table: Option<bool> = None;
     let mut summary: Vec<(usize, Vec<String>)> = Vec::new();
-    let mut in_summary = false;
+    let mut section = String::new();
     for line in markdown::lines(&matrix.text) {
         if line.fenced {
             continue;
         }
         if let Some(heading) = markdown::heading(line.text) {
-            in_summary = heading == "Summary";
-            in_table = false;
+            heading.clone_into(&mut section);
+            table = None;
             continue;
         }
         let Some(cells) = markdown::table_cells(line.text) else {
-            in_table = false;
+            table = None;
             continue;
         };
-        if in_summary {
+        if section == "Summary" {
             summary.push((line.number, cells));
             continue;
         }
-        if cells.iter().map(String::as_str).eq(HEADER) {
-            in_table = true;
+        if EXPLANATORY.contains(&section.as_str()) {
             continue;
         }
-        if !in_table || markdown::is_separator(&cells) {
+        // Every other table is a capability table, so a header that differs, even slightly,
+        // fails rather than leaving the rows below it unchecked.
+        let Some(capability) = table else {
+            let is_header = cells.iter().map(String::as_str).eq(HEADER);
+            if !is_header {
+                report.problems.push(Problem::new(
+                    &matrix.path,
+                    line.number,
+                    format!(
+                        "the table under \"{section}\" has the header {:?}; every table outside \
+                         {} has the header | {} |, so its rows are not checked",
+                        cells.join(" | "),
+                        EXPLANATORY
+                            .iter()
+                            .chain(["Summary"].iter())
+                            .map(|name| format!("\"{name}\""))
+                            .collect::<Vec<_>>()
+                            .join(" and "),
+                        HEADER.join(" | ")
+                    ),
+                ));
+            }
+            table = Some(is_header);
+            continue;
+        };
+        if !capability || markdown::is_separator(&cells) {
             continue;
         }
         if let Some(row) = check_row(
@@ -235,9 +282,34 @@ fn check_row(
             }
         }
     };
-    let (requirements, others) = cited(requirement_cell, catalog, path, line, problems);
+    let (cited_requirements, others) = cited(requirement_cell, catalog, path, line, problems);
+    // A withdrawn requirement delivers nothing, so it cannot carry a row.
+    let (withdrawn, requirements): (BTreeSet<String>, BTreeSet<String>) =
+        cited_requirements.into_iter().partition(|id| {
+            catalog
+                .requirements
+                .get(id)
+                .is_some_and(|requirement| requirement.withdrawn)
+        });
     let recorded_decision = others.iter().find(|id| taken.contains(*id));
-    if requirements.is_empty() {
+    if requirements.is_empty()
+        && !withdrawn.is_empty()
+        && recorded_decision.is_none()
+        && coverage != "Not applicable"
+    {
+        problems.push(Problem::new(
+            path,
+            line,
+            format!(
+                "rests only on withdrawn requirements ({}), which deliver nothing (QA-039)",
+                withdrawn
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    } else if requirements.is_empty() {
         if coverage != "Not applicable" && recorded_decision.is_none() {
             problems.push(Problem::new(
                 path,
@@ -547,6 +619,70 @@ mod tests {
                 "docs/research/parity-matrix.md:8: the summary gives 2 for Same; the rows give 3",
                 "docs/research/parity-matrix.md:9: the summary gives 1 for Not applicable; the rows \
                  give 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_with_another_header_fails_instead_of_being_skipped() {
+        covers!("QA-039");
+        // The reviewer's probe: the header changed to `Requirements`, rows otherwise fine.
+        let found = problems(
+            "| Browse | A | FS-002 | M2 | Same |\n\
+             | Sort | A | FS-009 | M3 | Same |\n\n\
+             ## Other\n\n\
+             | Capability | Offered by | Requirements | Stage | Coverage |\n\
+             | --- | --- | --- | --- | --- |\n\
+             | Hidden | A | FS-003 | M2 | Same |\n\n\
+             ## How to read a row\n\n| Column | Meaning |\n| --- | --- |\n",
+        );
+        assert_eq!(
+            found,
+            [
+                "docs/research/parity-matrix.md:25: the table under \"Other\" has the header \
+                 \"Capability | Offered by | Requirements | Stage | Coverage\"; every table \
+                 outside \"How to read a row\" and \"Summary\" has the header | Capability | \
+                 Offered by | Requirement | Stage | Coverage |, so its rows are not checked",
+                "docs/research/parity-matrix.md:7: the summary gives 3 for Capabilities listed; \
+                 the rows give 2",
+                "docs/research/parity-matrix.md:9: the summary gives 1 for Not applicable; the rows \
+                 give 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_must_be_complete_and_withdrawn_requirements_deliver_nothing() {
+        covers!("QA-039");
+        let (catalog, problems) = build(&[doc(
+            "docs/specs/007-firestore.md",
+            &format!("{SPEC}| FS-011 | *Withdrawn*: merged. | M2 | U |\n"),
+        )]);
+        assert_eq!(problems, Vec::<String>::new());
+        let matrix = doc(
+            "docs/research/parity-matrix.md",
+            &format!(
+                "{HEAD}| Probe A | X | FS-002 to 004 | M2 | Same |\n\
+                 | Probe B | X | FS-009 to QA-010 | M3 | Same |\n\
+                 | Gone | X | FS-011 | M2 | Same |\n"
+            ),
+        );
+        let found: Vec<String> = check(&matrix, &doc("docs/specs/README.md", README), &catalog)
+            .problems
+            .iter()
+            .map(ToString::to_string)
+            .filter(|problem| !problem.contains("summary"))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "docs/research/parity-matrix.md:20: ` to ` in \"FS-002 to 004\" must join two IDs \
+                 of one prefix, as in `FS-200 to FS-204`",
+                "docs/research/parity-matrix.md:21: ` to ` in \"FS-009 to QA-010\" must join two \
+                 IDs of one prefix, as in `FS-200 to FS-204`",
+                "docs/research/parity-matrix.md:21: cites QA-010, which is not a requirement",
+                "docs/research/parity-matrix.md:22: rests only on withdrawn requirements \
+                 (FS-011), which deliver nothing (QA-039)",
             ]
         );
     }

@@ -3,18 +3,25 @@
 //! - The `covers!` markers come from the workspace's Rust sources (see `markers.rs`); each is
 //!   attributed to its test by full name. A marker outside a test, or naming a requirement that
 //!   does not exist, is an error.
-//! - Test results come from the JUnit report of nextest's `ci` profile,
-//!   `target/nextest/ci/junit.xml`. `cargo xtask trace` reads the report the last run left;
-//!   `cargo xtask trace --run` runs the tests first. `cargo xtask ci` runs the tests once and
-//!   then reads their report. A test that was skipped, or that is missing from the report, does
-//!   not count.
+//! - Test results come from the JUnit reports of nextest's profiles in [`PROFILES`], at
+//!   `target/nextest/<profile>/junit.xml`: `ci` for the ordinary tests, `web` for the web smoke
+//!   tests (W), `bench` for benchmarks with a budget (B) and `e2e` for the tests against the
+//!   emulators (E). A report that does not exist is not an error by itself: the requirements
+//!   that need its tests stay unverified. `cargo xtask trace` reads the reports the last runs
+//!   left and refuses one older than the newest Rust source; `cargo xtask trace --run` runs the
+//!   `ci` tests first. `cargo xtask ci` removes every report, runs the tests once and then reads
+//!   their report. A test that was skipped, or that is missing from the reports, does not count.
+//! - Every test case in the reports must carry a marker (QA-030: every test names its
+//!   requirements). A test that cannot be mapped to the sources is reported as such, never
+//!   passed over.
 //! - Requirements verified by review (R) or manual script (M) take the newest evidence record in
-//!   `docs/evidence/<ID>/` (see `evidence.rs`).
+//!   `docs/evidence/<ID>/` (see `evidence.rs`). A record dated after today is an error and never
+//!   decides a requirement, so that a made-up future date cannot hide the real records.
 //!
 //! The matrix is written to `target/trace/trace.md` and `target/trace/trace.json`. The check
 //! fails when a requirement due in a completed milestone (`docs/specs/milestones.toml`) lacks a
 //! passing test of each kind its Verify column names, or a passing evidence record; and when a
-//! marker or an evidence record is malformed.
+//! marker, a test or an evidence record is malformed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -22,13 +29,26 @@ use std::fmt::Write as _;
 use serde_json::{Value, json};
 
 use crate::catalog::{Catalog, Milestone, Problem, Verify};
+use crate::date::Date;
 use crate::evidence::{self, Record};
 use crate::junit::{self, Outcome, Results};
 use crate::markers::{self, Marker, Target};
 use crate::{process, repo};
 
 pub const OUTPUT_DIR: &str = "target/trace";
-pub const JUNIT: &str = "target/nextest/ci/junit.xml";
+
+/// The nextest profiles whose JUnit reports hold test results (`.config/nextest.toml`): `ci` for
+/// the ordinary tests, `web` for web smoke tests (W), `bench` for benchmarks with a budget (B),
+/// `e2e` for the tests against the emulators (E). A new profile is one more name here.
+pub const PROFILES: [&str; 4] = ["ci", "web", "bench", "e2e"];
+
+/// The profile `cargo xtask ci` and `cargo xtask trace --run` run.
+pub const CI_PROFILE: &str = "ci";
+
+/// The JUnit report of a nextest profile.
+pub fn junit_path(profile: &str) -> String {
+    format!("target/nextest/{profile}/junit.xml")
+}
 
 /// What is known about one Verify code of one requirement.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -109,6 +129,57 @@ pub struct Input<'a> {
     /// `None` when there is no report.
     pub results: Option<&'a Results>,
     pub evidence: &'a [Record],
+    /// Today's date: an evidence record cannot be dated after it.
+    pub today: Date,
+    /// Every test function in the sources, `binary test::path`, with its file and line.
+    pub tests: &'a BTreeMap<String, (String, usize)>,
+    /// The binaries whose sources were scanned.
+    pub binaries: &'a BTreeSet<String>,
+}
+
+/// Problems for the test cases of the reports that carry no marker (QA-030). A binary whose
+/// sources were not scanned is named once, since none of its tests can be judged.
+fn unmarked_tests(input: &Input<'_>, marked: &BTreeSet<&str>) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let mut unknown_binaries: BTreeSet<&str> = BTreeSet::new();
+    for name in input.results.into_iter().flat_map(BTreeMap::keys) {
+        if marked.contains(name.as_str()) {
+            continue;
+        }
+        let binary = name
+            .split_once(' ')
+            .map_or(name.as_str(), |(binary, _)| binary);
+        if let Some((path, line)) = input.tests.get(name) {
+            problems.push(Problem::new(
+                path,
+                *line,
+                format!(
+                    "the test {name} carries no covers! marker; every test names the \
+                     requirements it proves (QA-030)"
+                ),
+            ));
+        } else if input.binaries.contains(binary) {
+            problems.push(Problem::new(
+                binary,
+                0,
+                format!(
+                    "the test report lists {name}, which is not a test function in the sources \
+                     of its binary, so its markers are unknown (QA-030)"
+                ),
+            ));
+        } else {
+            unknown_binaries.insert(binary);
+        }
+    }
+    for binary in unknown_binaries {
+        problems.push(Problem::new(
+            binary,
+            0,
+            "the test report lists tests of this binary, but no workspace target has its name, \
+             so they cannot be mapped to sources and their markers are unknown (QA-030)",
+        ));
+    }
+    problems
 }
 
 pub fn build(input: &Input<'_>) -> Matrix {
@@ -139,8 +210,21 @@ pub fn build(input: &Input<'_>) -> Matrix {
         }
     }
     matrix.tests = tests.len();
+    matrix.problems.extend(unmarked_tests(input, &tests));
     let mut newest: BTreeMap<&str, &Record> = BTreeMap::new();
     for record in input.evidence {
+        if record.date > input.today {
+            matrix.problems.push(Problem::new(
+                &record.path,
+                0,
+                format!(
+                    "the record is dated {}, after today ({}); a record cannot be written before \
+                     its check, and it does not count (QA-038)",
+                    record.date, input.today
+                ),
+            ));
+            continue;
+        }
         let entry = newest.entry(&record.requirement).or_insert(record);
         if record.date > entry.date {
             *entry = record;
@@ -465,8 +549,9 @@ fn targets() -> Result<Vec<Target>, String> {
 
 fn evidence_records(catalog: &Catalog) -> Result<(Vec<Record>, Vec<Problem>), String> {
     let mut records = Vec::new();
-    let mut problems = Vec::new();
-    for path in repo::files()? {
+    let files = repo::files()?;
+    let mut problems = evidence::misplaced(&files);
+    for path in files {
         if !path.starts_with(evidence::DIR) || evidence::record_path(&path).is_none() {
             continue;
         }
@@ -479,23 +564,99 @@ fn evidence_records(catalog: &Catalog) -> Result<(Vec<Record>, Vec<Problem>), St
     Ok((records, problems))
 }
 
-pub fn run(run_tests: bool) -> Result<(), String> {
+/// When a report may be older than the sources it reports on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Age {
+    /// Every report present was written by this run: `cargo xtask ci` removes them all first.
+    Fresh,
+    /// A report other than these profiles' must not be older than the newest Rust source.
+    CheckExcept(&'static [&'static str]),
+}
+
+/// The newest modification time among the tracked Rust sources, with that file.
+fn newest_source() -> Result<Option<(std::time::SystemTime, String)>, String> {
+    let mut newest: Option<(std::time::SystemTime, String)> = None;
+    for path in repo::files()? {
+        if !path.ends_with(".rs") {
+            continue;
+        }
+        let modified = std::fs::metadata(repo::path(&path)?)
+            .and_then(|meta| meta.modified())
+            .map_err(|error| format!("cannot read the time of {path}: {error}"))?;
+        if newest.as_ref().is_none_or(|(time, _)| modified > *time) {
+            newest = Some((modified, path));
+        }
+    }
+    Ok(newest)
+}
+
+/// The results of every report that exists, merged, and the reports read. A report older than
+/// the newest Rust source is refused, unless `age` says it was just written.
+pub fn read_reports(age: Age) -> Result<(Option<Results>, Vec<String>), String> {
+    let mut merged: Option<Results> = None;
+    let mut read = Vec::new();
+    let newest = match age {
+        Age::Fresh => None,
+        Age::CheckExcept(_) => newest_source()?,
+    };
+    for profile in PROFILES {
+        let path = junit_path(profile);
+        let absolute = repo::path(&path)?;
+        if !absolute.exists() {
+            continue;
+        }
+        if let (Age::CheckExcept(fresh), Some((source_time, source))) = (age, &newest)
+            && !fresh.contains(&profile)
+        {
+            let written = std::fs::metadata(&absolute)
+                .and_then(|meta| meta.modified())
+                .map_err(|error| format!("cannot read the time of {path}: {error}"))?;
+            if written < *source_time {
+                return Err(format!(
+                    "{path} is older than {source}, so it may not report the tests as they are \
+                     now; refresh it with `cargo xtask trace --run` (profile ci) or `cargo \
+                     nextest run --workspace --all-features --locked --profile {profile}`, or \
+                     delete it"
+                ));
+            }
+        }
+        let xml = repo::read(&path)?;
+        let results = junit::parse(&xml).map_err(|error| format!("{path}: {error}"))?;
+        junit::merge(merged.get_or_insert_with(Results::new), results);
+        read.push(path);
+    }
+    Ok((merged, read))
+}
+
+/// Removes every report, so that the trace of an earlier run cannot stand in for this one.
+pub fn remove_reports() -> Result<(), String> {
+    for profile in PROFILES {
+        let path = junit_path(profile);
+        let absolute = repo::path(&path)?;
+        if absolute.exists() {
+            std::fs::remove_file(&absolute)
+                .map_err(|error| format!("cannot remove {path}: {error}"))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn run(run_tests: bool, today: Date) -> Result<(), String> {
     if run_tests {
         run_nextest()?;
     }
-    let results = match repo::read(JUNIT) {
-        Ok(xml) => Some(junit::parse(&xml).map_err(|error| format!("{JUNIT}: {error}"))?),
-        Err(_) => None,
-    };
-    report(results.as_ref())
+    let fresh: &'static [&'static str] = if run_tests { &[CI_PROFILE] } else { &[] };
+    let (results, read) = read_reports(Age::CheckExcept(fresh))?;
+    report(results.as_ref(), &read, today)
 }
 
 /// Runs the tests with the `ci` profile, which writes the JUnit report. An old report is removed
 /// first, so that a run that fails to write one cannot leave stale results behind.
 pub fn run_nextest() -> Result<(), String> {
-    let junit = repo::path(JUNIT)?;
+    let path = junit_path(CI_PROFILE);
+    let junit = repo::path(&path)?;
     if junit.exists() {
-        std::fs::remove_file(&junit).map_err(|error| format!("cannot remove {JUNIT}: {error}"))?;
+        std::fs::remove_file(&junit).map_err(|error| format!("cannot remove {path}: {error}"))?;
     }
     process::cargo(&[
         "nextest",
@@ -504,12 +665,13 @@ pub fn run_nextest() -> Result<(), String> {
         "--all-features",
         "--locked",
         "--profile",
-        "ci",
+        CI_PROFILE,
     ])
 }
 
-/// Builds and writes the matrix from the report given, and prints the summary.
-pub fn report(results: Option<&Results>) -> Result<(), String> {
+/// Builds and writes the matrix from the results given, read from the reports `read`, and
+/// prints the summary.
+pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result<(), String> {
     let (_, catalog) = repo::catalog()?;
     let completed = repo::completed()?;
     let scan = markers::scan(
@@ -525,6 +687,9 @@ pub fn report(results: Option<&Results>) -> Result<(), String> {
         markers: &scan.markers,
         results,
         evidence: &evidence,
+        today,
+        tests: &scan.tests,
+        binaries: &scan.binaries,
     });
     problems.extend(matrix.problems.iter().cloned());
 
@@ -548,10 +713,25 @@ pub fn report(results: Option<&Results>) -> Result<(), String> {
         matrix.markers,
         matrix.tests,
         match results {
-            Some(results) => format!("{} tests in {JUNIT}", results.len()),
-            None => format!("none ({JUNIT} does not exist; run `cargo xtask trace --run`)"),
+            Some(results) => format!("{} tests in {}", results.len(), read.join(", ")),
+            None => format!(
+                "none (no report exists; run `cargo xtask trace --run`, which writes {})",
+                junit_path(CI_PROFILE)
+            ),
         }
     );
+    let missing: Vec<String> = PROFILES
+        .iter()
+        .map(|profile| junit_path(profile))
+        .filter(|path| !read.contains(path))
+        .collect();
+    if !missing.is_empty() && results.is_some() {
+        println!(
+            "trace: not read, because they do not exist: {}; the requirements that need their \
+             tests stay unverified",
+            missing.join(", ")
+        );
+    }
     println!(
         "trace: {:<9} {:>12} {:>9} {:>8} {:>11}",
         "Milestone", "Requirements", "Verified", "Partial", "Unverified"
@@ -590,6 +770,7 @@ mod tests {
     use crate::junit::{Outcome, Results};
     use crate::markers::Marker;
     use firecraft_testkit::covers;
+    use std::collections::{BTreeMap, BTreeSet};
 
     const SPEC: &str = "\
 | QA-001 | It MUST a. | M0 | U |
@@ -619,6 +800,25 @@ mod tests {
         }
     }
 
+    /// A fixed date, so that no test depends on when it runs.
+    fn today() -> Date {
+        Date::parse("2026-12-19").unwrap()
+    }
+
+    /// The test functions of the synthetic sources: `pkg a` to `pkg c` carry markers, `pkg d`
+    /// does not.
+    fn sources() -> BTreeMap<String, (String, usize)> {
+        ["a", "b", "c", "d", "x"]
+            .iter()
+            .zip(1..)
+            .map(|(name, line)| (format!("pkg {name}"), (String::from("src/lib.rs"), line)))
+            .collect()
+    }
+
+    fn binaries() -> BTreeSet<String> {
+        BTreeSet::from([String::from("pkg")])
+    }
+
     fn messages(completed: &[Milestone], results: &Results, evidence: &[Record]) -> Vec<String> {
         let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", SPEC)]);
         assert_eq!(problems, Vec::<String>::new());
@@ -633,6 +833,9 @@ mod tests {
             markers: &markers,
             results: Some(results),
             evidence,
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
         });
         matrix.problems.iter().map(ToString::to_string).collect()
     }
@@ -714,6 +917,67 @@ mod tests {
     }
 
     #[test]
+    fn a_record_dated_after_today_is_an_error_and_never_decides() {
+        covers!("QA-038");
+        // The reviewer's probe: a failing record of today, and a passing one dated 2099.
+        let m0 = [Milestone::Stage(0)];
+        let all_pass = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg b", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+        ]);
+        let records = [
+            record("2026-12-19", Verdict::Fail),
+            record("2099-01-01", Verdict::Pass),
+        ];
+        assert_eq!(
+            messages(&m0, &all_pass, &records),
+            [
+                UNKNOWN.to_owned(),
+                "docs/evidence/QA-002/2099-01-01.md: the record is dated 2099-01-01, after today \
+                 (2026-12-19); a record cannot be written before its check, and it does not \
+                 count (QA-038)"
+                    .to_owned(),
+                "docs/specs/012-quality.md:2: QA-002 is due in the completed milestone M0 but \
+                 lacks a passing R evidence record (QA-030, QA-038)"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn every_test_in_the_report_must_carry_a_marker() {
+        covers!("QA-030");
+        let found = messages(
+            &[],
+            &results(&[
+                ("pkg a", Outcome::Passed),
+                ("pkg d", Outcome::Passed),
+                ("pkg generated::case_1", Outcome::Passed),
+                ("other::bin/x t", Outcome::Failed),
+                ("other::bin/x u", Outcome::Passed),
+            ]),
+            &[],
+        );
+        assert_eq!(
+            found,
+            [
+                UNKNOWN.to_owned(),
+                "src/lib.rs:4: the test pkg d carries no covers! marker; every test names the \
+                 requirements it proves (QA-030)"
+                    .to_owned(),
+                "pkg: the test report lists pkg generated::case_1, which is not a test function \
+                 in the sources of its binary, so its markers are unknown (QA-030)"
+                    .to_owned(),
+                "other::bin/x: the test report lists tests of this binary, but no workspace \
+                 target has its name, so they cannot be mapped to sources and their markers are \
+                 unknown (QA-030)"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn reports_totals_and_writes_both_forms() {
         covers!("QA-030");
         let (catalog, _) = catalog(&[doc("docs/specs/012-quality.md", SPEC)]);
@@ -728,6 +992,9 @@ mod tests {
             markers: &markers,
             results: Some(&results),
             evidence: &[],
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
         });
         let statuses: Vec<(&str, Status)> = matrix
             .rows

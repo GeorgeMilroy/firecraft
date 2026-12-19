@@ -48,22 +48,34 @@ const USAGE: &str = "\
 Usage: cargo xtask <command>
 
 Commands:
-  ci [--strict] [--fail-fast]
+  ci [--strict] [--fail-fast] [--since <revision>]
                 Run every required check and print a summary (QA-093). --strict fails a check
                 that could not run for a missing tool or Git history; --fail-fast stops at the
-                first failure
+                first failure; --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
   layers        Check the crate layering rules and workspace lints (ARC-010, ARC-011, ARC-014)
   rust-only     Check for JavaScript, TypeScript and webviews (ARC-001)
   target-cfg    Check layers L0 to L4 for platform conditions (ARC-013)
-  specs         Check the specifications and other documents (QA-036)
+  specs         Check the specifications, and the links of every Markdown file (QA-036).
+                Inline, titled and reference-style links are checked; links written as HTML
+                (<a href>) are not
   registries    Check the append-only registries (QA-022)
   kc            Report on the knowledge register (QA-012)
   parity        Check the parity matrix (QA-039)
-  secrets       Scan files and new commits for credentials (SEC-086)
-  trace         Build the requirement trace matrix from the last test report (QA-030)
-  trace --run   Run the tests first, then build the trace matrix
+  secrets [--since <revision>]
+                Scan every file, and the lines added by each commit of a range, for credentials
+                (SEC-086). Without --since, the range is the commits since the merge base with
+                origin/main. With --since, or the environment variable XTASK_SECRETS_SINCE when
+                --since is not given, it is <revision>..HEAD; an all-zero hash (a new branch in
+                a push event) or a revision this clone does not know means the whole history
+                reachable from HEAD, as the output states. Merge commits are scanned against
+                their first parent
+  trace         Build the requirement trace matrix from the test reports (QA-030):
+                target/nextest/<profile>/junit.xml for the profiles ci, web, bench and e2e,
+                each read when it exists. A report older than the newest Rust source is
+                refused
+  trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012)
   help          Show this message";
 
@@ -93,9 +105,10 @@ fn main() -> ExitCode {
         ["registries"] => registries::run(),
         ["kc"] => kc::run(today).map(|()| Ran::Passed),
         ["parity"] => parity::run().map(|()| Ran::Passed),
-        ["secrets"] => secrets::run(),
-        ["trace"] => trace::run(false).map(|()| Ran::Passed),
-        ["trace", "--run"] => trace::run(true).map(|()| Ran::Passed),
+        ["secrets"] => secrets::run(None),
+        ["secrets", "--since", revision] => secrets::run(Some(*revision)),
+        ["trace"] => trace::run(false, today).map(|()| Ran::Passed),
+        ["trace", "--run"] => trace::run(true, today).map(|()| Ran::Passed),
         ["wasm"] => wasm::run().map(|()| Ran::Passed),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
@@ -124,10 +137,12 @@ fn usage() -> ExitCode {
 
 fn ci_options(flags: &[&str]) -> Option<ci::Options> {
     let mut options = ci::Options::default();
-    for flag in flags {
+    let mut flags = flags.iter();
+    while let Some(flag) = flags.next() {
         match *flag {
             "--strict" => options.strict = true,
             "--fail-fast" => options.fail_fast = true,
+            "--since" => options.since = Some((*flags.next()?).to_owned()),
             _ => return None,
         }
     }

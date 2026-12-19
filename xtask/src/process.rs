@@ -60,9 +60,22 @@ pub struct Captured {
 /// Runs `git <args>` in the workspace root and captures its output, whatever its exit status.
 /// Fails only when git cannot be started.
 pub fn git_capture(args: &[&str]) -> Result<Captured, String> {
+    git_capture_in(&workspace_root()?, args)
+}
+
+/// Runs `git <args>` in `dir` and captures its output, whatever its exit status.
+///
+/// The variables through which a caller (such as a Git hook) points git at another repository
+/// are removed, so that git always works on the repository that contains `dir`.
+pub fn git_capture_in(dir: &Path, args: &[&str]) -> Result<Captured, String> {
     let output = Command::new("git")
         .args(args)
-        .current_dir(workspace_root()?)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_COMMON_DIR")
         .stdin(Stdio::null())
         .output()
         .map_err(|error| format!("could not start `git {}`: {error}", args.join(" ")))?;
@@ -71,6 +84,21 @@ pub fn git_capture(args: &[&str]) -> Result<Captured, String> {
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
+}
+
+/// Runs `git <args>` in `dir` and returns its standard output, failing unless it exits
+/// successfully.
+pub fn git_in(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let captured = git_capture_in(dir, args)?;
+    if captured.success {
+        Ok(captured.stdout)
+    } else {
+        Err(format!(
+            "`git {}` failed: {}",
+            args.join(" "),
+            captured.stderr
+        ))
+    }
 }
 
 /// Runs `git <args>` in the workspace root and returns its standard output, failing unless it

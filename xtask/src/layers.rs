@@ -220,11 +220,40 @@ pub fn run() -> Result<(), String> {
     }
 }
 
+/// The lines of a TOML manifest that hold keys and tables, numbered from 1, with comments removed
+/// and the lines inside multi-line strings (`"""…"""`, `'''…'''`) left out, so that text in a
+/// string cannot pass for a setting.
+pub fn code_lines(manifest: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut open: Option<&str> = None;
+    for (index, line) in manifest.lines().enumerate() {
+        let number = index.saturating_add(1);
+        if let Some(delimiter) = open {
+            if line.contains(delimiter) {
+                open = None;
+            }
+            continue;
+        }
+        let code = line.split('#').next().unwrap_or_default();
+        let opening = ["\"\"\"", "'''"]
+            .into_iter()
+            .filter_map(|delimiter| code.find(delimiter).map(|at| (at, delimiter)))
+            .min();
+        match opening {
+            Some((at, delimiter)) if code.matches(delimiter).count() % 2 == 1 => {
+                open = Some(delimiter);
+                out.push((number, code.get(..at).unwrap_or_default().trim()));
+            }
+            _ => out.push((number, code.trim())),
+        }
+    }
+    out
+}
+
 /// Whether a manifest sets `[lints] workspace = true` (or the same as a dotted or inline key).
 pub fn has_workspace_lints(manifest: &str) -> bool {
     let mut table = String::new();
-    for line in manifest.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
+    for (_, line) in code_lines(manifest) {
         if let Some(header) = line
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
@@ -261,6 +290,45 @@ pub struct Declared {
     pub dev: bool,
     /// Whether it is optional, so that only a feature turns it on.
     pub optional: bool,
+    /// Whether the crate's default features turn it on, so that every build has it.
+    pub default_on: bool,
+}
+
+/// The dependencies (by the name the manifest uses for them) that a package's default features
+/// turn on, following features through each other: `dep:x`, `x/feature` and a feature named
+/// after an optional dependency all turn `x` on; `x?/feature` does not.
+fn enabled_by_default(package: &Value) -> BTreeSet<String> {
+    let features = package.get("features").and_then(Value::as_object);
+    let mut enabled = BTreeSet::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut queue: Vec<String> = vec![String::from("default")];
+    while let Some(feature) = queue.pop() {
+        if !seen.insert(feature.clone()) {
+            continue;
+        }
+        let Some(entries) = features.and_then(|features| features.get(&feature)) else {
+            // A feature that is not declared is the implicit one of an optional dependency.
+            enabled.insert(feature);
+            continue;
+        };
+        for entry in entries
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some(dependency) = entry.strip_prefix("dep:") {
+                enabled.insert(dependency.to_owned());
+            } else if let Some((dependency, _)) = entry.split_once('/') {
+                if !dependency.ends_with('?') {
+                    enabled.insert(dependency.to_owned());
+                }
+            } else {
+                queue.push(entry.to_owned());
+            }
+        }
+    }
+    enabled
 }
 
 /// The parts of `cargo metadata` the rules need.
@@ -297,11 +365,19 @@ impl Graph {
                 continue;
             }
             let mut declared = Vec::new();
+            let by_default = enabled_by_default(package);
             for dependency in array(package, "dependencies")? {
+                let name = string(dependency, "name")?;
+                let key = dependency
+                    .get("rename")
+                    .and_then(Value::as_str)
+                    .unwrap_or(name);
+                let optional = dependency.get("optional").and_then(Value::as_bool) == Some(true);
                 declared.push(Declared {
-                    name: string(dependency, "name")?.to_owned(),
+                    name: name.to_owned(),
                     dev: dependency.get("kind").and_then(Value::as_str) == Some("dev"),
-                    optional: dependency.get("optional").and_then(Value::as_bool) == Some(true),
+                    optional,
+                    default_on: optional && by_default.contains(key),
                 });
             }
             graph.members.insert(name.to_owned(), declared);
@@ -435,6 +511,24 @@ pub fn check(graph: &Graph) -> Vec<Violation> {
         }
         if !may_reach_interface(from_kind) {
             violations.extend(indirect_interface_violations(from, graph));
+        } else if from_kind == Kind::TestKit {
+            // The test kit's exception covers only the optional dependency that a test feature
+            // turns on, not interface libraries reached through its other dependencies.
+            let behind_feature = |name: &str| {
+                declared
+                    .iter()
+                    .any(|d| d.name == name && d.optional && !d.default_on && !d.dev)
+            };
+            violations.extend(
+                indirect_interface_violations(from, graph)
+                    .into_iter()
+                    .filter(|violation| {
+                        !violation
+                            .path
+                            .first()
+                            .is_some_and(|first| behind_feature(first))
+                    }),
+            );
         }
         if from == MODEL {
             violations.extend(model_violations(graph));
@@ -453,10 +547,12 @@ fn external_violation(
     if INTERFACE_LIBRARIES.contains(&to) {
         let reason = match from_kind {
             Kind::Layer(5) => None,
-            Kind::TestKit if dependency.dev || dependency.optional => None,
+            Kind::TestKit if dependency.dev || (dependency.optional && !dependency.default_on) => {
+                None
+            }
             Kind::TestKit => Some(
                 "the test kit may use an interface library only through an optional dependency, \
-                 behind a feature that only tests turn on",
+                 behind a feature that only tests turn on (not a default feature)",
             ),
             Kind::App {
                 interface: true, ..
@@ -996,11 +1092,12 @@ mod tests {
                 .iter()
                 .any(|message| message.starts_with("firecraft-cli -> "))
         );
-        // The test kit is the exception of ARC-011.
+        // The test kit's exception of ARC-011 covers only an optional dependency behind a test
+        // feature, not an interface library reached through the engine.
         assert!(
-            !found
+            found
                 .iter()
-                .any(|message| message.starts_with("firecraft-testkit -> "))
+                .any(|message| message.starts_with("firecraft-testkit -> firecraft-engine -> "))
         );
         assert!(
             !found
@@ -1092,6 +1189,38 @@ mod tests {
         // Crates that use the test kit only as a dev-dependency do not reach its interface
         // library in their builds.
         assert_eq!(messages(&graph), Vec::<String>::new());
+        // A default feature that turns it on puts it in every build of the test kit.
+        for declared in graph
+            .members
+            .get_mut("firecraft-testkit")
+            .into_iter()
+            .flatten()
+        {
+            declared.default_on = true;
+        }
+        let found = messages(&graph);
+        assert_single(&found, "firecraft-testkit -> egui_kittest:", "ARC-011");
+        assert!(found[0].contains("not a default feature"));
+    }
+
+    #[test]
+    fn reads_which_optional_dependencies_the_default_features_turn_on() {
+        covers!("ARC-011");
+        let package = json!({ "features": {
+            "default": ["harness", "serde?/std"],
+            "harness": ["dep:egui_kittest", "fixtures"],
+            "fixtures": ["tokio/rt"],
+            "extra": ["dep:egui"],
+        }});
+        let enabled = super::enabled_by_default(&package);
+        for name in ["egui_kittest", "tokio"] {
+            assert!(enabled.contains(name), "{name}");
+        }
+        for name in ["serde", "egui"] {
+            assert!(!enabled.contains(name), "{name}");
+        }
+        let implicit = json!({ "features": { "default": ["egui_kittest"] } });
+        assert!(super::enabled_by_default(&implicit).contains("egui_kittest"));
     }
 
     #[test]
@@ -1205,6 +1334,16 @@ mod tests {
         assert!(!has_workspace_lints("[lints]\n# workspace = true\n"));
         assert!(!has_workspace_lints(
             "[package]\nworkspace = true\n[lints.rust]\nunsafe_code = \"forbid\"\n"
+        ));
+        // The reviewer's probe: the two lines inside a multi-line string are not a setting.
+        assert!(!has_workspace_lints(
+            "[package]\nreadme = \"\"\"\n[lints]\nworkspace = true\n\"\"\"\n"
+        ));
+        assert!(!has_workspace_lints(
+            "[package]\nreadme = '''x\n[lints]\nworkspace = true\n'''\n"
+        ));
+        assert!(has_workspace_lints(
+            "[package]\nreadme = \"\"\"x\"\"\"\n[lints]\nworkspace = true\n"
         ));
     }
 }

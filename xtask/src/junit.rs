@@ -1,4 +1,4 @@
-//! Reading the JUnit XML report that nextest writes (`.config/nextest.toml`, profile `ci`).
+//! Reading the JUnit XML reports that nextest writes (`.config/nextest.toml`, one per profile).
 //!
 //! Only the structure nextest produces is read: `testsuite` elements named by test binary, each
 //! with `testcase` elements whose children `failure`, `error`, `skipped`, `flakyFailure` and
@@ -123,12 +123,32 @@ fn unescape(text: &str) -> Option<String> {
 }
 
 /// Reads the outcome of every test case, keyed `binary test::path`.
+///
+/// The report must be complete: a run that was killed or ran out of disk can leave a file cut
+/// off after a whole test case, which would otherwise pass with part of the results. So the root
+/// element must be closed, and the number of tests it declares must be the number of cases read.
 pub fn parse(xml: &str) -> Result<Results, String> {
     let mut results = Results::new();
     let mut suite: Option<String> = None;
     let mut case: Option<(String, Outcome)> = None;
+    let mut declared: Option<usize> = None;
+    let mut closed = false;
+    let mut cases = 0_usize;
     for tag in tags(xml)? {
+        if tag.name == "testcase" && !tag.closing {
+            cases = cases.saturating_add(1);
+        }
         match (tag.name, tag.closing) {
+            ("testsuites", false) => {
+                let tests = attribute(tag.attributes, "tests")
+                    .ok_or("the testsuites element does not declare its number of tests")?;
+                declared = Some(
+                    tests
+                        .parse()
+                        .map_err(|_| format!("the testsuites element declares {tests:?} tests"))?,
+                );
+            }
+            ("testsuites", true) => closed = true,
             ("testsuite", false) => {
                 suite = Some(
                     attribute(tag.attributes, "name").ok_or("a testsuite element has no name")?,
@@ -176,7 +196,35 @@ pub fn parse(xml: &str) -> Result<Results, String> {
     if case.is_some() {
         return Err(String::from("a testcase element is not closed"));
     }
-    Ok(results)
+    if !closed {
+        return Err(String::from(
+            "the report is incomplete: the closing </testsuites> is missing",
+        ));
+    }
+    match declared {
+        Some(declared) if declared == cases => Ok(results),
+        Some(declared) => Err(format!(
+            "the report is incomplete: it declares {declared} tests but holds {cases}"
+        )),
+        None => Err(String::from("the report has no testsuites element")),
+    }
+}
+
+/// Merges the results of several reports. A test that failed, or passed only on a retry, in any
+/// of them keeps that outcome; one that passed in any of them and failed in none passed.
+pub fn merge(into: &mut Results, from: Results) {
+    let rank = |outcome: Outcome| match outcome {
+        Outcome::Skipped => 0,
+        Outcome::Passed => 1,
+        Outcome::Flaky => 2,
+        Outcome::Failed => 3,
+    };
+    for (name, outcome) in from {
+        let entry = into.entry(name).or_insert(outcome);
+        if rank(outcome) > rank(*entry) {
+            *entry = outcome;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -188,7 +236,7 @@ mod tests {
     fn reads_outcomes_by_binary_and_test_name() {
         covers!("QA-030");
         let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
-<testsuites name="nextest-run" tests="5">
+<testsuites name="nextest-run" tests="4">
     <testsuite name="xtask::bin/xtask" tests="3">
         <testcase name="layers::tests::passes" classname="xtask::bin/xtask" time="0.011"/>
         <testcase name="layers::tests::fails" classname="xtask::bin/xtask">
@@ -228,5 +276,63 @@ mod tests {
         assert!(parse("<testsuite name=\"x\"><testcase name=\"y\">").is_err());
         assert!(parse("<testcase name=\"y\"/>").is_err());
         assert!(parse("<testsuite name=\"x\"><!-- open").is_err());
+    }
+
+    #[test]
+    fn rejects_a_report_cut_off_after_a_whole_case() {
+        covers!("QA-030");
+        let whole = "<testsuites tests=\"2\">\n<testsuite name=\"x\">\n<testcase name=\"a\"/>\n\
+                     <testcase name=\"b\"/>\n</testsuite>\n</testsuites>\n";
+        assert_eq!(parse(whole).map(|results| results.len()), Ok(2));
+        let cut = whole
+            .get(..whole.find("<testcase name=\"b\"").unwrap())
+            .unwrap();
+        assert_eq!(
+            parse(cut),
+            Err(String::from(
+                "the report is incomplete: the closing </testsuites> is missing"
+            ))
+        );
+        let short = whole.replace("<testcase name=\"b\"/>\n", "");
+        assert_eq!(
+            parse(&short),
+            Err(String::from(
+                "the report is incomplete: it declares 2 tests but holds 1"
+            ))
+        );
+        assert!(parse(&whole.replace(" tests=\"2\"", "")).is_err());
+    }
+
+    #[test]
+    fn merging_keeps_the_worst_outcome_of_a_test() {
+        covers!("QA-030", "QA-070");
+        let mut results: super::Results = [
+            ("a".to_owned(), Outcome::Passed),
+            ("b".to_owned(), Outcome::Skipped),
+            ("c".to_owned(), Outcome::Failed),
+        ]
+        .into_iter()
+        .collect();
+        super::merge(
+            &mut results,
+            [
+                ("a".to_owned(), Outcome::Flaky),
+                ("b".to_owned(), Outcome::Passed),
+                ("c".to_owned(), Outcome::Passed),
+                ("d".to_owned(), Outcome::Passed),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let found: Vec<Outcome> = results.values().copied().collect();
+        assert_eq!(
+            found,
+            [
+                Outcome::Flaky,
+                Outcome::Passed,
+                Outcome::Failed,
+                Outcome::Passed
+            ]
+        );
     }
 }

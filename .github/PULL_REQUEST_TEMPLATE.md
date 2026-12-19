@@ -14,6 +14,13 @@ The gates are defined in docs/specs/012-quality-engineering.md.
 
 -
 
+## Before starting
+
+<!-- QA-015: recorded before the work began. -->
+
+- Specification sections read:
+- Search of issues, pull requests and recent commits for the same work, and what it found:
+
 ## Knowledge check
 
 <!-- External facts this change relies on. Give the knowledge-register IDs (KC-...) you used, and
@@ -24,10 +31,13 @@ The gates are defined in docs/specs/012-quality-engineering.md.
 
 ## Cross-PR analysis
 
-<!-- Open PRs and merges since your branch point that touch the same files, commands, store
-     schemas or requirements; what you found and how you resolved it. -->
+<!-- QA-020: done before review and again before merge. Compare with every open PR and every merge
+     to main since your branch point for: the same files or symbols; the same requirement IDs; the
+     same commands, store schemas, tokens or translation keys; dependency changes; and behavior the
+     other change relies on. Say what you found and how you resolved it. -->
 
-- Overlapping work found:
+- Overlapping work found (before review):
+- Overlapping work found (before merge):
 - Ordering or migration concerns:
 
 ## Functional validation
@@ -47,7 +57,8 @@ The gates are defined in docs/specs/012-quality-engineering.md.
 - [ ] Input from files, clipboard and remote data is validated and size-bounded
 - [ ] Destructive actions respect read-only connections and production confirmation
 - [ ] New or updated dependencies pass `cargo deny check` and are justified below
-- [ ] This change needs a deep security review (touches auth, vault, store, networking, parsers, updater, CI or release): yes / no
+- [ ] This change needs a deep security review (meets a trigger of SEC-101, such as auth, the vault, the store's encryption, the HTTP and listener adapters, a parser of external input, the update check, scripting, the automation interface, links and files, settings sync, the assistant, the browser companion, or a workflow that builds or releases): yes / no. If yes, record the threats considered, the tests added and whether the threat model needs updating
+- [ ] A workflow change is in a pull request of its own (QA-094)
 
 Notes:
 
@@ -63,6 +74,19 @@ Notes:
 | End-to-end |  |  |
 | Web build and smoke |  |  |
 
+- [ ] The tests the requirements name pass on every tier-1 platform (the `pr` checks on Windows, macOS and the web build) and appear in the trace matrix
+- [ ] No test was deleted, skipped, ignored or weakened to make a check pass (QA-072)
+
+## Independent review
+
+<!-- QA-101: who reviewed this change (a person, or an automated reviewer that took no part in
+     writing it), each finding and how it was resolved. A change to a specification or decision
+     record also needs the owner's approval; say whether it has it. -->
+
+- Reviewer:
+- Findings and resolutions:
+- Owner approval (specifications and decision records):
+
 ## Checklist
 
 - [ ] One change; nothing unrelated
@@ -70,3 +94,5 @@ Notes:
 - [ ] Sizes, colors and fonts come from design tokens; text goes through the translation layer
 - [ ] Keyboard reachable, named for screen readers, and contrast checked in both themes
 - [ ] Docs, specs and `CHANGELOG.md` updated where behavior changed
+- [ ] The title follows Conventional Commits; it becomes the squash-merge commit message (QA-102)
+- [ ] No generated attribution trailers in the commits or this description (QA-104)

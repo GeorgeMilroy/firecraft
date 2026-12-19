@@ -60,17 +60,23 @@ adds `!` after the type and a `BREAKING CHANGE:` footer.
 
 ## Local checks
 
-Once the workspace exists (milestone M0), run before asking for review:
+Run the required checks before asking for review. `cargo xtask ci` runs every check that the `pr`
+workflow requires, in the same order, and prints a table of what passed, what failed and what did
+not run:
 
 ```sh
-cargo xtask fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo xtask layers      # crate layering rules
-cargo xtask secrets     # nothing secret is about to be committed
-cargo xtask wasm        # the web target still builds
-cargo xtask e2e         # end-to-end tests against the emulators
+cargo xtask ci              # every required check; a missing tool is reported as "not run"
+cargo xtask ci --strict     # as continuous integration runs it: "not run" fails
+cargo xtask ci --fail-fast  # stop at the first failure
+cargo xtask help            # the individual checks, such as `cargo xtask layers`
 ```
+
+The toolchain and the WebAssembly target come from `rust-toolchain.toml`. Two checks need tools
+the lock file does not cover: install `cargo-nextest` and `cargo-deny` at the versions pinned in
+[the install action](.github/actions/install-tools/action.yml). Without them the tests fall back
+to `cargo test`, and the trace and dependency checks do not run. The registries and secrets checks
+compare your branch with its merge base with `origin/main`, so they need a full clone with
+`origin/main` fetched.
 
 ## Licensing of contributions
 

@@ -6,17 +6,38 @@
 //! icon next to the field, turns the field's edge to the danger color, and marks the field
 //! invalid with the message as its description, so the error is never shown by color alone
 //! (UX-123). States (UX-080): rest, hover, focused, disabled (with its reason), invalid.
+//!
+//! Every size a caller passes is made safe before egui sees it: a width that is not a finite,
+//! positive number falls back to the default, and a text area's rows are bounded (ARC-004).
+//!
+//! There is no masked field here, and none of these fields may hold a secret: egui keeps an
+//! undo history of every value a field held, and shows the text to anything that reads the
+//! accessibility tree. Credentials are entered through the screen that owns them, which is
+//! designed for that.
 
 use egui::accesskit::Invalid;
-use egui::{Atom, Color32, Response, RichText, Stroke, TextEdit, Ui};
+use egui::{Atom, Color32, Margin, Rect, Response, RichText, Stroke, TextEdit, Ui, UiBuilder};
 
 use crate::a11y;
 use crate::appearance::Look;
 use crate::components::IconButton;
 use crate::fonts::Type;
 use crate::icons::Icon;
-use crate::tokens::{self, color::Palette, space, stroke};
+use crate::tokens::color::{Palette, Token};
+use crate::tokens::contrast::{Ink, PANELS};
+use crate::tokens::{self, space, stroke};
 use firecraft_i18n::tr;
+
+/// The colors fields draw (UX-064). The field's own text, edge and placeholder come from the
+/// egui style ([`crate::appearance::INKS`]).
+pub const INKS: &[Ink] = &[LABEL, HINT, ERROR, INVALID_EDGE, SEARCH_ICON, LINE_NUMBER];
+const LABEL: Ink = Ink::text(Token::TextSecondary, PANELS);
+const HINT: Ink = Ink::text(Token::TextMuted, PANELS);
+const ERROR: Ink = Ink::text(Token::Danger, PANELS);
+/// The edge of an invalid field, against what is around it.
+const INVALID_EDGE: Ink = Ink::graphic(Token::Danger, PANELS);
+const SEARCH_ICON: Ink = Ink::graphic(Token::TextSecondary, &[Token::Field]);
+const LINE_NUMBER: Ink = Ink::text(Token::TextMuted, &[Token::Field]);
 
 /// What a single-line field holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -95,8 +116,11 @@ impl<'a> TextField<'a> {
         self
     }
 
+    /// The field's width in points. Anything but a finite, positive number keeps the default.
     pub fn width(mut self, width: f32) -> Self {
-        self.width = width;
+        if width.is_finite() && width > 0.0 {
+            self.width = width;
+        }
         self
     }
 
@@ -122,52 +146,47 @@ impl<'a> TextField<'a> {
         let palette = *Palette::of(ui.visuals().dark_mode);
         let look = Look::of(ui.ctx());
         let clears = kind == FieldKind::Search && !value.is_empty() && disabled.is_none();
-        // Room for the clear button beside the field, so the two stay on one line where they
-        // can; on a very narrow window the button wraps below the field.
-        let clear_width = if clears {
-            look.control_height() + ui.spacing().item_spacing.x
-        } else {
-            0.0
-        };
+        let side = look.control_height();
         ui.vertical(|ui| {
             let label_response = field_label(ui, &label);
-            let response = ui
-                .horizontal_wrapped(|ui| {
-                    let response = crate::components::styled(ui, |ui| {
-                        if error.is_some() {
-                            invalid_edges(ui, &palette);
-                        }
-                        let mut edit = TextEdit::singleline(&mut *value)
-                            .desired_width(width.min(ui.available_width() - clear_width))
-                            .min_size(egui::vec2(look.min_target(), look.control_height()));
-                        if let Some(placeholder) = &placeholder {
-                            edit = edit.hint_text(RichText::new(placeholder.as_str()));
-                        }
-                        match kind {
-                            FieldKind::Number => edit = edit.font(Type::Mono.style()),
-                            FieldKind::Search => {
-                                let icon: Atom<'static> = Icon::Search
-                                    .text(tokens::icon::S, palette.text_secondary)
-                                    .into();
-                                edit = edit.prefix(icon);
-                            }
-                            FieldKind::Text => {}
-                        }
-                        ui.add_enabled(disabled.is_none(), edit)
-                    });
-                    if clears {
-                        // Beside the field rather than in it, so it is a control of its own in
-                        // the keyboard order.
-                        if IconButton::new(Icon::X, tr!("Clear search"))
-                            .show(ui)
-                            .clicked()
-                        {
-                            value.clear();
-                        }
+            let response = crate::components::styled(ui, |ui| {
+                if error.is_some() {
+                    invalid_edges(ui, &palette);
+                }
+                crate::preview::settle(ui);
+                let mut edit = TextEdit::singleline(&mut *value)
+                    .desired_width(width.min(ui.available_width()).max(0.0))
+                    .align(egui::Align2::LEFT_CENTER)
+                    .min_size(egui::vec2(look.min_target(), look.control_height()));
+                if let Some(placeholder) = &placeholder {
+                    edit = edit.hint_text(RichText::new(placeholder.as_str()));
+                }
+                match kind {
+                    FieldKind::Number => edit = edit.font(Type::Mono.style()),
+                    FieldKind::Search => {
+                        let icon: Atom<'static> = Icon::Search
+                            .text(tokens::icon::S, SEARCH_ICON.color(&palette))
+                            .into();
+                        edit = edit.prefix(icon);
                     }
-                    response
-                })
-                .inner;
+                    FieldKind::Text => {}
+                }
+                if clears {
+                    // Room at the end of the field for the clear button drawn over it.
+                    edit = edit.suffix(Atom::paint(egui::vec2(side, 0.0), |_, _| {}));
+                }
+                ui.add_enabled(disabled.is_none(), edit)
+            });
+            if clears {
+                // Inside the field's end, but a control of its own in the keyboard order,
+                // right after the field.
+                let clear = trailing(ui, response.rect, |ui| {
+                    IconButton::new(Icon::X, tr!("Clear search")).show(ui)
+                });
+                if clear.clicked() {
+                    value.clear();
+                }
+            }
             let response = response.labelled_by(label_response.id);
             finish(
                 ui,
@@ -231,8 +250,9 @@ impl<'a> TextArea<'a> {
         self
     }
 
+    /// How many rows the area shows, from one to a bound that no screen needs to pass.
     pub fn rows(mut self, rows: usize) -> Self {
-        self.rows = rows;
+        self.rows = rows.clamp(1, tokens::text::AREA_ROWS_MAX);
         self
     }
 
@@ -254,32 +274,35 @@ impl<'a> TextArea<'a> {
         };
         ui.vertical(|ui| {
             let label_response = field_label(ui, &label);
-            let response = ui
-                .horizontal_top(|ui| {
-                    // The line numbers go in a gutter left of the field, painted after it, at
-                    // the rows the field actually laid out.
-                    let gutter = code.then(|| gutter(ui, value, rows));
-                    let output = ui
-                        .add_enabled_ui(disabled.is_none(), |ui| {
-                            if error.is_some() {
-                                invalid_edges(ui, &palette);
-                            }
-                            let mut edit = TextEdit::multiline(&mut *value)
-                                .desired_rows(rows)
-                                .desired_width(ui.available_width());
-                            if code {
-                                edit = edit.code_editor().lock_focus(true);
-                            }
-                            edit.show(ui)
-                        })
-                        .inner;
-                    if let Some(gutter) = gutter {
-                        line_numbers(ui, gutter, &output, &palette);
+            // A code field numbers its lines in a gutter inside its frame, left of the text,
+            // painted after the field at the rows it actually laid out.
+            let gutter = code.then(|| gutter_width(ui, value, rows));
+            let output = crate::components::styled(ui, |ui| {
+                crate::preview::settle(ui);
+                ui.add_enabled_ui(disabled.is_none(), |ui| {
+                    if error.is_some() {
+                        invalid_edges(ui, &palette);
                     }
-                    output.response.response
+                    let mut edit = TextEdit::multiline(&mut *value)
+                        .desired_rows(rows)
+                        .desired_width(ui.available_width());
+                    if let Some(gutter) = gutter {
+                        let padding = ui.spacing().button_padding;
+                        edit = edit.code_editor().lock_focus(true).margin(Margin {
+                            left: tokens::margin(gutter + space::S + padding.x),
+                            right: tokens::margin(padding.x),
+                            top: tokens::margin(padding.y),
+                            bottom: tokens::margin(padding.y),
+                        });
+                    }
+                    edit.show(ui)
                 })
-                .inner;
-            let response = response.labelled_by(label_response.id);
+                .inner
+            });
+            if let Some(gutter) = gutter {
+                line_numbers(ui, gutter, &output, &palette);
+            }
+            let response = output.response.response.labelled_by(label_response.id);
             finish(
                 ui,
                 response,
@@ -307,12 +330,28 @@ fn field_label(ui: &mut Ui, label: &str) -> Response {
     ui.label(
         RichText::new(label)
             .text_style(Type::Small.style())
-            .color(palette.text_secondary),
+            .color(LABEL.color(palette)),
     )
 }
 
-fn invalid_edges(ui: &mut Ui, palette: &Palette) {
-    let edge = Stroke::new(stroke::HAIRLINE, palette.danger);
+/// Draws a control over the right end of a field, a square the field's height: the clear
+/// button of a search field, the suggestions button of a combo box. The field reserves the room
+/// with a suffix, so its text never runs under the control.
+pub(crate) fn trailing<R>(ui: &mut Ui, field: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let side = field.height();
+    let rect = Rect::from_min_max(egui::pos2(field.right() - side, field.top()), field.max);
+    let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+    // The control has its own look: neither the field's restyling (an invalid edge) nor a
+    // state the gallery forces on the field is the control's.
+    child.set_style(child.ctx().global_style());
+    // No padding: the control is exactly the square, so it never sticks out of the field.
+    child.spacing_mut().button_padding = egui::Vec2::ZERO;
+    crate::preview::with(&mut child, crate::preview::Forced::Natural, add)
+}
+
+/// Turns a field's edge to the danger color in every state, focus included.
+pub(crate) fn invalid_edges(ui: &mut Ui, palette: &Palette) {
+    let edge = Stroke::new(stroke::HAIRLINE, INVALID_EDGE.color(palette));
     let widgets = &mut ui.visuals_mut().widgets;
     widgets.inactive.bg_stroke = edge;
     widgets.hovered.bg_stroke = edge;
@@ -331,15 +370,21 @@ fn finish(
 ) -> Response {
     if let Some(error) = error {
         ui.horizontal_wrapped(|ui| {
-            ui.label(Icon::CircleAlert.text(tokens::icon::XS, palette.danger));
-            caption(ui, error, palette.danger);
+            ui.spacing_mut().item_spacing.x = space::XS;
+            a11y::icon_label(
+                ui,
+                Icon::CircleAlert,
+                tokens::icon::XS,
+                ERROR.color(palette),
+            );
+            caption(ui, error, ERROR.color(palette));
         });
         a11y::node(&response, |node| {
             node.set_invalid(Invalid::True);
             node.set_description(error);
         });
     } else if let Some(hint) = hint {
-        caption(ui, hint, palette.text_muted);
+        caption(ui, hint, HINT.color(palette));
         a11y::describe(&response, hint);
     }
     match disabled {
@@ -349,47 +394,36 @@ fn finish(
 }
 
 fn caption(ui: &mut Ui, text: &str, color: Color32) {
-    ui.label(
-        RichText::new(text)
-            .text_style(Type::Caption.style())
-            .color(color),
-    );
+    ui.label(Type::Caption.wrapped(text).color(color));
 }
 
-/// Reserves the gutter for the line numbers of `text`, wide enough for the largest.
-fn gutter(ui: &mut Ui, text: &str, rows: usize) -> egui::Rect {
+/// The width of the widest line number of `text`, in points.
+fn gutter_width(ui: &Ui, text: &str, rows: usize) -> f32 {
     let lines = text.lines().count().max(rows);
-    let widest = ui
-        .painter()
+    ui.painter()
         .layout_no_wrap(lines.to_string(), Type::Mono.font(), Color32::PLACEHOLDER)
         .size()
-        .x;
-    ui.allocate_exact_size(egui::vec2(widest + space::S, 0.0), egui::Sense::hover())
-        .0
+        .x
 }
 
-/// Paints a number beside the first row of each line of a code field. They are decoration,
-/// painted rather than added as labels, so assistive technology reads only the field's text.
-fn line_numbers(
-    ui: &Ui,
-    gutter: egui::Rect,
-    output: &egui::text_edit::TextEditOutput,
-    palette: &Palette,
-) {
-    let painter = ui
-        .painter()
-        .with_clip_rect(output.text_clip_rect.with_min_x(gutter.left()));
+/// Paints a number beside the first row of each line of a code field, right-aligned in the
+/// gutter inside the field's left edge. They are decoration, painted rather than added as
+/// labels, so assistive technology reads only the field's text.
+fn line_numbers(ui: &Ui, gutter: f32, output: &egui::text_edit::TextEditOutput, palette: &Palette) {
+    let field = output.response.response.rect;
+    let painter = ui.painter().with_clip_rect(field);
+    let right = field.left() + ui.spacing().button_padding.x + gutter;
     let mut line = 0_usize;
     let mut starts_line = true;
     for row in &output.galley.rows {
         if starts_line {
             line = line.saturating_add(1);
             painter.text(
-                egui::pos2(gutter.right() - space::S, output.galley_pos.y + row.pos.y),
+                egui::pos2(right, output.galley_pos.y + row.pos.y),
                 egui::Align2::RIGHT_TOP,
                 line.to_string(),
                 Type::Mono.font(),
-                palette.text_muted,
+                LINE_NUMBER.color(palette),
             );
         }
         starts_line = row.ends_with_newline;

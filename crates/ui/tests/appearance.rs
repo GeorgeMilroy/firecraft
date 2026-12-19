@@ -1,6 +1,6 @@
 //! Interface tests of the appearance settings: themes (UX-060), switching without loss of
-//! state (UX-061), density (UX-063), interface scale (UX-068, UX-124), reduced motion (UX-125)
-//! and repainting only when something changes (ARC-043).
+//! state (UX-061), density (UX-063), interface scale (UX-068, UX-124, PRD-009), reduced motion
+//! (UX-125) and repainting only when something changes (ARC-043, ARC-062).
 
 #![allow(
     clippy::unwrap_used,
@@ -17,10 +17,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::focused;
-use firecraft_testkit::ui::{Mount, fit_height, tree, used_rect};
-use firecraft_ui::appearance::{Appearance, Density, ThemeChoice};
+use firecraft_testkit::ui::{Mount, fit_height, render, tree, used_rect};
+use firecraft_ui::appearance::{Appearance, Density, Motion, ThemeChoice};
 use firecraft_ui::components::{Button, feedback};
 use firecraft_ui::gallery::{self, GalleryState};
+use firecraft_ui::tokens::color::Palette;
 
 /// The gallery, with the appearance in its state so that the zoom shortcuts can change it.
 type Settings = (GalleryState, Appearance);
@@ -107,21 +108,30 @@ fn switching_theme_density_and_scale_keeps_state_and_focus() {
 #[test]
 fn compact_density_makes_controls_and_rows_lower() {
     covers!(UI: "UX-063");
-    let height = |density| {
-        let harness = Mount::new(1280.0)
+    // A control and a menu row, each by role and name.
+    let height = |density, role, name: &str| {
+        let mut harness = Mount::new(1280.0)
             .density(density)
             .build(GalleryState::default(), gallery::show);
-        let button = harness.get_by_role_and_label(Role::Button, "Open dialog");
-        let bounds = button.accesskit_node().raw_bounds().unwrap();
-        bounds.height()
+        fit_height(&mut harness);
+        let node = harness
+            .query_all_by_role_and_label(role, name)
+            .find(|node| !node.accesskit_node().is_hidden())
+            .unwrap();
+        node.accesskit_node().raw_bounds().unwrap().height()
     };
-    let comfortable = height(Density::Comfortable);
-    let compact = height(Density::Compact);
-    assert!(
-        (comfortable - 32.0).abs() < 0.5,
-        "comfortable {comfortable}"
-    );
-    assert!((compact - 24.0).abs() < 0.5, "compact {compact}");
+    for (role, name, comfortable, compact) in [
+        (Role::Button, "Open dialog", 32.0, 24.0),
+        (Role::MenuItem, "Rename", 32.0, 24.0),
+    ] {
+        let tall = height(Density::Comfortable, role, name);
+        let low = height(Density::Compact, role, name);
+        assert!(
+            (tall - comfortable).abs() < 0.5,
+            "{name}: comfortable {tall}"
+        );
+        assert!((low - compact).abs() < 0.5, "{name}: compact {low}");
+    }
 }
 
 #[test]
@@ -160,14 +170,30 @@ fn the_scale_follows_the_setting_and_the_shortcuts_within_80_to_200_percent() {
     }
 }
 
+/// The narrowest layout width components are judged at, in interface points (spec 006,
+/// section 5). Below it, sideways scrolling is the shell's to provide.
+const NARROWEST_LAYOUT: f32 = 360.0;
+
 #[test]
 fn no_clipping_overlap_or_lost_control_from_80_to_200_percent() {
     covers!(UI: "UX-124", "PRD-009");
-    // At 200% a window of 360 screen points holds only 180 interface points, half the
-    // narrowest layout of spec 006, section 5, which the specification does not yet resolve;
-    // 200% is checked from 720 screen points, where the narrowest layout begins.
-    let cases = [(360.0, 0.8), (720.0, 2.0), (3840.0, 0.8), (3840.0, 2.0)];
+    // The layout width is the window's width divided by the scale: at 200% a window of 720
+    // screen points lays out 360 interface points. Components are judged from the narrowest
+    // layout width up, at every scale.
+    let cases = [
+        (360.0, 0.8),
+        (360.0, 1.0),
+        (720.0, 2.0),
+        (1280.0, 1.5),
+        (3840.0, 0.8),
+        (3840.0, 2.0),
+    ];
     for (width, scale) in cases {
+        let layout = width / scale;
+        assert!(
+            layout >= NARROWEST_LAYOUT,
+            "{width} at {scale} lays out {layout}"
+        );
         let mut harness = Mount::new(width)
             .scale(scale)
             .still()
@@ -191,12 +217,18 @@ fn no_clipping_overlap_or_lost_control_from_80_to_200_percent() {
             .filter(|node| controls.iter().any(|(id, _)| *id == node.locate().0))
             .filter_map(|node| Some((node.raw_bounds()?, tree::describe(&node))))
             .collect::<Vec<_>>();
+        // A control wholly inside another is part of it by design: the clear button at the
+        // end of a search field, the suggestions button of a combo box. Any other overlap
+        // hides part of a control.
+        let inside = |a: &egui::accesskit::Rect, b: &egui::accesskit::Rect| {
+            a.x0 >= b.x0 - 0.5 && a.x1 <= b.x1 + 0.5 && a.y0 >= b.y0 - 0.5 && a.y1 <= b.y1 + 0.5
+        };
         for (index, (a, name_a)) in bounds.iter().enumerate() {
             for (b, name_b) in bounds.iter().skip(index + 1) {
                 let overlap_x = a.x1.min(b.x1) - a.x0.max(b.x0);
                 let overlap_y = a.y1.min(b.y1) - a.y0.max(b.y0);
                 assert!(
-                    overlap_x <= 1.0 || overlap_y <= 1.0,
+                    overlap_x <= 1.0 || overlap_y <= 1.0 || inside(a, b) || inside(b, a),
                     "{width} at {scale}: {name_a} overlaps {name_b}"
                 );
             }
@@ -207,16 +239,103 @@ fn no_clipping_overlap_or_lost_control_from_80_to_200_percent() {
 #[test]
 fn reduced_motion_removes_transitions_and_stills_the_spinner() {
     covers!(UI: "UX-125");
-    let harness = Mount::new(800.0)
+    let mut harness = Mount::new(800.0)
         .still()
         .build(GalleryState::default(), gallery::show);
+    // The whole gallery on screen, the spinner and the indeterminate bar with it: a control
+    // out of view draws nothing and so proves nothing.
+    fit_height(&mut harness);
+    let content = harness.ctx.content_rect();
+    for (role, name) in [
+        (Role::ProgressIndicator, "Loading"),
+        (Role::ProgressIndicator, "Counting documents"),
+    ] {
+        let bounds = harness
+            .get_by_role_and_label(role, name)
+            .accesskit_node()
+            .raw_bounds()
+            .unwrap();
+        assert!(
+            bounds.y1 <= f64::from(content.bottom()),
+            "{name} is not on screen"
+        );
+    }
     assert!(harness.ctx.global_style().animation_time.abs() < f32::EPSILON);
-    // The gallery holds a spinner and an indeterminate progress bar; still, nothing asks for
-    // another frame.
+    harness.step();
     assert_eq!(repaint_delay(&harness), Duration::MAX);
 
     let moving = Mount::new(800.0).build(GalleryState::default(), gallery::show);
     assert!(moving.ctx.global_style().animation_time > 0.0);
+}
+
+#[test]
+fn reduced_motion_keeps_an_indeterminate_bar_unlike_a_determinate_one() {
+    covers!(UI: "UX-125");
+    // Still, an indeterminate bar is dashed from end to end; a bar that is 30% done is one
+    // block. Counted along the middle of the bar: the runs of the fill color.
+    let runs = |fraction: Option<f32>| {
+        let harness = Mount::new(800.0).still().build((), move |ui, ()| {
+            feedback::progress(ui, "Working", fraction);
+        });
+        let bounds = harness
+            .get_by_role(Role::ProgressIndicator)
+            .accesskit_node()
+            .raw_bounds()
+            .unwrap();
+        let image = render(&harness).unwrap();
+        let fill = Palette::of(true).accent.to_array();
+        let y = ((bounds.y0 + bounds.y1) / 2.0) as u32;
+        let (mut runs, mut last_end, mut inside) = (0, 0, false);
+        for x in (bounds.x0.ceil() as u32)..(bounds.x1.floor() as u32) {
+            let filled = image.get_pixel(x, y).0 == fill;
+            if filled && !inside {
+                runs += 1;
+            }
+            if filled {
+                last_end = x;
+            }
+            inside = filled;
+        }
+        let reach = f64::from(last_end) - bounds.x0;
+        (runs, reach / (bounds.x1 - bounds.x0))
+    };
+    let (dashes, reach) = runs(None);
+    assert!(dashes >= 8, "{dashes} dashes");
+    assert!(reach > 0.9, "the dashes reach {reach:.2} of the bar");
+    let (blocks, _) = runs(Some(0.3));
+    assert_eq!(blocks, 1);
+}
+
+#[test]
+fn the_whole_gallery_is_idle_without_input_in_either_motion_setting() {
+    covers!("ARC-043", "ARC-062");
+    for motion in [Motion::Full, Motion::Reduced] {
+        let appearance = Appearance {
+            motion,
+            ..Appearance::default()
+        };
+        // Without the samples whose job is to move (the busy buttons, the spinner and the
+        // indeterminate bar); everything else must sit still.
+        let state = GalleryState {
+            show_animated: false,
+            ..GalleryState::default()
+        };
+        let mut harness = Mount::new(1280.0)
+            .appearance(appearance)
+            .build(state, gallery::show);
+        fit_height(&mut harness);
+        let mut asked = Vec::new();
+        for frame in 0..20 {
+            harness.step();
+            if repaint_delay(&harness) != Duration::MAX {
+                asked.push(frame);
+            }
+        }
+        assert!(
+            asked.is_empty(),
+            "{motion:?}: frames asked for without input after frames {asked:?}"
+        );
+    }
 }
 
 #[test]

@@ -16,19 +16,19 @@
 use std::sync::Arc;
 
 use egui::epaint::text::VariationCoords;
-use egui::{FontData, FontDefinitions, FontFamily, FontId, FontTweak, TextStyle};
+use egui::{FontData, FontDefinitions, FontFamily, FontId, FontTweak, RichText, TextStyle};
 
-use crate::{key, tokens};
+use crate::{ident, tokens};
 
 const INTER: &[u8] = include_bytes!("../assets/fonts/InterVariable.ttf");
 const JETBRAINS_MONO: &[u8] = include_bytes!("../assets/fonts/JetBrainsMonoVariable.ttf");
 const LUCIDE: &[u8] = include_bytes!("../assets/fonts/Lucide.ttf");
 
-const INTER_REGULAR: &str = key!("inter");
-const INTER_SEMIBOLD: &str = key!("inter-semibold");
-const MONO: &str = key!("jetbrains-mono");
-const ICONS: &str = key!("lucide");
-const SEMIBOLD_FAMILY: &str = key!("semibold");
+const INTER_REGULAR: &str = ident!("inter").as_str();
+const INTER_SEMIBOLD: &str = ident!("inter-semibold").as_str();
+const MONO: &str = ident!("jetbrains-mono").as_str();
+const ICONS: &str = ident!("lucide").as_str();
+const SEMIBOLD_FAMILY: &str = ident!("semibold").as_str();
 
 /// The font family of semibold interface text.
 #[must_use]
@@ -119,15 +119,26 @@ impl Type {
     #[must_use]
     pub fn style(self) -> TextStyle {
         match self {
-            Self::Display => TextStyle::Name(key!("display").into()),
-            Self::Title => TextStyle::Name(key!("title").into()),
+            Self::Display => TextStyle::Name(ident!("display").as_str().into()),
+            Self::Title => TextStyle::Name(ident!("title").as_str().into()),
             Self::Heading => TextStyle::Heading,
             Self::Body => TextStyle::Body,
-            Self::Small => TextStyle::Name(key!("small").into()),
+            Self::Small => TextStyle::Name(ident!("small").as_str().into()),
             Self::Caption => TextStyle::Small,
             Self::Mono => TextStyle::Monospace,
-            Self::MonoSmall => TextStyle::Name(key!("mono-small").into()),
+            Self::MonoSmall => TextStyle::Name(ident!("mono-small").as_str().into()),
         }
+    }
+
+    /// `text` in this step, laid out for wrapping: its lines 1.45 times the size apart (spec
+    /// 006, "Line height"). Single-line text in controls keeps egui's tighter line, which the
+    /// controls center.
+    #[must_use]
+    pub fn wrapped(self, text: impl Into<String>) -> RichText {
+        let size = self.font().size;
+        RichText::new(text)
+            .text_style(self.style())
+            .line_height(Some(size * tokens::text::LINE_HEIGHT))
     }
 
     /// The font of this step.

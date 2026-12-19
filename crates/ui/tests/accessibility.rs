@@ -1,6 +1,7 @@
-//! Interface tests of accessibility on the component gallery: the tree walk (UX-120), keyboard
-//! traversal and overlays (UX-121), disabled reasons (UX-083), validation (UX-129), status
-//! without color alone (UX-123), target sizes (UX-126, UX-044) and dialog sheets (UX-045).
+//! Interface tests of accessibility on the component gallery: the tree walk and what each
+//! control announces (UX-120), keyboard traversal, the focus ring and overlays (UX-121),
+//! disabled reasons (UX-083), validation (UX-129), status without color alone (UX-123),
+//! target sizes (UX-126, UX-044) and dialog sheets (UX-045).
 
 #![allow(
     clippy::unwrap_used,
@@ -9,12 +10,15 @@
     reason = "a failed unwrap or assertion is how a test reports"
 )]
 
-use egui::accesskit::{Action, Role};
-use egui::{Id, Key, Modifiers, Rect};
+use core::time::Duration;
+
+use egui::accesskit::{Action, NodeId, Role};
+use egui::{Id, Key, Modifiers, Rect, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{AccessKitNode, NodeT as _, Queryable as _};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::{focused, press, press_with, tab_through};
+use firecraft_testkit::ui::tree::Facts;
 use firecraft_testkit::ui::{Mount, fit_height, tree};
 use firecraft_ui::appearance::{Appearance, Pointer, ThemeChoice};
 use firecraft_ui::components::Environment;
@@ -23,6 +27,26 @@ use firecraft_ui::tokens::color::Palette;
 
 /// The reason every disabled sample in the gallery gives.
 const REASON: &str = "Connect to a project first";
+
+/// How long until the interface asks for its next frame; `Duration::MAX` when it waits for
+/// input.
+fn repaint_delay(harness: &Harness<'_, GalleryState>) -> Duration {
+    harness
+        .output()
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .unwrap()
+        .repaint_delay
+}
+
+/// The node of the tree with `id`.
+fn node_with<'t>(harness: &'t Harness<'_, GalleryState>, id: NodeId) -> Option<AccessKitNode<'t>> {
+    harness
+        .root()
+        .children_recursive()
+        .map(|node| node.accesskit_node())
+        .find(|node| node.locate().0 == id)
+}
 
 fn gallery_at(mount: Mount) -> Harness<'static, GalleryState> {
     let mut harness = mount.still().build(GalleryState::default(), gallery::show);
@@ -84,15 +108,40 @@ fn tab_reaches_every_control_in_reading_order_without_a_trap() {
         walk.wrapped,
         "Tab did not come back round to the first control"
     );
+    // Every control that can take focus, disabled and busy ones included.
     let missed = walk.missed(&harness);
     assert!(missed.is_empty(), "Tab never reached: {missed:#?}");
-    // Only the code field keeps Tab (to indent); Escape, then Tab, moves on from it.
+    let reached = walk
+        .reached
+        .iter()
+        .map(Id::accesskit_id)
+        .collect::<Vec<_>>();
+    let busy = visible_nodes(&harness)
+        .into_iter()
+        .filter(|node| node.role() == Role::Button && node.data().is_busy())
+        .map(|node| node.locate().0)
+        .collect::<Vec<_>>();
+    assert!(busy.len() >= 4, "only {} busy buttons", busy.len());
+    for id in &busy {
+        assert!(reached.contains(id), "Tab never reached a busy button");
+    }
+    // Only the code fields keep Tab (to indent); Escape, then Tab, moves on from them.
     assert_eq!(
         walk.held.len(),
-        1,
+        2,
         "controls that held Tab: {:?}",
         walk.held
     );
+    for id in &walk.held {
+        let node = node_with(&harness, id.accesskit_id()).unwrap();
+        assert_eq!(
+            node.role(),
+            Role::MultilineTextInput,
+            "{}",
+            tree::describe(&node)
+        );
+        assert_eq!(node.label().as_deref(), Some("Document"));
+    }
     // Reading order: down the page, or across to the next column of a group; never back up
     // to an earlier row on the same side.
     for pair in walk.reached.windows(2) {
@@ -105,19 +154,25 @@ fn tab_reaches_every_control_in_reading_order_without_a_trap() {
 }
 
 #[test]
-fn the_focused_control_shows_a_ring_in_the_accent_color() {
-    covers!(UI: "UX-121");
-    let mut harness = gallery(1280.0);
-    let id = focus_button(&mut harness, "Open dialog");
-    let rect = rect_of(&harness, id);
-    let image = firecraft_testkit::ui::render(&harness).unwrap();
-    let accent = Palette::of(true).accent;
-    // Halfway through the ring's width, left of the control, at its middle.
-    let offset = firecraft_ui::tokens::focus::OFFSET + firecraft_ui::tokens::focus::WIDTH * 0.5;
-    let x = (rect.left() - offset).floor() as u32;
-    let y = rect.center().y as u32;
-    let pixel = image.get_pixel(x, y).0;
-    assert_eq!(pixel, accent.to_array(), "no focus ring at ({x}, {y})");
+fn the_focused_control_shows_a_ring_in_the_accent_color_of_each_theme() {
+    covers!(UI: "UX-121", "UX-122");
+    for (theme, dark) in [(ThemeChoice::Dark, true), (ThemeChoice::Light, false)] {
+        let mut harness = gallery_at(Mount::new(1280.0).theme(theme));
+        let id = focus_button(&mut harness, "Open dialog");
+        let rect = rect_of(&harness, id);
+        let image = firecraft_testkit::ui::render(&harness).unwrap();
+        let accent = Palette::of(dark).accent;
+        // Halfway through the ring's width, left of the control, at its middle.
+        let offset = firecraft_ui::tokens::focus::OFFSET + firecraft_ui::tokens::focus::WIDTH * 0.5;
+        let x = (rect.left() - offset).floor() as u32;
+        let y = rect.center().y as u32;
+        let pixel = image.get_pixel(x, y).0;
+        assert_eq!(
+            pixel,
+            accent.to_array(),
+            "{theme:?}: no focus ring at ({x}, {y})"
+        );
+    }
 }
 
 #[test]
@@ -154,12 +209,41 @@ fn escape_closes_each_overlay_and_gives_focus_back_to_its_opener() {
 fn the_confirmation_gives_focus_to_the_safe_choice() {
     covers!(UI: "UX-121");
     let mut harness = gallery(1280.0);
-    focus_button(&mut harness, "Open confirmation");
+    // Every time it opens, not only the first.
+    for opening in 1..=3 {
+        focus_button(&mut harness, "Open confirmation");
+        press(&mut harness, Key::Enter);
+        let cancel = harness
+            .query_all_by_role_and_label(Role::Button, "Cancel")
+            .find(|node| node.is_focused());
+        assert!(
+            cancel.is_some(),
+            "Cancel does not have the focus at opening {opening}"
+        );
+        press(&mut harness, Key::Escape);
+        assert!(!dialog_named(&harness, "Delete this document?"));
+    }
+}
+
+#[test]
+fn giving_focus_back_behind_an_open_dialog_does_not_keep_asking_for_frames() {
+    covers!(UI: "UX-121", "ARC-043");
+    let mut harness = gallery(1280.0);
+    let behind = focus_button(&mut harness, "Open peek");
+    focus_button(&mut harness, "Open dialog");
     press(&mut harness, Key::Enter);
-    let cancel = harness
-        .query_all_by_role_and_label(Role::Button, "Cancel")
-        .find(|node| node.is_focused());
-    assert!(cancel.is_some(), "Cancel does not have the focus");
+    assert!(dialog_named(&harness, "Rename connection"));
+    // Focus is to go back to a control the open dialog covers: it waits, without a frame
+    // of its own after the first few.
+    firecraft_ui::focus::give_back(&harness.ctx, behind);
+    let mut asked = 0;
+    for _ in 0..12 {
+        harness.step();
+        if repaint_delay(&harness) != Duration::MAX {
+            asked += 1;
+        }
+    }
+    assert!(asked <= 3, "{asked} frames asked for while waiting");
 }
 
 #[test]
@@ -200,13 +284,14 @@ fn escape_closes_menus_and_gives_focus_back() {
     select.focus();
     harness.run_ok();
     let select = focused(&harness).unwrap();
+    // The gallery shows one list open in place; the select's own list comes on top of it.
+    let lists =
+        |harness: &Harness<'_, GalleryState>| harness.query_all_by_role(Role::ListBox).count();
+    let before = lists(&harness);
     press(&mut harness, Key::Enter);
-    assert!(
-        harness.query_by_role(Role::ListBox).is_some(),
-        "the select did not open"
-    );
+    assert_eq!(lists(&harness), before + 1, "the select did not open");
     press(&mut harness, Key::Escape);
-    assert!(harness.query_by_role(Role::ListBox).is_none());
+    assert_eq!(lists(&harness), before);
     assert_eq!(focused(&harness), Some(select));
 }
 
@@ -225,8 +310,16 @@ fn a_disabled_control_says_why_on_focus_and_on_hover() {
         disabled.len() >= 10,
         "too few disabled samples: {disabled:#?}"
     );
+    // The reason first; a field's hint follows it. The sample menu's disabled item gives a
+    // reason of its own.
+    let reasons = [REASON, "The web app opens one window"];
     for (node, description) in &disabled {
-        assert_eq!(description.as_deref(), Some(REASON), "{node}");
+        assert!(
+            description
+                .as_deref()
+                .is_some_and(|text| reasons.iter().any(|reason| text.starts_with(reason))),
+            "{node}: {description:?}"
+        );
     }
 
     let shown = |harness: &Harness<'_, GalleryState>| harness.query_all_by_label(REASON).count();
@@ -361,4 +454,271 @@ fn a_dialog_is_a_full_screen_sheet_on_a_narrow_window() {
             });
         assert!(visible, "{action} is not visible in the sheet");
     }
+}
+
+#[test]
+fn a_disabled_field_or_select_is_announced_by_its_own_label() {
+    covers!(UI: "UX-083", "UX-120");
+    let harness = gallery(1280.0);
+    for (role, name, description) in [
+        (
+            Role::TextInput,
+            "Connection name",
+            "Connect to a project first. Shown in tabs and the title bar",
+        ),
+        (Role::TextInput, "Search fields", REASON),
+        (Role::MultilineTextInput, "Description", REASON),
+        (Role::ComboBox, "Region", REASON),
+        (Role::EditableComboBox, "Collection", REASON),
+    ] {
+        let found = visible_nodes(&harness)
+            .into_iter()
+            .filter(|node| node.role() == role && node.is_disabled())
+            .map(|node| tree::facts(&node))
+            .collect::<Vec<_>>();
+        assert!(
+            found.iter().any(
+                |facts| facts.name == name && facts.description.as_deref() == Some(description)
+            ),
+            "no disabled {role:?} named {name:?} described {description:?}: {found:#?}"
+        );
+    }
+}
+
+/// What a control in the gallery must announce: its role, its name, and a fact about its
+/// state (UX-120).
+struct Expect {
+    role: Role,
+    name: &'static str,
+    what: &'static str,
+    holds: fn(&Facts) -> bool,
+}
+
+const EXPECTED: &[Expect] = &[
+    Expect {
+        role: Role::CheckBox,
+        name: "Include subcollections",
+        what: "checked",
+        holds: |f| f.checked == Some(true),
+    },
+    Expect {
+        role: Role::CheckBox,
+        name: "Include metadata",
+        what: "not checked",
+        holds: |f| f.checked == Some(false),
+    },
+    Expect {
+        role: Role::CheckBox,
+        name: "Select all",
+        what: "mixed",
+        holds: |f| f.mixed,
+    },
+    Expect {
+        role: Role::CheckBox,
+        name: "Include subcollections",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::Switch,
+        name: "Live updates",
+        what: "on",
+        holds: |f| f.checked == Some(true),
+    },
+    Expect {
+        role: Role::Switch,
+        name: "Show hidden fields",
+        what: "off",
+        holds: |f| f.checked == Some(false),
+    },
+    Expect {
+        role: Role::Switch,
+        name: "Live updates",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::RadioButton,
+        name: "Ascending",
+        what: "checked",
+        holds: |f| f.checked == Some(true),
+    },
+    Expect {
+        role: Role::RadioButton,
+        name: "Descending",
+        what: "not checked",
+        holds: |f| f.checked == Some(false),
+    },
+    Expect {
+        role: Role::RadioButton,
+        name: "Table",
+        what: "checked",
+        holds: |f| f.checked == Some(true),
+    },
+    Expect {
+        role: Role::RadioButton,
+        name: "Tree",
+        what: "not checked",
+        holds: |f| f.checked == Some(false),
+    },
+    Expect {
+        role: Role::RadioButton,
+        name: "Table",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::Tab,
+        name: "Data",
+        what: "selected",
+        holds: |f| f.selected == Some(true),
+    },
+    Expect {
+        role: Role::Tab,
+        name: "Indexes",
+        what: "not selected",
+        holds: |f| f.selected == Some(false),
+    },
+    Expect {
+        role: Role::Tab,
+        name: "Rules",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::ComboBox,
+        name: "Region",
+        what: "collapsed",
+        holds: |f| f.expanded == Some(false),
+    },
+    Expect {
+        role: Role::ComboBox,
+        name: "Region",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::EditableComboBox,
+        name: "Collection",
+        what: "invalid",
+        holds: |f| f.invalid,
+    },
+    Expect {
+        role: Role::ListBoxOption,
+        name: "us-central1",
+        what: "selected",
+        holds: |f| f.selected == Some(true),
+    },
+    Expect {
+        role: Role::ListBoxOption,
+        name: "asia-east1",
+        what: "not selected",
+        holds: |f| f.selected == Some(false),
+    },
+    Expect {
+        role: Role::Button,
+        name: "Wrap lines",
+        what: "pressed",
+        holds: |f| f.checked == Some(true),
+    },
+    Expect {
+        role: Role::Button,
+        name: "Wrap lines",
+        what: "not pressed",
+        holds: |f| f.checked == Some(false),
+    },
+    Expect {
+        role: Role::Button,
+        name: "Show hidden fields",
+        what: "pressed",
+        holds: |f| f.checked == Some(true),
+    },
+    Expect {
+        role: Role::Button,
+        name: "Saving",
+        what: "busy",
+        holds: |f| f.busy,
+    },
+    Expect {
+        role: Role::Button,
+        name: "Add field",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::TextInput,
+        name: "Connection name",
+        what: "invalid",
+        holds: |f| f.invalid,
+    },
+    Expect {
+        role: Role::TextInput,
+        name: "Page size",
+        what: "invalid",
+        holds: |f| f.invalid,
+    },
+    Expect {
+        role: Role::MultilineTextInput,
+        name: "Description",
+        what: "invalid",
+        holds: |f| f.invalid,
+    },
+    Expect {
+        role: Role::MenuItem,
+        name: "Open in new window",
+        what: "disabled",
+        holds: |f| f.disabled,
+    },
+    Expect {
+        role: Role::ProgressIndicator,
+        name: "Exporting documents",
+        what: "a value of 0.3 between 0 and 1",
+        holds: |f| {
+            f.value.is_some_and(|v| (v - 0.3).abs() < 1e-6)
+                && f.range == Some((0.0, 1.0))
+                && !f.busy
+        },
+    },
+    Expect {
+        role: Role::ProgressIndicator,
+        name: "Counting documents",
+        what: "busy, with no value",
+        holds: |f| f.busy && f.value.is_none(),
+    },
+    Expect {
+        role: Role::ProgressIndicator,
+        name: "Loading",
+        what: "busy",
+        holds: |f| f.busy,
+    },
+    Expect {
+        role: Role::Splitter,
+        name: "Resize the tree",
+        what: "a value within its range",
+        holds: |f| match (f.value, f.range) {
+            (Some(value), Some((min, max))) => min <= value && value <= max && min < max,
+            _ => false,
+        },
+    },
+];
+
+#[test]
+fn every_control_announces_its_role_name_and_state() {
+    covers!(UI: "UX-120", "UX-081");
+    let harness = gallery(1280.0);
+    let facts = tree::all_facts(&harness);
+    let mut failures = Vec::new();
+    for expect in EXPECTED {
+        let candidates = facts
+            .iter()
+            .filter(|(facts, _)| facts.role == Some(expect.role) && facts.name == expect.name)
+            .collect::<Vec<_>>();
+        if !candidates.iter().any(|(facts, _)| (expect.holds)(facts)) {
+            failures.push(format!(
+                "no {:?} {:?} that is {}; found {:#?}",
+                expect.role, expect.name, expect.what, candidates
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

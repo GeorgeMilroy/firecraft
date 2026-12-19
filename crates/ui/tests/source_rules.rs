@@ -1,5 +1,6 @@
-//! Rules on the `ui` crate's own sources: no hard-coded interface text (ARC-070, ARC-074) and no
-//! design literal outside the tokens (UX-062).
+//! Rules on the `ui` crate's own sources: no hard-coded interface text (ARC-070, ARC-074), no
+//! design literal outside the tokens (UX-062), and no foreground color drawn without a declared
+//! contrast pair (UX-064).
 //!
 //! Both rules read every `.rs` file under `src/` as a token stream, the way the compiler reads
 //! it, and skip what is not production code or not a literal of interest:
@@ -8,8 +9,14 @@
 //!   `#[cfg(...)]`;
 //! - items marked `#[cfg(test)]` or `#[test]`;
 //! - the arguments of the macros in [`SKIPPED_MACROS`]: `tr!` (the translation call itself),
-//!   `key!` (identifiers never shown), `data!` (sample data shown as data), `include_bytes!` and
-//!   `include_str!` (file paths), and the bodies of `macro_rules!` definitions.
+//!   `ident!` (identifiers never shown), `data!` (sample data shown as data), `include_bytes!`
+//!   and `include_str!` (file paths), and the bodies of `macro_rules!` definitions.
+//!
+//! The two exempt macros are held to their purpose. `ident!` accepts lower-case kebab-case only
+//! (the compiler checks that), and its value is not text: only [`IDENT_TEXT_FILES`] may turn one
+//! into a `&str`, for font family names, debug names, token names and snapshot file names.
+//! `data!` takes a string literal only (a number does not compile) and only the gallery may use
+//! it, since only the gallery shows sample data.
 //!
 //! Inside every other macro call, such as `format!` or `vec!`, the tokens are read like any
 //! other code.
@@ -26,6 +33,12 @@
 //! `Hsva::` and `HsvaGamma::`. That is stricter than spec 006 asks in two ways: the component
 //! modules are scanned too, and every number counts, not only sizes, spacings, radii and
 //! durations, because a scan cannot tell those apart from other numbers reliably.
+//!
+//! **UX-064** (the ink rule) flags, outside `src/tokens/`, a foreground color read other than
+//! through a declared `Ink`: a palette field that is a foreground (`palette.text`,
+//! `palette.accent`, …) and a foreground `Token::` variant anywhere but in the arguments of
+//! `Ink::text(…)` or `Ink::graphic(…)`. Every foreground a component draws is then in a list the
+//! contrast test checks (`components::INKS`).
 
 #![allow(
     clippy::unwrap_used,
@@ -41,7 +54,50 @@ use firecraft_i18n::checker::{find_calls, syn};
 use firecraft_testkit::covers;
 
 /// Macros whose arguments are not scanned.
-const SKIPPED_MACROS: [&str; 5] = ["tr", "key", "data", "include_bytes", "include_str"];
+const SKIPPED_MACROS: [&str; 5] = ["tr", "ident", "data", "include_bytes", "include_str"];
+
+/// The files that may turn an `ident!` into a `&str`: font family names (`fonts.rs`), debug
+/// names (`focus.rs`), token names (`tokens/`) and snapshot file names (`gallery/`). Nothing in
+/// them reaches a reader as interface text.
+const IDENT_TEXT_FILES: [&str; 4] = [
+    "src/fonts.rs",
+    "src/focus.rs",
+    "src/tokens/",
+    "src/gallery/",
+];
+
+/// The only place sample data is shown.
+const DATA_FILES: [&str; 1] = ["src/gallery/"];
+
+/// The palette fields that are foregrounds: text, marks, edges and inks.
+const FOREGROUND_FIELDS: [&str; 11] = [
+    "text",
+    "text_secondary",
+    "text_muted",
+    "accent",
+    "accent_fill_ink",
+    "danger",
+    "danger_ink",
+    "warning",
+    "success",
+    "info",
+    "border_strong",
+];
+
+/// The same foregrounds as `Token` variants.
+const FOREGROUND_TOKENS: [&str; 11] = [
+    "Text",
+    "TextSecondary",
+    "TextMuted",
+    "Accent",
+    "AccentFillInk",
+    "Danger",
+    "DangerInk",
+    "Warning",
+    "Success",
+    "Info",
+    "BorderStrong",
+];
 
 /// Color types whose constructors and constants are color literals.
 const COLOR_TYPES: [&str; 4] = ["Color32", "Rgba", "Hsva", "HsvaGamma"];
@@ -60,6 +116,32 @@ enum Rule {
     Text,
     /// UX-062: no design literal outside the tokens.
     Tokens,
+    /// UX-064: no foreground color outside a declared ink.
+    Inks,
+}
+
+/// What a file may do with the exempt macros.
+#[derive(Clone, Copy)]
+struct Allowed {
+    ident_text: bool,
+    data: bool,
+}
+
+impl Allowed {
+    fn for_file(file: &Path) -> Self {
+        let path = file.display().to_string().replace('\\', "/");
+        Self {
+            ident_text: IDENT_TEXT_FILES
+                .iter()
+                .any(|prefix| path.starts_with(prefix)),
+            data: DATA_FILES.iter().any(|prefix| path.starts_with(prefix)),
+        }
+    }
+
+    const NOTHING: Self = Self {
+        ident_text: false,
+        data: false,
+    };
 }
 
 /// Every Rust source of the crate, with its path relative to the crate.
@@ -123,10 +205,15 @@ fn collect_test_ranges(items: &[syn::Item], ranges: &mut Vec<(usize, usize)>) {
 }
 
 /// Runs `rule` over one source and returns what it finds outside test code.
-fn scan(source: &str, rule: Rule) -> Vec<Finding> {
+fn scan(source: &str, rule: Rule, allowed: Allowed) -> Vec<Finding> {
     let tokens = TokenStream::from_str(source).unwrap();
     let mut found = Vec::new();
-    walk(tokens, rule, &mut found);
+    let mut walker = Walker {
+        rule,
+        allowed,
+        found: &mut found,
+    };
+    walker.walk_in(tokens, Delimiter::None, false);
     let tests = test_ranges(source);
     found.retain(|finding| {
         !tests
@@ -145,74 +232,158 @@ fn at(span: Span, what: String) -> Finding {
     }
 }
 
-fn walk(tokens: TokenStream, rule: Rule, found: &mut Vec<Finding>) {
-    walk_in(tokens, Delimiter::None, rule, found);
+fn is_punct(tree: Option<&TokenTree>, c: char) -> bool {
+    matches!(tree, Some(TokenTree::Punct(p)) if p.as_char() == c)
 }
 
-fn walk_in(tokens: TokenStream, delimiter: Delimiter, rule: Rule, found: &mut Vec<Finding>) {
-    let trees: Vec<TokenTree> = tokens.into_iter().collect();
-    let mut index = 0;
-    while let Some(tree) = trees.get(index) {
-        let next = trees.get(index + 1);
-        let after = trees.get(index + 2);
-        match (tree, next, after) {
-            // An attribute: `#[...]` or `#![...]`. Doc comments arrive in this form.
-            (TokenTree::Punct(pound), Some(TokenTree::Group(group)), _)
-                if pound.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
+fn ident_is(tree: Option<&TokenTree>, test: impl Fn(&str) -> bool) -> bool {
+    matches!(tree, Some(TokenTree::Ident(ident)) if test(&ident.to_string()))
+}
+
+struct Walker<'a> {
+    rule: Rule,
+    allowed: Allowed,
+    found: &'a mut Vec<Finding>,
+}
+
+impl Walker<'_> {
+    fn walk_in(&mut self, tokens: TokenStream, delimiter: Delimiter, in_ink: bool) {
+        let rule = self.rule;
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut index = 0;
+        while let Some(tree) = trees.get(index) {
+            let next = trees.get(index + 1);
+            let after = trees.get(index + 2);
+            // `Ink::text(…)` or `Ink::graphic(…)`: the one place a foreground token is named.
+            if rule == Rule::Inks
+                && ident_is(Some(tree), |name| name == "Ink")
+                && is_punct(next, ':')
+                && is_punct(after, ':')
+                && ident_is(trees.get(index + 3), |name| {
+                    name == "text" || name == "graphic"
+                })
+                && let Some(TokenTree::Group(group)) = trees.get(index + 4)
             {
-                index += 2;
+                self.walk_in(group.stream(), group.delimiter(), true);
+                index += 5;
                 continue;
             }
-            (TokenTree::Punct(pound), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
-                if pound.as_char() == '#' && bang.as_char() == '!' =>
+            if rule == Rule::Inks
+                && !in_ink
+                && ident_is(Some(tree), |name| name == "Token")
+                && is_punct(next, ':')
+                && is_punct(after, ':')
+                && let Some(TokenTree::Ident(variant)) = trees.get(index + 3)
+                && FOREGROUND_TOKENS.iter().any(|name| variant == name)
             {
-                index += 3;
-                continue;
+                self.found.push(at(
+                    variant.span(),
+                    format!("foreground `Token::{variant}` outside an `Ink`"),
+                ));
             }
-            // `macro_rules! name { ... }`: patterns, not code.
-            (TokenTree::Ident(name), Some(TokenTree::Punct(bang)), Some(TokenTree::Ident(_)))
-                if name == "macro_rules" && bang.as_char() == '!' =>
+            // `palette.text`, `palette(ui).accent`: a foreground read from the palette directly.
+            if rule == Rule::Inks
+                && is_punct(Some(tree), '.')
+                && let Some(TokenTree::Ident(field)) = next
+                && FOREGROUND_FIELDS.iter().any(|name| field == name)
+                && !matches!(after, Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
             {
-                index += 4;
-                continue;
+                let previous = index.checked_sub(1).and_then(|at| trees.get(at));
+                let before = index.checked_sub(2).and_then(|at| trees.get(at));
+                let from_palette = ident_is(previous, |name| name.ends_with("palette"))
+                    || (matches!(previous, Some(TokenTree::Group(_)))
+                        && ident_is(before, |name| name.ends_with("palette")));
+                if from_palette {
+                    self.found.push(at(
+                        field.span(),
+                        format!("foreground `palette.{field}` outside an `Ink`"),
+                    ));
+                }
             }
-            // A macro call whose arguments are exempt.
-            (TokenTree::Ident(name), Some(TokenTree::Punct(bang)), Some(TokenTree::Group(_)))
-                if bang.as_char() == '!' && SKIPPED_MACROS.iter().any(|skip| name == skip) =>
-            {
-                index += 3;
-                continue;
-            }
-            (TokenTree::Ident(name), Some(TokenTree::Punct(colon)), Some(TokenTree::Punct(_)))
-                if rule == Rule::Tokens
+            match (tree, next, after) {
+                // An attribute: `#[...]` or `#![...]`. Doc comments arrive in this form.
+                (TokenTree::Punct(pound), Some(TokenTree::Group(group)), _)
+                    if pound.as_char() == '#' && group.delimiter() == Delimiter::Bracket =>
+                {
+                    index += 2;
+                    continue;
+                }
+                (
+                    TokenTree::Punct(pound),
+                    Some(TokenTree::Punct(bang)),
+                    Some(TokenTree::Group(_)),
+                ) if pound.as_char() == '#' && bang.as_char() == '!' => {
+                    index += 3;
+                    continue;
+                }
+                // `macro_rules! name { ... }`: patterns, not code.
+                (
+                    TokenTree::Ident(name),
+                    Some(TokenTree::Punct(bang)),
+                    Some(TokenTree::Ident(_)),
+                ) if name == "macro_rules" && bang.as_char() == '!' => {
+                    index += 4;
+                    continue;
+                }
+                // A macro call whose arguments are exempt.
+                (
+                    TokenTree::Ident(name),
+                    Some(TokenTree::Punct(bang)),
+                    Some(TokenTree::Group(_)),
+                ) if bang.as_char() == '!' && SKIPPED_MACROS.iter().any(|skip| name == skip) => {
+                    if rule == Rule::Text && name == "data" && !self.allowed.data {
+                        self.found
+                            .push(at(name.span(), String::from("data! outside the gallery")));
+                    }
+                    if rule == Rule::Text
+                        && name == "ident"
+                        && !self.allowed.ident_text
+                        && is_punct(trees.get(index + 3), '.')
+                        && ident_is(trees.get(index + 4), |method| method == "as_str")
+                    {
+                        self.found.push(at(
+                            name.span(),
+                            String::from("ident! used as text outside the files allowed to"),
+                        ));
+                    }
+                    index += 3;
+                    continue;
+                }
+                (
+                    TokenTree::Ident(name),
+                    Some(TokenTree::Punct(colon)),
+                    Some(TokenTree::Punct(_)),
+                ) if rule == Rule::Tokens
                     && colon.as_char() == ':'
                     && COLOR_TYPES.iter().any(|color| name == color) =>
-            {
-                let constant = trees.get(index + 3);
-                let is_placeholder =
-                    matches!(constant, Some(TokenTree::Ident(c)) if c == "PLACEHOLDER");
-                if !is_placeholder {
-                    found.push(at(name.span(), format!("color literal `{name}::…`")));
+                {
+                    let constant = trees.get(index + 3);
+                    let is_placeholder =
+                        matches!(constant, Some(TokenTree::Ident(c)) if c == "PLACEHOLDER");
+                    if !is_placeholder {
+                        self.found
+                            .push(at(name.span(), format!("color literal `{name}::…`")));
+                    }
                 }
-            }
-            (TokenTree::Group(group), _, _) => {
-                walk_in(group.stream(), group.delimiter(), rule, found);
-            }
-            // The length of an array type or the count of an array repeat, `[T; 4]`: a count,
-            // not a size.
-            (TokenTree::Literal(_), _, _)
-                if delimiter == Delimiter::Bracket
-                    && index > 0
-                    && matches!(trees.get(index - 1), Some(TokenTree::Punct(p)) if p.as_char() == ';') =>
-                {}
-            (TokenTree::Literal(literal), _, _) => {
-                if let Some(what) = judge(literal, rule) {
-                    found.push(at(literal.span(), what));
+                (TokenTree::Group(group), _, _) => {
+                    self.walk_in(group.stream(), group.delimiter(), in_ink);
                 }
+                // The length of an array type or the count of an array repeat, `[T; 4]`: a count,
+                // not a size.
+                (TokenTree::Literal(_), _, _)
+                    if delimiter == Delimiter::Bracket
+                        && index > 0
+                        && matches!(trees.get(index - 1), Some(TokenTree::Punct(p)) if p.as_char() == ';') =>
+                    {}
+                (TokenTree::Literal(literal), _, _) => {
+                    if let Some(what) = judge(literal, rule) {
+                        self.found.push(at(literal.span(), what));
+                    }
+                }
+                _ => {}
             }
-            _ => {}
+            index += 1;
         }
-        index += 1;
     }
 }
 
@@ -271,7 +442,7 @@ fn no_hard_coded_interface_text() {
     covers!("ARC-070", "ARC-074", "PRD-018");
     let mut findings = Vec::new();
     for (file, source) in sources() {
-        for finding in scan(&source, Rule::Text) {
+        for finding in scan(&source, Rule::Text, Allowed::for_file(&file)) {
             findings.push((file.clone(), finding));
         }
     }
@@ -302,7 +473,7 @@ fn design_literals_only_in_the_tokens() {
         if file.starts_with(Path::new("src").join("tokens")) {
             continue;
         }
-        for finding in scan(&source, Rule::Tokens) {
+        for finding in scan(&source, Rule::Tokens, Allowed::for_file(&file)) {
             findings.push((file.clone(), finding));
         }
     }
@@ -313,16 +484,35 @@ fn design_literals_only_in_the_tokens() {
     );
 }
 
+#[test]
+fn every_foreground_is_drawn_through_a_declared_ink() {
+    covers!("UX-064");
+    let mut findings = Vec::new();
+    for (file, source) in sources() {
+        if file.starts_with(Path::new("src").join("tokens")) {
+            continue;
+        }
+        for finding in scan(&source, Rule::Inks, Allowed::for_file(&file)) {
+            findings.push((file.clone(), finding));
+        }
+    }
+    assert!(
+        findings.is_empty(),
+        "take the color from a declared Ink (and list it in the module's INKS):\n{}",
+        report(&findings)
+    );
+}
+
 /// The scanner itself, on a sample of what it must and must not flag.
 #[test]
 fn the_scanner_flags_what_it_should_and_nothing_else() {
-    covers!("ARC-070", "UX-062");
+    covers!("ARC-070", "UX-062", "UX-064");
     let source = r##"
         //! Docs with "quotes" are attributes.
         fn draw(ui: &mut Ui) {
             ui.label("Hard-coded");
             ui.label(tr!("Translated {name}", name = "fine"));
-            ui.label(format!("{}: {}", key!("id"), data!("value")));
+            ui.label(format!("{}: {}", ident!("id").as_str(), data!("value")));
             ui.label(format!("Also hard-coded {}", 1));
             ui.add_space(12.0);
             ui.add_space(0.0);
@@ -330,21 +520,36 @@ fn the_scanner_flags_what_it_should_and_nothing_else() {
             let _ = Color32::PLACEHOLDER;
             let _ = 'x';
             let _: [u8; 4] = [0; 4];
+            let _ = palette.text;
+            let _ = palette(ui).accent;
+            let _ = palette.surface;
+            let _ = palette.get(Token::Danger);
+            const LABEL: Ink = Ink::text(Token::Text, &[Token::Surface]);
+            let _ = ui.id().with(ident!("fine"));
         }
         #[cfg(test)]
         mod tests {
             fn test() { assert_eq!(label(), "Allowed in tests"); let _ = 42; }
         }
     "##;
-    let text = scan(source, Rule::Text)
-        .into_iter()
-        .map(|finding| finding.line)
-        .collect::<Vec<_>>();
-    assert_eq!(text, [4, 7, 12]);
-    let tokens = scan(source, Rule::Tokens)
+    let lines = |rule, allowed| {
+        scan(source, rule, allowed)
+            .into_iter()
+            .map(|finding| finding.line)
+            .collect::<Vec<_>>()
+    };
+    // Outside the gallery, `data!` and `ident!(…).as_str()` are flagged as well (line 6).
+    assert_eq!(lines(Rule::Text, Allowed::NOTHING), [4, 6, 6, 7, 12]);
+    let gallery = Allowed {
+        ident_text: true,
+        data: true,
+    };
+    assert_eq!(lines(Rule::Text, gallery), [4, 7, 12]);
+    let tokens = scan(source, Rule::Tokens, gallery)
         .into_iter()
         .map(|finding| (finding.line, finding.what))
         .collect::<Vec<_>>();
-    let lines = tokens.iter().map(|(line, _)| *line).collect::<Vec<_>>();
-    assert_eq!(lines, [8, 10, 10, 10], "{tokens:#?}");
+    let token_lines = tokens.iter().map(|(line, _)| *line).collect::<Vec<_>>();
+    assert_eq!(token_lines, [8, 10, 10, 10], "{tokens:#?}");
+    assert_eq!(lines(Rule::Inks, gallery), [14, 15, 17]);
 }

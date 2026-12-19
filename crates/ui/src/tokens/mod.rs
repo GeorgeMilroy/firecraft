@@ -86,6 +86,9 @@ pub mod text {
     pub const NUMBER_FIELD_WIDTH: f32 = 120.0;
     /// Rows of a text area or code field.
     pub const AREA_ROWS: usize = 4;
+    /// Most rows a text area asks for, whatever the caller passes: enough for any screen, and
+    /// a bound that keeps a hostile count from asking egui for an endless field.
+    pub const AREA_ROWS_MAX: usize = 48;
     /// Widest a dialog, tooltip or toast lets text run before it wraps.
     pub const MEASURE: f32 = 360.0;
 }
@@ -106,6 +109,9 @@ pub mod motion {
 pub mod focus {
     pub const WIDTH: f32 = 2.0;
     pub const OFFSET: f32 = 2.0;
+    /// How many extra frames the ring asks for while it waits to give focus back to a control a
+    /// modal still covers (see `crate::focus`).
+    pub const GIVE_BACK_RETRIES: u8 = 2;
 }
 
 /// Strokes, in points.
@@ -132,6 +138,10 @@ pub mod shape {
     pub const PROGRESS_HEIGHT: f32 = 6.0;
     /// Width of the indeterminate progress segment, relative to the track.
     pub const PROGRESS_SEGMENT: f32 = 0.3;
+    /// Length of the dashes, and of the gaps between them, that fill an indeterminate progress
+    /// track while motion is reduced, in points. A dashed track over the whole width cannot be
+    /// mistaken for a share done.
+    pub const PROGRESS_DASH: f32 = 6.0;
     /// Height of a skeleton line, relative to the row height.
     pub const SKELETON_LINE: f32 = 0.5;
     /// Widths of the skeleton lines of one row, relative to the available width.
@@ -153,10 +163,12 @@ pub mod shape {
     pub const MENU_WIDTH: f32 = 220.0;
     /// Width of the label column of a key-value list.
     pub const KEY_COLUMN: f32 = 120.0;
-    /// Factor by which a hover or press darkens or lightens a filled control: the share of the
-    /// opposite text color mixed into its fill.
+    /// Share of the theme's text color mixed into a filled control's fill under the pointer,
+    /// which lightens it in the dark theme and darkens it in the light one.
     pub const HOVER_MIX: f32 = 0.12;
-    pub const PRESS_MIX: f32 = 0.24;
+    /// Share of black mixed into a filled control's fill while it is pressed, so a press always
+    /// reads as darker. Its ink keeps 4.5:1 on the result (the contrast test).
+    pub const PRESS_MIX: f32 = 0.16;
     /// Share of the accent in the `selected` fill, dark and light (spec 006 color table).
     pub const SELECTED_MIX_DARK: f32 = 0.18;
     pub const SELECTED_MIX_LIGHT: f32 = 0.12;
@@ -203,6 +215,10 @@ pub const TOAST_DURATION: Duration = Duration::from_secs(6);
 
 /// How many skeleton rows a loading placeholder shows.
 pub const SKELETON_ROWS: usize = 3;
+
+/// Most skeleton rows a placeholder draws, whatever the caller asks for: a screenful at the
+/// compact density on a tall display, and a bound on the work of one frame.
+pub const SKELETON_ROWS_MAX: usize = 64;
 
 /// Tooltip delay before a hover tooltip shows, in seconds. Keyboard focus shows it at once.
 pub const TOOLTIP_DELAY: f32 = 0.5;

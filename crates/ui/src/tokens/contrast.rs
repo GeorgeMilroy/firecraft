@@ -1,16 +1,24 @@
 //! The contrast rules of UX-064 and UX-122: which foreground token may appear on which
 //! background token, and the ratio each pair must reach in every theme.
 //!
-//! [`PAIRS`] is the one table of these pairs. The contrast test checks it, and documentation
-//! that lists the design rules reads it, so that the rule and its proof cannot drift apart. A
-//! component that puts a foreground on a background that is not in this table is wrong, even if
-//! the colors happen to pass.
+//! Two lists hold the pairs, and the contrast test checks both in every theme:
+//!
+//! - [`PAIRS`], the general rules: every text token on every surface it may appear on, the
+//!   status colors, control edges and the focus ring.
+//! - The inks the components declare ([`crate::components::INKS`]): every color a component
+//!   draws as text or as a meaningful graphic, with the backgrounds it draws it on. A component
+//!   takes each such color from its declared [`Ink`] (`ink.color(palette)`), and the source
+//!   scan refuses a foreground color read any other way, so a component cannot draw a pair the
+//!   test does not check.
 
 use egui::Color32;
 
-use crate::key;
+use crate::ident;
 
-use super::color::Token::{self, *};
+use super::color::{
+    Palette,
+    Token::{self, *},
+};
 
 /// What a foreground is, which decides the ratio it needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,149 +42,108 @@ impl Use {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Text => key!("text"),
-            Self::Graphic => key!("graphic"),
+            Self::Text => ident!("text").as_str(),
+            Self::Graphic => ident!("graphic").as_str(),
         }
     }
 }
 
 /// One rule: `foreground` may appear on each of `backgrounds` as `usage`.
 #[derive(Clone, Copy, Debug)]
-pub struct Pair {
+pub struct Ink {
     pub foreground: Token,
     pub backgrounds: &'static [Token],
     pub usage: Use,
 }
 
-/// Every surface that ordinary content sits on.
-const SURFACES: &[Token] = &[Canvas, Surface, Raised, Field, Hover, Selected];
-/// The surfaces of panels, cards, popovers and dialogs, where messages and labels sit.
-const PANELS: &[Token] = &[Canvas, Surface, Raised];
-/// The tinted backgrounds of status chips and banners.
-const TINTS: &[Token] = &[DangerTint, WarningTint, SuccessTint, InfoTint];
+impl Ink {
+    /// `foreground` as text on each of `backgrounds`.
+    #[must_use]
+    pub const fn text(foreground: Token, backgrounds: &'static [Token]) -> Self {
+        Self {
+            foreground,
+            backgrounds,
+            usage: Use::Text,
+        }
+    }
 
-/// The contrast table, for every theme.
-pub const PAIRS: &[Pair] = &[
+    /// `foreground` as a control edge, a meaningful icon or mark, or a focus ring on each of
+    /// `backgrounds`.
+    #[must_use]
+    pub const fn graphic(foreground: Token, backgrounds: &'static [Token]) -> Self {
+        Self {
+            foreground,
+            backgrounds,
+            usage: Use::Graphic,
+        }
+    }
+
+    /// The foreground's color in `palette`: how a component takes the color it draws.
+    #[must_use]
+    pub const fn color(self, palette: &Palette) -> Color32 {
+        palette.get(self.foreground)
+    }
+}
+
+/// Every surface that ordinary content sits on.
+pub const SURFACES: &[Token] = &[Canvas, Surface, Raised, Field, Hover, Selected];
+/// The surfaces of panels, cards, popovers and dialogs, where messages and labels sit.
+pub const PANELS: &[Token] = &[Canvas, Surface, Raised];
+/// The tinted backgrounds of status chips and banners.
+pub const TINTS: &[Token] = &[DangerTint, WarningTint, SuccessTint, InfoTint];
+/// Everything a control can be placed on: panels, the tints of banners and toasts, and the
+/// hovered or selected row it may sit in.
+pub const GROUNDS: &[Token] = &[
+    Canvas,
+    Surface,
+    Raised,
+    Hover,
+    Selected,
+    DangerTint,
+    WarningTint,
+    SuccessTint,
+    InfoTint,
+];
+
+/// The general contrast rules, for every theme.
+pub const PAIRS: &[Ink] = &[
     // Text tokens on every surface. `text-muted` is held to the text ratio too, because it
     // carries hints and placeholders, which must be readable.
-    Pair {
-        foreground: Text,
-        backgrounds: SURFACES,
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: TextSecondary,
-        backgrounds: SURFACES,
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: TextMuted,
-        backgrounds: SURFACES,
-        usage: Use::Text,
-    },
+    Ink::text(Text, SURFACES),
+    Ink::text(TextSecondary, SURFACES),
+    Ink::text(TextMuted, SURFACES),
     // The accent as text (a selected tab, a link) and the danger color as text (validation
     // messages, destructive menu items, hovered or not).
-    Pair {
-        foreground: Accent,
-        backgrounds: SURFACES,
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: Danger,
-        backgrounds: SURFACES,
-        usage: Use::Text,
-    },
+    Ink::text(Accent, SURFACES),
+    Ink::text(Danger, SURFACES),
     // The other status colors are text only on panels.
-    Pair {
-        foreground: Warning,
-        backgrounds: PANELS,
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: Success,
-        backgrounds: PANELS,
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: Info,
-        backgrounds: PANELS,
-        usage: Use::Text,
-    },
+    Ink::text(Warning, PANELS),
+    Ink::text(Success, PANELS),
+    Ink::text(Info, PANELS),
     // Text on filled controls, in every state.
-    Pair {
-        foreground: AccentInk,
-        backgrounds: &[Accent, AccentHover, AccentPressed],
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: DangerInk,
-        backgrounds: &[Danger, DangerHover, DangerPressed],
-        usage: Use::Text,
-    },
+    Ink::text(
+        AccentFillInk,
+        &[AccentFill, AccentFillHover, AccentFillPressed],
+    ),
+    Ink::text(DangerInk, &[Danger, DangerHover, DangerPressed]),
     // Text on status chips and banners.
-    Pair {
-        foreground: Text,
-        backgrounds: TINTS,
-        usage: Use::Text,
-    },
-    Pair {
-        foreground: TextSecondary,
-        backgrounds: TINTS,
-        usage: Use::Text,
-    },
-    // Control edges against what surrounds the control.
-    Pair {
-        foreground: BorderStrong,
-        backgrounds: PANELS,
-        usage: Use::Graphic,
-    },
-    // The focus ring and accent icons, wherever a control can be.
-    Pair {
-        foreground: Accent,
-        backgrounds: SURFACES,
-        usage: Use::Graphic,
-    },
+    Ink::text(Text, TINTS),
+    Ink::text(TextSecondary, TINTS),
+    // Control edges against whatever a control can sit on.
+    Ink::graphic(BorderStrong, GROUNDS),
+    // The focus ring, accent marks and the edge of filled accent controls, wherever a control
+    // can be.
+    Ink::graphic(Accent, SURFACES),
+    Ink::graphic(Accent, TINTS),
     // Status icons and stripes, on surfaces and on their own tints.
-    Pair {
-        foreground: Danger,
-        backgrounds: SURFACES,
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Warning,
-        backgrounds: SURFACES,
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Success,
-        backgrounds: SURFACES,
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Info,
-        backgrounds: SURFACES,
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Danger,
-        backgrounds: &[DangerTint],
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Warning,
-        backgrounds: &[WarningTint],
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Success,
-        backgrounds: &[SuccessTint],
-        usage: Use::Graphic,
-    },
-    Pair {
-        foreground: Info,
-        backgrounds: &[InfoTint],
-        usage: Use::Graphic,
-    },
+    Ink::graphic(Danger, SURFACES),
+    Ink::graphic(Warning, SURFACES),
+    Ink::graphic(Success, SURFACES),
+    Ink::graphic(Info, SURFACES),
+    Ink::graphic(Danger, &[DangerTint]),
+    Ink::graphic(Warning, &[WarningTint]),
+    Ink::graphic(Success, &[SuccessTint]),
+    Ink::graphic(Info, &[InfoTint]),
 ];
 
 /// The WCAG 2.2 relative luminance of an opaque sRGB color.

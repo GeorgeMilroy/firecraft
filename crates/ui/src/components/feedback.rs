@@ -3,7 +3,9 @@
 //!
 //! Status is always text and an icon as well as color (UX-123). The spinner and the
 //! indeterminate progress bar animate only while on screen and only when motion is not reduced
-//! (UX-125, ARC-043): otherwise they are drawn still and ask for no further frame.
+//! (UX-125, ARC-043): otherwise they are drawn still and ask for no further frame. Still, the
+//! indeterminate bar is a dashed track across its whole width, which no share of work done
+//! looks like.
 
 use core::f32::consts::TAU;
 
@@ -17,10 +19,57 @@ use crate::a11y;
 use crate::appearance::Look;
 use crate::components::chip::Status;
 use crate::components::{Button, IconButton};
-use crate::fonts::Type;
+use crate::fonts::{self, Type};
 use crate::icons::Icon;
-use crate::tokens::{self, color::Palette, motion, radius, shape, space, stroke};
+use crate::tokens::color::{Palette, Token};
+use crate::tokens::contrast::{GROUNDS, Ink, PANELS, TINTS};
+use crate::tokens::{self, motion, radius, shape, space, stroke};
 use firecraft_i18n::tr;
+
+/// The colors feedback components draw (UX-064). Status icons and stripes use the status inks
+/// of [`Status::ink`].
+pub const INKS: &[Ink] = &[
+    SPINNER,
+    PROGRESS_LABEL,
+    PROGRESS_VALUE,
+    PROGRESS_TRACK,
+    PROGRESS_FILL,
+    MESSAGE,
+    MESSAGE_ON_TINT,
+    SECONDARY,
+    EMPTY_ICON,
+    DANGER_TEXT,
+    UNREAD,
+    TIME,
+];
+const SPINNER: Ink = Ink::graphic(Token::Accent, PANELS);
+const PROGRESS_LABEL: Ink = Ink::text(Token::TextSecondary, PANELS);
+const PROGRESS_VALUE: Ink = Ink::text(Token::Text, PANELS);
+const PROGRESS_TRACK: Ink = Ink::graphic(Token::BorderStrong, GROUNDS);
+/// The done share of a progress bar, against its track.
+const PROGRESS_FILL: Ink = Ink::graphic(Token::Accent, &[Token::Field]);
+/// The message of a toast, the title of an empty state or an error panel, a notification's
+/// title (on a hovered row too).
+const MESSAGE: Ink = Ink::text(
+    Token::Text,
+    &[Token::Canvas, Token::Surface, Token::Raised, Token::Hover],
+);
+/// A banner's message, on its status tint.
+const MESSAGE_ON_TINT: Ink = Ink::text(Token::Text, TINTS);
+/// Explanations, next steps, details.
+const SECONDARY: Ink = Ink::text(Token::TextSecondary, PANELS);
+const EMPTY_ICON: Ink = Ink::graphic(Token::TextSecondary, PANELS);
+/// An error panel's category.
+const DANGER_TEXT: Ink = Ink::text(Token::Danger, &[Token::Surface]);
+/// "New" on an unread notification.
+const UNREAD: Ink = Ink::text(
+    Token::Accent,
+    &[Token::Surface, Token::Raised, Token::Hover],
+);
+const TIME: Ink = Ink::text(
+    Token::TextSecondary,
+    &[Token::Surface, Token::Raised, Token::Hover],
+);
 
 /// Paints the busy spinner in `rect`. It turns only while visible and while motion is not
 /// reduced, and then asks for the next frame; otherwise it is a still arc.
@@ -58,67 +107,76 @@ pub fn spinner(ui: &mut Ui, label: &str) -> Response {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let size = Vec2::splat(tokens::icon::M);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-    paint_spinner(ui, rect, palette.accent);
+    paint_spinner(ui, rect, SPINNER.color(&palette));
     let name = label.to_owned();
     response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, &name));
     a11y::node(&response, |node| node.set_busy());
     response
 }
 
-/// A progress bar. `fraction` is the share done, from 0 to 1, or `None` when unknown.
+/// A progress bar. `fraction` is the share done, from 0 to 1, or `None` when unknown. A share
+/// outside that range is shown at the nearer end, and one that is not a number as none done.
 pub fn progress(ui: &mut Ui, label: &str, fraction: Option<f32>) -> Response {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let look = Look::of(ui.ctx());
+    let fraction = fraction.map(|fraction| {
+        if fraction.is_nan() {
+            0.0
+        } else {
+            fraction.clamp(0.0, 1.0)
+        }
+    });
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(label)
                     .text_style(Type::Small.style())
-                    .color(palette.text_secondary),
+                    .color(PROGRESS_LABEL.color(&palette)),
             );
             if let Some(fraction) = fraction {
-                let percent = (fraction.clamp(0.0, 1.0) * tokens::PERCENT).round();
+                let percent = (fraction * tokens::PERCENT).round();
                 ui.label(
                     RichText::new(tr!("{percent}%", percent = percent))
                         .text_style(Type::Small.style())
-                        .color(palette.text),
+                        .color(PROGRESS_VALUE.color(&palette)),
                 );
             }
         });
-        let width = ui.available_width().min(tokens::text::FIELD_WIDTH);
+        let width = ui.available_width().clamp(0.0, tokens::text::FIELD_WIDTH);
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(width, shape::PROGRESS_HEIGHT), Sense::hover());
         let rounding = CornerRadius::same(radius::ROW);
         if ui.is_rect_visible(rect) {
+            let fill = PROGRESS_FILL.color(&palette);
             ui.painter().rect(
                 rect,
                 rounding,
                 palette.field,
-                Stroke::new(stroke::HAIRLINE, palette.border_strong),
+                Stroke::new(stroke::HAIRLINE, PROGRESS_TRACK.color(&palette)),
                 egui::StrokeKind::Inside,
             );
-            let filled = match fraction {
-                Some(fraction) => Rect::from_min_size(
-                    rect.min,
-                    Vec2::new(rect.width() * fraction.clamp(0.0, 1.0), rect.height()),
-                ),
-                None => {
+            match fraction {
+                Some(fraction) => {
+                    let done = Rect::from_min_size(
+                        rect.min,
+                        Vec2::new(rect.width() * fraction, rect.height()),
+                    );
+                    ui.painter().rect_filled(done, rounding, fill);
+                }
+                None if look.animates() => {
                     let segment = rect.width() * shape::PROGRESS_SEGMENT;
-                    let offset = if look.animates() {
-                        ui.ctx().request_repaint();
-                        let turn = motion::SPINNER_TURN.as_secs_f64();
-                        let time = ui.input(|input| input.time);
-                        ((time % turn) / turn) as f32 * (rect.width() - segment)
-                    } else {
-                        0.0
-                    };
-                    Rect::from_min_size(
+                    ui.ctx().request_repaint();
+                    let turn = motion::SPINNER_TURN.as_secs_f64();
+                    let time = ui.input(|input| input.time);
+                    let offset = ((time % turn) / turn) as f32 * (rect.width() - segment);
+                    let moving = Rect::from_min_size(
                         Pos2::new(rect.min.x + offset, rect.min.y),
                         Vec2::new(segment, rect.height()),
-                    )
+                    );
+                    ui.painter().rect_filled(moving, rounding, fill);
                 }
-            };
-            ui.painter().rect_filled(filled, rounding, palette.accent);
+                None => paint_dashes(ui, rect, fill),
+            }
         }
         let name = label.to_owned();
         response.widget_info(|| {
@@ -138,9 +196,29 @@ pub fn progress(ui: &mut Ui, label: &str, fraction: Option<f32>) -> Response {
     .inner
 }
 
+/// The still form of an indeterminate progress bar: dashes across the whole track, so that it
+/// cannot be read as a share done.
+fn paint_dashes(ui: &Ui, rect: Rect, color: Color32) {
+    // A rectangle without finite edges would never end the loop below.
+    if !rect.is_finite() {
+        return;
+    }
+    let rounding = CornerRadius::same(radius::ROW);
+    let step = shape::PROGRESS_DASH + shape::PROGRESS_DASH;
+    let mut x = rect.left();
+    while x < rect.right() {
+        let right = (x + shape::PROGRESS_DASH).min(rect.right());
+        let dash = Rect::from_min_max(Pos2::new(x, rect.top()), Pos2::new(right, rect.bottom()));
+        ui.painter().rect_filled(dash, rounding, color);
+        x += step;
+    }
+}
+
 /// Placeholder rows while the first results load (spec 006: "Skeleton rows"). Still blocks,
-/// with no shimmer, so they cost no frames. Assistive technology hears one busy status.
+/// with no shimmer, so they cost no frames. Assistive technology hears one busy status. At most
+/// [`tokens::SKELETON_ROWS_MAX`] rows are drawn, whatever `rows` asks for.
 pub fn skeleton_rows(ui: &mut Ui, rows: usize) -> Response {
+    let rows = rows.min(tokens::SKELETON_ROWS_MAX);
     let palette = *Palette::of(ui.visuals().dark_mode);
     let look = Look::of(ui.ctx());
     let response = ui
@@ -207,10 +285,15 @@ pub fn toast(ui: &mut Ui, status: Status, message: &str, undo: bool) -> ToastEve
                 })
                 .inner_margin(Margin::same(crate::tokens::margin(space::M)))
                 .show(ui, |ui| {
-                    ui.set_max_width(tokens::text::MEASURE.min(ui.available_width()));
+                    ui.set_max_width(tokens::text::MEASURE.min(ui.available_width()).max(0.0));
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(status.icon().text(tokens::icon::S, status.color(&palette)));
-                        ui.label(RichText::new(message).color(palette.text));
+                        a11y::icon_label(
+                            ui,
+                            status.icon(),
+                            tokens::icon::S,
+                            status.color(&palette),
+                        );
+                        ui.label(Type::Body.wrapped(message).color(MESSAGE.color(&palette)));
                         let undo = undo
                             && Button::quiet(tr!("Undo"))
                                 .icon(Icon::Undo)
@@ -249,8 +332,17 @@ pub fn banner(ui: &mut Ui, status: Status, message: &str, action: Option<&str>) 
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(status.icon().text(tokens::icon::S, status.color(&palette)));
-                        ui.label(RichText::new(message).color(palette.text));
+                        a11y::icon_label(
+                            ui,
+                            status.icon(),
+                            tokens::icon::S,
+                            status.color(&palette),
+                        );
+                        ui.label(
+                            Type::Body
+                                .wrapped(message)
+                                .color(MESSAGE_ON_TINT.color(&palette)),
+                        );
                         action.is_some_and(|action| Button::new(action).show(ui).clicked())
                     })
                     .inner
@@ -282,13 +374,17 @@ pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, explanation: &str, acti
     let palette = *Palette::of(ui.visuals().dark_mode);
     ui.vertical_centered(|ui| {
         ui.add_space(space::L);
-        ui.label(icon.text(tokens::icon::L, palette.text_secondary));
+        a11y::icon_label(ui, icon, tokens::icon::L, EMPTY_ICON.color(&palette));
         ui.label(
             RichText::new(title)
                 .text_style(Type::Heading.style())
-                .color(palette.text),
+                .color(MESSAGE.color(&palette)),
         );
-        ui.label(RichText::new(explanation).color(palette.text_secondary));
+        ui.label(
+            Type::Body
+                .wrapped(explanation)
+                .color(SECONDARY.color(&palette)),
+        );
         ui.add_space(space::S);
         let clicked = Button::primary(action).icon(Icon::Plus).show(ui).clicked();
         ui.add_space(space::L);
@@ -317,35 +413,62 @@ pub fn error_panel(ui: &mut Ui, report: &ErrorReport) -> bool {
         |ui| {
             Frame::new()
                 .fill(palette.surface)
-                .stroke(Stroke::new(stroke::HAIRLINE, palette.danger))
+                .stroke(Stroke::new(
+                    stroke::HAIRLINE,
+                    Status::Danger.color(&palette),
+                ))
                 .corner_radius(CornerRadius::same(radius::CARD))
                 .inner_margin(Margin::same(crate::tokens::margin(space::L)))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(Icon::CircleAlert.text(tokens::icon::M, palette.danger));
+                        a11y::icon_label(
+                            ui,
+                            Icon::CircleAlert,
+                            tokens::icon::M,
+                            Status::Danger.color(&palette),
+                        );
                         ui.label(
                             RichText::new(report.category.as_str())
                                 .text_style(Type::Small.style())
-                                .color(palette.danger),
+                                .color(DANGER_TEXT.color(&palette)),
                         );
                     });
                     ui.label(
-                        RichText::new(report.message.as_str())
-                            .text_style(Type::Heading.style())
-                            .color(palette.text),
+                        Type::Heading
+                            .wrapped(report.message.as_str())
+                            .color(MESSAGE.color(&palette)),
                     );
                     ui.label(
-                        RichText::new(report.next_step.as_str()).color(palette.text_secondary),
+                        Type::Body
+                            .wrapped(report.next_step.as_str())
+                            .color(SECONDARY.color(&palette)),
                     );
                     let mut copy = false;
                     egui::CollapsingHeader::new(tr!("Details"))
-                        .id_salt(crate::key!("error-details"))
+                        .id_salt(crate::ident!("error-details"))
+                        .icon(|ui, openness, response| {
+                            // Lucide's chevron, as every other disclosure uses.
+                            let icon = if openness > shape::HALF {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            };
+                            let color = ui.style().interact(response).fg_stroke.color;
+                            ui.painter().text(
+                                // egui hands the icon its own square.
+                                response.rect.center(),
+                                egui::Align2::CENTER_CENTER,
+                                icon.glyph(),
+                                egui::FontId::new(tokens::icon::S, fonts::icons()),
+                                color,
+                            );
+                        })
                         .show(ui, |ui| {
                             ui.label(
-                                RichText::new(report.detail.as_str())
-                                    .text_style(Type::MonoSmall.style())
-                                    .color(palette.text_secondary),
+                                Type::MonoSmall
+                                    .wrapped(report.detail.as_str())
+                                    .color(SECONDARY.color(&palette)),
                             );
                             copy = Button::quiet(tr!("Copy details"))
                                 .icon(Icon::Copy)
@@ -391,7 +514,7 @@ pub fn notification_list(ui: &mut Ui, label: &str, entries: &[Notification]) -> 
                 );
                 atoms.push(
                     RichText::new(entry.title.as_str())
-                        .color(palette.text)
+                        .color(MESSAGE.color(&palette))
                         .into(),
                 );
                 if entry.unread {
@@ -399,7 +522,7 @@ pub fn notification_list(ui: &mut Ui, label: &str, entries: &[Notification]) -> 
                     atoms.push(
                         RichText::new(tr!("New"))
                             .text_style(Type::Caption.style())
-                            .color(palette.accent)
+                            .color(UNREAD.color(&palette))
                             .into(),
                     );
                 }
@@ -407,13 +530,13 @@ pub fn notification_list(ui: &mut Ui, label: &str, entries: &[Notification]) -> 
                 atoms.push(
                     RichText::new(entry.time.as_str())
                         .text_style(Type::Caption.style())
-                        .color(palette.text_secondary)
+                        .color(TIME.color(&palette))
                         .into(),
                 );
                 let response = ui.add(
                     egui::Button::new(egui::Atoms::from(atoms))
                         .frame_when_inactive(false)
-                        .min_size(Vec2::new(ui.available_width(), look.row_height())),
+                        .min_size(Vec2::new(ui.available_width().max(0.0), look.row_height())),
                 );
                 let name = entry.title.clone();
                 let unread = entry.unread;

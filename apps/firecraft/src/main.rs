@@ -179,10 +179,14 @@ fn log_sink() -> Arc<dyn LogSink + Send + Sync> {
     }
 }
 
+/// The application identifier (PRD-040), by which a Linux desktop matches a window to the app's
+/// desktop entry. Windows and macOS take theirs from the package.
+const APP_ID: &str = "io.github.georgemilroy.firecraft";
+
 fn native_options(mode: Mode) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_title(ui_app::product_name())
-        .with_app_id(firecraft_ui::key!("firecraft"))
+        .with_app_id(APP_ID)
         .with_inner_size(ui_app::DEFAULT_WINDOW_SIZE)
         .with_min_inner_size(ui_app::MIN_WINDOW_SIZE)
         // UX-007: the system's own title bar and window controls.

@@ -37,8 +37,18 @@ use crate::components::chip::Status;
 use crate::components::feedback;
 use crate::fonts::Type;
 use crate::icons::Icon;
-use crate::key;
-use crate::tokens::{breakpoint, color::Palette, shape, space, text};
+use crate::ident;
+use crate::tokens::color::{Palette, Token};
+use crate::tokens::contrast::Ink;
+use crate::tokens::{breakpoint, shape, space, text};
+
+/// The colors the start screen draws itself, on the window's background; the contrast test
+/// checks each pair (UX-064).
+pub const INKS: &[Ink] = &[NAME, VERSION];
+/// The product's name.
+const NAME: Ink = Ink::text(Token::Text, &[Token::Canvas]);
+/// The version under it.
+const VERSION: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 
 /// The smallest window the desktop app allows, in points at an interface scale of 100%: it keeps
 /// the narrowest layout width of UX-042. At a larger interface scale the app raises the minimum
@@ -161,7 +171,7 @@ impl App {
             // UX-042: below the narrowest layout width the content keeps its width and the
             // window scrolls sideways over it.
             ScrollArea::both()
-                .id_salt(key!("firecraft-start"))
+                .id_salt(ident!("firecraft-start"))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(breakpoint::NARROWEST);
@@ -249,13 +259,13 @@ impl App {
             ui.label(
                 RichText::new(product_name())
                     .text_style(Type::Display.style())
-                    .color(palette.text),
+                    .color(NAME.color(&palette)),
             );
             if let BuildState::Known(version) = self.build {
                 ui.label(
                     RichText::new(tr!("Version {version}", version = version))
                         .text_style(Type::Small.style())
-                        .color(palette.text_secondary),
+                        .color(VERSION.color(&palette)),
                 );
             }
             ui.add_space(space::L);
@@ -289,9 +299,9 @@ impl App {
 
 impl std::fmt::Debug for App {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct(key!("App"))
-            .field(key!("platform"), &self.platform)
-            .field(key!("appearance"), &self.appearance)
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.platform)
+            .field(&self.appearance)
             .finish_non_exhaustive()
     }
 }

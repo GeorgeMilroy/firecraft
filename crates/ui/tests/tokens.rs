@@ -10,35 +10,86 @@
 
 use egui::{Color32, FontId};
 use firecraft_testkit::covers;
+use firecraft_ui::components::INKS;
 use firecraft_ui::fonts::{self, Type};
 use firecraft_ui::icons::Icon;
+use firecraft_ui::tokens::color::Token;
 use firecraft_ui::tokens::color::{DARK, LIGHT, Palette};
-use firecraft_ui::tokens::contrast::{PAIRS, contrast_ratio};
+use firecraft_ui::tokens::contrast::{Ink, PAIRS, Use, contrast_ratio};
 
-#[test]
-fn every_pair_of_the_contrast_table_passes_in_both_themes() {
-    covers!("UX-064", "UX-122");
-    let mut failures = Vec::new();
-    let mut checked = 0;
-    for (theme, palette) in [("dark", &DARK), ("light", &LIGHT)] {
-        for pair in PAIRS {
-            for background in pair.backgrounds {
-                let ratio = contrast_ratio(palette.get(pair.foreground), palette.get(*background));
-                checked += 1;
-                if ratio < pair.usage.minimum() {
-                    failures.push(format!(
-                        "{theme}: {} on {} as {} is {ratio:.2}:1, below {}:1",
-                        pair.foreground.name(),
-                        background.name(),
-                        pair.usage.name(),
-                        pair.usage.minimum()
-                    ));
-                }
+/// Every rule: the general table, then every ink a component declares and draws with.
+fn every_ink() -> impl Iterator<Item = &'static Ink> {
+    PAIRS.iter().chain(INKS.iter().flat_map(|list| list.iter()))
+}
+
+/// The distinct (foreground, background, use) pairs of every rule.
+fn distinct_pairs() -> Vec<(Token, Token, Use)> {
+    let mut pairs = Vec::new();
+    for ink in every_ink() {
+        for background in ink.backgrounds {
+            let pair = (ink.foreground, *background, ink.usage);
+            if !pairs.contains(&pair) {
+                pairs.push(pair);
             }
         }
     }
-    assert!(checked > 150, "only {checked} pairs checked");
+    pairs
+}
+
+#[test]
+fn every_pair_drawn_passes_in_both_themes() {
+    covers!("UX-064", "UX-122");
+    let pairs = distinct_pairs();
+    let mut failures = Vec::new();
+    let mut summary = Vec::new();
+    for (theme, palette) in [("dark", &DARK), ("light", &LIGHT)] {
+        let mut lowest: Vec<(Use, f64, String)> = Vec::new();
+        for (foreground, background, usage) in &pairs {
+            let ratio = contrast_ratio(palette.get(*foreground), palette.get(*background));
+            let what = format!("{} on {}", foreground.name(), background.name());
+            match lowest.iter_mut().find(|(kind, ..)| kind == usage) {
+                Some(entry) if ratio < entry.1 => *entry = (*usage, ratio, what.clone()),
+                Some(_) => {}
+                None => lowest.push((*usage, ratio, what.clone())),
+            }
+            if ratio < usage.minimum() {
+                failures.push(format!(
+                    "{theme}: {what} as {} is {ratio:.2}:1, below {}:1",
+                    usage.name(),
+                    usage.minimum()
+                ));
+            }
+        }
+        let lowest = lowest
+            .iter()
+            .map(|(usage, ratio, what)| format!("{} {ratio:.2}:1 ({what})", usage.name()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        summary.push(format!("{theme}: {} pairs; lowest {lowest}", pairs.len()));
+    }
+    #[allow(clippy::print_stderr, reason = "the summary is the test's report")]
+    {
+        eprintln!("{}", summary.join("\n"));
+    }
+    assert!(pairs.len() > 100, "only {} pairs checked", pairs.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Each component's inks are checked, and every component draws from some.
+#[test]
+fn every_component_declares_the_colors_it_draws() {
+    covers!("UX-064");
+    assert!(INKS.len() >= 12, "only {} ink lists", INKS.len());
+    for list in INKS {
+        assert!(!list.is_empty(), "an empty ink list");
+        for ink in *list {
+            assert!(
+                !ink.backgrounds.is_empty(),
+                "{} on nothing",
+                ink.foreground.name()
+            );
+        }
+    }
 }
 
 #[test]
@@ -56,7 +107,7 @@ fn the_contrast_ratio_follows_wcag() {
 fn the_palettes_are_opaque_where_contrast_is_measured() {
     covers!("UX-064");
     for palette in [&DARK, &LIGHT] {
-        for pair in PAIRS {
+        for pair in every_ink() {
             let colors = core::iter::once(pair.foreground).chain(pair.backgrounds.iter().copied());
             for token in colors {
                 assert_eq!(

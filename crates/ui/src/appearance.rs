@@ -13,8 +13,23 @@ use egui::{
 };
 
 use crate::fonts::Type;
-use crate::key;
-use crate::tokens::{self, color::Palette, elevation, radius, space, stroke};
+use crate::ident;
+use crate::tokens::color::{Palette, Token};
+use crate::tokens::contrast::{GROUNDS, Ink, PANELS, SURFACES};
+use crate::tokens::{self, elevation, radius, space, stroke};
+
+/// The colors the egui style draws for every widget that a component does not restyle
+/// (UX-064): text, weak text and placeholders, links, warning and error text, control edges,
+/// the accent edge of a pressed or focused control, and the text cursor.
+pub const INKS: &[Ink] = &[TEXT, WEAK, LINK, WARNING, ERROR, EDGE, ACCENT_EDGE, CURSOR];
+const TEXT: Ink = Ink::text(Token::Text, SURFACES);
+const WEAK: Ink = Ink::text(Token::TextMuted, SURFACES);
+const LINK: Ink = Ink::text(Token::Accent, SURFACES);
+const WARNING: Ink = Ink::text(Token::Warning, PANELS);
+const ERROR: Ink = Ink::text(Token::Danger, SURFACES);
+const EDGE: Ink = Ink::graphic(Token::BorderStrong, GROUNDS);
+const ACCENT_EDGE: Ink = Ink::graphic(Token::Accent, GROUNDS);
+const CURSOR: Ink = Ink::graphic(Token::Text, &[Token::Field]);
 
 /// Light, Dark, or follow the operating system or browser (UX-060).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -116,9 +131,12 @@ impl Appearance {
         }
     }
 
-    /// The scale, within 80% to 200% and on a 10% step.
+    /// The scale, within 80% to 200% and on a 10% step. A scale that is not a number is 100%.
     #[must_use]
     pub fn clamped_scale(&self) -> f32 {
+        if self.scale.is_nan() {
+            return tokens::scale::DEFAULT;
+        }
         let steps = (self.scale / tokens::scale::STEP).round();
         (steps * tokens::scale::STEP).clamp(tokens::scale::MIN, tokens::scale::MAX)
     }
@@ -171,7 +189,7 @@ pub struct Look {
 
 impl Look {
     fn id() -> Id {
-        Id::unique(key!("firecraft-look"))
+        Id::unique(ident!("firecraft-look"))
     }
 
     /// The look last applied to `ctx`, or the default one.
@@ -274,13 +292,13 @@ fn visuals(palette: &Palette, dark: bool) -> Visuals {
     let control_radius = CornerRadius::same(radius::CONTROL);
 
     visuals.override_text_color = None;
-    visuals.weak_text_color = Some(palette.text_muted);
-    visuals.hyperlink_color = palette.accent;
+    visuals.weak_text_color = Some(WEAK.color(palette));
+    visuals.hyperlink_color = LINK.color(palette);
     visuals.faint_bg_color = palette.surface;
     visuals.extreme_bg_color = palette.field;
     visuals.text_edit_bg_color = Some(palette.field);
-    visuals.warn_fg_color = palette.warning;
-    visuals.error_fg_color = palette.danger;
+    visuals.warn_fg_color = WARNING.color(palette);
+    visuals.error_fg_color = ERROR.color(palette);
     visuals.panel_fill = palette.canvas;
     visuals.window_fill = palette.raised;
     visuals.window_stroke = hairline(palette.border);
@@ -298,40 +316,41 @@ fn visuals(palette: &Palette, dark: bool) -> Visuals {
         spread: elevation::SPREAD,
         color: palette.shadow,
     };
-    visuals.text_cursor.stroke = Stroke::new(stroke::MARK, palette.text);
+    visuals.text_cursor.stroke = Stroke::new(stroke::MARK, CURSOR.color(palette));
     visuals.selection.bg_fill = palette.selected;
     // A selected button's text, and the outline of a focused text field.
-    visuals.selection.stroke = hairline(palette.accent);
+    visuals.selection.stroke = hairline(ACCENT_EDGE.color(palette));
+    let text = TEXT.color(palette);
 
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = palette.surface;
     widgets.noninteractive.weak_bg_fill = palette.surface;
     widgets.noninteractive.bg_stroke = hairline(palette.border);
-    widgets.noninteractive.fg_stroke = hairline(palette.text);
+    widgets.noninteractive.fg_stroke = hairline(text);
     widgets.noninteractive.corner_radius = CornerRadius::same(radius::ROW);
 
     // Resting controls: their edges reach 3:1 (`border-strong`, UX-064).
     widgets.inactive.bg_fill = palette.field;
     widgets.inactive.weak_bg_fill = palette.field;
-    widgets.inactive.bg_stroke = hairline(palette.border_strong);
-    widgets.inactive.fg_stroke = hairline(palette.text);
+    widgets.inactive.bg_stroke = hairline(EDGE.color(palette));
+    widgets.inactive.fg_stroke = hairline(text);
 
     widgets.hovered.bg_fill = palette.hover;
     widgets.hovered.weak_bg_fill = palette.hover;
-    widgets.hovered.bg_stroke = hairline(palette.border_strong);
-    widgets.hovered.fg_stroke = hairline(palette.text);
+    widgets.hovered.bg_stroke = hairline(EDGE.color(palette));
+    widgets.hovered.fg_stroke = hairline(text);
 
     // Pressed, and in egui also focused: the hover fill with an accent edge. The focus ring
     // (`crate::focus`) is drawn outside it.
     widgets.active.bg_fill = palette.hover;
     widgets.active.weak_bg_fill = palette.hover;
-    widgets.active.bg_stroke = hairline(palette.accent);
-    widgets.active.fg_stroke = hairline(palette.text);
+    widgets.active.bg_stroke = hairline(ACCENT_EDGE.color(palette));
+    widgets.active.fg_stroke = hairline(text);
 
     widgets.open.bg_fill = palette.hover;
     widgets.open.weak_bg_fill = palette.hover;
-    widgets.open.bg_stroke = hairline(palette.accent);
-    widgets.open.fg_stroke = hairline(palette.text);
+    widgets.open.bg_stroke = hairline(ACCENT_EDGE.color(palette));
+    widgets.open.fg_stroke = hairline(text);
 
     for state in [
         &mut widgets.inactive,

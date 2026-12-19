@@ -11,8 +11,30 @@ use egui::{Atom, Response, RichText, Stroke, Ui, Vec2, Visuals};
 use crate::a11y;
 use crate::appearance::Look;
 use crate::components::feedback::paint_spinner;
+use crate::fonts;
 use crate::icons::Icon;
+use crate::tokens::contrast::{GROUNDS, Ink, SURFACES};
 use crate::tokens::{self, color::Palette, color::Token, stroke};
+
+/// The colors buttons draw (UX-064), each with the backgrounds it is drawn on. A filled
+/// variant's backgrounds are its fills at rest, hovered and pressed, in that order.
+pub const INKS: &[Ink] = &[PRIMARY_LABEL, DANGER_LABEL, LABEL, EDGE, MARK];
+const PRIMARY_LABEL: Ink = Ink::text(
+    Token::AccentFillInk,
+    &[
+        Token::AccentFill,
+        Token::AccentFillHover,
+        Token::AccentFillPressed,
+    ],
+);
+const DANGER_LABEL: Ink = Ink::text(
+    Token::DangerInk,
+    &[Token::Danger, Token::DangerHover, Token::DangerPressed],
+);
+const LABEL: Ink = Ink::text(Token::Text, SURFACES);
+const EDGE: Ink = Ink::graphic(Token::BorderStrong, GROUNDS);
+/// The accent edge of a primary button and of a selected toggle.
+const MARK: Ink = Ink::graphic(Token::Accent, GROUNDS);
 
 /// What a button does, which decides how prominent it is. One primary per view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +135,14 @@ impl Button {
         let size = tokens::icon::S;
         let response = crate::components::styled(ui, |ui| {
             style_variant(ui.visuals_mut(), &palette, variant);
+            if selected == Some(true) {
+                selected_edge(ui.visuals_mut(), &palette);
+            }
+            if busy {
+                // A busy button keeps its look, with a spinner: the fade of a disabled one
+                // would say it cannot be used at all.
+                ui.visuals_mut().disabled_alpha = 1.0;
+            }
             crate::preview::settle(ui);
             let ink = ui.visuals().widgets.inactive.fg_stroke.color;
             let mut atoms = Vec::<Atom<'_>>::new();
@@ -123,7 +153,11 @@ impl Button {
             } else if let Some(icon) = icon {
                 atoms.push(icon.text(size, ink).into());
             }
-            atoms.push(RichText::new(label.as_str()).into());
+            let mut text = RichText::new(label.as_str());
+            if selected == Some(true) {
+                text = text.family(fonts::semibold());
+            }
+            atoms.push(text.into());
             let mut button = egui::Button::new(egui::Atoms::from(atoms))
                 .min_size(Vec2::new(look.min_target(), look.control_height()));
             // In a column, a label longer than the width wraps. In a wrapping row the button
@@ -151,46 +185,79 @@ impl Button {
                 node.set_busy();
             }
         });
-        match disabled {
-            Some(reason) => a11y::explain_disabled(ui, &response, &reason),
-            None => response,
+        match (disabled, busy) {
+            (Some(reason), _) => a11y::explain_disabled(ui, &response, &reason),
+            (None, true) => a11y::explain_busy(ui, &response),
+            (None, false) => response,
         }
     }
 }
 
+/// Gives a selected toggle its second cue besides the fill: an accent edge in every state.
+fn selected_edge(visuals: &mut Visuals, palette: &Palette) {
+    let edge = Stroke::new(stroke::HAIRLINE, MARK.color(palette));
+    let widgets = &mut visuals.widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.bg_stroke = edge;
+    }
+}
+
 /// Sets the widget visuals of a button variant in a scope.
-fn style_variant(visuals: &mut Visuals, palette: &Palette, variant: Variant) {
-    let filled = |visuals: &mut Visuals, rest: Token, hover: Token, press: Token, ink: Token| {
-        let ink = palette.get(ink);
+pub(crate) fn style_variant(visuals: &mut Visuals, palette: &Palette, variant: Variant) {
+    // A filled button: its label ink, and the fills the ink is declared on.
+    let filled = |visuals: &mut Visuals, label: Ink, edge: Stroke| {
+        let ink = label.color(palette);
         let states = [
-            (&mut visuals.widgets.inactive, rest),
-            (&mut visuals.widgets.hovered, hover),
-            (&mut visuals.widgets.active, press),
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
         ];
-        for (state, fill) in states {
-            state.weak_bg_fill = palette.get(fill);
-            state.bg_fill = palette.get(fill);
-            state.bg_stroke = Stroke::new(stroke::HAIRLINE, palette.get(fill));
+        for (state, fill) in states.into_iter().zip(label.backgrounds) {
+            state.weak_bg_fill = palette.get(*fill);
+            state.bg_fill = palette.get(*fill);
+            state.bg_stroke = edge;
             state.fg_stroke = Stroke::new(stroke::HAIRLINE, ink);
         }
     };
     match variant {
+        // The accent fill is drawn with an accent edge, which reaches 3:1 where the fill does
+        // not (the light theme); in the dark theme the two are the same color.
         Variant::Primary => filled(
             visuals,
-            Token::Accent,
-            Token::AccentHover,
-            Token::AccentPressed,
-            Token::AccentInk,
+            PRIMARY_LABEL,
+            Stroke::new(stroke::HAIRLINE, MARK.color(palette)),
         ),
-        Variant::Danger => filled(
-            visuals,
-            Token::Danger,
-            Token::DangerHover,
-            Token::DangerPressed,
-            Token::DangerInk,
-        ),
-        Variant::Secondary => {}
+        Variant::Danger => {
+            let edge = DANGER_LABEL
+                .backgrounds
+                .first()
+                .map_or(Stroke::NONE, |fill| {
+                    Stroke::new(stroke::HAIRLINE, palette.get(*fill))
+                });
+            filled(visuals, DANGER_LABEL, edge);
+        }
+        Variant::Secondary => {
+            let label = Stroke::new(stroke::HAIRLINE, LABEL.color(palette));
+            let edge = Stroke::new(stroke::HAIRLINE, EDGE.color(palette));
+            for state in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered] {
+                state.fg_stroke = label;
+                state.bg_stroke = edge;
+            }
+            visuals.widgets.active.fg_stroke = label;
+        }
         Variant::Quiet => {
+            let label = Stroke::new(stroke::HAIRLINE, LABEL.color(palette));
+            for state in [
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+            ] {
+                state.fg_stroke = label;
+            }
             visuals.widgets.inactive.bg_stroke = Stroke::NONE;
             visuals.widgets.hovered.bg_stroke = Stroke::NONE;
         }
@@ -241,6 +308,9 @@ impl IconButton {
         let response = crate::components::styled(ui, |ui| {
             let palette = Palette::of(ui.visuals().dark_mode);
             style_variant(ui.visuals_mut(), palette, Variant::Quiet);
+            if selected == Some(true) {
+                selected_edge(ui.visuals_mut(), palette);
+            }
             crate::preview::settle(ui);
             let ink = ui.visuals().widgets.inactive.fg_stroke.color;
             let mut button = egui::Button::new(icon.text(tokens::icon::S, ink))
@@ -262,7 +332,12 @@ impl IconButton {
         });
         match disabled {
             Some(reason) => a11y::explain_disabled(ui, &response, &reason),
-            None => a11y::tooltip(response, &name),
+            None => {
+                let response = a11y::tooltip(response, &name);
+                // The tooltip is the name: a description would only say it twice.
+                a11y::node(&response, egui::accesskit::Node::clear_description);
+                response
+            }
         }
     }
 }

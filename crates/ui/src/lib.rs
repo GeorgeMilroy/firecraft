@@ -11,11 +11,13 @@
 //! ## The design system (spec 006, sections 6 to 9)
 //!
 //! - [`tokens`]: every color, size, spacing, radius, duration and type size, and the contrast
-//!   table. No other module holds such a literal (UX-062).
+//!   rules. No other module holds such a literal (UX-062).
 //! - [`appearance`]: theme, density, interface scale, pointer and motion, applied to an egui
 //!   context at once (UX-060, UX-061, UX-063, UX-068).
 //! - [`fonts`] and [`icons`]: the embedded Inter, JetBrains Mono and Lucide fonts (UX-065).
-//! - [`components`]: the components of spec 006, section 7, as thin functions over egui.
+//! - [`components`]: the components of spec 006, section 7, as thin functions over egui. Each
+//!   declares the colors it draws and what it draws them on, and the contrast test checks
+//!   exactly those (UX-064).
 //! - [`gallery`]: every component in every state, the subject of the interface tests and the
 //!   source of documentation screenshots (UX-082).
 //!
@@ -31,9 +33,15 @@
 //! ## Text
 //!
 //! All interface text goes through `tr!` (ARC-070), accessible names and tooltips included.
-//! Two marker macros, [`key!`] and [`data!`], mark the only other string literals the crate may
-//! hold: identifiers that are never shown, and sample data that the gallery shows as data. The
-//! test in `tests/source_rules.rs` fails on any other literal with words in it.
+//! Two crate-private marker macros hold the only other string literals the crate may have:
+//!
+//! - `ident!` marks an identifier that is never shown: an id salt, a font or plugin name. It
+//!   accepts only lower-case kebab-case (`"disabled-reason"`), and its value is an `Ident`,
+//!   which no text API accepts.
+//! - `data!` marks sample data that the gallery shows as data, such as a document path. It
+//!   accepts only a string literal, and the source scan allows it only under `src/gallery/`.
+//!
+//! The test in `tests/source_rules.rs` fails on any other literal with words in it.
 
 pub mod app;
 pub mod appearance;
@@ -49,25 +57,80 @@ pub(crate) mod preview;
 
 pub use a11y::{Busy, describe};
 
-/// Marks a string literal as an identifier that is never shown to the user: an id salt, a font
-/// family name, a test ID. It expands to the literal unchanged. The hard-coded-text test
-/// (ARC-070) accepts literals inside it.
-#[macro_export]
-macro_rules! key {
-    ($text:literal) => {
-        $text
-    };
+/// An identifier that is never shown to the user: an id salt, a font family name, a plugin
+/// name. Made only by `ident!`, which checks at compile time that the text is lower-case
+/// kebab-case, so a phrase meant for people cannot pass as one. It hashes like its text, so it
+/// salts an egui id, but it is not text: no egui text API accepts it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Ident(&'static str);
+
+impl Ident {
+    /// Whether `text` is lower-case kebab-case: ASCII lower-case letters and digits, words
+    /// joined by single hyphens.
+    pub(crate) const fn is_valid(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let mut index = 0;
+        let mut previous_hyphen = true;
+        while let Some(byte) = first(bytes, index) {
+            let hyphen = byte == b'-';
+            let word = byte.is_ascii_lowercase() || byte.is_ascii_digit();
+            if !(word || (hyphen && !previous_hyphen)) {
+                return false;
+            }
+            previous_hyphen = hyphen;
+            index = index.saturating_add(1);
+        }
+        index > 0 && !previous_hyphen
+    }
+
+    /// Wraps text that [`Self::is_valid`] accepted; `ident!` checks it first.
+    pub(crate) const fn from_valid(text: &'static str) -> Self {
+        Self(text)
+    }
+
+    /// The identifier as a string, for the few APIs that take a name as one (font names, a
+    /// plugin's name). The source scan allows this only in the modules that need it, so that
+    /// it does not become a way to show text.
+    pub(crate) const fn as_str(self) -> &'static str {
+        self.0
+    }
 }
 
-/// Marks a literal as sample data that the gallery shows as data, such as a document path or a
-/// field value, which is never translated. It expands to the literal unchanged. The
-/// hard-coded-text test (ARC-070) and the token rule test (UX-062) accept literals inside it.
-#[macro_export]
-macro_rules! data {
-    ($value:literal) => {
-        $value
-    };
+/// The byte at `index`, in a `const fn`, where slice methods that return `Option` are not yet
+/// available for indexing by a variable.
+const fn first(bytes: &[u8], index: usize) -> Option<u8> {
+    match bytes.split_at_checked(index) {
+        Some((_, [byte, ..])) => Some(*byte),
+        _ => None,
+    }
 }
+
+/// Makes an `Ident` from a lower-case kebab-case string literal; anything else is a compile
+/// error.
+macro_rules! ident {
+    ($text:literal) => {{
+        const IDENT: $crate::Ident = {
+            ::core::assert!(
+                $crate::Ident::is_valid($text),
+                "ident!: an identifier is lower-case kebab-case, such as \"disabled-reason\""
+            );
+            $crate::Ident::from_valid($text)
+        };
+        IDENT
+    }};
+}
+pub(crate) use ident;
+
+/// Marks a string literal as sample data that the gallery shows as data, such as a document
+/// path or a field value, which is never translated. Only a string literal compiles, and the
+/// source scan allows the macro only under `src/gallery/`.
+macro_rules! data {
+    ($value:literal) => {{
+        const DATA: &str = $value;
+        DATA
+    }};
+}
+pub(crate) use data;
 
 /// Prepares an egui context for FireCraft: embeds the fonts (UX-065) and registers the focus
 /// ring (UX-121). Call it once, before the first frame. The appearance is applied separately,

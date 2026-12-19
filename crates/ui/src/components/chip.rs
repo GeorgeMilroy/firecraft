@@ -6,11 +6,37 @@
 
 use egui::{Color32, CornerRadius, Frame, Margin, Response, RichText, Ui};
 
+use crate::a11y;
 use crate::components::IconButton;
 use crate::fonts::Type;
 use crate::icons::Icon;
-use crate::tokens::{self, color::Palette, color::Token, radius, space, stroke};
+use crate::tokens::color::{Palette, Token};
+use crate::tokens::contrast::Ink;
+use crate::tokens::{self, radius, space, stroke};
 use firecraft_i18n::tr;
+
+/// The colors chips draw (UX-064): the label on a neutral, status or filter chip, the neutral
+/// chip's icon and stripe, and each status color (see [`Status::ink`]).
+pub const INKS: &[Ink] = &[
+    LABEL,
+    NEUTRAL_MARK,
+    Status::Danger.ink(),
+    Status::Warning.ink(),
+    Status::Success.ink(),
+    Status::Info.ink(),
+];
+const LABEL: Ink = Ink::text(
+    Token::Text,
+    &[
+        Token::Hover,
+        Token::Selected,
+        Token::DangerTint,
+        Token::WarningTint,
+        Token::SuccessTint,
+        Token::InfoTint,
+    ],
+);
+const NEUTRAL_MARK: Ink = Ink::graphic(Token::TextSecondary, &[Token::Hover]);
 
 /// The environment of a connection (spec 006: `env-production` and so on). Its color never
 /// follows the accent (UX-345).
@@ -86,14 +112,58 @@ impl Status {
         }
     }
 
+    /// The status color as an icon or stripe: on its own tint (a chip or banner) and on the
+    /// surfaces a toast or a notification row sits on.
+    #[must_use]
+    pub const fn ink(self) -> Ink {
+        match self {
+            Self::Danger => Ink::graphic(
+                Token::Danger,
+                &[
+                    Token::DangerTint,
+                    Token::Canvas,
+                    Token::Surface,
+                    Token::Raised,
+                    Token::Hover,
+                ],
+            ),
+            Self::Warning => Ink::graphic(
+                Token::Warning,
+                &[
+                    Token::WarningTint,
+                    Token::Canvas,
+                    Token::Surface,
+                    Token::Raised,
+                    Token::Hover,
+                ],
+            ),
+            Self::Success => Ink::graphic(
+                Token::Success,
+                &[
+                    Token::SuccessTint,
+                    Token::Canvas,
+                    Token::Surface,
+                    Token::Raised,
+                    Token::Hover,
+                ],
+            ),
+            Self::Info => Ink::graphic(
+                Token::Info,
+                &[
+                    Token::InfoTint,
+                    Token::Canvas,
+                    Token::Surface,
+                    Token::Raised,
+                    Token::Hover,
+                ],
+            ),
+        }
+    }
+
+    /// The status color, as [`Self::ink`] declares it.
     #[must_use]
     pub const fn color(self, palette: &Palette) -> Color32 {
-        palette.get(match self {
-            Self::Danger => Token::Danger,
-            Self::Warning => Token::Warning,
-            Self::Success => Token::Success,
-            Self::Info => Token::Info,
-        })
+        self.ink().color(palette)
     }
 
     /// The tinted background of a chip or banner with this status.
@@ -120,7 +190,7 @@ pub enum Tone {
 pub fn chip(ui: &mut Ui, label: &str, icon: Option<Icon>, tone: Tone) -> Response {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let (fill, accent) = match tone {
-        Tone::Neutral => (palette.hover, palette.text_secondary),
+        Tone::Neutral => (palette.hover, NEUTRAL_MARK.color(&palette)),
         Tone::Status(status) => (status.tint(&palette), status.color(&palette)),
     };
     let inner = crate::components::layout::wrap_item(ui, |ui| {
@@ -135,12 +205,12 @@ pub fn chip(ui: &mut Ui, label: &str, icon: Option<Icon>, tone: Tone) -> Respons
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = space::XS;
                     if let Some(icon) = icon {
-                        ui.label(icon.text(tokens::icon::XS, accent));
+                        a11y::icon_label(ui, icon, tokens::icon::XS, accent);
                     }
                     ui.label(
                         RichText::new(label)
                             .text_style(Type::Caption.style())
-                            .color(palette.text),
+                            .color(LABEL.color(&palette)),
                     )
                 })
                 .inner
@@ -199,7 +269,7 @@ pub fn filter_chip(ui: &mut Ui, label: &str) -> FilterChip {
                     ui.label(
                         RichText::new(label)
                             .text_style(Type::Caption.style())
-                            .color(palette.text),
+                            .color(LABEL.color(&palette)),
                     );
                     IconButton::new(Icon::X, tr!("Remove filter {filter}", filter = label))
                         .show(ui)

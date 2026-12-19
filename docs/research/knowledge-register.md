@@ -17,7 +17,8 @@ recorded here with where it came from and how sure we are. This is the working r
   entry fails, and in any case at the start of the milestone that depends on them if the last check
   is more than 180 days old.
 - IDs are permanent. A fact that turns out wrong is marked **Contradicted** and corrected in place,
-  with the date, so the history of the mistake is kept.
+  with the date. Once the corrected fact has itself been checked, the entry takes the status that
+  check gives it, and its notes keep what was wrong and when, so the history of the mistake stays.
 
 | Status | Meaning |
 | --- | --- |
@@ -25,7 +26,7 @@ recorded here with where it came from and how sure we are. This is the working r
 | Observed | Confirmed by our own experiment; not stated in documentation, so it may change without notice. Guarded by an automated test where a test can observe it, and otherwise checked again at each milestone that depends on it (QA-011) |
 | Inferred | Believed true from indirect evidence; not yet confirmed |
 | Open | Not known; needs investigation |
-| Contradicted | An earlier assumption that was found to be wrong; the corrected fact is given |
+| Contradicted | An earlier assumption that was found to be wrong; the corrected fact is given but not yet checked |
 
 Sources are abbreviated: **GID** = developers.google.com/identity, **FB** = firebase.google.com/docs,
 **GC** = docs.cloud.google.com, **FT** = github.com/firebase/firebase-tools (source code).
@@ -91,7 +92,7 @@ Sources are abbreviated: **GID** = developers.google.com/identity, **FB** = fire
 | ID | Fact | Status | Source · checked | Guards / notes |
 | --- | --- | --- | --- | --- |
 | KC-030 | The REST API v1 under `https://firestore.googleapis.com/v1/projects/{p}/databases/{d}/documents` offers get, list, createDocument, patch (with `updateMask` and `currentDocument` preconditions), delete, batchGet, runQuery, runAggregationQuery, listCollectionIds, batchWrite, commit, beginTransaction, rollback and partitionQuery. | Verified | FB `/firestore/reference/rest` · 2026-12-19 | Contract tests per method |
-| KC-031 | `commit` is atomic and applies writes in order. `batchWrite` is **not** atomic, may apply writes out of order and may not write the same document twice. Neither documents a maximum number of writes. The documented limits are request size (10 MiB on Standard edition, 18 MiB on Enterprise) and 500 field transformations per document. | Contradicted → corrected | FB `/firestore/reference/rest/v1/projects.databases.documents/batchWrite`, `/firestore/manage-data/transactions`, `/firestore/quotas` · 2026-12-19 | Earlier assumption "at most 500 writes per batch" was wrong. Batches are sized by bytes (JOB-031) |
+| KC-031 | `commit` is atomic and applies writes in order. `batchWrite` is **not** atomic, may apply writes out of order and may not write the same document twice. Neither documents a maximum number of writes. The documented limits are request size (10 MiB on Standard edition, 18 MiB on Enterprise) and 500 field transformations per document. | Verified | FB `/firestore/reference/rest/v1/projects.databases.documents/batchWrite`, `/firestore/manage-data/transactions`, `/firestore/quotas` · 2026-12-19 | Corrected 2026-12-19: the earlier assumption "at most 500 writes per batch" was wrong. Batches are sized by bytes (JOB-031) |
 | KC-032 | Real-time `Listen` and streaming `Write` are available only over gRPC or WebChannel, not REST. No non-SDK browser transport for real-time updates is documented. | Verified | GC `/firestore/docs/reference/rpc/google.firestore.v1` · 2026-12-19 | Firestore live updates use gRPC on desktop, from M7; the web polls |
 | KC-033 | `runQuery`, `runAggregationQuery` and `executePipeline` return a stream of response messages, delivered over REST as a JSON array. | Verified | FB REST reference · 2026-12-19 | The client parses the array incrementally |
 | KC-034 | StructuredQuery supports: field operators `<`, `<=`, `>`, `>=`, `==`, `!=`, `array-contains`, `in`, `array-contains-any`, `not-in`; unary operators IS_NAN, IS_NULL, IS_NOT_NAN, IS_NOT_NULL; composite AND and OR; orderBy; startAt and endAt cursors; offset; limit; select; collection-group queries (`allDescendants`); `findNearest`. Limits: `in` and `array-contains-any` take up to 30 values; `not-in` up to **10**; an OR query may have at most 30 disjunctions in disjunctive normal form; `not-in` cannot be combined with `!=`, `in`, `array-contains-any` or `or`. `findNearest`: limit at most 1000, vectors at most 2048 dimensions. | Verified | FB `/firestore/reference/rest/v1/StructuredQuery`, `/firestore/query-data/queries` · 2026-12-19 | The query builder enforces these before sending (FS) |

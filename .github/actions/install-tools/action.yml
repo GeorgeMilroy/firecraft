@@ -28,7 +28,10 @@ runs:
       env:
         TOOLS: ${{ inputs.tools }}
       run: |
-        set -euo pipefail
+        set -Eeuo pipefail
+        # Names the command that failed where the run's annotations show it: the log itself
+        # can be read only by someone signed in.
+        trap 'echo "::error title=install-tools failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
         # The list is split on spaces below; nothing in it may be expanded as a file pattern.
         set -f
         bin="$RUNNER_TEMP/cargo-tools/bin"
@@ -109,7 +112,13 @@ runs:
           fi
           mkdir -p "unpacked-$tool"
           case "$archive" in
-            *.zip) unzip -q "$archive" -d "unpacked-$tool" ;;
+            *.zip)
+              if command -v unzip > /dev/null; then
+                unzip -q "$archive" -d "unpacked-$tool"
+              else
+                # Windows' own tar reads zip archives; the one that comes with Git does not.
+                "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$archive" -C "unpacked-$tool"
+              fi ;;
             *) tar -xzf "$archive" -C "unpacked-$tool" ;;
           esac
           case "$tool" in
@@ -140,7 +149,10 @@ runs:
       env:
         TOOLS: ${{ inputs.tools }}
       run: |
-        set -euo pipefail
+        set -Eeuo pipefail
+        # Names the command that failed where the run's annotations show it: the log itself
+        # can be read only by someone signed in.
+        trap 'echo "::error title=install-tools failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
         set -f
         for tool in $TOOLS; do
           case "$tool" in

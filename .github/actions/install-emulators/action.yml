@@ -40,7 +40,10 @@ runs:
     - name: Download, verify and install
       shell: bash
       run: |
-        set -euo pipefail
+        set -Eeuo pipefail
+        # Names the command that failed where the run's annotations show it: the log itself
+        # can be read only by someone signed in.
+        trap 'echo "::error title=install-emulators failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
         version=15.26.0
         # The harness's pin is the one source of the version; this action must agree with it.
         pin_file="$GITHUB_WORKSPACE/crates/testkit/src/emulators/cli.rs"
@@ -126,7 +129,10 @@ runs:
       if: runner.os == 'macOS' && runner.arch == 'ARM64'
       shell: bash
       run: |
-        set -euo pipefail
+        set -Eeuo pipefail
+        # Names the command that failed where the run's annotations show it: the log itself
+        # can be read only by someone signed in.
+        trap 'echo "::error title=install-emulators failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
         if ! arch -x86_64 /usr/bin/true 2> /dev/null; then
           sudo softwareupdate --install-rosetta --agree-to-license
         fi
@@ -135,7 +141,10 @@ runs:
     - name: Show what is installed
       shell: bash
       run: |
-        set -euo pipefail
+        set -Eeuo pipefail
+        # Names the command that failed where the run's annotations show it: the log itself
+        # can be read only by someone signed in.
+        trap 'echo "::error title=install-emulators failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
         echo "Firebase CLI: $FIRECRAFT_FIREBASE_CLI"
         echo "Emulator JARs: $FIREBASE_EMULATORS_PATH"
         java -version

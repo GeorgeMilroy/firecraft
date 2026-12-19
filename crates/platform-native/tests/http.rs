@@ -181,7 +181,7 @@ async fn localhost_is_reached_without_a_dns_lookup() {
 
 #[tokio::test]
 async fn a_host_outside_the_list_is_refused_before_any_lookup_or_connection() {
-    covers!("SEC-020", "ARC-021");
+    covers!("SEC-020", "ARC-021", "PRD-004");
     let server = serve(ok("never")).await;
     let client = client();
     let port = server.address.port();

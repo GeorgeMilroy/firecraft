@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn the_fixed_list_is_exactly_the_specified_one() {
-        covers!("SEC-020");
+        covers!("SEC-020", "PRD-004");
         // Copied from the table in spec 003. A change here is a change to the specification and
         // needs a deep security review (SEC-101).
         let specified = [

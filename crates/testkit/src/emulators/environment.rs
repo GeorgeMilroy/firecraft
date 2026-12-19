@@ -28,7 +28,8 @@ pub const INHERITED: &[&str] = if cfg!(windows) {
         "SystemDrive",
         "ComSpec",
         "PATHEXT",
-        // Which Java the CLI starts, when PATH does not decide.
+        // Not read by CLI 15.26.0, which runs `java` from `PATH`; passed so that a Java tool
+        // that looks for it finds the same Java as `PATH`.
         "JAVA_HOME",
     ]
 } else {
@@ -68,7 +69,14 @@ pub fn emulators_path(
 }
 
 /// The variables the harness sets itself, to the suite's own directories or to fixed values.
-pub fn assigned<'a>(dirs: &'a Dirs, emulators: &'a Path) -> [(&'static str, &'a OsStr); 11] {
+///
+/// `JAVA_TOOL_OPTIONS` sets `user.home` for every Java process the CLI starts, because Java does
+/// not take it from `HOME` or `USERPROFILE` but from the operating system's record of the user,
+/// so the emulators would otherwise look for stored credentials (such as
+/// `~/.config/gcloud/application_default_credentials.json`) in the real home directory. Each JVM
+/// then prints one `Picked up JAVA_TOOL_OPTIONS` line on standard error, which the CLI logs (for
+/// the Storage rules runtime as a warning) and which does not stop any emulator.
+pub fn assigned<'a>(dirs: &'a Dirs, emulators: &'a Path) -> [(&'static str, &'a OsStr); 12] {
     [
         ("HOME", dirs.home.as_os_str()),
         ("USERPROFILE", dirs.home.as_os_str()),
@@ -79,6 +87,7 @@ pub fn assigned<'a>(dirs: &'a Dirs, emulators: &'a Path) -> [(&'static str, &'a 
         ("TMPDIR", dirs.tmp.as_os_str()),
         ("TEMP", dirs.tmp.as_os_str()),
         ("TMP", dirs.tmp.as_os_str()),
+        ("JAVA_TOOL_OPTIONS", dirs.java_options.as_os_str()),
         ("FIREBASE_EMULATORS_PATH", emulators.as_os_str()),
         // The update check would ask the npm registry for the latest version.
         ("NO_UPDATE_NOTIFIER", OsStr::new("1")),
@@ -143,8 +152,8 @@ mod tests {
         "NO_PROXY",
         "NODE_OPTIONS",
         "NODE_EXTRA_CA_CERTS",
-        "JAVA_TOOL_OPTIONS",
         "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS",
         "FIRESTORE_EMULATOR_BINARY_PATH",
         "DEBUG",
     ];
@@ -182,7 +191,7 @@ mod tests {
     #[test]
     fn the_cli_gets_only_the_allowed_variables_and_no_hostile_one() {
         crate::covers!("QA-050");
-        let dirs = Dirs::create(&project_id()).unwrap();
+        let dirs = Dirs::create(&std::env::temp_dir(), &project_id()).unwrap();
         // Every variable the harness asks the caller's environment for is recorded, and hostile
         // names get a canary value, as if the caller's environment held them.
         let asked = Mutex::new(Vec::new());
@@ -197,7 +206,7 @@ mod tests {
         let emulators = PathBuf::from("emulator-files");
         let mut command = env_dump();
         // Hostile values on the command itself, as a careless caller might set them.
-        for name in HOSTILE {
+        for name in HOSTILE.iter().chain(&["JAVA_TOOL_OPTIONS"]) {
             command.env(name, "canary");
         }
         apply(&mut command, &dirs, &emulators, &inherited);
@@ -238,6 +247,11 @@ mod tests {
         for name in ["HOME", "USERPROFILE"] {
             assert_eq!(seen.get(name), Some(&home), "{name}");
         }
+        // The caller's own `JAVA_TOOL_OPTIONS` (a canary above) is replaced by the harness's.
+        assert_eq!(
+            seen.get("JAVA_TOOL_OPTIONS"),
+            Some(&format!("-Duser.home=\"{home}\""))
+        );
         // Only allowed names were read from the caller's environment.
         let asked = asked.into_inner().unwrap();
         assert!(

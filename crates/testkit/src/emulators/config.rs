@@ -1,6 +1,7 @@
 //! The project ID, the ports and the files of one suite.
 
 use std::collections::hash_map::RandomState;
+use std::ffi::OsString;
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -148,18 +149,34 @@ pub struct Dirs {
     pub cache: PathBuf,
     /// Where the CLI's output goes.
     pub output: PathBuf,
+    /// `-Duser.home="<home>"`, for `JAVA_TOOL_OPTIONS`: Java takes its home directory from the
+    /// operating system, not from `HOME` or `USERPROFILE` (see the `environment` module). The
+    /// quotes keep a path with spaces in one piece; Java's parser of the variable takes the
+    /// characters between them as they are.
+    pub java_options: OsString,
 }
 
 impl Dirs {
-    /// Creates the directories for `project`. Fails if the directory exists already: it is never
-    /// shared.
-    pub fn create(project: &str) -> Result<Self, HarnessError> {
-        let root = std::env::temp_dir().join(format!("firecraft-emulators-{project}"));
+    /// Creates the directories for `project` in `temp`. Fails if the directory exists already: it
+    /// is never shared.
+    pub fn create(temp: &Path, project: &str) -> Result<Self, HarnessError> {
+        let root = temp.join(format!("firecraft-emulators-{project}"));
+        if root.to_string_lossy().contains('"') {
+            return Err(HarnessError::Setup(format!(
+                "the temporary directory {} contains a double quote, which Java's options cannot \
+                 carry",
+                root.display()
+            )));
+        }
         create_private(&root).map_err(|error| {
             HarnessError::io(&format!("cannot create {}", root.display()), error)
         })?;
         let home = root.join("home");
+        let mut java_options = OsString::from("-Duser.home=\"");
+        java_options.push(&home);
+        java_options.push("\"");
         let dirs = Self {
+            java_options,
             tmp: root.join("tmp"),
             appdata: home.join("AppData").join("Roaming"),
             local_appdata: home.join("AppData").join("Local"),

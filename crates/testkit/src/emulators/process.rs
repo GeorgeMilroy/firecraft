@@ -26,15 +26,21 @@
 //!   table. A process's identity is its ID together with its start time, read without any local
 //!   time: on Linux the start time in clock ticks since boot from `/proc/<pid>/stat`, on macOS
 //!   `ps` with `TZ=UTC` and `LC_ALL=C`, run with a timeout. A child joins the tree only if it
-//!   started no earlier than its parent. The tree is recorded once the suite is ready and again
-//!   just before stopping, so that a process whose parent has already gone is still known.
-//!   Stopping sends `SIGINT` to the CLI's process group, which the CLI handles by stopping each
-//!   emulator cleanly; after a grace period the group, and every recorded process whose identity
-//!   is confirmed, get `SIGKILL`. The group is signalled, and the CLI killed through its handle,
-//!   only while the CLI has not been reaped, so neither ID can have been reused. A recorded
-//!   process whose identity cannot be confirmed is reported as an error, never killed and never
-//!   counted as gone. When the process table cannot be read at all, the CLI and its group are
-//!   still killed through the handle before the error is returned.
+//!   started no earlier than its parent. The tree is recorded every time the harness looks at
+//!   the CLI, just before it asks whether the CLI has exited, as long as the CLI is unreaped:
+//!   once the CLI has exited its children belong to another parent and can no longer be traced
+//!   to it, so what was recorded before is what a stop works from, also when the CLI crashed or
+//!   was killed before the suite was ready. A process the CLI starts and loses again within one
+//!   look (a quarter of a second while the suite starts) is not seen. Stopping sends `SIGINT` to
+//!   the CLI's process group, which the CLI handles by stopping each emulator cleanly; after a
+//!   grace period the group, and every recorded process whose identity is confirmed, get
+//!   `SIGKILL`. The group is signalled, and the CLI killed through its handle, only while the CLI
+//!   has not been reaped, so neither ID can have been reused. A recorded process whose identity
+//!   cannot be confirmed is reported as an error, never killed and never counted as gone; the
+//!   others are still killed. When the process table cannot be read at all, the CLI and its group
+//!   are still killed through the handle before the error is returned. What to kill is decided by
+//!   [`observe`] and [`judge`], plain functions over a reading of the table, so that the decision
+//!   is tested on every platform; the platform code only reads the table and sends the signals.
 
 use std::fmt;
 use std::process::Command;
@@ -117,8 +123,11 @@ pub fn descendants(table: &Table, root: u32) -> Vec<ProcessRecord> {
 }
 
 /// Adds to `known` the processes of `more` it does not hold yet.
-#[cfg_attr(not(unix), expect(dead_code, reason = "as `descendants`"))]
-pub fn merge(known: &mut Vec<ProcessRecord>, more: Vec<ProcessRecord>) {
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "as `descendants`")
+)]
+fn merge(known: &mut Vec<ProcessRecord>, more: Vec<ProcessRecord>) {
     for process in more {
         if !known
             .iter()
@@ -129,40 +138,61 @@ pub fn merge(known: &mut Vec<ProcessRecord>, more: Vec<ProcessRecord>) {
     }
 }
 
-/// The processes of `known` that still run: a row with the same ID and the same start time that
-/// is not a zombie. A process with a different start time under the same ID is another process,
-/// and the recorded one is gone.
-///
-/// # Errors
-///
-/// The recorded processes whose row exists but could not be read: whether they still run cannot
-/// be confirmed, so they must neither be killed nor counted as gone.
+/// Records in `known` the processes that `table` shows descended from `root`, while the root is
+/// unreaped. Once it is reaped its ID may belong to another process, and its children have been
+/// given to another parent, so nothing more can be traced to it; what was recorded stays.
 #[cfg_attr(
     all(not(unix), not(test)),
     expect(dead_code, reason = "as `descendants`")
 )]
-pub fn still_running(
-    known: &[ProcessRecord],
-    table: &Table,
-) -> Result<Vec<ProcessRecord>, Vec<ProcessRecord>> {
-    let unconfirmed: Vec<ProcessRecord> = known
-        .iter()
-        .filter(|p| table.unreadable.contains(&p.pid))
-        .cloned()
-        .collect();
-    if !unconfirmed.is_empty() {
-        return Err(unconfirmed);
+pub fn observe(known: &mut Vec<ProcessRecord>, table: &Table, root: u32, root_reaped: bool) {
+    if !root_reaped {
+        merge(known, descendants(table, root));
     }
-    Ok(known
-        .iter()
-        .filter(|p| {
-            table
-                .rows
-                .iter()
-                .any(|row| row.pid == p.pid && row.started == p.started && !row.zombie)
-        })
-        .cloned()
-        .collect())
+}
+
+/// What a stop does with a fresh reading of the table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Verdict {
+    /// The recorded processes that still run: a row with the same ID and the same start time that
+    /// is not a zombie. These are killed by ID. A process with a different start time under the
+    /// same ID is another process, and the recorded one is gone.
+    pub kill: Vec<ProcessRecord>,
+    /// The recorded processes whose row exists but could not be read: whether they still run
+    /// cannot be confirmed, so they are neither killed nor counted as gone, but reported.
+    pub unconfirmed: Vec<ProcessRecord>,
+}
+
+impl Verdict {
+    /// Nothing recorded is left, or could be.
+    #[cfg_attr(
+        all(not(unix), not(test)),
+        expect(dead_code, reason = "as `descendants`")
+    )]
+    pub const fn is_clear(&self) -> bool {
+        self.kill.is_empty() && self.unconfirmed.is_empty()
+    }
+}
+
+/// Which of the `known` processes a stop kills and which it reports, by `table`.
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "as `descendants`")
+)]
+pub fn judge(known: &[ProcessRecord], table: &Table) -> Verdict {
+    let mut verdict = Verdict::default();
+    for process in known {
+        if table.unreadable.contains(&process.pid) {
+            verdict.unconfirmed.push(process.clone());
+        } else if table
+            .rows
+            .iter()
+            .any(|row| row.pid == process.pid && row.started == process.started && !row.zombie)
+        {
+            verdict.kill.push(process.clone());
+        }
+    }
+    verdict
 }
 
 /// The error for recorded processes whose identity could not be confirmed.
@@ -334,16 +364,17 @@ mod unix {
     use std::time::{Duration, Instant};
 
     use super::{
-        HarnessError, KILL_TIMEOUT, POLL, ProcessRecord, Table, descendants, merge, platform,
-        still_running, unconfirmed,
+        HarnessError, KILL_TIMEOUT, POLL, ProcessRecord, Table, judge, observe, platform,
+        unconfirmed,
     };
 
     /// The CLI, the process group it leads, and every process recorded as descended from it.
     #[derive(Debug)]
     pub struct Tree {
         child: Child,
-        /// The CLI has been reaped: its ID, and its process group's, may belong to others now.
-        reaped: bool,
+        /// How the CLI ended, once it has been reaped: from then on its ID, and its process
+        /// group's, may belong to others.
+        exit: Option<String>,
         known: Vec<ProcessRecord>,
         /// `stop` has run.
         stopped: bool,
@@ -371,22 +402,39 @@ mod unix {
                 .map_err(|error| HarnessError::io("cannot start the process", error))?;
             Ok(Self {
                 child,
-                reaped: false,
+                exit: None,
                 known: Vec::new(),
                 stopped: false,
             })
         }
 
-        /// How the root process ended, or `None` while it runs. Reaping it here is safe: from
-        /// then on the harness no longer signals its ID or its group.
-        pub fn root_exit(&mut self) -> Option<String> {
-            match self.child.try_wait() {
-                Ok(Some(status)) => {
-                    self.reaped = true;
-                    Some(status.to_string())
-                }
-                _ => None,
+        const fn reaped(&self) -> bool {
+            self.exit.is_some()
+        }
+
+        /// Reads the table, records the tree from it while the CLI is unreaped, and only then
+        /// asks whether the CLI has exited, which reaps it. In this order a child of the CLI is
+        /// recorded while it can still be traced to the CLI, even when the CLI dies before it is
+        /// ready.
+        fn look(&mut self) -> Result<Table, HarnessError> {
+            let table = super::table();
+            let (root, reaped) = (self.child.id(), self.reaped());
+            if let Ok(table) = &table {
+                observe(&mut self.known, table, root, reaped);
             }
+            if !self.reaped()
+                && let Ok(Some(status)) = self.child.try_wait()
+            {
+                self.exit = Some(status.to_string());
+            }
+            table
+        }
+
+        /// How the root process ended, or `None` while it runs. Records the tree first (see
+        /// `look`); a table that cannot be read here is reported by `stop`, which reads it again.
+        pub fn root_exit(&mut self) -> Option<String> {
+            let _ = self.look();
+            self.exit.clone()
         }
 
         /// Records the processes now descended from the root.
@@ -395,12 +443,7 @@ mod unix {
         ///
         /// When the process table cannot be read.
         pub fn record(&mut self) -> Result<(), HarnessError> {
-            if self.reaped {
-                return Ok(());
-            }
-            let table = super::table()?;
-            merge(&mut self.known, descendants(&table, self.child.id()));
-            Ok(())
+            self.look().map(|_| ())
         }
 
         /// Whether no recorded process runs any more and the root has exited.
@@ -410,15 +453,12 @@ mod unix {
         )]
         pub fn is_empty(&mut self) -> bool {
             self.root_exit().is_some()
-                && super::table()
-                    .ok()
-                    .and_then(|table| still_running(&self.known, &table).ok())
-                    .is_some_and(|running| running.is_empty())
+                && super::table().is_ok_and(|table| judge(&self.known, &table).is_clear())
         }
 
         /// Signals the root's process group, while the root is unreaped.
         fn signal_group(&self, signal: &str) {
-            if !self.reaped {
+            if !self.reaped() {
                 platform::signal_group(signal, self.child.id());
             }
         }
@@ -426,18 +466,26 @@ mod unix {
         /// Kills the root and its group through the root's handle, while that is safe, and
         /// reaps it.
         fn kill_root(&mut self) {
-            if !self.reaped {
+            if !self.reaped() {
                 self.signal_group("KILL");
                 let _ = self.child.kill();
             }
-            let _ = self.child.wait();
-            self.reaped = true;
+            let status = self.child.wait();
+            if !self.reaped() {
+                self.exit = Some(
+                    status.map_or_else(|error| error.to_string(), |status| status.to_string()),
+                );
+            }
         }
 
-        /// Reads the table; when that fails, kills the root first, so that an unreadable table
-        /// never leaves the whole tree running.
-        fn table_or_kill(&mut self) -> Result<Table, HarnessError> {
-            super::table().inspect_err(|_| self.kill_root())
+        /// Reads the table, recording the tree; when that fails, kills the root first, so that
+        /// an unreadable table never leaves the whole tree running.
+        fn look_or_kill(&mut self) -> Result<Table, HarnessError> {
+            let table = self.look();
+            if table.is_err() {
+                self.kill_root();
+            }
+            table
         }
 
         /// Stops every process of the tree; see the module's documentation.
@@ -448,18 +496,15 @@ mod unix {
         /// as running or gone, or when one survives [`KILL_TIMEOUT`].
         pub fn stop(&mut self, grace: Duration) -> Result<(), HarnessError> {
             self.stopped = true;
-            let _ = self.root_exit();
-            // Record the tree again: a process started since the suite became ready, or whose
-            // parent has exited, is known from one of the two records.
-            let table = self.table_or_kill()?;
-            if !self.reaped {
-                merge(&mut self.known, descendants(&table, self.child.id()));
+            // Record the tree again: a process started since the last look is known from this
+            // one, and one whose parent has exited from an earlier one.
+            self.look_or_kill()?;
+            if !self.reaped() {
                 self.signal_group("INT");
                 let started = Instant::now();
                 while started.elapsed() < grace {
-                    let _ = self.root_exit();
-                    let table = self.table_or_kill()?;
-                    if still_running(&self.known, &table).is_ok_and(|running| running.is_empty()) {
+                    let table = self.look_or_kill()?;
+                    if judge(&self.known, &table).kill.is_empty() {
                         break;
                     }
                     std::thread::sleep(POLL);
@@ -469,18 +514,26 @@ mod unix {
             let started = Instant::now();
             loop {
                 let table = super::table()?;
-                let survivors =
-                    still_running(&self.known, &table).map_err(|list| unconfirmed(&list))?;
-                if survivors.is_empty() {
-                    return Ok(());
+                let verdict = judge(&self.known, &table);
+                if verdict.kill.is_empty() {
+                    return if verdict.unconfirmed.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(unconfirmed(&verdict.unconfirmed))
+                    };
                 }
                 if started.elapsed() >= KILL_TIMEOUT {
                     return Err(HarnessError::StopFailed {
-                        survivors: survivors.iter().map(ToString::to_string).collect(),
+                        survivors: verdict
+                            .kill
+                            .iter()
+                            .chain(&verdict.unconfirmed)
+                            .map(ToString::to_string)
+                            .collect(),
                     });
                 }
-                // Each survivor's identity was confirmed by the reading just made.
-                for survivor in &survivors {
+                // Each one's identity was confirmed by the reading just made.
+                for survivor in &verdict.kill {
                     platform::kill(survivor.pid);
                 }
                 std::thread::sleep(POLL);
@@ -707,7 +760,8 @@ mod tests {
     use std::process::{Command, Stdio};
     use std::time::Duration;
 
-    use super::{ProcessRecord, Table, descendants, still_running};
+    use super::{ProcessRecord, Table, Verdict, descendants, judge, observe};
+    use crate::emulators::tests::{listed_with, marker};
 
     fn record(pid: u32, parent: u32, started: u64) -> ProcessRecord {
         ProcessRecord {
@@ -747,7 +801,7 @@ mod tests {
         let known = descendants(&rows, 10);
         // Process 11 exited and its ID was reused by an unrelated process: not ours.
         let later = table(vec![record(11, 1, 900), record(12, 1, 120)]);
-        assert_eq!(pids(&still_running(&known, &later).unwrap()), [12]);
+        assert_eq!(pids(&judge(&known, &later).kill), [12]);
     }
 
     /// C1 of the review: on Windows an orphan keeps the ID of its dead parent, and when a process
@@ -781,16 +835,97 @@ mod tests {
         let known = vec![record(10, 1, 100), record(11, 10, 110)];
         let mut rows = table(vec![record(10, 1, 100)]);
         rows.unreadable.push(11);
-        let unconfirmed = still_running(&known, &rows).unwrap_err();
-        assert_eq!(pids(&unconfirmed), [11]);
+        let verdict = judge(&known, &rows);
+        assert_eq!(pids(&verdict.unconfirmed), [11]);
+        // The process that is confirmed is still killed.
+        assert_eq!(pids(&verdict.kill), [10]);
         // A zombie has exited: it is gone.
         let mut zombie = record(10, 1, 100);
         zombie.zombie = true;
-        assert!(
-            still_running(&known, &table(vec![zombie]))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(judge(&known, &table(vec![zombie])).is_clear());
+    }
+
+    /// The CLI (100) and the three Java emulators it started detached (200, 201, 202), while the
+    /// CLI runs, next to an unrelated process (300).
+    fn while_the_cli_runs() -> Table {
+        table(vec![
+            record(1, 0, 1),
+            record(50, 1, 500),
+            record(100, 50, 1_000),
+            record(200, 100, 1_100),
+            record(201, 100, 1_150),
+            record(202, 100, 1_200),
+            record(300, 1, 900),
+        ])
+    }
+
+    /// The same machine after the CLI crashed and was reaped: its children now name the init
+    /// process as their parent, and the CLI's ID has gone to a new, unrelated process.
+    fn after_the_cli_was_reaped() -> Table {
+        table(vec![
+            record(1, 0, 1),
+            record(50, 1, 500),
+            record(100, 1, 5_000),
+            record(200, 1, 1_100),
+            record(201, 1, 1_150),
+            record(202, 1, 1_200),
+            record(300, 1, 900),
+        ])
+    }
+
+    /// F1 of the review: the CLI exits before the suite is ready, so it is reaped before the
+    /// stop. What was recorded while it ran is what the stop works from.
+    #[test]
+    fn a_cli_reaped_before_ready_still_has_its_detached_children_stopped() {
+        crate::covers!("QA-055");
+        let mut known = Vec::new();
+        // Each look while the suite starts records the tree before asking whether the CLI has
+        // exited; the last look before the exit saw the CLI and its children.
+        observe(&mut known, &while_the_cli_runs(), 100, false);
+        // The look that finds the CLI exited reads the table before reaping it: the CLI is a
+        // zombie and its children already have another parent, so nothing is added and nothing
+        // is lost.
+        let mut zombie = while_the_cli_runs();
+        for row in &mut zombie.rows {
+            if row.pid == 100 {
+                row.zombie = true;
+            } else if row.parent == 100 {
+                row.parent = 1;
+            }
+        }
+        observe(&mut known, &zombie, 100, false);
+        // After the reaping nothing is traced to the CLI's ID, which may belong to another
+        // process now.
+        let after = after_the_cli_was_reaped();
+        observe(&mut known, &after, 100, true);
+        assert_eq!(pids(&known), [100, 200, 201, 202]);
+
+        let verdict = judge(&known, &after);
+        // The three children are killed; neither the new process with the CLI's old ID nor the
+        // unrelated one is.
+        assert_eq!(pids(&verdict.kill), [200, 201, 202]);
+        assert!(verdict.unconfirmed.is_empty());
+        // Without the record made while the CLI ran, nothing would have been stopped.
+        let mut late = Vec::new();
+        observe(&mut late, &after, 100, true);
+        assert_eq!(judge(&late, &after), Verdict::default());
+    }
+
+    #[test]
+    fn a_child_whose_identity_cannot_be_confirmed_after_the_cli_was_reaped_is_reported() {
+        crate::covers!("QA-055");
+        let mut known = Vec::new();
+        observe(&mut known, &while_the_cli_runs(), 100, false);
+        let mut after = after_the_cli_was_reaped();
+        // The row of 201 exists but cannot be read; 202 has exited, and its ID has gone to an
+        // unrelated process.
+        after.rows.retain(|row| row.pid != 201 && row.pid != 202);
+        after.unreadable.push(201);
+        after.rows.push(record(202, 1, 9_000));
+        let verdict = judge(&known, &after);
+        assert_eq!(pids(&verdict.kill), [200]);
+        assert_eq!(pids(&verdict.unconfirmed), [201]);
+        assert!(!verdict.is_clear());
     }
 
     /// The table's sources: the rows of `/proc/<pid>/stat` on Linux and of `ps` on macOS parse,
@@ -835,50 +970,6 @@ mod tests {
                 .unwrap();
             assert_ne!(me.started, 0);
         }
-    }
-
-    /// The processes whose command line contains `marker`, listed by code of this test rather
-    /// than by the harness, so that the check does not share the code it checks.
-    fn listed_with(marker: &str) -> Vec<String> {
-        let output = if cfg!(windows) {
-            Command::new("powershell.exe")
-                .args([
-                    "-NoLogo",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Get-CimInstance Win32_Process | ForEach-Object { \
-                     '{0} {1}' -f $_.ProcessId, $_.CommandLine }",
-                ])
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-        } else {
-            Command::new("ps")
-                .args(["-A", "-ww", "-o", "pid=,args="])
-                .stdin(Stdio::null())
-                .output()
-                .unwrap()
-        };
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|line| line.contains(marker))
-            // `ps` and PowerShell themselves do not carry the marker, but be sure.
-            .filter(|line| !line.contains("Get-CimInstance") && !line.contains("pid=,args="))
-            .map(str::to_owned)
-            .collect()
-    }
-
-    fn marker() -> String {
-        format!(
-            "firecraftmarker{}x{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )
     }
 
     /// A real tree, started through the same code as the CLI: a shell that starts a background
@@ -933,6 +1024,58 @@ mod tests {
             "left running: {:?}",
             listed_with(&marker)
         );
+    }
+
+    /// A shell that starts a detached background process carrying `marker`, lives on for a
+    /// second, and exits: the CLI crashing before it is ready.
+    #[cfg(windows)]
+    fn exiting_tree(marker: &str) -> Command {
+        use std::os::windows::process::CommandExt as _;
+        let mut command = Command::new("cmd.exe");
+        command.raw_arg(format!(
+            "/d /c \"start /b cmd.exe /d /c ping -n 300 127.0.0.1 ^>nul ^& rem {marker} \
+             & ping -n 2 127.0.0.1 >nul & exit 3\""
+        ));
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    #[cfg(unix)]
+    fn exiting_tree(marker: &str) -> Command {
+        let mut command = Command::new("sh");
+        command
+            .args([
+                "-c",
+                &format!("set -m; sh -c 'sleep 300; : {marker}' & sleep 1; exit 3"),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    }
+
+    /// F1 of the review, with real processes: the root exits, and is reaped, before anything
+    /// else records the tree; looking at it while it ran is what lets the stop end its child.
+    #[test]
+    fn a_real_tree_whose_root_exits_first_is_still_stopped_completely() {
+        crate::covers!("QA-055");
+        let marker = marker();
+        let mut tree = super::spawn(exiting_tree(&marker)).unwrap();
+        assert!(
+            super::wait_for(Duration::from_secs(20), || tree.root_exit().is_some()),
+            "the root did not exit"
+        );
+        assert!(
+            !listed_with(&marker).is_empty(),
+            "the root's background process is not running"
+        );
+        tree.stop(Duration::from_secs(1)).unwrap();
+        assert!(tree.is_empty());
+        let left = listed_with(&marker);
+        assert!(left.is_empty(), "left running: {left:?}");
     }
 
     #[test]

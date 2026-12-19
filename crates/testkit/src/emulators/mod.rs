@@ -22,11 +22,14 @@
 //!   Google.
 //! - **An environment built from nothing** (the `environment` module): the CLI gets `PATH`, what
 //!   Windows and Java need, and home, configuration, cache and temporary directories inside the
-//!   suite's own directory, and no other variable. So no token, proxy, endpoint override or
-//!   stored credential of the person running the tests can reach it.
+//!   suite's own directory, and no other variable; its Java emulators get the same, and
+//!   `JAVA_TOOL_OPTIONS` sets their `user.home`, which Java does not take from the environment.
+//!   So no token, proxy, endpoint override or stored credential of the person running the tests
+//!   can reach them.
 //! - **Free ports** on `127.0.0.1`, chosen when the suite starts, so that the default ports may be
 //!   busy and several suites may run at once (QA-055). If another process takes one before the
-//!   CLI binds it, the CLI exits, and the harness starts again on new ports, a few times at most.
+//!   CLI binds it, the CLI exits saying so, and the harness starts again on new ports, a few times
+//!   at most. A CLI that exits for any other reason fails the start at once.
 //! - **One temporary directory** holds the configuration, the rules, the logs and the CLI's home
 //!   and temporary files, and is removed when the suite stops.
 //! - **Ready** means that the hub lists every emulator on the port the harness gave it, that the
@@ -42,8 +45,9 @@
 //!
 //! The harness never downloads anything (SEC-081). The pinned CLI starts an emulator from its
 //! cache when the file is there and downloads it otherwise, so before starting the CLI the
-//! harness checks that every file of [`EMULATOR_FILES`] is in the cache, with its expected size,
-//! and fails with instructions if not; and it fails if the CLI's output still shows a download.
+//! harness checks that every file of [`EMULATOR_FILES`] is in the cache, with the size and SHA-256
+//! of the pinned CLI's own list (hashed once per test process), and fails with instructions if
+//! not; and it fails if the CLI's output, on either stream, shows a download.
 //! The cache is `FIREBASE_EMULATORS_PATH` when set, otherwise `~/.cache/firebase/emulators` of the
 //! person running the tests. Continuous integration places the files there in advance, checked
 //! against SHA-256 (`.github/actions/install-emulators`).
@@ -64,12 +68,17 @@ mod environment;
 mod http;
 mod process;
 
+#[cfg(test)]
+mod tests;
+
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::File;
 use std::io::Read as _;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub use cli::{
@@ -86,9 +95,15 @@ use process::Tree;
 /// in firebase-tools `lib/emulator/storage/rules/utils.js`).
 pub const ADMIN_TOKEN: &str = "owner";
 
-/// How many times the harness tries to start a suite whose CLI exits before it is ready, each
-/// time on new ports: another process may have taken a port between its choice and its use.
+/// How many times the harness tries to start a suite whose CLI exits because a port was taken,
+/// each time on new ports: another process may have taken a port between its choice and its use.
 const START_ATTEMPTS: u32 = 3;
+
+/// What the CLI prints when a port it was given is taken (firebase-tools
+/// `lib/emulator/portUtils.js`: "Port N is not open on 127.0.0.1, could not start ..."; and
+/// `lib/emulator/downloadableEmulators.js`, when a Java emulator fails to bind: "... is already in
+/// use"), lower-cased. Only these failures can be cured by new ports.
+const PORT_TAKEN: [&str; 3] = ["is not open on", "already in use", "eaddrinuse"];
 
 /// How often the harness looks at the hub and the CLI's output while the suite starts.
 const POLL: Duration = Duration::from_millis(250);
@@ -179,8 +194,8 @@ impl Endpoint {
 /// Settings of a suite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// How long to wait until every emulator answers. The first start on a machine downloads
-    /// about 225 MB of emulator JARs, so the default is generous.
+    /// How long to wait until every emulator answers. The three Java emulators take a while to
+    /// start on a busy machine, so the default is generous.
     pub startup_timeout: Duration,
     /// How long the CLI has to stop the emulators cleanly before they are killed (macOS and
     /// Linux; Windows kills at once).
@@ -224,11 +239,11 @@ pub enum HarnessError {
     },
     /// The harness could not prepare a suite.
     Setup(String),
-    /// Emulator files the pinned CLI needs are not in its cache.
+    /// Emulator files the pinned CLI needs are not in its cache, or differ from its list.
     EmulatorsMissing {
         /// The cache.
         cache: PathBuf,
-        /// The files missing or of the wrong size.
+        /// The files missing or of the wrong size or SHA-256.
         missing: Vec<String>,
     },
     /// The CLI started a download, which the harness never allows (SEC-081).
@@ -236,11 +251,13 @@ pub enum HarnessError {
         /// The end of the CLI's output.
         output: String,
     },
-    /// The CLI exited before every emulator answered.
+    /// The CLI exited while the suite was starting, before or after it said it was ready.
     CliExited {
         /// Its exit status.
         status: String,
-        /// The end of its output and of the emulators' logs.
+        /// How many times the harness started it.
+        attempts: u32,
+        /// The end of its output and of the emulators' logs, from the last attempt.
         output: String,
     },
     /// Not every emulator answered in time.
@@ -298,7 +315,7 @@ impl fmt::Display for HarnessError {
             Self::EmulatorsMissing { cache, missing } => write!(
                 f,
                 "these emulator files of Firebase CLI {FIREBASE_CLI_VERSION} are missing from {} \
-                 or have the wrong size: {}. {}",
+                 or differ from the CLI's list in size or SHA-256: {}. {}",
                 cache.display(),
                 missing.join(", "),
                 cli::emulators_hint()
@@ -310,10 +327,15 @@ impl fmt::Display for HarnessError {
                 cli::emulators_hint()
             ),
             Self::Setup(message) | Self::ProcessTable(message) => f.write_str(message),
-            Self::CliExited { status, output } => write!(
+            Self::CliExited {
+                status,
+                attempts,
+                output,
+            } => write!(
                 f,
-                "the Firebase CLI exited ({status}) before every emulator was ready. Its output \
-                 and the emulators' logs end with:\n{output}"
+                "the Firebase CLI exited ({status}) while the suite was starting, after \
+                 {attempts} attempt(s); it is started again on new ports only when it says that a \
+                 port was taken. Its output and the emulators' logs end with:\n{output}"
             ),
             Self::StartTimeout { waited, output } => write!(
                 f,
@@ -349,6 +371,55 @@ impl std::error::Error for HarnessError {
     }
 }
 
+/// What a suite is started from. [`EmulatorSuite::start_with`] takes it from the environment of
+/// the test process; the harness's own tests name a stand-in for the CLI, its emulator files and
+/// where suites go, which they could not do through the environment (setting a variable of the
+/// running process is `unsafe`).
+#[derive(Clone, Debug)]
+pub(crate) struct Launch {
+    /// The program to run as the CLI.
+    pub(crate) program: PathBuf,
+    /// Arguments before the CLI's own (a stand-in's script).
+    pub(crate) args: Vec<OsString>,
+    /// Where the CLI finds the emulator files.
+    pub(crate) emulators: PathBuf,
+    /// The files that must be there.
+    pub(crate) files: Vec<cli::EmulatorFile>,
+    /// The directory in which each suite gets a directory of its own.
+    pub(crate) temp: PathBuf,
+    /// Fixed ports instead of free ones chosen at each attempt (a stand-in hub listens on one).
+    pub(crate) ports: Option<Ports>,
+}
+
+impl Launch {
+    /// The pinned CLI and its cache, as the environment of the test process names them.
+    fn from_env() -> Result<Self, HarnessError> {
+        Ok(Self {
+            program: cli::locate_from_env()?,
+            args: Vec::new(),
+            emulators: environment::emulators_path(&environment::from_process)?,
+            files: EMULATOR_FILES.to_vec(),
+            temp: std::env::temp_dir(),
+            ports: None,
+        })
+    }
+}
+
+/// The errors that dropping a suite met in this process (see [`drop_errors`]).
+static DROP_ERRORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The errors that dropping a suite has met in this test process, in order: processes left
+/// running, processes whose state could not be confirmed, or a directory that could not be
+/// removed. A drop cannot return an error and only prints it, so a test that lets a suite drop
+/// (as when it panics) can assert with this that the drop stopped everything.
+#[must_use]
+pub fn drop_errors() -> Vec<String> {
+    DROP_ERRORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
 /// A running Emulator Suite. Dropping it stops every process it started and removes its
 /// directory.
 #[derive(Debug)]
@@ -368,9 +439,9 @@ impl EmulatorSuite {
     ///
     /// # Errors
     ///
-    /// When the CLI is missing or has another version, when an emulator file is missing, when
-    /// the emulators do not come up in time (the error quotes their output), or when a file or
-    /// process operation fails.
+    /// When the CLI is missing or has another version, when an emulator file is missing or
+    /// damaged, when the CLI starts a download, exits or does not become ready in time (the
+    /// error quotes its output), or when a file or process operation fails.
     pub fn start() -> Result<Self, HarnessError> {
         Self::start_with(Options::default())
     }
@@ -381,15 +452,17 @@ impl EmulatorSuite {
     ///
     /// As [`EmulatorSuite::start`].
     pub fn start_with(options: Options) -> Result<Self, HarnessError> {
-        let cli = cli::locate_from_env()?;
-        let emulators = environment::emulators_path(&environment::from_process)?;
-        cli::check_emulator_files(&emulators)?;
+        Self::launch(&Launch::from_env()?, options)
+    }
+
+    /// Starts a suite from `launch`.
+    pub(crate) fn launch(launch: &Launch, options: Options) -> Result<Self, HarnessError> {
+        // Before anything starts: the CLI would download a missing file.
+        cli::check_files(&launch.emulators, &launch.files)?;
         let mut attempt = 1;
         loop {
-            match Self::start_once(&cli, &emulators, options) {
-                // The CLI exits before it is ready when a port the harness chose was taken in
-                // the meantime; new ports are chosen on every attempt.
-                Err(HarnessError::CliExited { .. }) if attempt < START_ATTEMPTS => {
+            match Self::start_once(launch, options, attempt) {
+                Err(error) if attempt < START_ATTEMPTS && port_was_taken(&error) => {
                     attempt = attempt.saturating_add(1);
                 }
                 result => return result,
@@ -397,24 +470,25 @@ impl EmulatorSuite {
         }
     }
 
-    fn start_once(cli: &Path, emulators: &Path, options: Options) -> Result<Self, HarnessError> {
+    fn start_once(launch: &Launch, options: Options, attempt: u32) -> Result<Self, HarnessError> {
         let project_id = config::project_id();
-        let dirs = Dirs::create(&project_id)?;
+        let dirs = Dirs::create(&launch.temp, &project_id)?;
         let mut suite = Self {
             project_id,
-            ports: Ports::free()?,
+            // New ports at every attempt, unless a test fixed them.
+            ports: launch.ports.map_or_else(Ports::free, Ok)?,
             dirs,
             options,
-            emulators: emulators.to_path_buf(),
+            emulators: launch.emulators.clone(),
             tree: None,
         };
         // From here on, dropping `suite` removes the directory and stops whatever was started.
         suite.dirs.write_files(suite.ports)?;
-        let version = suite.run_version(cli)?;
-        cli::check_version(cli, &version, FIREBASE_CLI_VERSION)?;
+        let version = suite.run_version(launch)?;
+        cli::check_version(&launch.program, &version, FIREBASE_CLI_VERSION)?;
 
         let only = Service::ALL.map(Service::name).join(",");
-        let mut command = suite.command(cli)?;
+        let mut command = suite.cli_command(launch)?;
         command.args([
             "emulators:start",
             "--only",
@@ -423,13 +497,16 @@ impl EmulatorSuite {
             &suite.project_id,
         ]);
         suite.tree = Some(process::spawn(command)?);
-        if let Err(error) = suite.wait_until_ready() {
+        let ready = suite.wait_until_ready();
+        let ready = ready.and_then(|()| suite.tree.as_mut().map_or(Ok(()), process::Tree::record));
+        if let Err(error) = ready {
             // Stop first, so that the logs are complete, then quote them; dropping `suite`
             // afterwards only removes the directory.
             let stopped = suite.shutdown(false);
             let error = match error {
                 HarnessError::CliExited { status, .. } => HarnessError::CliExited {
                     status,
+                    attempts: attempt,
                     output: suite.output_tail(),
                 },
                 HarnessError::StartTimeout { waited, .. } => HarnessError::StartTimeout {
@@ -444,14 +521,27 @@ impl EmulatorSuite {
             stopped?;
             return Err(error);
         }
-        if let Some(tree) = suite.tree.as_mut() {
-            tree.record()?;
-        }
         Ok(suite)
     }
 
+    /// A command that runs `program` as the CLI and its emulators run: in the suite's directory,
+    /// with the environment the harness gives the CLI and nothing else. For checking what the
+    /// emulators see, such as Java's `user.home`.
+    #[must_use]
+    pub fn command(&self, program: impl AsRef<OsStr>) -> Command {
+        let mut command = Command::new(program);
+        command.current_dir(&self.dirs.root);
+        environment::apply(
+            &mut command,
+            &self.dirs,
+            &self.emulators,
+            &environment::from_process,
+        );
+        command
+    }
+
     /// A command for the CLI: working directory, environment and output set up.
-    fn command(&self, cli: &Path) -> Result<Command, HarnessError> {
+    fn cli_command(&self, launch: &Launch) -> Result<Command, HarnessError> {
         let output = File::options()
             .create(true)
             .append(true)
@@ -460,24 +550,18 @@ impl EmulatorSuite {
         let errors = output
             .try_clone()
             .map_err(|error| HarnessError::io("cannot share the CLI's log", error))?;
-        let mut command = Command::new(cli);
+        let mut command = self.command(&launch.program);
         command
-            .current_dir(&self.dirs.root)
+            .args(&launch.args)
             .stdin(Stdio::null())
             .stdout(output)
             .stderr(errors);
-        environment::apply(
-            &mut command,
-            &self.dirs,
-            &self.emulators,
-            &environment::from_process,
-        );
         Ok(command)
     }
 
     /// Runs `firebase --version` and returns its output.
-    fn run_version(&self, cli: &Path) -> Result<String, HarnessError> {
-        let mut command = self.command(cli)?;
+    fn run_version(&self, launch: &Launch) -> Result<String, HarnessError> {
+        let mut command = self.cli_command(launch)?;
         command.arg("--version");
         let mut tree = process::spawn(command)?;
         let started = Instant::now();
@@ -495,7 +579,7 @@ impl EmulatorSuite {
         if !finished {
             return Err(HarnessError::Setup(format!(
                 "`{} --version` did not finish within {} s",
-                cli.display(),
+                launch.program.display(),
                 VERSION_TIMEOUT.as_secs()
             )));
         }
@@ -508,7 +592,8 @@ impl EmulatorSuite {
     }
 
     /// Waits until the suite is ready: the hub (KC-018) lists every emulator on the port the
-    /// harness gave it, the CLI has printed its ready line, and the CLI still runs.
+    /// harness gave it, the CLI has printed its ready line, and the CLI still runs. Every look at
+    /// the CLI also records the processes it has started (see the `process` module).
     fn wait_until_ready(&mut self) -> Result<(), HarnessError> {
         let started = Instant::now();
         loop {
@@ -533,6 +618,7 @@ impl EmulatorSuite {
         match self.tree.as_mut().and_then(Tree::root_exit) {
             Some(status) => Err(HarnessError::CliExited {
                 status,
+                attempts: 0,
                 output: String::new(),
             }),
             None => Ok(()),
@@ -796,7 +882,24 @@ impl Drop for EmulatorSuite {
         };
         for error in [stopped.err(), removed.err()].into_iter().flatten() {
             eprintln!("emulator harness: {error}");
+            DROP_ERRORS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(error.to_string());
         }
+    }
+}
+
+/// Whether `error` is a CLI that exited because a port it was given was taken, which new ports
+/// can cure. Any other exit (a damaged emulator file, a missing Java, a crash) would only happen
+/// again, so it fails the start at once.
+fn port_was_taken(error: &HarnessError) -> bool {
+    match error {
+        HarnessError::CliExited { output, .. } => {
+            let output = output.to_ascii_lowercase();
+            PORT_TAKEN.iter().any(|line| output.contains(line))
+        }
+        _ => false,
     }
 }
 

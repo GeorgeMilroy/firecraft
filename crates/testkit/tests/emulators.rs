@@ -24,12 +24,13 @@
 
 use std::collections::BTreeSet;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{Destination, EgressPolicy, HttpClient, HttpRequest, Method, Url};
-use firecraft_testkit::emulators::{ADMIN_TOKEN, EmulatorSuite, Service};
+use firecraft_testkit::emulators::{ADMIN_TOKEN, EmulatorSuite, Service, drop_errors};
 use serde_json::{Value, json};
 
 /// A process of the machine, as this file lists it.
@@ -333,6 +334,42 @@ fn assert_nothing_left(seen: &Seen) {
     assert!(open.is_empty(), "still accepting connections: {open:?}");
 }
 
+/// Java takes `user.home` from the operating system, not from `HOME` or `USERPROFILE`, so the
+/// harness sets it with `JAVA_TOOL_OPTIONS` (F3 of the review). Shown twice: Java run in the
+/// environment the CLI gets reports the suite's home, and every Java emulator the CLI started
+/// logged that it took the option (the Firestore and Database emulators into their logs, the
+/// Storage rules runtime into the CLI's output).
+fn assert_java_home_is_the_suites(suite: &EmulatorSuite) {
+    let home = suite.directory().join("home");
+    let output = suite
+        .command("java")
+        .args(["-XshowSettings:properties", "-version"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let settings = String::from_utf8_lossy(&output.stderr);
+    let user_home = settings
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("user.home = "))
+        .unwrap_or_else(|| panic!("no user.home in {settings}"));
+    assert_eq!(Path::new(user_home), home, "{settings}");
+    let notice = format!(
+        "Picked up JAVA_TOOL_OPTIONS: -Duser.home=\"{}\"",
+        home.display()
+    );
+    for log in [
+        "firestore-debug.log",
+        "database-debug.log",
+        "cli-output.log",
+    ] {
+        let text = std::fs::read_to_string(suite.directory().join(log)).unwrap_or_default();
+        assert!(
+            text.contains(&notice),
+            "{log} does not show `{notice}`:\n{text}"
+        );
+    }
+}
+
 /// Sends one request through the desktop adapter and returns the status and body. Every URL is
 /// first checked to be loopback: the policy also admits the Google hosts, and this test must
 /// reach nothing but the emulators.
@@ -397,10 +434,11 @@ fn generated(prefix: &str, suite: &EmulatorSuite) -> String {
 #[tokio::test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
 async fn the_pinned_emulators_start_answer_reset_and_stop() {
-    firecraft_testkit::covers!(E: "QA-058");
+    firecraft_testkit::covers!(E: "QA-058", "QA-050");
     let started = Instant::now();
     let suite = EmulatorSuite::start().unwrap();
     eprintln!("the suite was ready after {:?}", started.elapsed());
+    assert_java_home_is_the_suites(&suite);
     let client = NativeHttpClient::new(EgressPolicy::fixed()).unwrap();
     let project = suite.project_id().to_owned();
 
@@ -512,4 +550,8 @@ fn a_test_that_panics_leaves_no_process_no_port_and_no_directory() {
     let (seen, directory) = observed.into_inner().unwrap().unwrap();
     assert_nothing_left(&seen);
     assert!(!directory.exists(), "the suite's directory is left behind");
+    // The drop's own stop reported no failure: a drop can only print its errors, and the job's
+    // kill-on-close would hide a failed stop from the checks above on Windows.
+    let errors = drop_errors();
+    assert!(errors.is_empty(), "the drop failed: {errors:?}");
 }

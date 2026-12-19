@@ -10,20 +10,24 @@
 //!
 //! # What counts as a failure to write
 //!
-//! The standard library's own `Stdout` and `Stderr` treat a stream that is not there (a closed
-//! descriptor on Unix, no handle on Windows) as one that swallows everything, and on Unix also a
-//! descriptor open for reading only, since writing to it fails the same way. So [`init`] looks
-//! at both streams before anything else opens a file, while a closed descriptor's number cannot
-//! yet have been reused:
+//! The standard library's own `Stdout` and `Stderr` swallow a write to a stream that is not
+//! there: on Windows a missing handle, on Unix a descriptor that answers `EBADF`, which is also
+//! what a descriptor open for reading only answers. So [`init`] looks at both streams first
+//! thing:
 //!
 //! - on Unix it duplicates each descriptor and writes through the duplicate, which reports every
-//!   error; a descriptor that cannot be duplicated is closed, and every write to it fails;
+//!   error; a descriptor that cannot be duplicated is written through the standard library;
 //! - on Windows a missing handle fails every write; any other handle is written through the
 //!   standard library, which reports a refused write (a handle open for reading only, a full
 //!   disk) and converts text for the console.
 //!
-//! So a full disk, a handle that refuses writes and a closed stream are failures on every
-//! platform.
+//! So a full disk and a handle that refuses writes are failures on every platform, and a stream
+//! the CLI was started without is one on Windows.
+//!
+//! On Unix a closed stream (`>&-`) is not, and cannot be: before `main` runs, the Rust runtime
+//! opens `/dev/null` on each of the three standard descriptors that is closed, so that a file
+//! opened later cannot take its number. The CLI then cannot tell a closed stream from output
+//! sent to `/dev/null`, and what it writes is discarded the same way.
 //!
 //! Text that quotes what the user typed passes through [`printable`] first.
 
@@ -92,7 +96,14 @@ enum Target {
         expect(dead_code, reason = "only Unix duplicates the descriptor")
     )]
     Duplicate(Mutex<std::fs::File>),
-    /// The stream is not there: every write fails.
+    /// The stream is not there: every write fails (Windows).
+    #[cfg_attr(
+        not(windows),
+        expect(
+            dead_code,
+            reason = "only Windows starts a program without a standard stream"
+        )
+    )]
     Closed,
 }
 
@@ -114,7 +125,8 @@ fn target(which: Which) -> Target {
     };
     match duplicate {
         Ok(descriptor) => Target::Duplicate(Mutex::new(std::fs::File::from(descriptor))),
-        Err(_) => Target::Closed,
+        // Out of descriptors: the stream itself is still there.
+        Err(_) => Target::Standard,
     }
 }
 

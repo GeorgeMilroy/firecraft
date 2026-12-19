@@ -708,6 +708,7 @@ mod tests {
 
     /// Every line on disk: the generation waiting for deletion, then every generation from the
     /// oldest.
+    #[cfg(windows)]
     fn all_lines(dir: &Path, generations: usize) -> Vec<String> {
         let doomed = fs::read_to_string(dir.join(super::DOOMED_FILE)).ok();
         doomed

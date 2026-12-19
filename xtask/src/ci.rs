@@ -133,12 +133,15 @@ const CHECKS: &[Check] = &[
     Check {
         name: "clippy",
         requirement: "SEC-088",
+        // --keep-going: every crate is linted even after one fails, so that a run on a platform
+        // nobody has at hand (a workflow run) names every lint error at once, not one crate's.
         action: Action::Cargo(&[
             "clippy",
             "--workspace",
             "--all-targets",
             "--all-features",
             "--locked",
+            "--keep-going",
             "--",
             "-D",
             "warnings",

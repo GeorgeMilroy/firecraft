@@ -475,8 +475,10 @@ fn through_shell(home: &Path, args: &[&str], redirect: &str) -> Option<Output> {
 }
 
 /// An output that cannot be written ends with exit code 74, on every platform: a handle open for
-/// reading only (which refuses writes on Windows and fails them with `EBADF` on Unix), a stream
-/// the CLI was started without, and on Linux a full disk through `/dev/full`.
+/// reading only (which refuses writes on Windows and fails them with `EBADF` on Unix), and on
+/// Linux a full disk through `/dev/full`. A stream the CLI was started without ends with 74 on
+/// Windows; on Unix it cannot be told from output sent to `/dev/null` (KC-227). A pipe whose
+/// reader has gone is not an error anywhere.
 #[test]
 fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     covers!(E: "ARC-035");
@@ -500,25 +502,46 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     assert_eq!(output.status.code(), Some(74), "{output:?}");
     assert_eq!(std::fs::read(&read_only).unwrap(), b"keep");
 
-    // A closed stream, as `>&-` leaves it. Every Unix has `sh`; on Windows Git's `sh` starts the
-    // CLI without the handle, and a machine without it checks the cases above only.
-    for (args, redirect) in [
-        (&["run", "app.info"][..], ">&-"),
-        (&["run", "no.such.command"], "2>&-"),
+    // A closed stream, as `>&-` leaves it.
+    //
+    // On Windows, Git's `sh` starts the CLI without the handle and every write fails; a machine
+    // without that `sh` checks the cases above only. On Unix the Rust runtime opens `/dev/null`
+    // on a closed standard descriptor before `main`, so the CLI ends exactly as it does with the
+    // stream sent to `/dev/null`, and never with 74.
+    for (args, closed, discarded) in [
+        (&["run", "app.info"][..], ">&-", ">/dev/null"),
+        (&["run", "no.such.command"], "2>&-", "2>/dev/null"),
     ] {
-        match through_shell(&home.0, args, redirect) {
-            Some(output) => assert_eq!(output.status.code(), Some(74), "{redirect}: {output:?}"),
-            None => {
-                if !cfg!(windows) {
-                    panic!("every Unix has sh");
-                }
+        let Some(output) = through_shell(&home.0, args, closed) else {
+            if !cfg!(windows) {
+                panic!("every Unix has sh");
             }
+            continue;
+        };
+        if cfg!(windows) {
+            assert_eq!(output.status.code(), Some(74), "{closed}: {output:?}");
+        } else {
+            let Some(same) = through_shell(&home.0, args, discarded) else {
+                panic!("every Unix has sh");
+            };
+            assert_ne!(same.status.code(), Some(74), "{discarded}: {same:?}");
+            assert_eq!(
+                output.status.code(),
+                same.status.code(),
+                "{closed}: {output:?}"
+            );
         }
     }
-    // A pipe whose reader has gone is not an error.
-    if let Some(output) = through_shell(&home.0, &["commands", "list"], "| head -c1 >/dev/null") {
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-    }
+
+    // A pipe whose reader has gone is not an error: there is nobody left to tell. The reading
+    // end is closed before the CLI starts, so its first write already finds nobody there.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command(&home.0, &["commands", "list"])
+        .stdout(Stdio::from(writer))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
 
     // A full disk, through Linux's `/dev/full`; other systems have no such device.
     match std::fs::OpenOptions::new().write(true).open("/dev/full") {

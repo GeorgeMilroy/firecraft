@@ -17,3 +17,7 @@ One file per check, at `docs/evidence/<requirement ID>/<yyyy-mm-dd>.md`:
 
 `cargo xtask trace` takes the newest record as the requirement's result. A record is never edited
 after the fact; a new check gets a new file.
+
+A record dated after the day the check runs is an error and never counts. Every file in this
+directory other than this README must be a record at `docs/evidence/<ID>/<yyyy-mm-dd>.md`; anything
+else is reported.

@@ -41,6 +41,8 @@ FireCraft uses **its own `tr!` macro, with plural categories from `icu_plurals`*
 - Catalogs are one TOML file per language. A plural message lists its forms by CLDR category (`one`, `few`, `many`, `other`).
 - The build converts the catalogs into static, sorted tables in the program. Nothing is parsed or read from disk at run time.
 - A missing string falls back to English, then to the key itself. A plural message that lacks the form a number needs falls back to English as a whole.
+- A requested language is matched by exact tag, then with subtags removed from the end, then by the script that a Chinese region implies, then by base language, where a language with several catalogs names its default. English is the last resort.
+- The pseudo-language `en-XA` is not a catalog. Behind a `pseudo` feature, its text is generated from the English text when it is looked up: letters are accented, the text is wrapped in brackets and padded to at least 40% longer, and placeholders, brace escapes and the English choice of plural form are left as they are. It is therefore complete for every message without upkeep, is offered to no user, and is compiled only into builds that turn the feature on, such as tests.
 
 Three checks enforce the rules:
 

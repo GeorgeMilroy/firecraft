@@ -238,7 +238,7 @@ designed so that a careful user or organization can host it themselves and check
 | SEC-086 | Secret scanning with push protection MUST be enabled on the repository, and `cargo xtask secrets` MUST check every commit. Test keys are generated when tests run and are never committed. | M0 | U |
 | SEC-087 | `main` MUST be protected: changes arrive by pull request, required checks pass, force-pushes are refused. | M0 | R |
 | SEC-088 | Static analysis MUST run on every pull request: Clippy with warnings denied, and a code-scanning analyzer for Rust. | M0 | U |
-| SEC-089 | A release artifact MUST NOT contain a path of the machine that built it. Builds remap source and registry paths, and a check MUST fail the build if a home-directory path is found in a binary or WebAssembly file (KC-204). | M0 | U |
+| SEC-089 | A release artifact MUST NOT contain a path of the machine that built it. Builds remap the source, registry and toolchain paths, debug-symbol files are not shipped because they keep such paths, and a check MUST fail the build if a home-directory path is found in a binary or WebAssembly file (KC-204). | M0 | U |
 
 ## 11. Privacy
 

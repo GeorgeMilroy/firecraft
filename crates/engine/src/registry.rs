@@ -91,9 +91,9 @@ impl Registry {
     /// command with the same ID is already registered.
     pub fn register<C: Command>(&mut self, command: C) -> Result<(), Error> {
         let meta = C::META;
-        let id = CommandId::new(meta.id)
+        let id = CommandId::new(meta.id.as_str())
             .map_err(|_| Error::new(Category::Internal, error_code!("registry.malformed_id")))?;
-        if self.commands.contains_key(meta.id) {
+        if self.commands.contains_key(meta.id.as_str()) {
             return Err(Error::new(
                 Category::Internal,
                 error_code!("registry.duplicate_id"),
@@ -104,7 +104,7 @@ impl Registry {
             command: Arc::new(command),
             spec,
         };
-        self.commands.insert(meta.id, Arc::new(entry));
+        self.commands.insert(meta.id.as_str(), Arc::new(entry));
         Ok(())
     }
 
@@ -142,9 +142,54 @@ impl std::fmt::Debug for Registry {
     }
 }
 
-/// The JSON Schema (draft 2020-12) of `T`.
+/// The JSON Schema (draft 2020-12) of `T`, with the range of every fixed-width integer stated.
+///
+/// schemars marks an integer's width only with a `format` (`uint32`), which validators ignore,
+/// so a schema would accept `4294967296` for a `u32` that the deserializer refuses. The bounds
+/// are added here from that format. Differences that remain between the schema and what the
+/// parameter deserializer accepts:
+///
+/// - `#[serde(alias)]` names are accepted but not shown (serde lists them with the field names,
+///   schemars does not), so parameter types do not use `alias`;
+/// - `u128` and `i128` get no bounds, which a JSON number in the schema cannot state exactly;
+/// - `usize` and `isize` get the bounds of the platform the schema was generated on;
+/// - a string pattern or length that a type's own `Deserialize` checks is not in the schema
+///   unless the type says so with `#[schemars(...)]`.
 fn schema<T: JsonSchema>() -> Value {
-    SchemaGenerator::default()
+    let mut schema = SchemaGenerator::default()
         .into_root_schema_for::<T>()
-        .to_value()
+        .to_value();
+    add_integer_bounds(&mut schema);
+    schema
+}
+
+/// Adds `minimum` and `maximum` to every schema object whose `format` names an integer width.
+fn add_integer_bounds(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            let bounds: Option<(Value, Value)> = match object.get("format").and_then(Value::as_str)
+            {
+                Some("uint8") => Some((0.into(), u8::MAX.into())),
+                Some("uint16") => Some((0.into(), u16::MAX.into())),
+                Some("uint32") => Some((0.into(), u32::MAX.into())),
+                Some("uint64") => Some((0.into(), u64::MAX.into())),
+                Some("uint") => Some((0.into(), usize::MAX.into())),
+                Some("int8") => Some((i8::MIN.into(), i8::MAX.into())),
+                Some("int16") => Some((i16::MIN.into(), i16::MAX.into())),
+                Some("int32") => Some((i32::MIN.into(), i32::MAX.into())),
+                Some("int64") => Some((i64::MIN.into(), i64::MAX.into())),
+                Some("int") => Some((isize::MIN.into(), isize::MAX.into())),
+                _ => None,
+            };
+            if let Some((minimum, maximum)) = bounds {
+                object.entry("minimum").or_insert(minimum);
+                object.entry("maximum").or_insert(maximum);
+            }
+            for value in object.values_mut() {
+                add_integer_bounds(value);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(add_integer_bounds),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
 }

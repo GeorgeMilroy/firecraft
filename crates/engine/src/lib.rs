@@ -21,9 +21,12 @@
 //!   the `Spawner` port. The handle delivers [`Event`]s in the order its module documents; it
 //!   can be polled without blocking ([`Invocation::try_next`], once per frame in the
 //!   interface), awaited ([`Invocation::next`], [`Invocation::outcome`], in the CLI) and
-//!   cancelled ([`Invocation::cancel`], or a [`Canceller`] from elsewhere).
-//! - The optional [`Notify`] given to [`Engine::new`] is called whenever an event becomes
-//!   available, so that the interface repaints on demand only (ARC-043).
+//!   cancelled ([`Invocation::cancel`], or a [`Canceller`] from elsewhere). The handle is the
+//!   invocation's one consumer, and the queue behind it is bounded (see [`Invocation`]'s module
+//!   documentation).
+//! - The optional [`Notify`] given to [`Engine::new`] is called when an invocation has events
+//!   after having none, and when it ends, so that the interface repaints on demand only
+//!   (ARC-043).
 //! - Each invocation's start and outcome are logged through the [`Logger`](firecraft_ports::Logger)
 //!   of the ports: the command ID, its effect, the duration, and on failure the error's category
 //!   and code; never parameters or results (ARC-081).
@@ -46,7 +49,10 @@ mod spec;
 pub use about::{About, BuildInfo};
 pub use command::{Command, Context, Ports};
 pub use engine::{Engine, NOT_FOUND};
-pub use invocation::{CANCELLED, Canceller, Event, Invocation, Next, Notify, Progress};
+pub use invocation::{
+    CANCELLED, Canceller, Event, Invocation, Next, Notify, PANICKED, PARTIAL_RESULTS_CAPACITY,
+    PartialResult, Progress,
+};
 pub use registry::Registry;
 pub use spec::{CommandMeta, CommandSpec};
 

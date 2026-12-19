@@ -501,6 +501,7 @@ version = "0.0.1"
 name = "firecraft-engine"
 version = "0.0.1"
 dependencies = [
+ "firecraft-i18n",
  "firecraft-model",
  "firecraft-ports",
  "firecraft-testkit",

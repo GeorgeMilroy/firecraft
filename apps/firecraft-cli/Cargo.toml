@@ -24,8 +24,16 @@ serde_json.workspace = true
 # command (`signal`, whose driver needs the I/O driver that `net` provides on Unix).
 tokio = { workspace = true, features = ["rt", "signal", "net"] }
 
+[features]
+# A test-only way to make the CLI crash, for the end-to-end test of the crash note (SEC-043): with
+# it, the variable FIRECRAFT_CLI_CRASH_TEST makes the CLI panic. Off by default; only the test
+# build turns it on (`--all-features`), and no release build does (ARC-091).
+crash-test = []
+
 [dev-dependencies]
 firecraft-testkit.workspace = true
+# The generated pseudo-language, to show that the CLI's words go through the translation layer.
+firecraft-i18n = { workspace = true, features = ["pseudo"] }
 
 [lints]
 workspace = true

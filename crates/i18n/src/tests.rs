@@ -275,3 +275,24 @@ fn a_catalog_is_named_by_a_well_formed_language_tag() {
         assert!(error.contains(rule), "{error}");
     }
 }
+
+#[test]
+fn a_key_translates_later_with_the_fallback_of_tr() {
+    covers!("ARC-070");
+    const OPEN: crate::Key = crate::key!("Open");
+    const SETTINGS: crate::Key = crate::key!("Settings");
+    let polish = test_language("pl");
+    assert_eq!(crate::translate(OPEN), "Open");
+    assert_eq!(with_language(polish, || crate::translate(OPEN)), "Otwórz");
+    // Not in the Polish catalog: English, as with `tr!`.
+    assert_eq!(
+        with_language(polish, || crate::translate(SETTINGS)),
+        "Settings"
+    );
+    assert_eq!(
+        with_language(pseudo(), || crate::translate(OPEN)),
+        with_language(pseudo(), || tr!("Open"))
+    );
+    assert_eq!(OPEN.english(), "Open");
+    assert_eq!(format!("{OPEN:?}"), "Key(\"Open\")");
+}

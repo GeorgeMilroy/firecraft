@@ -10,6 +10,9 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+# For the `Key` type only: a command's title and summary are translation keys that the interface
+# and the CLI translate (ARC-070). The engine itself translates nothing.
+firecraft-i18n.workspace = true
 firecraft-model.workspace = true
 firecraft-ports.workspace = true
 schemars.workspace = true

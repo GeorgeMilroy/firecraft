@@ -427,7 +427,7 @@ impl HttpResponse {
             if chunk.len() > limit.saturating_sub(body.len()) {
                 return Err(
                     Error::new(Category::InvalidInput, error_code!("http.body_too_large"))
-                        .with_fact("limit", limit),
+                        .with_fact(firecraft_model::text!("limit"), limit),
                 );
             }
             body.extend_from_slice(&chunk);

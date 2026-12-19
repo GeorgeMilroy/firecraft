@@ -6,8 +6,9 @@
 //! module therefore deserializes from a [`serde_json::Value`] with its own deserializer, which
 //! records *where* deserialization failed as a path of static segments:
 //!
-//! - a struct field, by the name the Rust type declares (static text from the source, found by
-//!   matching the key against the type's field list; a key that matches no field is not named);
+//! - a struct field, by the name the Rust type declares (found by matching the key against the
+//!   type's field list; a key that matches no field is not named), as a
+//!   [`DeclaredName`](firecraft_model::DeclaredName);
 //! - an array element, by its index;
 //! - a map key, which is data, as `*`;
 //! - an enum variant, by its declared name.
@@ -16,10 +17,29 @@
 //! (`invalid_type`, `invalid_value`, `invalid_length`, `unknown_field`, `unknown_variant`,
 //! `missing_field`, `duplicate_field` or `invalid`) and one `path` fact per segment, outermost
 //! first. A missing or duplicate field ends the path with that field's name.
+//!
+//! # Where this differs from `serde_json::from_value`
+//!
+//! The rules are serde_json's, so that the JSON Schema that schemars generates from the same
+//! types describes what is accepted (ARC-035), except where serde_json accepts more than that
+//! schema allows:
+//!
+//! - a struct is an object only, not also an array of its fields in order;
+//! - a unit variant is its name only, not also `{"Variant": null}`;
+//! - an `f32` refuses a number beyond its range instead of turning it into infinity.
+//!
+//! Map keys that are integers, booleans, unit variants or newtypes are read from the key text as
+//! serde_json reads them; an integer key is digits with an optional leading `-`, as the schema's
+//! pattern says.
+//!
+//! Known differences that remain between the schema and what is accepted are listed in
+//! [`crate::registry`]'s documentation of the schema.
 
 use std::fmt;
 
-use firecraft_model::{Category, Error, FactValue, error_code};
+use std::cell::RefCell;
+
+use firecraft_model::{Category, DeclaredName, Error, ErrorCode, FactValue, error_code, text};
 use serde::de::{
     self, DeserializeOwned, DeserializeSeed, EnumAccess, Expected, MapAccess, SeqAccess,
     Unexpected, VariantAccess, Visitor,
@@ -28,22 +48,143 @@ use serde::forward_to_deserialize_any;
 use serde_json::{Map, Value};
 
 /// The code of every parameter validation error.
-pub const PARAMS_INVALID: firecraft_model::ErrorCode = error_code!("command.params.invalid");
+pub const PARAMS_INVALID: ErrorCode = error_code!("command.params.invalid");
 /// The code of parameters that are not JSON at all.
-pub const PARAMS_MALFORMED: firecraft_model::ErrorCode = error_code!("command.params.malformed");
+pub const PARAMS_MALFORMED: ErrorCode = error_code!("command.params.malformed");
+/// The code of parameters whose JSON text gives one key twice in an object.
+pub const PARAMS_DUPLICATE_KEY: ErrorCode = error_code!("command.params.duplicate_key");
 
-/// Parses `text` as JSON.
+/// Parses `text` as JSON, refusing an object that gives a key twice at any depth: serde_json
+/// would keep the last value silently, and the caller may not have meant either.
 ///
 /// # Errors
 ///
 /// `InvalidInput` with code `command.params.malformed` and the facts `line` and `column` of the
-/// first problem.
+/// first problem; or with code `command.params.duplicate_key`, the `line` and `column` where the
+/// repeated key ends, and one `path` fact per step to the object that holds it, outermost first:
+/// an array index as a number, an object key as `*`, because the key is the caller's text and
+/// this parser does not know the command's schema.
 pub fn parse_json(text: &str) -> Result<Value, Error> {
-    serde_json::from_str(text).map_err(|error| {
-        Error::new(Category::InvalidInput, PARAMS_MALFORMED)
-            .with_fact("line", error.line())
-            .with_fact("column", error.column())
+    let tracker = RefCell::new(Tracker::default());
+    let mut deserializer = serde_json::Deserializer::from_str(text);
+    let parsed = DeserializeSeed::deserialize(ValueSeed(&tracker), &mut deserializer)
+        .and_then(|value| deserializer.end().map(|()| value));
+    parsed.map_err(|error| {
+        let (code, path) = match tracker.into_inner().duplicate {
+            Some(path) => (PARAMS_DUPLICATE_KEY, path),
+            None => (PARAMS_MALFORMED, Vec::new()),
+        };
+        let mut refusal = Error::new(Category::InvalidInput, code)
+            .with_fact(text!("line"), error.line())
+            .with_fact(text!("column"), error.column());
+        for step in path {
+            refusal = refusal.with_fact(text!("path"), step);
+        }
+        refusal
     })
+}
+
+/// Where [`ValueSeed`] is in the text, and the path of the first object found with a repeated
+/// key.
+#[derive(Default)]
+struct Tracker {
+    path: Vec<FactValue>,
+    duplicate: Option<Vec<FactValue>>,
+}
+
+/// Builds a [`Value`] as serde_json does, but refuses a repeated key.
+#[derive(Clone, Copy)]
+struct ValueSeed<'t>(&'t RefCell<Tracker>);
+
+impl ValueSeed<'_> {
+    fn enter(self, step: FactValue) {
+        self.0.borrow_mut().path.push(step);
+    }
+
+    fn leave(self) {
+        self.0.borrow_mut().path.pop();
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for ValueSeed<'_> {
+    type Value = Value;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ValueSeed<'_> {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
+        Ok(serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::String(value.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Value, E> {
+        Ok(Value::String(value))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_none<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_some<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        loop {
+            self.enter(FactValue::from(items.len()));
+            let item = seq.next_element_seed(self);
+            self.leave();
+            match item? {
+                Some(item) => items.push(item),
+                None => return Ok(Value::Array(items)),
+            }
+        }
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut object = Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                let path = self.0.borrow().path.clone();
+                self.0.borrow_mut().duplicate = Some(path);
+                return Err(de::Error::custom("duplicate key"));
+            }
+            self.enter(FactValue::Static(text!("*")));
+            let value = map.next_value_seed(self);
+            self.leave();
+            object.insert(key, value?);
+        }
+        Ok(Value::Object(object))
+    }
 }
 
 /// Deserializes `value` into `T`.
@@ -68,11 +209,22 @@ enum Segment {
 impl Segment {
     fn fact(self) -> FactValue {
         match self {
-            Self::Field(name) | Self::Variant(name) => FactValue::Static(name),
+            Self::Field(name) | Self::Variant(name) => declared_name(name),
             Self::Index(index) => FactValue::from(index),
-            Self::Key => FactValue::Static("*"),
+            Self::Key => FactValue::Static(text!("*")),
         }
     }
+}
+
+/// A field or variant name that the parameter type declared, as serde hands it over; `*` if it
+/// does not have the shape of one.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "SEC-040: the one place allowed to name a field or variant by the name its type \
+              declares; serde passes it as &'static str, which cannot be StaticText"
+)]
+fn declared_name(name: &'static str) -> FactValue {
+    DeclaredName::new(name).map_or(FactValue::Static(text!("*")), FactValue::Declared)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,16 +240,16 @@ enum Problem {
 }
 
 impl Problem {
-    const fn as_str(self) -> &'static str {
+    const fn text(self) -> firecraft_model::StaticText {
         match self {
-            Self::InvalidType => "invalid_type",
-            Self::InvalidValue => "invalid_value",
-            Self::InvalidLength => "invalid_length",
-            Self::UnknownField => "unknown_field",
-            Self::UnknownVariant => "unknown_variant",
-            Self::MissingField(_) => "missing_field",
-            Self::DuplicateField(_) => "duplicate_field",
-            Self::Other => "invalid",
+            Self::InvalidType => text!("invalid_type"),
+            Self::InvalidValue => text!("invalid_value"),
+            Self::InvalidLength => text!("invalid_length"),
+            Self::UnknownField => text!("unknown_field"),
+            Self::UnknownVariant => text!("unknown_variant"),
+            Self::MissingField(_) => text!("missing_field"),
+            Self::DuplicateField(_) => text!("duplicate_field"),
+            Self::Other => text!("invalid"),
         }
     }
 }
@@ -125,12 +277,12 @@ impl DeError {
 
     fn into_error(self) -> Error {
         let mut error = Error::new(Category::InvalidInput, PARAMS_INVALID)
-            .with_fact("problem", self.problem.as_str());
+            .with_fact(text!("problem"), self.problem.text());
         for segment in self.path.iter().rev() {
-            error = error.with_fact("path", segment.fact());
+            error = error.with_fact(text!("path"), segment.fact());
         }
         if let Problem::MissingField(name) | Problem::DuplicateField(name) = self.problem {
-            error = error.with_fact("path", name);
+            error = error.with_fact(text!("path"), declared_name(name));
         }
         error
     }
@@ -138,7 +290,7 @@ impl DeError {
 
 impl fmt::Display for DeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.problem.as_str())
+        f.write_str(self.problem.text().as_str())
     }
 }
 
@@ -307,8 +459,27 @@ impl<'de> de::Deserializer<'de> for ValueDe<'de> {
         visitor.visit_unit()
     }
 
+    /// A number beyond the range of `f32` is refused, where serde_json would make it infinite.
+    fn deserialize_f32<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
+        match self.0 {
+            Value::Number(number) => match number.as_f64() {
+                Some(float) if float.is_finite() && float.abs() <= f64::from(f32::MAX) => {
+                    // Within the range of f32, as just checked: only precision is lost, as
+                    // serde_json loses it.
+                    let narrow = float as f32;
+                    visitor.visit_f32(narrow)
+                }
+                _ => Err(de::Error::invalid_value(
+                    Unexpected::Other("number"),
+                    &"a number within the range of f32",
+                )),
+            },
+            _ => self.deserialize_any(visitor),
+        }
+    }
+
     forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f64 char str string bytes byte_buf
         unit unit_struct seq tuple tuple_struct map identifier
     }
 }
@@ -362,7 +533,9 @@ impl<'de> MapAccess<'de> for MapDe<'de> {
             .and_then(|fields| declared(fields, key))
             .map_or(Segment::Key, Segment::Field);
         self.pending = Some((value, segment));
-        seed.deserialize(KeyDe(key)).map(Some)
+        seed.deserialize(KeyDe(key))
+            .map(Some)
+            .map_err(|error| error.at(segment))
     }
 
     fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, DeError> {
@@ -378,8 +551,25 @@ impl<'de> MapAccess<'de> for MapDe<'de> {
     }
 }
 
-/// Deserializes an object key, which JSON always writes as a string.
+/// Deserializes an object key, which JSON always writes as a string. A key read as a number, a
+/// flag, a newtype or a unit variant is parsed from its text, as serde_json's own map keys are.
 struct KeyDe<'de>(&'de str);
+
+/// Reads the key as an integer of the type the method asks for: digits with an optional leading
+/// `-`, the pattern the schema gives integer keys.
+macro_rules! integer_key {
+    ($($method:ident: $type:ty => $visit:ident),* $(,)?) => {$(
+        fn $method<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
+            if self.0.starts_with('+') {
+                return Err(de::Error::invalid_type(Unexpected::Other("string"), &"an integer"));
+            }
+            match self.0.parse::<$type>() {
+                Ok(number) => visitor.$visit(number),
+                Err(_) => Err(de::Error::invalid_type(Unexpected::Other("string"), &"an integer")),
+            }
+        }
+    )*};
+}
 
 impl<'de> de::Deserializer<'de> for KeyDe<'de> {
     type Error = DeError;
@@ -388,10 +578,59 @@ impl<'de> de::Deserializer<'de> for KeyDe<'de> {
         visitor.visit_borrowed_str(self.0)
     }
 
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
+        match self.0 {
+            "true" => visitor.visit_bool(true),
+            "false" => visitor.visit_bool(false),
+            _ => Err(de::Error::invalid_type(
+                Unexpected::Other("string"),
+                &"true or false",
+            )),
+        }
+    }
+
+    integer_key! {
+        deserialize_i8: i8 => visit_i8,
+        deserialize_i16: i16 => visit_i16,
+        deserialize_i32: i32 => visit_i32,
+        deserialize_i64: i64 => visit_i64,
+        deserialize_i128: i128 => visit_i128,
+        deserialize_u8: u8 => visit_u8,
+        deserialize_u16: u16 => visit_u16,
+        deserialize_u32: u32 => visit_u32,
+        deserialize_u64: u64 => visit_u64,
+        deserialize_u128: u128 => visit_u128,
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, DeError> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, DeError> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    /// A key names a unit variant; any other kind of variant needs a value a key cannot hold.
+    /// The key's own segment is added by the map.
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        _variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, DeError> {
+        visitor.visit_enum(EnumDe {
+            variant: self.0,
+            content: None,
+        })
+    }
+
     forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
-        option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier
-        ignored_any
+        f32 f64 char str string bytes byte_buf unit unit_struct seq tuple tuple_struct map
+        struct identifier ignored_any
     }
 }
 
@@ -426,8 +665,10 @@ impl<'de> VariantAccess<'de> for VariantDe<'de> {
     type Error = DeError;
 
     fn unit_variant(self) -> Result<(), DeError> {
+        // Only the variant's name, as the schema says; serde_json would also take
+        // `{"Variant": null}`.
         match self.content {
-            None | Some(Value::Null) => Ok(()),
+            None => Ok(()),
             Some(other) => Err(de::Error::invalid_type(
                 unexpected(other),
                 &"a unit variant",
@@ -476,7 +717,9 @@ impl<'de> VariantAccess<'de> for VariantDe<'de> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{PARAMS_INVALID, PARAMS_MALFORMED, from_value, parse_json};
+    use std::collections::HashMap;
+
+    use super::{PARAMS_DUPLICATE_KEY, PARAMS_INVALID, PARAMS_MALFORMED, from_value, parse_json};
     use firecraft_model::{Category, Error, FactValue};
     use firecraft_testkit::covers;
     use serde::Deserialize;
@@ -522,12 +765,13 @@ mod tests {
         from_value::<Query>(value).unwrap_err()
     }
 
-    fn path(error: &Error) -> Vec<FactValue> {
+    /// The `path` facts as text, numbers in digits.
+    fn path(error: &Error) -> Vec<String> {
         error
             .facts()
             .iter()
             .filter(|fact| fact.name == "path")
-            .map(|fact| fact.value)
+            .map(|fact| fact.value.to_string())
             .collect()
     }
 
@@ -566,17 +810,10 @@ mod tests {
         assert_eq!(error.category(), Category::InvalidInput);
         assert_eq!(error.code(), PARAMS_INVALID);
         assert_eq!(
-            error.fact("problem"),
-            Some(FactValue::Static("invalid_type"))
+            error.fact("problem").and_then(|value| value.as_text()),
+            Some("invalid_type")
         );
-        assert_eq!(
-            path(&error),
-            [
-                FactValue::Static("filters"),
-                FactValue::Unsigned(0),
-                FactValue::Static("value"),
-            ]
-        );
+        assert_eq!(path(&error), ["filters", "0", "value",]);
         assert!(!error.to_string().contains("secret-value"));
     }
 
@@ -585,64 +822,49 @@ mod tests {
         covers!("ARC-035", "SEC-040");
         let missing = failure(&json!({"limit": 1}));
         assert_eq!(
-            missing.fact("problem"),
-            Some(FactValue::Static("missing_field"))
+            missing.fact("problem").and_then(|value| value.as_text()),
+            Some("missing_field")
         );
-        assert_eq!(path(&missing), [FactValue::Static("collection")]);
+        assert_eq!(path(&missing), ["collection"]);
 
         // The unknown key is the caller's text, so it is not repeated.
         let unknown = failure(&json!({"collection": "c", "password": "hunter2"}));
         assert_eq!(
-            unknown.fact("problem"),
-            Some(FactValue::Static("unknown_field"))
+            unknown.fact("problem").and_then(|value| value.as_text()),
+            Some("unknown_field")
         );
         assert!(!unknown.to_string().contains("password"));
 
         let range = failure(&json!({"collection": "c", "limit": -1}));
         assert_eq!(
-            range.fact("problem"),
-            Some(FactValue::Static("invalid_value"))
+            range.fact("problem").and_then(|value| value.as_text()),
+            Some("invalid_value")
         );
-        assert_eq!(path(&range), [FactValue::Static("limit")]);
+        assert_eq!(path(&range), ["limit"]);
 
         // Map keys are data: shown as `*`.
         let label = failure(&json!({"collection": "c", "labels": {"customer@example.com": 999}}));
-        assert_eq!(
-            path(&label),
-            [FactValue::Static("labels"), FactValue::Static("*")]
-        );
+        assert_eq!(path(&label), ["labels", "*"]);
         assert!(!label.to_string().contains("customer"));
 
         let variant = failure(&json!({"collection": "c", "order": "sideways"}));
         assert_eq!(
-            variant.fact("problem"),
-            Some(FactValue::Static("unknown_variant"))
+            variant.fact("problem").and_then(|value| value.as_text()),
+            Some("unknown_variant")
         );
-        assert_eq!(
-            path(&variant),
-            [FactValue::Static("order"), FactValue::Static("*")]
-        );
+        assert_eq!(path(&variant), ["order", "*"]);
 
         let inner = failure(&json!({
             "collection": "c",
             "filters": [{"field": "f", "op": {"between": {"low": 1, "high": true}}, "value": 0}],
         }));
-        assert_eq!(
-            path(&inner),
-            [
-                FactValue::Static("filters"),
-                FactValue::Unsigned(0),
-                FactValue::Static("op"),
-                FactValue::Static("between"),
-                FactValue::Static("high"),
-            ]
-        );
+        assert_eq!(path(&inner), ["filters", "0", "op", "between", "high",]);
 
         for root in [json!("users"), json!([1, 2]), json!(null)] {
             let root = failure(&root);
             assert_eq!(
-                root.fact("problem"),
-                Some(FactValue::Static("invalid_type"))
+                root.fact("problem").and_then(|value| value.as_text()),
+                Some("invalid_type")
             );
             assert!(path(&root).is_empty());
         }
@@ -658,5 +880,138 @@ mod tests {
         assert!(error.fact("column").is_some());
         assert!(!error.to_string().contains("ya29"));
         assert_eq!(parse_json(" {} ").unwrap(), json!({}));
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    enum Greek {
+        Alpha,
+        Beta(u8),
+    }
+
+    #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    struct Name(String);
+
+    /// What serde_json makes of `value` as a `T`, for comparison.
+    fn serde_json_reads<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> Option<T> {
+        serde_json::from_value(value.clone()).ok()
+    }
+
+    #[test]
+    fn map_keys_that_are_not_strings_are_read_as_serde_json_reads_them() {
+        covers!("ARC-035");
+        let unsigned = json!({"1": 1, "42": 2});
+        let read: BTreeMap<u32, u8> = from_value(&unsigned).unwrap();
+        assert_eq!(
+            Some(&read),
+            serde_json_reads::<BTreeMap<u32, u8>>(&unsigned).as_ref()
+        );
+        assert_eq!(read, BTreeMap::from([(1, 1), (42, 2)]));
+
+        let signed = json!({"-1": 1});
+        let read: HashMap<i64, u8> = from_value(&signed).unwrap();
+        assert_eq!(Some(read), serde_json_reads::<HashMap<i64, u8>>(&signed));
+
+        let flags = json!({"true": 1, "false": 0});
+        let read: BTreeMap<bool, u8> = from_value(&flags).unwrap();
+        assert_eq!(Some(read), serde_json_reads::<BTreeMap<bool, u8>>(&flags));
+
+        let variants = json!({"Alpha": 1});
+        let read: BTreeMap<Greek, u8> = from_value(&variants).unwrap();
+        assert_eq!(
+            Some(read),
+            serde_json_reads::<BTreeMap<Greek, u8>>(&variants)
+        );
+
+        let names = json!({"x": 1});
+        let read: BTreeMap<Name, u8> = from_value(&names).unwrap();
+        assert_eq!(Some(read), serde_json_reads::<BTreeMap<Name, u8>>(&names));
+
+        let wide = json!({"340282366920938463463374607431768211455": 1});
+        let read: BTreeMap<u128, u8> = from_value(&wide).unwrap();
+        assert_eq!(read, BTreeMap::from([(u128::MAX, 1)]));
+
+        // Refusals name the map key as `*` and never repeat it.
+        for (value, problem) in [
+            (json!({"x": 1}), "invalid_type"),
+            (json!({"+1": 1}), "invalid_type"),
+            (json!({"4294967296": 1}), "invalid_type"),
+        ] {
+            let error = from_value::<BTreeMap<u32, u8>>(&value).unwrap_err();
+            assert_eq!(
+                error.fact("problem").and_then(|v| v.as_text()),
+                Some(problem)
+            );
+            assert_eq!(path(&error), ["*"]);
+        }
+        let error = from_value::<BTreeMap<Greek, u8>>(&json!({"Beta": 1})).unwrap_err();
+        assert_eq!(path(&error), ["*"]);
+        let error = from_value::<BTreeMap<Greek, u8>>(&json!({"secret-key": 1})).unwrap_err();
+        assert_eq!(
+            error.fact("problem").and_then(|v| v.as_text()),
+            Some("unknown_variant")
+        );
+        assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn a_repeated_key_is_refused_at_any_depth_with_the_path_of_its_object() {
+        covers!("ARC-035", "SEC-040");
+        let error = parse_json(r#"{"a": 1, "a": 2}"#).unwrap_err();
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(error.code(), PARAMS_DUPLICATE_KEY);
+        assert!(path(&error).is_empty());
+        assert_eq!(error.fact("line"), Some(FactValue::Unsigned(1)));
+
+        let nested =
+            "{\"filters\": [{\"op\": 1}, {\"op\": 1,\n \"secret_name\": 2, \"secret_name\": 3}]}";
+        let error = parse_json(nested).unwrap_err();
+        assert_eq!(error.code(), PARAMS_DUPLICATE_KEY);
+        assert_eq!(path(&error), ["*", "1"]);
+        assert_eq!(error.fact("line"), Some(FactValue::Unsigned(2)));
+        assert!(!error.to_string().contains("secret"), "{error}");
+        assert!(!error.to_string().contains("filters"), "{error}");
+
+        // Equal keys in different objects are not repeats, and values come through unchanged.
+        let value = parse_json(r#"{"a": {"a": [1, -2, 3.5, "x", null, true]}, "b": {}}"#).unwrap();
+        assert_eq!(
+            value,
+            json!({"a": {"a": [1, -2, 3.5, "x", null, true]}, "b": {}})
+        );
+        // Trailing text is still malformed.
+        assert_eq!(parse_json("{} x").unwrap_err().code(), PARAMS_MALFORMED);
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    enum Shape {
+        Unit,
+        Size(f32),
+    }
+
+    #[test]
+    fn a_unit_variant_is_its_name_and_an_f32_stays_in_range() {
+        covers!("ARC-035");
+        assert_eq!(from_value::<Shape>(&json!("Unit")).unwrap(), Shape::Unit);
+        // serde_json also takes `{"Unit": null}`, which the schema refuses.
+        let error = from_value::<Shape>(&json!({"Unit": null})).unwrap_err();
+        assert_eq!(
+            error.fact("problem").and_then(|v| v.as_text()),
+            Some("invalid_type")
+        );
+        assert_eq!(path(&error), ["Unit"]);
+
+        assert_eq!(from_value::<f32>(&json!(1.5)).unwrap(), 1.5);
+        assert_eq!(from_value::<f32>(&json!(3)).unwrap(), 3.0);
+        assert_eq!(from_value::<f32>(&json!(-3.4e38)).unwrap(), -3.4e38);
+        for beyond in [json!(1e300), json!(-1e39)] {
+            let error = from_value::<f32>(&beyond).unwrap_err();
+            assert_eq!(
+                error.fact("problem").and_then(|v| v.as_text()),
+                Some("invalid_value")
+            );
+        }
+        let error = from_value::<Shape>(&json!({"Size": 1e300})).unwrap_err();
+        assert_eq!(path(&error), ["Size"]);
+        // f64 keeps serde_json's range.
+        assert_eq!(from_value::<f64>(&json!(1e300)).unwrap(), 1e300);
     }
 }

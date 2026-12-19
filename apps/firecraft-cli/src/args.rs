@@ -2,13 +2,15 @@
 //!
 //! ```text
 //! firecraft-cli commands list [--json]
-//! firecraft-cli run <command id> [--params <json> | --params-file <path>]
+//! firecraft-cli run <command id> [--params <json> | --params-file <path or ->]
 //! firecraft-cli --version
 //! ```
 //!
-//! `clap` parses; its own English (help headings, error messages) is replaced: the help template
-//! and headings are given here through `tr!`, and a parse error is described by
-//! [`describe_error`] in translated words.
+//! `clap` parses; its own English (help headings, usage lines, error messages) is replaced: the
+//! help template, headings and usage lines are given here through `tr!`, and a parse error is
+//! described by [`describe_error`] in translated words. clap's own rendering of an error is never
+//! printed: it would repeat the user's input verbatim, control characters included. Whatever is
+//! quoted from the command line passes through [`output::printable`](crate::output::printable).
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -16,6 +18,8 @@ use std::path::PathBuf;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Arg, ArgAction, ArgGroup, Command};
 use firecraft_i18n::tr;
+
+use crate::output::printable;
 
 /// What the command line asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +49,8 @@ pub enum ParamsSource {
     Text(String),
     /// The file named by `--params-file`.
     File(PathBuf),
+    /// Standard input, named by `--params-file -`.
+    Stdin,
 }
 
 /// What parsing produced instead of a request.
@@ -87,7 +93,11 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, NotARe
             let params = if let Some(text) = run.get_one::<String>("params") {
                 ParamsSource::Text(text.clone())
             } else if let Some(path) = run.get_one::<PathBuf>("params-file") {
-                ParamsSource::File(path.clone())
+                if path.as_os_str() == "-" {
+                    ParamsSource::Stdin
+                } else {
+                    ParamsSource::File(path.clone())
+                }
             } else {
                 ParamsSource::Empty
             };
@@ -112,18 +122,22 @@ fn with_hint(problem: &str) -> String {
 
 /// A parse error in translated words. The argument the user typed is quoted when `clap` names it.
 fn describe_error(error: &clap::Error) -> String {
-    let context = |kind: ContextKind| match error.get(kind) {
-        Some(ContextValue::String(text)) => Some(text.clone()),
-        Some(ContextValue::Strings(texts)) => Some(texts.join(", ")),
-        Some(ContextValue::StyledStr(text)) => Some(text.to_string()),
-        Some(ContextValue::StyledStrs(texts)) => Some(
-            texts
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-        _ => None,
+    // Every quotation of the command line goes through `printable`.
+    let context = |kind: ContextKind| {
+        let text = match error.get(kind) {
+            Some(ContextValue::String(text)) => Some(text.clone()),
+            Some(ContextValue::Strings(texts)) => Some(texts.join(", ")),
+            Some(ContextValue::StyledStr(text)) => Some(text.to_string()),
+            Some(ContextValue::StyledStrs(texts)) => Some(
+                texts
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
+            _ => None,
+        };
+        text.map(|text| printable(&text))
     };
     let problem = match error.kind() {
         ErrorKind::UnknownArgument => match context(ContextKind::InvalidArg) {
@@ -178,6 +192,7 @@ fn command() -> Command {
     };
     Command::new("firecraft-cli")
         .bin_name("firecraft-cli")
+        .override_usage(tr!("firecraft-cli [OPTIONS] <COMMAND>"))
         .subcommand_value_name(tr!("COMMAND"))
         .about(tr!(
             "FireCraft without its window: list commands and run them with JSON parameters."
@@ -202,6 +217,7 @@ fn command() -> Command {
         )
         .subcommand(
             Command::new("commands")
+                .override_usage(tr!("firecraft-cli commands <COMMAND>"))
                 .about(tr!("Work with the registered commands"))
                 .help_template(tr!(
                     "{{about-with-newline}}\nUsage: {{usage}}\n\n{{all-args}}"
@@ -213,6 +229,7 @@ fn command() -> Command {
                 .arg(help())
                 .subcommand(
                     Command::new("list")
+                        .override_usage(tr!("firecraft-cli commands list [--json]"))
                         .about(tr!("List every command with its effect and how it runs"))
                         .help_template(tr!(
                             "{{about-with-newline}}\nUsage: {{usage}}\n\n{{all-args}}"
@@ -232,6 +249,9 @@ fn command() -> Command {
         )
         .subcommand(
             Command::new("run")
+                .override_usage(tr!(
+                    "firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>]"
+                ))
                 .about(tr!("Run a command and print its result as JSON"))
                 .help_template(tr!(
                     "{{about-with-newline}}\nUsage: {{usage}}\n\n{{all-args}}"
@@ -257,7 +277,9 @@ fn command() -> Command {
                         .long("params-file")
                         .value_name(tr!("PATH"))
                         .value_parser(clap::value_parser!(PathBuf))
-                        .help(tr!("A file holding the parameters as JSON")),
+                        .help(tr!(
+                            "A file holding the parameters as JSON; - reads standard input"
+                        )),
                 )
                 .group(ArgGroup::new("parameters").args(["params", "params-file"])),
         )
@@ -316,7 +338,62 @@ mod tests {
                 params: ParamsSource::File(PathBuf::from("p.json"))
             }
         );
+        assert_eq!(
+            parse(args(&["run", "x.y", "--params-file", "-"])).unwrap(),
+            Request::Run {
+                id: String::from("x.y"),
+                params: ParamsSource::Stdin
+            }
+        );
         assert_eq!(parse(args(&["--version"])).unwrap(), Request::Version);
+    }
+
+    #[test]
+    fn a_mistake_quotes_the_command_line_without_its_control_characters() {
+        covers!("ARC-035");
+        for line in [
+            &["--x\u{1b}[31mRED\u{1b}]0;title\u{7}"][..],
+            &["evil\nline2\u{1b}[2J"],
+            &["commands", "\u{1b}]0;title\u{7}"],
+            &["commands", "list", "\u{1b}[31m\r"],
+            &["run", "a.b", "--\u{9b}31m"],
+            &["--version", "\u{1b}[2J"],
+        ] {
+            let Err(NotARequest::Invalid(text)) = parse(args(line)) else {
+                panic!("{line:?}");
+            };
+            assert!(
+                !text.chars().any(|c| c.is_control() && c != '\n'),
+                "{line:?}: {text:?}"
+            );
+            assert_eq!(text.lines().count(), 2, "{line:?}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn the_help_and_its_usage_lines_are_translated() {
+        covers!("PRD-018");
+        let pseudo = firecraft_i18n::language("en-XA").expect("the `pseudo` feature is on");
+        for line in [
+            &["--help"][..],
+            &["run", "--help"],
+            &["commands", "list", "--help"],
+        ] {
+            let help = |language| {
+                firecraft_i18n::with_language(language, || match parse(args(line)) {
+                    Err(NotARequest::Help(text)) => text,
+                    other => panic!("{other:?}"),
+                })
+            };
+            let english = help(firecraft_i18n::Language::ENGLISH);
+            let translated = help(pseudo);
+            assert!(english.contains("Usage: firecraft-cli"), "{english}");
+            // The usage line, its placeholders and the program name in it are all translated
+            // text, so none of their English survives in the pseudo-language.
+            for word in ["Usage", "OPTIONS", "COMMAND", "firecraft-cli", "PATH"] {
+                assert!(!translated.contains(word), "{word} in {translated}");
+            }
+        }
     }
 
     #[test]

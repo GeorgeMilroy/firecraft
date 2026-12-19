@@ -391,3 +391,70 @@ fn a_direct_call_of_the_helper_macro_is_reported() {
         "helper.rs:2: __tr! is the helper behind tr! and skips its checks; call tr! instead"
     );
 }
+
+/// A catalog that translates one key, for the tests of `key!`.
+static KEYED: Catalog = Catalog {
+    tag: "pl",
+    name: "Polski",
+    complete: true,
+    reviewed: false,
+    pseudo: false,
+    default_for_language: false,
+    entries: &[Entry {
+        context: "",
+        key: "Show app information",
+        message: Translation::Text("Pokaż informacje o aplikacji"),
+    }],
+};
+
+#[test]
+fn key_literals_count_as_used_keys_by_the_same_path_rules() {
+    covers!("UX-348");
+    let keyed = Language { catalog: &KEYED };
+    // Used through `key!` only: neither unused nor missing from the complete catalog.
+    let source = "const TITLE: Key = key!(\"Show app information\");";
+    assert_eq!(check_sources(&[("meta.rs", source)], &[keyed]), []);
+    // Written through another path, it is another macro, so the catalog entry is unused and the
+    // complete catalog lacks nothing.
+    let other = "const TITLE: Key = other::key!(\"Show app information\");";
+    let shown: Vec<String> = check_sources(&[("meta.rs", other)], &[keyed])
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        shown,
+        ["pl: \"Show app information\" is not used by any tr! call"]
+    );
+
+    let source = "use firecraft_i18n::key as k;\n\
+                  fn f() {\n\
+                      firecraft_i18n::key!(\"A\");\n\
+                      ::firecraft_i18n::key!(\"B\");\n\
+                      crate::key!(\"C\");\n\
+                      key!(\"D\");\n\
+                      key!(concat!(\"E\", \"F\"));\n\
+                  }\n\
+                  macro_rules! titled { ($t:literal) => { key!($t) }; }\n";
+    let (calls, problems) = find_calls("keys.rs", source).expect("valid tokens");
+    assert_eq!(found(&calls), [(3, "A"), (4, "B"), (5, "C"), (6, "D")]);
+    assert!(calls.iter().all(|call| !call.message.is_plural()
+        && call.message.arguments.is_empty()
+        && call.message.context.is_empty()));
+    let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert_eq!(shown.len(), 3, "{shown:#?}");
+    assert!(
+        shown[0].starts_with("keys.rs:1: `key` is imported as `k`"),
+        "{shown:#?}"
+    );
+    assert!(
+        shown[1].starts_with("keys.rs:7: cannot read this tr! call"),
+        "{shown:#?}"
+    );
+    assert_eq!(
+        problems[2],
+        Problem::MacroVariable {
+            file: String::from("keys.rs"),
+            line: 9,
+        }
+    );
+}

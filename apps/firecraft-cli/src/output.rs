@@ -2,26 +2,63 @@
 //!
 //! The workspace denies `println!` and `eprintln!` (output belongs to the log facility), and they
 //! panic when the reader has gone away, as with `firecraft-cli commands list | head -1`. This
-//! module writes to the standard streams directly instead and ignores a closed stream: there is
-//! nobody left to tell. It writes no colour or other terminal codes at all, so nothing changes
-//! when the output is a file or a pipe.
+//! module writes to the standard streams directly instead. A closed pipe is not an error: there
+//! is nobody left to tell. Any other failure to write (a full disk, a closed descriptor) is
+//! remembered, and the CLI then ends with an exit code of its own, so that a script can tell a
+//! truncated output from a complete one. It writes no colour or other terminal codes at all, so
+//! nothing changes when the output is a file or a pipe.
+//!
+//! Text that quotes what the user typed passes through [`printable`] first.
 
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use firecraft_model::{Error, FactValue};
+use firecraft_ports::CrashNote;
 use serde_json::{Map, Value};
+
+/// Set when a write failed for a reason other than a closed pipe.
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+/// What became of one write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// It was written.
+    Done,
+    /// The reader has gone away: nothing more to do.
+    ReaderGone,
+    /// It could not be written.
+    Failed,
+}
+
+/// Writes `text` and a line break to `stream` and flushes it.
+pub fn write_line(mut stream: impl Write, text: &str) -> Written {
+    match writeln!(stream, "{text}").and_then(|()| stream.flush()) {
+        Ok(()) => Written::Done,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Written::ReaderGone,
+        Err(_) => Written::Failed,
+    }
+}
+
+fn record(written: Written) {
+    if written == Written::Failed {
+        FAILED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Whether a write to standard output or standard error has failed.
+pub fn failed() -> bool {
+    FAILED.load(Ordering::SeqCst)
+}
 
 /// Writes `text` and a line break to standard output.
 pub fn out(text: &str) {
-    let mut stdout = io::stdout().lock();
-    let _ = writeln!(stdout, "{text}");
-    let _ = stdout.flush();
+    record(write_line(io::stdout().lock(), text));
 }
 
 /// Writes `text` and a line break to standard error.
 pub fn err(text: &str) {
-    let mut stderr = io::stderr().lock();
-    let _ = writeln!(stderr, "{text}");
+    record(write_line(io::stderr().lock(), text));
 }
 
 /// Writes `value` to standard output as indented JSON.
@@ -32,6 +69,28 @@ pub fn out_json(value: &Value) {
 /// Writes `error` to standard error as JSON (see [`error_json`]).
 pub fn err_error(error: &Error) {
     err(&pretty(&error_json(error)));
+}
+
+/// The longest quotation of user input that a message shows, in characters.
+const QUOTE_LIMIT: usize = 120;
+
+/// `text` with every control character replaced by its `\u{…}` escape and cut to
+/// [`QUOTE_LIMIT`] characters, so that a message quoting what the user typed cannot drive the
+/// terminal or break into several lines.
+pub fn printable(text: &str) -> String {
+    let mut shown = String::new();
+    for (count, character) in text.chars().enumerate() {
+        if count >= QUOTE_LIMIT {
+            shown.push('…');
+            break;
+        }
+        if character.is_control() {
+            shown.push_str(&format!("\\u{{{:x}}}", u32::from(character)));
+        } else {
+            shown.push(character);
+        }
+    }
+    shown
 }
 
 /// An error as JSON: its category, its code and its facts, in order. A fact name can occur more
@@ -48,31 +107,112 @@ pub fn error_json(error: &Error) -> Value {
         .iter()
         .map(|fact| {
             let value = match fact.value {
-                FactValue::Static(text) => Value::from(text),
+                FactValue::Static(text) => Value::from(text.as_str()),
+                FactValue::Declared(name) => Value::from(name.as_str()),
                 FactValue::Unsigned(number) => Value::from(number),
                 FactValue::Signed(number) => Value::from(number),
                 FactValue::Flag(flag) => Value::from(flag),
             };
-            let mut object = Map::new();
-            object.insert(String::from("name"), Value::from(fact.name));
-            object.insert(String::from("value"), value);
-            Value::Object(object)
+            fact_json(fact.name.as_str(), value)
         })
         .collect();
+    wrap(
+        error.category().as_str(),
+        error.code().as_str(),
+        Value::Array(facts),
+    )
+}
+
+/// The note of a crash in the form of an error: category `internal`, code `app.crashed`, and the
+/// facts `version`, `platform` and `location` (`file:line:column`, or null when unknown).
+pub fn crash_json(note: &CrashNote) -> Value {
+    let location = note
+        .location
+        .as_ref()
+        .map_or(Value::Null, |location| Value::from(location.to_string()));
+    let facts = vec![
+        fact_json("version", Value::from(note.version.as_str())),
+        fact_json("platform", Value::from(note.platform.as_str())),
+        fact_json("location", location),
+    ];
+    wrap("internal", "app.crashed", Value::Array(facts))
+}
+
+fn fact_json(name: &str, value: Value) -> Value {
+    let mut object = Map::new();
+    object.insert(String::from("name"), Value::from(name));
+    object.insert(String::from("value"), value);
+    Value::Object(object)
+}
+
+fn wrap(category: &str, code: &str, facts: Value) -> Value {
     let mut inner = Map::new();
-    inner.insert(
-        String::from("category"),
-        Value::from(error.category().as_str()),
-    );
-    inner.insert(String::from("code"), Value::from(error.code().as_str()));
-    inner.insert(String::from("facts"), Value::Array(facts));
+    inner.insert(String::from("category"), Value::from(category));
+    inner.insert(String::from("code"), Value::from(code));
+    inner.insert(String::from("facts"), facts);
     let mut outer = Map::new();
     outer.insert(String::from("error"), Value::Object(inner));
     Value::Object(outer)
 }
 
-fn pretty(value: &Value) -> String {
+/// `value` as indented JSON.
+pub fn pretty(value: &Value) -> String {
     // Serializing a `Value` to a string cannot fail: its keys are strings and the writer is
     // memory. The fallback keeps the program total anyway.
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Write};
+
+    use firecraft_testkit::covers;
+
+    use super::{Written, printable, write_line};
+
+    /// A stream that fails every write with `kind`.
+    struct Broken(io::ErrorKind);
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(self.0))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(self.0))
+        }
+    }
+
+    #[test]
+    fn a_closed_pipe_is_quiet_and_any_other_write_error_is_a_failure() {
+        covers!("ARC-035");
+        let mut buffer = Vec::new();
+        assert_eq!(write_line(&mut buffer, "ok"), Written::Done);
+        assert_eq!(buffer, b"ok\n");
+        assert_eq!(
+            write_line(Broken(io::ErrorKind::BrokenPipe), "x"),
+            Written::ReaderGone
+        );
+        for kind in [
+            io::ErrorKind::StorageFull,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(write_line(Broken(kind), "x"), Written::Failed, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn quoted_input_shows_no_control_character_and_has_a_limit() {
+        covers!("ARC-035");
+        let shown = printable("--x\u{1b}[31mRED\u{1b}]0;title\u{7}\nline2\r\u{9b}");
+        assert_eq!(
+            shown,
+            "--x\\u{1b}[31mRED\\u{1b}]0;title\\u{7}\\u{a}line2\\u{d}\\u{9b}"
+        );
+        assert!(!shown.chars().any(char::is_control));
+        let long = "a".repeat(500);
+        assert_eq!(printable(&long).chars().count(), 121);
+        assert_eq!(printable("plain"), "plain");
+    }
 }

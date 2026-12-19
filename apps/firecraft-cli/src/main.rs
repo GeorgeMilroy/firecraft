@@ -12,50 +12,83 @@
 //! | --- | --- |
 //! | 0 | Success. |
 //! | 1 | The command failed, or the engine refused it: an unknown command ID, parameters that do not fit the command, or the command's own failure. The error is printed to standard error as JSON. |
-//! | 2 | Usage error: the command line is not valid, the `--params` text is not JSON, or the `--params-file` cannot be read. A JSON error is printed for the last two; a sentence for the first. |
-//! | 130 | Cancelled with Ctrl+C. The cancellation error is printed as JSON. |
+//! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8. A JSON error is printed for all but the first; a sentence for the first. |
+//! | 70 | Internal error: the program crashed. One JSON error with code `app.crashed` and the facts `version`, `platform` and `location` is printed; never the crash's own message. |
+//! | 74 | Output error: standard output or standard error could not be written (a full disk, a closed descriptor). A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error. |
+//! | 130 | Cancelled with Ctrl+C. The cancellation error is printed as JSON. A second Ctrl+C ends the process at once with this code. |
 //!
 //! The JSON form of an error is `{"error": {"category", "code", "facts": [{"name", "value"}]}}`
 //! (see `output::error_json`).
+//!
+//! ## No log file
+//!
+//! The CLI writes no log file: a command run from a script leaves nothing in the user's profile.
+//! The engine logs to a ring buffer in memory, which ends with the process; what a user of the
+//! CLI needs to know is in the JSON on standard error.
 
 mod args;
+mod interrupt;
 mod output;
+mod params;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use firecraft_engine::{About, BuildInfo, Engine, Ports, commands, params};
-use firecraft_i18n::tr;
-use firecraft_model::{Category, Error, error_code};
-use firecraft_platform_native::{
-    PLATFORM, RotatingFileSink, RotationPolicy, SystemClock, TokioSpawner, capabilities,
-    log_directory,
-};
-use firecraft_ports::{LogSink, Logger, RingBufferSink};
+use firecraft_engine::{About, BuildInfo, Engine, Ports, Registry, commands};
+use firecraft_i18n::{tr, translate};
+use firecraft_model::{Category, Error, error_code, text};
+use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
+use firecraft_ports::{CrashNote, LogSink, Logger, RingBufferSink, install_crash_hook};
 use serde_json::Value;
 
-use crate::args::{NotARequest, ParamsSource, Request};
+use crate::args::{NotARequest, Request};
 
 /// The exit codes of the table above.
 mod exit {
     pub const FAILED: u8 = 1;
     pub const USAGE: u8 = 2;
+    /// `EX_SOFTWARE` of BSD's `sysexits.h`: an internal software error.
+    pub const INTERNAL: u8 = 70;
+    /// `EX_IOERR` of BSD's `sysexits.h`: an error writing output.
+    pub const OUTPUT: u8 = 74;
     pub const CANCELLED: u8 = 130;
 }
 
 fn main() -> ExitCode {
+    let sink = Arc::new(RingBufferSink::default());
+    install_crash_hook(
+        sink.clone(),
+        Arc::new(SystemClock::new()),
+        text!(env!("CARGO_PKG_VERSION")),
+        PLATFORM,
+        Box::new(|note: &CrashNote| {
+            output::err(&output::pretty(&output::crash_json(note)));
+            std::process::exit(i32::from(exit::INTERNAL));
+        }),
+    );
+    let code = run_main(sink);
+    if output::failed() {
+        ExitCode::from(exit::OUTPUT)
+    } else {
+        ExitCode::from(code)
+    }
+}
+
+fn run_main(sink: Arc<RingBufferSink>) -> u8 {
     let request = match args::parse(std::env::args_os()) {
         Ok(request) => request,
         Err(NotARequest::Help(text)) => {
             output::out(text.trim_end());
-            return ExitCode::SUCCESS;
+            return 0;
         }
         Err(NotARequest::Invalid(text)) => {
             output::err(&text);
-            return ExitCode::from(exit::USAGE);
+            return exit::USAGE;
         }
     };
+    crash_if_asked();
     // One thread is enough: the engine's tasks are I/O-bound, and the CLI runs one command.
+    // Ctrl+C is watched on a thread of its own (see `interrupt`).
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .build()
@@ -66,41 +99,48 @@ fn main() -> ExitCode {
                 Category::Internal,
                 error_code!("cli.runtime_unavailable"),
             ));
-            return ExitCode::from(exit::FAILED);
+            return exit::FAILED;
         }
     };
-    let (sink, file) = open_log();
-    let code = runtime.block_on(run(request, sink));
-    if let Some(file) = file {
-        // The last entries reach the disk before the process ends.
-        file.close();
-    }
-    code
+    runtime.block_on(run(request, sink))
 }
 
-/// The rotating log in the location of LOC-005, or, if it cannot be opened, a ring buffer: the
-/// CLI works without a log rather than failing.
-fn open_log() -> (Arc<dyn LogSink>, Option<Arc<RotatingFileSink>>) {
-    match log_directory().and_then(|dir| RotatingFileSink::open(&dir, RotationPolicy::default())) {
-        Ok(file) => {
-            let file = Arc::new(file);
-            (file.clone(), Some(file))
+/// The test-only way to make the CLI crash, for the end-to-end test of the crash note. It exists
+/// only with the `crash-test` feature, which no default build and no release build turns on, so
+/// the variable means nothing to a program a user runs (ARC-091).
+#[cfg(feature = "crash-test")]
+fn crash_if_asked() {
+    if std::env::var_os("FIRECRAFT_CLI_CRASH_TEST").is_some() {
+        let secret = String::from("ya29.crash-test-secret");
+        #[expect(
+            clippy::panic,
+            reason = "the deliberate crash of the crash-test feature, with data in its message"
+        )]
+        {
+            panic!("crash test with {secret}");
         }
-        Err(_) => (Arc::new(RingBufferSink::default()), None),
     }
 }
 
-async fn run(request: Request, sink: Arc<dyn LogSink>) -> ExitCode {
+#[cfg(not(feature = "crash-test"))]
+const fn crash_if_asked() {}
+
+async fn run(request: Request, sink: Arc<RingBufferSink>) -> u8 {
     let engine = match engine(sink) {
         Ok(engine) => engine,
         Err(error) => {
             output::err_error(&error);
-            return ExitCode::from(exit::FAILED);
+            return exit::FAILED;
         }
     };
     match request {
         Request::List { json: true } => list_json(&engine),
-        Request::List { json: false } => list_table(&engine),
+        Request::List { json: false } => {
+            for line in table_lines(engine.registry()) {
+                output::out(&line);
+            }
+            0
+        }
         Request::Run { id, params } => run_command(&engine, &id, &params).await,
         Request::Version => version(&engine).await,
     }
@@ -121,7 +161,7 @@ fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
     Ok(Engine::new(registry, ports, None))
 }
 
-fn list_json(engine: &Engine) -> ExitCode {
+fn list_json(engine: &Engine) -> u8 {
     let specs = engine
         .registry()
         .specs()
@@ -130,27 +170,26 @@ fn list_json(engine: &Engine) -> ExitCode {
     let mut object = serde_json::Map::new();
     object.insert(String::from("commands"), Value::Array(specs));
     output::out_json(&Value::Object(object));
-    ExitCode::SUCCESS
+    0
 }
 
-fn list_table(engine: &Engine) -> ExitCode {
+/// The table of `commands list`: a header and one row per command, columns padded to line up,
+/// with the title in the current language.
+fn table_lines(registry: &Registry) -> Vec<String> {
     let header = [tr!("Command"), tr!("Effect"), tr!("Runs as"), tr!("Title")];
     let mut rows = vec![header];
-    for spec in engine.registry().specs() {
+    for spec in registry.specs() {
         let meta = spec.meta();
         let effect = if meta.external {
             tr!("{effect}, external", effect = meta.effect.as_str())
         } else {
             String::from(meta.effect.as_str())
         };
-        // The title is the English translation key. The translation layer offers lookup for
-        // literal keys only, so it is shown in English until it offers one for keys known at
-        // run time.
         rows.push([
             String::from(spec.id().as_str()),
             effect,
             String::from(meta.runs_as.as_str()),
-            String::from(meta.title),
+            translate(meta.title),
         ]);
     }
     let mut widths = [0_usize; 4];
@@ -159,70 +198,51 @@ fn list_table(engine: &Engine) -> ExitCode {
             *width = (*width).max(cell.chars().count());
         }
     }
-    for row in &rows {
-        let mut line = String::new();
-        for (index, (cell, width)) in row.iter().zip(widths).enumerate() {
-            if index > 0 {
-                line.push_str("  ");
+    rows.iter()
+        .map(|row| {
+            let mut line = String::new();
+            for (index, (cell, width)) in row.iter().zip(widths).enumerate() {
+                if index > 0 {
+                    line.push_str("  ");
+                }
+                line.push_str(cell);
+                let padding = width.saturating_sub(cell.chars().count());
+                line.extend(std::iter::repeat_n(' ', padding));
             }
-            line.push_str(cell);
-            let padding = width.saturating_sub(cell.chars().count());
-            line.extend(std::iter::repeat_n(' ', padding));
-        }
-        output::out(line.trim_end());
-    }
-    ExitCode::SUCCESS
+            line.trim_end().to_owned()
+        })
+        .collect()
 }
 
-async fn run_command(engine: &Engine, id: &str, source: &ParamsSource) -> ExitCode {
-    let params = match read_params(source) {
+async fn run_command(engine: &Engine, id: &str, source: &args::ParamsSource) -> u8 {
+    let params = match params::read(source) {
         Ok(params) => params,
         Err(error) => {
             output::err_error(&error);
-            return ExitCode::from(exit::USAGE);
+            return exit::USAGE;
         }
     };
-    let invocation = engine.invoke(id, &params);
-    // Ctrl+C cancels the command; the invocation then ends with `Cancelled`.
-    let canceller = invocation.canceller();
-    drop(tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            canceller.cancel();
-        }
-    }));
+    let mut invocation = engine.invoke(id, &params);
+    // The first Ctrl+C cancels the command; the invocation then ends with `Cancelled`. The
+    // second ends the process at once, from the watcher's own thread.
+    interrupt::watch(invocation.canceller());
     match invocation.outcome().await {
         Ok(result) => {
             output::out_json(&result);
-            ExitCode::SUCCESS
+            0
         }
         Err(error) => {
             output::err_error(&error);
             if error.category() == Category::Cancelled {
-                ExitCode::from(exit::CANCELLED)
+                exit::CANCELLED
             } else {
-                ExitCode::from(exit::FAILED)
+                exit::FAILED
             }
         }
     }
 }
 
-fn read_params(source: &ParamsSource) -> Result<Value, Error> {
-    match source {
-        ParamsSource::Empty => Ok(Value::Object(serde_json::Map::new())),
-        ParamsSource::Text(text) => params::parse_json(text),
-        ParamsSource::File(path) => {
-            let text = std::fs::read_to_string(path).map_err(|_| {
-                Error::new(
-                    Category::InvalidInput,
-                    error_code!("cli.params_file.unreadable"),
-                )
-            })?;
-            params::parse_json(&text)
-        }
-    }
-}
-
-async fn version(engine: &Engine) -> ExitCode {
+async fn version(engine: &Engine) -> u8 {
     match engine
         .call::<commands::AppInfo>(commands::AppInfoParams {})
         .outcome()
@@ -236,11 +256,56 @@ async fn version(engine: &Engine) -> ExitCode {
                 date = info.build_date,
                 platform = info.platform
             ));
-            ExitCode::SUCCESS
+            0
         }
         Err(error) => {
             output::err_error(&error);
-            ExitCode::from(exit::FAILED)
+            exit::FAILED
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_engine::{About, BuildInfo, commands};
+    use firecraft_i18n::{language, with_language};
+    use firecraft_platform_native::{PLATFORM, capabilities};
+    use firecraft_testkit::covers;
+
+    use super::table_lines;
+
+    #[test]
+    fn the_table_shows_titles_in_the_current_language() {
+        covers!("PRD-018", "ARC-070");
+        let registry = commands::registry(About {
+            build: BuildInfo::this_build(),
+            platform: PLATFORM,
+            capabilities: capabilities(),
+        })
+        .unwrap();
+        let english = table_lines(&registry);
+        let pseudo = language("en-XA").expect("the `pseudo` feature is on in tests");
+        let translated = with_language(pseudo, || table_lines(&registry));
+        let row = |lines: &[String]| {
+            lines
+                .iter()
+                .find(|line| line.starts_with("app.info"))
+                .cloned()
+                .unwrap()
+        };
+        assert!(
+            row(&english).ends_with("Show app information"),
+            "{english:?}"
+        );
+        assert!(
+            !row(&translated).contains("Show app information"),
+            "{translated:?}"
+        );
+        assert!(row(&translated).ends_with(']'), "{translated:?}");
+        assert_ne!(
+            english.first(),
+            translated.first(),
+            "the header is translated too"
+        );
     }
 }

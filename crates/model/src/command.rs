@@ -240,11 +240,17 @@ impl Effect {
     /// The name used in command metadata and on the command line.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        self.text().as_str()
+    }
+
+    /// The name as [`StaticText`](crate::StaticText), for a log record.
+    #[must_use]
+    pub const fn text(self) -> crate::StaticText {
         match self {
-            Self::Local => "local",
-            Self::Read => "read",
-            Self::Write => "write",
-            Self::Destructive => "destructive",
+            Self::Local => crate::text!("local"),
+            Self::Read => crate::text!("read"),
+            Self::Write => crate::text!("write"),
+            Self::Destructive => crate::text!("destructive"),
         }
     }
 }

@@ -171,13 +171,13 @@ mod tests {
 
     use super::{LogEntry, LogSink, Logger, RingBufferSink};
     use crate::fakes::{FakeClock, FakeLogSink};
-    use firecraft_model::{Level, Record, UtcTime};
+    use firecraft_model::{Level, Record, UtcTime, text};
     use firecraft_testkit::covers;
 
     fn entry(n: u64) -> LogEntry {
         LogEntry {
             time: UtcTime::EPOCH,
-            record: Record::new(Level::Info, "n").with_fact("n", n),
+            record: Record::new(Level::Info, text!("n")).with_fact(text!("n"), n),
         }
     }
 
@@ -204,14 +204,17 @@ mod tests {
 
     #[test]
     fn the_logger_stamps_the_clocks_time_and_filters_by_level() {
-        covers!("ARC-081", "QA-060");
+        covers!("ARC-081");
         let sink = FakeLogSink::new();
         let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_000));
         let logger = Logger::new(Arc::new(sink.clone()), Arc::new(clock.clone()));
-        logger.log(Record::new(Level::Info, "kept"));
-        logger.log(Record::new(Level::Debug, "dropped at the default level"));
+        logger.log(Record::new(Level::Info, text!("kept")));
+        logger.log(Record::new(
+            Level::Debug,
+            text!("dropped at the default level"),
+        ));
         clock.advance(Duration::from_millis(5));
-        logger.log(Record::new(Level::Error, "kept too"));
+        logger.log(Record::new(Level::Error, text!("kept too")));
         let entries = sink.entries();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].time, UtcTime::from_millis_since_epoch(1_000));
@@ -223,7 +226,7 @@ mod tests {
 
         let verbose = logger.with_max_level(Level::Debug);
         assert!(verbose.enabled(Level::Debug));
-        verbose.log(Record::new(Level::Debug, "now kept"));
+        verbose.log(Record::new(Level::Debug, text!("now kept")));
         assert_eq!(sink.records().len(), 3);
         assert!(format!("{verbose:?}").contains("Debug"));
     }

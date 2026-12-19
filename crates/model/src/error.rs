@@ -4,13 +4,21 @@
 //! [`ErrorCode`], and a list of [`Fact`]s for diagnostics. It deliberately carries no sentence: the
 //! `ui` layer turns the code and the facts into a translated message and a next step (ARC-050).
 //!
-//! The facts can hold only compile-time text, numbers and flags. No runtime string can enter an
-//! error, so an error can never carry a credential, a token, a header value, a document value or
-//! an identifier read at run time (SEC-040, SEC-041). Callers that need to say *which* value was
-//! wrong use a static name for it ("`field`": "`bucket_name`") and leave the value out.
+//! The code, the fact names and textual fact values are [`StaticText`]: text written in the
+//! source, which no value produced at run time can become (see [`crate::literal`]). So an error
+//! can never carry a credential, a token, a header value, a document value or an identifier read
+//! at run time (SEC-040, SEC-041). Callers that need to say *which* value was wrong use a static
+//! name for it ("`field`": "`bucket_name`") and leave the value out.
+//!
+//! The one other kind of text a fact can hold is a [`DeclaredName`]: the name a Rust type declares
+//! for one of its fields or variants, which the parameter deserializer of the engine reports as
+//! the path to a value that does not fit. Its constructor is banned by the lint configuration
+//! everywhere else, and it accepts only the shape of such a name.
 
 use std::error::Error as StdError;
 use std::fmt;
+
+use crate::literal::{Escaped, Literal, StaticText};
 
 /// The category of an error: what kind of failure it is, which decides whether it may be retried
 /// automatically and what the user is told (the table of spec 002, section 9).
@@ -74,17 +82,23 @@ impl Category {
     /// The category's stable name in lower case, for logs and diagnostics.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        self.text().as_str()
+    }
+
+    /// The category's stable name as [`StaticText`], for a fact.
+    #[must_use]
+    pub const fn text(self) -> StaticText {
         match self {
-            Self::Auth => "auth",
-            Self::Permission => "permission",
-            Self::NotFound => "not_found",
-            Self::Conflict => "conflict",
-            Self::Quota => "quota",
-            Self::Network => "network",
-            Self::InvalidInput => "invalid_input",
-            Self::Unsupported => "unsupported",
-            Self::Cancelled => "cancelled",
-            Self::Internal => "internal",
+            Self::Auth => crate::text!("auth"),
+            Self::Permission => crate::text!("permission"),
+            Self::NotFound => crate::text!("not_found"),
+            Self::Conflict => crate::text!("conflict"),
+            Self::Quota => crate::text!("quota"),
+            Self::Network => crate::text!("network"),
+            Self::InvalidInput => crate::text!("invalid_input"),
+            Self::Unsupported => crate::text!("unsupported"),
+            Self::Cancelled => crate::text!("cancelled"),
+            Self::Internal => crate::text!("internal"),
         }
     }
 }
@@ -116,20 +130,33 @@ pub enum Retry {
 /// lower-case ASCII letter and continues with lower-case letters, digits and single underscores.
 /// Create one with [`error_code!`](crate::error_code), which checks the shape while compiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ErrorCode(&'static str);
+pub struct ErrorCode(StaticText);
 
 impl ErrorCode {
-    /// Wraps `code` without checking it. Use [`error_code!`](crate::error_code) instead, which
-    /// checks the shape at compile time; this exists so that the macro can build a constant.
-    #[doc(hidden)]
+    /// The code [`Literal::TEXT`] of `L` names. Like [`StaticText::new`] it takes no value, so
+    /// only compile-time text can be a code, and a malformed one fails to compile.
+    /// [`error_code!`](crate::error_code) is the usual way to call it.
     #[must_use]
-    pub const fn from_checked_literal(code: &'static str) -> Self {
-        Self(code)
+    pub const fn new<L: Literal>() -> Self {
+        const {
+            assert!(
+                Self::is_well_formed(L::TEXT),
+                "not an error code: two to four dot-separated segments of lower-case letters, \
+                 digits and single underscores"
+            );
+        }
+        Self(StaticText::new::<L>())
     }
 
     /// The code as text.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        self.0.as_str()
+    }
+
+    /// The code as [`StaticText`].
+    #[must_use]
+    pub const fn text(self) -> StaticText {
         self.0
     }
 
@@ -172,7 +199,7 @@ impl ErrorCode {
 
 impl fmt::Display for ErrorCode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.0)
+        f.write_str(self.0.as_str())
     }
 }
 
@@ -191,18 +218,72 @@ impl fmt::Display for ErrorCode {
 ///
 /// let bad = error_code!("Not A Code");
 /// ```
+///
+/// It builds the code the way [`text!`](crate::text) builds text, so run-time text cannot become
+/// a code either:
+///
+/// ```compile_fail
+/// use firecraft_model::error_code;
+///
+/// let code = String::from("a.b");
+/// let _ = error_code!(code.as_str());
+/// ```
 #[macro_export]
 macro_rules! error_code {
     ($code:literal) => {{
-        const CODE: $crate::ErrorCode = {
-            assert!(
-                $crate::ErrorCode::is_well_formed($code),
-                concat!("error_code!: not an error code: ", $code),
-            );
-            $crate::ErrorCode::from_checked_literal($code)
-        };
+        struct Code;
+        impl $crate::Literal for Code {
+            const TEXT: &'static str = {
+                assert!(
+                    $crate::ErrorCode::is_well_formed($code),
+                    concat!("error_code!: not an error code: ", $code),
+                );
+                $code
+            };
+        }
+        const CODE: $crate::ErrorCode = $crate::ErrorCode::new::<Code>();
         CODE
     }};
+}
+
+/// The name a Rust type declares for one of its fields or variants, as serde hands it to a
+/// deserializer: the one text in a fact that is not a [`StaticText`].
+///
+/// Serde passes such names as `&'static str`, which the type system cannot tell from run-time
+/// text made static, so this type is fenced twice: [`DeclaredName::new`] is on the
+/// `disallowed-methods` list of `clippy.toml`, with one allowance in the engine's parameter
+/// deserializer; and it accepts only the shape of a declared name (1 to 64 ASCII letters, digits,
+/// `_` and `-`), so that no path, address, URL, dotted token or text with spaces gets through.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DeclaredName(&'static str);
+
+impl DeclaredName {
+    /// The longest name accepted.
+    pub const MAX_LEN: usize = 64;
+
+    /// `name`, if it has the shape of a declared name. Only the engine's parameter deserializer
+    /// may call this (see the type's documentation).
+    #[must_use]
+    pub fn new(name: &'static str) -> Option<Self> {
+        let shaped = !name.is_empty()
+            && name.len() <= Self::MAX_LEN
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        shaped.then_some(Self(name))
+    }
+
+    /// The name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+impl fmt::Debug for DeclaredName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.0, f)
+    }
 }
 
 /// The value of one diagnostic fact. There is deliberately no variant for text known only at run
@@ -210,7 +291,9 @@ macro_rules! error_code {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FactValue {
     /// Text fixed at compile time, such as the name of a rule or a field.
-    Static(&'static str),
+    Static(StaticText),
+    /// The declared name of a field or variant (see [`DeclaredName`]).
+    Declared(DeclaredName),
     /// An unsigned number, such as an HTTP status, a size or a count.
     Unsigned(u64),
     /// A signed number.
@@ -222,7 +305,8 @@ pub enum FactValue {
 impl fmt::Display for FactValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Static(text) => f.write_str(text),
+            Self::Static(text) => write!(f, "{}", Escaped(text.as_str())),
+            Self::Declared(name) => write!(f, "{}", Escaped(name.as_str())),
             Self::Unsigned(number) => write!(f, "{number}"),
             Self::Signed(number) => write!(f, "{number}"),
             Self::Flag(flag) => write!(f, "{flag}"),
@@ -230,9 +314,27 @@ impl fmt::Display for FactValue {
     }
 }
 
-impl From<&'static str> for FactValue {
-    fn from(value: &'static str) -> Self {
+impl FactValue {
+    /// The text of a textual value, `None` for a number or a flag.
+    #[must_use]
+    pub const fn as_text(&self) -> Option<&'static str> {
+        match self {
+            Self::Static(text) => Some(text.as_str()),
+            Self::Declared(name) => Some(name.as_str()),
+            Self::Unsigned(_) | Self::Signed(_) | Self::Flag(_) => None,
+        }
+    }
+}
+
+impl From<StaticText> for FactValue {
+    fn from(value: StaticText) -> Self {
         Self::Static(value)
+    }
+}
+
+impl From<DeclaredName> for FactValue {
+    fn from(value: DeclaredName) -> Self {
+        Self::Declared(value)
     }
 }
 
@@ -276,7 +378,7 @@ impl From<bool> for FactValue {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Fact {
     /// The fact's name, fixed at compile time.
-    pub name: &'static str,
+    pub name: StaticText,
     /// Its value.
     pub value: FactValue,
 }
@@ -306,7 +408,7 @@ impl Error {
 
     /// Adds a diagnostic fact. Facts keep the order in which they were added.
     #[must_use]
-    pub fn with_fact(mut self, name: &'static str, value: impl Into<FactValue>) -> Self {
+    pub fn with_fact(mut self, name: StaticText, value: impl Into<FactValue>) -> Self {
         self.facts.push(Fact {
             name,
             value: value.into(),
@@ -352,7 +454,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.category, self.code)?;
         for fact in &self.facts {
-            write!(f, " {}={}", fact.name, fact.value)?;
+            write!(f, " {}={}", Escaped(fact.name.as_str()), fact.value)?;
         }
         Ok(())
     }
@@ -362,7 +464,8 @@ impl StdError for Error {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Category, Error, ErrorCode, FactValue, Retry};
+    use super::{Category, DeclaredName, Error, ErrorCode, FactValue, Retry};
+    use crate::text;
 
     #[test]
     fn retry_follows_the_table() {
@@ -442,9 +545,9 @@ mod tests {
     fn display_shows_category_code_and_facts_only() {
         firecraft_testkit::covers!("SEC-040");
         let error = Error::new(Category::Network, crate::error_code!("network.timeout"))
-            .with_fact("phase", "connect")
-            .with_fact("status", 503_u16)
-            .with_fact("idempotent", true);
+            .with_fact(text!("phase"), text!("connect"))
+            .with_fact(text!("status"), 503_u16)
+            .with_fact(text!("idempotent"), true);
         assert_eq!(
             error.to_string(),
             "network: network.timeout phase=connect status=503 idempotent=true"
@@ -452,5 +555,37 @@ mod tests {
         assert_eq!(error.fact("status"), Some(FactValue::Unsigned(503)));
         assert_eq!(error.fact("missing"), None);
         assert_eq!(error.facts().len(), 3);
+        assert_eq!(error.code().text(), "network.timeout");
+    }
+
+    #[test]
+    fn a_fact_with_a_line_break_stays_on_one_line() {
+        firecraft_testkit::covers!("SEC-040");
+        let error = Error::new(Category::Internal, crate::error_code!("a.b"))
+            .with_fact(text!("note"), text!("one\ntwo"));
+        assert_eq!(error.to_string(), "internal: a.b note=one\\ntwo");
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test checks the one constructor the ban fences in"
+    )]
+    fn a_declared_name_has_the_shape_of_a_name_only() {
+        firecraft_testkit::covers!("SEC-040");
+        for name in ["to", "page_size", "pageSize", "kebab-case", "a1"] {
+            assert_eq!(
+                DeclaredName::new(name).map(DeclaredName::as_str),
+                Some(name)
+            );
+        }
+        let long: &'static str =
+            "a234567890123456789012345678901234567890123456789012345678901234x";
+        for name in ["", "a.b", "a b", "a@b", "a/b", "é", "a\n", long] {
+            assert!(DeclaredName::new(name).is_none(), "{name:?}");
+        }
+        let value = FactValue::from(DeclaredName::new("to").unwrap());
+        assert_eq!(value.as_text(), Some("to"));
+        assert_eq!(FactValue::Unsigned(1).as_text(), None);
     }
 }

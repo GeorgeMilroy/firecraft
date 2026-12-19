@@ -22,9 +22,15 @@ allow-print-in-tests = true
 # `reqwest` feature that is off (`blocking`, `cookies`, `native-tls`, `http3`); they take effect
 # wherever the method exists.
 #
-# L4 of the WP3 security review: `leak` turns text made at run time into `&'static str`, the only
-# text that error codes, error facts and log records accept, so it would let a secret or a data
-# value through the types that are meant to keep them out.
+# L4 of the WP3 security review: `leak` turns text made at run time into `&'static str`. Error
+# codes, error facts and log records now take `StaticText`, which only compile-time text can
+# build, so these bans are a second fence: `&'static str` still reaches other places that assume
+# it is source text, such as serde's field names.
+#
+# M3 of the WP4 security review: `DeclaredName::new` is the one constructor of fact text that
+# takes a value. Only the engine's parameter deserializer may call it, with a local `#[expect]`,
+# to name a field or variant by the name its type declares. `allow-invalid` because crates that
+# do not depend on `firecraft-model` cannot resolve the path.
 disallowed-methods = [
   # Clients built outside the adapter have no egress policy and read proxy variables.
   { path = "reqwest::Client::new", reason = "ARC-021: requests go through the HttpClient port; this client has no egress policy and reads proxy variables" },
@@ -100,4 +106,7 @@ disallowed-methods = [
   { path = "std::boxed::Box::leak", reason = "SEC-040: a leaked string is &'static str, which error codes, facts and log records accept" },
   { path = "std::string::String::leak", reason = "SEC-040: a leaked string is &'static str, which error codes, facts and log records accept" },
   { path = "std::vec::Vec::leak", reason = "SEC-040: a leaked buffer is 'static, which error facts and log records accept" },
+  { path = "std::ffi::OsString::leak", reason = "SEC-040: a leaked OS string is run-time text that passes for 'static source text" },
+  { path = "std::path::PathBuf::leak", reason = "SEC-040: a leaked path is run-time text that passes for 'static source text" },
+  { path = "firecraft_model::error::DeclaredName::new", reason = "SEC-040: only the engine's parameter deserializer names a field by its declared name", allow-invalid = true },
 ]

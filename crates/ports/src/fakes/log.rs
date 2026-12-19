@@ -51,7 +51,7 @@ impl LogSink for FakeLogSink {
 mod tests {
     use super::FakeLogSink;
     use crate::log::{LogEntry, LogSink};
-    use firecraft_model::{Level, Record, UtcTime};
+    use firecraft_model::{Level, Record, UtcTime, text};
     use firecraft_testkit::covers;
 
     #[test]
@@ -59,7 +59,7 @@ mod tests {
         covers!("ARC-020");
         let sink = FakeLogSink::new();
         let shared = sink.clone();
-        for message in ["a", "b"] {
+        for message in [text!("a"), text!("b")] {
             shared.write(LogEntry {
                 time: UtcTime::EPOCH,
                 record: Record::new(Level::Info, message),

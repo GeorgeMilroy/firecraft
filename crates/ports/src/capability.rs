@@ -107,9 +107,15 @@ impl PlatformKind {
     /// The kind's name in lower case.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
+        self.text().as_str()
+    }
+
+    /// The kind's name as [`StaticText`](firecraft_model::StaticText), for a log record.
+    #[must_use]
+    pub const fn text(self) -> firecraft_model::StaticText {
         match self {
-            Self::Desktop => "desktop",
-            Self::Web => "web",
+            Self::Desktop => firecraft_model::text!("desktop"),
+            Self::Web => firecraft_model::text!("web"),
         }
     }
 }

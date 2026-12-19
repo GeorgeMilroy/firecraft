@@ -19,6 +19,7 @@
 //! feature, which other crates enable as a dev-dependency only (ARC-091).
 
 pub mod capability;
+pub mod crash;
 pub mod egress;
 pub mod files;
 pub mod http;
@@ -32,6 +33,7 @@ pub mod system;
 pub mod fakes;
 
 pub use capability::{Capability, CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
+pub use crash::{AfterCrash, CrashNote, install_crash_hook};
 pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
 pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};

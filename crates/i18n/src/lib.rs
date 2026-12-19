@@ -140,6 +140,12 @@
 //! # }
 //! ```
 //!
+//! ## Keys translated later
+//!
+//! Text written in one place and shown in another, such as a command's title, is a [`Key`] made
+//! with [`key!`] from a literal and turned into the current language with [`translate`], with the
+//! same fallback as `tr!` (see the [`key`] module).
+//!
 //! ## The current language
 //!
 //! [`set_language`] changes it for the whole program at once (UX-347); [`resolve`] finds
@@ -155,18 +161,20 @@
 //!
 //! ## The catalog checker
 //!
-//! With the `checker` feature, the module `checker` finds every `tr!` call in Rust sources and
-//! checks the catalogs against them (UX-348).
+//! With the `checker` feature, the module `checker` finds every `tr!` call and every `key!`
+//! literal in Rust sources and checks the catalogs against them (UX-348).
 
 mod catalog;
 #[cfg(any(test, feature = "checker"))]
 pub mod checker;
+pub mod key;
 mod language;
 mod placeholder;
 mod plural;
 #[cfg(feature = "pseudo")]
 mod pseudo;
 
+pub use key::{Key, KeyText, translate};
 pub use language::with_language;
 pub use language::{Language, current_language, language, languages, resolve, set_language};
 pub use plural::{Category, Count};

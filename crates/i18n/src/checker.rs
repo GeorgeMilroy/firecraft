@@ -1,5 +1,5 @@
-//! The catalog checker (UX-348): finds every `tr!` call in Rust sources and checks catalogs
-//! against them.
+//! The catalog checker (UX-348): finds every `tr!` call and every `key!` literal in Rust sources
+//! and checks catalogs against them.
 //!
 //! It reports, per language:
 //!
@@ -26,6 +26,11 @@
 //! inside this crate, `crate::tr!`. A `tr!` reached through any other path is another macro and
 //! is not counted. `tr!` in documentation comments is example text, not a call, and is not
 //! counted either.
+//!
+//! A `key!` literal counts as a text message without arguments, used where it is written, by the
+//! same path rules (`key!`, `firecraft_i18n::key!`, `::firecraft_i18n::key!`, `crate::key!`).
+//! The same problems are reported for it: a `$` variable in a `macro_rules!` body, an argument
+//! that is not one string literal, and `key` imported under another name.
 //!
 //! The checker is available to other crates' tests through the `checker` feature; the crate's
 //! own tests run it over the crate's sources and catalogs. It parses sources with `syn`, so that
@@ -415,6 +420,22 @@ impl Parse for Message {
     }
 }
 
+/// Reads the argument of a `key!` call, one string literal, as a text message without
+/// arguments.
+///
+/// # Errors
+///
+/// When the tokens are not one string literal.
+pub fn parse_key(tokens: TokenStream) -> syn::Result<Message> {
+    let key = syn::parse2::<LitStr>(tokens)?.value();
+    Ok(Message {
+        context: String::new(),
+        key,
+        one: None,
+        arguments: Vec::new(),
+    })
+}
+
 /// `label: "text",` at the start of `input`, if it is there.
 fn labelled(input: ParseStream<'_>, label: &str) -> syn::Result<Option<String>> {
     let fork = input.fork();
@@ -503,14 +524,20 @@ impl Found<'_> {
             }
             return;
         }
-        if name != "tr" || !names_this_crate(&path.segments, path.leading_colons) {
+        let is_key = name == "key";
+        if (name != "tr" && !is_key) || !names_this_crate(&path.segments, path.leading_colons) {
             return;
         }
         if has_dollar(arguments.clone()) {
             self.problems.push(Problem::MacroVariable { file, line });
             return;
         }
-        match parse_call(arguments) {
+        let parsed = if is_key {
+            parse_key(arguments)
+        } else {
+            parse_call(arguments)
+        };
+        match parsed {
             Ok(message) => self.calls.push(Call {
                 file,
                 line,
@@ -540,7 +567,7 @@ impl Found<'_> {
                 TokenTree::Ident(alias),
             ] = window
                 && keyword == "as"
-                && (item == "tr" || item == CRATE)
+                && (item == "tr" || item == "key" || item == CRATE)
                 && alias != item
             {
                 self.problems.push(Problem::RenamedImport {

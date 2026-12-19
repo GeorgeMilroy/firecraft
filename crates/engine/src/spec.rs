@@ -1,7 +1,8 @@
 //! The description of a command (spec 002, section 6): what the registry lists, the CLI prints
 //! with `commands list`, and the interface and the safety policy read.
 
-use firecraft_model::{CommandId, Confirm, Effect, RunsAs, Scope, Undo};
+use firecraft_i18n::Key;
+use firecraft_model::{CommandId, Confirm, Effect, RunsAs, Scope, StaticText, Undo};
 use serde_json::{Map, Value};
 
 /// What a command declares about itself in its source. Everything here is fixed at compile time;
@@ -14,13 +15,15 @@ use serde_json::{Map, Value};
 /// so it will be a method of [`Command`](crate::Command) with a default that predicts nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandMeta {
-    /// The command ID, in the form of ARC-031. The registry refuses a malformed one.
-    pub id: &'static str,
-    /// A short title in English, used as the translation key (ARC-070). The engine does not
-    /// translate: the interface and the CLI do.
-    pub title: &'static str,
-    /// One sentence in English saying what the command does, used as the translation key.
-    pub summary: &'static str,
+    /// The command ID, in the form of ARC-031. The registry refuses a malformed one. Static
+    /// text, so that the engine can log it (ARC-081).
+    pub id: StaticText,
+    /// A short title in English, a translation key made with `firecraft_i18n::key!` (ARC-070).
+    /// The engine does not translate: the interface and the CLI do, with
+    /// `firecraft_i18n::translate`.
+    pub title: Key,
+    /// One sentence in English saying what the command does, a translation key as well.
+    pub summary: Key,
     /// The strongest effect any invocation can have.
     pub effect: Effect,
     /// Whether it may also send data to a host that is not a Google API (the `external` mark).
@@ -85,14 +88,15 @@ impl CommandSpec {
     }
 
     /// The description as JSON, as `firecraft-cli commands list --json` prints it (ARC-035):
-    /// the words of spec 002, section 6, with the two schemas under `params` and `result`.
+    /// the words of spec 002, section 6, with the two schemas under `params` and `result`. The
+    /// title and summary are the English keys, so that the JSON is the same in every language.
     #[must_use]
     pub fn to_json(&self) -> Value {
         let meta = &self.meta;
         let mut object = Map::new();
         object.insert(String::from("id"), Value::from(self.id.as_str()));
-        object.insert(String::from("title"), Value::from(meta.title));
-        object.insert(String::from("summary"), Value::from(meta.summary));
+        object.insert(String::from("title"), Value::from(meta.title.english()));
+        object.insert(String::from("summary"), Value::from(meta.summary.english()));
         object.insert(String::from("effect"), Value::from(meta.effect.as_str()));
         object.insert(String::from("external"), Value::from(meta.external));
         object.insert(String::from("scope"), Value::from(meta.scope.as_str()));

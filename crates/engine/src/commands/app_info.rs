@@ -1,7 +1,8 @@
 //! `app.info`: the version, commit and build date, the platform, and what the adapters can do
 //! (ARC-083, ARC-022).
 
-use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, Undo};
+use firecraft_i18n::key;
+use firecraft_model::{Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::{BoxFuture, Support};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -87,10 +88,12 @@ impl Command for AppInfo {
     type Output = AppInfoOutput;
 
     const META: CommandMeta = CommandMeta {
-        id: "app.info",
-        title: "Show app information",
-        summary: "Shows the version, commit and build date of this program, the platform it runs \
-                  on, and what that platform can do.",
+        id: text!("app.info"),
+        title: key!("Show app information"),
+        summary: key!(
+            "Shows the version, commit and build date of this program, the platform it runs on, \
+             and what that platform can do."
+        ),
         effect: Effect::Local,
         external: false,
         scope: Scope::App,

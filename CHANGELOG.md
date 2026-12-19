@@ -42,3 +42,8 @@ All notable changes to FireCraft are recorded here. The format follows
   between a Google host and the local machine.
 - Independent security reviews of the network code and of the workflows, with their findings
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
+- Log messages, fact names and error codes can be built only from text written in the source
+  code, so a value met at run time cannot reach a log through them. A crash writes a note with
+  the version, the platform and a source location, and never the error's message.
+- The CLI writes no log file, limits the size of its parameters, refuses a key given twice and
+  strips control characters from text it prints back.

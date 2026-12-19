@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::invocation::{Emitter, Progress};
+use crate::invocation::{Emitter, PartialResult, Progress};
 use crate::spec::CommandMeta;
 
 /// A command: a type with typed parameters and output and an asynchronous `run`.
@@ -25,7 +25,8 @@ use crate::spec::CommandMeta;
 /// be stopped, and so that the browser can render meanwhile (ARC-042).
 pub trait Command: MaybeSend + MaybeSync + 'static {
     /// The parameters. Usually a struct with `#[serde(deny_unknown_fields)]`, so that a
-    /// misspelt parameter is refused instead of ignored.
+    /// misspelt parameter is refused instead of ignored. Without `#[serde(alias)]`, which the
+    /// generated schema would not show.
     type Params: DeserializeOwned + JsonSchema + MaybeSend + 'static;
     /// The result.
     type Output: Serialize + JsonSchema + MaybeSend + 'static;
@@ -78,28 +79,36 @@ impl Context {
         &self.ports
     }
 
-    /// Reports progress, which the caller receives as [`Event::Progress`](crate::Event).
+    /// Reports progress, which the caller receives as [`Event::Progress`](crate::Event). Never
+    /// waits: an unread progress value is replaced by the newer one. Ignored once the invocation
+    /// is cancelled or has ended.
     pub fn progress(&self, progress: Progress) {
         self.events.progress(progress);
     }
 
     /// Reports a partial result, which the caller receives as
     /// [`Event::PartialResult`](crate::Event), for example a page of documents while the query
-    /// continues (ARC-036).
+    /// continues (ARC-036). The value is turned into JSON at once; the future then waits until
+    /// the invocation's queue has room ([`PARTIAL_RESULTS_CAPACITY`](crate::PARTIAL_RESULTS_CAPACITY)
+    /// unread results), so a slow consumer slows the command down instead of filling memory.
     ///
     /// # Errors
     ///
     /// `Internal` with code `command.partial.not_serializable` if `value` cannot be turned into
-    /// JSON.
-    pub fn partial_result<T: Serialize>(&self, value: &T) -> Result<(), Error> {
-        let value = serde_json::to_value(value).map_err(|_| {
-            Error::new(
+    /// JSON, and `Cancelled` with code [`CANCELLED`](crate::CANCELLED) once the invocation is
+    /// cancelled. When the handle has been dropped, the value is discarded and the future
+    /// resolves at once with `Ok`, since nobody can read it.
+    pub fn partial_result<T: Serialize + ?Sized>(&self, value: &T) -> PartialResult {
+        let value = serde_json::to_value(value).map(Some).map_err(|_| {
+            Some(Error::new(
                 Category::Internal,
                 error_code!("command.partial.not_serializable"),
-            )
-        })?;
-        self.events.partial(value);
-        Ok(())
+            ))
+        });
+        PartialResult {
+            events: Arc::clone(&self.events),
+            value,
+        }
     }
 
     /// Whether the caller has asked to stop. A command rarely needs this: cancellation drops its

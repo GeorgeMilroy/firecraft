@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use firecraft_model::{Category, Error, Level, Record, error_code};
+use firecraft_model::{Category, Error, Level, Record, error_code, text};
 use firecraft_ports::{BoxFuture, MaybeSend, shared};
 use serde_json::Value;
 
@@ -29,8 +29,9 @@ struct Inner {
 
 impl Engine {
     /// An engine that runs the commands of `registry` with `ports`. `notify`, when given, is
-    /// called whenever any invocation has a new event, so that the interface repaints on demand
-    /// and never while idle (ARC-043).
+    /// called when an invocation has events to read after having none, and when it ends, so that
+    /// the interface repaints on demand and never while idle (ARC-043); see [`Notify`] for when
+    /// it runs and what it may do.
     #[must_use]
     pub fn new(registry: Registry, ports: Ports, notify: Option<Arc<dyn Notify>>) -> Self {
         Self {
@@ -55,6 +56,10 @@ impl Engine {
     /// event, [`Event::Failed`]: `NotFound` with code [`NOT_FOUND`] for an unknown ID, and
     /// `InvalidInput` with code `command.params.invalid` and the path of the offending field for
     /// parameters that do not fit (see [`params`](crate::params)).
+    ///
+    /// The engine's [`Notify`] may run before this returns: a refusal queues its event, and
+    /// notifies, on the caller's thread inside this call. The events of a running command notify
+    /// from the spawner's thread. See [`Notify`] for what the callback may do.
     #[must_use]
     pub fn invoke(&self, id: &str, params: &Value) -> Invocation<Value> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
@@ -72,14 +77,15 @@ impl Engine {
     }
 
     /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
-    /// Behaves as [`Engine::invoke`] does, without going through JSON.
+    /// Behaves as [`Engine::invoke`] does, without going through JSON, and may likewise call
+    /// [`Notify`] before it returns.
     #[must_use]
     pub fn call<C: Command>(&self, params: C::Params) -> Invocation<C::Output> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let command = self
             .inner
             .registry
-            .get(C::META.id)
+            .get(C::META.id.as_str())
             .and_then(|entry| entry.as_any().downcast_ref::<Entry<C>>())
             .map(|entry| Arc::clone(&entry.command));
         let Some(command) = command else {
@@ -120,22 +126,22 @@ impl Engine {
             // The task was dropped unrun, which has already ended the invocation with
             // `command.abandoned`; the spawner's reason is logged beside it.
             ports.logger.log(
-                Record::new(Level::Error, "command could not be spawned")
+                Record::new(Level::Error, text!("command could not be spawned"))
                     .with_command(meta.id)
                     .with_code(error.code())
-                    .with_fact("category", error.category().as_str()),
+                    .with_fact(text!("category"), error.category().text()),
             );
         }
     }
 
     fn refuse<T>(&self, channel: &Channel<T>, meta: Option<&CommandMeta>, error: Error) {
-        let mut record = Record::new(Level::Warn, "command refused")
+        let mut record = Record::new(Level::Warn, text!("command refused"))
             .with_code(error.code())
-            .with_fact("category", error.category().as_str());
+            .with_fact(text!("category"), error.category().text());
         if let Some(meta) = meta {
             record = record
                 .with_command(meta.id)
-                .with_fact("effect", meta.effect.as_str());
+                .with_fact(text!("effect"), meta.effect.text());
         }
         self.inner.ports.logger.log(record);
         channel.push(Event::Failed(error));

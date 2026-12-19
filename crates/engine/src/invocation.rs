@@ -18,26 +18,64 @@
 //!   further step of it runs. A command that finishes before it notices the cancellation ends
 //!   with `Finished` or `Failed` instead.
 //! - If the task is dropped without finishing (the runtime shuts down), the invocation ends with
-//!   `Failed`, category `Internal`, code `command.abandoned`, so a caller never waits forever.
+//!   `Failed`, category `Internal`, code `command.abandoned`, so a caller never waits forever. If
+//!   the command panics, it ends with `Failed`, category `Internal`, code `command.panicked`, and
+//!   the crash note of SEC-043 is written by the hook the composition root installed.
+//!
+//! # One consumer, and a bounded queue
+//!
+//! An invocation has exactly one consumer of its events: [`Invocation::try_next`],
+//! [`Invocation::next`] and [`Invocation::outcome`] take `&mut self`, so two parts of a program
+//! cannot both wait for the next event and leave one waiting forever. Cancelling is open to
+//! anyone, through the cheap, cloneable [`Canceller`].
+//!
+//! The queue between the command and its consumer never grows without bound, whoever is slow:
+//!
+//! - progress is a state, not a history: the queue holds at most one unread [`Progress`], the
+//!   latest, which replaces an older unread one and moves behind everything queued before it;
+//! - partial results are data and are never dropped: the queue holds at most
+//!   [`PARTIAL_RESULTS_CAPACITY`] unread ones, and [`Context::partial_result`](crate::Context)
+//!   waits for room. It stops waiting when the invocation is cancelled (it then fails with
+//!   [`CANCELLED`]) or when the handle has been dropped (the value is then discarded, since
+//!   nobody can read it);
+//! - `Started` and the terminal event are one each.
+//!
+//! The [`Notify`] of the engine is called when the queue goes from empty to not empty and when
+//! the terminal event is queued, not once per event: a consumer that has been told there is
+//! something to read drains the queue before it is told again.
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context as TaskContext, Poll, Waker};
 
-use firecraft_model::{Category, Effect, Error, Level, MonotonicTime, Record, error_code};
+use firecraft_model::{
+    Category, Effect, Error, ErrorCode, Level, MonotonicTime, Record, StaticText, error_code, text,
+};
 use firecraft_ports::{BoxFuture, Clock, Logger, MaybeSend, MaybeSync};
 use serde_json::Value;
 
-/// Something the engine calls whenever an event becomes available, so that the interface can
-/// repaint then, and only then (ARC-043). Any `Fn()` that may be shared is one.
+/// Something the engine calls when an invocation has events to read after having none, and when
+/// its terminal event arrives, so that the interface can repaint then, and only then (ARC-043).
+/// Any `Fn()` that may be shared is one.
 ///
-/// It is called on whichever thread produced the event, while no lock is held. It must return
-/// quickly; asking the interface to repaint is the intended use.
+/// # When it runs, and what it may do
+///
+/// - It runs on the thread that queued the event: a thread of the `Spawner` port for the events
+///   of a running command, and the caller's own thread for a refusal (an unknown command,
+///   parameters that do not fit, a spawner that refuses the task). A refusal calls it **inside**
+///   [`Engine::invoke`](crate::Engine::invoke) or [`Engine::call`](crate::Engine::call), before
+///   they return the handle.
+/// - The engine holds none of its locks while calling it, so it may call any method of the
+///   engine or of an invocation, `invoke` and `try_next` included.
+/// - It must return quickly and must not block: asking the interface to repaint is the intended
+///   use. In particular it must not take a lock that the caller of `invoke` might hold around
+///   that call, since a refusal would then wait for itself.
 pub trait Notify: MaybeSend + MaybeSync {
-    /// An event is waiting.
+    /// Events are waiting.
     fn notify(&self);
 }
 
@@ -81,24 +119,48 @@ impl<T> Event<T> {
     }
 }
 
-/// The code of the error that [`Invocation::outcome`] returns for a cancelled invocation.
-pub const CANCELLED: firecraft_model::ErrorCode = error_code!("command.cancelled");
+/// The code of the error that [`Invocation::outcome`] returns for a cancelled invocation, and that
+/// [`Context::partial_result`](crate::Context::partial_result) returns once the invocation is
+/// cancelled.
+pub const CANCELLED: ErrorCode = error_code!("command.cancelled");
+
+/// The code of the error that ends an invocation whose command panicked.
+pub const PANICKED: ErrorCode = error_code!("command.panicked");
+
+/// How many unread partial results an invocation holds before the command waits for room.
+/// Enough for a consumer that reads once per frame to keep a command streaming pages busy,
+/// and small enough that a stalled consumer holds a bounded number of pages.
+pub const PARTIAL_RESULTS_CAPACITY: usize = 64;
 
 /// How a running command reports, without knowing the type of its result.
 pub(crate) trait Emitter: MaybeSend + MaybeSync {
     fn progress(&self, progress: Progress);
-    fn partial(&self, value: Value);
+    /// Queues `value` if there is room; otherwise registers `waker` and stays pending.
+    fn poll_partial(&self, value: &mut Option<Value>, waker: &Waker) -> Poll<Result<(), Error>>;
     fn is_cancelled(&self) -> bool;
 }
 
 struct State<T> {
     queue: VecDeque<Event<T>>,
+    /// How many `PartialResult` events the queue holds.
+    partials: usize,
     /// A terminal event has been queued; nothing more is accepted.
     closed: bool,
+    /// The handle has been dropped: nobody will read what is queued.
+    consumer_gone: bool,
     /// Wakes whoever awaits the next event.
     consumer: Option<Waker>,
     /// Wakes the task, so that it notices a cancellation while it waits.
     task: Option<Waker>,
+    /// Wakes a command that waits for room for a partial result.
+    producer: Option<Waker>,
+}
+
+/// What to do once the lock is released: wake these and maybe notify.
+#[derive(Default)]
+struct Wakeups {
+    wakers: Vec<Waker>,
+    notify: bool,
 }
 
 /// The queue between a running command and its [`Invocation`] handle.
@@ -113,9 +175,12 @@ impl<T> Channel<T> {
         Self {
             state: Mutex::new(State {
                 queue: VecDeque::new(),
+                partials: 0,
                 closed: false,
+                consumer_gone: false,
                 consumer: None,
                 task: None,
+                producer: None,
             }),
             cancelled: AtomicBool::new(false),
             notify,
@@ -128,28 +193,77 @@ impl<T> Channel<T> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Queues `event` unless the invocation has already ended. Wakes the consumer and calls the
-    /// engine's [`Notify`], after releasing the lock.
-    pub(crate) fn push(&self, event: Event<T>) -> bool {
-        let consumer = {
-            let mut state = self.lock();
-            if state.closed {
-                return false;
-            }
-            state.closed = event.is_terminal();
-            state.queue.push_back(event);
-            if state.closed {
-                state.task = None;
-            }
-            state.consumer.take()
-        };
-        if let Some(waker) = consumer {
+    /// Wakes and notifies, after the lock has been released.
+    fn deliver(&self, wakeups: Wakeups) {
+        for waker in wakeups.wakers {
             waker.wake();
         }
-        if let Some(notify) = &self.notify {
+        if wakeups.notify
+            && let Some(notify) = &self.notify
+        {
             notify.notify();
         }
-        true
+    }
+
+    /// Queues `event` under the lock, unless the invocation has ended, keeping the rules of the
+    /// module documentation. Returns whether it was queued, and whom to wake.
+    fn enqueue(state: &mut State<T>, event: Event<T>) -> (bool, Wakeups) {
+        let mut wakeups = Wakeups::default();
+        if state.closed {
+            return (false, wakeups);
+        }
+        let terminal = event.is_terminal();
+        if matches!(event, Event::Progress(_)) {
+            state
+                .queue
+                .retain(|queued| !matches!(queued, Event::Progress(_)));
+        }
+        let was_empty = state.queue.is_empty();
+        // Once nobody will read the queue, only the end is kept, so that `is_ended` stays true.
+        if !state.consumer_gone || terminal {
+            if matches!(event, Event::PartialResult(_)) {
+                state.partials = state.partials.saturating_add(1);
+            }
+            state.queue.push_back(event);
+        }
+        if terminal {
+            state.closed = true;
+            state.task = None;
+            wakeups.wakers.extend(state.producer.take());
+        }
+        wakeups.wakers.extend(state.consumer.take());
+        wakeups.notify = (was_empty || terminal) && !state.consumer_gone;
+        (true, wakeups)
+    }
+
+    /// Queues `event` unless the invocation has already ended. Wakes the consumer and calls the
+    /// engine's [`Notify`] as the module documentation says, after releasing the lock.
+    pub(crate) fn push(&self, event: Event<T>) -> bool {
+        let (queued, wakeups) = Self::enqueue(&mut self.lock(), event);
+        self.deliver(wakeups);
+        queued
+    }
+
+    /// Takes the next event under the lock; also returns the waker of a command that waits for
+    /// room, when a partial result has just left the queue.
+    fn take(state: &mut State<T>) -> (Option<Event<T>>, Option<Waker>) {
+        let event = state.queue.pop_front();
+        let producer = if matches!(event, Some(Event::PartialResult(_))) {
+            state.partials = state.partials.saturating_sub(1);
+            state.producer.take()
+        } else {
+            None
+        };
+        (event, producer)
+    }
+
+    /// Takes the next event, waking a command that waits for room if a partial result left.
+    fn pop(&self) -> Option<Event<T>> {
+        let (event, producer) = Self::take(&mut self.lock());
+        if let Some(producer) = producer {
+            producer.wake();
+        }
+        event
     }
 
     fn is_cancelled(&self) -> bool {
@@ -158,9 +272,34 @@ impl<T> Channel<T> {
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
-        let task = self.lock().task.take();
-        if let Some(task) = task {
-            task.wake();
+        let wakers: Vec<Waker> = {
+            let mut state = self.lock();
+            state
+                .task
+                .take()
+                .into_iter()
+                .chain(state.producer.take())
+                .collect()
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// The handle is gone: drop what it would have read, and let a waiting command go on.
+    fn consumer_dropped(&self) {
+        let producer = {
+            let mut state = self.lock();
+            state.consumer_gone = true;
+            state.consumer = None;
+            let terminal = state.queue.pop_back().filter(Event::is_terminal);
+            state.queue.clear();
+            state.queue.extend(terminal);
+            state.partials = 0;
+            state.producer.take()
+        };
+        if let Some(producer) = producer {
+            producer.wake();
         }
     }
 
@@ -175,6 +314,18 @@ impl<T> Channel<T> {
             state.task = Some(waker.clone());
         }
     }
+
+    /// How many events are queued, for tests of the bound.
+    #[cfg(test)]
+    pub(crate) fn queued(&self) -> usize {
+        self.lock().queue.len()
+    }
+
+    /// Whether a task waker is kept, for the test that it is released at the end.
+    #[cfg(test)]
+    pub(crate) fn holds_task_waker(&self) -> bool {
+        self.lock().task.is_some()
+    }
 }
 
 impl<T: MaybeSend> Emitter for Channel<T> {
@@ -184,10 +335,29 @@ impl<T: MaybeSend> Emitter for Channel<T> {
         }
     }
 
-    fn partial(&self, value: Value) {
-        if !self.is_cancelled() {
-            self.push(Event::PartialResult(value));
+    fn poll_partial(&self, value: &mut Option<Value>, waker: &Waker) -> Poll<Result<(), Error>> {
+        if self.is_cancelled() {
+            *value = None;
+            return Poll::Ready(Err(Error::new(Category::Cancelled, CANCELLED)));
         }
+        let wakeups = {
+            let mut state = self.lock();
+            if state.closed || state.consumer_gone {
+                // Nobody can read it any more: it is discarded rather than kept.
+                *value = None;
+                return Poll::Ready(Ok(()));
+            }
+            if state.partials >= PARTIAL_RESULTS_CAPACITY {
+                state.producer = Some(waker.clone());
+                return Poll::Pending;
+            }
+            let Some(item) = value.take() else {
+                return Poll::Ready(Ok(()));
+            };
+            Self::enqueue(&mut state, Event::PartialResult(item)).1
+        };
+        self.deliver(wakeups);
+        Poll::Ready(Ok(()))
     }
 
     fn is_cancelled(&self) -> bool {
@@ -195,9 +365,58 @@ impl<T: MaybeSend> Emitter for Channel<T> {
     }
 }
 
-/// The handle to one invocation: poll it without blocking, await it, or cancel it.
+/// The future of [`Context::partial_result`](crate::Context::partial_result).
+#[must_use = "a partial result is queued only when the future is awaited"]
+pub struct PartialResult {
+    pub(crate) events: Arc<dyn Emitter>,
+    pub(crate) value: Result<Option<Value>, Option<Error>>,
+}
+
+impl Future for PartialResult {
+    type Output = Result<(), Error>;
+
+    fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        match &mut this.value {
+            Ok(value) => this.events.poll_partial(value, context.waker()),
+            Err(error) => Poll::Ready(Err(error.take().unwrap_or_else(|| {
+                Error::new(
+                    Category::Internal,
+                    error_code!("command.partial.polled_after_end"),
+                )
+            }))),
+        }
+    }
+}
+
+impl std::fmt::Debug for PartialResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PartialResult").finish_non_exhaustive()
+    }
+}
+
+/// The handle to one invocation: poll it without blocking, await it, or cancel it. It is the
+/// invocation's one consumer (see the [module documentation](self)): two waits for its events
+/// cannot be in progress at once, which the compiler checks:
 ///
-/// Dropping the handle does not cancel the invocation; call [`Invocation::cancel`] for that.
+/// ```compile_fail,E0499
+/// # fn wait(mut invocation: firecraft_engine::Invocation<u32>) {
+/// let first = invocation.next();
+/// let second = invocation.next();
+/// drop((first, second));
+/// # }
+/// ```
+///
+/// and the handle cannot be shared between two threads that both wait:
+///
+/// ```compile_fail,E0596
+/// # fn wait(invocation: std::sync::Arc<firecraft_engine::Invocation<u32>>) {
+/// let _ = invocation.next();
+/// # }
+/// ```
+///
+/// Dropping the handle does not cancel the invocation; call [`Invocation::cancel`] for that. It
+/// discards what was queued and not read, and partial results the command reports afterwards.
 pub struct Invocation<T> {
     channel: Arc<Channel<T>>,
 }
@@ -209,13 +428,17 @@ impl<T> Invocation<T> {
 
     /// The next event, if one is waiting. Never blocks: the interface calls it once per frame.
     #[must_use]
-    pub fn try_next(&self) -> Option<Event<T>> {
-        self.channel.lock().queue.pop_front()
+    pub fn try_next(&mut self) -> Option<Event<T>> {
+        self.channel.pop()
     }
 
     /// Waits for the next event. Resolves to `None` once the terminal event has been taken.
     #[must_use]
-    pub fn next(&self) -> Next<'_, T> {
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "an asynchronous `next`, which `Iterator` cannot express"
+    )]
+    pub fn next(&mut self) -> Next<'_, T> {
         Next {
             channel: &self.channel,
         }
@@ -250,7 +473,7 @@ impl<T> Invocation<T> {
     ///
     /// The command's error; for a cancelled invocation, an error of category `Cancelled` with
     /// code [`CANCELLED`].
-    pub async fn outcome(self) -> Result<T, Error> {
+    pub async fn outcome(&mut self) -> Result<T, Error> {
         while let Some(event) = self.next().await {
             match event {
                 Event::Finished(output) => return Ok(output),
@@ -265,6 +488,18 @@ impl<T> Invocation<T> {
             error_code!("command.outcome_already_taken"),
         ))
     }
+
+    /// The queue, for the engine's tests.
+    #[cfg(test)]
+    pub(crate) fn channel(&self) -> &Channel<T> {
+        &self.channel
+    }
+}
+
+impl<T> Drop for Invocation<T> {
+    fn drop(&mut self) {
+        self.channel.consumer_dropped();
+    }
 }
 
 impl<T> std::fmt::Debug for Invocation<T> {
@@ -275,7 +510,8 @@ impl<T> std::fmt::Debug for Invocation<T> {
     }
 }
 
-/// Cancels one invocation, as [`Invocation::cancel`] does. Cheap to clone.
+/// Cancels one invocation, as [`Invocation::cancel`] does. Cheap to clone, and usable from any
+/// thread on desktop.
 #[derive(Clone)]
 pub struct Canceller {
     channel: Arc<dyn Cancel>,
@@ -321,15 +557,21 @@ impl<T> Future for Next<'_, T> {
     type Output = Option<Event<T>>;
 
     fn poll(self: Pin<&mut Self>, context: &mut TaskContext<'_>) -> Poll<Self::Output> {
-        let mut state = self.channel.lock();
-        if let Some(event) = state.queue.pop_front() {
-            return Poll::Ready(Some(event));
+        let (polled, producer) = {
+            let mut state = self.channel.lock();
+            match Channel::take(&mut state) {
+                (Some(event), producer) => (Poll::Ready(Some(event)), producer),
+                (None, _) if state.closed => (Poll::Ready(None), None),
+                (None, _) => {
+                    state.consumer = Some(context.waker().clone());
+                    (Poll::Pending, None)
+                }
+            }
+        };
+        if let Some(producer) = producer {
+            producer.wake();
         }
-        if state.closed {
-            return Poll::Ready(None);
-        }
-        state.consumer = Some(context.waker().clone());
-        Poll::Pending
+        polled
     }
 }
 
@@ -338,7 +580,7 @@ impl<T> Future for Next<'_, T> {
 pub(crate) struct RunLog {
     pub(crate) logger: Logger,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) command: &'static str,
+    pub(crate) command: StaticText,
     pub(crate) effect: Effect,
     pub(crate) started: Option<MonotonicTime>,
 }
@@ -347,13 +589,13 @@ impl RunLog {
     fn start(&mut self) {
         self.started = Some(self.clock.monotonic());
         self.logger.log(
-            Record::new(Level::Info, "command started")
+            Record::new(Level::Info, text!("command started"))
                 .with_command(self.command)
-                .with_fact("effect", self.effect.as_str()),
+                .with_fact(text!("effect"), self.effect.text()),
         );
     }
 
-    fn end(&self, level: Level, message: &'static str) -> Record {
+    fn end(&self, level: Level, message: StaticText) -> Record {
         let elapsed = self.started.map(|started| {
             self.clock
                 .monotonic()
@@ -362,30 +604,33 @@ impl RunLog {
         });
         let record = Record::new(level, message)
             .with_command(self.command)
-            .with_fact("effect", self.effect.as_str());
+            .with_fact(text!("effect"), self.effect.text());
         match elapsed {
-            Some(millis) => {
-                record.with_fact("duration_ms", u64::try_from(millis).unwrap_or(u64::MAX))
-            }
+            Some(millis) => record.with_fact(
+                text!("duration_ms"),
+                u64::try_from(millis).unwrap_or(u64::MAX),
+            ),
             None => record,
         }
     }
 
     fn finished(&self) {
-        self.logger.log(self.end(Level::Info, "command finished"));
+        self.logger
+            .log(self.end(Level::Info, text!("command finished")));
     }
 
     fn failed(&self, error: &Error) {
         // The category and code only: the facts of a command's error may describe its input.
         let record = self
-            .end(Level::Warn, "command failed")
+            .end(Level::Warn, text!("command failed"))
             .with_code(error.code())
-            .with_fact("category", error.category().as_str());
+            .with_fact(text!("category"), error.category().text());
         self.logger.log(record);
     }
 
     fn cancelled(&self) {
-        self.logger.log(self.end(Level::Info, "command cancelled"));
+        self.logger
+            .log(self.end(Level::Info, text!("command cancelled")));
     }
 }
 
@@ -415,9 +660,19 @@ impl<T> Future for Run<T> {
             this.log.start();
             this.channel.push(Event::Started);
         }
-        match work.as_mut().poll(context) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(result) => {
+        // A panic inside the command ends the invocation instead of the task: the crash hook has
+        // already written its note, and the caller learns the outcome like any other failure.
+        let polled = std::panic::catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(context)));
+        match polled {
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(_panic) => {
+                this.work = None;
+                let error = Error::new(Category::Internal, PANICKED);
+                this.log.failed(&error);
+                this.channel.push(Event::Failed(error));
+                Poll::Ready(())
+            }
+            Ok(Poll::Ready(result)) => {
                 this.work = None;
                 match result {
                     Ok(output) => {

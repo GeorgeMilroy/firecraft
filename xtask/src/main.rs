@@ -5,8 +5,9 @@
 //!
 //! No crate may depend on this one, and it depends on no FireCraft crate except
 //! `firecraft-testkit`, as a dev-dependency. Its external dependencies are `serde_json`, to read
-//! `cargo metadata` and write the trace, and `proc-macro2`, to tokenize Rust sources; arguments
-//! are parsed by hand to keep it that way.
+//! `cargo metadata` and write the trace, `proc-macro2`, to tokenize Rust sources, `saphyr-parser`,
+//! to read the workflow files, and `toml`, to read the nextest configuration; arguments are parsed
+//! by hand to keep it that way.
 //!
 //! Each check is a pure function over values (file contents, a date, a dependency graph), with a
 //! thin shell that reads the files and runs the processes, so that its tests use synthetic inputs
@@ -36,8 +37,11 @@ mod repo;
 mod secrets;
 mod sources;
 mod specs;
+mod title;
 mod trace;
 mod wasm;
+mod workflows;
+mod yaml;
 
 use std::process::ExitCode;
 
@@ -77,6 +81,21 @@ Commands:
                 refused
   trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012)
+  workflows     Check the workflow files, the composite actions and the nextest configuration
+                (SEC-083, SEC-081, QA-070, QA-090): pinned actions, least permissions, the
+                triggers of each workflow, no expression in a script, no secret, no cache
+  title         Check that the pull request title in the environment variable XTASK_PR_TITLE
+                is a Conventional Commits title (QA-102). Not part of `ci`, which has no title;
+                the `pr` workflow runs it in a job of its own with `permissions: {}`, passing
+                the title only through `env:`:
+                  env:
+                    XTASK_PR_TITLE: ${{ github.event.pull_request.title }}
+                  run: cargo xtask title
+  e2e [<nextest arguments>]
+                Run the end-to-end tests against the Firebase emulators (QA-058): `cargo nextest
+                run --locked --package firecraft-testkit --features emulators --profile e2e
+                --run-ignored only`, with any further arguments passed on. Needs cargo-nextest,
+                Java 21 and the pinned Firebase CLI. Not part of `ci`
   help          Show this message";
 
 fn main() -> ExitCode {
@@ -110,6 +129,9 @@ fn main() -> ExitCode {
         ["trace"] => trace::run(false, today).map(|()| Ran::Passed),
         ["trace", "--run"] => trace::run(true, today).map(|()| Ran::Passed),
         ["wasm"] => wasm::run().map(|()| Ran::Passed),
+        ["workflows"] => workflows::run().map(|()| Ran::Passed),
+        ["title"] => title::run().map(|()| Ran::Passed),
+        ["e2e", extra @ ..] => e2e(extra).map(|()| Ran::Passed),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(Ran::Passed)
@@ -147,4 +169,30 @@ fn ci_options(flags: &[&str]) -> Option<ci::Options> {
         }
     }
     Some(options)
+}
+
+/// The end-to-end tests against the emulators, with nextest's `e2e` profile (QA-058).
+fn e2e(extra: &[&str]) -> Result<(), String> {
+    if !process::cargo_subcommand_installed("nextest") {
+        return Err(String::from(
+            "cargo-nextest is not installed, and the emulator tests run only under it (the `e2e` \
+             profile of .config/nextest.toml); install it, for example with `cargo install \
+             cargo-nextest --locked`, or as the workflows do with .github/actions/install-tools",
+        ));
+    }
+    let mut args = vec![
+        "nextest",
+        "run",
+        "--locked",
+        "--package",
+        "firecraft-testkit",
+        "--features",
+        "emulators",
+        "--profile",
+        "e2e",
+        "--run-ignored",
+        "only",
+    ];
+    args.extend_from_slice(extra);
+    process::cargo(&args)
 }

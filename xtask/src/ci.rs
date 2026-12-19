@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 use proc_macro2::{TokenStream, TokenTree};
 
 use crate::date::Date;
-use crate::{kc, layers, parity, process, registries, repo, secrets, sources, specs, trace, wasm};
+use crate::{
+    kc, layers, parity, process, registries, repo, secrets, sources, specs, trace, wasm, workflows,
+};
 
 /// How an in-process check ended when it did not fail.
 #[derive(Debug, PartialEq, Eq)]
@@ -155,6 +157,11 @@ const CHECKS: &[Check] = &[
         name: "layers",
         requirement: "ARC-010",
         action: Action::InProcess(|_| passed(layers::run())),
+    },
+    Check {
+        name: "workflows",
+        requirement: "SEC-083",
+        action: Action::InProcess(|_| passed(workflows::run())),
     },
     Check {
         name: "rust only",

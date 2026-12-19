@@ -1,0 +1,1104 @@
+//! Each rule of `cargo xtask workflows` with a fixture that breaks it and one that passes, and
+//! the tricks that could hide something from the check.
+
+use super::{
+    VERSION_PINS, check_action, check_nextest, check_version_pin, check_workflow, context_paths,
+    expressions,
+};
+use firecraft_testkit::covers;
+
+const CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
+
+/// A `main.yml` that follows every rule. The checkout is on line 20 and the script on line 32.
+const MAIN: &str = r#"name: main
+on:
+  push:
+    branches: [main]
+permissions: {}
+jobs:
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      secrets-since: ${{ github.event.before }}
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: rust
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+      - name: Show
+        shell: bash
+        env:
+          REF: ${{ github.ref_name }}
+        run: |
+          echo "$REF"
+"#;
+
+/// A `checks.yml` that follows every rule.
+const CHECKS: &str = r#"name: checks
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+permissions: {}
+jobs:
+  ci:
+    strategy:
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - shell: bash
+        run: cargo xtask ci --strict
+"#;
+
+/// A `pr.yml` that follows every rule.
+const PR: &str = r#"name: pr
+on:
+  pull_request:
+    branches: [main]
+  merge_group:
+    types: [checks_requested]
+permissions: {}
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+jobs:
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+  codeql:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+        with:
+          languages: rust
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c
+  required:
+    name: Required checks
+    if: always()
+    needs: [checks, codeql]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          CHECKS: ${{ needs.checks.result }}
+          CODEQL: ${{ needs.codeql.result }}
+        run: test "$CHECKS" = success && test "$CODEQL" = success
+"#;
+
+/// A `nightly.yml` that follows every rule.
+const NIGHTLY: &str = r#"on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+permissions: {}
+jobs:
+  advisories:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - run: cargo deny --locked check advisories
+"#;
+
+/// A `release.yml` that follows every rule.
+const RELEASE: &str = r#"on:
+  push:
+    tags: ["v*.*.*"]
+permissions: {}
+jobs:
+  verify-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - run: echo "$TAG"
+  checks:
+    needs: verify-tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+  publish:
+    needs: [verify-tag, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions: {}
+    steps:
+      - run: echo publish
+"#;
+
+/// The install action, reduced to one archive of each tool. The nextest hash is on line 18 and
+/// the download on line 23.
+const ACTION: &str = r#"name: Install
+description: Installs tools.
+inputs:
+  tools:
+    description: The tools.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TOOLS: ${{ inputs.tools }}
+      run: |
+        for tool in $TOOLS; do
+          case "$tool" in
+            nextest)
+              url=https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
+              sha=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31 ;;
+            deny)
+              url=https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+              sha=f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c ;;
+          esac
+          curl --proto '=https' --proto-redir '=https' --fail --location \
+            --output "$tool.tar.gz" "$url"
+          actual="$(sha256sum "$tool.tar.gz" | cut -d ' ' -f 1)"
+          if [ "$actual" != "$sha" ]; then exit 1; fi
+          tar -xzf "$tool.tar.gz"
+        done
+"#;
+
+const ACTION_PATH: &str = ".github/actions/install-tools/action.yml";
+const EMULATORS_PATH: &str = ".github/actions/install-emulators/action.yml";
+
+/// The emulator action, reduced: a version variable, the CLI and one JAR per version, and Rosetta.
+const EMULATORS: &str = r#"name: Emulators
+description: Installs the emulators.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=15.26.0
+        fetch() {
+          curl --proto '=https' --proto-redir '=https' --location --output "$3.part" "$1"
+          actual="$(sha256sum "$3.part" | cut -d ' ' -f 1)"
+          if [ "$actual" != "$2" ]; then exit 1; fi
+          mv "$3.part" "$3"
+        }
+        release=https://github.com/firebase/firebase-tools/releases/download/v$version
+        cli_sha=d6eb340cb4f06dcf5a3015ff588d826ab3bdce75b25855a25866af182417afe7
+        fetch "$release/firebase-tools-linux" "$cli_sha" bin/firebase
+        jars=https://storage.googleapis.com/firebase-preview-drop/emulator
+        fetch "$jars/cloud-firestore-emulator-v1.22.0.jar" \
+          9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c \
+          cache/cloud-firestore-emulator-v1.22.0.jar
+        fetch "$jars/firebase-database-emulator-v4.11.2.jar" \
+          b70d99344caf17c98b6f910fa8f6edf32a7c016cb1035e8915f70d38901eb97f \
+          cache/firebase-database-emulator-v4.11.2.jar
+        fetch "$jars/cloud-storage-rules-runtime-v1.1.3.jar" \
+          0cd52db6f6271d62078f805220706377c849220b73bd68aa27078d977df9c900 \
+          cache/cloud-storage-rules-runtime-v1.1.3.jar
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        if ! arch -x86_64 /usr/bin/true; then
+          sudo softwareupdate --install-rosetta --agree-to-license
+        fi
+"#;
+
+fn workflow(name: &str, text: &str) -> Vec<String> {
+    check_workflow(name, text)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn action_at(path: &str, text: &str) -> Vec<String> {
+    check_action(path, text)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn action(text: &str) -> Vec<String> {
+    action_at(ACTION_PATH, text)
+}
+
+/// `text` with `from` replaced by `to`, which must occur.
+fn edit(text: &str, from: &str, to: &str) -> String {
+    assert!(text.contains(from), "the fixture lacks {from:?}");
+    text.replacen(from, to, 1)
+}
+
+/// Asserts that some finding contains `needle` and names `requirement`.
+fn assert_found(found: &[String], needle: &str, requirement: &str) {
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains(needle)
+                && message.ends_with(&format!("[{requirement}]"))),
+        "expected a finding with {needle:?} [{requirement}], found {found:#?}"
+    );
+}
+
+#[test]
+fn the_fixtures_follow_every_rule() {
+    covers!("SEC-083", "QA-090", "QA-093");
+    for (name, text) in [
+        ("main.yml", MAIN),
+        ("checks.yml", CHECKS),
+        ("pr.yml", PR),
+        ("nightly.yml", NIGHTLY),
+        ("release.yml", RELEASE),
+    ] {
+        assert_eq!(workflow(name, text), Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(action(ACTION), Vec::<String>::new());
+    assert_eq!(action_at(EMULATORS_PATH, EMULATORS), Vec::<String>::new());
+}
+
+// Rule 1.
+
+#[test]
+fn every_action_is_pinned_by_a_full_commit_hash_of_an_allowed_owner() {
+    covers!("SEC-083");
+    let tag = edit(MAIN, CHECKOUT, "actions/checkout@v7");
+    assert_found(
+        &workflow("main.yml", &tag),
+        ".github/workflows/main.yml:20: `uses: actions/checkout@v7` is refused",
+        "SEC-083",
+    );
+    // A tag that looks like a hash but is 39 characters long.
+    let short = edit(
+        MAIN,
+        CHECKOUT,
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b",
+    );
+    assert_found(
+        &workflow("main.yml", &short),
+        "exactly 40 lower-case",
+        "SEC-083",
+    );
+    // Upper-case hexadecimal can name a branch or a tag rather than a commit.
+    let upper = edit(
+        MAIN,
+        CHECKOUT,
+        "actions/checkout@3D3C42E5AAC5BA805825DA76410C181273BA90B1",
+    );
+    assert_found(
+        &workflow("main.yml", &upper),
+        "exactly 40 lower-case",
+        "SEC-083",
+    );
+    let owner = edit(
+        MAIN,
+        CHECKOUT,
+        "someone/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+    );
+    assert_found(&workflow("main.yml", &owner), "ALLOWED_OWNERS", "SEC-083");
+    let docker = edit(MAIN, CHECKOUT, "docker://alpine:3");
+    assert_found(
+        &workflow("main.yml", &docker),
+        "a Docker image is refused",
+        "SEC-083",
+    );
+    let escape = edit(
+        MAIN,
+        "./.github/workflows/checks.yml",
+        "./../other/checks.yml",
+    );
+    assert_found(
+        &workflow("main.yml", &escape),
+        "plain path inside",
+        "SEC-083",
+    );
+}
+
+#[test]
+fn a_uses_inside_a_composite_action_is_checked_too() {
+    covers!("SEC-083");
+    let unpinned = edit(
+        ACTION,
+        "    - shell: bash\n",
+        "    - uses: actions/setup-node@v4\n    - shell: bash\n",
+    );
+    assert_found(
+        &action(&unpinned),
+        "action.yml:10: `uses: actions/setup-node@v4` is refused",
+        "SEC-083",
+    );
+    let docker = edit(ACTION, "using: composite", "using: docker");
+    assert_found(&action(&docker), "only composite actions", "SEC-083");
+}
+
+// Rule 2.
+
+#[test]
+fn permissions_are_empty_at_the_top_and_stated_by_every_job() {
+    covers!("SEC-083");
+    let top = edit(
+        MAIN,
+        "permissions: {}\n",
+        "permissions:\n  contents: read\n",
+    );
+    assert_found(&workflow("main.yml", &top), "must be `{}`", "SEC-083");
+    let missing = edit(MAIN, "permissions: {}\n", "");
+    assert_found(
+        &workflow("main.yml", &missing),
+        "no top-level `permissions: {}`",
+        "SEC-083",
+    );
+    let job = edit(
+        MAIN,
+        "    permissions:\n      contents: read\n    uses:",
+        "    uses:",
+    );
+    assert_found(
+        &workflow("main.yml", &job),
+        "main.yml:7: the job `checks` does not state its `permissions`",
+        "SEC-083",
+    );
+}
+
+#[test]
+fn write_all_read_all_and_unlisted_grants_are_refused() {
+    covers!("SEC-083");
+    // `permissions` given as the string `write-all`.
+    let write_all = edit(
+        MAIN,
+        "    permissions:\n      contents: read\n    uses:",
+        "    permissions: write-all\n    uses:",
+    );
+    assert_found(
+        &workflow("main.yml", &write_all),
+        "`write-all` is refused",
+        "SEC-083",
+    );
+    let read_all = edit(
+        MAIN,
+        "    permissions:\n      contents: read\n    uses:",
+        "    permissions: read-all\n    uses:",
+    );
+    assert_found(
+        &workflow("main.yml", &read_all),
+        "`read-all` is refused",
+        "SEC-083",
+    );
+    let write = edit(
+        MAIN,
+        "      contents: read\n    uses:",
+        "      contents: write\n    uses:",
+    );
+    assert_found(
+        &workflow("main.yml", &write),
+        "main.yml:9: `contents: write` is not granted to the job `checks`",
+        "SEC-083",
+    );
+    // The CodeQL grant belongs to the `codeql` job only.
+    let moved = edit(MAIN, "  codeql:\n    runs-on", "  analysis:\n    runs-on");
+    assert_found(
+        &workflow("main.yml", &moved),
+        "`security-events: write` is not granted to the job `analysis`",
+        "SEC-083",
+    );
+    // `actions: read` belongs to `verify-tag` in the release workflow only.
+    let actions = edit(
+        CHECKS,
+        "      contents: read\n    steps",
+        "      contents: read\n      actions: read\n    steps",
+    );
+    assert_found(
+        &workflow("checks.yml", &actions),
+        "`actions: read` is not granted",
+        "SEC-083",
+    );
+}
+
+// Rule 3.
+
+#[test]
+fn each_workflow_has_exactly_the_triggers_of_its_table() {
+    covers!("SEC-083", "QA-094");
+    let target = edit(PR, "  pull_request:\n", "  pull_request_target:\n");
+    let found = workflow("pr.yml", &target);
+    assert_found(
+        &found,
+        "pr.yml:3: the trigger `pull_request_target` is refused",
+        "SEC-083",
+    );
+    assert_found(
+        &found,
+        "`pull_request` that the TRIGGERS table gives",
+        "QA-090",
+    );
+    let run = edit(
+        NIGHTLY,
+        "  workflow_dispatch:\n",
+        "  workflow_run:\n    workflows: [pr]\n",
+    );
+    assert_found(
+        &workflow("nightly.yml", &run),
+        "`workflow_run` is refused",
+        "SEC-083",
+    );
+    let extra = edit(MAIN, "on:\n", "on:\n  workflow_dispatch:\n");
+    assert_found(
+        &workflow("main.yml", &extra),
+        "`workflow_dispatch` is not one",
+        "QA-094",
+    );
+    let branch = edit(MAIN, "branches: [main]", "branches: [main, dev]");
+    assert_found(
+        &workflow("main.yml", &branch),
+        "exactly `branches: [main]`",
+        "QA-094",
+    );
+    let paths = edit(
+        MAIN,
+        "    branches: [main]\n",
+        "    branches: [main]\n    paths: [src]\n",
+    );
+    assert_found(
+        &workflow("main.yml", &paths),
+        "may not have `paths`",
+        "QA-094",
+    );
+    let tags = edit(RELEASE, "tags: [\"v*.*.*\"]", "tags: [\"*\"]");
+    assert_found(
+        &workflow("release.yml", &tags),
+        "exactly `tags: [v*.*.*]`",
+        "QA-094",
+    );
+    let unknown = workflow("deploy.yml", MAIN);
+    assert_found(&unknown, "not in the TRIGGERS table", "QA-094");
+}
+
+// Rule 4.
+
+#[test]
+fn no_expression_appears_in_a_script() {
+    covers!("SEC-083");
+    let inline = edit(MAIN, "echo \"$REF\"", "echo \"${{ github.ref_name }}\"");
+    assert_found(
+        &workflow("main.yml", &inline),
+        "main.yml:32: an expression `${{ … }}` in a `run:` script is refused",
+        "SEC-083",
+    );
+    // Split across lines inside a block scalar.
+    let split = edit(
+        MAIN,
+        "echo \"$REF\"",
+        "echo \"$REF\"\n          echo ${{\n            github.sha }}",
+    );
+    assert_found(
+        &workflow("main.yml", &split),
+        "main.yml:33: an expression",
+        "SEC-083",
+    );
+    // `run` given as a folded scalar.
+    let folded = edit(
+        MAIN,
+        "run: |\n          echo \"$REF\"",
+        "run: >\n          echo\n          ${{ github.sha }}",
+    );
+    assert_found(
+        &workflow("main.yml", &folded),
+        "in a `run:` script is refused",
+        "SEC-083",
+    );
+    // And in a composite action.
+    let composite = edit(
+        ACTION,
+        "for tool in $TOOLS; do",
+        "for tool in ${{ inputs.tools }}; do",
+    );
+    assert_found(
+        &action(&composite),
+        "action.yml:14: an expression",
+        "SEC-083",
+    );
+}
+
+#[test]
+fn text_an_outsider_chose_is_refused_outside_scripts_too() {
+    covers!("SEC-083");
+    let message = edit(
+        MAIN,
+        "${{ github.ref_name }}",
+        "${{ github.event.head_commit.message }}",
+    );
+    assert_found(
+        &workflow("main.yml", &message),
+        "main.yml:30: `github.event.head_commit.message` at `jobs.codeql.steps[*].env.REF` is \
+         refused",
+        "SEC-083",
+    );
+    for expression in [
+        "github.head_ref",
+        "github['event']['pull_request']['title']",
+        "GITHUB.EVENT.pull_request.body",
+        "toJSON(github)",
+        "github[format('{0}', 'event')]",
+        "github.event.*.title",
+    ] {
+        let text = edit(MAIN, "github.ref_name", expression);
+        let found = workflow("main.yml", &text);
+        assert!(
+            found.iter().any(|message| message.contains("is refused")),
+            "{expression}: {found:#?}"
+        );
+    }
+    // `if:` is an expression without `${{ }}`.
+    let condition = edit(
+        MAIN,
+        "      - name: Show\n",
+        "      - name: Show\n        if: github.head_ref == 'x'\n",
+    );
+    assert_found(
+        &workflow("main.yml", &condition),
+        "`github.head_ref` at `jobs.codeql.steps[*].if`",
+        "SEC-083",
+    );
+    // The inputs of a manual run are refused; those of a reusable workflow are not (CHECKS).
+    let dispatch = edit(
+        NIGHTLY,
+        "      - run: cargo",
+        "      - env:\n          X: ${{ inputs.level }}\n        run: cargo",
+    );
+    assert_found(
+        &workflow("nightly.yml", &dispatch),
+        "`inputs.level`",
+        "SEC-083",
+    );
+    // The exception table names one exact place: the title check of QA-102.
+    let pr = edit(
+        PR,
+        "  required:\n",
+        "  title:\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions: {}\n    \
+         steps:\n      - env:\n          XTASK_PR_TITLE: ${{ github.event.pull_request.title }}\n        \
+         run: cargo xtask title\n  required:\n",
+    );
+    let pr = edit(
+        &pr,
+        "needs: [checks, codeql]",
+        "needs: [checks, codeql, title]",
+    );
+    let pr = edit(
+        &pr,
+        "CODEQL: ${{ needs.codeql.result }}",
+        "CODEQL: ${{ needs.codeql.result }}\n          TITLE: ${{ needs.title.result }}",
+    );
+    assert_eq!(workflow("pr.yml", &pr), Vec::<String>::new());
+    let elsewhere = pr.replace("XTASK_PR_TITLE:", "OTHER:");
+    assert_found(
+        &workflow("pr.yml", &elsewhere),
+        "`github.event.pull_request.title`",
+        "SEC-083",
+    );
+}
+
+#[test]
+fn reads_the_expressions_and_paths_of_a_text() {
+    covers!("SEC-083");
+    let found = expressions("a ${{ x }} b ${{ format('}}', y) }} ${{ open");
+    assert_eq!(
+        found.iter().map(|(_, text)| *text).collect::<Vec<_>>(),
+        [" x ", " format('}}', y) ", " open"]
+    );
+    let paths: Vec<String> =
+        context_paths("needs.verify-tag.outputs['commit'] && always() && 'github.event'")
+            .iter()
+            .map(super::ContextPath::text)
+            .collect();
+    assert_eq!(paths, ["needs.verify-tag.outputs.commit"]);
+}
+
+// Rule 5.
+
+#[test]
+fn secrets_are_referenced_nowhere() {
+    covers!("SEC-083");
+    let read = edit(MAIN, "${{ github.ref_name }}", "${{ secrets.TOKEN }}");
+    assert_found(
+        &workflow("main.yml", &read),
+        "`secrets.token` is refused",
+        "SEC-083",
+    );
+    let inherit = edit(
+        MAIN,
+        "    with:\n      secrets-since",
+        "    secrets: inherit\n    with:\n      secrets-since",
+    );
+    assert_found(
+        &workflow("main.yml", &inherit),
+        "main.yml:11: the key `secrets` is refused",
+        "SEC-083",
+    );
+}
+
+// Rule 6.
+
+#[test]
+fn no_cache_is_used() {
+    covers!("SEC-083");
+    for cache in [
+        "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+        "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830",
+    ] {
+        let text = edit(
+            MAIN,
+            "      - name: Show\n",
+            &format!("      - uses: {cache}\n      - name: Show\n"),
+        );
+        assert_found(
+            &workflow("main.yml", &text),
+            "`actions/cache` is refused",
+            "SEC-083",
+        );
+    }
+    let input = edit(
+        MAIN,
+        "          languages: rust\n",
+        "          languages: rust\n          cache: true\n",
+    );
+    assert_found(
+        &workflow("main.yml", &input),
+        "the `cache` input",
+        "SEC-083",
+    );
+}
+
+// Rule 7.
+
+#[test]
+fn checkout_does_not_keep_the_token() {
+    covers!("SEC-083");
+    let kept = edit(
+        MAIN,
+        "persist-credentials: false",
+        "persist-credentials: true",
+    );
+    assert_found(
+        &workflow("main.yml", &kept),
+        "main.yml:22: `actions/checkout` must set",
+        "SEC-083",
+    );
+    let quoted = edit(
+        MAIN,
+        "persist-credentials: false",
+        "persist-credentials: 'false'",
+    );
+    assert_found(
+        &workflow("main.yml", &quoted),
+        "persist-credentials: false",
+        "SEC-083",
+    );
+    let missing = edit(
+        MAIN,
+        "        with:\n          persist-credentials: false\n",
+        "",
+    );
+    assert_found(
+        &workflow("main.yml", &missing),
+        "main.yml:20: `actions/checkout` must set",
+        "SEC-083",
+    );
+}
+
+// Rule 8.
+
+#[test]
+fn jobs_have_a_timeout_a_pinned_image_and_never_continue_on_error() {
+    covers!("QA-070", "QA-091");
+    let no_timeout = edit(MAIN, "    timeout-minutes: 30\n", "");
+    assert_found(
+        &workflow("main.yml", &no_timeout),
+        "has no `timeout-minutes`",
+        "QA-070",
+    );
+    let job = edit(
+        MAIN,
+        "    timeout-minutes: 30\n",
+        "    timeout-minutes: 30\n    continue-on-error: true\n",
+    );
+    assert_found(
+        &workflow("main.yml", &job),
+        "main.yml:16: `continue-on-error` is refused",
+        "QA-070",
+    );
+    let step = edit(
+        MAIN,
+        "      - name: Show\n",
+        "      - name: Show\n        continue-on-error: false\n",
+    );
+    assert_found(
+        &workflow("main.yml", &step),
+        "`continue-on-error` is refused",
+        "QA-070",
+    );
+    for label in ["ubuntu-latest", "self-hosted", "[self-hosted, linux]"] {
+        let text = edit(MAIN, "runs-on: ubuntu-24.04", &format!("runs-on: {label}"));
+        let found = workflow("main.yml", &text);
+        assert!(
+            found
+                .iter()
+                .any(|message| message.contains("runs-on") && message.ends_with("[QA-091]")),
+            "{label}: {found:#?}"
+        );
+    }
+    let matrix = edit(CHECKS, "macos-15", "macos-latest");
+    assert_found(
+        &workflow("checks.yml", &matrix),
+        "`macos-latest` is not a pinned image",
+        "QA-091",
+    );
+}
+
+// Rule 9.
+
+#[test]
+fn the_shared_checks_run_the_local_checks_on_three_systems() {
+    covers!("QA-091", "QA-093");
+    let not_strict = edit(CHECKS, "cargo xtask ci --strict", "cargo xtask ci");
+    assert_found(
+        &workflow("checks.yml", &not_strict),
+        "no job runs `cargo xtask ci --strict`",
+        "QA-093",
+    );
+    let no_mac = edit(
+        CHECKS,
+        "[windows-2025, macos-15, ubuntu-24.04]",
+        "[windows-2025, ubuntu-24.04]",
+    );
+    assert_found(
+        &workflow("checks.yml", &no_mac),
+        "does not run on macOS",
+        "QA-091",
+    );
+}
+
+#[test]
+fn pr_and_main_call_the_checks_and_codeql_for_rust() {
+    covers!("SEC-088", "QA-093");
+    let no_call = edit(
+        MAIN,
+        "uses: ./.github/workflows/checks.yml",
+        "uses: ./.github/workflows/other.yml",
+    );
+    assert_found(
+        &workflow("main.yml", &no_call),
+        "no job calls the shared checks",
+        "QA-093",
+    );
+    let python = edit(MAIN, "languages: rust", "languages: python");
+    assert_found(&workflow("main.yml", &python), "CodeQL for Rust", "SEC-088");
+    let no_analyze = edit(
+        PR,
+        "      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c\n",
+        "",
+    );
+    assert_found(
+        &workflow("pr.yml", &no_analyze),
+        "CodeQL for Rust",
+        "SEC-088",
+    );
+}
+
+#[test]
+fn the_required_job_needs_every_job_and_reads_each_result() {
+    covers!("QA-090");
+    let missing = edit(PR, "needs: [checks, codeql]", "needs: [checks]");
+    assert_found(
+        &workflow("pr.yml", &missing),
+        "does not need the job `codeql`",
+        "QA-090",
+    );
+    let skipped = edit(PR, "    if: always()\n", "");
+    assert_found(&workflow("pr.yml", &skipped), "`if: always()`", "QA-090");
+    let unread = edit(PR, "          CODEQL: ${{ needs.codeql.result }}\n", "");
+    assert_found(
+        &workflow("pr.yml", &unread),
+        "does not read `needs.codeql.result`",
+        "QA-090",
+    );
+    let unnamed = edit(PR, "name: Required checks", "name: required");
+    assert_found(
+        &workflow("pr.yml", &unnamed),
+        "named `Required checks`",
+        "QA-090",
+    );
+}
+
+#[test]
+fn nightly_checks_advisories_and_release_waits_for_approval() {
+    covers!("SEC-080", "REL-041");
+    let no_deny = edit(
+        NIGHTLY,
+        "cargo deny --locked check advisories",
+        "cargo deny check bans",
+    );
+    assert_found(&workflow("nightly.yml", &no_deny), "advisories", "SEC-080");
+    let no_schedule = edit(NIGHTLY, "  schedule:\n    - cron: \"17 3 * * *\"\n", "");
+    assert_found(
+        &workflow("nightly.yml", &no_schedule),
+        "`schedule`",
+        "QA-090",
+    );
+    let ungated = edit(RELEASE, "needs: [verify-tag, checks]", "needs: [checks]");
+    assert_found(
+        &workflow("release.yml", &ungated),
+        "does not need `verify-tag`",
+        "REL-041",
+    );
+    let unapproved = edit(RELEASE, "    environment: release\n", "");
+    assert_found(
+        &workflow("release.yml", &unapproved),
+        "`release` environment",
+        "REL-041",
+    );
+}
+
+// Rule 10.
+
+#[test]
+fn the_install_action_downloads_pinned_archives_over_https_only() {
+    covers!("SEC-081", "QA-094");
+    let short = edit(
+        ACTION,
+        "sha=4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31",
+        "sha=4168dffa",
+    );
+    assert_found(
+        &action(&short),
+        "action.yml:18: a recorded hash must be a SHA-256",
+        "SEC-081",
+    );
+    let upper = ACTION.replace(
+        "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31",
+        "4168DFFAA1D41DD9490C7027E4F59FE654D0A139CEBCC96BF418D42C7C4B0E31",
+    );
+    assert_found(&action(&upper), "a recorded hash must be", "SEC-081");
+    let http = edit(
+        ACTION,
+        "url=https://github.com/nextest-rs",
+        "url=http://github.com/nextest-rs",
+    );
+    assert_found(&action(&http), "plain HTTP", "SEC-081");
+    let elsewhere = edit(
+        ACTION,
+        "https://github.com/nextest-rs/nextest/releases/download",
+        "https://example.com/nextest/releases/download",
+    );
+    assert_found(
+        &action(&elsewhere),
+        "is not a place that DOWNLOADS",
+        "SEC-081",
+    );
+    let redirect = edit(ACTION, " --proto-redir '=https'", "");
+    assert_found(
+        &action(&redirect),
+        "action.yml:23: `curl` must pass",
+        "SEC-081",
+    );
+    let version = ACTION.replace("0.22.3", "0.22.4");
+    let found = action(&version);
+    assert_found(&found, "the version 0.22.4 is not one", "QA-094");
+    assert_found(&found, "expects `0.22.3` in this action", "QA-094");
+    let unchecked = edit(
+        ACTION,
+        "          if [ \"$actual\" != \"$sha\" ]; then exit 1; fi\n",
+        "",
+    );
+    assert_found(&action(&unchecked), "not followed by a SHA-256", "SEC-081");
+    let early = edit(
+        ACTION,
+        "          actual=",
+        "          tar -xzf \"$tool.tar.gz\"\n          actual=",
+    );
+    assert_found(
+        &action(&early),
+        "action.yml:25: a downloaded file is used before",
+        "SEC-081",
+    );
+    let unlisted = action_at(".github/actions/other/action.yml", ACTION);
+    assert_found(&unlisted, "does not list what it may download", "SEC-081");
+}
+
+#[test]
+fn the_emulator_action_downloads_its_pinned_versions_and_runs_one_sudo_command() {
+    covers!("SEC-081", "SEC-083", "QA-094");
+    let jar = EMULATORS.replace("v1.22.0", "v1.23.0");
+    assert_found(
+        &action_at(EMULATORS_PATH, &jar),
+        "the version 1.23.0 is not one",
+        "QA-094",
+    );
+    let bucket = edit(
+        EMULATORS,
+        "storage.googleapis.com/firebase-preview-drop",
+        "storage.googleapis.com/someone-else",
+    );
+    assert_found(
+        &action_at(EMULATORS_PATH, &bucket),
+        "is not a place that DOWNLOADS",
+        "SEC-081",
+    );
+    let hash = edit(
+        EMULATORS,
+        "9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb5166c",
+        "9b6498b7f62714d67f48f59b3818883cd682dbcd46b9f59511de81c97bb516",
+    );
+    assert_found(
+        &action_at(EMULATORS_PATH, &hash),
+        "action.yml:20: a recorded hash must be",
+        "SEC-081",
+    );
+    let sudo = edit(
+        EMULATORS,
+        "--agree-to-license",
+        "--agree-to-license && sudo rm -rf /tmp/x",
+    );
+    assert_found(
+        &action_at(EMULATORS_PATH, &sudo),
+        "action.yml:32: `sudo` is refused here",
+        "SEC-083",
+    );
+    // The same command is not allowed in another file.
+    let other = action_at(
+        ACTION_PATH,
+        &edit(
+            ACTION,
+            "        done\n",
+            "        done\n        sudo softwareupdate --install-rosetta --agree-to-license\n",
+        ),
+    );
+    assert_found(&other, "`sudo` is refused here", "SEC-083");
+}
+
+#[test]
+fn the_action_and_the_harness_pin_the_same_cli_version() {
+    covers!("QA-094");
+    let pin = VERSION_PINS.first().unwrap();
+    let source = "/// The version.\npub const FIREBASE_CLI_VERSION: &str = \"15.26.0\";\n";
+    assert_eq!(check_version_pin(pin, EMULATORS, source), Vec::new());
+    let moved = source.replace("15.26.0", "15.27.0");
+    let found: Vec<String> = check_version_pin(pin, EMULATORS, &moved)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_found(
+        &found,
+        "action.yml:8: `version=15.26.0` differs from FIREBASE_CLI_VERSION = \"15.27.0\"",
+        "QA-094",
+    );
+    let gone = check_version_pin(pin, EMULATORS, "pub const OTHER: &str = \"1\";\n");
+    assert_eq!(gone.len(), 1);
+}
+
+// Rule 11.
+
+#[test]
+fn no_nextest_profile_retries() {
+    covers!("QA-070");
+    let good = "[profile.ci]\nfail-fast = false\nretries = 0\n\n[profile.ci.junit]\npath = \"junit.xml\"\n";
+    assert_eq!(check_nextest("nextest.toml", good), Vec::new());
+    let retried = good.replace("retries = 0", "retries = 2");
+    let found = check_nextest("nextest.toml", &retried);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0]
+            .to_string()
+            .starts_with("nextest.toml:3: the profile `ci` retries tests")
+    );
+    let missing = format!("{good}[profile.web]\nfail-fast = false\n");
+    let found = check_nextest("nextest.toml", &missing);
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0]
+            .to_string()
+            .starts_with("nextest.toml:7: the profile `web` does not state")
+    );
+    let table = good.replace(
+        "retries = 0",
+        "retries = { backoff = \"fixed\", count = 3 }",
+    );
+    assert_eq!(check_nextest("nextest.toml", &table).len(), 1);
+    let overridden = format!("{good}[[profile.ci.overrides]]\nfilter = \"all()\"\nretries = 1\n");
+    assert_eq!(check_nextest("nextest.toml", &overridden).len(), 1);
+}
+
+// The tricks of YAML.
+
+#[test]
+fn an_anchor_or_merge_key_cannot_inject_a_step() {
+    covers!("SEC-083");
+    let anchored = edit(
+        MAIN,
+        "      - name: Show\n",
+        "      - &bad\n        run: echo hi\n      - *bad\n      - name: Show\n",
+    );
+    assert_found(
+        &workflow("main.yml", &anchored),
+        "main.yml:27: an anchor (`&name`) is refused",
+        "SEC-083",
+    );
+    let merged = edit(
+        MAIN,
+        "      - name: Show\n",
+        "      - <<: {run: \"echo hi\"}\n        name: Merged\n      - name: Show\n",
+    );
+    assert_found(
+        &workflow("main.yml", &merged),
+        "main.yml:27: a merge key (`<<`) is refused",
+        "SEC-083",
+    );
+}
+
+#[test]
+fn a_duplicate_key_tag_or_second_document_cannot_hide_a_setting() {
+    covers!("SEC-083");
+    let twice = edit(
+        MAIN,
+        "          persist-credentials: false\n",
+        "          persist-credentials: false\n          persist-credentials: true\n",
+    );
+    assert_found(
+        &workflow("main.yml", &twice),
+        "main.yml:23: the key `persist-credentials` is given twice",
+        "SEC-083",
+    );
+    let second = format!("{MAIN}---\njobs:\n  x:\n    runs-on: ubuntu-latest\n");
+    assert_found(
+        &workflow("main.yml", &second),
+        "a second YAML document",
+        "SEC-083",
+    );
+    let tagged = edit(
+        MAIN,
+        "persist-credentials: false",
+        "persist-credentials: !!bool false",
+    );
+    assert_found(&workflow("main.yml", &tagged), "a tag", "SEC-083");
+}

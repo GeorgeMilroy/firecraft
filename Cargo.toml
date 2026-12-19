@@ -103,7 +103,13 @@ http = { version = "1.6.0", default-features = false, features = ["std"] }
 icu_plurals = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_locale_core = { version = "2.4.0", default-features = false }
 # i18n, build time only: reads the TOML catalogs that the build script turns into static tables.
+# xtask reads `.config/nextest.toml` with it, to check that no profile retries a test (QA-070).
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+# xtask reads the workflow files with it (SEC-083). An event parser rather than a loader, so that
+# anchors, aliases, tags, merge keys, duplicate keys and further documents are seen, and refused,
+# before anything resolves them. MIT OR Apache-2.0; no unsafe code; it has no features, and its two
+# dependencies (`arraydeque`, `thiserror`) run nothing at build time beyond `thiserror`'s derive.
+saphyr-parser = { version = "0.4.1", default-features = false }
 # i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
 syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 

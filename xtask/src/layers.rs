@@ -26,6 +26,17 @@
 //!   explicit allow list, so that nothing which performs I/O, reads the clock or generates
 //!   randomness gets in unreviewed. Its dev-dependencies have an allow list of their own, so that
 //!   a test-only crate does not become allowed in the build.
+//! - Networking (ARC-021): only the platform adapters name a networking library as a normal or
+//!   build dependency: the desktop one the native libraries of [`NATIVE_NETWORKING`], the browser
+//!   one the bindings of [`BROWSER_BINDINGS`]. `tokio`'s `net` feature is allowed only in the
+//!   crates of [`TOKIO_NET_ALLOWED`]. Dev-dependencies and the test kit are exempt.
+//! - Test-only code (ARC-091): no normal or build dependency declared in a workspace manifest
+//!   turns on a feature of [`TEST_ONLY_FEATURES`], and none of them is in the default feature set
+//!   of its crate. The declarations are read from `cargo metadata`; the resolved features of each
+//!   shipped app ([`RELEASE_BUILDS`]) are then read from `cargo tree`, which resolves features
+//!   for one package and one target as its build does, to prove that none of those features and
+//!   no `firecraft-testkit` reaches a release build. (`cargo metadata` cannot show this: its
+//!   resolve unifies the features of every workspace member, dev-dependencies included.)
 //! - Every workspace crate inherits the workspace lints (`[lints] workspace = true`). Cargo only
 //!   warns when it does not, and the lints then silently stop applying (ARC-002, ARC-004).
 //!
@@ -159,6 +170,84 @@ pub const MODEL_ALLOWED: &[&str] = &[];
 /// External crates that `model` may name as dev-dependencies, for its tests only.
 pub const MODEL_DEV_ALLOWED: &[&str] = &[];
 
+/// Networking libraries that only the desktop adapter may name as a normal or build dependency
+/// (ARC-021): HTTP clients and servers, TLS stacks and their certificate stores, sockets, name
+/// resolution, WebSockets, the event loop below `tokio`'s networking, and the crypto libraries
+/// that exist to serve TLS. Any other crate opens connections through the `HttpClient` port.
+pub const NATIVE_NETWORKING: &[&str] = &[
+    "reqwest",
+    "hyper",
+    "hyper-util",
+    "hyper-rustls",
+    "h2",
+    "h3",
+    "quinn",
+    "rustls",
+    "tokio-rustls",
+    "rustls-platform-verifier",
+    "rustls-native-certs",
+    "webpki-roots",
+    "native-tls",
+    "tokio-native-tls",
+    "socket2",
+    "hickory-resolver",
+    "ureq",
+    "isahc",
+    "curl",
+    "surf",
+    "attohttpc",
+    "tungstenite",
+    "tokio-tungstenite",
+    "async-tungstenite",
+    "mio",
+    "aws-lc-rs",
+    "aws-lc-sys",
+];
+
+/// The browser bindings, through which a WebAssembly crate reaches `fetch` and the rest of the
+/// browser (ARC-021): only the web adapter may name them. Every `gloo-*` crate counts as well
+/// ([`BROWSER_BINDING_FAMILY`]).
+pub const BROWSER_BINDINGS: &[&str] = &[
+    "web-sys",
+    "js-sys",
+    "wasm-bindgen",
+    "wasm-bindgen-futures",
+    "gloo-net",
+];
+
+/// The prefix of the `gloo` family of browser helpers, all of which count as browser bindings.
+pub const BROWSER_BINDING_FAMILY: &str = "gloo-";
+
+/// The adapter that may name the native networking libraries.
+const NATIVE_ADAPTER: &str = "firecraft-platform-native";
+/// The adapter that may name the browser bindings.
+const WEB_ADAPTER: &str = "firecraft-platform-web";
+
+/// The crates that may turn on `tokio`'s `net` feature (directly, through `full`, or from a
+/// feature of their own). The desktop adapter needs it for its connections; the CLI needs it
+/// because `tokio`'s signal handling on Unix, with which the CLI stops cleanly on Ctrl-C, is
+/// built on the same driver and does not compile without it.
+pub const TOKIO_NET_ALLOWED: &[&str] = &[NATIVE_ADAPTER, "firecraft-cli"];
+
+/// The `tokio` features that include its networking.
+const TOKIO_NET_FEATURES: &[&str] = &["net", "full"];
+
+/// Features that exist for tests only and must never be in a release build (ARC-091): the fake
+/// adapters of `ports`, and the pseudo-language and test catalogs of `i18n`.
+pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
+    ("firecraft-ports", "fakes"),
+    ("firecraft-i18n", "pseudo"),
+    ("firecraft-i18n", "test-catalogs"),
+];
+
+/// The apps that ship, and the target whose build is proven for each (`all` for every target,
+/// which covers the desktop and the CLI on Windows, macOS and Linux at once).
+pub const RELEASE_BUILDS: &[(&str, &str)] = &[
+    ("firecraft", "all"),
+    ("firecraft-cli", "all"),
+    ("firecraft-web", "wasm32-unknown-unknown"),
+];
+
 /// The crates that must compile for WebAssembly (ARC-012): layers L0 to L5, the web adapter and
 /// the browser app.
 pub fn wasm_packages() -> Vec<&'static str> {
@@ -203,12 +292,35 @@ pub fn metadata() -> Result<Graph, String> {
 
 pub fn run() -> Result<(), String> {
     let graph = metadata()?;
-    let violations = check(&graph);
+    let mut violations = check(&graph);
+    for (app, target) in RELEASE_BUILDS {
+        let output = process::cargo_output(&[
+            "tree",
+            "--locked",
+            "--package",
+            app,
+            "--target",
+            target,
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{f}",
+        ])?;
+        violations.extend(release_violations(app, &String::from_utf8_lossy(&output))?);
+    }
     if violations.is_empty() {
         println!(
-            "layers: {} workspace crates follow ARC-010, ARC-011 and ARC-014 and inherit the \
-             workspace lints",
-            graph.members.len()
+            "layers: {} workspace crates follow ARC-010, ARC-011, ARC-014, ARC-021 and ARC-091 \
+             and inherit the workspace lints; the release builds of {} contain no test-only \
+             feature and no test kit",
+            graph.members.len(),
+            RELEASE_BUILDS
+                .iter()
+                .map(|(app, _)| *app)
+                .collect::<Vec<_>>()
+                .join(", ")
         );
         Ok(())
     } else {
@@ -294,14 +406,40 @@ pub struct Declared {
     pub optional: bool,
     /// Whether the crate's default features turn it on, so that every build has it.
     pub default_on: bool,
+    /// The name the manifest uses for it: the package name, or the name it is renamed to.
+    pub key: String,
+    /// The features the declaration turns on.
+    pub features: Vec<String>,
+    /// Whether it is a build dependency.
+    pub build: bool,
 }
 
 /// The dependencies (by the name the manifest uses for them) that a package's default features
 /// turn on, following features through each other: `dep:x`, `x/feature` and a feature named
 /// after an optional dependency all turn `x` on; `x?/feature` does not.
+#[cfg(test)]
 fn enabled_by_default(package: &Value) -> BTreeSet<String> {
+    default_closure(package).dependencies
+}
+
+/// What the default features of a package turn on.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Defaults {
+    /// Its own features, reached from `default`.
+    pub own: BTreeSet<String>,
+    /// The dependencies they turn on, by the name the manifest uses for them.
+    pub dependencies: BTreeSet<String>,
+    /// The features of dependencies they name (`x/feature` and `x?/feature`, as `(x, feature)`).
+    pub forwarded: BTreeSet<(String, String)>,
+}
+
+/// What a package's default features turn on: its own features reached from `default`, the
+/// dependencies they turn on (by manifest name), and the features of dependencies they name
+/// (`x/feature` and `x?/feature`, as `(x, feature)`).
+fn default_closure(package: &Value) -> Defaults {
     let features = package.get("features").and_then(Value::as_object);
     let mut enabled = BTreeSet::new();
+    let mut forwarded: BTreeSet<(String, String)> = BTreeSet::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = vec![String::from("default")];
     while let Some(feature) = queue.pop() {
@@ -321,16 +459,26 @@ fn enabled_by_default(package: &Value) -> BTreeSet<String> {
         {
             if let Some(dependency) = entry.strip_prefix("dep:") {
                 enabled.insert(dependency.to_owned());
-            } else if let Some((dependency, _)) = entry.split_once('/') {
+            } else if let Some((dependency, feature)) = entry.split_once('/') {
                 if !dependency.ends_with('?') {
                     enabled.insert(dependency.to_owned());
                 }
+                forwarded.insert((
+                    dependency.trim_end_matches('?').to_owned(),
+                    feature.to_owned(),
+                ));
             } else {
                 queue.push(entry.to_owned());
             }
         }
     }
-    enabled
+    // `default` itself is not a feature anyone asked for by name.
+    seen.remove("default");
+    Defaults {
+        own: seen,
+        dependencies: enabled,
+        forwarded,
+    }
 }
 
 /// The parts of `cargo metadata` the rules need.
@@ -349,6 +497,12 @@ pub struct Graph {
     /// Whether each workspace crate inherits the workspace lints. A crate missing here is not
     /// checked; [`metadata`] fills it for every member.
     pub workspace_lints: BTreeMap<String, bool>,
+    /// What the default features of each workspace crate turn on: its own features, and the
+    /// features of its dependencies (by manifest name), as [`default_closure`] reads them.
+    pub defaults: BTreeMap<String, Defaults>,
+    /// Every feature entry of each workspace crate that names a feature of a dependency
+    /// (`x/feature` or `x?/feature`), with the feature it belongs to.
+    pub forwards: BTreeMap<String, Vec<(String, String, String)>>,
 }
 
 impl Graph {
@@ -367,7 +521,8 @@ impl Graph {
                 continue;
             }
             let mut declared = Vec::new();
-            let by_default = enabled_by_default(package);
+            let defaults = default_closure(package);
+            let by_default = &defaults.dependencies;
             for dependency in array(package, "dependencies")? {
                 let name = string(dependency, "name")?;
                 let key = dependency
@@ -375,13 +530,28 @@ impl Graph {
                     .and_then(Value::as_str)
                     .unwrap_or(name);
                 let optional = dependency.get("optional").and_then(Value::as_bool) == Some(true);
+                let kind = dependency.get("kind").and_then(Value::as_str);
                 declared.push(Declared {
                     name: name.to_owned(),
-                    dev: dependency.get("kind").and_then(Value::as_str) == Some("dev"),
+                    dev: kind == Some("dev"),
                     optional,
                     default_on: optional && by_default.contains(key),
+                    key: key.to_owned(),
+                    features: dependency
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                    build: kind == Some("build"),
                 });
             }
+            graph.defaults.insert(name.to_owned(), defaults);
+            graph
+                .forwards
+                .insert(name.to_owned(), forwarded_features(package));
             graph.members.insert(name.to_owned(), declared);
             graph.member_ids.insert(name.to_owned(), id.to_owned());
             if let Some(manifest) = package.get("manifest_path").and_then(Value::as_str) {
@@ -412,6 +582,33 @@ impl Graph {
     pub fn package_names(&self) -> BTreeSet<&str> {
         self.names.values().map(String::as_str).collect()
     }
+}
+
+/// Every entry `x/feature` or `x?/feature` of a package's features, as (feature, x, feature of x).
+fn forwarded_features(package: &Value) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    for (feature, entries) in package
+        .get("features")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        for entry in entries
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if let Some((dependency, forwarded)) = entry.split_once('/') {
+                out.push((
+                    feature.clone(),
+                    dependency.trim_end_matches('?').to_owned(),
+                    forwarded.to_owned(),
+                ));
+            }
+        }
+    }
+    out
 }
 
 fn array<'a>(value: &'a Value, key: &str) -> Result<&'a Vec<Value>, String> {
@@ -535,8 +732,214 @@ pub fn check(graph: &Graph) -> Vec<Violation> {
         if from == MODEL {
             violations.extend(model_violations(graph));
         }
+        violations.extend(network_violations(from, declared, graph));
+        violations.extend(test_feature_violations(from, declared, graph));
     }
     violations
+}
+
+fn violation(from: &str, to: &str, rule: &'static str, reason: String) -> Violation {
+    Violation {
+        from: from.to_owned(),
+        path: if to.is_empty() {
+            Vec::new()
+        } else {
+            vec![to.to_owned()]
+        },
+        dev: false,
+        rule,
+        reason,
+    }
+}
+
+fn is_browser_binding(name: &str) -> bool {
+    BROWSER_BINDINGS.contains(&name) || name.starts_with(BROWSER_BINDING_FAMILY)
+}
+
+/// ARC-021: networking libraries named outside the adapters, and `tokio`'s networking outside
+/// the crates that need it.
+fn network_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<Violation> {
+    if from == TESTKIT {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let tokio_net_allowed = TOKIO_NET_ALLOWED.contains(&from);
+    for dependency in declared.iter().filter(|dependency| !dependency.dev) {
+        let to = dependency.name.as_str();
+        if NATIVE_NETWORKING.contains(&to) && from != NATIVE_ADAPTER {
+            out.push(violation(
+                from,
+                to,
+                "ARC-021",
+                format!(
+                    "only `{NATIVE_ADAPTER}` may depend on a networking library \
+                     (NATIVE_NETWORKING in xtask/src/layers.rs); other crates connect through \
+                     the `HttpClient` port"
+                ),
+            ));
+        }
+        if is_browser_binding(to) && from != WEB_ADAPTER {
+            out.push(violation(
+                from,
+                to,
+                "ARC-021",
+                format!(
+                    "only `{WEB_ADAPTER}` may depend on the browser bindings (BROWSER_BINDINGS in \
+                     xtask/src/layers.rs); other crates reach the browser through a port"
+                ),
+            ));
+        }
+        if to == "tokio"
+            && !tokio_net_allowed
+            && dependency
+                .features
+                .iter()
+                .any(|feature| TOKIO_NET_FEATURES.contains(&feature.as_str()))
+        {
+            out.push(tokio_net_violation(from));
+        }
+    }
+    // A feature of the crate's own that turns on `tokio`'s networking.
+    let tokio_keys: BTreeSet<&str> = declared
+        .iter()
+        .filter(|dependency| !dependency.dev && dependency.name == "tokio")
+        .map(|dependency| dependency.key.as_str())
+        .collect();
+    let forwards = graph
+        .forwards
+        .get(from)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !tokio_net_allowed
+        && forwards.iter().any(|(_, dependency, feature)| {
+            tokio_keys.contains(dependency.as_str())
+                && TOKIO_NET_FEATURES.contains(&feature.as_str())
+        })
+    {
+        out.push(tokio_net_violation(from));
+    }
+    out
+}
+
+fn tokio_net_violation(from: &str) -> Violation {
+    violation(
+        from,
+        "tokio",
+        "ARC-021",
+        String::from(
+            "turns on `tokio`'s networking (`net` or `full`), which only the crates of \
+             TOKIO_NET_ALLOWED in xtask/src/layers.rs may",
+        ),
+    )
+}
+
+fn is_test_only(package: &str, feature: &str) -> bool {
+    TEST_ONLY_FEATURES.contains(&(package, feature))
+}
+
+/// ARC-091: a test-only feature turned on by a normal or build dependency, or by a default
+/// feature.
+fn test_feature_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let built: Vec<&Declared> = declared
+        .iter()
+        .filter(|dependency| !dependency.dev)
+        .collect();
+    for dependency in &built {
+        for feature in &dependency.features {
+            if is_test_only(&dependency.name, feature) {
+                out.push(violation(
+                    from,
+                    &dependency.name,
+                    "ARC-091",
+                    format!(
+                        "turns on the test-only feature `{feature}` in a {} dependency, so a \
+                         release build would contain it; only a dev-dependency may",
+                        if dependency.build { "build" } else { "normal" }
+                    ),
+                ));
+            }
+        }
+    }
+    let Some(defaults) = graph.defaults.get(from) else {
+        return out;
+    };
+    for feature in &defaults.own {
+        if is_test_only(from, feature) {
+            out.push(violation(
+                from,
+                "",
+                "ARC-091",
+                format!(
+                    "its default features include the test-only feature `{feature}`, so every \
+                     build would contain it"
+                ),
+            ));
+        }
+    }
+    for (key, feature) in &defaults.forwarded {
+        for dependency in built.iter().filter(|dependency| dependency.key == *key) {
+            if is_test_only(&dependency.name, feature) {
+                out.push(violation(
+                    from,
+                    &dependency.name,
+                    "ARC-091",
+                    format!(
+                        "its default features turn on the test-only feature `{feature}`, so \
+                         every build would contain it"
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// ARC-091, proven on one shipped app: the output of `cargo tree --edges normal,build --prefix
+/// none --format "{p}|{f}"` for it shows no test-only feature turned on and no test kit.
+pub fn release_violations(app: &str, tree: &str) -> Result<Vec<Violation>, String> {
+    let mut out = Vec::new();
+    let mut packages = 0_usize;
+    // A package appears once for every crate that depends on it; it is reported once.
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for line in tree.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let Some((package, features)) = line.rsplit_once('|') else {
+            return Err(format!(
+                "cannot read the `cargo tree` output for {app}: the line {line:?} has no `|`"
+            ));
+        };
+        let name = package.split_whitespace().next().unwrap_or_default();
+        let features = features.trim().trim_end_matches("(*)").trim();
+        packages = packages.saturating_add(1);
+        if !seen.insert(format!("{name}|{features}")) {
+            continue;
+        }
+        if name == TESTKIT {
+            out.push(violation(
+                app,
+                TESTKIT,
+                "ARC-091",
+                String::from("the release build contains the test kit"),
+            ));
+        }
+        for feature in features.split(',').map(str::trim) {
+            if is_test_only(name, feature) {
+                out.push(violation(
+                    app,
+                    name,
+                    "ARC-091",
+                    format!(
+                        "the release build has the test-only feature `{feature}` turned on \
+                         (`cargo tree --edges normal,build`)"
+                    ),
+                ));
+            }
+        }
+    }
+    if packages == 0 {
+        return Err(format!("`cargo tree` reported no packages for {app}"));
+    }
+    Ok(out)
 }
 
 /// The rule a declared dependency on a crate outside the workspace breaks, if any.
@@ -751,7 +1154,10 @@ fn model_violations(graph: &Graph) -> Vec<Violation> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Graph, INTERFACE_LIBRARIES, check, has_workspace_lints, wasm_packages};
+    use super::{
+        BROWSER_BINDINGS, Graph, INTERFACE_LIBRARIES, NATIVE_NETWORKING, check,
+        has_workspace_lints, release_violations, wasm_packages,
+    };
     use firecraft_testkit::covers;
     use serde_json::{Value, json};
 
@@ -1367,5 +1773,231 @@ mod tests {
         assert!(has_workspace_lints(
             "[package]\nreadme = \"\"\"x\"\"\"\n[lints]\nworkspace = true\n"
         ));
+    }
+
+    /// The legal graph, with `declaration` (as `cargo metadata` writes a dependency) added to
+    /// `crate_name`, and with `features` as that crate's feature table.
+    fn with_declaration(crate_name: &str, declaration: Value, features: Value) -> Vec<String> {
+        let dependency = declaration["name"].as_str().unwrap().to_owned();
+        let mut specs: Vec<Spec<'_>> = legal();
+        if !specs.iter().any(|(name, _, _)| *name == dependency) {
+            specs.push((dependency.as_str(), vec![], vec![]));
+        }
+        let mut json = metadata(&specs);
+        let package = json["packages"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|package| package["name"] == crate_name)
+            .unwrap();
+        package["dependencies"]
+            .as_array_mut()
+            .unwrap()
+            .push(declaration);
+        package["features"] = features;
+        let graph = Graph::from_metadata(&json).unwrap();
+        check(&graph).iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn only_the_desktop_adapter_names_a_networking_library() {
+        covers!("ARC-021");
+        for library in NATIVE_NETWORKING {
+            let found = with_edge("firecraft-engine", library, false);
+            assert_single(
+                &found,
+                &format!("firecraft-engine -> {library}:"),
+                "ARC-021",
+            );
+            assert!(found[0].contains("only `firecraft-platform-native`"));
+            assert_eq!(
+                with_edge("firecraft-platform-native", library, false),
+                Vec::<String>::new()
+            );
+        }
+        // An app, the web adapter and xtask are refused as well; tests and the test kit are not.
+        for crate_name in ["firecraft-cli", "firecraft-platform-web", "xtask"] {
+            let found = with_edge(crate_name, "reqwest", false);
+            assert_single(&found, &format!("{crate_name} -> reqwest:"), "ARC-021");
+        }
+        assert_eq!(
+            with_edge("firecraft-engine", "hyper", true),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            with_edge("firecraft-testkit", "hyper", false),
+            Vec::<String>::new()
+        );
+        // A build dependency counts.
+        let found = with_declaration(
+            "firecraft-store",
+            json!({ "name": "rustls", "kind": "build" }),
+            json!({}),
+        );
+        assert_single(&found, "firecraft-store -> rustls:", "ARC-021");
+    }
+
+    #[test]
+    fn only_the_web_adapter_names_the_browser_bindings() {
+        covers!("ARC-021");
+        for binding in BROWSER_BINDINGS
+            .iter()
+            .chain(&["gloo-timers", "gloo-utils"])
+        {
+            let found = with_edge("firecraft-web", binding, false);
+            assert_single(&found, &format!("firecraft-web -> {binding}:"), "ARC-021");
+            assert!(found[0].contains("only `firecraft-platform-web`"));
+            assert_eq!(
+                with_edge("firecraft-platform-web", binding, false),
+                Vec::<String>::new()
+            );
+        }
+        let found = with_edge("firecraft-platform-native", "web-sys", false);
+        assert_single(&found, "firecraft-platform-native -> web-sys:", "ARC-021");
+    }
+
+    #[test]
+    fn only_the_desktop_adapter_and_the_cli_turn_on_tokio_networking() {
+        covers!("ARC-021");
+        let tokio =
+            |features: Value| json!({ "name": "tokio", "kind": null, "features": features });
+        for crate_name in ["firecraft-platform-native", "firecraft-cli"] {
+            assert_eq!(
+                with_declaration(crate_name, tokio(json!(["rt", "net"])), json!({})),
+                Vec::<String>::new()
+            );
+        }
+        for features in [json!(["rt", "net"]), json!(["full"])] {
+            let found = with_declaration("firecraft-engine", tokio(features), json!({}));
+            assert_single(&found, "firecraft-engine -> tokio:", "ARC-021");
+            assert!(found[0].contains("TOKIO_NET_ALLOWED"));
+        }
+        assert_eq!(
+            with_declaration("firecraft-engine", tokio(json!(["rt", "sync"])), json!({})),
+            Vec::<String>::new()
+        );
+        // A feature of the crate's own that turns it on, even when renamed and optional.
+        let renamed = json!({ "name": "tokio", "rename": "rt", "kind": null, "optional": true });
+        let found = with_declaration("firecraft-store", renamed, json!({ "io": ["rt?/net"] }));
+        assert_single(&found, "firecraft-store -> tokio:", "ARC-021");
+        // As a dev-dependency it is a test's business.
+        let dev = json!({ "name": "tokio", "kind": "dev", "features": ["net"] });
+        assert_eq!(
+            with_declaration("firecraft-engine", dev, json!({})),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn no_release_dependency_turns_on_a_test_only_feature() {
+        covers!("ARC-091");
+        let ports = |kind: Value, features: Value| json!({ "name": "firecraft-ports", "kind": kind, "features": features });
+        let found = with_declaration(
+            "firecraft-engine",
+            ports(Value::Null, json!(["fakes"])),
+            json!({}),
+        );
+        assert_single(&found, "firecraft-engine -> firecraft-ports:", "ARC-091");
+        assert!(found[0].contains("test-only feature `fakes` in a normal dependency"));
+        let found = with_declaration(
+            "firecraft-engine",
+            ports(json!("build"), json!(["fakes"])),
+            json!({}),
+        );
+        assert!(found[0].contains("in a build dependency"), "{found:#?}");
+        assert_eq!(
+            with_declaration(
+                "firecraft-engine",
+                ports(json!("dev"), json!(["fakes"])),
+                json!({})
+            ),
+            Vec::<String>::new()
+        );
+        for feature in ["pseudo", "test-catalogs"] {
+            let i18n = json!({ "name": "firecraft-i18n", "kind": null, "features": [feature] });
+            let found = with_declaration("firecraft-cli", i18n, json!({}));
+            assert_single(&found, "firecraft-cli -> firecraft-i18n:", "ARC-091");
+        }
+        // A feature that is not test-only is the crate's business.
+        let checker = json!({ "name": "firecraft-i18n", "kind": null, "features": ["checker"] });
+        assert_eq!(
+            with_declaration("firecraft-cli", checker, json!({})),
+            Vec::<String>::new()
+        );
+        // The test kit is refused as a normal dependency by the layering rule.
+        let found = with_edge("firecraft-cli", "firecraft-testkit", false);
+        assert_single(&found, "firecraft-cli -> firecraft-testkit:", "ARC-010");
+    }
+
+    #[test]
+    fn no_test_only_feature_is_on_by_default() {
+        covers!("ARC-091");
+        let plain = json!({ "name": "url", "kind": null });
+        // The crate's own test-only feature, reached through another default feature.
+        let found = with_declaration(
+            "firecraft-ports",
+            plain.clone(),
+            json!({ "default": ["testing"], "testing": ["fakes"], "fakes": [] }),
+        );
+        assert_single(&found, "firecraft-ports:", "ARC-091");
+        assert!(found[0].contains("default features include the test-only feature `fakes`"));
+        assert_eq!(
+            with_declaration(
+                "firecraft-ports",
+                plain,
+                json!({ "default": [], "fakes": [] })
+            ),
+            Vec::<String>::new()
+        );
+        // A default feature of another crate that forwards to one.
+        let i18n = json!({ "name": "firecraft-i18n", "kind": null, "rename": "text" });
+        let found = with_declaration(
+            "firecraft-engine",
+            i18n.clone(),
+            json!({ "default": ["text/pseudo"] }),
+        );
+        assert_single(&found, "firecraft-engine -> firecraft-i18n:", "ARC-091");
+        // The same forward behind a feature that is off by default is not in a release build.
+        assert_eq!(
+            with_declaration(
+                "firecraft-engine",
+                i18n,
+                json!({ "default": [], "pseudo": ["text/pseudo"] })
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_release_build_of_each_app_has_no_test_only_feature() {
+        covers!("ARC-091");
+        let clean = "firecraft-cli v0.0.1 (/work/apps/firecraft-cli)|\n\
+                     firecraft-ports v0.0.1 (/work/crates/ports)|\n\
+                     firecraft-i18n v0.0.1 (/work/crates/i18n)|checker (*)\n\
+                     tokio v1.54.2|default,net,rt\n";
+        assert_eq!(release_violations("firecraft-cli", clean), Ok(Vec::new()));
+        let fakes = clean.replace("crates/ports)|", "crates/ports)|default,fakes");
+        let found: Vec<String> = release_violations("firecraft-cli", &fakes)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_single(&found, "firecraft-cli -> firecraft-ports:", "ARC-091");
+        assert!(found[0].contains("test-only feature `fakes` turned on"));
+        let pseudo = clean.replace("|checker (*)", "|pseudo,test-catalogs (*)");
+        assert_eq!(
+            release_violations("firecraft-cli", &pseudo).unwrap().len(),
+            2
+        );
+        let kit = format!("{clean}firecraft-testkit v0.0.1 (/work/crates/testkit)|\n");
+        let found: Vec<String> = release_violations("firecraft", &kit)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_single(&found, "firecraft -> firecraft-testkit:", "ARC-091");
+        // Output that cannot be read is an error, not a pass.
+        assert!(release_violations("firecraft", "").is_err());
+        assert!(release_violations("firecraft", "firecraft v0.0.1\n").is_err());
     }
 }

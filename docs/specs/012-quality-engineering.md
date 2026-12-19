@@ -66,7 +66,7 @@ Changes are reviewed one at a time but they land together. This gate looks sidew
 | QA-021 | `cargo xtask cross-pr` MUST do the mechanical part: list open pull requests that touch the same crates and files, detect collisions in the registries (QA-022), and print a report for the pull request. | M1 | U |
 | QA-022 | Identifiers that two changes could claim at once MUST be allocated where a collision shows up in Git instead of in production. Command IDs and store schema versions live in append-only registry files, `registries/commands.txt` and `registries/store-schemas.txt`, one identifier per line, checked against the merge base. Requirement IDs, register IDs and decision-record numbers are allocated in the documents themselves, where `cargo xtask specs` rejects duplicates (QA-036). | M0 | U |
 | QA-023 | When two open changes alter the same behavior, their order MUST be decided explicitly. The later one is rebased and its functional validation repeated. | M0 | R |
-| QA-024 | A pull request MUST be merged only when its checks have passed on the result of merging it with the current `main`. | M0 | U |
+| QA-024 | A pull request MUST be merged only when its checks have passed on the result of merging it with the current `main`. | M0 | R |
 | QA-025 | A change that departs from a decision record MUST come with a new decision record that supersedes it. | M0 | R |
 | QA-026 | At the end of each milestone an integration review MUST read the milestone's merged changes together, looking for what no single review could see: duplicated helpers, diverging patterns, dead code, inconsistent wording. Findings become issues. | M1 | R |
 

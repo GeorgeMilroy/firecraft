@@ -163,7 +163,7 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | --- | --- | --- | --- |
 | REL-001 | Versions MUST follow Semantic Versioning. Before 1.0, minor versions MAY break compatibility of commands and file formats, with a changelog entry; store data is always migrated (LOC-021). | M0 | R |
 | REL-002 | `main` MUST always be releasable. Work happens on short-lived branches and reaches `main` only by pull request (SEC-087). | M0 | R |
-| REL-003 | A release MUST be a signed, annotated tag `vX.Y.Z` on `main`, created only after the release gates pass. | M0 | R |
+| REL-003 | A release MUST be a signed, annotated tag `vX.Y.Z` on `main`, created by the owner only after the release gates pass. The release workflow refuses a tag that is not annotated, that the hosting service does not verify as signed (KC-217), that does not point at a commit on `main`, or whose version differs from the workspace version. A repository rule lets only the owner create version tags and lets nobody move or delete them. | M0 | R |
 | REL-004 | After 1.0, the latest minor release MUST receive security fixes; a fix is released as a patch version from a release branch when `main` has moved on. | M13 | R |
 | REL-005 | Compatibility that users rely on (command IDs, Typed JSON `formatVersion`, the settings export format) MUST change only with a deprecation announced one minor release ahead, from 1.0. | M13 | R |
 | REL-006 | Before work on a stage starts, its requirements MUST be refined to the level of detail of the stages before it, pass an implementation-readiness review by a reviewer who did not write them (QA-101), and have every knowledge check they depend on resolved or assigned (QA-013). For M7 to M12, whose requirements are outlines, this refinement is the first task of the stage. | M0 | R |
@@ -246,14 +246,14 @@ The project site is ordinary static HTML. The Rust-only rule of
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | REL-040 | The steps above MUST be followed for every release, and the completed checklist kept with the release. | M1 | R |
-| REL-041 | Publishing a release and deploying the web build MUST each require an explicit action by the owner. Nothing is published automatically on merge. | M0 | R |
+| REL-041 | Publishing a release and deploying the web build MUST each require an explicit action by the owner. Nothing is published automatically on merge. The approval is given in a protected environment, which holds every release secret. The release workflow refuses to continue when that environment is missing or has no required reviewer (KC-215), and it reads the tag again before publishing, so that a tag moved after its verification is refused. | M0 | R |
 | REL-042 | The manual release checklist MUST live at `docs/release-checklist.md` from M1. It lists every due requirement that is verified by manual script (M), and a completed copy is kept as the release's evidence (QA-038). | M1 | R |
 
 ## 8. What only the owner can do
 
 | # | Action | Needed for | By |
 | --- | --- | --- | --- |
-| OA-1 | Turn on branch protection for `main` with required checks. Required approvals stay at zero until there is a second maintainer, because an author cannot approve their own pull request (QA-101) | SEC-087 | M0 |
+| OA-1 | Protect `main`: changes by pull request only, the required check `Required checks` from GitHub Actions, branches up to date before merging, squash merging only, no force-push and no deletion. Required approvals stay at zero until there is a second maintainer, because an author cannot approve their own pull request (QA-101) | SEC-087, QA-024, QA-102 | M0 |
 | OA-2 | Turn on secret scanning with push protection, private vulnerability reporting, and dependency alerts | SEC-086, SECURITY.md | Now |
 | OA-3 | Create the Firebase project and the Hosting site for the web build on a Google account the owner controls, and give the release workflow an identity that can deploy to it (OD-4, REL-035) | REL-030 | M1 |
 | OA-4 | Confirm the license (OD-1) and the name (OD-7) | ADR-0008, PRD-040 | Before outside contributions |
@@ -265,6 +265,8 @@ The project site is ordinary static HTML. The Rust-only rule of
 | OA-10 | Say whether features that can send data to a destination the user chooses are wanted as drafted: the assistant, and network access from scripts (OD-12) | Specs 014, 016 | Before M9 |
 | OA-11 | Open publisher accounts for the Chrome Web Store, Microsoft Edge Add-ons and Firefox Browser Add-ons, so that the browser companion can be published | EXT-090 | M12 |
 | OA-12 | Find a fluent reviewer for each interface language catalog; a catalog without one ships labeled as machine-translated | UX-347 | M11 |
+| OA-13 | Before the first release tag: create the environment `release` with the owner as required reviewer, limited to tags `v*.*.*`; add a rule that lets only the owner create tags `v*` and lets nobody move or delete them; register a signing key with the hosting service and sign release tags with it | REL-003, REL-041 | M0, before the packaging dry run |
+| OA-14 | Set the Actions options: a read-only default token, Actions may not create or approve pull requests, workflow runs of every outside contributor wait for approval, only actions owned by GitHub are allowed, no repository-level secret is ever created, and e-mail for failed workflows is on | SEC-083 | M0 |
 
 ## 9. After 1.0
 

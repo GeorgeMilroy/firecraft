@@ -34,7 +34,7 @@ tool with production keys should be able to check how it works.
 | T5 | A malicious file is imported: a parser exploit, a decompression bomb, a path traversal | Bounded, fuzzed parsers; archive checks (section 8) |
 | T6 | The user damages production by mistake | Safety policy (section 7) |
 | T7 | FireCraft quietly sends data somewhere, or sends one project's data or token to another project's database or bucket | Egress allow list enforced in one place and tested (SEC-020, SEC-090); a resource set per connection (SEC-027) |
-| T8 | A dependency, the CI pipeline or a release artifact is compromised | Supply-chain controls (section 10) |
+| T8 | A dependency, the CI pipeline or a release artifact is compromised | Supply-chain controls (section 10). What a workflow file cannot enforce by itself is stated in sections 4 and 13 |
 | T9 | The server hosting the web build is compromised and serves altered code | Nothing inside the page can detect this, because its integrity attributes, security policy and displayed build hash come from the same server. The controls are outside the page: self-hosting from a release archive whose checksums and attestations were checked first, a plain warning, and the desktop app recommended for production credentials (section 9) |
 | T10 | The OAuth redirect on the loopback interface is intercepted by another local program | PKCE, state, single use, loopback-only binding (SEC-012) |
 | T11 | The user thinks they are in the emulator but are in production, or the reverse | Hosts fixed per connection, persistent environment marking (SEC-051, SEC-054) |
@@ -77,6 +77,15 @@ flowchart LR
 
 Everything crossing into the device is untrusted input: imported files, and also the *content* of
 the user's own databases, which other people and programs wrote.
+
+The project's own pipeline is a second boundary. A pull request is untrusted input to continuous
+integration: it brings its own copy of the workflows, of the check tools and of their
+configuration, so its checks run what its author chose (KC-214). What the pipeline may trust is
+fixed outside any pull request, in the repository's settings: who may merge to `main`, who may
+create a release tag, and who approves a release (SEC-087, REL-003, REL-041). The build of the
+desktop app also trusts the machine it runs on: the environment variables that steer how the TLS
+library is built, and the toolchain and tools installed there, which is why release artifacts are
+built only by continuous integration on a fresh image (SEC-084).
 
 ## 5. Credentials and the vault
 
@@ -231,10 +240,10 @@ designed so that a careful user or organization can host it themselves and check
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| SEC-080 | Continuous integration MUST run `cargo deny check` (advisories, licenses, bans, sources) on every pull request and `cargo audit` daily on `main`. A known vulnerability with a fix available blocks merging. | M0 | U |
+| SEC-080 | Continuous integration MUST run `cargo deny check` (advisories, licenses, bans, sources) on every pull request, and its advisory check daily on `main` against a freshly fetched advisory database. `deny.toml` is the one place where an advisory is accepted, each with its reason. A known vulnerability with a fix available blocks merging. | M0 | U |
 | SEC-081 | `Cargo.lock` MUST be committed and every build MUST use it unchanged. Dependency updates arrive as reviewed pull requests and are never merged automatically. Build tools that the lockfile does not cover (Trunk, the `wasm-bindgen` command and `wasm-opt`) MUST be installed at pinned versions with verified checksums before the build, which MUST NOT let a tool download another (KC-203). | M0 | U, R |
 | SEC-082 | A pull request that adds a dependency MUST state why it is needed, its license, its maintenance state, and whether it runs code at build time. Default features are disabled unless needed. | M0 | R |
-| SEC-083 | Workflow actions MUST be pinned by commit hash. Each job declares the minimum `permissions`. No secret is available to code from a fork. `pull_request_target` MUST NOT be combined with checking out the pull request's code. | M0 | U, R |
+| SEC-083 | Workflow actions MUST be pinned by commit hash. Each job declares the minimum `permissions`. No secret is available to code from a fork, and the repository holds no repository-level secret: a secret lives only in a protected environment. `pull_request_target` MUST NOT be combined with checking out the pull request's code. No text from an event or an input is written into a script. A workflow MUST NOT restore a cache that another run saved unless a decision record answers how a poisoned cache is ruled out. `cargo xtask workflows` checks what the files can show. | M0 | U, R |
 | SEC-084 | Release artifacts MUST be built only by continuous integration from a tagged commit on `main`, and published with SHA-256 checksums, build provenance attestations and a software bill of materials. | M1 | U, M |
 | SEC-085 | From 1.0, Windows artifacts MUST be Authenticode-signed and macOS artifacts MUST be signed with a Developer ID and notarized. Signing keys are held outside the repository. | M13 | M |
 | SEC-086 | Secret scanning with push protection MUST be enabled on the repository, and `cargo xtask secrets` MUST check every commit. Test keys are generated when tests run and are never committed. | M0 | U |
@@ -282,6 +291,16 @@ Stated so that nobody assumes more protection than exists.
   keys are in the same profile as the data, and a script on the same origin can use them even
   though it cannot read them. This is why credentials are never saved on the web without a
   passphrase (SEC-078) and why the app wants an origin of its own (REL-030).
+- **A pull request defines the checks that judge it.** The hosting service runs the workflows, the
+  check tools and their configuration as the pull request has them (KC-214). A change to those
+  paths can turn the required check green without proving anything. The control is review, not
+  automation: only the owner merges, the code owners file names the paths, and such a change is
+  read before its result is trusted (QA-094).
+- **Whoever can push a release tag starts a release.** A tag push runs the release workflow as the
+  tagged commit has it, so the checks inside that file bind only an honest tag. What binds
+  everyone is in the settings: a rule that lets only the owner create version tags and lets
+  nobody move them, and a protected environment that holds every release secret and waits for
+  the owner's approval (REL-003, REL-041). No release tag is pushed before those settings exist.
 - **A tool with one maintainer has no second person to review it.** Until there is one, reviews
   are carried out by independent automated review and recorded (QA-101). The outside review of
   SEC-102 is the answer to this, and it has not happened yet.

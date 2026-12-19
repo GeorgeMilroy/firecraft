@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
   "crates/model",
+  "crates/i18n",
   "crates/ports",
   "crates/auth",
   "crates/clients",
@@ -30,6 +31,7 @@ publish = false
 # are enforced by `cargo xtask layers` (ARC-010), not by this table.
 [workspace.dependencies]
 firecraft-model = { path = "crates/model" }
+firecraft-i18n = { path = "crates/i18n" }
 firecraft-ports = { path = "crates/ports" }
 firecraft-auth = { path = "crates/auth" }
 firecraft-clients = { path = "crates/clients" }
@@ -42,9 +44,9 @@ firecraft-testkit = { path = "crates/testkit" }
 
 # Used only by xtask, to read the output of `cargo metadata` and write the trace matrix.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
-# Used only by xtask, to tokenize Rust sources for `cargo xtask trace` and `target-cfg`. The
-# `proc-macro` feature is off because xtask is not a procedural macro; `span-locations` gives the
-# line numbers that problems are reported with.
+# Tokenizes Rust sources: for `cargo xtask trace` and `target-cfg`, and for the i18n catalog
+# checker. The `proc-macro` feature is off because neither is a procedural macro;
+# `span-locations` gives the line numbers that problems are reported with.
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 
 # The WHATWG URL parser. `reqwest` takes its requests as `url::Url`, and the browser's `fetch`
@@ -54,11 +56,12 @@ proc-macro2 = { version = "1.0.107", default-features = false, features = ["span
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 
 # Desktop HTTP (ARC-021, spec 002 section 3). `rustls-no-provider`: rustls with the platform
-# verifier and no built-in crypto provider, so that `platform-native` chooses `ring` itself instead
-# of `aws-lc-rs`, which needs CMake or NASM on some targets. No proxy, compression, cookie, HTTP/2
-# or charset support: see `crates/platform-native/src/http.rs`.
+# verifier and no built-in crypto provider, so that `platform-native` builds the TLS configuration
+# itself and no process-wide provider is involved. No proxy, compression, cookie, HTTP/2 or
+# charset support: see `crates/platform-native/src/http.rs`.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
-# The same rustls that reqwest uses, with the `ring` provider and TLS 1.2 and 1.3 only (SEC-021).
+# The same rustls that reqwest uses, with the `aws-lc-rs` provider and TLS 1.2 and 1.3 only
+# (SEC-021, KC-209): the `ring` provider is deprecated and has no post-quantum key exchange.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Certificate validation against the operating system's trust store (SEC-021).
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
@@ -80,6 +83,15 @@ rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"
 # Test-only: the `http` crate's URI parser, which `reqwest` uses below the `url` crate, so that a
 # test can show both parsers agree on the host of every URL the egress policy accepts.
 http = { version = "1.6.0", default-features = false, features = ["std"] }
+
+# i18n: the CLDR plural rules of ADR-0011, with their data compiled in, and the language tags
+# they are selected by.
+icu_plurals = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_locale_core = { version = "2.4.0", default-features = false }
+# i18n, build time only: reads the TOML catalogs that the build script turns into static tables.
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+# i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
+syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 
 [workspace.lints.cargo]
 # The internal crates are listed in [workspace.dependencies] before their first use, so that the

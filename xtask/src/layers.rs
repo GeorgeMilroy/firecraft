@@ -67,6 +67,7 @@ pub enum Platform {
 /// so that a new crate cannot appear without a decision about its layer.
 pub const CRATES: &[(&str, Kind)] = &[
     ("firecraft-model", Kind::Layer(0)),
+    ("firecraft-i18n", Kind::Layer(0)),
     ("firecraft-ports", Kind::Layer(1)),
     ("firecraft-auth", Kind::Layer(2)),
     ("firecraft-clients", Kind::Layer(2)),
@@ -1036,6 +1037,7 @@ mod tests {
             wasm_packages(),
             [
                 "firecraft-model",
+                "firecraft-i18n",
                 "firecraft-ports",
                 "firecraft-auth",
                 "firecraft-clients",

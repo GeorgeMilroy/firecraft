@@ -1,0 +1,32 @@
+[package]
+name = "firecraft-i18n"
+description = "FireCraft translation layer: the tr! macro, compiled catalogs and CLDR plural rules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The catalog checker (UX-348) and what the hard-coded-text scan of the `ui` crate (ARC-070)
+# needs from this crate. Only tests turn it on, so the application build carries no parser.
+checker = ["dep:syn", "dep:proc-macro2"]
+
+[dependencies]
+icu_plurals.workspace = true
+icu_locale_core.workspace = true
+syn = { workspace = true, optional = true }
+proc-macro2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+firecraft-testkit.workspace = true
+# The crate's own tests run the checker without the feature being named on the command line.
+syn.workspace = true
+proc-macro2.workspace = true
+
+[build-dependencies]
+toml.workspace = true
+
+[lints]
+workspace = true

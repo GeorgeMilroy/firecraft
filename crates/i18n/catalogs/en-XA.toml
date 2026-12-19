@@ -1,0 +1,32 @@
+# en-XA: an artificial pseudo-language for tests, not a translation. Text is accented, wrapped in
+# brackets and padded to about 40% longer than English, so that a test or a screenshot shows at
+# once which text went through the catalog and whether layout survives longer text (ARC-073).
+# Placeholders stay as they are.
+#
+# It translates every message of this crate's own tests; the catalog checker keeps it complete.
+
+[language]
+name = "Ëñĝļîšĥ (pšéüðö)"
+complete = true
+pseudo = true
+
+[messages]
+"Open" = "[Öpéñ ··]"
+"Connected to {project}" = "[Çöññéçţéð ţö {project} ········]"
+"Settings" = "[Šéţţîñĝš ···]"
+"Fields look like {{name}}" = "[Fîéļðš ļööķ ļîķé {{ñámé}} ·········]"
+
+[messages."Moved {count} documents to {folder}"]
+one = "[Mövéð {count} ðöçüméñţ ţö {folder} ·············]"
+other = "[Mövéð {count} ðöçüméñţš ţö {folder} ·············]"
+
+[messages."Delete these {count} documents"]
+one = "[Ðéļéţé ţĥîš ðöçüméñţ ·······]"
+other = "[Ðéļéţé ţĥéšé {count} ðöçüméñţš ···········]"
+
+[contexts."document state"]
+"Open" = "[Öpéñ, ñöţ çļöšéð ······]"
+
+[contexts."selection"."{count} documents selected"]
+one = "[{count} ðöçüméñţ šéļéçţéð ·········]"
+other = "[{count} ðöçüméñţš šéļéçţéð ··········]"

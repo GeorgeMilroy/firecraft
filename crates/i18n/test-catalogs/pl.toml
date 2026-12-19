@@ -1,0 +1,31 @@
+# Polish, for tests only: a language with four plural forms (one, few, many, other). It is not a
+# shipped translation. It leaves "Settings" and "Fields look like {{name}}" untranslated, so that
+# tests see the fallback to English.
+
+[language]
+name = "Polski"
+
+[messages]
+"Open" = "Otwórz"
+"Connected to {project}" = "Połączono z {project}"
+
+[messages."Moved {count} documents to {folder}"]
+one = "Przeniesiono {count} dokument do {folder}"
+few = "Przeniesiono {count} dokumenty do {folder}"
+many = "Przeniesiono {count} dokumentów do {folder}"
+other = "Przeniesiono {count} dokumentu do {folder}"
+
+[messages."Delete these {count} documents"]
+one = "Usuń ten dokument"
+few = "Usuń te {count} dokumenty"
+many = "Usuń tych {count} dokumentów"
+other = "Usuń te {count} dokumentu"
+
+[contexts."document state"]
+"Open" = "Otwarty"
+
+[contexts."selection"."{count} documents selected"]
+one = "Zaznaczono {count} dokument"
+few = "Zaznaczono {count} dokumenty"
+many = "Zaznaczono {count} dokumentów"
+other = "Zaznaczono {count} dokumentu"

@@ -1,0 +1,22 @@
+# Deliberately broken French, for the catalog checker's tests only. Each problem is marked; the
+# tests expect exactly these. It is marked complete, so missing messages are reported too.
+
+[language]
+name = "Français (cassé)"
+complete = true
+
+[messages]
+# The placeholder is renamed.
+"Connected to {project}" = "Connecté à {projet}"
+# No call uses this message.
+"No longer shown" = "Plus affiché"
+# A stray brace.
+"Settings" = "Paramètres {"
+# Plural here, plain text at the call site.
+"Open" = { one = "Ouvrir", other = "Ouvrir" }
+
+# Lacks `many`, which French needs, and has `two`, which French never uses.
+[messages."Moved {count} documents to {folder}"]
+one = "{count} document déplacé vers {folder}"
+two = "{count} documents déplacés vers {folder}"
+other = "{count} documents déplacés vers {folder}"

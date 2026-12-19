@@ -132,6 +132,12 @@ base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Pure Rust, BSD-3-Clause AND MIT. `std` for compressing from and into byte buffers through
 # `std::io`; the other features tune or expose the C interface and are not needed.
 brotli = { version = "9.1.3", default-features = false, features = ["std"] }
+# Test-only, through the test kit's `property` feature: the property tests of ARC-004 (and later
+# QA-061). MIT OR Apache-2.0. Default features are off: `fork` and `timeout` would run each case
+# in a child process (`rusty-fork`, `tempfile`, `wait-timeout`), and `bit-set` serves strategies
+# not used here. `std` alone brings the standard-library strategies, the ChaCha generator behind
+# the fixed seed of `firecraft_testkit::property`, and `regex-syntax` for string patterns.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
 syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 
@@ -204,6 +210,23 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package.vello_cpu]
+opt-level = 3
+
+# The property tests (ARC-004) spend most of their time generating cases. Optimizing the
+# generator crates, which the code under test never calls, keeps the set within seconds.
+[profile.dev.package.proptest]
+opt-level = 3
+
+[profile.dev.package.chacha20]
+opt-level = 3
+
+[profile.dev.package.rand]
+opt-level = 3
+
+[profile.dev.package.rand_core]
+opt-level = 3
+
+[profile.dev.package.regex-syntax]
 opt-level = 3
 
 [profile.release]

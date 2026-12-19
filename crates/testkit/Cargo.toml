@@ -36,7 +36,15 @@ web = [
   "dep:firecraft-ui",
 ]
 
+# The property tests of ARC-004 (see `src/property.rs`): `proptest`, re-exported with the
+# configuration that keeps every run deterministic, and generators of hostile input that more than
+# one crate needs. Any crate's tests turn it on through their dev-dependency on the kit; no
+# release build reaches it (ARC-091), and `model`'s tests use it without naming `proptest`
+# themselves (ARC-014). `serde_json` for the generator of arbitrary JSON values.
+property = ["dep:proptest", "dep:serde_json"]
+
 [dependencies]
+proptest = { workspace = true, optional = true }
 firecraft-ui = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 egui_kittest = { workspace = true, optional = true }

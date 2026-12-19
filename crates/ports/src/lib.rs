@@ -32,6 +32,9 @@ pub mod system;
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;
 
+#[cfg(test)]
+mod properties;
+
 pub use capability::{Capability, CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
 pub use crash::{AfterCrash, CrashNote, install_crash_hook};
 pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};

@@ -409,4 +409,8 @@ pub mod __private {
 mod build_rules;
 
 #[cfg(test)]
+#[cfg(feature = "test-catalogs")]
+mod properties;
+
+#[cfg(test)]
 mod tests;

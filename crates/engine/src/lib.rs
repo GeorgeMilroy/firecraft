@@ -57,4 +57,7 @@ pub use registry::Registry;
 pub use spec::{CommandMeta, CommandSpec};
 
 #[cfg(test)]
+mod properties;
+
+#[cfg(test)]
 mod tests;

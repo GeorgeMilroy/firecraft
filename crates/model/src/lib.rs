@@ -15,6 +15,9 @@ pub mod log;
 pub mod secret;
 pub mod time;
 
+#[cfg(test)]
+mod properties;
+
 pub use command::{
     CommandId, CommandIdError, Confirm, Effect, ParseEffectError, ParseRunsAsError, RunsAs, Scope,
     Undo,

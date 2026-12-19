@@ -31,7 +31,8 @@ tokio = { workspace = true, features = ["rt", "signal", "net"] }
 crash-test = []
 
 [dev-dependencies]
-firecraft-testkit.workspace = true
+# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
+firecraft-testkit = { workspace = true, features = ["property"] }
 # The generated pseudo-language, to show that the CLI's words go through the translation layer.
 firecraft-i18n = { workspace = true, features = ["pseudo"] }
 

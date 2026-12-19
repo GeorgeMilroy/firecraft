@@ -11,7 +11,8 @@ publish.workspace = true
 # Every dependency of this crate must be on the allow list in `xtask/src/layers.rs` (ARC-014).
 
 [dev-dependencies]
-firecraft-testkit.workspace = true
+# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
+firecraft-testkit = { workspace = true, features = ["property"] }
 
 [lints]
 workspace = true

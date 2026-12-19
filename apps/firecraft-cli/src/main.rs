@@ -31,6 +31,9 @@ mod interrupt;
 mod output;
 mod params;
 
+#[cfg(test)]
+mod properties;
+
 use std::process::ExitCode;
 use std::sync::Arc;
 

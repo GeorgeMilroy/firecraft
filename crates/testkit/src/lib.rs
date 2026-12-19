@@ -10,12 +10,19 @@
 //! crate in layers L0 to L5, but not on an adapter or an app. It is also the one crate besides
 //! `ui` that may depend on an interface library: the interface test harness uses the toolkit's
 //! test library, behind a feature that only tests turn on (ARC-011).
+//!
+//! Property tests (Verify code P) take their configuration and shared generators from
+//! [`property`], behind the `property` feature: see that module for how a property test is
+//! written and why every run is deterministic.
 
 #[cfg(feature = "emulators")]
 pub mod emulators;
 
 #[cfg(feature = "web")]
 pub mod web;
+
+#[cfg(feature = "property")]
+pub mod property;
 
 /// Names the requirements a test proves, and what kind of test it is (QA-030).
 ///

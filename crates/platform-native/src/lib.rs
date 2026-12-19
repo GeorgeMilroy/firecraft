@@ -22,6 +22,10 @@ pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod system;
 
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod properties;
+
 use firecraft_ports::capability::reasons;
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 

@@ -26,7 +26,8 @@ tokio = { workspace = true, features = ["rt", "net"] }
 
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
-firecraft-testkit.workspace = true
+# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
+firecraft-testkit = { workspace = true, features = ["property"] }
 http.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time"] }

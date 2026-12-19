@@ -385,6 +385,9 @@ impl fmt::Display for Record {
 }
 
 #[cfg(test)]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::{Level, Record, SourceLocation, shorten};
     use crate::error::{Category, Error, FactValue};

@@ -19,7 +19,8 @@ firecraft-model.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-firecraft-testkit.workspace = true
+# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
+firecraft-testkit = { workspace = true, features = ["property"] }
 
 [lints]
 workspace = true

@@ -31,6 +31,7 @@ mod evidence;
 mod junit;
 mod kc;
 mod layers;
+mod licenses;
 mod markdown;
 mod markers;
 mod parity;
@@ -78,6 +79,9 @@ Commands:
   registries    Check the append-only registries (QA-022)
   kc            Report on the knowledge register (QA-012)
   parity        Check the parity matrix (QA-039)
+  licenses [--write]
+                Check that crates/ui/assets/rust-libraries.tsv lists every Rust library the
+                shipped apps compile in, with its license (UX-166); --write regenerates it
   rules         Check the rules about the repository itself (ARC-003, ARC-005, PRD-005, QA-011,
                 QA-042, QA-071)
   secrets [--since <revision>]
@@ -153,6 +157,8 @@ fn main() -> ExitCode {
         ["registries"] => registries::run(),
         ["kc"] => kc::run(today).map(|()| Ran::Passed),
         ["parity"] => parity::run().map(|()| Ran::Passed),
+        ["licenses"] => licenses::run(false).map(|()| Ran::Passed),
+        ["licenses", "--write"] => licenses::run(true).map(|()| Ran::Passed),
         ["rules"] => rules::run().map(|()| Ran::Passed),
         ["secrets"] => secrets::run(None),
         ["secrets", "--since", revision] => secrets::run(Some(*revision)),

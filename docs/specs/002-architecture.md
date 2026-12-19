@@ -123,7 +123,7 @@ flowchart TD
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| ARC-010 | A crate MUST depend only on crates in lower layers. Adapters depend only on `model` and `ports`. Only apps depend on adapters. `cargo xtask layers` MUST enforce this and run in continuous integration. | M0 | U |
+| ARC-010 | A crate MUST depend only on crates in lower layers. Adapters depend only on `model` and `ports`. Only apps depend on adapters, with one exception: the tests of the test kit may use the desktop adapter as a dev-dependency, so that the emulator harness is proven through the app's own HTTP path. `cargo xtask layers` MUST enforce this and run in continuous integration. | M0 | U |
 | ARC-011 | Crates other than `ui` MUST NOT depend on `egui`, `eframe`, `egui_tiles` or any other interface library. There are two exceptions: the desktop and browser apps depend on `eframe`, and on nothing else of the kind, to start the application frame; and the test kit's interface test harness depends on the toolkit's test library, behind a feature that only tests turn on (ARC-091). | M0 | U |
 | ARC-012 | Crates in layers L0 to L5 MUST compile for `wasm32-unknown-unknown`. `cargo xtask wasm` MUST check this in continuous integration. | M0 | U |
 | ARC-013 | Code that differs between desktop and web MUST live in an adapter behind a port. Layers L0 to L4 MUST NOT contain `cfg(target_arch)` branches except for the `Send` bound described in ARC-041. | M0 | U, R |

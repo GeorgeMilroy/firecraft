@@ -36,7 +36,7 @@ document.
 | Project blueprint | Layered workspace, command registry and design-token discipline modeled on Craft Anything; independent code | [ADR-0002](../decisions/0002-craft-anything-blueprint.md) |
 | Code structure | Layered crates with ports and adapters; one command registry behind GUI and CLI | [ADR-0003](../decisions/0003-layered-workspace-command-registry.md) |
 | Remote APIs | REST with JSON over HTTPS for everything it can do; gRPC only where REST cannot (Firestore live updates, desktop, from M7) | [ADR-0004](../decisions/0004-rest-first-transport.md) |
-| HTTP and TLS | `reqwest` with `rustls` on desktop; the browser's `fetch` on the web | ADR-0004 |
+| HTTP and TLS | `reqwest` with `rustls` on desktop, with cryptography from `aws-lc-rs` and certificates checked by the operating system (KC-209, KC-210); the browser's `fetch` on the web | ADR-0004 |
 | Async runtime | `tokio` on desktop; the browser event loop on the web | ADR-0003 |
 | Credential protection | On desktop, a device-bound key in the OS keychain that encrypts everything saved; on the web, keys that script cannot read, with saved credentials under a passphrase | [ADR-0005](../decisions/0005-credential-and-data-protection.md) |
 | Local database | `redb` on desktop; IndexedDB on the web; one storage port in front of both | [ADR-0006](../decisions/0006-local-store.md) |
@@ -248,7 +248,7 @@ sequenceDiagram
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-040 | The interface thread MUST NOT block on I/O, locks held across I/O, or computation longer than 4 ms. Such work runs in engine tasks and reports back through events (ARC-036). An instrumented test asserts the frame time of the shell under a slow command. | M0 | U, R |
-| ARC-041 | Engine code MUST be written once for both targets. Futures are `Send` on desktop and need not be on the web; this difference is expressed by a single shared marker trait, not by duplicated code. | M0 | U |
+| ARC-041 | Engine code MUST be written once for both targets. Futures are `Send` on desktop and need not be on the web; this difference is expressed once, by the marker traits and the boxed-future alias in one module of `ports`, not by duplicated code. | M0 | U |
 | ARC-042 | On the web, where there is one thread, CPU-bound work (parsing, encoding, diffing) MUST yield through the `Spawner` port at least every 8 ms. Deriving a key from a passphrase is exempt: it runs only when the user submits the passphrase and shows a progress state while it runs. | M3 | B, W |
 | ARC-043 | The interface MUST repaint only in response to input, an engine event or an animation in progress. It MUST NOT repaint continuously while idle: a test counts the repaints over a period with no input and expects none. | M0 | U |
 | ARC-044 | Concurrent requests to one remote service MUST be bounded per connection (default 8, configurable) and MUST back off on rate-limit responses as in ARC-052. | M2 | U |
@@ -288,6 +288,8 @@ a technical cause.
 | User scripts and job transforms | Yes | Yes, once KC-135 confirms that the interpreter builds for WebAssembly | Interpreter support (SCR-005) |
 | Script file access | File picker and save dialog | File picker and download | Browser file APIs |
 | A folder granted to a script run | Yes | No | A browser offers no folder grant whose links and relative paths FireCraft can check (SCR-093) |
+| A proxy | The system's or one the user enters, when turned on (SEC-028) | The browser's own | A page cannot choose how its requests are routed |
+| Following a redirect | After the egress policy has checked the target (SEC-023) | No | A page cannot read where a redirect leads |
 | HTTPS requests from a script to origins the user approved (SCR-092) | Yes | Not in the reference deployment; a self-hosted build may add origins to its own policy | The page's security policy is fixed when it is built (SEC-070) |
 | Enterprise databases over the MongoDB protocol (FS-269) | Once KC-126 is verified | No | A page cannot open the connection the protocol needs |
 | Automation server over standard input and output | Yes | No | It is started from the CLI |
@@ -321,7 +323,7 @@ technical detail for diagnostics, and what to do next.
 | `Conflict` | A precondition failed: the data changed since it was read | No | That it changed, with the option to reload and compare |
 | `Quota` | Rate limit or quota exceeded | Yes, with backoff | That FireCraft is waiting, and why |
 | `Network` | Offline, DNS, TLS, timeout | Yes, for idempotent requests | That the network is the problem |
-| `InvalidInput` | A value breaks a documented limit or rule | No | Which value and which rule, before anything is sent where possible |
+| `InvalidInput` | A value breaks a documented limit or rule, or names a host outside the egress allow list | No | Which value and which rule, before anything is sent where possible |
 | `Unsupported` | The platform, edition or emulator cannot do this | No | Why, and what would work instead |
 | `Cancelled` | The user stopped it | No | What was and was not done |
 | `Internal` | A bug | No | An apology, a diagnostics bundle to copy, and a link to report it |

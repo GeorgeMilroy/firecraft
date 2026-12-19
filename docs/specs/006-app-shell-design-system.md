@@ -411,6 +411,7 @@ bound (UX-350).
 | UQ-4 | Can `eframe` open several native windows that share state, with always-on-top, fullscreen and a custom title bar (KC-185)? This decides UX-300 to UX-304. | M11 |
 | UQ-5 | How does a link or a file opened by the operating system reach the running app (KC-186)? This decides UX-335 and UX-342. | M9 |
 | UQ-6 | Who reviews each language catalog (OA-12)? Until a fluent speaker has, the catalog is labeled machine-translated (UX-347). | M11 |
+| UQ-7 | How does a regional Chinese tag (`zh-TW`, `zh-HK`, `zh-CN`) find the Traditional or the Simplified catalog? Exact tag, then base language, then English is not enough: it needs matching by script. | M11 |
 
 ## 13. Global search
 

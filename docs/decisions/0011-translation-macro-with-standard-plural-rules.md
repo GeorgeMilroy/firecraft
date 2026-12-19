@@ -36,11 +36,11 @@ Four ways were compared on 2026-12-19, building the same three messages in four 
 FireCraft uses **its own `tr!` macro, with plural categories from `icu_plurals`** (the ICU4X implementation of the CLDR rules), in a small `i18n` crate at the bottom of the workspace, which the interface and the CLI both use:
 
 - `tr!("Connected to {project}", project = name)` looks up the English text in the current language's catalog, and fills named placeholders.
-- `tr!("Delete {count} documents", count = n)` also chooses the plural form for `n` in that language. The key is the English `other` form. The English `one` form is written next to it.
+- `tr!(one: "Delete {count} document", other: "Delete {count} documents", count = n)` chooses the plural form for `n` in that language. The key is the English `other` form. A plain call with an argument named `count` does not compile, so a count cannot skip the plural rules.
 - An optional context separates two meanings of one English word.
 - Catalogs are one TOML file per language. A plural message lists its forms by CLDR category (`one`, `few`, `many`, `other`).
 - The build converts the catalogs into static, sorted tables in the program. Nothing is parsed or read from disk at run time.
-- A missing string falls back to English, then to the key itself.
+- A missing string falls back to English, then to the key itself. A plural message that lacks the form a number needs falls back to English as a whole.
 
 Three checks enforce the rules:
 

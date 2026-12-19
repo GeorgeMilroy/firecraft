@@ -109,14 +109,15 @@ only under a passphrase.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| SEC-020 | FireCraft MUST contact only the hosts in the egress allow list below. The `HttpClient` adapter MUST refuse any other host before a connection is opened, and a test MUST prove it. | M0 | U |
-| SEC-021 | All traffic to non-loopback hosts MUST use HTTPS with TLS 1.2 or later, validated against the operating system's trust store. There MUST be no setting, flag or environment variable that disables certificate validation. | M0 | U, R |
+| SEC-020 | FireCraft MUST contact only the hosts in the egress allow list below, on their default ports, and MUST refuse a URL that carries a user name or a password. The `HttpClient` adapter MUST refuse any other host before a name is looked up or a connection is opened, and a test MUST prove it. The name `localhost` is never looked up: it means the loopback addresses. | M0 | U |
+| SEC-021 | All traffic to non-loopback hosts MUST use HTTPS with TLS 1.2 or later, validated against the operating system's trust store. There MUST be no setting, flag or environment variable that disables certificate validation. While it validates, the operating system may itself ask a certificate authority whether a certificate was revoked; that traffic is the system's own and carries nothing from FireCraft (KC-210). On Linux the trust store is found as the system's TLS libraries find it, which includes the `SSL_CERT_FILE` and `SSL_CERT_DIR` variables. | M0 | U, R |
 | SEC-022 | Plain HTTP MUST be used only for loopback addresses and, on desktop, for emulator hosts the user has added explicitly, each of which shows a persistent "not encrypted" marker. | M1 | U, UI |
-| SEC-023 | Redirects MUST NOT be followed to a host outside the allow list, and credentials MUST NOT be sent to a redirect target on a different host. | M0 | U |
+| SEC-023 | Redirects MUST NOT be followed to a host outside the allow list or from HTTPS to HTTP, and credentials MUST NOT be sent to a redirect target of a different origin (scheme, host or port). In the browser a page cannot read where a redirect leads, so the web build follows none. | M0 | U |
 | SEC-024 | Access tokens MUST be sent only in the `Authorization` header, never in a URL. | M1 | U, C |
 | SEC-025 | Checking for a new release MUST be off until the user turns it on. When on, it is one request to the release API carrying no identifier. The user can also run the check once on request (REL-050). FireCraft never installs an update by itself; it shows the release page. | M13 | U, UI |
-| SEC-026 | Requests MUST identify the client only as `FireCraft/<version>`. No device, installation or user identifier is ever generated or sent. | M0 | U |
+| SEC-026 | Requests MUST identify the client only as `FireCraft/<version>`. No device, installation or user identifier is ever generated or sent. In the browser the `User-Agent` and `Origin` headers are the browser's own and a page cannot change them; FireCraft adds no identifying header there. | M0 | U |
 | SEC-027 | Each connection MUST have a **resource set**: the Realtime Database instance hosts and the bucket names that discovery returned for its project, or that the user added and confirmed (CON-042). The `HttpClient` MUST refuse a request made with a connection's credential to an instance or bucket outside that set, so that one project's token and data cannot reach another project's database or bucket by mistake or by a crafted name. | M2 | U |
+| SEC-028 | FireCraft MUST NOT route traffic through a proxy unless the user has turned that on in settings: the operating system's proxy, or one the user enters. A proxy named only by an environment variable MUST NOT take effect. Through a proxy, connections to allow-listed hosts stay encrypted end to end and certificates are still validated, so the proxy learns host names only, and the proxy in use is shown with the connection. | M1 | U, E |
 
 **Egress allow list**
 
@@ -127,12 +128,13 @@ only under a passphrase.
 | `firestore.googleapis.com` | Cloud Firestore |
 | `identitytoolkit.googleapis.com` | Firebase Authentication |
 | `firebasedatabase.googleapis.com` | Listing Realtime Database instances |
-| `*.firebaseio.com`, `*.firebasedatabase.app` | Realtime Database instances in a connection's resource set (SEC-027) |
+| `*.firebaseio.com`, `*.firebasedatabase.app` | Realtime Database instances in a connection's resource set (SEC-027). The `*` stands for one or more name labels: regional instances have two |
 | `storage.googleapis.com` | Cloud Storage objects in buckets of a connection's resource set (SEC-027) |
 | `firebasestorage.googleapis.com` | Listing buckets linked to Firebase |
 | Loopback (`127.0.0.1`, `::1`, `localhost`) | Local emulators; the OAuth redirect (M11) |
 | Emulator hosts added by the user | Emulators on another machine (desktop only, CON-035) |
 | `api.github.com` | Release check, only if the user enabled it (desktop) |
+| A proxy the user turned on (desktop, SEC-028) | Carrying connections to the hosts above, still encrypted end to end |
 
 Adding a host to this list is a specification change that requires a deep security review.
 

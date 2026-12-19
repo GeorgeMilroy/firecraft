@@ -20,3 +20,21 @@ All notable changes to FireCraft are recorded here. The format follows
   assistant, and imported or synced settings that would weaken a protection are confirmed one by one.
 - First measurements of the web build (size, content security policy, accessibility) in the
   knowledge register.
+- The Cargo workspace with its layering rules, and `cargo xtask ci`, which runs every required
+  check locally: specifications, knowledge register, trace matrix, parity matrix, secret scan,
+  layering, lints, tests and the WebAssembly build.
+- The error model, the platform ports with their test doubles, and HTTP adapters for desktop and
+  browser that enforce the egress allow list before any name is looked up.
+- The translation layer: a `tr!` macro with named placeholders and standard plural rules.
+- The engine's command registry and event stream, the first command `app.info`, a log facility
+  that cannot hold a secret or a data value, and `firecraft-cli`, which lists commands and runs
+  them by ID.
+- Continuous integration on Windows, macOS and Linux, with a nightly advisory check and a release
+  workflow that waits for the owner's approval. Nothing is built or published by it yet.
+
+### Security
+
+- Redirects never carry a request body or an unlisted header to another origin, and never cross
+  between a Google host and the local machine.
+- Independent security reviews of the network code and of the workflows, with their findings
+  fixed; what the pipeline cannot enforce by itself is stated in the threat model.

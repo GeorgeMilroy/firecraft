@@ -189,6 +189,12 @@ All notable changes to FireCraft are recorded here. The format follows
   end and then gets its token, instead of failing with "try again later"; cancelling the request
   ends the wait. A Google sign-in's five-minute wait and a revocation's ten seconds are timed the
   same way.
+- Finding running emulators, the part below the interface: FireCraft asks the Emulator Hub at
+  the port set in Settings, reads the locator files the Firebase CLI leaves in its temporary
+  folder, and asks each service's default port when no hub answers. A host named in an answer
+  or a file is used only when it is a loopback address or an emulator host the user already
+  added. A test of an emulator connection asks each emulator and reports each one by itself.
+  On the web the files cannot be read, and the app says so.
 - Settings are kept between runs. A change shows at once; if it cannot be saved, the setting goes
   back and its row says why. Settings has a time zone, a clock, the two emulator ports and "Find
   emulators at start".

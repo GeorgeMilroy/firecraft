@@ -396,9 +396,9 @@ Stated so that nobody assumes more protection than exists.
   user's own terminal. On Windows FireCraft does not examine who may write to the folder that
   holds `gcloud` (SEC-126). Looking for `gcloud` asks every drive letter on the search path
   whether the file is there, which reaches the share behind a mapped network drive (CON-125);
-  a location whose final path is a share is refused once examined, but whether Windows gives
-  that form for every mapped drive is not established (KC-398), so `gcloud` on a mapped drive
-  may still be offered for confirmation.
+  a location whose final path is a share is refused once examined. Windows was seen to give
+  that form for a letter mapped to an SMB share (KC-398); for other kinds of network drive it
+  is not established, so `gcloud` on such a drive may still be offered for confirmation.
 - **Ports on this machine belong to no one.** Another program or account can answer where an
   emulator is expected. FireCraft sends it only the emulator's well-known admin token, never a
   real credential, but anything the user writes to that "emulator" goes to that program.

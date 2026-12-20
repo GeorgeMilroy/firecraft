@@ -8,8 +8,15 @@
 //!    include About, Hide, Hide Others, Show All and Quit, with the product's name where they
 //!    carry one, and Command-H and Command-Q as the keys of Hide and Quit;
 //! 3. Command-M minimizes the window, which is then restored;
-//! 4. Command-H hides the app, which is then shown again with its window;
-//! 5. Command-W ends the app with exit status 0; started again, Command-Q ends it with 0.
+//! 4. Command-W ends the app with exit status 0;
+//! 5. started again, Command-H hides the app, which is then shown again with its window, and
+//!    Command-Q ends it with exit status 0.
+//!
+//! A step that fails after the menu was read does not end the run where the steps after it can
+//! still say something: the run goes on, and fails at its end with every failed step and all
+//! that was observed, so that one run of a workflow tells everything it can. When Command-H does
+//! not hide the app, the menu's own Hide item is chosen, which tells a key that did not arrive
+//! from an app that cannot be hidden on that machine.
 //!
 //! The process is always named by its unix id, never by its name, so that no other program is
 //! read or pressed. Every wait is bounded. The app runs with a private home folder for what it
@@ -142,6 +149,33 @@ pub fn show_script(pid: u32) -> String {
     format!(
         "{}\tset visible of p to true\n\tset frontmost of p to true\n\treturn visible of p\nend \
          tell",
+        opening(pid)
+    )
+}
+
+/// Chooses the application menu's item at `position` (counted from 1), as a click on it would.
+pub fn choose_item_script(pid: u32, position: usize) -> String {
+    format!(
+        "{}\tclick menu item {position} of menu 1 of menu bar item 2 of menu bar 1 of p\n\treturn \
+         true\nend tell",
+        opening(pid)
+    )
+}
+
+/// The unix id of the process that is frontmost: read to tell, after a key that did nothing,
+/// whether the app was in front. Only the id is read, never a name.
+pub fn frontmost_id_script() -> String {
+    String::from(
+        "tell application \"System Events\"\n\treturn unix id of first process whose frontmost is \
+         true\nend tell",
+    )
+}
+
+/// Whether the application menu's item at `position` (counted from 1) is enabled.
+pub fn item_enabled_script(pid: u32, position: usize) -> String {
+    format!(
+        "{}\treturn enabled of menu item {position} of menu 1 of menu bar item 2 of menu bar 1 of \
+         p\nend tell",
         opening(pid)
     )
 }
@@ -473,6 +507,8 @@ fn osascript(script: &str) -> Result<Printed, String> {
 /// The record of what was read, and the paths of this machine to keep out of it.
 struct Probe {
     seen: Vec<String>,
+    /// The steps that failed without ending the run: the steps after them still say something.
+    failed: Vec<String>,
     machine: Vec<(String, &'static str)>,
 }
 
@@ -480,6 +516,7 @@ impl Probe {
     fn new() -> Self {
         Self {
             seen: Vec::new(),
+            failed: Vec::new(),
             machine: super::machine_paths(),
         }
     }
@@ -487,6 +524,34 @@ impl Probe {
     fn note(&mut self, line: String) {
         println!("{STEP}: {line}");
         self.seen.push(line);
+    }
+
+    /// Records a step that failed and lets the run go on, so that one run tells everything it
+    /// can: `problem` is a failure as [`Probe::fail`] words it, of which the first line (the
+    /// step, what was read and what was expected) is kept.
+    fn defer(&mut self, problem: &str) {
+        let line = problem.lines().next().unwrap_or(problem);
+        let line = line
+            .strip_prefix(STEP)
+            .map_or(line, |rest| rest.trim_start_matches(": "));
+        self.note(format!("FAILED: {line}"));
+        self.failed.push(line.to_owned());
+    }
+
+    /// The outcome of the whole run: every deferred failure with all that was observed.
+    fn verdict(&self) -> Result<(), String> {
+        if self.failed.is_empty() {
+            return Ok(());
+        }
+        Err(super::redact(
+            &format!(
+                "{STEP}: {} step(s) failed:\n  {}\nall that was observed:\n  {}",
+                self.failed.len(),
+                self.failed.join("\n  "),
+                self.seen.join("\n  ")
+            ),
+            &self.machine,
+        ))
     }
 
     fn fail(&self, step: &str, read: &str, expected: &str) -> String {
@@ -697,34 +762,79 @@ impl Probe {
         )?;
         self.note(String::from("restored: AXMinimized false"));
 
-        self.press(&mut app, 'h')?;
-        self.wait_bool(
-            &mut app,
-            "Command-H",
+        self.press(&mut app, 'w')?;
+        if let Err(problem) = self.ends(&mut app, "Command-W") {
+            self.defer(&problem);
+        }
+        drop(app);
+
+        // Hiding is tried on a fresh start, so that the window's trip to the Dock and back
+        // cannot be what kept the app visible.
+        let mut again = Running::start(executable, home, work, 2)?;
+        let pid = again.pid();
+        self.window(&mut again)?;
+        self.press(&mut again, 'h')?;
+        let hidden = self.wait_bool(
+            &mut again,
+            "second start, Command-H",
             &visible_script(pid),
             false,
             "`false`: the app hidden",
-        )?;
-        self.note(String::from("Command-H: visible false"));
+        );
+        match hidden {
+            Ok(()) => self.note(String::from("second start, Command-H: visible false")),
+            Err(problem) => {
+                self.defer(&problem);
+                // Whether the menu's own item hides the app tells a key that did not arrive
+                // from an app that cannot be hidden on this machine.
+                let hide = format!("Hide {PRODUCT}");
+                let position = parse(&names.stdout)
+                    .iter()
+                    .position(|name| name.text() == Some(hide.as_str()))
+                    .map(|at| at.saturating_add(1));
+                // What the machine says about it, for the record; neither reading can fail the
+                // run.
+                if let Ok(front) = self.ask("the frontmost process", &frontmost_id_script()) {
+                    self.note(format!(
+                        "after the key, the frontmost process has unix id {} (the app has {pid})",
+                        front.shown()
+                    ));
+                }
+                if let Some(position) = position {
+                    let step = "second start, the menu item Hide";
+                    if let Ok(enabled) = self.ask(step, &item_enabled_script(pid, position)) {
+                        self.note(format!("{step}: enabled {}", enabled.shown()));
+                    }
+                    self.read(step, &choose_item_script(pid, position), "the item chosen")?;
+                    let by_item =
+                        self.wait_bool(&mut again, step, &visible_script(pid), false, "hidden");
+                    self.note(format!(
+                        "{step}: {}",
+                        if by_item.is_ok() {
+                            "visible false: the menu item hides the app, the key did not"
+                        } else {
+                            "the app stayed visible: neither the key nor the item hides it here"
+                        }
+                    ));
+                }
+            }
+        }
         self.read("show the app", &show_script(pid), "the app shown")?;
         self.wait_bool(
-            &mut app,
+            &mut again,
             "show the app",
             &visible_script(pid),
             true,
             "`true`: the app shown",
         )?;
-        self.window(&mut app)?;
+        self.window(&mut again)?;
         self.note(String::from("shown again: visible true, the window back"));
 
-        self.press(&mut app, 'w')?;
-        self.ends(&mut app, "Command-W")?;
-        drop(app);
-
-        let mut again = Running::start(executable, home, work, 2)?;
-        self.window(&mut again)?;
         self.press(&mut again, 'q')?;
-        self.ends(&mut again, "second start, Command-Q")
+        if let Err(problem) = self.ends(&mut again, "second start, Command-Q") {
+            self.defer(&problem);
+        }
+        self.verdict()
     }
 }
 
@@ -766,9 +876,9 @@ pub fn verify(names: &Names) -> Result<(), String> {
 mod tests {
     use super::{
         Printed, Value, activate_script, app_menu_keys_script, app_menu_script, check_app_menu,
-        check_menu_bar, check_window, command_key_script, failure, menu_bar_script,
-        minimized_script, parse, refusal, refused, restore_script, show_script, visible_script,
-        window_script,
+        check_menu_bar, check_window, choose_item_script, command_key_script, failure,
+        frontmost_id_script, item_enabled_script, menu_bar_script, minimized_script, parse,
+        refusal, refused, restore_script, show_script, visible_script, window_script,
     };
     use firecraft_testkit::covers;
 
@@ -819,11 +929,26 @@ mod tests {
             ),
             (visible_script(4242), "\treturn visible of p\nend tell"),
             (
+                item_enabled_script(4242, 4),
+                "\treturn enabled of menu item 4 of menu 1 of menu bar item 2 of menu bar 1 of \
+                 p\nend tell",
+            ),
+            (
+                choose_item_script(4242, 4),
+                "\tclick menu item 4 of menu 1 of menu bar item 2 of menu bar 1 of p\n\treturn \
+                 true\nend tell",
+            ),
+            (
                 show_script(4242),
                 "\tset visible of p to true\n\tset frontmost of p to true\n\treturn visible of \
                  p\nend tell",
             ),
         ];
+        assert_eq!(
+            frontmost_id_script(),
+            "tell application \"System Events\"\n\treturn unix id of first process whose frontmost \
+             is true\nend tell"
+        );
         for (script, rest) in cases {
             assert_eq!(script, format!("{OPEN}{rest}"));
             // No process is ever named: only by its unix id.
@@ -973,6 +1098,26 @@ mod tests {
              not allowed assistive access. (-1719)`. System Events needs the Accessibility \
              service and Apple events for /usr/bin/osascript on this runner; this says nothing \
              about the app"
+        );
+    }
+
+    #[test]
+    fn a_deferred_failure_fails_the_run_at_its_end_with_all_that_was_observed() {
+        covers!("UX-007");
+        let mut probe = super::Probe::new();
+        probe.note(String::from("window: 1, AXStandardWindow"));
+        assert_eq!(probe.verdict(), Ok(()), "nothing failed yet");
+        let problem = probe.fail("Command-H", "`true` after 15 s", "`false`: the app hidden");
+        probe.defer(&problem);
+        probe.note(String::from("second start, Command-Q: the app ended"));
+        assert_eq!(
+            probe.verdict(),
+            Err(String::from(
+                "verify mac-app: 1 step(s) failed:\n  Command-H: read `true` after 15 s; expected \
+                 `false`: the app hidden\nall that was observed:\n  window: 1, \
+                 AXStandardWindow\n  FAILED: Command-H: read `true` after 15 s; expected `false`: \
+                 the app hidden\n  second start, Command-Q: the app ended"
+            ))
         );
     }
 

@@ -118,14 +118,8 @@ pub fn check(input: &Input) -> Report {
             ));
         }
         let lines = markdown::lines(text);
-        for number in markdown::rows_outside_a_table(&lines) {
-            problems.push(Problem::new(
-                path,
-                number,
-                "this line is written as a table row, but it is not in a table, so it is shown \
-                 as text: a table needs a header row with a separator line under it, and ends \
-                 at the first line that is not a row",
-            ));
+        for (number, why) in markdown::rows_outside_a_table(&lines) {
+            problems.push(Problem::new(path, number, not_a_table_message(why)));
         }
         let mut labels: BTreeSet<String> = BTreeSet::new();
         for line in lines.iter().filter(|line| !line.fenced) {
@@ -157,6 +151,23 @@ pub fn check(input: &Input) -> Report {
     problems.dedup();
     report.problems = problems;
     report
+}
+
+/// What a run of table rows that is not the table it is written as looks like on GitHub.
+fn not_a_table_message(why: markdown::NotATable) -> String {
+    match why {
+        markdown::NotATable::NoHeader => String::from(
+            "this line is written as a table row, but no table starts here: a table needs a \
+             header row with a separator line under it, and ends only at a blank line or another \
+             kind of block. So this row is cut off from its table and shown as text, or, if a \
+             line of text stands right above it after the rows of a table, that line and this \
+             row are shown as rows of that table",
+        ),
+        markdown::NotATable::Mismatched { header, separator } => format!(
+            "this table's separator line has another number of cells ({separator}) than its \
+             header row ({header}), so there is no table, and its rows are shown as text"
+        ),
+    }
 }
 
 fn unknown_id_message(catalog: &Catalog, id: &str) -> String {
@@ -329,7 +340,22 @@ mod tests {
             found[0].starts_with("docs/research/notes.md:5: "),
             "{found:?}"
         );
-        assert!(found[0].contains("not in a table"), "{found:?}");
+        // On GitHub the note right after a row is a row itself, and so is the row after it: the
+        // message says so, as well as what a row cut off by a blank line becomes.
+        assert!(
+            found[0].contains("that line and this row are shown as rows of that table"),
+            "{found:?}"
+        );
+        assert!(found[0].contains("shown as text"), "{found:?}");
+        // A separator with fewer cells than the header makes no table.
+        let found = problems(&[("docs/research/notes.md", "| A | B |\n| --- |\n| 1 | 2 |\n")]);
+        assert_eq!(
+            found,
+            [
+                "docs/research/notes.md:1: this table's separator line has another number of cells \
+                 (1) than its header row (2), so there is no table, and its rows are shown as text"
+            ]
+        );
     }
 
     #[test]

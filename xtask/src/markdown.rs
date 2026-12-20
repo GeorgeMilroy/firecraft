@@ -172,22 +172,53 @@ pub fn is_separator(cells: &[String]) -> bool {
         })
 }
 
-/// The first line of every run of table rows that is not a table. GitHub draws a table only
-/// where a separator line stands under a header row, and ends it at the first line that is not
-/// a row. Rows written after a paragraph that was put between two rows are therefore shown as
-/// running text, which is easy to write and hard to see in the source; a requirement in such a
-/// row would still be read by these tools, and by nobody who reads the rendered page.
-pub fn rows_outside_a_table(lines: &[Line<'_>]) -> Vec<usize> {
+/// Why a run of table rows is not drawn as the table it is written as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotATable {
+    /// No header row with a separator line under it starts the run. GitHub shows such rows as
+    /// text, or, where a line of text stands between them and a table above with no blank line,
+    /// as rows of that table, the line of text included: a table ends only at a blank line or at
+    /// another kind of block, so a line of text right after a row is a row too.
+    NoHeader,
+    /// The separator line has another number of cells than the header row, and GitHub then draws
+    /// no table at all.
+    Mismatched {
+        /// The cells of the header row.
+        header: usize,
+        /// The cells of the separator line.
+        separator: usize,
+    },
+}
+
+/// The first line of every run of table rows that is not a table, and why. GitHub draws a table
+/// only where a separator line with as many cells stands under a header row. Rows that are not
+/// in the table they seem to be in are easy to write and hard to see in the source; a
+/// requirement in such a row would still be read by these tools, and not as written by anyone
+/// who reads the rendered page.
+pub fn rows_outside_a_table(lines: &[Line<'_>]) -> Vec<(usize, NotATable)> {
     let is_row = |line: &Line<'_>| !line.fenced && table_cells(line.text).is_some();
     lines
         .chunk_by(|a, b| is_row(a) == is_row(b))
         .filter(|run| run.first().is_some_and(is_row))
-        .filter(|run| {
-            !run.get(1)
+        .filter_map(|run| {
+            let first = run.first()?;
+            let header = table_cells(first.text).unwrap_or_default();
+            let separator = run
+                .get(1)
                 .and_then(|line| table_cells(line.text))
-                .is_some_and(|cells| is_separator(&cells))
+                .filter(|cells| is_separator(cells));
+            match separator {
+                None => Some((first.number, NotATable::NoHeader)),
+                Some(cells) if cells.len() != header.len() => Some((
+                    first.number,
+                    NotATable::Mismatched {
+                        header: header.len(),
+                        separator: cells.len(),
+                    },
+                )),
+                Some(_) => None,
+            }
         })
-        .filter_map(|run| run.first().map(|line| line.number))
         .collect()
 }
 
@@ -435,8 +466,8 @@ fn id_end(bytes: &[u8], start: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::{
-        anchors, cited_ids, is_separator, lines, link_targets, rows_outside_a_table, slug,
-        table_cells,
+        NotATable, anchors, cited_ids, is_separator, lines, link_targets, rows_outside_a_table,
+        slug, table_cells,
     };
     use firecraft_testkit::covers;
 
@@ -471,21 +502,48 @@ mod tests {
     #[test]
     fn finds_rows_that_a_line_of_text_cut_off_from_their_table() {
         covers!("QA-036");
+        let outside = |text: &str| rows_outside_a_table(&lines(text));
         let whole = "| ID | Text |\n| --- | --- |\n| A-1 | a |\n| A-2 | b |\n\nA note.\n";
-        assert_eq!(rows_outside_a_table(&lines(whole)), Vec::<usize>::new());
-        // A paragraph between two rows ends the table: the rows after it are text.
+        assert_eq!(outside(whole), []);
+        // A blank line and a paragraph between two rows end the table: the rows after it are
+        // text.
         let cut = "| ID | Text |\n| --- | --- |\n| A-1 | a |\n\nA note\nof two lines.\n| A-2 | b |\n| A-3 | c |\n";
-        assert_eq!(rows_outside_a_table(&lines(cut)), [7]);
+        assert_eq!(outside(cut), [(7, NotATable::NoHeader)]);
+        // A line of text right after a row is a row of the table on GitHub, and so are the rows
+        // after it: they are reported all the same, since they are not the table as written.
+        let joined = "| ID | Text |\n| --- | --- |\n| A-1 | a |\nA note.\n| A-2 | b |\n";
+        assert_eq!(outside(joined), [(5, NotATable::NoHeader)]);
         // A row alone, a header without its separator, and a separator without a header.
-        assert_eq!(rows_outside_a_table(&lines("text\n\n| A-1 | a |\n")), [3]);
+        assert_eq!(outside("text\n\n| A-1 | a |\n"), [(3, NotATable::NoHeader)]);
         assert_eq!(
-            rows_outside_a_table(&lines("| ID | Text |\n| A-1 | a |\n")),
-            [1]
+            outside("| ID | Text |\n| A-1 | a |\n"),
+            [(1, NotATable::NoHeader)]
         );
-        assert_eq!(rows_outside_a_table(&lines("| --- | --- |\n")), [1]);
+        assert_eq!(outside("| --- | --- |\n"), [(1, NotATable::NoHeader)]);
+        // A separator with fewer or more cells than the header: no table at all.
+        let mismatched = NotATable::Mismatched {
+            header: 2,
+            separator: 1,
+        };
+        assert_eq!(
+            outside("| ID | Text |\n| --- |\n| A-1 | a |\n"),
+            [(1, mismatched)]
+        );
+        assert_eq!(
+            outside("| ID | Text |\n| --- | --- | --- |\n"),
+            [(
+                1,
+                NotATable::Mismatched {
+                    header: 2,
+                    separator: 3
+                }
+            )]
+        );
+        // Without the closing pipe, the cells are the same.
+        assert_eq!(outside("| ID | Text\n| --- | --- |\n| A-1 | a\n"), []);
         // A row inside a code fence is an example, not a row.
         let fenced = "```text\n| A-1 | a |\n```\n";
-        assert_eq!(rows_outside_a_table(&lines(fenced)), Vec::<usize>::new());
+        assert_eq!(outside(fenced), []);
     }
 
     #[test]

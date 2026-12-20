@@ -36,6 +36,7 @@ impl Reading {
 
 /// The end of a keychain call run off the caller's thread, as the port's error when it did not
 /// answer: after the time limit, `keychain_unavailable` with the cause "timed out" (SEC-122).
+/// For `create` and `erase`; a read reports the same ends as a [`Reading`].
 fn answered<T>(answer: Answer<T>) -> Result<T, Error> {
     match answer {
         Answer::Answered(value) => Ok(value),
@@ -53,8 +54,9 @@ fn answered<T>(answer: Answer<T>) -> Result<T, Error> {
 /// - Nothing is ever created as a side effect: only [`KeyProtector::create`] writes the item, and
 ///   only after a read in the same call found none (LOC-062).
 /// - Every keychain call runs on a thread of its own and is abandoned after the time limit
-///   (30 seconds, SEC-122); the port's future then ends with `keys.keychain_unavailable`, and the
-///   abandoned call writes nothing.
+///   (30 seconds, SEC-122), and the abandoned call writes nothing. [`KeyProtector::state`] then
+///   answers [`KeyUnavailable::TimedOut`] as a state; every other call ends with
+///   `keys.keychain_unavailable` and the cause `timed_out`.
 /// - When the device-bound key does not exist, sealing, opening and hashing fail with the port's
 ///   `keys.no_such_key` (LOC-016).
 pub struct DesktopKeyProtector<K: Keychain = SystemKeychain> {
@@ -110,11 +112,16 @@ impl<K: Keychain> DesktopKeyProtector<K> {
         key
     }
 
-    /// Reads the item once, off the caller's thread.
-    async fn read(&self) -> Result<Reading, Error> {
+    /// Reads the item once, off the caller's thread. A read that does not answer within the
+    /// time limit, or whose thread is lost, is a reading like any other failure of the keychain,
+    /// so that [`KeyProtector::state`] reports it as a state (LOC-016, SEC-122).
+    async fn read(&self) -> Reading {
         let keychain = Arc::clone(&self.keychain);
-        let item = answered(offthread::run(self.limit, move |_| keychain.read()).await)?;
-        Ok(Reading::of(item))
+        match offthread::run(self.limit, move |_| keychain.read()).await {
+            Answer::Answered(item) => Reading::of(item),
+            Answer::TimedOut => Reading::Unavailable(KeyUnavailable::TimedOut),
+            Answer::Lost => Reading::Unavailable(KeyUnavailable::Failed),
+        }
     }
 
     /// The device-bound key: the one held, or else the item, read now and held from then on.
@@ -122,7 +129,7 @@ impl<K: Keychain> DesktopKeyProtector<K> {
         if let Some(key) = self.held() {
             return Ok(key);
         }
-        match self.read().await? {
+        match self.read().await {
             Reading::Key(key) => Ok(self.hold(key)),
             Reading::Absent => Err(no_such_key()),
             Reading::Unavailable(cause) => Err(keychain_unavailable(cause)),
@@ -131,7 +138,7 @@ impl<K: Keychain> DesktopKeyProtector<K> {
     }
 
     async fn state_now(&self) -> Result<DeviceKeyState, Error> {
-        Ok(match self.read().await? {
+        Ok(match self.read().await {
             Reading::Absent => DeviceKeyState::Absent,
             Reading::Unavailable(cause) => DeviceKeyState::Unavailable(cause),
             // An item this build did not write is never used, and never replaced (LOC-062).

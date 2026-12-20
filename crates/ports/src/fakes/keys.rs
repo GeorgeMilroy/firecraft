@@ -164,7 +164,10 @@ impl FakeKeyProtector {
         &self.faults
     }
 
-    /// Makes the keys unusable for `cause`, or usable again with `None`.
+    /// Makes the keys unusable for `cause`, or usable again with `None`. With
+    /// [`KeyUnavailable::TimedOut`] it stands for a keychain that does not answer within the
+    /// adapter's time limit: `state` reports it, and every other call that needs the keys fails,
+    /// as the port says.
     pub fn set_unavailable(&self, cause: Option<KeyUnavailable>) {
         lock(&self.state).unavailable = cause;
     }
@@ -677,6 +680,28 @@ mod tests {
             DeviceKeyState::Absent
         );
         assert!(keys.prepared().is_empty());
+    }
+
+    #[test]
+    fn a_keychain_that_does_not_answer_is_reported_as_a_state() {
+        // The port's split for a keychain that does not answer in time (SEC-122): `state`
+        // reports it, every other call that needs the keys fails.
+        covers!("ARC-020");
+        let keys = FakeKeyProtector::with_device_key(1).deriving();
+        keys.set_unavailable(Some(KeyUnavailable::TimedOut));
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Unavailable(KeyUnavailable::TimedOut)
+        );
+        assert!(block_on(keys.keyed_hash(A, b"")).unwrap().is_err());
+        assert!(block_on(keys.seal(A1, N1, b"x", b"")).unwrap().is_err());
+        assert!(block_on(keys.create()).unwrap().is_err());
+        assert_eq!(keys.created(), 0);
+        keys.set_unavailable(None);
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Ready
+        );
     }
 
     #[test]

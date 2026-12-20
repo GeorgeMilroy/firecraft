@@ -3,10 +3,15 @@
 
 use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use firecraft_ports::KeyUnavailable;
+use firecraft_ports::keys::NO_SUCH_KEY;
 
-/// The store exists and the keychain reports that the device's key does not (LOC-016, LOC-062).
+/// The store exists and a key it needs does not (LOC-016, LOC-062): the keychain reports that
+/// the device's key does not exist, or, while records exist, the key port answers that the key
+/// of a record does not ([`firecraft_ports::keys::NO_SUCH_KEY`]). The fact `cause` is
+/// `not_found`.
 pub const KEY_NOT_FOUND: ErrorCode = error_code!("store.key.not_found");
-/// The device's key exists but cannot be used; the fact `cause` says why (LOC-016).
+/// The device's key exists, or may exist, but cannot be used; the fact `cause` says why:
+/// `denied`, `locked`, `failed` or `timed_out` (LOC-016, SEC-122).
 pub const KEY_UNAVAILABLE: ErrorCode = error_code!("store.key.unavailable");
 /// The device's key was created but cannot be read back (LOC-062).
 pub const KEY_NOT_CREATED: ErrorCode = error_code!("store.key.not_created");
@@ -58,8 +63,24 @@ pub fn key_unavailable(cause: KeyUnavailable) -> Error {
         KeyUnavailable::Denied => text!("denied"),
         KeyUnavailable::Locked => text!("locked"),
         KeyUnavailable::Failed => text!("failed"),
+        KeyUnavailable::TimedOut => text!("timed_out"),
     };
     Error::new(Category::Permission, KEY_UNAVAILABLE).with_fact(text!("cause"), cause)
+}
+
+/// The saved data cannot be read because a key it needs does not exist (LOC-016, LOC-062).
+pub fn key_not_found() -> Error {
+    Error::new(Category::NotFound, KEY_NOT_FOUND).with_fact(text!("cause"), text!("not_found"))
+}
+
+/// `error`, or [`key_not_found`] when the key port answered that the key does not exist: the
+/// store names a missing key as LOC-016 asks, never passing the adapter's code on.
+pub fn missing_key_or(error: Error) -> Error {
+    if error.code() == NO_SUCH_KEY {
+        key_not_found()
+    } else {
+        error
+    }
 }
 
 pub fn exhausted() -> Error {

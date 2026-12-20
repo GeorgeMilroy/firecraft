@@ -119,6 +119,10 @@ fn no_key_is_created_over_existing_records() {
     run(rig.keys.erase()).unwrap();
     let error = rig.open().unwrap_err();
     assert_eq!(error.code(), KEY_NOT_FOUND);
+    assert_eq!(
+        error.fact("cause").and_then(|value| value.as_text()),
+        Some("not_found")
+    );
     assert_eq!(rig.keys.created(), 1, "only the first open created a key");
     assert_eq!(rig.entries(), before);
     // A store that holds any record at all exists, even without its own records.
@@ -137,6 +141,7 @@ fn an_unavailable_key_is_reported_with_its_cause_and_changes_nothing() {
         (KeyUnavailable::Denied, "denied"),
         (KeyUnavailable::Locked, "locked"),
         (KeyUnavailable::Failed, "failed"),
+        (KeyUnavailable::TimedOut, "timed_out"),
     ] {
         rig.keys.set_unavailable(Some(cause));
         let error = rig.open().unwrap_err();

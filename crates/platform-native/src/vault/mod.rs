@@ -41,14 +41,14 @@ fn keychain_unavailable(cause: KeyUnavailable) -> Error {
         KeyUnavailable::Denied => text!("denied"),
         KeyUnavailable::Locked => text!("locked"),
         KeyUnavailable::Failed => text!("failed"),
+        KeyUnavailable::TimedOut => text!("timed_out"),
     };
     Error::new(Category::Permission, KEYCHAIN_UNAVAILABLE).with_fact(text!("cause"), cause)
 }
 
 /// The `keys.keychain_unavailable` error of a keychain call that did not answer in time.
 fn keychain_timed_out() -> Error {
-    Error::new(Category::Permission, KEYCHAIN_UNAVAILABLE)
-        .with_fact(text!("cause"), text!("timed_out"))
+    keychain_unavailable(KeyUnavailable::TimedOut)
 }
 
 fn already_exists() -> Error {

@@ -308,7 +308,7 @@ fn the_library_answers_are_read_as_absent_denied_or_failed() {
 
 // The key states of LOC-016 and LOC-062, through a fake keychain.
 
-/// Holds the reads of a fake keychain until released.
+/// Holds the reads and deletes of a fake keychain until released.
 #[derive(Default)]
 struct Hold {
     released: Mutex<bool>,
@@ -358,7 +358,7 @@ impl FakeKeychain {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn hold_reads(&self) -> Arc<Hold> {
+    fn hold_calls(&self) -> Arc<Hold> {
         let hold = Arc::new(Hold::default());
         self.item().hold = Some(Arc::clone(&hold));
         hold
@@ -390,6 +390,10 @@ impl Keychain for FakeKeychain {
     }
 
     fn delete(&self) -> Result<(), Fault> {
+        let hold = self.item().hold.clone();
+        if let Some(hold) = hold {
+            hold.wait();
+        }
         let mut item = self.item();
         if let Some(fault) = item.read_fault {
             return Err(fault);
@@ -465,6 +469,7 @@ fn cause_named(error: &Error, cause: KeyUnavailable) -> bool {
         KeyUnavailable::Denied => "denied",
         KeyUnavailable::Locked => "locked",
         KeyUnavailable::Failed => "failed",
+        KeyUnavailable::TimedOut => "timed_out",
     };
     cause_of(error).contains(name)
 }
@@ -600,16 +605,20 @@ fn a_keychain_that_hangs_ends_the_call_after_the_limit_and_writes_nothing_afterw
     // SEC-122 gives 30 seconds; the test gives 50 milliseconds, the same code path.
     covers!("SEC-122", "LOC-062", "LOC-016");
     let keychain = FakeKeychain::default();
-    let hold = keychain.hold_reads();
+    let hold = keychain.hold_calls();
     let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
     let started = Instant::now();
-    let error = wait(keys.state()).unwrap_err();
-    assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
-    assert!(cause_of(&error).contains("timed_out"), "{error:?}");
+    // Reading the state is a state at the limit, like any other keychain that cannot be used
+    // now, so that the store reports it as LOC-016 says rather than pass an error on.
+    assert_eq!(
+        wait(keys.state()).unwrap(),
+        DeviceKeyState::Unavailable(KeyUnavailable::TimedOut)
+    );
     assert!(started.elapsed() < Duration::from_secs(10));
-    // `create` while the keychain hangs: it times out too.
+    // `create` while the keychain hangs: it ends with an error at the limit, as `erase` does.
     let error = wait(keys.create()).unwrap_err();
-    assert!(cause_of(&error).contains("timed_out"), "{error:?}");
+    assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+    assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
     // The keychain answers late: "no item". The abandoned `create` must not write one now.
     hold.release();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -623,6 +632,31 @@ fn a_keychain_that_hangs_ends_the_call_after_the_limit_and_writes_nothing_afterw
     assert!(keychain.item().bytes.is_none());
     // Once the keychain answers in time again, the state is read as usual.
     assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+}
+
+#[test]
+fn only_the_state_answers_a_keychain_that_hangs_with_a_state() {
+    // The port's split (SEC-122, LOC-016): `state` reports "did not answer in time" as a state
+    // the store can name; the calls that act on the keychain end with an error at the limit.
+    covers!("SEC-122", "LOC-016");
+    let keychain = FakeKeychain::with_item(&[6; 32]);
+    let hold = keychain.hold_calls();
+    let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
+    assert_eq!(
+        wait(keys.state()).unwrap(),
+        DeviceKeyState::Unavailable(KeyUnavailable::TimedOut)
+    );
+    // No key is held yet, so sealing needs the keychain too.
+    let error = wait(keys.seal(G1, [0; 12], b"x", b"")).unwrap_err();
+    assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+    assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+    let error = wait(keys.erase()).unwrap_err();
+    assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+    assert!(cause_named(&error, KeyUnavailable::TimedOut), "{error:?}");
+    // The delete had started before the limit passed, so it completes once let go: the
+    // caller cannot know the outcome, which is why `erase` answers with an error and the state
+    // is read again.
+    hold.release();
 }
 
 #[test]

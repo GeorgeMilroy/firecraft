@@ -135,6 +135,9 @@ pub enum KeyUnavailable {
     Locked,
     /// Any other failure the system reported.
     Failed,
+    /// The keychain did not answer within the adapter's time limit (SEC-122): the call was
+    /// abandoned, and nothing is known about the item.
+    TimedOut,
 }
 
 /// The state of the device's keys, read without creating anything (LOC-016, LOC-062).
@@ -166,8 +169,17 @@ pub enum DeviceKeyState {
 /// The passphrase wrapping of SEC-004 and SEC-078 extends this port in a later stage.
 pub trait KeyProtector: MaybeSend + MaybeSync {
     /// Reads the state of the device's keys without creating or changing anything (LOC-016,
-    /// LOC-062). A failure of the keychain is a state, [`DeviceKeyState::Unavailable`]; the error
-    /// is for a port that cannot work at all, such as an unsupported one (ARC-022).
+    /// LOC-062). A failure of the keychain is a state, [`DeviceKeyState::Unavailable`]: that
+    /// includes a keychain that did not answer within the adapter's time limit
+    /// ([`KeyUnavailable::TimedOut`], SEC-122). The error is for a port that cannot work at all,
+    /// such as an unsupported one (ARC-022).
+    ///
+    /// Only this call reports a keychain that cannot be used as a state. Every other call of the
+    /// port that needs the keychain ([`KeyProtector::create`], [`KeyProtector::erase`], and the
+    /// first [`KeyProtector::seal`], [`KeyProtector::open`] or [`KeyProtector::keyed_hash`] while
+    /// no key is held) fails with an error of the adapter instead, also at the time limit: a
+    /// `create` or `erase` that was abandoned may still have reached the keychain, so its caller
+    /// reads the state again rather than assume an outcome.
     fn state(&self) -> BoxFuture<'_, Result<DeviceKeyState, Error>>;
 
     /// Creates the device's keys: on desktop the device-bound key, written to the keychain and
@@ -229,9 +241,13 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
     ) -> BoxFuture<'_, Result<[u8; 32], Error>>;
 }
 
-/// A service account private key in the form a `Signer` adapter can load again: encrypted, or a
-/// handle to a key the platform holds. The bytes are opaque to everyone but the adapter, and the
-/// store saves them as they are.
+/// A service account private key in the form a `Signer` adapter can load again. The bytes are
+/// opaque to everyone but the adapter, and they are **not** protected by themselves: on desktop
+/// they are the key itself (a version byte, then the key's PKCS #8 bytes). They are therefore kept
+/// only inside a record of the `credentials` family, which the store seals like every other record
+/// (SEC-005); they are never written anywhere unsealed, never logged, and never shown. Neither
+/// `Debug` nor any serialization shows them: the type implements no serialization at all, and its
+/// `Debug` gives the length only.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SealedSigningKey(Vec<u8>);
 

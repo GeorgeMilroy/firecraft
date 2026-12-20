@@ -21,8 +21,8 @@ use firecraft_ports::{
 
 use crate::errors::{
     self, FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED, FAMILY_UNKNOWN, FORMAT_NEWER, KEY_NOT_CREATED,
-    KEY_NOT_FOUND, KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE,
-    STORE_LOST, TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
+    KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE, STORE_LOST,
+    TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
 };
 use crate::family::{Family, FamilySpec, Lookup};
 use crate::layout::{
@@ -414,9 +414,7 @@ impl Store {
         match ports.keys.state().await? {
             DeviceKeyState::Unavailable(cause) => return Err(errors::key_unavailable(cause)),
             // The store exists: a new key would make it unreadable for good (LOC-062).
-            DeviceKeyState::Absent if !empty => {
-                return Err(errors::error(Category::NotFound, KEY_NOT_FOUND));
-            }
+            DeviceKeyState::Absent if !empty => return Err(errors::key_not_found()),
             DeviceKeyState::Absent => {
                 ports.keys.create().await?;
                 if ports.keys.state().await? != DeviceKeyState::Ready {
@@ -963,11 +961,14 @@ impl Store {
     ) -> Result<String, Error> {
         match (spec.lookup(), key) {
             (Lookup::NaturalKey, RecordKey::Natural(natural)) => {
+                // A missing index key is the outcome of LOC-016, found before the change that
+                // needs it is sealed or committed: every caller hashes before it seals.
                 let hash = self
                     .ports
                     .keys
                     .keyed_hash(spec.key_family(), natural)
-                    .await?;
+                    .await
+                    .map_err(errors::missing_key_or)?;
                 Ok(hashed_key(spec.id(), generation, &hash))
             }
             (Lookup::InOrder, RecordKey::Sequence(sequence)) if *sequence >= 1 => {
@@ -994,9 +995,12 @@ impl Store {
         let mut nonce = [0_u8; NONCE_LEN];
         self.ports.random.fill(&mut nonce)?;
         let data = associated_data(family, store_key, schema_version);
+        // A key that is missing while the store needs it is never replaced (LOC-062): the seal
+        // fails before its batch is committed, and the outcome is that of LOC-016, unless the
+        // store was lost to another tab, which may have dropped the key (ARC-045).
         let sealed = match self.ports.keys.seal(key, nonce, plaintext, &data).await {
             Ok(sealed) => sealed,
-            Err(error) => return Err(self.lost_or(error).await),
+            Err(error) => return Err(self.lost_or(errors::missing_key_or(error)).await),
         };
         if sealed.len() != plaintext.len().saturating_add(TAG_LEN) {
             return Err(errors::adapter_contract());
@@ -1041,10 +1045,11 @@ impl Store {
         match self.ports.keys.open(key, nonce, sealed, &data).await {
             Ok(plain) => Ok(Opened::Plain(plain)),
             Err(error) if error.code() == AUTHENTICATION_FAILED => Ok(Opened::Unauthentic),
-            // Any other failure is passed on as the adapter gave it. When the key port has a
-            // code for a key that does not exist, this is where it becomes the error LOC-016
-            // and LOC-062 ask for (a missing web key while its records exist).
-            Err(error) => Err(error),
+            // A key that does not exist while its records do (on the web: a family, index or
+            // meta key that is gone) is the outcome of LOC-016 and LOC-062: the saved data
+            // cannot be read, cause "not found". The record is neither set aside nor replaced.
+            // Any other failure is passed on as the adapter gave it.
+            Err(error) => Err(errors::missing_key_or(error)),
         }
     }
 
@@ -1558,11 +1563,17 @@ impl Store {
                 .ok_or_else(errors::exhausted)?,
         };
         let schema_version = spec.schema_version();
+        let old_prefix = generation_prefix(id, current.generation);
+        // A key of the live generation that no longer exists (on the web, LOC-062) is found
+        // before anything of the move is written, so the outcome of LOC-016 changes nothing.
+        if let Some((key, stored)) = self.scan_page(&old_prefix, None, 1).await?.pop() {
+            let key = String::from_utf8(key).map_err(|_| errors::damaged())?;
+            self.read_record::<F>(current, key, &stored).await?;
+        }
         if schema_version != current.schema_version {
             // The copy must exist before anything of the migration is written (LOC-022).
             self.ports.kv.make_backup().await?;
         }
-        let old_prefix = generation_prefix(id, current.generation);
         let new_prefix = generation_prefix(id, target);
         let records = u64::try_from(self.keys_under(&old_prefix).await?.len())
             .map_err(|_| errors::exhausted())?;

@@ -1,6 +1,13 @@
-# FireCraft
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/logos/FireCraft-dark.png">
+    <img alt="FireCraft" width="320" src="brand/logos/FireCraft-light.png">
+  </picture>
+</h1>
 
-**A free, open-source, fully local admin GUI for Firebase, for Windows, macOS and the web, written in Rust.**
+**Your Firebase workspace, on your machine.**
+
+A free, open-source, fully local admin GUI for Firebase, for Windows, macOS and the web, written in Rust.
 
 FireCraft lets you browse, query, edit, import, export and move data in Cloud Firestore, Firebase
 Authentication, Cloud Storage for Firebase and Realtime Database from one fast, keyboard-friendly

@@ -893,10 +893,14 @@ mod tests {
         covers!("PRD-043");
         let side = WINDOW_ICON_SIZE as usize;
         assert_eq!(WINDOW_ICON.len(), side * side * 4);
-        // The corner lies outside the rounded tile; the middle of the tile is opaque.
-        assert_eq!(WINDOW_ICON[3], 0);
-        let middle = (side / 2 * side + side / 2) * 4;
-        assert_eq!(WINDOW_ICON[middle + 3], 255);
+        // The brand's icon is an opaque square: the platform applies any corner mask of its own.
+        assert!(
+            WINDOW_ICON
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        );
     }
 
     /// One resource read back: type, name, language and data.

@@ -65,8 +65,10 @@ All notable changes to FireCraft are recorded here. The format follows
   release workflow ends in a draft release that the owner publishes by hand. The builds are not
   signed yet; the release notes (`cargo xtask release-notes`) say what Windows and macOS will
   show and how to check a download.
-- The app icon, drawn by code in the repository (`cargo xtask icon`), in the window, the Windows
-  program file and the macOS app.
+- The FireCraft brand kit (`brand/`): the guidelines, the logo, the icon, the colors and the
+  typefaces.
+- The app icon, the Fire Stack, in the window, the Windows program file, the macOS app and the web
+  page. `cargo xtask icon` builds its files from the brand kit's images.
 - Property tests showing that no input from a command line, a file, the network or the
   environment makes the code panic. Each compares the code with a rule restated from the
   specifications or a standard, each generator is shown to reach every outcome, and

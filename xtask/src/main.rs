@@ -91,9 +91,9 @@ Commands:
                 Check that crates/ui/assets/rust-libraries.tsv lists every Rust library the
                 shipped apps compile in, with its license (UX-166); --write regenerates it
   icon [--write]
-                Check that the app icon files in apps/firecraft/assets/icon are what the code in
-                xtask/src/icon.rs renders (PRD-043); --write renders them: PNG at 16 to 1024
-                pixels, the Windows .ico, the macOS .icns and the window icon's raw pixels
+                Check that the app icon files in apps/firecraft/assets/icon are what the brand
+                kit's images in brand/icons give (PRD-043); --write builds them: PNG at 16 to
+                1024 pixels, the Windows .ico, the macOS .icns and the window icon's raw pixels
   rules         Check the rules about the repository itself (ARC-003, ARC-005, ARC-081, PRD-005,
                 QA-011, QA-042, QA-071, QA-074)
   secrets [--since <revision>]

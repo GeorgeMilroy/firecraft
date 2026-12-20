@@ -59,8 +59,8 @@ Three things shape the choice of tools:
 - Packaging is exercised on every commit of `main`, so a break is seen long before a release.
 - The installer and the disk image can be built only on their own systems; a developer on another
   system can build and check the archives, the license bundle and the checksums.
-- The app's icon is drawn by code in the repository, so its files can be checked against that code
-  and need no design tool.
+- The app's icon files are built by code from the images of the brand kit (`brand/icons/`), so they
+  can be checked against those images and need no design tool.
 
 ## Alternatives considered
 

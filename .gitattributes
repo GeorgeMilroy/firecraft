@@ -11,6 +11,7 @@
 *.jpg binary
 *.ico binary
 *.icns binary
+*.pdf binary
 *.ttf binary
 *.otf binary
 *.woff2 binary

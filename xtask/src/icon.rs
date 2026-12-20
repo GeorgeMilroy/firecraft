@@ -1,11 +1,9 @@
-//! `cargo xtask icon [--write]`: FireCraft's app icon (PRD-043), drawn here in code so that it is
-//! reproducible and its origin is beyond doubt. It is original: a dark slate tile with a rounded
-//! outline, and on it an angular, "forged" capital F in the design system's vivid orange, its
-//! corners cut at an angle. It uses no Google or Firebase mark, nothing like the Firebase flame,
-//! and nothing of the "Craft" application family. Its two colors are the dark theme's surface
-//! and accent tokens (`crates/ui/src/tokens/color.rs`); a test holds them to those tokens.
+//! `cargo xtask icon [--write]`: FireCraft's app icon (PRD-043) in the form each platform wants,
+//! built from the square images of the brand kit (`brand/icons/`, the Fire Stack). The artwork is
+//! the kit's and is used as it is: square and opaque, with no corner cut here, as the guidelines
+//! ask (`brand/FireCraft-Brand.pdf`, page 4).
 //!
-//! `--write` renders the icon at every size and writes, under `apps/firecraft/assets/icon/`:
+//! `--write` reads the kit's numbered images and writes, under `apps/firecraft/assets/icon/`:
 //!
 //! - `firecraft-<size>.png` for 16 to 1024 pixels;
 //! - `firecraft.ico`, the Windows icon: 16 to 64 pixels as 32-bit bitmaps, 256 as PNG, which is
@@ -14,18 +12,27 @@
 //! - `firecraft-64.rgba`, raw RGBA, which the desktop app embeds as its window icon, so that no
 //!   image decoder enters the app.
 //!
-//! Without `--write` it fails when a committed file differs from what the code renders, so the
-//! files cannot drift from the code (a row of `cargo xtask ci`). Each size is rendered from the
-//! shapes themselves, not scaled from a larger image. The rasterizer is the exact-area
-//! accumulation method: every edge adds the area it covers to the cells it crosses, and a running
-//! sum turns that into coverage, which antialiases each edge exactly with no supersampling.
-//! It needs no dependency; the PNG files are compressed with `miniz_oxide`.
+//! Without `--write` it fails when a committed file differs from what the kit's images give, so
+//! the app and the kit cannot drift apart (a row of `cargo xtask ci`). Every size is the kit's own
+//! image of that size. The kit has none of 24 pixels, which Windows shows in the taskbar at a
+//! scale of 150%: that one is the 48 pixel image with each square of four pixels averaged.
+//!
+//! The images are decoded and written again without their text and time chunks, so the files
+//! depend on the pixels alone. The reader takes the kinds of PNG the kit holds (8 bits a channel,
+//! not interlaced) and refuses any other. It needs no image library: `miniz_oxide` does the
+//! compression.
 
 use std::collections::BTreeMap;
 
 use crate::package::zip::crc32;
 use crate::repo;
 
+/// The brand kit's numbered square images, `<size>.png`.
+pub const SOURCE_DIR: &str = "brand/icons";
+/// The sizes taken from [`SOURCE_DIR`].
+pub const SOURCE_SIZES: &[u32] = &[16, 32, 48, 64, 128, 256, 512, 1024];
+/// The size the kit does not have, and the one twice as large it is averaged from.
+const HALVED: (u32, u32) = (24, 48);
 /// Where the icon files are written.
 pub const DIR: &str = "apps/firecraft/assets/icon";
 /// The PNG sizes.
@@ -50,255 +57,196 @@ pub const ICNS_TYPES: &[(&[u8; 4], u32)] = &[
 /// The size of the raw window icon.
 pub const WINDOW_SIZE: u32 = 64;
 
-/// The tile: the dark theme's surface token (`DARK_SURFACE`).
-pub const SLATE: [u8; 3] = [0x18, 0x1B, 0x1F];
-/// The tile's outline: the dark theme's border token.
-pub const OUTLINE: [u8; 3] = [0x32, 0x38, 0x41];
-/// The mark: the dark theme's accent token (`DARK_ACCENT`).
-pub const ORANGE: [u8; 3] = [0xFF, 0x8A, 0x3D];
+/// The eight bytes every PNG file starts with.
+const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 
-/// The margin around the tile, the tile's corner radius and the outline's width, as shares of
-/// the icon's size.
-const MARGIN: f32 = 0.0625;
-const RADIUS: f32 = 0.19;
-const OUTLINE_WIDTH: f32 = 0.014;
-
-/// The F, as one polygon in shares of the icon's size, clockwise from the cut top-left corner:
-/// the stem, the top bar with its slanted end, the middle bar with its slanted end.
-const MARK: &[(f32, f32)] = &[
-    (0.31, 0.30),
-    (0.37, 0.24),
-    (0.70, 0.24),
-    (0.63, 0.37),
-    (0.47, 0.37),
-    (0.47, 0.45),
-    (0.61, 0.45),
-    (0.555, 0.56),
-    (0.47, 0.56),
-    (0.47, 0.78),
-    (0.31, 0.78),
-];
-
-/// The coverage of closed polygons on a grid of pixels.
-struct Coverage {
-    width: usize,
-    height: usize,
-    cells: Vec<f32>,
+/// The predictor of the Paeth filter: the neighbor nearest to `left + up - corner`.
+fn paeth(left: u8, up: u8, corner: u8) -> u8 {
+    let (a, b, c) = (i16::from(left), i16::from(up), i16::from(corner));
+    let estimate = a.saturating_add(b).saturating_sub(c);
+    let (to_left, to_up, to_corner) = (
+        estimate.abs_diff(a),
+        estimate.abs_diff(b),
+        estimate.abs_diff(c),
+    );
+    if to_left <= to_up && to_left <= to_corner {
+        left
+    } else if to_up <= to_corner {
+        up
+    } else {
+        corner
+    }
 }
 
-impl Coverage {
-    fn new(size: usize) -> Self {
-        let cells = size
-            .checked_mul(size)
-            .and_then(|count| {
-                count
-                    .checked_add(size)
-                    .and_then(|count| count.checked_add(2))
-            })
-            .unwrap_or(0);
-        Self {
-            width: size,
-            height: size,
-            cells: vec![0.0; cells],
-        }
-    }
+/// What filter `kind` predicts for a byte from its three neighbors, or `None` for a filter PNG
+/// does not have.
+fn predict(kind: u8, left: u8, up: u8, corner: u8) -> Option<u8> {
+    Some(match kind {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => u8::midpoint(left, up),
+        4 => paeth(left, up, corner),
+        _ => return None,
+    })
+}
 
-    fn add(&mut self, row: usize, column: usize, value: f32) {
-        let at = row
-            .checked_mul(self.width)
-            .and_then(|start| start.checked_add(column));
-        if let Some(cell) = at.and_then(|at| self.cells.get_mut(at)) {
-            *cell += value;
+/// The pixels of a PNG image of `size`×`size`, as straight-alpha RGBA rows. Takes 8 bits a
+/// channel, as RGB, RGBA or a palette without transparency, not interlaced.
+pub fn decode(file: &[u8], size: u32) -> Result<Vec<u8>, String> {
+    let mut rest = file.strip_prefix(SIGNATURE).ok_or("it is not a PNG file")?;
+    let (mut header, mut palette, mut packed) = (None, Vec::new(), Vec::new());
+    loop {
+        let (length, after) = rest.split_first_chunk::<4>().ok_or("it is cut short")?;
+        let (kind, after) = after.split_first_chunk::<4>().ok_or("it is cut short")?;
+        let length = usize::try_from(u32::from_be_bytes(*length)).map_err(|e| e.to_string())?;
+        let (data, after) = after.split_at_checked(length).ok_or("it is cut short")?;
+        let (_checksum, after) = after.split_first_chunk::<4>().ok_or("it is cut short")?;
+        match kind {
+            b"IHDR" => header = data.first_chunk::<13>().copied(),
+            b"PLTE" => palette = data.as_chunks::<3>().0.to_vec(),
+            b"IDAT" => packed.extend_from_slice(data),
+            b"tRNS" => return Err(String::from("it has a transparency chunk")),
+            b"IEND" => break,
+            _ => {}
         }
+        rest = after;
     }
-
-    /// Adds the edge from `from` to `to`, in pixels. Edges must lie inside the grid.
-    fn edge(&mut self, from: (f32, f32), to: (f32, f32)) {
-        if (from.1 - to.1).abs() <= f32::EPSILON {
-            return;
+    let [
+        w0,
+        w1,
+        w2,
+        w3,
+        h0,
+        h1,
+        h2,
+        h3,
+        depth,
+        color,
+        _,
+        _,
+        interlace,
+    ] = header.ok_or("it has no header")?;
+    let (width, height) = (
+        u32::from_be_bytes([w0, w1, w2, w3]),
+        u32::from_be_bytes([h0, h1, h2, h3]),
+    );
+    if (width, height) != (size, size) {
+        return Err(format!(
+            "it is {width} by {height} pixels, not {size} by {size}"
+        ));
+    }
+    let channels = match color {
+        2 => 3_usize,
+        3 => 1,
+        6 => 4,
+        _ => {
+            return Err(format!(
+                "its color type {color} is not one this reader takes"
+            ));
         }
-        let (direction, top, bottom) = if from.1 < to.1 {
-            (1.0, from, to)
-        } else {
-            (-1.0, to, from)
-        };
-        let dxdy = (bottom.0 - top.0) / (bottom.1 - top.1);
-        let mut x = top.0;
-        let first = top.1.max(0.0).floor() as usize;
-        let end = (bottom.1.ceil().max(0.0) as usize).min(self.height);
-        for row in first..end {
-            let y = row as f32;
-            let dy = (y + 1.0).min(bottom.1) - y.max(top.1);
-            let x_next = x + dxdy * dy;
-            let d = dy * direction;
-            let (x0, x1) = if x < x_next { (x, x_next) } else { (x_next, x) };
-            let x0_floor = x0.floor();
-            let x0_cell = x0_floor.max(0.0) as usize;
-            let x1_ceil = x1.ceil();
-            let x1_cell = x1_ceil.max(0.0) as usize;
-            if x1_cell <= x0_cell.saturating_add(1) {
-                let middle = 0.5 * (x + x_next) - x0_floor;
-                self.add(row, x0_cell, d - d * middle);
-                self.add(row, x0_cell.saturating_add(1), d * middle);
-            } else {
-                let slope = (x1 - x0).recip();
-                let x0_fraction = x0 - x0_floor;
-                let first_area = 0.5 * slope * (1.0 - x0_fraction) * (1.0 - x0_fraction);
-                let x1_fraction = x1 - x1_ceil + 1.0;
-                let last_area = 0.5 * slope * x1_fraction * x1_fraction;
-                self.add(row, x0_cell, d * first_area);
-                if x1_cell == x0_cell.saturating_add(2) {
-                    self.add(
-                        row,
-                        x0_cell.saturating_add(1),
-                        d * (1.0 - first_area - last_area),
-                    );
-                } else {
-                    let second_area = slope * (1.5 - x0_fraction);
-                    self.add(
-                        row,
-                        x0_cell.saturating_add(1),
-                        d * (second_area - first_area),
-                    );
-                    for column in x0_cell.saturating_add(2)..x1_cell.saturating_sub(1) {
-                        self.add(row, column, d * slope);
-                    }
-                    let inner = x1_cell.saturating_sub(x0_cell).saturating_sub(3) as f32;
-                    let before_last = second_area + inner * slope;
-                    self.add(
-                        row,
-                        x1_cell.saturating_sub(1),
-                        d * (1.0 - before_last - last_area),
-                    );
+    };
+    if depth != 8 || interlace != 0 {
+        return Err(String::from("it is interlaced or not 8 bits a channel"));
+    }
+    let side = usize::try_from(size).map_err(|e| e.to_string())?;
+    let row = side.saturating_mul(channels);
+    let expected = row.saturating_add(1).saturating_mul(side);
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&packed, expected)
+        .map_err(|error| format!("its image data cannot be unpacked: {error}"))?;
+    if raw.len() != expected {
+        return Err(String::from("its image data has the wrong length"));
+    }
+    let mut above = vec![0_u8; row];
+    let mut rgba = Vec::with_capacity(side.saturating_mul(side).saturating_mul(4));
+    for line in raw.chunks(row.saturating_add(1)) {
+        let (filter, coded) = line.split_first().ok_or("it has an empty row")?;
+        let mut current = Vec::with_capacity(row);
+        for (index, byte) in coded.iter().enumerate() {
+            let before = index.checked_sub(channels);
+            let left = before.and_then(|at| current.get(at)).copied().unwrap_or(0);
+            let corner = before.and_then(|at| above.get(at)).copied().unwrap_or(0);
+            let up = above.get(index).copied().unwrap_or(0);
+            let guess = predict(*filter, left, up, corner).ok_or("it has an unknown filter")?;
+            current.push(byte.wrapping_add(guess));
+        }
+        for pixel in current.chunks(channels) {
+            match *pixel {
+                [r, g, b, a] => rgba.extend_from_slice(&[r, g, b, a]),
+                [r, g, b] => rgba.extend_from_slice(&[r, g, b, 255]),
+                [index] => {
+                    let [r, g, b] = *palette
+                        .get(usize::from(index))
+                        .ok_or("it names a color outside its palette")?;
+                    rgba.extend_from_slice(&[r, g, b, 255]);
                 }
-                self.add(row, x1_cell, d * last_area);
+                _ => return Err(String::from("it has a row of the wrong length")),
             }
-            x = x_next;
         }
+        above = current;
     }
-
-    fn polygon(&mut self, points: &[(f32, f32)]) {
-        for (index, from) in points.iter().enumerate() {
-            let to = points
-                .get(index.saturating_add(1))
-                .or_else(|| points.first())
-                .copied()
-                .unwrap_or(*from);
-            self.edge(*from, to);
-        }
-    }
-
-    /// The coverage of each pixel, from 0 to 1, row by row.
-    fn finish(&self) -> Vec<f32> {
-        let count = self.width.saturating_mul(self.height);
-        let mut sum = 0.0_f32;
-        self.cells
-            .iter()
-            .take(count)
-            .map(|cell| {
-                sum += cell;
-                // The running sum carries rounding noise of about 1e-6 from cell to cell.
-                let coverage = sum.abs().min(1.0);
-                if coverage < NOISE {
-                    0.0
-                } else if coverage > 1.0 - NOISE {
-                    1.0
-                } else {
-                    coverage
-                }
-            })
-            .collect()
-    }
+    Ok(rgba)
 }
 
-/// Coverage this close to 0 or 1 is taken as exactly 0 or 1.
-const NOISE: f32 = 1e-4;
-
-/// A rounded square from `low` to `high` (pixels) with corner radius `radius`, as a polygon.
-fn rounded_square(low: f32, high: f32, radius: f32) -> Vec<(f32, f32)> {
-    const STEPS: usize = 24;
-    let corners = [
-        (high - radius, low + radius, -90.0_f32),
-        (high - radius, high - radius, 0.0),
-        (low + radius, high - radius, 90.0),
-        (low + radius, low + radius, 180.0),
-    ];
-    let mut points = Vec::new();
-    for (cx, cy, start) in corners {
-        for step in 0..=STEPS {
-            let angle = (start + 90.0 * step as f32 / STEPS as f32).to_radians();
-            points.push((cx + radius * angle.cos(), cy + radius * angle.sin()));
+/// An image of half the side of `rgba` (`size` pixels, even): each pixel is the average of a
+/// square of four, rounded to the nearest value.
+pub fn halve(rgba: &[u8], size: u32) -> Vec<u8> {
+    let row = (size as usize).saturating_mul(4).max(8);
+    let mut out = Vec::with_capacity(rgba.len() / 4);
+    for pair in rgba.chunks_exact(row.saturating_mul(2)) {
+        let (top, bottom) = pair.split_at(row);
+        for (top, bottom) in top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0) {
+            let [a0, a1, a2, a3, b0, b1, b2, b3] = *top;
+            let [c0, c1, c2, c3, d0, d1, d2, d3] = *bottom;
+            for four in [
+                [a0, b0, c0, d0],
+                [a1, b1, c1, d1],
+                [a2, b2, c2, d2],
+                [a3, b3, c3, d3],
+            ] {
+                let sum: u16 = four.into_iter().map(u16::from).sum();
+                out.push(u8::try_from(sum.saturating_add(2) / 4).unwrap_or(u8::MAX));
+            }
         }
     }
-    points
+    out
 }
 
-/// Lays `color` with coverage `alpha` over the straight-alpha pixel `pixel`.
-fn over(pixel: &mut [u8], color: [u8; 3], alpha: f32) {
-    let [r, g, b, a] =
-        [0, 1, 2, 3].map(|at| f32::from(pixel.get(at).copied().unwrap_or(0)) / 255.0);
-    let out_alpha = alpha + a * (1.0 - alpha);
-    let mix = |source: u8, below: f32| {
-        if out_alpha <= 0.0 {
-            0.0
-        } else {
-            (f32::from(source) / 255.0 * alpha + below * a * (1.0 - alpha)) / out_alpha
-        }
-    };
-    let values = [
-        mix(color[0], r),
-        mix(color[1], g),
-        mix(color[2], b),
-        out_alpha,
-    ];
-    for (channel, value) in pixel.iter_mut().zip(values) {
-        *channel = (value * 255.0).round().clamp(0.0, 255.0) as u8;
-    }
-}
-
-/// The icon at `size` pixels, as straight-alpha RGBA rows.
-pub fn render(size: u32) -> Vec<u8> {
-    let pixels = size as usize;
-    let scale = size as f32;
-    let layer = |points: Vec<(f32, f32)>| {
-        let mut coverage = Coverage::new(pixels);
-        coverage.polygon(&points);
-        coverage.finish()
-    };
-    let low = MARGIN * scale;
-    let high = (1.0 - MARGIN) * scale;
-    let outline = layer(rounded_square(low, high, RADIUS * scale));
-    let inset = OUTLINE_WIDTH * scale;
-    let tile = layer(rounded_square(
-        low + inset,
-        high - inset,
-        (RADIUS - OUTLINE_WIDTH) * scale,
-    ));
-    let mark = layer(MARK.iter().map(|(x, y)| (x * scale, y * scale)).collect());
-    let mut rgba = vec![0_u8; pixels.saturating_mul(pixels).saturating_mul(4)];
-    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let at = |layer: &[f32]| layer.get(index).copied().unwrap_or(0.0);
-        over(pixel, OUTLINE, at(&outline));
-        over(pixel, SLATE, at(&tile));
-        over(pixel, ORANGE, at(&mark));
-        // A pixel that rounds to fully transparent has no color, so that rounding noise in the
-        // coverage sums never leaves invisible color behind.
-        if pixel[3] == 0 {
-            *pixel = [0; 4];
-        }
-    }
-    rgba
+/// One row of pixels under the filter that leaves the smallest differences, which is the usual
+/// guess at what compresses best: the filter's number, then the bytes.
+fn filtered(line: &[u8], above: &[u8]) -> Vec<u8> {
+    (0..=4_u8)
+        .map(|kind| {
+            let mut coded = vec![kind];
+            for (index, byte) in line.iter().enumerate() {
+                let before = index.checked_sub(4);
+                let left = before.and_then(|at| line.get(at)).copied().unwrap_or(0);
+                let corner = before.and_then(|at| above.get(at)).copied().unwrap_or(0);
+                let up = above.get(index).copied().unwrap_or(0);
+                coded.push(byte.wrapping_sub(predict(kind, left, up, corner).unwrap_or(0)));
+            }
+            coded
+        })
+        .min_by_key(|coded| {
+            coded
+                .iter()
+                .skip(1)
+                .map(|byte| u32::from(byte.cast_signed().unsigned_abs()))
+                .sum::<u32>()
+        })
+        .unwrap_or_default()
 }
 
 /// A PNG image of `size`×`size` straight-alpha RGBA pixels.
 pub fn png(rgba: &[u8], size: u32) -> Vec<u8> {
     let row = (size as usize).saturating_mul(4);
     let mut raw = Vec::with_capacity(rgba.len().saturating_add(size as usize));
+    let mut above: &[u8] = &[];
     for line in rgba.chunks(row.max(1)) {
-        raw.push(0); // filter type None
-        raw.extend_from_slice(line);
+        raw.extend_from_slice(&filtered(line, above));
+        above = line;
     }
-    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut out = SIGNATURE.to_vec();
     let mut chunk = |kind: &[u8; 4], data: &[u8]| {
         out.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_be_bytes());
         let mut checked = kind.to_vec();
@@ -415,17 +363,29 @@ pub fn icns(images: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-/// Every icon file, by name, as the code renders it.
-pub fn files() -> BTreeMap<String, Vec<u8>> {
-    let mut sizes: Vec<u32> = PNG_SIZES.to_vec();
-    sizes.extend(ICO_SIZES);
-    sizes.extend(ICNS_TYPES.iter().map(|(_, size)| *size));
-    sizes.push(WINDOW_SIZE);
-    sizes.sort_unstable();
-    sizes.dedup();
-    let rendered: BTreeMap<u32, Vec<u8>> =
-        sizes.iter().map(|size| (*size, render(*size))).collect();
-    let pngs: BTreeMap<u32, Vec<u8>> = rendered
+/// The kit's images, decoded, with the size it does not have ([`HALVED`]).
+fn images() -> Result<BTreeMap<u32, Vec<u8>>, String> {
+    let dir = repo::path(SOURCE_DIR)?;
+    let mut images = BTreeMap::new();
+    for size in SOURCE_SIZES {
+        let name = format!("{size}.png");
+        let file = std::fs::read(dir.join(&name))
+            .map_err(|error| format!("cannot read {SOURCE_DIR}/{name}: {error}"))?;
+        let rgba = decode(&file, *size).map_err(|error| format!("{SOURCE_DIR}/{name}: {error}"))?;
+        images.insert(*size, rgba);
+    }
+    let (half, whole) = HALVED;
+    if let Some(rgba) = images.get(&whole) {
+        let rgba = halve(rgba, whole);
+        images.insert(half, rgba);
+    }
+    Ok(images)
+}
+
+/// Every icon file, by name, as the kit's images give it.
+pub fn files() -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let images = images()?;
+    let pngs: BTreeMap<u32, Vec<u8>> = images
         .iter()
         .map(|(size, rgba)| (*size, png(rgba, *size)))
         .collect();
@@ -435,22 +395,22 @@ pub fn files() -> BTreeMap<String, Vec<u8>> {
             files.insert(format!("firecraft-{size}.png"), data.clone());
         }
     }
-    files.insert(String::from("firecraft.ico"), ico(&ico_images(&rendered)));
+    files.insert(String::from("firecraft.ico"), ico(&ico_images(&images)));
     let icns_images: Vec<(&[u8; 4], Vec<u8>)> = ICNS_TYPES
         .iter()
         .filter_map(|(kind, size)| Some((*kind, pngs.get(size)?.clone())))
         .collect();
     files.insert(String::from("FireCraft.icns"), icns(&icns_images));
-    if let Some(rgba) = rendered.get(&WINDOW_SIZE) {
+    if let Some(rgba) = images.get(&WINDOW_SIZE) {
         files.insert(format!("firecraft-{WINDOW_SIZE}.rgba"), rgba.clone());
     }
-    files
+    Ok(files)
 }
 
 /// `cargo xtask icon [--write]`.
 pub fn run(write: bool) -> Result<(), String> {
     let dir = repo::path(DIR)?;
-    let files = files();
+    let files = files()?;
     if write {
         std::fs::create_dir_all(&dir).map_err(|error| format!("cannot create {DIR}: {error}"))?;
         for (name, bytes) in &files {
@@ -481,7 +441,7 @@ pub fn run(write: bool) -> Result<(), String> {
     }
     if stale.is_empty() {
         println!(
-            "{DIR}: the {} icon files are what the code renders",
+            "{DIR}: the {} icon files are what the brand kit's images give",
             files.len()
         );
         Ok(())
@@ -500,7 +460,7 @@ pub fn run(write: bool) -> Result<(), String> {
 )]
 mod tests {
     use super::{
-        ICNS_TYPES, ICO_SIZES, MARK, ORANGE, OUTLINE, SLATE, bitmap, files, ico, png, render,
+        ICNS_TYPES, ICO_SIZES, PNG_SIZES, SIGNATURE, bitmap, decode, files, halve, ico, images, png,
     };
     use firecraft_testkit::covers;
 
@@ -509,93 +469,140 @@ mod tests {
         [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
     }
 
-    #[test]
-    fn the_colors_are_the_design_systems_tokens() {
-        covers!("PRD-043");
-        let tokens = crate::repo::read("crates/ui/src/tokens/color.rs").unwrap();
-        let hex = |rgb: [u8; 3]| format!("hex(0x{:02X}_{:02X}_{:02X})", rgb[0], rgb[1], rgb[2]);
-        assert!(tokens.contains(&format!("const DARK_SURFACE: Color32 = {};", hex(SLATE))));
-        assert!(tokens.contains(&format!("const DARK_ACCENT: Color32 = {};", hex(ORANGE))));
-        assert!(tokens.contains(&format!("border: {},", hex(OUTLINE))));
-    }
-
-    #[test]
-    fn the_tile_and_the_mark_are_where_they_are_drawn_at_every_size() {
-        covers!("PRD-043");
-        for size in [16, 32, 64, 256, 1024] {
-            let rgba = render(size);
-            assert_eq!(rgba.len(), (size * size * 4) as usize);
-            // The corners are outside the rounded tile; the middle of the stem is orange; a
-            // point of the tile away from the mark is slate.
-            assert_eq!(pixel(&rgba, size, 0, 0)[3], 0, "{size}");
-            assert_eq!(pixel(&rgba, size, size - 1, size - 1)[3], 0, "{size}");
-            let at = |share: f32| ((share * size as f32) as u32).min(size - 1);
-            assert_eq!(
-                pixel(&rgba, size, at(0.39), at(0.6)),
-                [0xFF, 0x8A, 0x3D, 255],
-                "{size}"
-            );
-            assert_eq!(
-                pixel(&rgba, size, at(0.8), at(0.8)),
-                [0x18, 0x1B, 0x1F, 255],
-                "{size}"
-            );
-        }
-        // Coverage is exact: the mark's area at 1024 pixels is its polygon's area.
-        let size = 1024_u32;
-        let rgba = render(size);
-        // Within the mark's bounding box, with a margin of a few pixels, the mark lies on slate
-        // only, so each pixel's green channel tells how much of it the mark covers.
-        let inside = |at: usize, low: f64, high: f64| {
-            let share = at as f64 / f64::from(size);
-            (low..high).contains(&share)
-        };
-        let orange: f64 = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| {
-                let (row, column) = (index / size as usize, index % size as usize);
-                inside(column, 0.30, 0.71) && inside(row, 0.23, 0.79)
+    /// An image with every kind of change between neighbors, and a transparent first pixel.
+    fn sample(size: u32) -> Vec<u8> {
+        let mut rgba: Vec<u8> = (0..size * size)
+            .flat_map(|at| {
+                let (x, y) = (at % size, at / size);
+                [x * 9, y * 13, x * y * 31, 255].map(|value| (value % 256) as u8)
             })
-            .map(|(_, p)| f64::from(p[1].saturating_sub(0x1B)) / f64::from(0x8A_u8 - 0x1B))
-            .sum();
-        let area: f64 = MARK
-            .iter()
-            .zip(MARK.iter().cycle().skip(1))
-            .map(|(a, b)| f64::from(a.0 * b.1 - b.0 * a.1))
-            .sum::<f64>()
-            .abs()
-            / 2.0
-            * f64::from(size * size);
-        assert!(
-            (orange - area).abs() / area < 0.001,
-            "{orange} against {area}"
-        );
+            .collect();
+        rgba[..4].fill(0);
+        rgba
+    }
+
+    /// A PNG file of `color` type from unfiltered rows, with `extra` chunks before the pixels.
+    fn file(
+        size: u32,
+        color: u8,
+        interlace: u8,
+        extra: &[(&[u8; 4], &[u8])],
+        raw: &[u8],
+    ) -> Vec<u8> {
+        let mut out = SIGNATURE.to_vec();
+        let mut header = [size.to_be_bytes(), size.to_be_bytes()].concat();
+        header.extend_from_slice(&[8, color, 0, 0, interlace]);
+        let packed = miniz_oxide::deflate::compress_to_vec_zlib(raw, 6);
+        let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![(b"IHDR", &header)];
+        chunks.extend_from_slice(extra);
+        chunks.push((b"IDAT", &packed));
+        chunks.push((b"IEND", &[]));
+        for (kind, data) in chunks {
+            out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&[0; 4]);
+        }
+        out
+    }
+
+    /// The brand kit's icon, at every size the app uses: the whole square is painted, its corners
+    /// are the guidelines' Coal, and the stack is in it from the gold top to the red base.
+    #[test]
+    fn every_size_is_the_brand_kits_opaque_square_with_the_stack_in_it() {
+        covers!("PRD-043");
+        let images = images().unwrap();
+        for size in PNG_SIZES {
+            let rgba = &images[size];
+            assert_eq!(rgba.len(), (size * size * 4) as usize, "{size}");
+            assert!(
+                rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+                "{size}"
+            );
+            let edge = size - 1;
+            for (x, y) in [(0, 0), (edge, 0), (0, edge), (edge, edge)] {
+                let corner = pixel(rgba, *size, x, y);
+                for (channel, coal) in corner.into_iter().zip([0x10_u8, 0x11, 0x16]) {
+                    assert!(channel.abs_diff(coal) <= 12, "{size}: {corner:?}");
+                }
+            }
+            let at = |share: f32| ((share * *size as f32) as u32).min(edge);
+            let [r, g, b, _] = pixel(rgba, *size, at(0.5), at(0.45));
+            assert!(
+                r > 220 && g > 150 && b < 100,
+                "{size}: gold, not {r} {g} {b}"
+            );
+            let [r, g, b, _] = pixel(rgba, *size, at(0.42), at(0.83));
+            assert!(r > 140 && g < 90 && b < 90, "{size}: red, not {r} {g} {b}");
+        }
     }
 
     #[test]
-    fn the_same_code_gives_the_same_files() {
+    fn a_png_written_here_reads_back_as_the_same_pixels() {
         covers!("PRD-043");
-        assert_eq!(files(), files());
+        for size in [2, 16, 24, 33] {
+            let rgba = sample(size);
+            assert_eq!(decode(&png(&rgba, size), size).unwrap(), rgba);
+        }
+    }
+
+    #[test]
+    fn reads_rgb_and_palette_images_and_refuses_what_it_does_not_take() {
+        covers!("PRD-043");
+        let rgb = [0, 1, 2, 3, 4, 5, 6, 0, 7, 8, 9, 10, 11, 12];
+        assert_eq!(
+            decode(&file(2, 2, 0, &[], &rgb), 2).unwrap(),
+            [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255]
+        );
+        let palette: (&[u8; 4], &[u8]) = (b"PLTE", &[9, 8, 7, 6, 5, 4]);
+        let indexed = [0, 1, 0, 0, 0, 1];
+        assert_eq!(
+            decode(&file(2, 3, 0, &[palette], &indexed), 2).unwrap(),
+            [6, 5, 4, 255, 9, 8, 7, 255, 9, 8, 7, 255, 6, 5, 4, 255]
+        );
+        for (what, bytes) in [
+            ("not a PNG", b"GIF89a".to_vec()),
+            ("another size", file(3, 2, 0, &[], &rgb)),
+            ("interlaced", file(2, 2, 1, &[], &rgb)),
+            ("gray", file(2, 0, 0, &[], &rgb)),
+            ("transparency", file(2, 2, 0, &[(b"tRNS", &[0; 6])], &rgb)),
+            (
+                "no such color",
+                file(2, 3, 0, &[palette], &[0, 2, 0, 0, 0, 1]),
+            ),
+            (
+                "no such filter",
+                file(2, 3, 0, &[palette], &[5, 1, 0, 0, 0, 1]),
+            ),
+            ("too few rows", file(2, 2, 0, &[], &rgb[..7])),
+            ("too many rows", file(2, 2, 0, &[], &[rgb, rgb].concat())),
+        ] {
+            assert!(decode(&bytes, 2).is_err(), "{what}");
+        }
+        let whole = file(2, 2, 0, &[], &rgb);
+        for length in 0..whole.len() {
+            assert!(decode(&whole[..length], 2).is_err(), "cut at {length}");
+        }
+    }
+
+    #[test]
+    fn halving_averages_each_square_of_four_pixels() {
+        covers!("PRD-043");
+        let rgba: Vec<u8> = [0_u8, 10, 20, 31, 100, 100, 100, 101]
+            .into_iter()
+            .flat_map(|value| [value, 0, value, 255])
+            .collect();
+        // Two rows of four: the squares are 0, 10, 100, 100 and 20, 31, 100, 101.
+        assert_eq!(halve(&rgba, 4), [53, 0, 53, 255, 63, 0, 63, 255]);
     }
 
     #[test]
     fn writes_valid_png_ico_and_icns_containers() {
         covers!("PRD-043");
-        let rgba = render(16);
+        let rgba = sample(16);
         let image = png(&rgba, 16);
         assert!(image.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x10\0\0\0\x10\x08\x06"));
         assert!(image.ends_with(b"IEND\xae\x42\x60\x82"));
-        // The image data inflates to one filter byte and 64 bytes per row.
-        let start = image.windows(4).position(|w| w == b"IDAT").unwrap();
-        let length = u32::from_be_bytes(image[start - 4..start].try_into().unwrap()) as usize;
-        let raw =
-            miniz_oxide::inflate::decompress_to_vec_zlib(&image[start + 4..start + 4 + length])
-                .unwrap();
-        assert_eq!(raw.len(), 16 * 65);
-        assert_eq!(&raw[1..65], &rgba[..64]);
 
         let bmp = bitmap(&rgba, 16);
         assert_eq!(bmp.len(), 40 + 16 * 16 * 4 + 16 * 4);
@@ -611,8 +618,11 @@ mod tests {
                 bottom_left[3]
             ]
         );
-        // The corner is transparent, so its mask bit is set.
-        assert_eq!(bmp[40 + 1024] & 0x80, 0x80);
+        // The mask is bottom-up too. Only the top left pixel is transparent, so the first bit of
+        // the last row is the one that is set.
+        let mask = &bmp[40 + 1024..];
+        assert_eq!(mask[15 * 4], 0x80);
+        assert_eq!(mask.iter().map(|byte| byte.count_ones()).sum::<u32>(), 1);
 
         let icon = ico(&[(16, bmp.clone()), (256, image.clone())]);
         assert_eq!(&icon[..6], &[0, 0, 1, 0, 2, 0]);
@@ -622,7 +632,24 @@ mod tests {
         assert_eq!(first, 6 + 2 * 16);
         assert_eq!(&icon[first..first + bmp.len()], bmp.as_slice());
 
-        let all = files();
+        assert_eq!(png(&rgba, 16), image, "the same pixels give the same file");
+    }
+
+    /// One test for everything read from the full set of files, because building the large ones
+    /// takes seconds without optimization.
+    #[test]
+    fn the_files_hold_the_kits_pixels_in_each_platforms_container_and_no_metadata() {
+        covers!("PRD-043");
+        let all = files().unwrap();
+        let images = images().unwrap();
+        for size in PNG_SIZES {
+            let image = &all[&format!("firecraft-{size}.png")];
+            assert_eq!(decode(image, *size).unwrap(), images[size], "{size}");
+            for kind in [b"tEXt", b"tIME", b"caBX"] {
+                assert!(!image.windows(4).any(|window| window == kind), "{size}");
+            }
+        }
+
         let mac = &all["FireCraft.icns"];
         assert_eq!(&mac[..4], b"icns");
         assert_eq!(
@@ -640,6 +667,6 @@ mod tests {
         assert_eq!(kinds.len(), ICNS_TYPES.len());
         let windows = &all["firecraft.ico"];
         assert_eq!(usize::from(windows[4]), ICO_SIZES.len());
-        assert_eq!(all["firecraft-64.rgba"].len(), 64 * 64 * 4);
+        assert_eq!(all["firecraft-64.rgba"], images[&64]);
     }
 }

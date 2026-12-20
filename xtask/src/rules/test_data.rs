@@ -78,9 +78,15 @@ const SKIPPED: &[&str] = &["Cargo.lock"];
 /// How much of a file Git looks at to decide that it is binary.
 const BINARY_SNIFF: usize = 8000;
 
+/// What a PDF document starts with. Its content is compressed, so by chance its bytes read as
+/// addresses, and the first zero byte may come after [`BINARY_SNIFF`].
+const PDF: &[u8] = b"%PDF-";
+
 /// Whether a file is skipped, by its path and its first bytes.
 pub fn skipped(path: &str, head: &[u8]) -> bool {
-    SKIPPED.contains(&path) || head.iter().take(BINARY_SNIFF).any(|byte| *byte == 0)
+    SKIPPED.contains(&path)
+        || head.starts_with(PDF)
+        || head.iter().take(BINARY_SNIFF).any(|byte| *byte == 0)
 }
 
 fn is_local_char(c: char) -> bool {
@@ -513,7 +519,12 @@ mod tests {
             "crates/ui/tests/snapshots/a.png",
             b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
         ));
+        assert!(skipped("brand/a.pdf", b"%PDF-1.4\nstream"));
         assert!(!skipped("crates/a/Cargo.lock.md", b"text"));
+        assert!(!skipped(
+            "brand/a.pdf",
+            b"text that only has the name of a PDF"
+        ));
         assert!(!skipped("README.md", b"text"));
     }
 

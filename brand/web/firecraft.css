@@ -1,0 +1,16 @@
+@font-face{font-family:"Space Grotesk";font-weight:700;src:url("../fonts/space-grotesk/SpaceGrotesk_700Bold.ttf")}
+@font-face{font-family:Inter;src:url("../fonts/inter/Inter_400Regular.ttf")}
+@font-face{font-family:Inter;font-weight:700;src:url("../fonts/inter/Inter_700Bold.ttf")}
+@font-face{font-family:"DM Mono";src:url("../fonts/dm-mono/DMMono_400Regular.ttf")}
+:root{
+ --fc-coal:#101116; --fc-slate:#1D2029; --fc-mist:#B6BDCB; --fc-snow:#F6F7FA;
+ --fc-gold:#FFD34D; --fc-orange:#FF801F; --fc-coral:#FF5359;
+ --fc-bg:var(--fc-coal); --fc-panel:var(--fc-slate); --fc-text:var(--fc-snow);
+ --fc-muted:var(--fc-mist); --fc-accent:var(--fc-gold); --fc-danger:var(--fc-coral);
+ --fc-title:700 32px/40px "Space Grotesk",sans-serif;
+ --fc-body:400 16px/24px Inter,sans-serif; --fc-code:400 14px/20px "DM Mono",monospace;
+ --fc-radius:8px; --fc-unit:4px;
+}
+[data-theme="light"]{--fc-bg:#FFFFFF;--fc-panel:var(--fc-snow);--fc-text:var(--fc-coal);--fc-muted:#525968;--fc-accent:#964000;--fc-danger:#B51E32}
+.fc-action{background:var(--fc-gold);color:var(--fc-coal);border:0;border-radius:var(--fc-radius);padding:10px 16px;font:700 14px/20px Inter,sans-serif}
+.fc-action:focus-visible{outline:3px solid var(--fc-accent);outline-offset:3px}

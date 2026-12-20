@@ -77,6 +77,14 @@ All notable changes to FireCraft are recorded here. The format follows
   reason and the stage that ends it: the desktop self-test on Linux until Linux is a desktop
   platform.
 
+- The web app shows its icon in the browser tab. The icon is a file of the build, named by a hash
+  of its bytes like the script and the module.
+- On macOS the menu bar reads About FireCraft, Hide FireCraft and Quit FireCraft, `Cmd+M`
+  minimizes the window and `Cmd+W` closes it. The packaging workflow drives the packaged app's
+  window, menu bar and these keys on a Mac on every commit.
+- The desktop app follows the system's reduced-motion setting on Windows and macOS, and notices a
+  change while it runs. Where the setting cannot be read (Linux at this stage, a browser without
+  `matchMedia`), Settings says that following the system means full motion.
 - When the web app cannot run, the page says why in one message: the app's own reason, or that
   FireCraft could not load. A browser with neither WebGPU nor WebGL 2 is told that it lacks them.
 - The desktop app's log keeps one whole line per entry, also after a crash or a full disk left a

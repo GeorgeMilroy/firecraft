@@ -153,8 +153,10 @@ impl std::fmt::Debug for Registry {
 ///   schemars does not), so parameter types do not use `alias`;
 /// - `u128` and `i128` get no bounds, which a JSON number in the schema cannot state exactly;
 /// - `usize` and `isize` get the bounds of the platform the schema was generated on;
-/// - the patterns of integer map keys (`^\d+$`, `^-?\d+$`) allow a leading zero, and `-0`,
-///   which the deserializer refuses, as serde_json does;
+/// - the patterns of integer map keys, which schemars writes as `^\d+$` and `^-?\d+$`, are
+///   replaced by [`UNSIGNED_KEY_PATTERN`] and [`SIGNED_KEY_PATTERN`], which admit what the
+///   deserializer admits (no leading zero, no `-0`, ASCII digits only) but not the range of the
+///   key's type: `256` matches the pattern of a `u8` key, which the deserializer refuses;
 /// - a string pattern or length that a type's own `Deserialize` checks is not in the schema
 ///   unless the type says so with `#[schemars(...)]`.
 fn schema<T: JsonSchema>() -> Value {
@@ -162,7 +164,41 @@ fn schema<T: JsonSchema>() -> Value {
         .into_root_schema_for::<T>()
         .to_value();
     add_integer_bounds(&mut schema);
+    tighten_integer_key_patterns(&mut schema);
     schema
+}
+
+/// The pattern of an unsigned integer map key, written as JSON writes an integer: `0`, or ASCII
+/// digits that do not start with `0`.
+pub const UNSIGNED_KEY_PATTERN: &str = "^(0|[1-9][0-9]*)$";
+
+/// The pattern of a signed integer map key: as [`UNSIGNED_KEY_PATTERN`], with an optional `-`
+/// before a number other than `0`.
+pub const SIGNED_KEY_PATTERN: &str = "^(0|-?[1-9][0-9]*)$";
+
+/// Replaces schemars' patterns of integer map keys (`^\d+$`, `^-?\d+$`), which admit `01`, `-0`
+/// and, in validators whose `\d` is Unicode, other digits, with the ones the deserializer
+/// follows.
+fn tighten_integer_key_patterns(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            if let Some(Value::Object(patterns)) = object.get_mut("patternProperties") {
+                for (loose, tight) in [
+                    (r"^\d+$", UNSIGNED_KEY_PATTERN),
+                    (r"^-?\d+$", SIGNED_KEY_PATTERN),
+                ] {
+                    if let Some(value) = patterns.remove(loose) {
+                        patterns.insert(String::from(tight), value);
+                    }
+                }
+            }
+            for value in object.values_mut() {
+                tighten_integer_key_patterns(value);
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(tighten_integer_key_patterns),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
 }
 
 /// Adds `minimum` and `maximum` to every schema object whose `format` names an integer width.
@@ -193,5 +229,51 @@ fn add_integer_bounds(schema: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(add_integer_bounds),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use schemars::JsonSchema;
+    use serde_json::{Value, json};
+
+    use super::{SIGNED_KEY_PATTERN, UNSIGNED_KEY_PATTERN, schema};
+    use firecraft_testkit::covers;
+
+    #[derive(JsonSchema)]
+    #[allow(dead_code, reason = "read through its schema only")]
+    struct Keys {
+        unsigned: BTreeMap<u32, u8>,
+        signed: BTreeMap<i64, u8>,
+        named: BTreeMap<String, u8>,
+    }
+
+    /// The patterns of integer keys admit what the parameter reader admits: no leading zero,
+    /// no `-0`, and ASCII digits only.
+    #[test]
+    fn integer_keys_are_described_as_the_reader_reads_them() {
+        covers!("ARC-035");
+        let schema = schema::<Keys>();
+        let patterns = |field: &str| -> Vec<String> {
+            schema["properties"][field]["patternProperties"]
+                .as_object()
+                .map(|patterns| patterns.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(patterns("unsigned"), [UNSIGNED_KEY_PATTERN]);
+        assert_eq!(patterns("signed"), [SIGNED_KEY_PATTERN]);
+        assert_eq!(UNSIGNED_KEY_PATTERN, "^(0|[1-9][0-9]*)$");
+        assert_eq!(SIGNED_KEY_PATTERN, "^(0|-?[1-9][0-9]*)$");
+        assert_eq!(
+            schema["properties"]["unsigned"]["patternProperties"][UNSIGNED_KEY_PATTERN],
+            json!({"type": "integer", "format": "uint8", "minimum": 0, "maximum": 255})
+        );
+        assert_eq!(
+            schema["properties"]["named"].get("patternProperties"),
+            None::<&Value>
+        );
+        assert!(!schema.to_string().contains(r"\\d"), "{schema}");
     }
 }

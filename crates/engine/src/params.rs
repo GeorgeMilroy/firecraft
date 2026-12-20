@@ -29,11 +29,14 @@
 //! - an `f32` refuses a number beyond its range instead of turning it into infinity.
 //!
 //! Map keys that are integers, booleans, unit variants or newtypes are read from the key text as
-//! serde_json reads them. An integer key is accepted exactly when serde_json accepts it: written as
-//! JSON writes an integer (an optional `-`, no leading zero, not `-0`, no `+`, space, exponent or
-//! fraction) and in range for the type. So `{"1": …, "01": …}` cannot name one key twice, and
-//! the typed reading of a file is what any other JSON tool reads from it. The schema's patterns
-//! for integer keys (`^\d+$`, `^-?\d+$`) still allow a leading zero; such a key is refused.
+//! serde_json reads them, except that the reader refuses some integer keys that serde_json reads.
+//! An integer key is accepted exactly when it is written as JSON writes an integer (an optional
+//! `-`, no leading zero, no `+`, space, exponent or fraction), is not `-0`, and is in range for
+//! the type. serde_json refuses the same spellings, except `-0` for an `i128` key, which it reads
+//! as `0`; the reader refuses `-0` for every integer type. So `{"1": …, "01": …}` and
+//! `{"0": …, "-0": …}` cannot name one key twice, and the typed reading of a file is one any
+//! other JSON tool agrees with. The schema states the same spelling for integer keys (see
+//! [`crate::registry`]), though not the range of the type.
 //!
 //! Known differences that remain between the schema and what is accepted are listed in
 //! [`crate::registry`]'s documentation of the schema.
@@ -560,7 +563,8 @@ struct KeyDe<'de>(&'de str);
 
 /// Whether `text` is an integer as JSON writes one: an optional `-`, then `0` or digits that do
 /// not start with `0`, and not `-0`. Anything else (`01`, `-007`, `+1`, ` 1`, `1e2`, `1.0`) is
-/// refused, as serde_json refuses it, so that two keys of one object cannot name the same integer.
+/// refused, as serde_json refuses it, and so is `-0`, which serde_json reads as `0` for an `i128`
+/// key only; so two keys of one object cannot name the same integer.
 fn is_canonical_integer(text: &str) -> bool {
     let digits = text.strip_prefix('-').unwrap_or(text);
     let all_digits = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
@@ -908,8 +912,8 @@ mod tests {
         serde_json::from_value(value.clone()).ok()
     }
 
-    /// An integer key is read only when it is written as JSON writes an integer, as serde_json
-    /// reads it. The property `typed_parameters_are_read_as_serde_json_reads_them` found that
+    /// An integer key is read only when it is written as JSON writes an integer, and never as
+    /// `-0` (which serde_json reads for an `i128` key only). The property `typed_parameters_are_read_as_serde_json_reads_them` found that
     /// `{"01": null}` and `{"-0": false}` were read as the integers they spell; so `{"1": …,
     /// "01": …}` named one key twice without being refused.
     #[test]
@@ -939,6 +943,13 @@ mod tests {
         assert!(from_value::<BTreeMap<u32, String>>(&twice).is_err());
         assert!(from_value::<BTreeMap<i64, String>>(&twice).is_err());
         assert_eq!(serde_json_reads::<BTreeMap<u32, String>>(&twice), None);
+        // The one spelling serde_json reads and the reader refuses: `-0` as an `i128` key.
+        let zero = json!({"-0": 1});
+        assert!(from_value::<BTreeMap<i128, u8>>(&zero).is_err());
+        assert_eq!(
+            serde_json_reads::<BTreeMap<i128, u8>>(&zero),
+            Some(BTreeMap::from([(0, 1)]))
+        );
 
         // Every width reads 0 and its limits, as serde_json does.
         macro_rules! limits {

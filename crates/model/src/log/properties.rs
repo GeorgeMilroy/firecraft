@@ -129,6 +129,19 @@ fn recorded_path() -> impl Strategy<Value = (String, Option<String>)> {
                     real.then_some(krate),
                 )
             }),
+            // A folder of the machine that looks like a registry crate, before a real one: only
+            // the last such place starts the crate, so the folders between the two are never
+            // kept. (Were the later one not a real crate folder, the earlier one would be the
+            // only crate the path names, and its folders would be kept as the crate's.)
+            (crate_folder(), "[a-z][a-z0-9_-]{0,8}", 0..REAL_VERSIONS).prop_map(
+                |((decoy, _), name, version)| {
+                    let krate = format!("{name}-{}", VERSIONS[version]);
+                    (
+                        format!("registry/src/i/{decoy}/{MARKER}/registry/src/{MARKER}/{krate}/"),
+                        Some(krate),
+                    )
+                }
+            ),
         ],
         inside(),
         "[a-z_]{1,8}\\.rs",
@@ -160,29 +173,47 @@ fn recorded_path() -> impl Strategy<Value = (String, Option<String>)> {
 }
 
 /// A standard library path as the compiler records it, `/rustc/<commit>/library/<crate>/…`,
-/// with a commit that may or may not look like one.
-fn library_path() -> impl Strategy<Value = String> {
+/// with a commit that may or may not look like one, and what SEC-043 keeps of it: for a commit
+/// of at least seven hexadecimal digits (the shortest abbreviation git writes), a crate name of
+/// lower-case letters and `_`, and a path without `.` or `..` steps, the crate and the path
+/// inside it. Commits of exactly seven and six digits are drawn on purpose: the boundary.
+fn library_path() -> impl Strategy<Value = (String, Option<String>)> {
     (
         prop_oneof![
-            matching("[0-9a-f]{7,40}"),
-            matching(&format!("{MARKER}[0-9a-f]{{0,8}}")),
-            matching("[0-9a-f]{0,6}"),
+            matching("[0-9a-f]{7,40}").prop_map(|commit| (commit, true)),
+            matching("[0-9a-f]{7}").prop_map(|commit| (commit, true)),
+            matching("[0-9a-f]{6}").prop_map(|commit| (commit, false)),
+            matching(&format!("{MARKER}[0-9a-f]{{0,8}}")).prop_map(|commit| (commit, false)),
+            matching("[0-9a-f]{0,6}").prop_map(|commit| (commit, false)),
         ],
         prop_oneof![
-            matching("[a-z_]{1,6}"),
-            matching(&format!("{MARKER}[a-z]{{0,3}}"))
+            matching("[a-z_]{1,6}").prop_map(|krate| (krate, true)),
+            matching(&format!("{MARKER}[a-z]{{0,3}}")).prop_map(|krate| (krate, false)),
         ],
         inside(),
         "[a-z_]{1,8}\\.rs",
     )
-        .prop_map(|(commit, krate, inside, file)| {
+        .prop_map(|((commit, commit_ok), (krate, krate_ok), inside, file)| {
             let mut path = format!("/rustc/{commit}/library/{krate}/");
-            for step in inside {
-                path.push_str(&step);
+            for step in &inside {
+                path.push_str(step);
                 path.push('/');
             }
             path.push_str(&file);
-            path
+            let plain = inside.iter().all(|step| step != "." && step != "..");
+            let kept = (commit_ok && krate_ok && plain).then(|| {
+                std::iter::once(krate.as_str())
+                    .chain(
+                        inside
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|step| !step.is_empty()),
+                    )
+                    .chain([file.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+            (path, kept)
         })
 }
 
@@ -201,14 +232,22 @@ proptest! {
     /// standard library folders that are real, almost real or placed after a machine folder.
     #[test]
     fn a_shortened_location_never_names_a_folder_of_the_build_machine(
-        (path, kept) in prop_oneof![recorded_path(), library_path().prop_map(|path| (path, None))],
+        (path, kept, exact) in prop_oneof![
+            recorded_path().prop_map(|(path, kept)| (path, kept, false)),
+            library_path().prop_map(|(path, kept)| (path, kept, true)),
+        ],
     ) {
         covers!(P: "ARC-004");
         let short = shorten(&path);
         // A file of a crate from a registry is named by the crate's folder, `<name>-<version>`,
-        // and the path inside it (SEC-043).
-        if let Some(kept) = kept {
-            prop_assert_eq!(&short, &kept, "{:?}", path);
+        // and the path inside it, and a file of the standard library by its crate and the path
+        // inside it (SEC-043).
+        if let Some(kept) = &kept {
+            prop_assert_eq!(&short, kept, "{:?}", path);
+        }
+        // A standard library path that is not kept keeps its file name alone.
+        if exact && kept.is_none() {
+            prop_assert_eq!(Some(short.as_str()), steps(&path).last().copied(), "{:?}", path);
         }
         prop_assert!(!short.contains(MARKER), "{path:?} became {short:?}");
         prop_assert!(!short.starts_with('/'), "{path:?} became {short:?}");
@@ -247,8 +286,87 @@ proptest! {
         let location = SourceLocation { file: short, line, column };
         let shown = location.to_string();
         prop_assert!(!shown.chars().any(must_escape), "{shown:?}");
+        prop_assert!(shown.ends_with(&format!(":{line}:{column}")), "{shown:?}");
         let record = super::Record::new(crate::Level::Error, crate::text!("crashed"))
             .with_location(location);
         prop_assert_eq!(record.to_string().lines().count(), 1);
+    }
+}
+
+/// The standard library paths reach both sides of every rule that decides whether a path is
+/// kept: commits of exactly seven and of six digits, each with a path that is kept otherwise,
+/// and paths kept and not kept.
+#[test]
+fn the_generated_library_paths_reach_both_sides_of_every_rule() {
+    covers!("ARC-004");
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for (path, kept) in firecraft_testkit::property::draw(&library_path(), 3_000) {
+        let commit = path.split('/').nth(2).unwrap_or_default();
+        let hex = commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let rest_kept = path.split('/').nth(4).is_some_and(|krate| {
+            !krate.is_empty() && krate.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        }) && !path.split('/').any(|step| step == "." || step == "..");
+        let mut hit = |shape: &'static str| {
+            let count = counts.entry(shape).or_default();
+            *count = count.saturating_add(1);
+        };
+        hit(if kept.is_some() {
+            "kept"
+        } else {
+            "file name only"
+        });
+        if hex && rest_kept && commit.len() == 7 {
+            hit("a seven-digit commit");
+        }
+        if hex && rest_kept && commit.len() == 6 {
+            hit("a six-digit commit");
+        }
+    }
+    for shape in [
+        "kept",
+        "file name only",
+        "a seven-digit commit",
+        "a six-digit commit",
+    ] {
+        assert!(
+            counts.get(shape).copied().unwrap_or(0) >= 50,
+            "{shape}: {counts:?}"
+        );
+    }
+}
+
+/// The recorded paths reach registry crates that are kept, folders that only look like one, and
+/// a machine folder that looks like a registry crate before the real one.
+#[test]
+fn the_generated_recorded_paths_reach_every_kind_of_registry_place() {
+    covers!("ARC-004");
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for (path, kept) in firecraft_testkit::property::draw(&recorded_path(), 3_000) {
+        let places = steps(&path)
+            .windows(2)
+            .filter(|pair| pair == &["registry", "src"])
+            .count();
+        let mut hit = |shape: &'static str| {
+            let count = counts.entry(shape).or_default();
+            *count = count.saturating_add(1);
+        };
+        match (places, kept.is_some()) {
+            (0, _) => hit("no registry"),
+            (1, true) => hit("a registry crate kept"),
+            (1, false) => hit("a folder that only looks like a registry crate"),
+            (_, true) => hit("a look-alike before a registry crate"),
+            (_, false) => {}
+        }
+    }
+    for shape in [
+        "no registry",
+        "a registry crate kept",
+        "a folder that only looks like a registry crate",
+        "a look-alike before a registry crate",
+    ] {
+        assert!(
+            counts.get(shape).copied().unwrap_or(0) >= 50,
+            "{shape}: {counts:?}"
+        );
     }
 }

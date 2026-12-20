@@ -157,7 +157,9 @@ impl fmt::Display for SourceLocation {
 /// - a relative path without `.` or `..` steps: the compiler gives the files of the workspace's
 ///   own crates relative to the workspace, so every folder in it is a folder of the repository;
 /// - a file of a crate from a registry, `…/registry/src/<index>/<name>-<version>/<path>`, keeps
-///   `<name>-<version>/<path>`;
+///   `<name>-<version>/<path>`. Where the path has more than one such place, the last one counts:
+///   what comes before it may be folders of the machine, one that only looks like a registry
+///   crate among them, while what comes after it is inside the crate;
 /// - a file of the standard library, `/rustc/<commit>/library/<crate>/<path>`, keeps
 ///   `<crate>/<path>`.
 ///
@@ -579,6 +581,24 @@ mod tests {
                 assert_eq!(shown, kept, "{path}");
             }
         }
+    }
+
+    /// SEC-043's note names the source file, the line and the column, in that order, as
+    /// `file:line:column`, the form editors and the compiler use to open a place in a file.
+    #[test]
+    fn a_source_location_shows_as_file_line_column() {
+        covers!("SEC-043");
+        let location = SourceLocation {
+            file: String::from("crates/model/src/log.rs"),
+            line: 12,
+            column: 345,
+        };
+        assert_eq!(location.to_string(), "crates/model/src/log.rs:12:345");
+        let record = Record::new(Level::Error, text!("crashed")).with_location(location);
+        assert_eq!(
+            record.to_string(),
+            "ERROR crashed at=crates/model/src/log.rs:12:345"
+        );
     }
 
     #[test]

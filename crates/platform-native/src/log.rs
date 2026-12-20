@@ -1183,38 +1183,59 @@ mod tests {
                     .map(|(_, value)| OsString::from(value))
             }
         };
-        let windows = log_directory_for(
-            Os::Windows,
-            env(&[("LOCALAPPDATA", r"C:\Users\a\AppData\Local")]),
-        );
-        let mac = log_directory_for(Os::MacOs, env(&[("HOME", "/Users/a")]));
-        let linux = log_directory_for(Os::Linux, env(&[("HOME", "/home/a")]));
-        let xdg = log_directory_for(
-            Os::Linux,
-            env(&[("HOME", "/home/a"), ("XDG_STATE_HOME", "/state")]),
-        );
-        let relative = log_directory_for(
-            Os::Linux,
-            env(&[("HOME", "/home/a"), ("XDG_STATE_HOME", "state")]),
-        );
-        if cfg!(windows) {
-            assert_eq!(
-                windows.unwrap(),
-                Path::new(r"C:\Users\a\AppData\Local\FireCraft\logs")
-            );
+        // Absolute paths as this system writes them, so that every rule below is checked on
+        // every system: `log_directory_for` takes the system to resolve for as a value, but
+        // whether a path is absolute is this system's rule.
+        let (home, state, local) = if cfg!(windows) {
+            (r"C:\home\a", r"C:\state", r"C:\Users\a\AppData\Local")
         } else {
-            assert_eq!(mac.unwrap(), Path::new("/Users/a/Library/Logs/FireCraft"));
-            assert_eq!(
-                linux.unwrap(),
-                Path::new("/home/a/.local/state/firecraft/logs")
-            );
-            assert_eq!(xdg.unwrap(), Path::new("/state/firecraft/logs"));
-            assert_eq!(
-                relative.unwrap(),
-                Path::new("/home/a/.local/state/firecraft/logs")
-            );
-        }
+            ("/home/a", "/state", "/local")
+        };
+        let windows = log_directory_for(Os::Windows, |name: &str| {
+            (name == "LOCALAPPDATA").then(|| OsString::from(local))
+        });
+        assert_eq!(
+            windows.unwrap(),
+            Path::new(local).join("FireCraft").join("logs")
+        );
+        let mac = log_directory_for(Os::MacOs, |name: &str| {
+            (name == "HOME").then(|| OsString::from(home))
+        });
+        assert_eq!(
+            mac.unwrap(),
+            Path::new(home)
+                .join("Library")
+                .join("Logs")
+                .join("FireCraft")
+        );
+        // LOC-050: `$XDG_STATE_HOME/firecraft/logs/`, by default `~/.local/state/firecraft/logs/`.
+        // So the state directory, when it is set, wins over the home directory; and a value that
+        // is not absolute counts as unset, as the XDG specification asks.
+        let linux = |xdg: Option<&'static str>| {
+            log_directory_for(Os::Linux, move |name: &str| match name {
+                "HOME" => Some(OsString::from(home)),
+                "XDG_STATE_HOME" => xdg.map(OsString::from),
+                _ => None,
+            })
+            .unwrap()
+        };
+        let default = Path::new(home)
+            .join(".local")
+            .join("state")
+            .join("firecraft")
+            .join("logs");
+        assert_eq!(linux(None), default);
+        assert_eq!(
+            linux(Some(state)),
+            Path::new(state).join("firecraft").join("logs")
+        );
+        assert_eq!(linux(Some("state")), default);
+        assert_eq!(linux(Some("")), default);
         assert_eq!(log_directory_for(Os::Windows, env(&[])), None);
         assert_eq!(log_directory_for(Os::MacOs, env(&[("HOME", "")])), None);
+        assert_eq!(
+            log_directory_for(Os::Linux, env(&[("HOME", "relative")])),
+            None
+        );
     }
 }

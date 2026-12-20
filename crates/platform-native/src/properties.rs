@@ -134,6 +134,30 @@ struct Disk {
     entries: Vec<LogEntry>,
 }
 
+/// The entry the property writes as the `index`th: `entry` with its own number, so that its line
+/// is found again on disk.
+fn numbered(entry: &LogEntry, index: usize) -> LogEntry {
+    LogEntry {
+        time: entry.time,
+        record: entry.record.clone().with_fact(text!("n"), index as u64),
+    }
+}
+
+/// The size limit at which the `last`th entry fills the current file exactly, the file starting
+/// with `initial`: the bytes already there, every line before it, and its own line, each with
+/// its line break, and the line break that ends an incomplete last line. No line before it
+/// rotates, since each leaves the file smaller than that; the `last`th fits without rotating,
+/// and one byte less would rotate.
+fn filled_exactly_by(initial: &[u8], entries: &[LogEntry], last: usize) -> u64 {
+    let unterminated = initial.last().is_some_and(|byte| *byte != b'\n');
+    let lines: u64 = entries[..=last]
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| numbered(entry, index).to_string().len() as u64 + 1)
+        .sum();
+    initial.len() as u64 + u64::from(unterminated) + lines
+}
+
 fn disk() -> impl Strategy<Value = Disk> {
     (
         place(),
@@ -143,18 +167,32 @@ fn disk() -> impl Strategy<Value = Disk> {
         prop_oneof![1_u64..160, 160_u64..1_000],
         0_usize..5,
         prop::collection::vec(entry(), 1..12),
+        // A limit that one of the entries fills exactly: the boundary between fitting and
+        // rotating, which a limit drawn at random almost never meets.
+        prop_oneof![3 => Just(None), 1 => (0_usize..12).prop_map(Some)],
     )
         .prop_map(
-            |(place, current, generations, doomed, max_file_bytes, max_files, entries)| Disk {
-                place,
-                current,
-                generations,
-                doomed,
-                policy: RotationPolicy {
-                    max_file_bytes,
-                    max_files,
-                },
-                entries,
+            |(place, current, generations, doomed, drawn_limit, max_files, entries, filled)| {
+                let initial: &[u8] = match &current {
+                    Current::Plain(Found::File(bytes))
+                    | Current::ReadOnly(bytes)
+                    | Current::WriteOnly(bytes) => bytes,
+                    Current::Plain(_) => &[],
+                };
+                let max_file_bytes = filled.map_or(drawn_limit, |last| {
+                    filled_exactly_by(initial, &entries, last % entries.len())
+                });
+                Disk {
+                    place,
+                    current,
+                    generations,
+                    doomed,
+                    policy: RotationPolicy {
+                        max_file_bytes,
+                        max_files,
+                    },
+                    entries,
+                }
             },
         )
 }
@@ -430,10 +468,7 @@ proptest! {
         let mut longest = 0_u64;
         for (index, entry) in case.entries.iter().enumerate() {
             // Each line carries its own number, so that it is found again on disk.
-            let entry = LogEntry {
-                time: entry.time,
-                record: entry.record.clone().with_fact(text!("n"), index as u64),
-            };
+            let entry = numbered(entry, index);
             let line = entry.to_string();
             prop_assert!(!line.contains('\n') && !line.contains('\r'), "{line:?}");
             longest = longest.max(line.len() as u64 + 1);
@@ -551,30 +586,48 @@ proptest! {
     }
 }
 
+/// Values of the environment variables a log directory is read from, in the order of
+/// [`ENVIRONMENT`], and the system to resolve for. The last arm draws paths that are absolute on
+/// this system, so that two variables are often set at once and the order between them is
+/// tested, not only whether one is set.
+fn environment() -> impl Strategy<Value = (Vec<Option<String>>, Os)> {
+    let absolute_here: &'static [&'static str] = if cfg!(windows) {
+        &["C:\\home\\u", "D:\\state", "\\\\server\\share\\s"]
+    } else {
+        &["/home/u", "/state", "/var/x"]
+    };
+    (
+        prop::collection::vec(
+            prop_oneof![
+                1 => Just(None),
+                1 => hostile_text(20).prop_map(Some),
+                1 => prop::sample::select(&[
+                    "/home/u", "C:\\Users\\u\\AppData\\Local", "\\\\server\\share", "relative",
+                    "", "/", "C:", "C:relative", "\\\\?\\C:\\x", "~", "/tmp/../x",
+                ][..])
+                .prop_map(|text| Some(String::from(text))),
+                2 => prop::sample::select(absolute_here).prop_map(|text| Some(String::from(text))),
+            ],
+            4,
+        ),
+        prop::sample::select(&[Os::Windows, Os::MacOs, Os::Linux][..]),
+    )
+}
+
+/// The environment variables [`environment`] gives values to, in its order.
+const ENVIRONMENT: [&str; 4] = ["LOCALAPPDATA", "HOME", "XDG_STATE_HOME", "APPDATA"];
+
 proptest! {
     #![proptest_config(config(1_000))]
 
     /// Any environment gives the documented log directory under an absolute base, or none.
     #[test]
     fn any_environment_gives_an_absolute_log_directory_or_none(
-        values in prop::collection::vec(
-            prop_oneof![
-                Just(None),
-                hostile_text(20).prop_map(Some),
-                prop::sample::select(&[
-                    "/home/u", "C:\\Users\\u\\AppData\\Local", "\\\\server\\share", "relative",
-                    "", "/", "C:", "C:relative", "\\\\?\\C:\\x", "~", "/tmp/../x",
-                ][..])
-                .prop_map(|text| Some(String::from(text))),
-            ],
-            4,
-        ),
-        os in prop::sample::select(&[Os::Windows, Os::MacOs, Os::Linux][..]),
+        (values, os) in environment(),
     ) {
         covers!(P: "ARC-004");
-        let names = ["LOCALAPPDATA", "HOME", "XDG_STATE_HOME", "APPDATA"];
         let env = |name: &str| {
-            names
+            ENVIRONMENT
                 .iter()
                 .position(|known| *known == name)
                 .and_then(|index| values[index].clone())
@@ -582,21 +635,24 @@ proptest! {
         };
         let absolute = |name: &str| env(name).is_some_and(|value| Path::new(&value).is_absolute());
         let found = log_directory_for(os, env);
-        let expected_some = match os {
-            Os::Windows => absolute("LOCALAPPDATA"),
-            Os::MacOs => absolute("HOME"),
-            Os::Linux => absolute("XDG_STATE_HOME") || absolute("HOME"),
+        // Spec 004, section 3, and LOC-050 on Linux: the state directory when it is set, which
+        // wins over the home directory, and `~/.local/state` otherwise.
+        let under = |name: &str, tail: &[&str]| {
+            absolute(name).then(|| {
+                let mut dir = PathBuf::from(env(name).unwrap_or_default());
+                dir.extend(tail);
+                dir
+            })
         };
-        prop_assert_eq!(found.is_some(), expected_some);
+        let expected = match os {
+            Os::Windows => under("LOCALAPPDATA", &["FireCraft", "logs"]),
+            Os::MacOs => under("HOME", &["Library", "Logs", "FireCraft"]),
+            Os::Linux => under("XDG_STATE_HOME", &["firecraft", "logs"])
+                .or_else(|| under("HOME", &[".local", "state", "firecraft", "logs"])),
+        };
+        prop_assert_eq!(&found, &expected);
         if let Some(dir) = found {
             prop_assert!(dir.is_absolute(), "{}", dir.display());
-            let tail: &[&str] = match os {
-                Os::Windows => &["FireCraft", "logs"],
-                Os::MacOs => &["Library", "Logs", "FireCraft"],
-                Os::Linux => &["firecraft", "logs"],
-            };
-            let ends: PathBuf = tail.iter().collect();
-            prop_assert!(dir.ends_with(&ends), "{}", dir.display());
         }
     }
 
@@ -706,7 +762,8 @@ fn the_generated_disks_reach_every_shape() {
         let lengths: Vec<u64> = case
             .entries
             .iter()
-            .map(|entry| entry.to_string().len() as u64 + 1)
+            .enumerate()
+            .map(|(index, entry)| numbered(entry, index).to_string().len() as u64 + 1)
             .collect();
         let total: u64 = lengths.iter().sum();
         if lengths
@@ -739,9 +796,17 @@ fn the_generated_disks_reach_every_shape() {
                 exact: true,
             };
             let mut rotations = 0_usize;
-            for entry in &case.entries {
+            for (index, entry) in case.entries.iter().enumerate() {
+                let line = numbered(entry, index).to_string();
+                let added = line.len() as u64 + 1 + u64::from(reference.unterminated);
+                if reference.exact
+                    && reference.size > 0
+                    && reference.size + added == case.policy.max_file_bytes
+                {
+                    hit("a line that fills the limit exactly");
+                }
                 let before = reference.slots[0].clone();
-                reference.write(&entry.to_string(), case.policy);
+                reference.write(&line, case.policy);
                 if let (Found::File(old), Found::File(new)) = (&before, &reference.slots[0])
                     && !new.starts_with(old)
                 {
@@ -764,6 +829,7 @@ fn the_generated_disks_reach_every_shape() {
     eprintln!("{counts:#?}");
     for (shape, floor) in [
         ("a free place", 40),
+        ("a line that fills the limit exactly", 5),
         ("a file where the directory goes", 2),
         ("a file where its parent goes", 2),
         ("no current file", 5),
@@ -789,5 +855,31 @@ fn the_generated_disks_reach_every_shape() {
     ] {
         let count = counts.get(shape).copied().unwrap_or(0);
         assert!(count >= floor, "{shape}: {count} < {floor}: {counts:#?}");
+    }
+}
+
+/// On Linux, the environments drawn have the state directory and the home directory both set to
+/// absolute paths, each alone, and neither, so the order between them is decided by the property
+/// and not left to chance.
+#[test]
+fn the_generated_environments_reach_every_order_of_the_linux_variables() {
+    covers!("ARC-004");
+    let mut counts = std::collections::BTreeMap::<(bool, bool), usize>::new();
+    for (values, os) in draw(&environment(), 1_000) {
+        if os != Os::Linux {
+            continue;
+        }
+        let absolute = |index: usize| {
+            values[index]
+                .as_ref()
+                .is_some_and(|value| Path::new(value).is_absolute())
+        };
+        *counts.entry((absolute(2), absolute(1))).or_default() += 1;
+    }
+    for both in [(true, true), (true, false), (false, true), (false, false)] {
+        assert!(
+            counts.get(&both).copied().unwrap_or(0) >= 20,
+            "{both:?}: {counts:?}"
+        );
     }
 }

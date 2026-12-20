@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use firecraft_model::{Category, UtcTime};
+use firecraft_model::{Category, FactValue, UtcTime};
 use firecraft_ports::fakes::{FakeClock, FakeLogSink, FakeSpawner, block_on};
 use firecraft_ports::{CapabilityReport, Logger, PlatformKind};
 use firecraft_testkit::covers;
@@ -73,10 +73,23 @@ fn write_string(out: &mut String, text: &str, escape: Escape) {
     }
 }
 
+/// Where the first repeated key of a document is, as the reader must report it: the byte just
+/// past the key's closing quote, and the steps from the root to the object that holds it (an
+/// array index as its number, an object's value as `*`).
+type Repeat = (usize, Vec<String>);
+
 impl Node {
-    fn write(&self, out: &mut String, spaced: bool) {
-        let comma = if spaced { ", " } else { "," };
-        let colon = if spaced { ": " } else { ":" };
+    /// Writes the node with `comma` between items and `colon` after keys, and records in
+    /// `repeat` the first key, in the order of the text, that its object has given before: the
+    /// one at which a reader of the text meets a repeat. `path` is the way to this node.
+    fn write_laid_out(
+        &self,
+        out: &mut String,
+        comma: &str,
+        colon: &str,
+        path: &mut Vec<String>,
+        repeat: &mut Option<Repeat>,
+    ) {
         match self {
             Self::Null => out.push_str("null"),
             Self::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
@@ -88,19 +101,27 @@ impl Node {
                     if index > 0 {
                         out.push_str(comma);
                     }
-                    item.write(out, spaced);
+                    path.push(index.to_string());
+                    item.write_laid_out(out, comma, colon, path, repeat);
+                    path.pop();
                 }
                 out.push(']');
             }
             Self::Object(entries) => {
                 out.push('{');
+                let mut seen = BTreeSet::new();
                 for (index, ((key, escape), value)) in entries.iter().enumerate() {
                     if index > 0 {
                         out.push_str(comma);
                     }
                     write_string(out, key, *escape);
+                    if !seen.insert(key.as_str()) && repeat.is_none() {
+                        *repeat = Some((out.len(), path.clone()));
+                    }
                     out.push_str(colon);
-                    value.write(out, spaced);
+                    path.push(String::from("*"));
+                    value.write_laid_out(out, comma, colon, path, repeat);
+                    path.pop();
                 }
                 out.push('}');
             }
@@ -277,17 +298,35 @@ proptest! {
     #[test]
     fn a_repeated_key_is_refused_exactly_when_an_object_repeats_one(
         node in document(),
-        spaced in any::<bool>(),
+        (comma, colon) in prop::sample::select(&[(",", ":"), (", ", ": "), (",\n", ":\n  ")][..]),
     ) {
         covers!(P: "ARC-004");
         let mut text = String::new();
-        node.write(&mut text, spaced);
+        let mut repeat = None;
+        node.write_laid_out(&mut text, comma, colon, &mut Vec::new(), &mut repeat);
         let ours = parse_json(&text);
         let theirs = serde_json::from_str::<Value>(&text);
-        if node.repeats_a_key() {
+        prop_assert_eq!(node.repeats_a_key(), repeat.is_some());
+        if let Some((end, steps)) = repeat {
             prop_assert!(ours.is_err(), "{text}");
             if theirs.is_ok() {
-                prop_assert_eq!(ours.unwrap_err().code(), PARAMS_DUPLICATE_KEY, "{}", text);
+                // The text is JSON but for the repeat, so the refusal is at the repeated key: the
+                // line and the column (counted in bytes from 1) of its closing quote, and the
+                // path of the object that holds it.
+                let error = ours.unwrap_err();
+                prop_assert_eq!(error.code(), PARAMS_DUPLICATE_KEY, "{}", text);
+                let before = text.get(..end).unwrap_or_default();
+                let line = before.matches('\n').count() + 1;
+                let column = end - before.rfind('\n').map_or(0, |at| at + 1);
+                prop_assert_eq!(error.fact("line"), Some(FactValue::from(line)), "{}", text);
+                prop_assert_eq!(error.fact("column"), Some(FactValue::from(column)), "{}", text);
+                let path: Vec<String> = error
+                    .facts()
+                    .iter()
+                    .filter(|fact| fact.name == "path")
+                    .map(|fact| fact.value.to_string())
+                    .collect();
+                prop_assert_eq!(path, steps, "{}", text);
             }
         } else {
             prop_assert_eq!(ours.ok(), theirs.ok(), "{}", text);
@@ -985,6 +1024,108 @@ fn the_typed_parameters_reach_every_outcome() {
     );
 }
 
+/// A `Query` with one value of the wrong type placed at a known depth, and the path a refusal
+/// must name for it: a filter's `value` at any index of `filters` (the index drawn up to the
+/// last one on purpose), an element of a list of lists at both indexes, or a top-level field.
+fn misplaced() -> impl Strategy<Value = (Value, Vec<String>, bool)> {
+    let filters = prop::collection::vec(filter_value(), 1..6);
+    prop_oneof![
+        (filters, any::<Index>()).prop_map(|(mut filters, at)| {
+            let index = at.index(filters.len());
+            filters[index]["value"] = json!("not a number");
+            let query = json!({"collection": "c", "filters": filters});
+            let path = vec![
+                String::from("filters"),
+                index.to_string(),
+                String::from("value"),
+            ];
+            (query, path, true)
+        }),
+        (
+            prop::collection::vec(prop::collection::vec(any::<u8>(), 1..5), 1..5),
+            any::<Index>(),
+            any::<Index>(),
+        )
+            .prop_map(|(lists, outer, inner)| {
+                let mut value = json!(lists);
+                let i = outer.index(lists.len());
+                let j = inner.index(lists[i].len());
+                value[i][j] = json!(true);
+                (value, vec![i.to_string(), j.to_string()], false)
+            }),
+        Just((
+            json!({"collection": 1}),
+            vec![String::from("collection")],
+            true
+        )),
+    ]
+}
+
+proptest! {
+    #![proptest_config(config(1_000))]
+
+    /// A refusal names the path of the value that is wrong, step by step: the field names the
+    /// type declares and the index of each array element on the way, counted from 0.
+    #[test]
+    fn a_refusal_names_the_path_of_the_wrong_value((value, path, query) in misplaced()) {
+        covers!(P: "ARC-004");
+        let error = if query {
+            from_value::<Query>(&value).unwrap_err()
+        } else {
+            from_value::<Vec<Vec<u8>>>(&value).unwrap_err()
+        };
+        prop_assert_eq!(error.fact("problem").and_then(|v| v.as_text()), Some("invalid_type"));
+        let named: Vec<String> = error
+            .facts()
+            .iter()
+            .filter(|fact| fact.name == "path")
+            .map(|fact| fact.value.to_string())
+            .collect();
+        prop_assert_eq!(named, path, "{}", value);
+    }
+}
+
+/// The misplaced values reach the first, a middle and the last element of a list, in both
+/// shapes, so that an index counted from 1 or from the end is caught.
+#[test]
+fn the_misplaced_values_reach_every_position_in_a_list() {
+    covers!("ARC-004");
+    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for (value, path, query) in draw(&misplaced(), 1_000) {
+        let (shape, list, index) = if query {
+            if path.len() == 1 {
+                *counts.entry(("query", "a field")).or_default() += 1;
+                continue;
+            }
+            ("query", &value["filters"], &path[1])
+        } else {
+            ("lists", &value, &path[0])
+        };
+        let length = list.as_array().map_or(0, Vec::len);
+        let index: usize = index.parse().unwrap();
+        let position = match index {
+            0 => "first",
+            _ if index + 1 == length => "last",
+            _ => "middle",
+        };
+        *counts.entry((shape, position)).or_default() += 1;
+    }
+    for key in [
+        ("query", "first"),
+        ("query", "middle"),
+        ("query", "last"),
+        ("lists", "first"),
+        ("lists", "middle"),
+        ("lists", "last"),
+        ("query", "a field"),
+    ] {
+        assert!(
+            counts.get(&key).copied().unwrap_or(0) >= 20,
+            "{key:?}: {counts:?}"
+        );
+    }
+}
+
 /// The text a refusal of a `Query` may show: the names its types declare and the problems.
 const DECLARED: &[&str] = &[
     "collection",
@@ -1066,5 +1207,49 @@ proptest! {
             prop_assert_eq!(error.category(), Category::NotFound);
             prop_assert_eq!(error.code(), NOT_FOUND);
         }
+    }
+}
+
+/// The repeated keys that the duplicate-key property locates are reached at the top level, inside
+/// an array element and inside an object's value, and on a later line than the first, so that
+/// each part of the reported position is checked.
+#[test]
+fn the_generated_documents_reach_repeats_at_every_kind_of_place() {
+    covers!("ARC-004");
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for node in draw(&document(), 5_000) {
+        let mut text = String::new();
+        let mut repeat = None;
+        node.write_laid_out(&mut text, ",\n", ":\n  ", &mut Vec::new(), &mut repeat);
+        let Some((end, steps)) = repeat else {
+            continue;
+        };
+        if serde_json::from_str::<Value>(&text).is_err() {
+            continue;
+        }
+        let mut hit = |shape: &'static str| *counts.entry(shape).or_default() += 1;
+        if steps.is_empty() {
+            hit("at the top level");
+        }
+        if steps.iter().any(|step| step != "*") {
+            hit("inside an array element");
+        }
+        if steps.iter().any(|step| step == "*") {
+            hit("inside an object's value");
+        }
+        if text.get(..end).unwrap_or_default().contains('\n') {
+            hit("on a later line");
+        }
+    }
+    for shape in [
+        "at the top level",
+        "inside an array element",
+        "inside an object's value",
+        "on a later line",
+    ] {
+        assert!(
+            counts.get(shape).copied().unwrap_or(0) >= 25,
+            "{shape}: {counts:?}"
+        );
     }
 }

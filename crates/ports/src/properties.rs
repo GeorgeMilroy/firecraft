@@ -215,6 +215,17 @@ fn header_name() -> impl Strategy<Value = String> {
     ]
 }
 
+/// Names under a wildcard entry whose first label is 62, 63 or 64 characters long: a label may
+/// be 63 long and no longer, a boundary that random names almost never reach.
+fn label_boundary() -> impl Strategy<Value = String> {
+    (
+        62_usize..=64,
+        prop::sample::select(&SPEC_WILDCARDS[..]),
+        prop::sample::select(&["", "x."][..]),
+    )
+        .prop_map(|(length, suffix, outer)| format!("{outer}{}{suffix}", "a".repeat(length)))
+}
+
 /// A response body that hands out the given chunks.
 struct Chunks(VecDeque<Vec<u8>>);
 
@@ -235,7 +246,12 @@ proptest! {
     /// gives it; what is sent on, the parsed URL's serialization, is judged the same way, and so
     /// is any URL parsed elsewhere.
     #[test]
-    fn a_url_is_admitted_exactly_when_the_allow_list_admits_it(text in url_text()) {
+    fn a_url_is_admitted_exactly_when_the_allow_list_admits_it(
+        text in prop_oneof![
+            9 => url_text(),
+            1 => label_boundary().prop_map(|name| format!("https://{name}/")),
+        ],
+    ) {
         covers!(P: "ARC-004");
         let policy = EgressPolicy::fixed();
         let admitted = policy.parse(&text);
@@ -267,6 +283,7 @@ proptest! {
             host_spelling(),
             hostile_text(30),
             prop::sample::select(&SPEC_FIXED_HOSTS[..]).prop_map(String::from),
+            label_boundary(),
         ],
     ) {
         covers!(P: "ARC-004");
@@ -385,33 +402,189 @@ proptest! {
     }
 }
 
+/// The request a hop leads to: its method, its headers as names and values, and its body.
+type Next = (Method, Vec<(String, Vec<u8>)>, Vec<u8>);
+
+/// A chain of redirects: the first request's method, origin, headers and body, and the hops as
+/// statuses and `Location` values.
+type Chain = (
+    Method,
+    &'static str,
+    Vec<(String, String)>,
+    Vec<u8>,
+    Vec<(u16, String)>,
+);
+
+/// The request a redirect leads to as SEC-023 states it, restated from its text and not from
+/// the code under test, or the error code of a redirect that is not followed. `followed` counts
+/// the hops already taken from the first request.
+///
+/// - A chain is limited to five hops: the sixth is refused (`http.redirect_limit`).
+/// - To another origin (scheme, host or port), only a GET or HEAD without a body is followed,
+///   whatever the status (`http.redirect_unsafe_cross_origin` otherwise); it keeps its method
+///   and takes no body and only the headers SEC-023 lists, of which `user-agent` is the client's
+///   own and never the caller's.
+/// - To the same origin, method, body and headers stay as the status requires (RFC 9110,
+///   section 15.4): a 303 turns any method but HEAD into a GET, and a 301 or 302 turns a POST
+///   into a GET; 307 and 308 change nothing. A request turned into a GET carries no body, and so
+///   none of the `content-*` headers that describe one.
+///
+/// When a request is both past the limit and unsafe to send to another origin, either code is
+/// a correct refusal: the spec does not order them.
+fn spec_follow(
+    request: &HttpRequest,
+    followed: u32,
+    status: u16,
+    target: &Url,
+) -> Result<Next, Vec<&'static str>> {
+    let mut refusals = Vec::new();
+    if followed >= 5 {
+        refusals.push("http.redirect_limit");
+    }
+    let headers = || {
+        request
+            .headers()
+            .iter()
+            .map(|header| (header.name().to_owned(), header.value().to_vec()))
+    };
+    let next = if request.url().origin() == target.origin() {
+        let to_get = match status {
+            303 => request.method() != Method::Head,
+            301 | 302 => request.method() == Method::Post,
+            _ => false,
+        };
+        if to_get {
+            let kept = headers().filter(|(name, _)| !name.starts_with("content-"));
+            (Method::Get, kept.collect(), Vec::new())
+        } else {
+            (
+                request.method(),
+                headers().collect(),
+                request.body().to_vec(),
+            )
+        }
+    } else {
+        let safe =
+            matches!(request.method(), Method::Get | Method::Head) && request.body().is_empty();
+        if !safe {
+            refusals.push("http.redirect_unsafe_cross_origin");
+        }
+        let listed = [
+            "accept",
+            "accept-language",
+            "range",
+            "if-none-match",
+            "if-modified-since",
+        ];
+        let kept = headers().filter(|(name, _)| listed.contains(&name.as_str()));
+        (request.method(), kept.collect(), Vec::new())
+    };
+    if refusals.is_empty() {
+        Ok(next)
+    } else {
+        Err(refusals)
+    }
+}
+
+/// `Location` values for a chain: mostly targets the policy lets through, on the same origin as
+/// any of [`ORIGINS`] or on another origin of the same class, so that chains run long; any
+/// `Location` otherwise.
+fn chain_location() -> impl Strategy<Value = String> {
+    prop_oneof![
+        4 => prop::sample::select(&[
+            "/b", "b?x=1", "/c#f", "./d", "//localhost:9099/", "//127.0.0.1:8080/x",
+            "http://localhost:9099/y", "https://firestore.googleapis.com/y",
+            "https://oauth2.googleapis.com/t", "//my-db.firebaseio.com/z",
+        ][..])
+        .prop_map(String::from),
+        1 => location(),
+    ]
+}
+
+/// One redirect status.
+fn redirect_status() -> impl Strategy<Value = u16> {
+    prop::sample::select(&[301_u16, 302, 303, 307, 308][..])
+}
+
+/// The request methods FireCraft uses.
+fn method() -> impl Strategy<Value = Method> {
+    prop::sample::select(
+        &[
+            Method::Get,
+            Method::Head,
+            Method::Post,
+            Method::Put,
+            Method::Patch,
+            Method::Delete,
+        ][..],
+    )
+}
+
+/// A chain: a first request, as method, origin, headers and body, and its hops. The second arm
+/// draws chains of six hops to the same origin, the one length that reaches the limit of five
+/// and then the refusal past it, so the boundary is drawn on purpose and not by luck.
+fn chain() -> impl Strategy<Value = Chain> {
+    let headers = prop::collection::vec(
+        (
+            prop_oneof![
+                3 => header_name(),
+                1 => prop::sample::select(&["content-type", "content-language", "content-md5"][..])
+                    .prop_map(String::from),
+            ],
+            "[ -~]{0,8}",
+        ),
+        0..6,
+    );
+    let hops = prop_oneof![
+        3 => prop::collection::vec((redirect_status(), chain_location()), 0..9),
+        1 => prop::collection::vec(
+            (
+                redirect_status(),
+                prop::sample::select(&["/b", "b?x=1", "/c#f", "./d"][..]).prop_map(String::from),
+            ),
+            6,
+        ),
+    ];
+    (
+        method(),
+        prop::sample::select(ORIGINS),
+        headers,
+        prop::collection::vec(any::<u8>(), 0..3),
+        hops,
+    )
+}
+
+/// The first request of a chain.
+fn first_request(
+    method: Method,
+    from: &str,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+) -> HttpRequest {
+    let mut request = HttpRequest::new(method, Url::parse(from).unwrap()).with_body(body);
+    for (name, value) in headers {
+        if let Ok(next) = request.clone().with_header(&name, value.into_bytes()) {
+            request = next;
+        }
+    }
+    request
+}
+
 proptest! {
     #![proptest_config(config(5_000))]
 
-    /// Through any chain of redirects the policy allows, a request that has once left its origin
-    /// carries no body and no header outside the cross-origin list, so no credential follows it;
-    /// only a GET or HEAD leaves an origin; and no chain is longer than the limit (SEC-023).
+    /// Through any chain of redirects the policy allows, every hop goes exactly as SEC-023 says
+    /// ([`spec_follow`]): it is followed or refused as the spec decides, with the method, body
+    /// and headers the spec gives the next request, and a chain stops at five hops. So a request
+    /// that has once left its origin carries no body and no header outside the cross-origin
+    /// list, and no credential follows it.
     #[test]
-    fn a_chain_of_redirects_never_carries_a_credential_to_another_origin(
-        method in prop::sample::select(&[
-            Method::Get, Method::Head, Method::Post, Method::Put, Method::Patch, Method::Delete,
-        ][..]),
-        from in prop::sample::select(ORIGINS),
-        headers in prop::collection::vec((header_name(), "[ -~]{0,8}"), 0..6),
-        body in prop::collection::vec(any::<u8>(), 0..3),
-        hops in prop::collection::vec(
-            (prop::sample::select(&[301_u16, 302, 303, 307, 308][..]), location()),
-            0..9,
-        ),
+    fn a_chain_of_redirects_goes_exactly_as_sec_023_says(
+        (method, from, headers, body, hops) in chain(),
     ) {
         covers!(P: "ARC-004");
         let policy = EgressPolicy::fixed();
-        let mut request = HttpRequest::new(method, Url::parse(from).unwrap()).with_body(body);
-        for (name, value) in headers {
-            if let Ok(next) = request.clone().with_header(&name, value.into_bytes()) {
-                request = next;
-            }
-        }
+        let mut request = first_request(method, from, headers, body);
         let origin = request.url().origin();
         let mut followed = 0_u32;
         let mut left_origin = false;
@@ -419,33 +592,39 @@ proptest! {
             let Ok(redirect) = policy.redirect(request.url(), status, &location) else {
                 continue;
             };
-            match request.follow(&redirect) {
-                Ok(next) => {
+            let expected = spec_follow(&request, followed, status, redirect.target());
+            match (request.follow(&redirect), expected) {
+                (Ok(next), Ok((method, headers, body))) => {
                     followed += 1;
                     prop_assert!(followed <= u32::from(MAX_REDIRECTS));
                     prop_assert_eq!(next.url(), redirect.target());
-                    if next.url().origin() != request.url().origin() {
-                        prop_assert!(matches!(request.method(), Method::Get | Method::Head));
-                        prop_assert!(request.body().is_empty());
-                    }
+                    prop_assert_eq!(next.method(), method, "{} after {}", status, request.method().as_str());
+                    let kept: Vec<(String, Vec<u8>)> = next
+                        .headers()
+                        .iter()
+                        .map(|header| (header.name().to_owned(), header.value().to_vec()))
+                        .collect();
+                    prop_assert_eq!(kept, headers, "{} after {}", status, request.method().as_str());
+                    prop_assert_eq!(next.body(), &body[..]);
                     left_origin |= next.url().origin() != origin;
                     if left_origin {
                         prop_assert!(next.body().is_empty());
                         for header in next.headers() {
-                            prop_assert!(
-                                CROSS_ORIGIN_HEADERS.contains(&header.name()),
-                                "{} went to {}", header.name(), next.url()
-                            );
+                            prop_assert!(CROSS_ORIGIN_HEADERS.contains(&header.name()));
                             prop_assert!(!CREDENTIAL_HEADERS.contains(&header.name()));
                         }
                     }
                     request = next;
                 }
-                Err(error) => {
-                    prop_assert!(matches!(
-                        error.code().as_str(),
-                        "http.redirect_limit" | "http.redirect_unsafe_cross_origin"
-                    ), "{}", error);
+                (Err(error), Err(codes)) => {
+                    prop_assert!(codes.contains(&error.code().as_str()), "{} not in {:?}", error, codes);
+                }
+                (actual, expected) => {
+                    return Err(TestCaseError::fail(format!(
+                        "hop {} with {} after {} from {}: got {:?}, the spec says {:?}",
+                        followed + 1, status, request.method().as_str(), request.url(),
+                        actual.map(|next| next.method()), expected.map(|(method, ..)| method),
+                    )));
                 }
             }
         }
@@ -533,6 +712,89 @@ fn the_generated_urls_reach_every_outcome() {
         assert!(
             redirects.get(expected).copied().unwrap_or(0) >= 20,
             "{expected}: {redirects:?}"
+        );
+    }
+}
+
+/// The chains must reach every way a hop can go: kept on the same origin, turned into a GET by
+/// each of 301, 302 and 303, a HEAD kept under 303, followed to another origin and refused there,
+/// and the fifth hop followed with the sixth refused. Without them the chain property could pass
+/// with any of these rules wrong.
+#[test]
+fn the_generated_chains_reach_every_way_a_hop_goes() {
+    covers!("ARC-004");
+    use std::collections::BTreeMap;
+
+    let policy = EgressPolicy::fixed();
+    let mut ways: BTreeMap<String, usize> = BTreeMap::new();
+    for (method, from, headers, body, hops) in draw(&chain(), 5_000) {
+        let mut request = first_request(method, from, headers, body);
+        let mut followed = 0_u32;
+        for (status, location) in hops {
+            let Ok(redirect) = policy.redirect(request.url(), status, &location) else {
+                continue;
+            };
+            let same_origin = redirect.target().origin() == request.url().origin();
+            let way = match request.follow(&redirect) {
+                Ok(next) => {
+                    followed += 1;
+                    let way = match (same_origin, request.method(), next.method()) {
+                        (false, _, _) => String::from("another origin, followed"),
+                        (true, Method::Head, Method::Head) if status == 303 => {
+                            String::from("HEAD kept under 303")
+                        }
+                        (true, before, Method::Get) if before != Method::Get => {
+                            format!("{} turned into GET by {status}", before.as_str())
+                        }
+                        (true, ..) => String::from("same origin, kept"),
+                    };
+                    if followed == u32::from(MAX_REDIRECTS) {
+                        *ways.entry(String::from("fifth hop followed")).or_default() += 1;
+                    }
+                    request = next;
+                    way
+                }
+                Err(error) => String::from(error.code().as_str()),
+            };
+            *ways.entry(way).or_default() += 1;
+        }
+    }
+    for expected in [
+        "same origin, kept",
+        "POST turned into GET by 301",
+        "POST turned into GET by 302",
+        "POST turned into GET by 303",
+        "PUT turned into GET by 303",
+        "HEAD kept under 303",
+        "another origin, followed",
+        "fifth hop followed",
+        "http.redirect_limit",
+        "http.redirect_unsafe_cross_origin",
+    ] {
+        assert!(
+            ways.get(expected).copied().unwrap_or(0) >= 20,
+            "{expected}: {ways:?}"
+        );
+    }
+}
+
+/// The label boundary is drawn on both sides, as admitted and as refused names.
+#[test]
+fn the_label_boundary_is_drawn_on_both_sides() {
+    covers!("ARC-004");
+    let policy = EgressPolicy::fixed();
+    let names = draw(&label_boundary(), 200);
+    for length in [63, 64] {
+        let label = "a".repeat(length);
+        let drawn: Vec<bool> = names
+            .iter()
+            .filter(|name| name.split('.').any(|part| part == label))
+            .map(|name| policy.may_resolve(name))
+            .collect();
+        assert!(drawn.len() >= 20, "{length}: {}", drawn.len());
+        assert!(
+            drawn.iter().all(|admitted| *admitted == (length == 63)),
+            "{length}"
         );
     }
 }

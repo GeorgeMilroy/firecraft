@@ -9,6 +9,14 @@
 //! character reference it does not know, a `noscript`, `template` or foreign element, a bogus
 //! comment), it refuses the page rather than guessing.
 //!
+//! Where the standard and Rust's library differ, the standard's definition is written out here:
+//! whitespace is HTML's five characters ([`is_html_whitespace`]; Rust's `str::trim` and
+//! `char::is_whitespace` also take the vertical tab, the no-break space and others), names are
+//! lower-cased in ASCII only, as HTML does, and a numeric character reference is read digit by
+//! digit as the tokenizer reads it, never by Rust's integer parsers alone, which also take a sign
+//! ([`decode`]). The page the build writes holds no character reference in any attribute, and
+//! [`Element::referenced`] lets the build refuse one wherever it matters.
+//!
 //! [`read`] then gives the elements of the `<head>` in order, which must be written out with an
 //! explicit `<html>`, `<head>` and `<body>` and hold only `meta`, `title`, `style`, `script` and
 //! `link` elements: anything else would make a browser end the head early, and an element placed
@@ -34,6 +42,8 @@ pub struct Element {
     pub text: Option<Range<usize>>,
     /// Just past the end tag of a raw-text element; [`Element::end`] for any other.
     pub close: usize,
+    /// The names of the attributes whose value, as written, holds a character reference.
+    pub referenced: Vec<String>,
 }
 
 impl Element {
@@ -85,6 +95,18 @@ const REFUSED: &[&str] = &[
 ];
 /// The elements the head may hold.
 const HEAD: &[&str] = &["meta", "title", "style", "script", "link"];
+
+/// HTML's whitespace (WHATWG HTML, "ASCII whitespace"): tab, line feed, form feed, carriage
+/// return and space. Rust's `char::is_ascii_whitespace` is the same set (it leaves out the
+/// vertical tab, as HTML does); `str::trim` and `char::is_whitespace` are not, and are not used.
+fn is_html_whitespace(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\x0C' | '\r' | ' ')
+}
+
+/// `text` without HTML whitespace at either end.
+fn trim_html(text: &str) -> &str {
+    text.trim_matches(is_html_whitespace)
+}
 
 /// Where `offset` is, for messages: the line and the column, counted from 1.
 fn at(page: &str, offset: usize) -> String {
@@ -187,8 +209,12 @@ fn markup_declaration(page: &str, lt: usize) -> Result<Token, String> {
         let length = rest
             .find('>')
             .ok_or_else(|| format!("the doctype at {} is not closed", at(page, lt)))?;
-        let inside = rest.get(9..length).unwrap_or("").trim();
-        if !inside.eq_ignore_ascii_case("html") {
+        // Exactly `html` after HTML whitespace: with anything else (a no-break space, a vertical
+        // tab) a browser reads another name or a bogus doctype and renders in quirks mode.
+        let inside = rest.get(9..length).unwrap_or("");
+        let name = trim_html(inside);
+        let separated = inside.starts_with(is_html_whitespace);
+        if !separated || !name.eq_ignore_ascii_case("html") {
             return Err(format!(
                 "the doctype at {} is not `<!DOCTYPE html>`",
                 at(page, lt)
@@ -208,7 +234,7 @@ fn markup_declaration(page: &str, lt: usize) -> Result<Token, String> {
 fn tag_name(page: &str, from: usize) -> (String, usize) {
     let rest = page.get(from..).unwrap_or("");
     let length = rest
-        .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        .find(|c: char| is_html_whitespace(c) || c == '/' || c == '>')
         .unwrap_or(rest.len());
     (
         rest.get(..length).unwrap_or("").to_ascii_lowercase(),
@@ -235,7 +261,7 @@ fn end_tag(page: &str, lt: usize) -> Result<Token, String> {
     let close = rest
         .find('>')
         .ok_or_else(|| format!("the end tag at {} is not closed", at(page, lt)))?;
-    if !rest.get(..close).unwrap_or("").trim().is_empty() {
+    if !trim_html(rest.get(..close).unwrap_or("")).is_empty() {
         return Err(format!(
             "the end tag </{name}> at {} carries more than its name",
             at(page, lt)
@@ -257,8 +283,17 @@ fn start_tag(page: &str, lt: usize) -> Result<Token, String> {
         ));
     }
     let rest = page.get(after_name..).unwrap_or("");
-    let (attributes, length) =
+    let (read, length) =
         attributes(rest).map_err(|problem| format!("<{name}> at {}: {problem}", at(page, lt)))?;
+    let referenced = read
+        .iter()
+        .filter(|(_, _, referenced)| *referenced)
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    let attributes: Vec<Attribute> = read
+        .into_iter()
+        .map(|(name, value, _)| (name, value))
+        .collect();
     for (index, (attribute, _)) in attributes.iter().enumerate() {
         if attributes
             .iter()
@@ -285,6 +320,7 @@ fn start_tag(page: &str, lt: usize) -> Result<Token, String> {
         end,
         text,
         close,
+        referenced,
     }))
 }
 
@@ -302,7 +338,9 @@ fn raw_text(page: &str, from: usize, name: &str) -> Result<(Range<usize>, usize)
         let found = search.saturating_add(offset);
         let after = found.saturating_add(opening.len());
         match lower.as_bytes().get(after) {
-            Some(c) if c.is_ascii_whitespace() || *c == b'/' || *c == b'>' => break found,
+            Some(c) if is_html_whitespace(char::from(*c)) || *c == b'/' || *c == b'>' => {
+                break found;
+            }
             _ => search = after,
         }
     };
@@ -324,7 +362,7 @@ fn raw_text(page: &str, from: usize, name: &str) -> Result<(Range<usize>, usize)
         )
     })?;
     let between = tail.get(opening.len()..close).unwrap_or("");
-    if !between.trim().is_empty() {
+    if !trim_html(between).is_empty() {
         return Err(format!(
             "the end tag of <{name}> at {} carries more than its name",
             at(page, from)
@@ -338,14 +376,17 @@ fn raw_text(page: &str, from: usize, name: &str) -> Result<(Range<usize>, usize)
     ))
 }
 
+/// An attribute as read, and whether its value held a character reference.
+type Read = (String, Option<String>, bool);
+
 /// Reads attributes up to and including the `>` that ends the tag. Returns them and the number
 /// of bytes read.
-fn attributes(text: &str) -> Result<(Vec<Attribute>, usize), String> {
+fn attributes(text: &str) -> Result<(Vec<Read>, usize), String> {
     let mut list = Vec::new();
     let mut chars = text.char_indices().peekable();
     loop {
         while chars
-            .next_if(|(_, c)| c.is_ascii_whitespace() || *c == '/')
+            .next_if(|(_, c)| is_html_whitespace(*c) || *c == '/')
             .is_some()
         {}
         let Some((at, c)) = chars.next() else {
@@ -360,22 +401,23 @@ fn attributes(text: &str) -> Result<(Vec<Attribute>, usize), String> {
             }
             first => {
                 let mut name = String::from(first);
-                while let Some((_, c)) = chars
-                    .next_if(|(_, c)| !c.is_ascii_whitespace() && !matches!(c, '=' | '>' | '/'))
+                while let Some((_, c)) =
+                    chars.next_if(|(_, c)| !is_html_whitespace(*c) && !matches!(c, '=' | '>' | '/'))
                 {
                     if matches!(c, '"' | '\'' | '<') {
                         return Err(format!("`{c}` in the attribute name {name}"));
                     }
                     name.push(c);
                 }
-                while chars.next_if(|(_, c)| c.is_ascii_whitespace()).is_some() {}
-                let value = if chars.next_if(|(_, c)| *c == '=').is_some() {
-                    while chars.next_if(|(_, c)| c.is_ascii_whitespace()).is_some() {}
-                    Some(decode(&value(&mut chars)?)?)
+                while chars.next_if(|(_, c)| is_html_whitespace(*c)).is_some() {}
+                let (value, referenced) = if chars.next_if(|(_, c)| *c == '=').is_some() {
+                    while chars.next_if(|(_, c)| is_html_whitespace(*c)).is_some() {}
+                    let raw = value(&mut chars)?;
+                    (Some(decode(&raw)?), raw.contains('&'))
                 } else {
-                    None
+                    (None, false)
                 };
-                list.push((name.to_ascii_lowercase(), value));
+                list.push((name.to_ascii_lowercase(), value, referenced));
             }
         }
     }
@@ -396,7 +438,7 @@ fn value(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) -> Result<S
         }
         Some('>') | None => Err(String::from("an attribute has `=` but no value")),
         _ => {
-            while let Some((_, c)) = chars.next_if(|(_, c)| !c.is_ascii_whitespace() && *c != '>') {
+            while let Some((_, c)) = chars.next_if(|(_, c)| !is_html_whitespace(*c) && *c != '>') {
                 if matches!(c, '"' | '\'' | '<' | '=' | '`') {
                     return Err(format!(
                         "`{c}` in an unquoted attribute value, which a browser reads differently"
@@ -409,9 +451,15 @@ fn value(chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>) -> Result<S
     }
 }
 
-/// Decodes the character references of an attribute value: the five that escape markup and
-/// numeric ones. Any other `&` is refused, since a browser would decode some of them (even
-/// without the `;`) and this reading does not know which.
+/// Decodes the character references of an attribute value: the five that escape markup, with
+/// their `;`, and numeric ones as the HTML tokenizer's numeric character reference states read
+/// them (WHATWG HTML 13.2.5.79 to 13.2.5.81): `&#`, an optional `x` or `X`, one or more ASCII
+/// digits (hexadecimal after the `x`) and the `;`. Nothing else is a number here: no sign, no
+/// space, no `_` (Rust's integer parsers take a leading `+`, which a browser leaves as text). A
+/// reference that the browser would replace (zero, a surrogate, past U+10FFFF, a C1 control,
+/// which it maps through windows-1252) or that names a control character is refused, as is any
+/// other `&`, since a browser would decode some of them (even without the `;`) and this reading
+/// does not know which.
 fn decode(raw: &str) -> Result<String, String> {
     let mut decoded = String::new();
     let mut rest = raw;
@@ -423,36 +471,48 @@ fn decode(raw: &str) -> Result<String, String> {
             .filter(|end| *end <= 10)
             .ok_or_else(|| format!("the attribute value {raw:?} holds a bare `&`"))?;
         let reference = after.get(..semicolon).unwrap_or("");
+        let refused = || format!("the attribute value {raw:?} holds the reference &{reference};");
         let c = match reference {
             "amp" => '&',
             "lt" => '<',
             "gt" => '>',
             "quot" => '"',
             "apos" => '\'',
-            _ => {
-                let number = if let Some(hex) = reference
-                    .strip_prefix("#x")
-                    .or_else(|| reference.strip_prefix("#X"))
-                {
-                    u32::from_str_radix(hex, 16).ok()
-                } else {
-                    reference
-                        .strip_prefix('#')
-                        .and_then(|digits| digits.parse::<u32>().ok())
-                };
-                number
-                    .filter(|n| *n >= 0x20 && !(0x7f..=0x9f).contains(n))
-                    .and_then(char::from_u32)
-                    .ok_or_else(|| {
-                        format!("the attribute value {raw:?} holds the reference &{reference};")
-                    })?
-            }
+            _ => numeric(reference).ok_or_else(refused)?,
         };
         decoded.push(c);
         rest = after.get(semicolon.saturating_add(1)..).unwrap_or("");
     }
     decoded.push_str(rest);
     Ok(decoded)
+}
+
+/// The character of a numeric reference without its `&` and `;` (`#101`, `#x2F`), if it is one
+/// that a browser decodes to itself and that is no control character.
+fn numeric(reference: &str) -> Option<char> {
+    let digits = reference.strip_prefix('#')?;
+    let (digits, radix) = match digits.strip_prefix(['x', 'X']) {
+        Some(hex) => (hex, 16),
+        None => (digits, 10),
+    };
+    let valid = !digits.is_empty()
+        && digits.chars().all(|c| {
+            if radix == 16 {
+                c.is_ascii_hexdigit()
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    if !valid {
+        return None;
+    }
+    // At most ten characters in all, so a number that does not fit is refused, not wrapped.
+    let number = u32::from_str_radix(digits, radix).ok()?;
+    if number < 0x20 || (0x7f..=0x9f).contains(&number) {
+        return None;
+    }
+    // `None` for a surrogate and past U+10FFFF, which a browser replaces with U+FFFD.
+    char::from_u32(number)
 }
 
 /// Escapes a value for a double-quoted attribute.
@@ -501,10 +561,8 @@ pub fn read(page: &str) -> Result<Document, String> {
     let mut doctype = false;
     for (index, token) in tokens.iter().enumerate() {
         let blank = |span: &Range<usize>| {
-            page.get(span.clone()).is_some_and(|text| {
-                text.trim_matches(|c: char| c.is_ascii_whitespace())
-                    .is_empty()
-            })
+            page.get(span.clone())
+                .is_some_and(|text| trim_html(text).is_empty())
         };
         match (stage, token) {
             (_, Token::Comment(_)) => {}
@@ -635,11 +693,55 @@ mod tests {
             "<p title=\"a &amp b\">",
             "<p title=\"&copy;\">",
             "<p title=\"&#0;\">",
+            // Rust's integer parsers take a sign, a browser does not.
+            "<p title=\"&#+101;\">",
+            "<p title=\"&#x+2F;\">",
+            "<p title=\"&#-1;\">",
+            "<p title=\"&#X-2F;\">",
+            // No `;`, no digits, other characters among the digits.
+            "<p title=\"&#101\">",
+            "<p title=\"&#101 x\">",
+            "<p title=\"&#x;\">",
+            "<p title=\"&#;\">",
+            "<p title=\"&# 65;\">",
+            "<p title=\"&#1_0;\">",
+            "<p title=\"&#xG;\">",
+            // Too long to be read here, out of range, a surrogate, zero, controls and C1 controls
+            // (which a browser maps through windows-1252).
+            "<p title=\"&#0000000101;\">",
+            "<p title=\"&#4294967397;\">",
+            "<p title=\"&#x110000;\">",
+            "<p title=\"&#xD800;\">",
+            "<p title=\"&#xdfff;\">",
+            "<p title=\"&#x0;\">",
+            "<p title=\"&#9;\">",
+            "<p title=\"&#x80;\">",
+            "<p title=\"&#159;\">",
+            "<p title=\"&AMP;\">",
+            // A doctype a browser reads with another name or as bogus (quirks mode).
+            "<!DOCTYPE\u{a0}html>",
+            "<!DOCTYPE html\u{b}>",
+            "<!DOCTYPE\u{b}html>",
+            // An end tag of a raw-text element with a character HTML does not count as space.
+            "<style>p{}</style \u{b}>",
+            "</p \u{a0}>",
             "<p>\r\n",
             "<p>\0",
         ] {
             assert!(tokenize(page).is_err(), "{page:?} was read");
         }
+    }
+
+    #[test]
+    fn decodes_the_numeric_references_a_browser_decodes_and_marks_them() {
+        covers!("SEC-070", "SEC-071");
+        let page = "<p a=\"&#101;&#X2f;&#x2F;&#0101;&#x1F600;&lt;\" b=x c>";
+        let tokens = tokenize(page).unwrap();
+        let Token::Start(element) = &tokens[0] else {
+            panic!("{tokens:?}")
+        };
+        assert_eq!(element.get("a"), Some("e//e\u{1F600}<"));
+        assert_eq!(element.referenced, ["a"]);
     }
 
     #[test]

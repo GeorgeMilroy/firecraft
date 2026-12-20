@@ -4,22 +4,30 @@
 //! values only on its preload links, and its loader fetches the module with none (KC-203).
 //! [`finish`] therefore takes Trunk's output as it is and, from the final bytes, names the module
 //! and the script by their SHA-256, rewrites the script's reference to the module, and replaces
-//! Trunk's loader and preload links with its own:
+//! Trunk's loader and preload links with its own three elements, in this order ([`scripts`]):
 //!
-//! - one `modulepreload` link for the script, with its integrity value, placed before the loader
-//!   so that the browser's module map holds the checked script when the loader imports it;
+//! - an import map whose `integrity` section holds the script's integrity value, so that every
+//!   fetch of the script as a module, by the preload or by `import()`, is checked, in browsers
+//!   that read that section (all supported ones); one that does not ignores it;
+//! - one `modulepreload` link for the script, with its integrity value, so that the browser's
+//!   module map holds the checked script when the loader imports it;
 //! - the loader ([`loader`]), which fetches the module with its integrity value, so that a
 //!   changed module is refused, and imports the script. The module is fetched once: there is no
 //!   preload of it, which Chromium would not reuse for a fetch with an integrity value. If either
-//!   fails, the loader takes the canvas away and shows the page's static message, which needs no
-//!   Rust code;
-//! - the content security policy, straight after `<meta charset>`, with the hashes of the loader
-//!   and of the inline style.
+//!   fails before the app has said anything itself, the loader takes the canvas away and shows the
+//!   page's static message, which needs no Rust code; if the app has already marked the page
+//!   (it started, failed, refused or crashed), its own message stays the only one;
+//!
+//! and writes the content security policy straight after `<meta charset>`, with the hashes of the
+//! import map, the loader and the inline style.
 //!
 //! [`verify`] then judges the files alone, by its own reading of the page (see [`html`]): it
-//! recomputes the names, the integrity values, the loader and the policy, and checks where the
-//! policy stands and that nothing in the page refers to another origin. It also catches a file
-//! changed after the build.
+//! recomputes the names, the integrity values, the three elements above (compared byte for
+//! byte), and the policy, and checks where the policy stands, the page's bytes, its style, the
+//! module's custom sections and that nothing in the page refers to another origin. It checks
+//! that the files agree with one another and with what this program writes; it cannot tell a
+//! build that someone changed and then made consistent again, which only the published hashes
+//! of a release can (SEC-073).
 //!
 //! Both are pure functions over the directory's files, so that the tests use small fixtures.
 
@@ -29,6 +37,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use sha2::{Digest as _, Sha256, Sha384};
 
+use super::content;
 use super::html::{self, Document, Element};
 use super::policy::{self, Hosts};
 
@@ -40,10 +49,21 @@ const NAME_HASH_DIGITS: usize = 16;
 const MODULE_SUFFIX: &str = "_bg.wasm";
 const SCRIPT_SUFFIX: &str = ".js";
 /// The `id` of the canvas and of the static message in `apps/firecraft-web/index.html`, and the
-/// mark of a page that did not start (`crates/platform-web/src/page.rs`).
+/// marks the page ends with (`crates/platform-web/src/page.rs`).
 const CANVAS_ID: &str = "fc-canvas";
 const UNAVAILABLE_ID: &str = "fc-unavailable";
 const FAILED_MARK: &str = "data-fc-failed";
+/// The marks by which the app has said how it ended, as `crates/platform-web/src/page.rs` sets
+/// them: after one of them, the loader shows nothing of its own.
+const OUTCOME_MARKS: &[&str] = &[
+    "data-fc-started",
+    FAILED_MARK,
+    "data-fc-refused",
+    "data-fc-crashed",
+];
+/// Where the loader keeps why loading failed (at most 200 characters), for the smoke tests'
+/// failure messages; nothing reads it otherwise.
+const LOAD_ERROR_MARK: &str = "data-fc-load-error";
 /// The attributes that make a browser load or navigate to a URL.
 const URL_ATTRIBUTES: &[&str] = &[
     "href",
@@ -69,6 +89,9 @@ const URL_ATTRIBUTES: &[&str] = &[
     "icon",
     "xlink:href",
 ];
+/// What the script may not hold: a comment naming a source map, which a browser's developer tools
+/// would fetch.
+const SOURCE_MAP_MARK: &str = "sourcemappingurl";
 
 /// The files of the build directory by name. The directory is flat.
 pub type Files = BTreeMap<String, Vec<u8>>;
@@ -91,18 +114,62 @@ fn name_hash(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Whether a file name can stand in a URL, a JavaScript string and JSON as it is: letters,
+/// digits, `.`, `_` and `-`.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// The inline loader for these files: see the module documentation.
 pub fn loader(script: &str, module: &str, module_integrity: &str) -> String {
+    let outcomes = OUTCOME_MARKS
+        .iter()
+        .map(|mark| format!("'{mark}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         "\nconst wasm = fetch('/{module}', {{ integrity: '{module_integrity}' }});\n\
          import('/{script}')\n\
          \x20 .then(({{ default: init }}) => init({{ module_or_path: wasm }}))\n\
-         \x20 .catch(() => {{\n\
+         \x20 .catch((error) => {{\n\
+         \x20   const root = document.documentElement;\n\
+         \x20   root.setAttribute('{LOAD_ERROR_MARK}', String(error).slice(0, 200));\n\
+         \x20   if ([{outcomes}].some((mark) => root.hasAttribute(mark))) return;\n\
          \x20   document.getElementById('{CANVAS_ID}')?.remove();\n\
          \x20   document.getElementById('{UNAVAILABLE_ID}')?.removeAttribute('hidden');\n\
-         \x20   document.documentElement.setAttribute('{FAILED_MARK}', '');\n\
+         \x20   root.setAttribute('{FAILED_MARK}', '');\n\
          \x20 }});\n"
     )
+}
+
+/// The text of the import map: the script's integrity value, for every fetch of it.
+pub fn import_map(script: &str, script_integrity: &str) -> String {
+    format!("{{\"integrity\":{{\"/{script}\":\"{script_integrity}\"}}}}")
+}
+
+/// The import map, the preload link and the loader for these files, as [`finish`] writes them
+/// in place of Trunk's loader; and the texts of the two scripts, whose hashes the policy holds.
+struct Scripts {
+    block: String,
+    map: String,
+    loader: String,
+}
+
+fn scripts(script: &str, script_bytes: &[u8], module: &str, module_bytes: &[u8]) -> Scripts {
+    let script_integrity = integrity(script_bytes);
+    let map = import_map(script, &script_integrity);
+    let loader = loader(script, module, &integrity(module_bytes));
+    let block = format!(
+        "<script type=\"importmap\">{map}</script>\n\
+         <link rel=\"modulepreload\" href=\"/{}\" crossorigin=\"anonymous\" integrity=\"{}\">\n\
+         <script type=\"module\">{loader}</script>",
+        html::escape(script),
+        html::escape(&script_integrity)
+    );
+    Scripts { block, map, loader }
 }
 
 /// The page, the generated script and the module of a build directory.
@@ -119,6 +186,12 @@ fn parts(files: &Files) -> Result<Parts<'_>, String> {
     let mut scripts = Vec::new();
     let mut modules = Vec::new();
     for (name, bytes) in files {
+        if !plain_name(name) {
+            return Err(format!(
+                "the file name {name:?} holds a character other than a letter, a digit, `.`, `_` \
+                 or `-`"
+            ));
+        }
         if name == PAGE {
             page = Some(std::str::from_utf8(bytes).map_err(|_| format!("{PAGE} is not UTF-8"))?);
         } else if name.ends_with(MODULE_SUFFIX) {
@@ -202,16 +275,15 @@ fn named<'a>(document: &'a Document, name: &str) -> Vec<&'a Element> {
         .collect()
 }
 
-/// The policy element for a page whose loader and style are these texts.
-fn policy_element(hosts: &Hosts, loader: &str, style: &str) -> String {
-    let policy = policy::policy(
+/// The policy for a page whose import map, loader and style are these texts.
+fn expected_policy(hosts: &Hosts, map: &str, loader: &str, style: &str) -> String {
+    policy::policy(
         hosts,
-        &sha256_base64(loader.as_bytes()),
+        &[
+            &sha256_base64(map.as_bytes()),
+            &sha256_base64(loader.as_bytes()),
+        ],
         &sha256_base64(style.as_bytes()),
-    );
-    format!(
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">",
-        html::escape(&policy)
     )
 }
 
@@ -275,25 +347,20 @@ pub fn finish(files: &Files, hosts: &Hosts) -> Result<Files, String> {
         stem(old_script, SCRIPT_SUFFIX),
         name_hash(script.as_bytes())
     );
-    let loader = loader(&new_script, &new_module, &integrity(module));
+    let written = scripts(&new_script, script.as_bytes(), &new_module, module);
+    let policy = expected_policy(hosts, &written.map, &written.loader, style);
 
     // The edits, as byte ranges of the page and what replaces them.
     let mut edits: Vec<(usize, usize, String)> = vec![
         (
             charset.end,
             charset.end,
-            format!("\n{}", policy_element(hosts, &loader, style)),
-        ),
-        (
-            trunk_loader.start,
-            trunk_loader.close,
             format!(
-                "<link rel=\"modulepreload\" href=\"/{}\" crossorigin=\"anonymous\" \
-                 integrity=\"{}\">\n<script type=\"module\">{loader}</script>",
-                html::escape(&new_script),
-                html::escape(&integrity(script.as_bytes()))
+                "\n<meta http-equiv=\"Content-Security-Policy\" content=\"{}\">",
+                html::escape(&policy)
             ),
         ),
+        (trunk_loader.start, trunk_loader.close, written.block),
     ];
     for link in named(&document, "link") {
         let preload = matches!(link.get("rel"), Some("preload" | "modulepreload"));
@@ -343,6 +410,35 @@ pub fn page_policy(files: &Files) -> Result<String, String> {
     }
 }
 
+/// What is wrong with the script and the module beyond their names: a source map named in the
+/// script, a custom section of the module other than those admitted.
+fn file_contents(script: &[u8], module: &[u8]) -> Vec<String> {
+    let mut problems = Vec::new();
+    if String::from_utf8_lossy(script)
+        .to_ascii_lowercase()
+        .contains(SOURCE_MAP_MARK)
+    {
+        problems.push(String::from(
+            "the script names a source map (`sourceMappingURL`), which a browser's developer \
+             tools would fetch",
+        ));
+    }
+    match content::custom_sections(module) {
+        Ok(sections) => {
+            for name in sections {
+                if !content::ALLOWED_SECTIONS.contains(&name.as_str()) {
+                    problems.push(format!(
+                        "the module has the custom section {name:?}: only {:?} are admitted",
+                        content::ALLOWED_SECTIONS
+                    ));
+                }
+            }
+        }
+        Err(problem) => problems.push(problem),
+    }
+    problems
+}
+
 /// Every way in which the build differs from what [`finish`] makes of it, recomputed from the
 /// files alone.
 pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
@@ -371,24 +467,43 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
     if !String::from_utf8_lossy(script).contains(&format!("'{module_name}'")) {
         problems.push(format!("{script_name} does not load {module_name}"));
     }
+    // SEC-071: nothing in either file that names another file to fetch.
+    problems.extend(file_contents(script, module));
 
-    // The page, by this function's own reading; a page it cannot read is not judged further.
-    let document = match html::read(parts.page) {
+    // The page's bytes, then the page by this function's own reading; a page it cannot read is
+    // not judged further.
+    let page = parts.page;
+    if let Some(problem) = content::page_bytes(page.as_bytes()) {
+        problems.push(format!(
+            "{PAGE}: {problem}; it must be ASCII with no control character other than tab and \
+             line feed, so that no browser can read it in another encoding"
+        ));
+    }
+    let document = match html::read(page) {
         Ok(document) => document,
         Err(problem) => {
             problems.push(format!("{PAGE} cannot be read safely: {problem}"));
             return problems;
         }
     };
-    let page = parts.page;
     let head = document.head();
 
     // SEC-070: one policy, the element right after the character set, so that it governs
-    // everything after it.
-    if !head.first().is_some_and(|element| is_charset(element)) {
-        problems.push(format!(
+    // everything after it; the character set where a browser looks for it.
+    match head.first() {
+        Some(charset) if is_charset(charset) => {
+            if charset.end > content::CHARSET_WINDOW {
+                problems.push(format!(
+                    "<meta charset> of {PAGE} ends at byte {}, past the first {} bytes, where a \
+                     browser looks for it",
+                    charset.end,
+                    content::CHARSET_WINDOW
+                ));
+            }
+        }
+        _ => problems.push(format!(
             "the head of {PAGE} does not start with <meta charset=\"utf-8\">"
-        ));
+        )),
     }
     let policies: Vec<&Element> = document.elements().filter(|e| is_policy(e)).collect();
     let policy = match policies.as_slice() {
@@ -427,31 +542,32 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
         }
     }
 
-    // SEC-072 and SEC-070: the loader, the one script, and the one style.
-    let scripts = named(&document, "script");
+    // SEC-072 and SEC-070: the import map, the loader, and the one style.
+    let script_elements = named(&document, "script");
     let styles = named(&document, "style");
-    let (loader_text, style_text) = match (scripts.as_slice(), styles.as_slice()) {
-        ([script], [style]) => (
-            Some((*script, script.text_in(page))),
-            Some(style.text_in(page)),
-        ),
+    let (found, style_text) = match (script_elements.as_slice(), styles.as_slice()) {
+        ([map, loader], [style]) => (Some((*map, *loader)), Some(style.text_in(page))),
         _ => {
             problems.push(format!(
-                "{PAGE} must hold one inline script (the loader) and one inline style; it holds \
-                 {} and {}",
-                scripts.len(),
+                "{PAGE} must hold two inline scripts (the import map and the loader) and one \
+                 inline style; it holds {} and {}",
+                script_elements.len(),
                 styles.len()
             ));
             (None, None)
         }
     };
-    if let Some((element, text)) = loader_text {
-        if element.has("src") || element.get("type") != Some("module") {
+    let expected = scripts(script_name, script, module_name, module);
+    if let Some((map, loader)) = found {
+        let text = loader.text_in(page);
+        if loader.has("src") || loader.get("type") != Some("module") {
             problems.push(format!(
-                "the script of {PAGE} is not an inline module script"
+                "the second script of {PAGE} is not an inline module script"
             ));
         }
-        let expected = loader(script_name, module_name, &module_integrity);
+        if map.get("type") != Some("importmap") {
+            problems.push(format!("the first script of {PAGE} is not the import map"));
+        }
         if !text.contains(&format!("import('/{script_name}')")) {
             problems.push(format!("the loader does not import /{script_name}"));
         }
@@ -463,19 +579,35 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
                  {module_integrity}"
             ));
         }
-        if text != expected && problems.iter().all(|p| !p.starts_with("the loader")) {
+        if text != expected.loader && problems.iter().all(|p| !p.starts_with("the loader")) {
             problems.push(String::from(
                 "the loader differs from the one `cargo xtask wasm` writes for these files",
             ));
         }
-    }
-    if let Some(style) = style_text {
-        let lower = style.to_ascii_lowercase();
-        if lower.contains("url(") || lower.contains("@import") {
+        if map.text_in(page) != expected.map {
             problems.push(format!(
-                "the style of {PAGE} has `url(` or `@import`: it may load a file"
+                "the import map does not give {script_name} the integrity value of its bytes, \
+                 {script_integrity}"
             ));
         }
+        // Everything else about the three elements (an `as`, a
+        // `media`, another `crossorigin`, their order, what stands between them) is compared
+        // with what `finish` writes for these files, byte for byte.
+        if page.get(map.start..loader.close) != Some(expected.block.as_str()) {
+            problems.push(format!(
+                "the import map, the modulepreload link and the loader are not, byte for byte, \
+                 what `cargo xtask wasm` writes for these files:\n    {}",
+                expected.block.replace('\n', "\n    ")
+            ));
+        }
+    }
+    if let Some(style) = style_text
+        && let Some(problem) = content::style(style)
+    {
+        problems.push(format!(
+            "the style of {PAGE} is not in the form the page uses ({problem}): it could name a \
+             URL"
+        ));
     }
 
     // SEC-072: the one preload, of the script, with its integrity value, before the loader.
@@ -485,14 +617,14 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
         let href = link.get("href").unwrap_or("");
         if link.get("rel") == Some("modulepreload") && href == format!("/{script_name}") {
             preloaded = true;
-            let found = link.get("integrity").unwrap_or("missing");
-            if found != script_integrity {
+            let found_integrity = link.get("integrity").unwrap_or("missing");
+            if found_integrity != script_integrity {
                 problems.push(format!(
-                    "the integrity value for {script_name} is {found}, but its bytes give \
-                     {script_integrity}"
+                    "the integrity value for {script_name} is {found_integrity}, but its bytes \
+                     give {script_integrity}"
                 ));
             }
-            if let Some((loader, _)) = loader_text
+            if let Some((_, loader)) = found
                 && link.start > loader.start
             {
                 problems.push(format!(
@@ -515,23 +647,20 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
         ));
     }
 
-    // SEC-070: the policy equals the one generated now from the loader, the style and the egress
-    // allow list.
-    if let (Some(policy), Some((_, loader)), Some(style)) = (policy, loader_text, style_text) {
-        let found = policy.get("content").unwrap_or("");
-        let expected = policy::policy(
-            hosts,
-            &sha256_base64(loader.as_bytes()),
-            &sha256_base64(style.as_bytes()),
-        );
-        if found != expected {
+    // SEC-070: the policy equals the one generated now from the import map, the loader, the style
+    // and the egress allow list.
+    if let (Some(policy), Some((map, loader)), Some(style)) = (policy, found, style_text) {
+        let found_policy = policy.get("content").unwrap_or("");
+        let expected_policy =
+            expected_policy(hosts, map.text_in(page), loader.text_in(page), style);
+        if found_policy != expected_policy {
             let words = |text: &str| -> Vec<String> {
                 text.split([' ', ';'])
                     .filter(|word| !word.is_empty())
                     .map(str::to_owned)
                     .collect()
             };
-            let (found_words, expected_words) = (words(found), words(&expected));
+            let (found_words, expected_words) = (words(found_policy), words(&expected_policy));
             let added: Vec<&String> = found_words
                 .iter()
                 .filter(|word| !expected_words.contains(word))
@@ -541,16 +670,24 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
                 .filter(|word| !found_words.contains(word))
                 .collect();
             problems.push(format!(
-                "the policy in {PAGE} differs from the one its loader, its style and {} give: it \
-                 adds {added:?} and lacks {missing:?}",
+                "the policy in {PAGE} differs from the one its scripts, its style and {} give: \
+                 it adds {added:?} and lacks {missing:?}",
                 policy::EGRESS_SOURCE
             ));
         }
     }
 
-    // SEC-071: no attribute of any element refers to anything but a file of this build, and no
-    // inline handler or style attribute (the policy refuses both; the page must not need them).
+    // SEC-071: no attribute of any element refers to anything but a file of this build, no
+    // inline handler, style attribute or `srcdoc` (the policy refuses the first two; the page
+    // needs none of them), and no character reference in any attribute: the page the build
+    // writes holds none, and so none can make this reading differ from a browser's.
     for element in document.elements() {
+        for name in &element.referenced {
+            problems.push(format!(
+                "<{} {name}> holds a character reference: the page holds none in any attribute",
+                element.name
+            ));
+        }
         for (attribute, value) in &element.attributes {
             let value = value.as_deref().unwrap_or("");
             if attribute.starts_with("on") {
@@ -560,6 +697,11 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
                 ));
             } else if attribute == "style" {
                 problems.push(format!("<{} style> is an inline style", element.name));
+            } else if attribute == "srcdoc" {
+                problems.push(format!(
+                    "<{} srcdoc> is a document inside the page",
+                    element.name
+                ));
             } else if URL_ATTRIBUTES.contains(&attribute.as_str()) {
                 let local = value
                     .strip_prefix('/')
@@ -580,7 +722,8 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Files, PAGE, finish, integrity, loader, name_hash, page_policy, sha256_base64, verify,
+        Files, OUTCOME_MARKS, PAGE, finish, import_map, integrity, loader, name_hash, page_policy,
+        sha256_base64, verify,
     };
     use crate::web::policy::Hosts;
     use firecraft_testkit::covers;
@@ -683,6 +826,25 @@ mod tests {
         assert!(!page.contains("await init"));
         assert!(!page.contains("rel=\"preload\""));
         assert!(page.contains(&format!("'sha256-{}'", sha256_base64(loader.as_bytes()))));
+        // The import map gives the script's integrity value to every
+        // fetch of it, comes first, and is admitted by its own hash.
+        let map = import_map(&script, &integrity(&finished[&script]));
+        assert_eq!(
+            map,
+            format!(
+                "{{\"integrity\":{{\"/{script}\":\"{}\"}}}}",
+                integrity(&finished[&script])
+            )
+        );
+        assert!(page.contains(&format!(
+            "<script type=\"importmap\">{map}</script>\n<link rel=\"modulepreload\""
+        )));
+        assert!(page.contains(&format!(
+            "script-src 'self' 'sha256-{}' 'sha256-{}' 'wasm-unsafe-eval'",
+            sha256_base64(map.as_bytes()),
+            sha256_base64(loader.as_bytes())
+        )));
+        assert!(page.contains("require-trusted-types-for 'script'; trusted-types 'none'"));
         assert!(page.contains(&format!(
             "style-src 'sha256-{}'",
             sha256_base64(b"\nbody { margin: 0; }\n")
@@ -838,9 +1000,9 @@ mod tests {
     fn an_extra_script_or_style_or_a_loader_from_a_file_is_found() {
         covers!("SEC-070", "SEC-072");
         let problems = verify_changed(|page| page.replace("<body>", "<body><script>x()</script>"));
-        assert_found(&problems, "it holds 2 and 1");
+        assert_found(&problems, "it holds 3 and 1");
         let problems = verify_changed(|page| page.replace("<body>", "<body><style>p{}</style>"));
-        assert_found(&problems, "it holds 1 and 2");
+        assert_found(&problems, "it holds 2 and 2");
         let problems = verify_changed(|page| {
             page.replace(
                 "<script type=\"module\">",
@@ -848,6 +1010,8 @@ mod tests {
             )
         });
         assert_found(&problems, "is not an inline module script");
+        let problems = verify_changed(|page| page.replace("type=\"importmap\"", "type=\"module\""));
+        assert_found(&problems, "is not the import map");
     }
 
     #[test]
@@ -914,10 +1078,10 @@ mod tests {
                 "body { background: url(//evil.example/i.png) }",
             )
         });
-        assert_found(&problems, "`url(` or `@import`");
+        assert_found(&problems, "could name a URL");
         let problems =
             verify_changed(|page| page.replace("body { margin: 0; }", "@import 'x.css';"));
-        assert_found(&problems, "`url(` or `@import`");
+        assert_found(&problems, "could name a URL");
         let mut extra = finished();
         extra.insert(String::from("tracker.js"), b"x".to_vec());
         assert_found(
@@ -927,5 +1091,152 @@ mod tests {
         let mut unknown = finished();
         unknown.insert(String::from("notes.txt"), b"x".to_vec());
         assert_found(&verify(&unknown, &hosts()), "unexpected file notes.txt");
+    }
+
+    #[test]
+    fn the_preload_and_the_loader_are_compared_whole() {
+        covers!("SEC-072");
+        let link = |page: &str| element(page, "<link rel=\"modulepreload\"");
+        for change in [
+            // Each of these left the preload unused, and `import()`
+            // would have fetched the script without its integrity value.
+            " as=\"style\">",
+            " media=\"not all\">",
+            " fetchpriority=\"low\">",
+        ] {
+            let problems = verify_changed(|page| {
+                let found = link(&page);
+                let changed = found.replace("\">", &format!("\"{change}"));
+                let changed = changed.replace(">\">", ">");
+                page.replace(&found, &changed)
+            });
+            assert_found(&problems, "byte for byte");
+        }
+        let problems = verify_changed(|page| {
+            page.replace(
+                "crossorigin=\"anonymous\"",
+                "crossorigin=\"use-credentials\"",
+            )
+        });
+        assert_found(&problems, "byte for byte");
+        let problems = verify_changed(|page| {
+            page.replace("</script>\n<link", "</script>\n<title>x</title>\n<link")
+        });
+        assert_found(&problems, "byte for byte");
+        let problems = verify_changed(|page| {
+            page.replace("{\"integrity\":{", "{\"imports\":{},\"integrity\":{")
+        });
+        assert_found(&problems, "the import map does not give");
+    }
+
+    #[test]
+    fn a_character_reference_in_an_attribute_is_found() {
+        covers!("SEC-070", "SEC-071");
+        // `&#+101;` is text to a browser, so it saw no `default-src`.
+        let problems = verify_changed(|page| {
+            page.replace("content=\"default-src", "content=\"d&#+101;fault-src")
+        });
+        assert_found(&problems, "cannot be read safely");
+        for (from, to) in [
+            ("content=\"default-src", "content=\"d&#101;fault-src"),
+            ("href=\"/", "href=\"&#47;"),
+            ("integrity=\"sha384-", "integrity=\"sha384&#45;"),
+            ("<html lang=\"en\">", "<html lang=\"&#101;n\">"),
+        ] {
+            let problems = verify_changed(|page| page.replacen(from, to, 1));
+            assert_found(&problems, "holds a character reference");
+        }
+    }
+
+    #[test]
+    fn a_page_a_browser_could_decode_otherwise_is_found() {
+        covers!("SEC-070");
+        let problems = verify_changed(|page| page.replace("<body>", "<body><p>caf\u{e9}</p>"));
+        assert_found(&problems, "above ASCII");
+        let problems = verify_changed(|page| page.replace("<body>", "<body><p>\u{1b}$B</p>"));
+        assert_found(&problems, "ESC (0x1B)");
+        let problems = verify_changed(|page| {
+            page.replace(
+                "<head>\n",
+                &format!("<head>\n<!-- {} -->\n", "x".repeat(1100)),
+            )
+        });
+        assert_found(&problems, "past the first 1024 bytes");
+    }
+
+    #[test]
+    fn a_document_in_an_attribute_or_a_style_that_names_a_url_is_found() {
+        covers!("SEC-071");
+        let problems =
+            verify_changed(|page| page.replace("<body>", "<body><iframe srcdoc=\"x\"></iframe>"));
+        assert_found(&problems, "srcdoc");
+        for style in [
+            "body { background: image-set(x 1x) }",
+            "body { background: src(x) }",
+            "body { background: u\\72l(x) }",
+            "@font-face { font-family: x }",
+        ] {
+            let problems = verify_changed(|page| page.replace("body { margin: 0; }", style));
+            assert_found(&problems, "could name a URL");
+        }
+    }
+
+    #[test]
+    fn a_source_map_or_an_unknown_custom_section_is_found() {
+        covers!("SEC-071");
+        let mut files = finished();
+        let script = name_ending(&files, ".js");
+        files
+            .get_mut(&script)
+            .unwrap()
+            .extend_from_slice(b"\n//# sourceMappingURL=app.js.map\n");
+        assert_found(&verify(&files, &hosts()), "names a source map");
+        let mut files = finished();
+        let module = name_ending(&files, "_bg.wasm");
+        let bytes = files.get_mut(&module).unwrap();
+        bytes.extend_from_slice(&[0, 17, 16]);
+        bytes.extend_from_slice(b"sourceMappingURL");
+        assert_found(
+            &verify(&files, &hosts()),
+            "custom section \"sourceMappingURL\"",
+        );
+        let mut files = finished();
+        let bytes = files.get_mut(&module).unwrap();
+        bytes.extend_from_slice(&[0, 5, 4]);
+        bytes.extend_from_slice(b"name");
+        let problems = verify(&files, &hosts());
+        assert!(
+            !problems.iter().any(|p| p.contains("custom section")),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn the_loader_shows_its_message_only_when_the_app_has_said_nothing() {
+        // The page showed the app's own message and the loader's at once. The loader now
+        // leaves the page alone once the app has set any of its marks.
+        covers!("SEC-072");
+        let loader = loader("app.js", "app_bg.wasm", "sha384-x");
+        let marks = OUTCOME_MARKS
+            .iter()
+            .map(|mark| format!("'{mark}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let check = format!("if ([{marks}].some((mark) => root.hasAttribute(mark))) return;");
+        let (before, after) = loader.split_once(&check).unwrap();
+        assert!(before.contains(".catch((error) => {"), "{loader}");
+        assert!(after.contains("removeAttribute('hidden')"), "{loader}");
+        assert!(
+            after.contains("setAttribute('data-fc-failed', '')"),
+            "{loader}"
+        );
+        for mark in [
+            "data-fc-started",
+            "data-fc-failed",
+            "data-fc-refused",
+            "data-fc-crashed",
+        ] {
+            assert!(OUTCOME_MARKS.contains(&mark), "{mark}");
+        }
     }
 }

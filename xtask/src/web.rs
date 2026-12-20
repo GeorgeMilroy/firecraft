@@ -10,10 +10,12 @@
 //! 2. Trunk builds in release mode, offline and locked, so that it neither downloads a tool nor
 //!    changes the lock file (KC-203), with the build paths remapped (SEC-089, KC-204).
 //! 3. The output is finished from its final bytes (see [`dist`]): file names, references,
-//!    integrity values, the loader, which fetches the module with its integrity value, and the
-//!    content security policy, whose hosts come from the egress allow list in
-//!    `crates/ports/src/egress.rs`. The page is read with a small tokenizer ([`html`]) that
-//!    refuses what a browser could read differently.
+//!    integrity values (on the script's preload and in an import map, for every fetch of it),
+//!    the loader, which fetches the module with its integrity value, and the content security
+//!    policy, whose hosts come from the egress allow list in `crates/ports/src/egress.rs`. The
+//!    page is read with a small tokenizer ([`html`]) that refuses what a browser could read
+//!    differently, and its bytes, its style and the module's custom sections are held to what
+//!    the build writes ([`content`]).
 //! 4. The build fails if a file holds a path of this machine (SEC-089, [`crate::paths`]) or the
 //!    module is beyond its hard size limit.
 //! 5. Everything is verified again from the files on disk, and the module is measured against
@@ -22,6 +24,7 @@
 //! The build runs at most once per process, so that the rows of `cargo xtask ci` that need it
 //! share one build.
 
+mod content;
 mod dist;
 mod html;
 mod policy;
@@ -248,20 +251,30 @@ fn build_once() -> Result<Ran, String> {
         return Err(problem);
     }
     // SEC-089: the build fails if a file of it holds a path of this machine.
+    let search = crate::paths::needles(&machine);
+    crate::paths::print_notes(&search);
     let problems = crate::paths::scan_files(
         finished
             .iter()
             .map(|(name, bytes)| (format!("{DIST_DIR}/{name}"), bytes.as_slice())),
-        &crate::paths::needles(&machine),
+        &search,
     );
     if !problems.is_empty() {
         return Err(crate::paths::failure(&problems));
     }
     for (name, bytes) in &finished {
-        println!(
-            "{DIST_DIR}/{name}: {} bytes, no path of this machine",
-            bytes.len()
-        );
+        if search.needles.is_empty() {
+            println!(
+                "{DIST_DIR}/{name}: {} bytes, not searched for build paths (nothing to search \
+                 for)",
+                bytes.len()
+            );
+        } else {
+            println!(
+                "{DIST_DIR}/{name}: {} bytes, no path of this machine",
+                bytes.len()
+            );
+        }
     }
     Ok(Ran::Passed)
 }

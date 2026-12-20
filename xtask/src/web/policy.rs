@@ -139,8 +139,8 @@ fn host(token: &TokenTree, constant: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-/// The policy for a page whose inline loader and inline style have these SHA-256 hashes (in
-/// base64).
+/// The policy for a page whose inline scripts (the import map and the loader) and inline style
+/// have these SHA-256 hashes (in base64).
 ///
 /// Everything not named falls back to `default-src 'none'`: no images, fonts, frames, plugins or
 /// media. Two kinds of directive do not reach `default-src` and are therefore named: `worker-src`
@@ -150,11 +150,17 @@ fn host(token: &TokenTree, constant: &str) -> Result<String, String> {
 /// is here: the app refuses a frame of another origin in code (SEC-075), and a deployment that
 /// sends headers adds both.
 ///
+/// Trusted Types (`require-trusted-types-for 'script'; trusted-types 'none'`) make every
+/// injection sink of the DOM (`innerHTML`, a script's `src` or text, `eval` and the like) refuse a
+/// plain string, and allow no policy that could make one trusted: neither the generated script
+/// nor the loader uses such a sink, so the page loses nothing. Browsers without Trusted Types
+/// ignore both directives.
+///
 /// A policy in the page cannot name its own origin, so `script-src` admits the generated script
 /// through `'self'`, which also admits any other script the host serves on that origin (KC-099).
 /// The stricter form, the script by its exact URL and no `'self'` (KC-107), belongs to the policy
 /// the host sends as a header; the web smoke tests serve the build with it.
-pub fn policy(hosts: &Hosts, loader_sha256: &str, style_sha256: &str) -> String {
+pub fn policy(hosts: &Hosts, scripts_sha256: &[&str], style_sha256: &str) -> String {
     let mut connect = vec![String::from("'self'")];
     connect.extend(hosts.fixed.iter().map(|host| format!("https://{host}")));
     connect.extend(
@@ -167,10 +173,17 @@ pub fn policy(hosts: &Hosts, loader_sha256: &str, style_sha256: &str) -> String 
     connect.push(format!("http://{}:*", hosts.loopback_name));
     [
         String::from("default-src 'none'"),
-        // `'self'` admits the generated JavaScript, which the loader imports; the loader itself
-        // is admitted by its hash, and `'wasm-unsafe-eval'` lets the page compile the module.
-        // `worker-src` would fall back to this directive, and is named below.
-        format!("script-src 'self' 'sha256-{loader_sha256}' 'wasm-unsafe-eval'"),
+        // `'self'` admits the generated JavaScript, which the loader imports; the import map and
+        // the loader are admitted by their hashes, and `'wasm-unsafe-eval'` lets the page compile
+        // the module. `worker-src` would fall back to this directive, and is named below.
+        format!(
+            "script-src 'self' {} 'wasm-unsafe-eval'",
+            scripts_sha256
+                .iter()
+                .map(|hash| format!("'sha256-{hash}'"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
         format!("style-src 'sha256-{style_sha256}'"),
         // Exactly the toolkit's two style attributes, by their hashes; no other.
         format!(
@@ -187,6 +200,8 @@ pub fn policy(hosts: &Hosts, loader_sha256: &str, style_sha256: &str) -> String 
         String::from("worker-src 'none'"),
         String::from("base-uri 'none'"),
         String::from("form-action 'none'"),
+        String::from("require-trusted-types-for 'script'"),
+        String::from("trusted-types 'none'"),
     ]
     .join("; ")
 }
@@ -247,15 +262,16 @@ mod tests {
         covers!("SEC-070");
         let hosts = hosts(SOURCE).unwrap();
         assert_eq!(
-            policy(&hosts, "LOADER", "STYLE"),
+            policy(&hosts, &["MAP", "LOADER"], "STYLE"),
             "default-src 'none'; \
-             script-src 'self' 'sha256-LOADER' 'wasm-unsafe-eval'; \
+             script-src 'self' 'sha256-MAP' 'sha256-LOADER' 'wasm-unsafe-eval'; \
              style-src 'sha256-STYLE'; \
              style-src-attr 'unsafe-hashes' 'sha256-aMIHsXDhZE43g0AJTpwSiJBhfRGaZ8D6AZ/PGHInLIY=' \
              'sha256-biLFinpqYMtWHmXfkA1BPeCY0/fNt46SAZ+BBk5YUog='; \
              connect-src 'self' https://oauth2.googleapis.com https://firestore.googleapis.com \
              https://*.firebaseio.com http://127.0.0.1:* http://localhost:*; \
-             worker-src 'none'; base-uri 'none'; form-action 'none'"
+             worker-src 'none'; base-uri 'none'; form-action 'none'; \
+             require-trusted-types-for 'script'; trusted-types 'none'"
         );
     }
 }

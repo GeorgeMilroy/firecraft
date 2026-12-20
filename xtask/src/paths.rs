@@ -9,38 +9,59 @@
 //! the artifacts for any path of this machine that is left, so that a dependency or a new build
 //! step that brings one back fails the build.
 //!
-//! What is searched for ([`needles`]), case-insensitively for ASCII letters, as UTF-8 and as
-//! UTF-16 (Windows keeps some strings in that form):
+//! How it searches ([`scan`]): each file is read three ways, as 8-bit text and as UTF-16
+//! little-endian from an even and from an odd byte (Windows keeps some strings in that form).
+//! In each reading ASCII letters are lower-cased and every run of separators becomes one `/`: a
+//! separator is `/`, `\`, and their percent-encoded forms once or twice over (`%2F`, `%5C`,
+//! `%252F`, `%255C`). So `D:\work\firecraft`, `D:/work/firecraft`, `D:\work/firecraft`,
+//! `D:\\\\work\\\\firecraft` (escaped twice), `D:%5Cwork%5Cfirecraft`, `/d/work/firecraft` (Git
+//! Bash, MSYS) and `/mnt/d/work/firecraft` (WSL) all read as `…/work/firecraft`.
 //!
-//! - each path of the machine (home, Cargo home, toolchain, workspace, target directory) with `/`,
-//!   with `\` and with `\\` (a backslash escaped, as in Rust's `Debug` output or JSON);
-//! - the 8.3 short name Windows may give each long component of those paths (`PROGRA~1`), with
+//! What is searched for ([`needles`]), in that reading:
+//!
+//! - each path of the machine (home, Cargo home, toolchain, workspace, target directory) by its
+//!   named components after the root, joined by `/` and starting with one (`/work/firecraft`): a
+//!   drive (`d:`), a verbatim prefix (`\\?\`) and the root are left out, so that every way of
+//!   writing what comes before them is found;
+//! - the 8.3 short name Windows may give each long component of those paths (`/progra~1`), with
 //!   the suffixes `~1` to `~4`;
-//! - the user name and the host name as a path component on their own (`/name/`, `\name\`,
-//!   `\\name\\`), which also finds a home directory elsewhere than the one this process sees;
+//! - the user name and the host name as a path component on their own (`/name/`), which also
+//!   finds a home directory elsewhere than the one this process sees;
 //! - the host name alone, when it is distinctive: at least eight characters with a digit or `-`.
+//!
+//! The host name is what the `hostname` program prints (it exists on Windows, macOS and Linux;
+//! at most 256 bytes are read, and no shell runs it), else `COMPUTERNAME`, `HOSTNAME` or
+//! `/etc/hostname`. Whatever is not searched for is said in the output ([`Search::notes`]);
+//! with nothing at all to search for, the check reports that it did not run.
 //!
 //! Not searched for, and why:
 //!
 //! - the user name alone, and a short or plain host name alone: such a word (`runner`, `build`)
 //!   also occurs in the remapped source paths and symbol names of dependencies (eframe's
-//!   `WebRunner`), so the check would fail clean builds. Generic names ([`GENERIC_NAMES`]) are not
-//!   searched for even as a component, for the same reason;
+//!   `WebRunner`), so the check would fail clean builds. Generic names ([`GENERIC_NAMES`]) and
+//!   names under three characters are not searched for even as a component, for the same reason;
 //! - a path with fewer than two named components, such as `/root`: too short to search for;
 //! - 8.3 names past `~4`, which Windows makes from a hash of the long name that only the file
 //!   system can tell (reading it needs the Windows API, and so `unsafe`);
-//! - a case difference in a non-ASCII letter, other encodings (UTF-16 big-endian, UTF-32,
-//!   percent-encoding) and compressed data: none of the build's tools writes paths that way.
+//! - a case difference in a non-ASCII letter; separators escaped in other ways (`\u005c`,
+//!   `\x5c`, HTML references, percent-encoding three times over); other encodings (UTF-16
+//!   big-endian, UTF-32, a legacy code page) and compressed data: none of the build's tools
+//!   writes paths that way. A path split across two strings, or with its components in another
+//!   order, is not found either.
 
 use std::ffi::OsString;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::ci::Ran;
 use crate::{process, web};
 
 /// The desktop app, whose release binary is searched.
 const DESKTOP_PACKAGE: &str = "firecraft";
+
+/// The most read of what `hostname` prints.
+const MAX_HOST_OUTPUT: u64 = 256;
 
 /// User and host names too common to search for, even as a path component: each is also the
 /// name of a directory in some crate's sources, or of a build account.
@@ -78,8 +99,37 @@ pub struct Machine {
     pub target: PathBuf,
     /// The user name: the last component of the home directory.
     pub user: Option<String>,
-    /// The host name, where the environment or `/etc/hostname` gives it.
+    /// The host name: see the module documentation.
     pub host: Option<String>,
+}
+
+/// What the `hostname` program prints, trimmed: its first line, at most [`MAX_HOST_OUTPUT`]
+/// bytes read. The program is stopped, by its handle, once that much is read.
+fn hostname_program() -> Option<String> {
+    let mut child = Command::new("hostname")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut output = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .map(|stdout| stdout.take(MAX_HOST_OUTPUT).read_to_end(&mut output));
+    let _ = child.kill();
+    let status = child.wait().ok()?;
+    if !status.success() || !matches!(read, Some(Ok(_))) {
+        return None;
+    }
+    host_from(&String::from_utf8_lossy(&output))
+}
+
+/// The host name in `text`: its first line without the space around it, if any is left.
+fn host_from(text: &str) -> Option<String> {
+    let line = text.lines().next().unwrap_or("");
+    let name = line.trim_matches(|c: char| c.is_ascii_whitespace());
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 impl Machine {
@@ -107,12 +157,18 @@ impl Machine {
         let user = home
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
-        let host = ["COMPUTERNAME", "HOSTNAME"]
-            .iter()
-            .find_map(|variable| std::env::var(variable).ok())
-            .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-            .map(|host| host.trim().to_owned())
-            .filter(|host| !host.is_empty());
+        let host = hostname_program()
+            .or_else(|| {
+                ["COMPUTERNAME", "HOSTNAME"]
+                    .iter()
+                    .find_map(|variable| std::env::var(variable).ok())
+                    .and_then(|host| host_from(&host))
+            })
+            .or_else(|| {
+                std::fs::read_to_string("/etc/hostname")
+                    .ok()
+                    .and_then(|host| host_from(&host))
+            });
         Ok(Self {
             home,
             cargo_home,
@@ -179,82 +235,142 @@ fn short_stem(component: &str) -> Option<String> {
     (!stem.is_empty()).then_some(stem)
 }
 
-/// The byte strings searched for, each with the text shown when it is found: see the module
-/// documentation.
-pub fn needles(machine: &Machine) -> Vec<(String, Vec<u8>)> {
-    let mut forms: Vec<String> = Vec::new();
-    let mut add = |form: String| {
-        if !forms.contains(&form) {
-            forms.push(form);
+/// What is searched for, as [`scan`] reads a file, and what is not and why.
+#[derive(Debug, Clone, Default)]
+pub struct Search {
+    /// Each in the reading [`scan`] makes of a file: lower case, separators as one `/`.
+    pub needles: Vec<String>,
+    /// What is not searched for, for the output.
+    pub notes: Vec<String>,
+}
+
+/// The named components of a path's text, lower-cased: a drive, a verbatim prefix and the root
+/// are left out. Counted on the text with both separators, so that the rule is the same whichever
+/// system runs it.
+fn components(text: &str) -> Vec<String> {
+    text.to_ascii_lowercase()
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && !part.ends_with(':') && !matches!(*part, "?" | "."))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The strings searched for: see the module documentation.
+pub fn needles(machine: &Machine) -> Search {
+    let mut search = Search::default();
+    let mut add = |needle: String| {
+        if !search.needles.contains(&needle) {
+            search.needles.push(needle);
         }
     };
-    for path in [
-        &machine.home,
-        &machine.workspace,
-        &machine.cargo_home,
-        &machine.sysroot,
-        &machine.target,
+    for (what, path) in [
+        ("home directory", &machine.home),
+        ("workspace", &machine.workspace),
+        ("Cargo home", &machine.cargo_home),
+        ("toolchain", &machine.sysroot),
+        ("target directory", &machine.target),
     ] {
-        let text = path.display().to_string().to_ascii_lowercase();
-        // Counted on the text with both separators, so that the rule is the same whichever
-        // system runs it; a drive (`c:`) is not a named component.
-        let components: Vec<&str> = text
-            .split(['/', '\\'])
-            .filter(|part| !part.is_empty() && !part.ends_with(':'))
-            .collect();
+        let components = components(&path.display().to_string());
         if components.len() < 2 {
+            search.notes.push(format!(
+                "the {what} has fewer than two named components, too few to search for"
+            ));
             continue;
         }
-        let slashed = text.replace('\\', "/");
-        add(slashed.clone());
-        add(slashed.replace('/', "\\"));
-        add(slashed.replace('/', "\\\\"));
-        for component in components {
+        add(format!("/{}", components.join("/")));
+        for component in &components {
             if let Some(stem) = short_stem(component) {
                 for number in 1..=4 {
-                    add(format!("\\{stem}~{number}"));
                     add(format!("/{stem}~{number}"));
                 }
             }
         }
     }
-    for (name, alone) in [
-        (machine.user.as_deref(), false),
-        (machine.host.as_deref(), true),
+    for (what, name, alone) in [
+        ("user name", machine.user.as_deref(), false),
+        ("host name", machine.host.as_deref(), true),
     ] {
         let Some(name) = name.map(str::to_ascii_lowercase) else {
+            search
+                .notes
+                .push(format!("the {what} is unknown, so it is not searched for"));
             continue;
         };
-        if name.chars().count() < 3 || GENERIC_NAMES.contains(&name.as_str()) {
-            continue;
+        // A host name given with its domain is also searched for by its first label.
+        let mut names = vec![name.clone()];
+        if alone && let Some((label, _)) = name.split_once('.') {
+            names.push(label.to_owned());
         }
-        add(format!("/{name}/"));
-        add(format!("\\{name}\\"));
-        add(format!("\\\\{name}\\\\"));
-        let distinctive =
-            name.chars().count() >= 8 && name.chars().any(|c| c.is_ascii_digit() || c == '-');
-        if alone && distinctive {
-            add(name);
-        }
-    }
-    let mut found: Vec<(String, Vec<u8>)> = Vec::new();
-    for form in forms {
-        let utf16: Vec<u8> = form.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        // The haystack is lower-cased byte by byte, so the needle is too: a UTF-16 code unit of a
-        // non-ASCII letter can hold a byte in the range of `A` to `Z`.
-        for bytes in [
-            form.as_bytes().to_ascii_lowercase(),
-            utf16.to_ascii_lowercase(),
-        ] {
-            if !found.iter().any(|(_, existing)| *existing == bytes) {
-                found.push((form.clone(), bytes));
+        for name in names {
+            if name.chars().count() < 3 || GENERIC_NAMES.contains(&name.as_str()) {
+                search.notes.push(format!(
+                    "the {what} {name:?} is too short or too common to search for"
+                ));
+                continue;
+            }
+            add(format!("/{name}/"));
+            let distinctive =
+                name.chars().count() >= 8 && name.chars().any(|c| c.is_ascii_digit() || c == '-');
+            if alone && distinctive {
+                add(name);
             }
         }
     }
-    found
+    search
 }
 
-/// How often `needle` occurs in `haystack`, which is already lower-cased.
+/// The separators [`reading`] turns into `/`, longest first, in lower case.
+const SEPARATORS: &[&[u8]] = &[b"%255c", b"%252f", b"%5c", b"%2f", b"/", b"\\"];
+
+/// `text` lower-cased in ASCII, with every run of separators as one `/`.
+fn reading(text: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0_usize;
+    while let Some(&byte) = text.get(at) {
+        let separator = matches!(byte, b'/' | b'\\' | b'%')
+            .then(|| {
+                SEPARATORS.iter().find(|separator| {
+                    text.get(at..at.saturating_add(separator.len()))
+                        .is_some_and(|here| here.eq_ignore_ascii_case(separator))
+                })
+            })
+            .flatten();
+        match separator {
+            Some(separator) => {
+                if out.last() != Some(&b'/') {
+                    out.push(b'/');
+                }
+                at = at.saturating_add(separator.len());
+            }
+            None => {
+                out.push(byte.to_ascii_lowercase());
+                at = at.saturating_add(1);
+            }
+        }
+    }
+    out
+}
+
+/// `bytes` read as UTF-16 little-endian from `offset`, as UTF-8; a unit that is no character
+/// becomes U+FFFD.
+fn utf16(bytes: &[u8], offset: usize) -> Vec<u8> {
+    let units = bytes
+        .get(offset..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair));
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut buffer = [0_u8; 4];
+    for c in char::decode_utf16(units) {
+        let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
+        out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+    }
+    out
+}
+
+/// How often `needle` occurs in `haystack`.
 fn occurrences(haystack: &[u8], needle: &[u8]) -> usize {
     let Some((&first, rest)) = needle.split_first() else {
         return 0;
@@ -274,17 +390,22 @@ fn occurrences(haystack: &[u8], needle: &[u8]) -> usize {
     count
 }
 
-/// The paths of this machine found in `bytes`, with how often each occurs.
-pub fn scan(bytes: &[u8], needles: &[(String, Vec<u8>)]) -> Vec<(String, usize)> {
-    let haystack = bytes.to_ascii_lowercase();
-    let mut found: Vec<(String, usize)> = Vec::new();
-    for (form, needle) in needles {
-        let count = occurrences(&haystack, needle);
+/// The paths of this machine found in `bytes`, with how often each occurs, in the three readings
+/// of the module documentation.
+pub fn scan(bytes: &[u8], search: &Search) -> Vec<(String, usize)> {
+    let readings = [
+        reading(bytes),
+        reading(&utf16(bytes, 0)),
+        reading(&utf16(bytes, 1)),
+    ];
+    let mut found = Vec::new();
+    for needle in &search.needles {
+        let count = readings
+            .iter()
+            .map(|haystack| occurrences(haystack, needle.as_bytes()))
+            .fold(0_usize, usize::saturating_add);
         if count > 0 {
-            match found.iter_mut().find(|(existing, _)| existing == form) {
-                Some((_, total)) => *total = total.saturating_add(count),
-                None => found.push((form.clone(), count)),
-            }
+            found.push((needle.clone(), count));
         }
     }
     found
@@ -293,15 +414,22 @@ pub fn scan(bytes: &[u8], needles: &[(String, Vec<u8>)]) -> Vec<(String, usize)>
 /// What [`scan`] finds in each of `files`, as one line per path and file.
 pub fn scan_files<'a>(
     files: impl IntoIterator<Item = (String, &'a [u8])>,
-    needles: &[(String, Vec<u8>)],
+    search: &Search,
 ) -> Vec<String> {
     let mut problems = Vec::new();
     for (name, bytes) in files {
-        for (form, count) in scan(bytes, needles) {
+        for (form, count) in scan(bytes, search) {
             problems.push(format!("{name} contains {form} ({count} times)"));
         }
     }
     problems
+}
+
+/// Prints what is not searched for, so that nothing is left out silently.
+pub fn print_notes(search: &Search) {
+    for note in &search.notes {
+        println!("build-path search: {note}");
+    }
 }
 
 /// The message for paths found in release artifacts.
@@ -326,13 +454,16 @@ fn artifacts(target: &Path, web_files: &[PathBuf]) -> Vec<PathBuf> {
 
 /// `cargo xtask wasm paths`, and the `build paths` row of `cargo xtask ci`: builds the browser app
 /// (whose build searches its own files) and the desktop app for release with the remappings, and
-/// fails if either still contains a path of this machine.
+/// fails if either still contains a path of this machine. With nothing to search for, it reports
+/// that it did not run.
 pub fn run() -> Result<Ran, String> {
     let machine = Machine::here()?;
-    let needles = needles(&machine);
-    if needles.is_empty() {
+    let search = needles(&machine);
+    print_notes(&search);
+    if search.needles.is_empty() {
         return Ok(Ran::NotRun(String::from(
-            "the home directory and the workspace paths are too short to search for",
+            "nothing to search for: every path of this machine is too short and its user and \
+             host names are unknown or too common",
         )));
     }
 
@@ -369,7 +500,7 @@ pub fn run() -> Result<Ran, String> {
     let problems = scan_files(
         read.iter()
             .map(|(name, bytes)| (name.clone(), bytes.as_slice())),
-        &needles,
+        &search,
     );
     if !problems.is_empty() {
         return Err(failure(&problems));
@@ -396,7 +527,7 @@ fn shown(path: &Path, workspace: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Machine, artifacts, needles, rustflags, scan, scan_files, short_stem};
+    use super::{Machine, artifacts, host_from, needles, rustflags, scan, scan_files, short_stem};
     use firecraft_testkit::covers;
     use std::path::{Path, PathBuf};
 
@@ -565,11 +696,117 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_workspace_written_without_its_drive_or_with_other_separators() {
+        covers!("SEC-089");
+        // None of these was found when the search looked for the path
+        // with its drive and one kind of separator.
+        let search = needles(&windows_machine());
+        for dirty in [
+            "/d/work/firecraft/src/main.rs",
+            "/mnt/d/work/firecraft/src/main.rs",
+            r"D:\work/firecraft/src/main.rs",
+            r"D:/work\firecraft",
+            "D:%5Cwork%5Cfirecraft",
+            "d%3A%2Fwork%2ffirecraft",
+            "D:%255Cwork%255Cfirecraft",
+            r"D:\\\\work\\\\firecraft",
+            r"\\?\D:\work\firecraft\src",
+            r"D:\/work\/firecraft",
+            "C://Users//Builder//.cargo",
+        ] {
+            assert!(!scan(dirty.as_bytes(), &search).is_empty(), "{dirty}");
+            assert!(!scan(&utf16(dirty), &search).is_empty(), "UTF-16 {dirty}");
+            // UTF-16 from an odd byte, as inside a binary.
+            let odd = [b"x".as_slice(), &utf16(dirty)].concat();
+            assert!(!scan(&odd, &search).is_empty(), "UTF-16, odd {dirty}");
+        }
+        // Generic single names are still not searched for: `work` and `firecraft` alone pass.
+        assert!(scan(b"/firecraft/src/work/x.rs and work/firecraft-ui", &search).is_empty());
+    }
+
+    #[test]
+    fn says_what_it_does_not_search_for() {
+        covers!("SEC-089");
+        // Nothing is left out silently.
+        let unknown = Machine {
+            user: None,
+            host: None,
+            ..windows_machine()
+        };
+        let notes = needles(&unknown).notes;
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("user name is unknown")),
+            "{notes:?}"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("host name is unknown")),
+            "{notes:?}"
+        );
+        let short = Machine {
+            home: PathBuf::from("/root"),
+            cargo_home: PathBuf::from("/c"),
+            sysroot: PathBuf::from("/s"),
+            workspace: PathBuf::from("/w"),
+            target: PathBuf::from("/t"),
+            user: Some(String::from("ab")),
+            host: Some(String::from("runner")),
+        };
+        let search = needles(&short);
+        assert!(search.needles.is_empty(), "{:?}", search.needles);
+        assert!(
+            search
+                .notes
+                .iter()
+                .any(|note| note.contains("home directory has fewer")),
+            "{:?}",
+            search.notes
+        );
+        assert!(
+            search
+                .notes
+                .iter()
+                .any(|note| note.contains("\"runner\" is too short or too common")),
+            "{:?}",
+            search.notes
+        );
+        let domain = Machine {
+            host: Some(String::from("build-7q2x9.corp.example")),
+            ..windows_machine()
+        };
+        let search = needles(&domain);
+        assert!(search.needles.contains(&String::from("build-7q2x9")));
+        assert!(
+            search
+                .needles
+                .contains(&String::from("/build-7q2x9.corp.example/"))
+        );
+    }
+
+    #[test]
+    fn reads_the_host_name_from_the_first_line_printed() {
+        covers!("SEC-089");
+        assert_eq!(
+            host_from("DESKTOP-7Q2X9\r\n").as_deref(),
+            Some("DESKTOP-7Q2X9")
+        );
+        assert_eq!(
+            host_from("  ci-host-01\nmore\n").as_deref(),
+            Some("ci-host-01")
+        );
+        assert_eq!(host_from("\n"), None);
+        assert_eq!(host_from(""), None);
+    }
+
+    #[test]
     fn counts_every_occurrence_once() {
         covers!("SEC-089");
         let needles = needles(&windows_machine());
         let found = scan(b"D:/work/firecraft/a D:/work/firecraft/b", &needles);
-        assert_eq!(found, [(String::from("d:/work/firecraft"), 2)]);
+        assert_eq!(found, [(String::from("/work/firecraft"), 2)]);
     }
 
     #[test]

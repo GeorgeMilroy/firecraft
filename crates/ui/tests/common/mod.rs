@@ -16,7 +16,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, Registry, commands};
 use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{FakeClock, FakeLogSink, FakeSpawner};
-use firecraft_ports::{CapabilityReport, Logger, PlatformKind, PortKind, Support};
+use firecraft_ports::{CapabilityReport, Logger, PlatformKind, PortKind, Spawner, Support};
 use firecraft_testkit::ui::Mount;
 use firecraft_ui::app::{App, Host, Libraries, Preferences, System};
 use firecraft_ui::appearance::{Motion, ThemeChoice};
@@ -69,6 +69,11 @@ impl Rig {
     }
 
     pub fn app(&self) -> App {
+        self.app_over(Arc::new(self.spawner.clone()))
+    }
+
+    /// The app as [`Rig::app`] builds it, over an engine whose tasks `spawner` runs.
+    pub fn app_over(&self, spawner: Arc<dyn Spawner>) -> App {
         let clock = FakeClock::default();
         let registry = if self.with_commands {
             commands::registry(About {
@@ -85,7 +90,7 @@ impl Rig {
             Registry::new()
         };
         let ports = Ports {
-            spawner: Arc::new(self.spawner.clone()),
+            spawner,
             clock: Arc::new(clock.clone()),
             logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
         };
@@ -111,6 +116,12 @@ impl Rig {
     /// `frame` call per frame. The engine has not run yet.
     pub fn mount_sized(&self, width: f32, height: f32) -> Shell {
         self.mount_built(width, height, self.app())
+    }
+
+    /// Mounts `app` as [`Rig::mount_sized`] mounts its own; nothing runs its engine's tasks
+    /// but the spawner it was built over.
+    pub fn mount_app(&self, width: f32, height: f32, app: App) -> Shell {
+        self.mount_built(width, height, app)
     }
 
     /// Mounts the app as [`Rig::mount_at`] does, built further by `build`, and runs the engine.

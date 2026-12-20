@@ -336,3 +336,45 @@ proptest! {
         }
     }
 }
+
+/// CON-015: the device's time is carried in the "clock or key" outcome, so that it can be shown.
+#[test]
+fn the_clock_or_key_outcome_carries_the_devices_time() {
+    covers!("CON-015");
+    let body = error_body("invalid_grant", KEY_TEXT);
+    let failure = grant(&body, None);
+    assert_eq!(failure, TokenFailure::ClockOrKey { device: now() });
+    let error = failure.to_error();
+    assert_eq!(
+        error.fact("device_time_ms").map(|v| v.to_string()),
+        Some(NOW_MS.to_string())
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("auth: auth.token.clock_or_key device_time_ms={NOW_MS}")
+    );
+}
+
+/// CON-050: a lifetime is never read as more than twelve hours, however large the answer says
+/// it is, the largest number the reader accepts included.
+#[test]
+fn a_lifetime_above_twelve_hours_is_cut_to_twelve() {
+    covers!("CON-050");
+    for (expires_in, expected) in [
+        ("43200", 43_200),
+        ("43201", 43_200),
+        ("86400", 43_200),
+        ("18446744073709551615", 43_200),
+        ("3599", 3599),
+    ] {
+        let body = format!(
+            r#"{{"access_token": "t", "token_type": "Bearer", "expires_in": {expires_in}}}"#
+        );
+        let issued = read_token_answer(200, body.as_bytes(), None, now()).unwrap();
+        assert_eq!(
+            issued.lifetime,
+            Duration::from_secs(expected),
+            "{expires_in}"
+        );
+    }
+}

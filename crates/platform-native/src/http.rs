@@ -199,14 +199,22 @@ impl NativeHttpClient {
         if let Some(host) = host {
             builder = builder.header(reqwest::header::HOST, host);
         }
+        // SEC-005: the request holds its header values and body in buffers that erase
+        // themselves, and they are erased when `execute` drops it. The HTTP library needs copies
+        // it owns: `HeaderValue::from_bytes` copies each value, and the body is copied once into
+        // the buffer handed over (moved into the library's `Bytes`, not copied again). Those
+        // copies, and the buffers the library writes them through, are freed by the library
+        // without being erased; spec 003 names them among the risks that remain.
         for header in request.headers() {
             let mut value = reqwest::header::HeaderValue::from_bytes(header.value())
                 .map_err(|_| invalid_request())?;
             value.set_sensitive(header.is_credential());
             builder = builder.header(header.name(), value);
         }
+        let mut body = Vec::with_capacity(request.body().len());
+        body.extend_from_slice(request.body());
         let response = builder
-            .body(request.body().to_vec())
+            .body(body)
             .send()
             .await
             .map_err(|error| map_error(&error))?;
@@ -319,7 +327,9 @@ fn find_tls_cause(error: &reqwest::Error) -> Option<&rustls::Error> {
     find_cause::<rustls::Error>(error)
 }
 
-/// The response body, read with `reqwest::Response::chunk`.
+/// The response body, read with `reqwest::Response::chunk`. Each chunk becomes a `Vec` without a
+/// copy when the library's buffer is no longer shared, and with one otherwise; a caller that reads
+/// a secret answer erases each chunk once it has copied it (`HttpResponse::read_secret`).
 struct NativeBody {
     response: reqwest::Response,
 }

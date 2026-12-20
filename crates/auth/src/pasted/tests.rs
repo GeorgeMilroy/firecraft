@@ -10,8 +10,8 @@ use firecraft_testkit::property::proptest::prelude::*;
 
 use super::{
     CredentialPrincipal, PastedTokenRefusal, ReadOnlyEnforcement, RealtimeDatabaseData,
-    read_only_enforcement, read_pasted_token, realtime_database_data,
-    replacement_needs_confirmation,
+    ReplacementConfirmation, read_only_enforcement, read_pasted_token, realtime_database_data,
+    replacement_confirmation,
 };
 use crate::cache::{Decision, Renewal, TokenSlot};
 use crate::scopes::{ScopeNeed, scope_row};
@@ -101,46 +101,130 @@ fn a_pasted_token_and_its_principal_are_never_printed() {
         assert!(!shown.contains("example.com"), "{shown}");
         assert!(!shown.contains("not-shown"), "{shown}");
     }
+    // Every form, one by one.
+    for (principal, expected) in [
+        (
+            CredentialPrincipal::ServiceAccount(CLIENT_EMAIL.to_owned()),
+            "ServiceAccount(<identifier>)",
+        ),
+        (
+            CredentialPrincipal::Gcloud(Principal::Known(USER_EMAIL.to_owned())),
+            "Gcloud(Known(<identifier>))",
+        ),
+        (
+            CredentialPrincipal::Gcloud(Principal::Unknown),
+            "Gcloud(Unknown)",
+        ),
+        (
+            CredentialPrincipal::Pasted {
+                label: Some(USER_EMAIL.to_owned()),
+            },
+            "Pasted { label: <label> }",
+        ),
+        (
+            CredentialPrincipal::Pasted { label: None },
+            "Pasted { label: None }",
+        ),
+    ] {
+        assert_eq!(format!("{principal:?}"), expected);
+    }
 }
 
 #[test]
-fn replacing_a_credential_asks_only_when_both_principals_are_known_and_differ() {
+fn replacing_a_credential_names_every_principal_that_is_known() {
     covers!("CON-101", "CON-029");
+    use ReplacementConfirmation as R;
     let account = |email: &str| CredentialPrincipal::ServiceAccount(email.to_owned());
     let gcloud = |email: &str| CredentialPrincipal::Gcloud(Principal::Known(email.to_owned()));
     let unknown = CredentialPrincipal::Gcloud(Principal::Unknown);
     let pasted = CredentialPrincipal::Pasted {
         label: Some(USER_EMAIL.to_owned()),
     };
+    let unlabelled = CredentialPrincipal::Pasted { label: None };
+    let both = |old: &str, new: &str| R::BothNamed {
+        old: old.to_owned(),
+        new: new.to_owned(),
+    };
 
-    assert!(replacement_needs_confirmation(
-        &account(CLIENT_EMAIL),
-        &account(OTHER_EMAIL)
-    ));
-    assert!(replacement_needs_confirmation(
-        &account(CLIENT_EMAIL),
-        &gcloud(USER_EMAIL)
-    ));
-    assert!(replacement_needs_confirmation(
-        &gcloud(USER_EMAIL),
-        &account(CLIENT_EMAIL)
-    ));
+    // Both known and different: both are named.
+    for (old, new, expected) in [
+        (
+            account(CLIENT_EMAIL),
+            account(OTHER_EMAIL),
+            both(CLIENT_EMAIL, OTHER_EMAIL),
+        ),
+        (
+            account(CLIENT_EMAIL),
+            gcloud(USER_EMAIL),
+            both(CLIENT_EMAIL, USER_EMAIL),
+        ),
+        (
+            gcloud(USER_EMAIL),
+            account(CLIENT_EMAIL),
+            both(USER_EMAIL, CLIENT_EMAIL),
+        ),
+    ] {
+        assert_eq!(replacement_confirmation(&old, &new), expected);
+    }
     // The same address, whatever its case, is the same principal.
-    assert!(!replacement_needs_confirmation(
-        &account(CLIENT_EMAIL),
-        &account(&CLIENT_EMAIL.to_ascii_uppercase())
-    ));
-    // An unknown principal cannot be compared, and a pasted token is not checked, even when
-    // its label is an address.
+    assert_eq!(
+        replacement_confirmation(
+            &account(CLIENT_EMAIL),
+            &account(&CLIENT_EMAIL.to_ascii_uppercase())
+        ),
+        R::NotNeeded
+    );
+    // One known: it is named and the other is said to be unknown. A pasted token's principal is
+    // not known, even when its label is an address.
     for (old, new) in [
-        (&unknown, &account(CLIENT_EMAIL)),
         (&account(CLIENT_EMAIL), &unknown),
-        (&pasted, &account(CLIENT_EMAIL)),
         (&account(CLIENT_EMAIL), &pasted),
+    ] {
+        assert_eq!(
+            replacement_confirmation(old, new),
+            R::OldNamedNewUnknown {
+                old: CLIENT_EMAIL.to_owned()
+            },
+            "{old:?} {new:?}"
+        );
+    }
+    for (old, new) in [
+        (&unknown, &gcloud(OTHER_EMAIL)),
         (&pasted, &gcloud(OTHER_EMAIL)),
     ] {
-        assert!(!replacement_needs_confirmation(old, new), "{old:?} {new:?}");
+        assert_eq!(
+            replacement_confirmation(old, new),
+            R::NewNamedOldUnknown {
+                new: OTHER_EMAIL.to_owned()
+            },
+            "{old:?} {new:?}"
+        );
     }
+    // The next token of a pasted-token connection is not a replacement and asks nothing.
+    for (old, new) in [
+        (&pasted, &unlabelled),
+        (&unlabelled, &pasted),
+        (&pasted, &pasted),
+    ] {
+        let confirmation = replacement_confirmation(old, new);
+        assert_eq!(confirmation, R::NotNeeded);
+        assert!(!confirmation.asks());
+    }
+    // Neither known otherwise: it asks, saying so.
+    assert_eq!(replacement_confirmation(&unknown, &pasted), R::NeitherKnown);
+    assert!(R::NeitherKnown.asks());
+    // No address is ever shown in the outcome's `Debug` form (SEC-041).
+    let shown = format!(
+        "{:?} {:?} {:?}",
+        both(CLIENT_EMAIL, OTHER_EMAIL),
+        R::OldNamedNewUnknown {
+            old: CLIENT_EMAIL.to_owned()
+        },
+        R::NewNamedOldUnknown {
+            new: OTHER_EMAIL.to_owned()
+        }
+    );
+    assert!(!shown.contains('@'), "{shown}");
 }
 
 #[test]
@@ -228,7 +312,7 @@ proptest! {
     fn any_pasted_text_is_taken_trimmed_or_refused_without_showing_it(
         bytes in prop::collection::vec(any::<u8>(), 0..64),
     ) {
-        covers!("CON-026", "SEC-005");
+        covers!(P: "CON-026", "SEC-005");
         let text = String::from_utf8_lossy(&bytes).into_owned();
         match read_pasted_token(SecretBytes::new(bytes.clone())) {
             Ok(token) => {

@@ -9,8 +9,9 @@
 
 use std::time::Duration;
 
+use firecraft_model::secret::erase;
 use firecraft_model::{Category, Error, SecretBytes, UtcTime, error_code};
-use firecraft_ports::{Clock, Signer};
+use firecraft_ports::{Clock, DestinationClass, HttpRequest, Method, Signer, Url};
 
 use crate::base64::encode_url_safe;
 use crate::json::write_string;
@@ -57,6 +58,25 @@ impl SignedAssertion {
         body.extend_from_slice(ASSERTION.as_bytes());
         body.extend_from_slice(self.0.expose());
         SecretBytes::new(body)
+    }
+
+    /// The token request (CON-011, KC-001): a `POST` to the constant [`TOKEN_ENDPOINT`] with the
+    /// form content type and [`SignedAssertion::form_body`] as its body, handed to the request as
+    /// a secret, so that it is held in memory that erases itself and never in a plain buffer
+    /// (SEC-005).
+    ///
+    /// # Errors
+    ///
+    /// None in practice: the endpoint and the header are constants. An `Internal` error should
+    /// the endpoint ever not parse, and the request's own error should it refuse the header.
+    pub fn token_request(&self) -> Result<HttpRequest, Error> {
+        let url = Url::parse(TOKEN_ENDPOINT)
+            .map_err(|_| Error::new(Category::Internal, error_code!("auth.assertion.endpoint")))?;
+        Ok(
+            HttpRequest::new(DestinationClass::RealProject, Method::Post, url)?
+                .with_header("content-type", FORM_CONTENT_TYPE)?
+                .with_secret_body(self.form_body()),
+        )
     }
 }
 
@@ -137,12 +157,15 @@ pub async fn sign_assertion(
     scopes: ScopeSet,
 ) -> Result<SignedAssertion, Error> {
     let input = signing_input(key, scopes, clock.now_utc())?;
-    let signature = signer.sign(key.sealed(), &input).await?;
+    let mut signature = signer.sign(key.sealed(), &input).await?;
     let mut assertion = input;
     assertion.push(b'.');
     // `encode_url_safe` reserves the signature's room before writing it, so the buffer does not
     // move once it holds the whole assertion.
     encode_url_safe(&signature, &mut assertion);
+    // The signature lets its holder obtain tokens as the assertion does: the signer's buffer is
+    // erased as soon as it is encoded (SEC-005).
+    erase(&mut signature);
     Ok(SignedAssertion(SecretBytes::new(assertion)))
 }
 
@@ -294,6 +317,33 @@ mod tests {
         );
         let shown = format!("{assertion:?} {body:?}");
         assert!(!shows_part_of(&shown, jwt, 8), "{shown}");
+    }
+
+    /// The token request: a `POST` to the constant endpoint with the form content type, and the
+    /// form body handed over as a secret (CON-011, SEC-005).
+    #[test]
+    fn the_token_request_carries_the_form_body_to_the_constant_endpoint() {
+        covers!("CON-011", "SEC-005", "SEC-040");
+        let signer = RecordingSigner::new();
+        let clock = FakeClock::new(UtcTime::from_millis_since_epoch(NOW_MS));
+        let scopes = scopes_for(ScopeNeed::Firestore, Access::ReadWrite);
+        let assertion = run(sign_assertion(&signer, &clock, &key(None), scopes)).unwrap();
+        let request = assertion.token_request().unwrap();
+        assert_eq!(request.method(), firecraft_ports::Method::Post);
+        assert_eq!(request.url().as_str(), TOKEN_ENDPOINT);
+        assert_eq!(
+            request.class(),
+            firecraft_ports::DestinationClass::RealProject
+        );
+        assert_eq!(request.body(), assertion.form_body().expose());
+        assert_eq!(request.headers().len(), 1);
+        assert_eq!(request.headers()[0].name(), "content-type");
+        assert_eq!(
+            request.headers()[0].value(),
+            super::FORM_CONTENT_TYPE.as_bytes()
+        );
+        let jwt = std::str::from_utf8(assertion.expose()).unwrap();
+        assert!(!shows_part_of(&format!("{request:?}"), jwt, 8));
     }
 
     #[test]

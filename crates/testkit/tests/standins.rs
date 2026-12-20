@@ -33,7 +33,9 @@ use firecraft_testkit::standins::oauth::{
     self, AUDIENCE, GRANT_TYPE, InvalidGrant, OAuth, TokenAnswer, TokenInfoAnswer,
 };
 use firecraft_testkit::standins::server::Answer;
-use firecraft_testkit::standins::{EgressEntry, ProxyRecorder, assert_only_allowed_hosts};
+use firecraft_testkit::standins::{
+    EgressEntry, ProxyRecorder, assert_only_allowed_hosts, assert_only_allowed_names,
+};
 use firecraft_testkit::{TempDir, covers};
 use rcgen::{KeyPair, PKCS_RSA_SHA256, SigningKey as _};
 use serde_json::{Value, json};
@@ -121,7 +123,7 @@ async fn mapped(response: HttpResponse) -> firecraft_ports::ApiError {
 
 #[tokio::test]
 async fn the_token_endpoint_answers_a_signed_assertion_and_keeps_its_claims() {
-    covers!("QA-057", "SEC-024");
+    covers!("QA-057");
     let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
     let standin = OAuth::start().unwrap();
     standin.verify_with(key.public_key_raw());
@@ -286,7 +288,7 @@ async fn the_server_time_is_sent_when_a_test_chooses_one() {
 
 #[tokio::test]
 async fn token_information_names_the_account_of_the_token_in_its_header() {
-    covers!("QA-057", "SEC-024");
+    covers!("QA-057");
     let standin = OAuth::start().unwrap();
     let client = client_for(standin.routing().unwrap());
 
@@ -358,9 +360,12 @@ async fn every_probe_answers_through_the_routed_adapter() {
         EgressEntry {
             method: Method::Get,
             host: String::from("firestore.googleapis.com"),
+            headers: vec![String::from("authorization")],
+            query: Vec::new(),
         }
     );
     assert_only_allowed_hosts(&EgressPolicy::fixed(), &entries);
+    assert_only_allowed_names(&entries);
 }
 
 /// ARC-051: every recorded error answer of the probes, read through the adapter, maps by its
@@ -497,7 +502,7 @@ fn the_stand_in_gcloud_prints_its_recording_and_keeps_its_arguments() {
 
 #[test]
 fn the_proxy_recorder_keeps_what_reaches_it() {
-    covers!("QA-057", "SEC-028");
+    covers!("QA-057");
     use std::io::{Read as _, Write as _};
     let recorder = ProxyRecorder::start().unwrap();
     let address = recorder.url().trim_start_matches("http://").to_owned();
@@ -577,4 +582,77 @@ async fn an_exchange_is_logged_in_the_form_sec_042_allows() {
     assert!(failed.contains("egress.class_mismatch"), "{failed}");
     assert!(!failed.contains("status="), "{failed}");
     assert!(!failed.contains("demo-project"), "{failed}");
+}
+
+/// The stand-in server keeps no credential it was sent: every credential header is reduced to
+/// its scheme and length, every query value to its length, and its `Debug` form shows neither.
+#[test]
+fn the_server_keeps_no_credential_header_or_query_value() {
+    covers!("QA-057", "SEC-040");
+    use std::io::{Read as _, Write as _};
+    let recorder = ProxyRecorder::start().unwrap();
+    let address = recorder.url().trim_start_matches("http://").to_owned();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bare request to the recorder on loopback, carrying every credential header"
+    )]
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    let mut head = String::from("GET /v1/x?alt=json;key=synthetic-query-key&b HTTP/1.1\r\n");
+    head.push_str("Host: firestore.googleapis.com\r\n");
+    let mut secrets = Vec::new();
+    for name in firecraft_ports::http::CREDENTIAL_HEADERS {
+        let secret = format!("synthetic-{name}-value");
+        head.push_str(&format!("{name}: {secret}\r\n"));
+        secrets.push(secret);
+    }
+    head.push_str("Authorization2: kept-as-sent\r\nContent-Length: 0\r\n\r\n");
+    stream.write_all(head.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let received = recorder.received();
+    assert_eq!(received.len(), 1);
+    let request = &received[0];
+    assert_eq!(request.target, "/v1/x?alt=<4 bytes>&key=<19 bytes>&b");
+    assert_eq!(request.path(), "/v1/x");
+    assert_eq!(
+        request.header("x-goog-api-key"),
+        Some(format!("<{} bytes>", "synthetic-x-goog-api-key-value".len()).as_str()),
+        "a value without a scheme keeps only its length"
+    );
+    let shown = format!("{received:?}");
+    for secret in secrets
+        .iter()
+        .map(String::as_str)
+        .chain(["synthetic-query-key"])
+    {
+        assert!(!shown.contains(secret), "{secret} kept:\n{shown}");
+    }
+    // A header that is not a credential is kept as it was sent.
+    assert_eq!(request.header("authorization2"), Some("kept-as-sent"));
+}
+
+/// SEC-090: the second check of the record fails on a header name that is not in its list.
+#[test]
+#[should_panic(expected = "header x-device-id")]
+fn the_name_check_fails_on_a_header_outside_its_list() {
+    covers!("SEC-090");
+    assert_only_allowed_names(&[EgressEntry {
+        method: Method::Get,
+        host: String::from("firestore.googleapis.com"),
+        headers: vec![String::from("authorization"), String::from("x-device-id")],
+        query: Vec::new(),
+    }]);
+}
+
+/// SEC-090: and on a query parameter name that is not in its list.
+#[test]
+#[should_panic(expected = "query email")]
+fn the_name_check_fails_on_a_query_parameter_outside_its_list() {
+    covers!("SEC-090");
+    assert_only_allowed_names(&[EgressEntry {
+        method: Method::Get,
+        host: String::from("firestore.googleapis.com"),
+        headers: Vec::new(),
+        query: vec![String::from("email")],
+    }]);
 }

@@ -265,8 +265,10 @@ proptest! {
             let again = Url::parse(url.as_str()).unwrap();
             prop_assert_eq!(again.host(), url.host(), "{:?}", text);
             prop_assert_eq!(policy.check(&again), Ok(destination), "{:?}", text);
+            // Every admitted name may be looked up, except `localhost`, which is never looked
+            // up: it means the loopback addresses (SEC-020).
             if let Some(Host::Domain(name)) = url.host() {
-                prop_assert!(policy.may_resolve(name), "{text:?}");
+                prop_assert_eq!(policy.may_resolve(name), name != "localhost", "{:?}", text);
             }
         }
         // A parsed URL that the policy did not parse itself is judged by the same rules.
@@ -275,8 +277,8 @@ proptest! {
         }
     }
 
-    /// The resolver's second line of defence looks up exactly the names of the allow list and
-    /// `localhost`, however a name is spelled.
+    /// The resolver's second line of defence looks up exactly the names of the allow list,
+    /// however a name is spelled, and never `localhost` (SEC-020).
     #[test]
     fn a_name_may_be_looked_up_exactly_when_the_allow_list_names_it(
         name in prop_oneof![
@@ -289,7 +291,7 @@ proptest! {
         covers!(P: "ARC-004");
         prop_assert_eq!(
             EgressPolicy::fixed().may_resolve(&name),
-            name == "localhost" || spec_allows(&name),
+            name != "localhost" && spec_allows(&name),
             "{:?}", name
         );
     }
@@ -577,7 +579,7 @@ fn first_request(
         .unwrap()
         .with_body(body);
     for (name, value) in headers {
-        if let Ok(next) = request.clone().with_header(&name, value.into_bytes()) {
+        if let Ok(next) = request.duplicate().with_header(&name, value.into_bytes()) {
             request = next;
         }
     }
@@ -607,7 +609,7 @@ proptest! {
                 continue;
             };
             let expected = spec_follow(&request, followed, status, redirect.target());
-            match (request.follow(&redirect), expected) {
+            match (request.duplicate().follow(&redirect), expected) {
                 (Ok(next), Ok((method, headers, body))) => {
                     followed += 1;
                     prop_assert!(followed <= u32::from(MAX_REDIRECTS));
@@ -749,7 +751,7 @@ fn the_generated_chains_reach_every_way_a_hop_goes() {
                 continue;
             };
             let same_origin = redirect.target().origin() == request.url().origin();
-            let way = match request.follow(&redirect) {
+            let way = match request.duplicate().follow(&redirect) {
                 Ok(next) => {
                     followed += 1;
                     let way = match (same_origin, request.method(), next.method()) {

@@ -9,8 +9,9 @@
 //! It reads only the outline of the key: one PEM block labelled `PRIVATE KEY` and nothing else
 //! around it but white space; a DER `PrivateKeyInfo` of version 0 whose algorithm is
 //! `rsaEncryption` with NULL parameters (RFC 5208, RFC 8017 appendix A.1); and inside it an
-//! `RSAPrivateKey` of version 0 with its nine integers, the modulus positive and of 2048 to 8192
-//! bits. The decoded key is held in a buffer that erases itself and dropped when the check ends.
+//! `RSAPrivateKey` of version 0 with its nine integers, each in the shortest form DER requires
+//! and none negative, the modulus of 2048 to 8192 bits. The decoded key is held in a buffer that
+//! erases itself and dropped when the check ends.
 
 use crate::base64;
 
@@ -124,11 +125,12 @@ fn rsa_private_key_bits(der: &[u8]) -> Option<u32> {
         return None;
     }
     // modulus, publicExponent, privateExponent, prime1, prime2, exponent1, exponent2,
-    // coefficient: eight positive integers, and nothing after them in a key of version 0.
+    // coefficient: eight integers, none negative, each in its shortest form, and nothing after
+    // them in a key of version 0.
     let mut modulus: &[u8] = &[];
     for index in 0..8 {
         let (integer, after) = expect(rest, INTEGER)?;
-        if integer.is_empty() || integer.first().is_some_and(|byte| *byte >= 0x80) {
+        if !is_minimal_non_negative(integer) {
             return None;
         }
         if index == 0 {
@@ -140,6 +142,18 @@ fn rsa_private_key_bits(der: &[u8]) -> Option<u32> {
         return None;
     }
     unsigned_bits(modulus)
+}
+
+/// Whether the content of a DER INTEGER is a number that is not negative, written in the shortest
+/// form (X.690 section 8.3.2): not empty, the sign bit clear, and a leading zero byte only where
+/// the next byte has its top bit set, so that the zero is needed to keep the number positive.
+fn is_minimal_non_negative(integer: &[u8]) -> bool {
+    match integer {
+        [] => false,
+        [first, ..] if *first >= 0x80 => false,
+        [0, next, ..] => *next >= 0x80,
+        _ => true,
+    }
 }
 
 /// The number of significant bits of a positive DER integer.
@@ -315,5 +329,71 @@ pub(crate) mod tests {
             format!("{BEGIN}\n!!!!\n{END}").as_bytes()
         ));
         assert!(!is_acceptable_rsa_key(b""));
+    }
+
+    /// The DER of a `PrivateKeyInfo` around an `RSAPrivateKey` of version 0 with `integers` as
+    /// its eight integers, each given as the content of its INTEGER.
+    fn pkcs8_with_integers(integers: &[Vec<u8>]) -> Vec<u8> {
+        let mut key = der(0x02, &[0]);
+        for integer in integers {
+            key.extend(der(0x02, integer));
+        }
+        let rsa_key = der(0x30, &key);
+        let mut algorithm = der(
+            0x06,
+            &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+        );
+        algorithm.extend(der(0x05, &[]));
+        let mut info = der(0x02, &[0]);
+        info.extend(der(0x30, &algorithm));
+        info.extend(der(0x04, &rsa_key));
+        der(0x30, &info)
+    }
+
+    /// The contents of the eight integers of a synthetic key of 2055 bits: a modulus whose first
+    /// byte is below 0x80, so that its shortest form has no leading zero.
+    fn integers_2055() -> Vec<Vec<u8>> {
+        let content = |bits: u32, seed: u8| {
+            let integer = integer_of_bits(bits, seed);
+            super::element(&integer).unwrap().1.to_vec()
+        };
+        let mut integers = vec![content(2055, 9)];
+        integers.push(vec![0x01, 0x00, 0x01]);
+        for (index, bits) in [2048_u32, 1024, 1024, 1024, 1024, 1024]
+            .into_iter()
+            .enumerate()
+        {
+            integers.push(content(bits - 1, 9 + u8::try_from(index).unwrap()));
+        }
+        integers
+    }
+
+    /// CON-010: an INTEGER that is not in its shortest form is refused, for each of the eight
+    /// integers of the key, not only the modulus. A leading zero byte is allowed only before a
+    /// byte whose top bit is set, where it keeps the number positive.
+    #[test]
+    fn an_integer_not_in_its_shortest_form_is_refused() {
+        covers!("CON-010");
+        let integers = integers_2055();
+        let good = pem_of(&pkcs8_with_integers(&integers));
+        assert_eq!(modulus_bits(good.as_bytes()), Some(2055));
+        assert!(is_acceptable_rsa_key(good.as_bytes()));
+        for index in 0..integers.len() {
+            let mut padded = integers.clone();
+            // A zero before a byte below 0x80: the number is the same, written one byte longer.
+            assert!(padded[index][0] < 0x80, "{index}");
+            padded[index].insert(0, 0);
+            let pem = pem_of(&pkcs8_with_integers(&padded));
+            assert!(!is_acceptable_rsa_key(pem.as_bytes()), "integer {index}");
+            assert_eq!(modulus_bits(pem.as_bytes()), None, "integer {index}");
+        }
+        // A negative integer, and an empty one, are refused too.
+        for broken in [vec![0x80, 0x01], vec![]] {
+            let mut integers = integers_2055();
+            integers[1] = broken;
+            assert!(!is_acceptable_rsa_key(
+                pem_of(&pkcs8_with_integers(&integers)).as_bytes()
+            ));
+        }
     }
 }

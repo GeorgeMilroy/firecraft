@@ -12,10 +12,15 @@ use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_testkit::property::{config, json_value};
 use firecraft_testkit::signer::{RecordingSigner, SEALED_KEY_PREFIX};
 
+use firecraft_model::UtcTime;
+use firecraft_ports::fakes::FakeClock;
+
 use super::{
     KeyField, KeyFileProblem, KeyFileRefusal, MAX_KEY_FILE_BYTES, import_key_file, read_key_file,
 };
+use crate::assertion::sign_assertion;
 use crate::json::Location;
+use crate::scopes::{Access, ScopeNeed, scopes_for};
 use crate::test_support::{
     CLIENT_EMAIL, J, PROJECT_ID, key_file, key_file_json, key_file_members, pem_body, run, secret,
     shows_part_of, synthetic_pem,
@@ -44,7 +49,7 @@ fn at(line: u64, column: u64) -> Option<Location> {
 
 #[test]
 fn reads_what_a_connection_keeps_and_hands_the_key_to_the_signer() {
-    covers!("CON-010", "CON-012", "SEC-006");
+    covers!("CON-010", "CON-012");
     let (file, pem) = key_file(2048);
     let contents = read_key_file(&secret(&file)).unwrap();
     assert_eq!(contents.client_email, CLIENT_EMAIL);
@@ -83,6 +88,73 @@ fn ignores_token_uri_and_every_other_url_in_the_file() {
     // Nothing the connection keeps can hold the other host: it has no place for a URL.
     assert!(!format!("{key:?}").contains("attacker"));
     assert_eq!(crate::TOKEN_ENDPOINT, "https://oauth2.googleapis.com/token");
+}
+
+/// CON-011 end to end in the sign-in logic: a key file whose `token_uri` and other URLs name
+/// another host is imported, an assertion is signed with the key it gave, and the assertion's
+/// audience is the constant endpoint, as is the request it is sent with.
+#[test]
+fn an_assertion_from_a_key_file_naming_another_endpoint_goes_to_the_constant_one() {
+    covers!("CON-011");
+    let pem = synthetic_pem(2048, 5);
+    let mut members = key_file_members(&pem);
+    for (name, value) in &mut members {
+        if name.ends_with("_uri") || name.ends_with("_url") || *name == "universe_domain" {
+            *value = J::S("https://tokens.attacker.invalid/token");
+        }
+    }
+    let file = key_file_json(&members);
+    assert!(
+        file.contains("token_uri"),
+        "the file names a token endpoint"
+    );
+    let signer = RecordingSigner::new();
+    let key = run(import_key_file(secret(&file), &signer)).unwrap();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_798_200_000_000));
+    let scopes = scopes_for(ScopeNeed::Firestore, Access::ReadWrite);
+    let assertion = run(sign_assertion(&signer, &clock, &key, scopes)).unwrap();
+    let jwt = std::str::from_utf8(assertion.expose()).unwrap();
+    let claims = jwt.split('.').nth(1).unwrap();
+    let claims = String::from_utf8(decode_url_safe(claims)).unwrap();
+    assert!(
+        claims.contains(r#""aud":"https://oauth2.googleapis.com/token""#),
+        "{claims}"
+    );
+    assert!(!claims.contains("attacker"), "{claims}");
+    let request = assertion.token_request().unwrap();
+    assert_eq!(request.url().as_str(), crate::TOKEN_ENDPOINT);
+}
+
+/// Decodes base64url without padding, as a verifier of the assertion would.
+fn decode_url_safe(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut bits = 0_u32;
+    let mut count = 0;
+    let mut out = Vec::new();
+    for byte in text.bytes() {
+        let value = ALPHABET.iter().position(|a| *a == byte).unwrap();
+        bits = bits << 6 | u32::try_from(value).unwrap();
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push(u8::try_from((bits >> count) & 0xff).unwrap());
+        }
+    }
+    out
+}
+
+/// SEC-041: no identifier of the key file shows in the `Debug` form of what is read from it or
+/// of what a connection keeps: not the project, the account or the key's id.
+#[test]
+fn no_identifier_of_a_key_file_shows_in_debug() {
+    covers!("SEC-041");
+    let (file, _) = key_file(2048);
+    let contents = read_key_file(&secret(&file)).unwrap();
+    let key = run(import_key_file(secret(&file), &RecordingSigner::new())).unwrap();
+    let shown = format!("{contents:?} {contents:#?} {key:?} {key:#?}");
+    for identifier in [PROJECT_ID, CLIENT_EMAIL, "0123456789abcdef", "demo-project"] {
+        assert!(!shown.contains(identifier), "{identifier} in {shown}");
+    }
 }
 
 #[test]

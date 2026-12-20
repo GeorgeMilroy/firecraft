@@ -3,9 +3,11 @@
 //! [`crate::loopback_listener`].
 //!
 //! A stand-in is a handler from a [`ReceivedRequest`] (and, for the stand-ins that read one, the
-//! request's body) to an [`Answer`]. The server keeps every request it received, with the
-//! `Authorization` value reduced to its scheme and length and without the body, so that a test
-//! can assert what was sent and no token or key is ever kept (SEC-040).
+//! request's body) to an [`Answer`]. The server keeps every request it received so that a test
+//! can assert what was sent, without the body, with the value of every credential header
+//! ([`CREDENTIAL_HEADERS`]) reduced to its scheme and length, and with every query parameter's
+//! value reduced to its length, so that no token or key it was sent is kept or shown (SEC-040).
+//! The handler sees the request in that form too, and the body as it arrived.
 
 use std::fmt;
 use std::io::{Read as _, Write as _};
@@ -14,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+use firecraft_ports::http::CREDENTIAL_HEADERS;
 
 /// The largest request head and body the server reads: above any request FireCraft sends to a
 /// stand-in.
@@ -29,10 +33,12 @@ pub struct ReceivedRequest {
     /// The method, as sent.
     pub method: String,
     /// The request target: the path and the query, or an absolute URL when a client sent one, as
-    /// a client does to a proxy.
+    /// a client does to a proxy. Each query parameter keeps its name and has its value reduced
+    /// to its length ([`reduce_query`]): a value can be a key or a token.
     pub target: String,
-    /// The headers, names in lower case, in order. The value of `authorization` is reduced to
-    /// its scheme and length, such as `Bearer <40 bytes>`.
+    /// The headers, names in lower case, in order. The value of every credential header
+    /// ([`CREDENTIAL_HEADERS`]) is reduced to its scheme and length, such as `Bearer <40 bytes>`
+    /// ([`reduce_credential`]).
     pub headers: Vec<(String, String)>,
     /// The length of the body.
     pub body_len: usize,
@@ -67,13 +73,34 @@ impl fmt::Debug for ReceivedRequest {
     }
 }
 
-/// How `authorization` is kept: the scheme and the length of the rest.
+/// How a credential header is kept: the scheme and the length of the rest, or only the length
+/// when the value has no scheme (an API key).
 #[must_use]
-pub fn reduce_authorization(value: &str) -> String {
+pub fn reduce_credential(value: &str) -> String {
     match value.split_once(' ') {
         Some((scheme, rest)) => format!("{scheme} <{} bytes>", rest.len()),
         None => format!("<{} bytes>", value.len()),
     }
+}
+
+/// How a request target is kept: the path as it is, and each query parameter, separated by `&`
+/// or `;`, with its name and the length of its value, such as `/a?alt=<4 bytes>&key=<39 bytes>`.
+#[must_use]
+pub fn reduce_query(target: &str) -> String {
+    let Some((path, query)) = target.split_once('?') else {
+        return target.to_owned();
+    };
+    let mut kept = format!("{path}?");
+    for (index, parameter) in query.split(['&', ';']).enumerate() {
+        if index > 0 {
+            kept.push('&');
+        }
+        match parameter.split_once('=') {
+            Some((name, value)) => kept.push_str(&format!("{name}=<{} bytes>", value.len())),
+            None => kept.push_str(parameter),
+        }
+    }
+    kept
 }
 
 /// A recorded answer.
@@ -274,7 +301,7 @@ fn read_request(stream: &mut TcpStream) -> Option<(ReceivedRequest, Vec<u8>)> {
     let mut lines = head.split("\r\n");
     let mut first = lines.next()?.split(' ');
     let method = first.next()?.to_owned();
-    let target = first.next()?.to_owned();
+    let target = reduce_query(first.next()?);
     let mut headers = Vec::new();
     let mut length = 0_usize;
     for line in lines.filter(|line| !line.is_empty()) {
@@ -284,8 +311,8 @@ fn read_request(stream: &mut TcpStream) -> Option<(ReceivedRequest, Vec<u8>)> {
         if name == "content-length" {
             length = value.parse().ok()?;
         }
-        let kept = if name == "authorization" {
-            reduce_authorization(value)
+        let kept = if CREDENTIAL_HEADERS.contains(&name.as_str()) {
+            reduce_credential(value)
         } else {
             value.to_owned()
         };

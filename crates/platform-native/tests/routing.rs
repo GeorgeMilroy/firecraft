@@ -41,6 +41,16 @@ fn token_info(class: DestinationClass) -> HttpRequest {
     .unwrap()
 }
 
+/// The record entry of [`token_info`]: names only, no value.
+fn token_info_entry() -> EgressEntry {
+    EgressEntry {
+        method: Method::Post,
+        host: String::from("oauth2.googleapis.com"),
+        headers: vec![String::from("authorization"), String::from("content-type")],
+        query: Vec::new(),
+    }
+}
+
 /// Runs `test` of this binary again in a child process with `variables` added to its
 /// environment; true when it passed.
 fn run_in_child(test: &str, variables: &[(&str, String)]) -> bool {
@@ -75,13 +85,7 @@ async fn a_routed_request_reaches_its_stand_in_with_the_host_it_named() {
     assert_eq!(received[0].target, "/tokeninfo");
     assert_eq!(received[0].header("host"), Some("oauth2.googleapis.com"));
     // The record names the host as the caller named it, never the stand-in's address.
-    assert_eq!(
-        record.entries(),
-        [EgressEntry {
-            method: Method::Post,
-            host: String::from("oauth2.googleapis.com"),
-        }]
-    );
+    assert_eq!(record.entries(), [token_info_entry()]);
     assert_eq!(client.egress_record().entries().len(), 1);
     assert_only_allowed_hosts(&EgressPolicy::fixed(), &record.entries());
     // The stand-in's address is an IP literal: nothing was looked up.
@@ -164,13 +168,7 @@ async fn the_routing_variable_routes_a_process_and_writes_its_record() {
     };
     assert!(run_in_child(NAME, &[(ROUTING_VARIABLE, routing.to_json())]));
     let entries = read_record(&path).unwrap();
-    assert_eq!(
-        entries,
-        [EgressEntry {
-            method: Method::Post,
-            host: String::from("oauth2.googleapis.com"),
-        }]
-    );
+    assert_eq!(entries, [token_info_entry()]);
     assert_only_allowed_hosts(&EgressPolicy::fixed(), &entries);
     assert_eq!(standin.received().len(), 1);
 }
@@ -202,6 +200,74 @@ fn the_record_check_fails_on_a_host_outside_the_list() {
         &[EgressEntry {
             method: Method::Get,
             host: String::from("evil.example"),
+            headers: Vec::new(),
+            query: Vec::new(),
         }],
     );
+}
+
+/// A request to a host that has no route goes where it names, and is in the record all the same:
+/// it is the only kind of request that can leave the machine, and the one the checks of QA-046
+/// and SEC-090 exist to see. The host here is loopback, so that nothing leaves this machine.
+#[tokio::test]
+async fn a_request_without_a_route_is_recorded_too() {
+    covers!("QA-057", "QA-046", "SEC-090");
+    let standin = OAuth::start().unwrap();
+    // The table routes the Google host only; the request names the stand-in's loopback address.
+    let (client, record) =
+        NativeHttpClient::routed(EgressPolicy::fixed(), standin.routing().unwrap()).unwrap();
+    let address = standin
+        .routing()
+        .unwrap()
+        .address_for("oauth2.googleapis.com")
+        .unwrap();
+    let url = format!("http://127.0.0.1:{}/tokeninfo?alt=json", address.port());
+    let request = HttpRequest::new(
+        DestinationClass::Emulator,
+        Method::Post,
+        Url::parse(&url).unwrap(),
+    )
+    .unwrap()
+    .with_header("authorization", "Bearer synthetic-access")
+    .unwrap();
+    let response = client.send(request).await.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(standin.received().len(), 1);
+    assert_eq!(
+        record.entries(),
+        [EgressEntry {
+            method: Method::Post,
+            host: String::from("127.0.0.1"),
+            headers: vec![String::from("authorization")],
+            query: vec![String::from("alt")],
+        }]
+    );
+}
+
+/// A record file that cannot be written fails the request before it is sent: a test that read
+/// an incomplete record would pass for the wrong reason (QA-057).
+#[tokio::test]
+async fn a_record_that_cannot_be_written_fails_the_request() {
+    covers!("QA-057", "SEC-090");
+    const NAME: &str = "a_record_that_cannot_be_written_fails_the_request";
+    if in_child(NAME) {
+        let client = NativeHttpClient::new(EgressPolicy::fixed()).unwrap();
+        let error = client
+            .send(token_info(DestinationClass::RealProject))
+            .await
+            .unwrap_err();
+        assert_eq!(error.category(), Category::Internal);
+        assert_eq!(error.code().as_str(), "testkit.record_unwritable");
+        assert!(client.egress_record().entries().is_empty());
+        return;
+    }
+    let standin = OAuth::start().unwrap();
+    let directory = TempDir::new("routing").unwrap();
+    // A directory where the record file should be: it cannot be opened for appending.
+    let routing = TestRouting {
+        routes: standin.routing().unwrap(),
+        record_path: Some(directory.path().to_str().unwrap().to_owned()),
+    };
+    assert!(run_in_child(NAME, &[(ROUTING_VARIABLE, routing.to_json())]));
+    assert!(standin.received().is_empty(), "the request was not sent");
 }

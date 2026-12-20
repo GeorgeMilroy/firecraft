@@ -110,17 +110,86 @@ impl CredentialPrincipal {
     }
 }
 
-/// Whether replacing a connection's credential `old` with `new` must name both principals and ask
-/// for confirmation (CON-101): when both are known and differ. The check does not apply when
-/// either is a pasted token (CON-029), and cannot when a principal is unknown.
+/// What replacing a connection's credential asks of the user (CON-101).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum ReplacementConfirmation {
+    /// Nothing: both principals are known and the same, or a pasted token follows a pasted token
+    /// (the next token of CON-028 is not a replacement).
+    NotNeeded,
+    /// Both principals are known and differ: name both and ask.
+    BothNamed {
+        /// The principal the connection had.
+        old: String,
+        /// The principal of the new credential.
+        new: String,
+    },
+    /// Only the old principal is known: name it, say that the new one is not known, and ask.
+    OldNamedNewUnknown {
+        /// The principal the connection had.
+        old: String,
+    },
+    /// Only the new principal is known: name it, say that the old one is not known, and ask.
+    NewNamedOldUnknown {
+        /// The principal of the new credential.
+        new: String,
+    },
+    /// Neither principal is known: say so, and ask. The row names no case for this; asking is
+    /// the stricter reading, since the two may be different accounts.
+    NeitherKnown,
+}
+
+impl ReplacementConfirmation {
+    /// Whether the user is asked to confirm.
+    #[must_use]
+    pub const fn asks(&self) -> bool {
+        !matches!(self, Self::NotNeeded)
+    }
+}
+
+/// Addresses are identifiers, kept out of anything that may reach a log (SEC-041).
+impl std::fmt::Debug for ReplacementConfirmation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NotNeeded => "NotNeeded",
+            Self::BothNamed { .. } => "BothNamed(<identifiers>)",
+            Self::OldNamedNewUnknown { .. } => "OldNamedNewUnknown(<identifier>)",
+            Self::NewNamedOldUnknown { .. } => "NewNamedOldUnknown(<identifier>)",
+            Self::NeitherKnown => "NeitherKnown",
+        })
+    }
+}
+
+/// What replacing a connection's credential `old` with `new` asks of the user (CON-101): when
+/// the principals are both known and differ, name both and ask; when only one is known, name it,
+/// say the other is not known, and ask. A pasted token's principal is not known, whatever its
+/// label says (CON-029), and the next token pasted for a pasted-token connection asks nothing.
 #[must_use]
-pub fn replacement_needs_confirmation(
+pub fn replacement_confirmation(
     old: &CredentialPrincipal,
     new: &CredentialPrincipal,
-) -> bool {
+) -> ReplacementConfirmation {
+    if matches!(
+        (old, new),
+        (
+            CredentialPrincipal::Pasted { .. },
+            CredentialPrincipal::Pasted { .. }
+        )
+    ) {
+        return ReplacementConfirmation::NotNeeded;
+    }
     match (old.address(), new.address()) {
-        (Some(old), Some(new)) => !same_address(old, new),
-        _ => false,
+        (Some(old), Some(new)) if same_address(old, new) => ReplacementConfirmation::NotNeeded,
+        (Some(old), Some(new)) => ReplacementConfirmation::BothNamed {
+            old: old.to_owned(),
+            new: new.to_owned(),
+        },
+        (Some(old), None) => ReplacementConfirmation::OldNamedNewUnknown {
+            old: old.to_owned(),
+        },
+        (None, Some(new)) => ReplacementConfirmation::NewNamedOldUnknown {
+            new: new.to_owned(),
+        },
+        (None, None) => ReplacementConfirmation::NeitherKnown,
     }
 }
 

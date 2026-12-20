@@ -7,12 +7,17 @@
 //!
 //! The rules, each with its row:
 //!
-//! - A token is used only before its deadline, never after (CON-050).
+//! - A token is used only before its deadline, never after, and never longer than
+//!   [`MAX_TOKEN_LIFETIME`] after it arrived, whatever lifetime the answer named (CON-050).
 //! - It is renewed five minutes before its deadline ([`RENEW_MARGIN`]), in the background while
 //!   it is still used. A renewal that returns a token with less than the margin left is used
 //!   until it expires or is refused, without renewing it at once again (CON-050).
 //! - While a renewal runs, every request that has no usable token waits for it: one renewal is
 //!   performed and shared (CON-051).
+//! - After a renewal fails for a reason other than the credential being refused, no renewal
+//!   starts for [`FAILED_RENEWAL_PAUSE`]: a request that needs the token in that time gets the
+//!   same error (CON-051). The user ends the pause by asking for a renewal with a retry action
+//!   or the connection test ([`TokenSlot::renewal_requested`]), or by [`TokenSlot::reset`].
 //! - A request rejected as unauthenticated renews the token and retries once; a second rejection
 //!   is an `Auth` error (CON-052). A rejection of a token that has already been replaced only
 //!   retries with the new one. Against a loop, a renewal forced by a rejection happens at most
@@ -26,9 +31,14 @@
 //! - A pasted token is never renewed: it is used until a request is rejected, and then the
 //!   connection needs attention and asks for a new token (CON-027, CON-028).
 //! - Removing a connection discards its tokens at once (CON-054): [`TokenCache::remove_connection`].
+//!   Tickets and generations are numbered by one counter that the cache owns and every slot of
+//!   it shares, so a slot made again for the same connection never repeats an earlier ticket, and
+//!   the result of a renewal started before the removal is never taken.
 
 use std::collections::HashMap;
 use std::hash::Hash;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, MonotonicTime, error_code};
@@ -47,6 +57,14 @@ pub const GCLOUD_INTERVAL: Duration = Duration::from_secs(60);
 /// loop (CON-052).
 pub const FORCED_RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long after a failed renewal no other starts, unless the user asks for one (CON-051).
+pub const FAILED_RENEWAL_PAUSE: Duration = Duration::from_secs(10);
+
+/// The longest a token is treated as usable after it arrived, whatever lifetime an answer names
+/// (CON-050). Every lifetime read from an answer is cut to it, and the cache cuts every deadline
+/// it is given to it again.
+pub const MAX_TOKEN_LIFETIME: Duration = Duration::from_secs(12 * 60 * 60);
+
 /// How a slot's token is renewed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Renewal {
@@ -58,7 +76,8 @@ pub enum Renewal {
     Never,
 }
 
-/// Which token a request used: tokens are numbered in the order the slot received them.
+/// Which token a request used: tokens are numbered in the order they were received, by the
+/// counter of the cache the slot belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Generation(u64);
 
@@ -129,16 +148,28 @@ impl Held {
     }
 }
 
+/// The numbers of tickets and generations: one counter, shared by every slot of a cache, so that
+/// no number is ever given twice in it, not even to a slot that was removed and made again.
+#[derive(Clone, Default)]
+struct Counter(Arc<AtomicU64>);
+
+impl Counter {
+    fn next(&self) -> u64 {
+        self.0.fetch_add(1, Ordering::SeqCst).saturating_add(1)
+    }
+}
+
 /// The token of one connection and scope set, and what the slot knows about renewing it.
 pub struct TokenSlot {
     renewal: Renewal,
     held: Option<Held>,
-    next_generation: u64,
     /// The renewal running, if one is.
     renewing: Option<Ticket>,
-    next_ticket: u64,
+    counter: Counter,
     attention: Option<Error>,
     last_failure: Option<Error>,
+    /// When `last_failure` happened: no renewal starts within [`FAILED_RENEWAL_PAUSE`] of it.
+    last_failed_at: Option<MonotonicTime>,
     last_gcloud_run: Option<MonotonicTime>,
     last_forced: Option<MonotonicTime>,
 }
@@ -177,17 +208,22 @@ fn within(since: Option<MonotonicTime>, interval: Duration, now: MonotonicTime) 
 }
 
 impl TokenSlot {
-    /// An empty slot whose tokens are renewed by `renewal`.
+    /// An empty slot whose tokens are renewed by `renewal`, numbering its tickets and generations
+    /// by a counter of its own. A slot of a [`TokenCache`] shares the cache's counter instead.
     #[must_use]
-    pub const fn new(renewal: Renewal) -> Self {
+    pub fn new(renewal: Renewal) -> Self {
+        Self::counted(renewal, Counter::default())
+    }
+
+    fn counted(renewal: Renewal, counter: Counter) -> Self {
         Self {
             renewal,
             held: None,
-            next_generation: 1,
             renewing: None,
-            next_ticket: 1,
+            counter,
             attention: None,
             last_failure: None,
+            last_failed_at: None,
             last_gcloud_run: None,
             last_forced: None,
         }
@@ -228,9 +264,22 @@ impl TokenSlot {
         }
     }
 
+    /// The error of the last failed renewal, while it still stands: within
+    /// [`FAILED_RENEWAL_PAUSE`] of it (CON-051).
+    fn paused(&self, now: MonotonicTime) -> Option<&Error> {
+        self.last_failure
+            .as_ref()
+            .filter(|_| within(self.last_failed_at, FAILED_RENEWAL_PAUSE, now))
+    }
+
+    fn fail_renewal(&mut self, now: MonotonicTime, error: Error) -> Decision {
+        self.last_failure = Some(error.clone());
+        self.last_failed_at = Some(now);
+        Decision::Fail(error)
+    }
+
     fn start(&mut self, now: MonotonicTime, forced: bool) -> Ticket {
-        let ticket = Ticket(self.next_ticket);
-        self.next_ticket = self.next_ticket.saturating_add(1);
+        let ticket = Ticket(self.counter.next());
         self.renewing = Some(ticket);
         if self.renewal == Renewal::Gcloud {
             self.last_gcloud_run = Some(now);
@@ -260,7 +309,7 @@ impl TokenSlot {
         }
         if let Some(held) = self.held.as_ref().filter(|held| held.usable(now)) {
             let generation = held.generation;
-            if held.due(now) && self.may_start(now, false) {
+            if held.due(now) && self.paused(now).is_none() && self.may_start(now, false) {
                 let ticket = self.start(now, false);
                 return Decision::UseAndRenew(generation, ticket);
             }
@@ -270,6 +319,10 @@ impl TokenSlot {
         self.held = None;
         if self.renewal == Renewal::Never {
             return Decision::Fail(paste_needed());
+        }
+        if let Some(error) = self.paused(now) {
+            // A renewal failed less than ten seconds ago: its error stands (CON-051).
+            return Decision::Fail(error.clone());
         }
         if !self.may_start(now, false) {
             // `gcloud` ran less than a minute ago: its failure stands until the minute is over.
@@ -326,7 +379,37 @@ impl TokenSlot {
             // The token a rejection just brought was rejected too.
             return Decision::Fail(rejected_twice());
         }
+        if let Some(error) = self.paused(now) {
+            // A renewal failed less than ten seconds ago: a rejection does not start another
+            // (CON-051).
+            return Decision::Fail(error.clone());
+        }
         Decision::Renew(self.start(now, true))
+    }
+
+    /// The user asked for a renewal at `now`, with a retry action or the connection test
+    /// (CON-051). It enters the state machine as a rejection does: the pause after a failed
+    /// renewal and the "needs attention" state no longer hold, and a renewal starts unless one is
+    /// running. The token held is kept and used meanwhile. `gcloud` still runs at most once a
+    /// minute (CON-050): within that minute the answer is to ask again at the time given.
+    pub fn renewal_requested(&mut self, now: MonotonicTime) -> Decision {
+        self.attention = None;
+        self.last_failure = None;
+        self.last_failed_at = None;
+        if self.renewal == Renewal::Never {
+            // A pasted token is never renewed: the user supplies the next one (CON-028).
+            return Decision::Fail(paste_needed());
+        }
+        if self.renewing.is_some() {
+            return Decision::Wait;
+        }
+        if !self.may_start(now, false) {
+            let after = self
+                .last_gcloud_run
+                .map_or(now, |at| at.saturating_add(GCLOUD_INTERVAL));
+            return Decision::WaitUntil(after);
+        }
+        Decision::Renew(self.start(now, false))
     }
 
     /// The renewal of `ticket` ended at `now` with `result`. The answer is for the requests
@@ -349,21 +432,22 @@ impl TokenSlot {
         match result {
             Ok(renewed) if renewed.deadline <= now => {
                 // A token already expired would have the waiting requests renew again at once.
-                let error = expired_on_arrival();
-                self.last_failure = Some(error.clone());
-                Decision::Fail(error)
+                self.fail_renewal(now, expired_on_arrival())
             }
             Ok(renewed) => {
-                let generation = Generation(self.next_generation);
-                self.next_generation = self.next_generation.saturating_add(1);
-                let short = now.saturating_add(RENEW_MARGIN) >= renewed.deadline;
+                let generation = Generation(self.counter.next());
+                // CON-050: never longer than twelve hours after it arrived, whatever the answer
+                // said.
+                let deadline = renewed.deadline.min(now.saturating_add(MAX_TOKEN_LIFETIME));
+                let short = now.saturating_add(RENEW_MARGIN) >= deadline;
                 self.held = Some(Held {
                     token: renewed.token,
                     generation,
-                    deadline: Some(renewed.deadline),
+                    deadline: Some(deadline),
                     short,
                 });
                 self.last_failure = None;
+                self.last_failed_at = None;
                 Decision::Use(generation)
             }
             Err(RenewalFailure::NeedsAttention(error)) => {
@@ -371,10 +455,7 @@ impl TokenSlot {
                 self.attention = Some(error.clone());
                 Decision::Fail(error)
             }
-            Err(RenewalFailure::Other(error)) => {
-                self.last_failure = Some(error.clone());
-                Decision::Fail(error)
-            }
+            Err(RenewalFailure::Other(error)) => self.fail_renewal(now, error),
         }
     }
 
@@ -384,8 +465,7 @@ impl TokenSlot {
         if self.renewal != Renewal::Never {
             return None;
         }
-        let generation = Generation(self.next_generation);
-        self.next_generation = self.next_generation.saturating_add(1);
+        let generation = Generation(self.counter.next());
         self.held = Some(Held {
             token,
             generation,
@@ -403,14 +483,17 @@ impl TokenSlot {
         self.held = None;
         self.attention = None;
         self.last_failure = None;
+        self.last_failed_at = None;
         self.renewing = None;
         self.last_forced = None;
     }
 }
 
-/// Every slot, per connection and scope set (CON-050).
+/// Every slot, per connection and scope set (CON-050), and the one counter that numbers the
+/// tickets and generations of all of them (CON-054).
 pub struct TokenCache<C> {
     slots: HashMap<(C, ScopeSet), TokenSlot>,
+    counter: Counter,
 }
 
 impl<C> std::fmt::Debug for TokenCache<C> {
@@ -425,6 +508,7 @@ impl<C> Default for TokenCache<C> {
     fn default() -> Self {
         Self {
             slots: HashMap::new(),
+            counter: Counter::default(),
         }
     }
 }
@@ -438,9 +522,10 @@ impl<C: Clone + Eq + Hash> TokenCache<C> {
 
     /// The slot of `connection` and `scopes`, created empty with `renewal` if there is none.
     pub fn slot(&mut self, connection: &C, scopes: ScopeSet, renewal: Renewal) -> &mut TokenSlot {
+        let counter = &self.counter;
         self.slots
             .entry((connection.clone(), scopes))
-            .or_insert_with(|| TokenSlot::new(renewal))
+            .or_insert_with(|| TokenSlot::counted(renewal, counter.clone()))
     }
 
     /// The slot of `connection` and `scopes`, if there is one.

@@ -1,7 +1,8 @@
 //! An access token, as sign-in holds it: in memory only, in a buffer that erases itself, and
 //! never in a form that can be printed (SEC-005, CON-027).
 
-use firecraft_model::SecretBytes;
+use firecraft_model::{Error, SecretBytes};
+use firecraft_ports::HttpRequest;
 
 /// The longest access token accepted from any source, in bytes. Google's are a few hundred bytes
 /// long; the limit only bounds what a hostile answer or a careless paste can make FireCraft hold
@@ -39,6 +40,17 @@ impl AccessToken {
         value.extend_from_slice(SCHEME);
         value.extend_from_slice(self.0.expose());
         SecretBytes::new(value)
+    }
+
+    /// `request` with this token in its `Authorization` header, handed over as a secret so that
+    /// the request holds it in memory that erases itself (SEC-005, SEC-024).
+    ///
+    /// # Errors
+    ///
+    /// The request's own, such as `http.header_repeated` for a request that already has an
+    /// `Authorization` header.
+    pub fn authorize(&self, request: HttpRequest) -> Result<HttpRequest, Error> {
+        request.with_secret_header("authorization", self.authorization_value())
     }
 }
 
@@ -106,5 +118,27 @@ mod tests {
             held.authorization_value().expose(),
             format!("Bearer {secret}").as_bytes()
         );
+    }
+
+    /// The token goes into a request only as a secret header value, and a second token cannot
+    /// be added beside it.
+    #[test]
+    fn a_request_gets_the_token_as_a_secret_header() {
+        covers!("SEC-024", "SEC-005");
+        use firecraft_ports::{DestinationClass, HttpRequest, Method, Url};
+        let held = token("tok-42").unwrap();
+        let request = HttpRequest::new(
+            DestinationClass::RealProject,
+            Method::Get,
+            Url::parse("https://firestore.googleapis.com/v1/x").unwrap(),
+        )
+        .unwrap();
+        let request = held.authorize(request).unwrap();
+        assert_eq!(request.headers()[0].name(), "authorization");
+        assert_eq!(request.headers()[0].value(), b"Bearer tok-42");
+        assert!(request.headers()[0].is_credential());
+        assert!(!format!("{request:?}").contains("tok-42"));
+        let error = held.authorize(request).unwrap_err();
+        assert_eq!(error.code().as_str(), "http.header_repeated");
     }
 }

@@ -14,6 +14,9 @@
 //! is refused, because two `private_key` or `token_uri` members would leave it open which one
 //! counts.
 
+use std::collections::HashMap;
+use std::hash::{BuildHasher as _, RandomState};
+
 use firecraft_model::SecretBytes;
 
 /// What a document may not exceed.
@@ -198,6 +201,41 @@ pub(crate) fn read(input: &[u8], limits: Limits) -> Result<Node, ReadError> {
     })
 }
 
+/// The names of an object's members, found by a hash of each name, so that checking a name for a
+/// second use takes the same time however many members came before it (the check is not
+/// quadratic in the size of the object). Equal hashes are confirmed by comparing the names.
+#[derive(Default)]
+struct NameIndex {
+    by_hash: HashMap<u64, Vec<usize>>,
+    hasher: RandomState,
+}
+
+impl NameIndex {
+    /// Whether `name` is the name of one of `members`; if not, it is noted as the name of the
+    /// member that will be pushed next.
+    fn seen_before(&mut self, members: &[Member], name: &[u8]) -> bool {
+        let hash = self.hasher.hash_one(name);
+        let positions = self.by_hash.entry(hash).or_default();
+        if positions.iter().any(|at| {
+            members
+                .get(*at)
+                .is_some_and(|member| same_name(member.name.bytes(), name))
+        }) {
+            return true;
+        }
+        positions.push(members.len());
+        false
+    }
+}
+
+/// Whether two member names are equal: the one comparison of whole names the reader makes,
+/// counted in the tests to show that the check of a name does not grow with the members before it.
+fn same_name(a: &[u8], b: &[u8]) -> bool {
+    #[cfg(test)]
+    tests::NAME_COMPARISONS.with(|count| count.set(count.get().saturating_add(1)));
+    a == b
+}
+
 /// A failure at a byte offset, turned into a [`Location`] once, at the end.
 enum Failure {
     TooDeep(usize),
@@ -277,6 +315,7 @@ impl Parser<'_> {
     fn object(&mut self, depth: usize) -> Result<Value, Failure> {
         self.open(depth)?;
         let mut members: Vec<Member> = Vec::new();
+        let mut names = NameIndex::default();
         if self.peek() == Some(b'}') {
             self.bump();
             return Ok(Value::Object(members));
@@ -287,10 +326,7 @@ impl Parser<'_> {
             }
             let name_at = self.pos;
             let name = self.string()?;
-            if members
-                .iter()
-                .any(|member| member.name.bytes() == name.bytes())
-            {
+            if names.seen_before(&members, name.bytes()) {
                 return Err(Failure::Syntax(name_at));
             }
             self.skip_space();
@@ -505,8 +541,56 @@ pub(crate) fn write_string(out: &mut Vec<u8>, text: &str) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::{Limits, Location, ReadError, Value, read, write_string};
     use firecraft_testkit::covers;
+
+    thread_local! {
+        /// How many whole member names the reader compared on this thread.
+        pub(super) static NAME_COMPARISONS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// An object of `count` distinct member names, each a number in hexadecimal.
+    fn object_of_distinct_names(count: u32) -> String {
+        let mut text = String::from("{");
+        for index in 0..count {
+            if index > 0 {
+                text.push(',');
+            }
+            text.push_str(&format!("\"{index:x}\":0"));
+        }
+        text.push('}');
+        text
+    }
+
+    /// The check for a name used twice compares a name only with members whose name has the
+    /// same hash, not with every member before it: an object of thousands of distinct names makes
+    /// next to no comparison, where checking against every earlier member would make millions.
+    #[test]
+    fn checking_for_a_repeated_name_does_not_grow_with_the_object() {
+        covers!("SEC-061");
+        let limits = Limits {
+            max_bytes: 64 * 1024,
+            max_depth: 4,
+        };
+        let text = object_of_distinct_names(6000);
+        assert!(text.len() <= limits.max_bytes);
+        NAME_COMPARISONS.with(|count| count.set(0));
+        assert!(read(text.as_bytes(), limits).is_ok());
+        let made = NAME_COMPARISONS.with(Cell::get);
+        assert!(made < 100, "{made} comparisons for 6000 distinct names");
+        // A repeated name is still found, wherever it is, in nested objects too.
+        let repeated = format!("{}, \"10\":1}}", text.trim_end_matches('}'));
+        assert!(matches!(
+            read(repeated.as_bytes(), limits).map(|_| ()),
+            Err(ReadError::NotJson(_))
+        ));
+        assert!(read(br#"{"a":{"a":1},"b":{"a":2}}"#, limits).is_ok());
+        assert!(read(br#"{"a":{"b":1,"b":2}}"#, limits).is_err());
+        // A name and its escaped spelling are the same name once decoded.
+        assert!(read(br#"{"a":1,"\u0061":2}"#, limits).is_err());
+    }
 
     const LIMITS: Limits = Limits {
         max_bytes: 1024,

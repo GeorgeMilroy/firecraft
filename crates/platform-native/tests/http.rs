@@ -261,7 +261,7 @@ async fn a_redirect_is_returned_not_followed_and_credentials_do_not_cross_hosts(
         "http://127.0.0.1:{}/start",
         origin.address.port()
     )));
-    let response = client.send(first.clone()).await.unwrap();
+    let response = client.send(first.duplicate()).await.unwrap();
     assert_eq!(response.status, 302);
     assert!(response.is_redirect());
     assert!(origin.requests.recv().await.is_some());
@@ -300,7 +300,7 @@ async fn a_redirect_outside_the_list_is_refused() {
         let mut origin = serve(redirect_to(location)).await;
         let client = client();
         let first = with_token(get(&format!("http://127.0.0.1:{}/", origin.address.port())));
-        let response = client.send(first.clone()).await.unwrap();
+        let response = client.send(first.duplicate()).await.unwrap();
         assert!(origin.requests.recv().await.is_some());
         let refused = EgressPolicy::fixed().redirect(
             first.url(),
@@ -327,7 +327,7 @@ async fn caller_headers_cannot_override_identification_or_routing() {
         "Forwarded",
         "X-Forwarded-For",
     ] {
-        let error = request.clone().with_header(name, "x").unwrap_err();
+        let error = request.duplicate().with_header(name, "x").unwrap_err();
         assert_eq!(error.code().as_str(), "http.header_reserved", "{name}");
     }
 }
@@ -343,7 +343,7 @@ async fn only_the_callers_single_headers_and_the_adapters_reach_the_wire() {
     let request = with_token(get(&url));
     assert_eq!(
         request
-            .clone()
+            .duplicate()
             .with_header("authorization", "Bearer second")
             .unwrap_err()
             .code()
@@ -351,7 +351,10 @@ async fn only_the_callers_single_headers_and_the_adapters_reach_the_wire() {
         "http.header_repeated"
     );
     for name in ["referer", "cookie"] {
-        assert!(request.clone().with_header(name, "x").is_err(), "{name}");
+        assert!(
+            request.duplicate().with_header(name, "x").is_err(),
+            "{name}"
+        );
     }
     let request = request
         .with_header("x-goog-user-project", "billing")
@@ -575,7 +578,7 @@ async fn a_cross_origin_307_never_carries_the_body_or_a_secret_header() {
             )
             .into_bytes(),
         );
-        let response = client.send(first.clone()).await.unwrap();
+        let response = client.send(first.duplicate()).await.unwrap();
         assert_eq!(response.status, status);
         let seen = origin.requests.recv().await.unwrap();
         assert!(seen.contains(&refresh), "the origin itself gets the body");
@@ -623,7 +626,7 @@ async fn a_cross_origin_get_arrives_with_the_harmless_headers_only() {
         .unwrap()
         .with_header("range", "bytes=0-9")
         .unwrap();
-    let response = client.send(first.clone()).await.unwrap();
+    let response = client.send(first.duplicate()).await.unwrap();
     assert!(origin.requests.recv().await.is_some());
     let redirect = EgressPolicy::fixed()
         .redirect(first.url(), response.status, response.location().unwrap())
@@ -653,7 +656,7 @@ async fn a_loopback_server_cannot_redirect_to_a_google_host() {
             "http://127.0.0.1:{}/v1/x",
             origin.address.port()
         )));
-        let response = client.send(first.clone()).await.unwrap();
+        let response = client.send(first.duplicate()).await.unwrap();
         assert!(origin.requests.recv().await.is_some());
         let decision = EgressPolicy::fixed().redirect(
             first.url(),

@@ -13,11 +13,13 @@
 //! - [`ProxyRecorder`]: a server that records whatever reaches it, to show that no request goes
 //!   through a proxy (SEC-028).
 //!
-//! Every stand-in records the requests it received, without their bodies and with the
-//! `Authorization` value reduced to its scheme and length ([`server::ReceivedRequest`]).
+//! Every stand-in records the requests it received, without their bodies, with every credential
+//! header reduced to its scheme and length and every query value to its length
+//! ([`server::ReceivedRequest`]).
 //!
 //! The egress record of a test build is checked with [`assert_only_allowed_hosts`] (QA-046,
-//! SEC-090), and a record file written by a CLI or app process is read with [`read_record`].
+//! SEC-090) and with [`assert_only_allowed_names`] (SEC-090), and a record file written by a CLI
+//! or app process is read with [`read_record`].
 
 pub mod apis;
 pub mod gcloud;
@@ -28,10 +30,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use firecraft_ports::EgressPolicy;
-use firecraft_ports::routing::hosts_outside_allow_list;
 pub use firecraft_ports::routing::{
     EgressEntry, EgressRecord, ROUTING_VARIABLE, RoutingTable, TestRouting,
 };
+use firecraft_ports::routing::{hosts_outside_allow_list, names_outside_lists};
 
 use server::{Answer, ReceivedRequest, Server};
 
@@ -82,6 +84,39 @@ pub fn assert_only_allowed_hosts(policy: &EgressPolicy, entries: &[EgressEntry])
     let outside = hosts_outside_allow_list(policy, entries);
     if !outside.is_empty() {
         panic!("requests left for hosts outside the allow list (QA-046): {outside:?}");
+    }
+}
+
+/// The header names FireCraft's requests may carry (SEC-090). A name is added here only together
+/// with the requirement that needs it, named beside it.
+pub const ALLOWED_HEADER_NAMES: &[&str] = &[
+    // SEC-024, CON-011, CON-021: the access token, and only there.
+    "authorization",
+    // CON-011 and CON-021: the form content type of the token and token-information requests.
+    "content-type",
+    // CON-023: the project a user credential's requests are billed to.
+    "x-goog-user-project",
+];
+
+/// The query parameter names FireCraft's requests may carry (SEC-090). No request of M1 has a
+/// query yet; a name is added here only together with the requirement that needs it.
+pub const ALLOWED_QUERY_NAMES: &[&str] = &[];
+
+/// SEC-090: fails the test when any entry of `entries` carries a header or a query parameter
+/// whose name is not in [`ALLOWED_HEADER_NAMES`] or [`ALLOWED_QUERY_NAMES`], listing every such
+/// name.
+///
+/// # Panics
+///
+/// When a request carried a name that is not listed: that is the test failing.
+#[expect(
+    clippy::panic,
+    reason = "the check is a test assertion; a panic is how a test fails"
+)]
+pub fn assert_only_allowed_names(entries: &[EgressEntry]) {
+    let outside = names_outside_lists(entries, ALLOWED_HEADER_NAMES, ALLOWED_QUERY_NAMES);
+    if !outside.is_empty() {
+        panic!("requests carried names outside the lists of SEC-090: {outside:?}");
     }
 }
 

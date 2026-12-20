@@ -6,8 +6,9 @@ use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 
 use super::{
-    Account, CredentialKind, Expiry, MAX_TOKEN_INFO_BYTES, Principal, TokenCheck, TokenInfo,
-    UNLEARNED_LIFETIME, check_token, is_service_account, read_token_info, sends_user_project,
+    Account, CredentialKind, Expiry, MAX_TOKEN_INFO_BYTES, Principal, TOKEN_INFO_CONTENT_TYPE,
+    TOKEN_INFO_ENDPOINT, TokenCheck, TokenInfo, UNLEARNED_LIFETIME, check_token,
+    is_service_account, read_token_info, sends_user_project, token_info_request,
 };
 
 const USER: &str = "someone@example.com";
@@ -24,7 +25,7 @@ fn known(address: &str) -> Account {
 
 #[test]
 fn reads_the_seconds_left_and_the_account() {
-    covers!("CON-020", "CON-021");
+    covers!("CON-021");
     // The members Google's library reads (KC-352) and the documented sample holds (KC-287).
     let body = format!(
         r#"{{"azp": "x", "aud": "x", "sub": "1", "scope": "openid", "exp": "1798203599", "expires_in": "3599", "email": "{USER}", "email_verified": "true"}}"#
@@ -200,6 +201,89 @@ fn addresses_never_show_in_debug() {
     );
     assert!(!shown.contains("example.com"), "{shown}");
     assert!(!shown.contains("someone"), "{shown}");
+    // Every form, one by one: what each variant shows.
+    for (value, expected) in [
+        (format!("{:?}", Account::Unknown), "Unknown"),
+        (format!("{:?}", known(USER)), "Known(<identifier>)"),
+        (format!("{:?}", Principal::Unknown), "Unknown"),
+        (
+            format!("{:?}", Principal::Known(USER.to_owned())),
+            "Known(<identifier>)",
+        ),
+        (format!("{:?}", TokenCheck::Use), "Use"),
+        (
+            format!("{:?}", TokenCheck::UseAndOfferPrincipal(USER.to_owned())),
+            "UseAndOfferPrincipal(<identifier>)",
+        ),
+        (
+            format!("{:?}", TokenCheck::AccountNotConfirmed),
+            "AccountNotConfirmed",
+        ),
+        (
+            format!(
+                "{:?}",
+                TokenCheck::AccountMismatch {
+                    principal: USER.to_owned(),
+                    account: OTHER.to_owned()
+                }
+            ),
+            "AccountMismatch(<identifiers>)",
+        ),
+    ] {
+        assert_eq!(value, expected);
+    }
+}
+
+/// CON-050: a lifetime the token-information answer names is never more than twelve hours, and
+/// a deadline is never pushed out of reach.
+#[test]
+fn a_learned_lifetime_above_twelve_hours_is_cut_to_twelve() {
+    covers!("CON-050");
+    for expires_in in ["43201", "\"86400\"", "18446744073709551615"] {
+        let body = format!(r#"{{"expires_in": {expires_in}, "email": "{USER}"}}"#);
+        assert_eq!(
+            info(&body).expiry,
+            Expiry::Learned(Duration::from_secs(12 * 3600)),
+            "{expires_in}"
+        );
+    }
+    let answered = MonotonicTime::from_nanos(5_000_000_000);
+    let deadline = info(r#"{"expires_in": 18446744073709551615}"#)
+        .expiry
+        .deadline(answered, answered);
+    assert_eq!(
+        deadline,
+        answered.saturating_add(Duration::from_secs(43_200))
+    );
+}
+
+/// CON-021, SEC-024, SEC-005: the token-information request carries the token in the
+/// `Authorization` header only, given to the request as a secret, and no body.
+#[test]
+fn the_token_information_request_carries_the_token_in_its_header_only() {
+    covers!("CON-021", "SEC-024", "SEC-005");
+    let token = crate::token::AccessToken::from_secret(firecraft_model::SecretBytes::new(
+        b"synthetic-tok".to_vec(),
+    ))
+    .unwrap();
+    let request = token_info_request(&token).unwrap();
+    assert_eq!(request.method(), firecraft_ports::Method::Post);
+    assert_eq!(request.url().as_str(), TOKEN_INFO_ENDPOINT);
+    assert_eq!(request.url().query(), None);
+    assert!(request.body().is_empty());
+    let headers: Vec<(&str, &[u8])> = request
+        .headers()
+        .iter()
+        .map(|header| (header.name(), header.value()))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            ("content-type", TOKEN_INFO_CONTENT_TYPE.as_bytes()),
+            ("authorization", &b"Bearer synthetic-tok"[..]),
+        ]
+    );
+    assert!(!format!("{request:?}").contains("synthetic-tok"));
 }
 
 proptest! {

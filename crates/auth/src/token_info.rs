@@ -17,8 +17,10 @@
 
 use std::time::Duration;
 
-use firecraft_model::MonotonicTime;
+use firecraft_model::{Category, Error, MonotonicTime, error_code};
+use firecraft_ports::{DestinationClass, HttpRequest, Method, Url};
 
+use crate::cache::MAX_TOKEN_LIFETIME;
 use crate::json::{self, Limits};
 
 /// The token-information endpoint (CON-021, KC-352). On the egress allow list already, as the
@@ -37,6 +39,21 @@ pub const UNLEARNED_LIFETIME: Duration = Duration::from_secs(45 * 60);
 
 /// The domain that ends every service account's address (CON-023).
 pub const SERVICE_ACCOUNT_SUFFIX: &str = ".gserviceaccount.com";
+
+/// The token-information request for a token `gcloud` printed (CON-021, KC-352): a `POST` to
+/// [`TOKEN_INFO_ENDPOINT`] with the token in the `Authorization` header only, held as a secret
+/// (SEC-005, SEC-024), the form content type, and no body. Never for a pasted token (CON-028).
+///
+/// # Errors
+///
+/// None in practice: the endpoint and the header are constants and a token has the bearer shape.
+pub fn token_info_request(token: &crate::token::AccessToken) -> Result<HttpRequest, Error> {
+    let url = Url::parse(TOKEN_INFO_ENDPOINT)
+        .map_err(|_| Error::new(Category::Internal, error_code!("auth.token_info.endpoint")))?;
+    let request = HttpRequest::new(DestinationClass::RealProject, Method::Post, url)?
+        .with_header("content-type", TOKEN_INFO_CONTENT_TYPE)?;
+    token.authorize(request)
+}
 
 const LIMITS: Limits = Limits {
     max_bytes: MAX_TOKEN_INFO_BYTES,
@@ -65,7 +82,8 @@ impl std::fmt::Debug for Account {
 /// When a printed token expires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Expiry {
-    /// The answer gave the seconds left, counted from when the answer arrived.
+    /// The answer gave the seconds left, counted from when the answer arrived, cut to
+    /// [`MAX_TOKEN_LIFETIME`] (CON-050).
     Learned(Duration),
     /// The expiry was not learned: [`UNLEARNED_LIFETIME`] from when the token was printed.
     Assumed,
@@ -114,7 +132,8 @@ pub fn read_token_info(answer: Option<(u16, &[u8])>) -> TokenInfo {
         .member("expires_in")
         .and_then(json::Node::as_whole_number)
         .map_or(Expiry::Assumed, |seconds| {
-            Expiry::Learned(Duration::from_secs(seconds))
+            // CON-050: never longer than twelve hours, whatever the answer says.
+            Expiry::Learned(Duration::from_secs(seconds).min(MAX_TOKEN_LIFETIME))
         });
     let account = document
         .member("email")

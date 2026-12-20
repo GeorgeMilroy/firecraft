@@ -12,8 +12,8 @@ use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 
 use super::{
-    Decision, GCLOUD_INTERVAL, Generation, RENEW_MARGIN, Renewal, RenewalFailure, Renewed, Ticket,
-    TokenCache, TokenSlot,
+    Decision, FAILED_RENEWAL_PAUSE, GCLOUD_INTERVAL, Generation, MAX_TOKEN_LIFETIME, RENEW_MARGIN,
+    Renewal, RenewalFailure, Renewed, Ticket, TokenCache, TokenSlot,
 };
 use crate::scopes::{Access, ScopeNeed, ScopeSet, scopes_for};
 use crate::token::AccessToken;
@@ -289,6 +289,200 @@ fn removing_a_connection_discards_its_tokens_at_once() {
     assert!(!shown.contains("test-token"), "{shown}");
 }
 
+/// A renewal started before a connection is removed ends after the slot was made again for the
+/// same connection and scopes. Its result is never taken:
+/// the cache numbers tickets with one counter, so the new slot's ticket is another.
+#[test]
+fn a_renewal_started_before_a_connection_was_removed_is_never_taken() {
+    covers!("CON-054");
+    let scopes = scopes_for(ScopeNeed::Firestore, Access::ReadWrite);
+    let mut cache: TokenCache<&str> = TokenCache::new();
+    let old = ticket(
+        &cache
+            .slot(&"connection", scopes, Renewal::TokenEndpoint)
+            .need_token(t(0)),
+    );
+    cache.remove_connection(&"connection");
+    let new = ticket(
+        &cache
+            .slot(&"connection", scopes, Renewal::TokenEndpoint)
+            .need_token(t(1)),
+    );
+    assert_ne!(old, new, "a slot made again repeats no ticket");
+    let slot = cache.slot(&"connection", scopes, Renewal::TokenEndpoint);
+    let stale = slot.renewal_finished(t(2), old, renewed(1, t(3600)));
+    assert_eq!(code(&stale), "auth.token.renewal_discarded");
+    assert!(slot.is_renewing(), "the new renewal still runs");
+    // Generations are numbered by the same counter: one of a removed slot never names a token
+    // of the slot made again.
+    let generation = used(&slot.renewal_finished(t(3), new, renewed(2, t(3600))));
+    let mut other: TokenCache<&str> = TokenCache::new();
+    let first = used(&{
+        let slot = other.slot(&"a", scopes, Renewal::TokenEndpoint);
+        let renew = slot.need_token(t(0));
+        slot.renewal_finished(t(0), ticket(&renew), renewed(3, t(3600)))
+    });
+    other.remove_connection(&"a");
+    let again = other.slot(&"a", scopes, Renewal::TokenEndpoint);
+    let renew = again.need_token(t(1));
+    let second = used(&again.renewal_finished(t(1), ticket(&renew), renewed(4, t(3600))));
+    assert_ne!(first, second);
+    assert!(again.token(first).is_none());
+    assert!(
+        cache
+            .get(&"connection", scopes)
+            .unwrap()
+            .token(generation)
+            .is_some()
+    );
+}
+
+/// CON-051: after a renewal fails for another reason than a refused credential, no renewal
+/// starts for ten seconds, and every request in that time gets the same error.
+#[test]
+fn a_failed_renewal_is_not_started_again_for_ten_seconds() {
+    covers!("CON-051");
+    assert_eq!(FAILED_RENEWAL_PAUSE, Duration::from_secs(10));
+    let offline = Error::new(Category::Network, error_code!("test.offline"));
+    for renewal in [Renewal::TokenEndpoint, Renewal::Gcloud] {
+        let mut slot = TokenSlot::new(renewal);
+        let renew = slot.need_token(t(0));
+        let failed = slot.renewal_finished(
+            t(0),
+            ticket(&renew),
+            Err(RenewalFailure::Other(offline.clone())),
+        );
+        assert_eq!(failed, Decision::Fail(offline.clone()));
+        for second in 0..10 {
+            assert_eq!(
+                slot.need_token(t(second)),
+                Decision::Fail(offline.clone()),
+                "{renewal:?} at {second}"
+            );
+        }
+        if renewal == Renewal::TokenEndpoint {
+            // Ten seconds later a request starts a renewal again.
+            assert!(matches!(slot.need_token(t(10)), Decision::Renew(_)));
+        }
+    }
+    // A 100 requests at the same instant start one renewal, not a hundred.
+    let mut slot = TokenSlot::new(Renewal::TokenEndpoint);
+    let mut started = 0;
+    for _ in 0..100 {
+        if let Decision::Renew(ticket) = slot.need_token(t(0)) {
+            started += 1;
+            let _ =
+                slot.renewal_finished(t(0), ticket, Err(RenewalFailure::Other(offline.clone())));
+        }
+    }
+    assert_eq!(started, 1);
+}
+
+/// CON-051: a rejection does not start a renewal within the pause either, and a token that falls
+/// due is used without starting one.
+#[test]
+fn the_pause_holds_for_a_rejection_and_for_a_token_that_falls_due() {
+    covers!("CON-051", "CON-052");
+    let offline = Error::new(Category::Network, error_code!("test.offline"));
+    // A token is held and falls due; its background renewal fails.
+    let (mut slot, generation) = holding(Renewal::TokenEndpoint, 0);
+    let renew = slot.need_token(t(3400));
+    assert!(matches!(renew, Decision::UseAndRenew(..)));
+    let _ = slot.renewal_finished(
+        t(3400),
+        ticket(&renew),
+        Err(RenewalFailure::Other(offline.clone())),
+    );
+    // Still usable: it is used, and no renewal starts within the pause.
+    assert_eq!(slot.need_token(t(3405)), Decision::Use(generation));
+    assert!(matches!(
+        slot.need_token(t(3410)),
+        Decision::UseAndRenew(..)
+    ));
+    // A rejection within the pause fails with the renewal's error.
+    let (mut slot, generation) = holding(Renewal::TokenEndpoint, 0);
+    let renew = slot.need_token(t(3400));
+    let _ = slot.renewal_finished(
+        t(3400),
+        ticket(&renew),
+        Err(RenewalFailure::Other(offline.clone())),
+    );
+    assert_eq!(
+        slot.rejected(t(3401), generation, false),
+        Decision::Fail(offline.clone())
+    );
+}
+
+/// CON-051: the user ends the pause by asking for a renewal (a retry action or the connection
+/// test), which starts one at once; `gcloud` still keeps its minute (CON-050).
+#[test]
+fn the_user_asking_for_a_renewal_ends_the_pause() {
+    covers!("CON-051", "CON-050");
+    let offline = Error::new(Category::Network, error_code!("test.offline"));
+    let mut slot = TokenSlot::new(Renewal::TokenEndpoint);
+    let renew = slot.need_token(t(0));
+    let _ = slot.renewal_finished(
+        t(0),
+        ticket(&renew),
+        Err(RenewalFailure::Other(offline.clone())),
+    );
+    let asked = slot.renewal_requested(t(1));
+    assert!(matches!(asked, Decision::Renew(_)), "{asked:?}");
+    // While it runs, requests wait for it, and asking again starts nothing more.
+    assert_eq!(slot.need_token(t(1)), Decision::Wait);
+    assert_eq!(slot.renewal_requested(t(1)), Decision::Wait);
+    let generation = used(&slot.renewal_finished(t(2), ticket(&asked), renewed(1, t(3600))));
+    assert_eq!(slot.need_token(t(3)), Decision::Use(generation));
+    // It also ends "needs attention".
+    let refused = Error::new(Category::Auth, error_code!("test.refused"));
+    let renew = slot.renewal_requested(t(4));
+    let _ = slot.renewal_finished(
+        t(4),
+        ticket(&renew),
+        Err(RenewalFailure::NeedsAttention(refused)),
+    );
+    assert!(slot.needs_attention().is_some());
+    assert!(matches!(slot.renewal_requested(t(5)), Decision::Renew(_)));
+    assert!(slot.needs_attention().is_none());
+    // `gcloud` ran less than a minute ago: the answer is when to ask again.
+    let mut gcloud = TokenSlot::new(Renewal::Gcloud);
+    let renew = gcloud.need_token(t(0));
+    let _ = gcloud.renewal_finished(t(0), ticket(&renew), Err(RenewalFailure::Other(offline)));
+    assert_eq!(gcloud.renewal_requested(t(5)), Decision::WaitUntil(t(60)));
+    // A pasted token is never renewed: the user supplies the next one.
+    let mut pasted = TokenSlot::new(Renewal::Never);
+    assert_eq!(
+        code(&pasted.renewal_requested(t(0))),
+        "auth.token.paste_needed"
+    );
+}
+
+/// CON-050: a token is never treated as usable for more than twelve hours after it arrived,
+/// whatever deadline the renewal reported.
+#[test]
+fn a_token_is_never_used_longer_than_twelve_hours() {
+    covers!("CON-050");
+    assert_eq!(MAX_TOKEN_LIFETIME, Duration::from_secs(12 * 3600));
+    let mut slot = TokenSlot::new(Renewal::TokenEndpoint);
+    let renew = slot.need_token(t(100));
+    let far = MonotonicTime::from_nanos(u64::MAX);
+    let generation = used(&slot.renewal_finished(t(100), ticket(&renew), renewed(1, far)));
+    let limit = 100 + 12 * 3600;
+    // It is renewed five minutes before the twelve hours are over, and not used after them.
+    assert_eq!(slot.need_token(t(limit - 301)), Decision::Use(generation));
+    assert!(matches!(
+        slot.need_token(t(limit - 300)),
+        Decision::UseAndRenew(..)
+    ));
+    let mut slot = TokenSlot::new(Renewal::Gcloud);
+    let renew = slot.need_token(t(0));
+    let generation = used(&slot.renewal_finished(t(0), ticket(&renew), renewed(1, far)));
+    assert_eq!(used(&slot.need_token(t(12 * 3600 - 1))), generation);
+    // Twelve hours after it arrived it is no longer used: the request waits for the renewal
+    // that started when it fell due.
+    assert_eq!(slot.need_token(t(12 * 3600)), Decision::Wait);
+}
+
 /// What a property test does next.
 #[derive(Clone, Debug)]
 enum Step {
@@ -324,6 +518,7 @@ fn simulate(renewal: Renewal, steps: &[Step]) -> Result<(), TestCaseError> {
     let mut used: Vec<Generation> = Vec::new();
     let mut last_start: Option<u64> = None;
     let mut last_forced_start: Option<u64> = None;
+    let mut last_failed: Option<u64> = None;
     let mut issued = 0_u64;
     if renewal == Renewal::Never {
         let generation = slot.supply(token(0)).unwrap();
@@ -373,7 +568,12 @@ fn simulate(renewal: Renewal, steps: &[Step]) -> Result<(), TestCaseError> {
                     .map(|r| r.deadline.nanos() / 1_000_000_000);
                 let decision = slot.renewal_finished(t(now), ticket, result);
                 if let (Decision::Use(generation), Some(deadline)) = (&decision, deadline) {
-                    deadlines.insert(*generation, deadline);
+                    // Never used past twelve hours after it arrived (CON-050).
+                    deadlines.insert(*generation, deadline.min(now + 12 * 3600));
+                }
+                // A failure that is not a refused credential pauses renewals (CON-051).
+                if matches!(decision, Decision::Fail(_)) && slot.needs_attention().is_none() {
+                    last_failed = Some(now);
                 }
                 (decision, None)
             }
@@ -381,6 +581,7 @@ fn simulate(renewal: Renewal, steps: &[Step]) -> Result<(), TestCaseError> {
                 slot.reset();
                 running = None;
                 last_forced_start = None;
+                last_failed = None;
                 continue;
             }
         };
@@ -404,6 +605,15 @@ fn simulate(renewal: Renewal, steps: &[Step]) -> Result<(), TestCaseError> {
             prop_assert!(running.is_none(), "a second renewal while one runs");
             prop_assert!(renewal != Renewal::Never);
             prop_assert!(!matches!(rejected, Some((_, true))));
+            // No renewal starts within ten seconds of a failed one (CON-051).
+            if let Some(at) = last_failed {
+                prop_assert!(
+                    now >= at + 10,
+                    "renewal at {} after a failure at {}",
+                    now,
+                    at
+                );
+            }
             let forced = slot.last_forced == Some(t(now)) && rejected.is_some();
             if forced {
                 // A rejection forces a renewal at most once a minute.

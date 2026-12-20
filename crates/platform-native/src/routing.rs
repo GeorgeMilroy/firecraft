@@ -6,7 +6,8 @@
 //! destination class first, exactly as in a release build, and only then is a routed host sent
 //! to its stand-in, in plain HTTP to the loopback address of the route, with the host the caller
 //! named kept in the `Host` header. Every request sent, routed or not, is appended to the egress
-//! record with the host as the caller named it.
+//! record with the host as the caller named it and the names, never the values, of its headers
+//! and query parameters; a request whose record cannot be written fails.
 
 use std::fs::OpenOptions;
 use std::io::Write as _;
@@ -53,10 +54,10 @@ impl Routing {
     pub(crate) fn route(&self, request: &HttpRequest) -> Result<(Url, Option<String>), Error> {
         let named = request.url();
         let host = named.host_str().unwrap_or_default().to_owned();
-        let entry = EgressEntry {
-            method: request.method(),
-            host: host.clone(),
-        };
+        // Every request is recorded before a route is looked for, so that a request with no
+        // stand-in, the only kind that can leave the machine, is in the record too (QA-057,
+        // SEC-090). A record that cannot be written stops the request.
+        let entry = EgressEntry::of(request);
         if let Some(path) = &self.file {
             append(path, &entry)?;
         }

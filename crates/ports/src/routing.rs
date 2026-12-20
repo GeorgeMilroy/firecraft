@@ -4,10 +4,12 @@
 //! A test build of an `HttpClient` adapter takes a [`RoutingTable`]: allow-listed host names, each
 //! mapped to a loopback address where a stand-in of the test kit listens. A request to a listed
 //! host is checked against the egress policy and its destination class exactly as in a release
-//! build, and only then sent to the mapped address (SEC-054). Every request the adapter sends is
-//! appended to an [`EgressRecord`], with the method and the host as the caller named it, never the
-//! mapped address, so that a test can show that nothing left for a host outside the allow list
-//! ([`hosts_outside_allow_list`], QA-046, SEC-090).
+//! build, and only then sent to the mapped address (SEC-054). Every request the adapter sends,
+//! routed or not, is appended to an [`EgressRecord`], with the method, the host as the caller named
+//! it (never the mapped address), and the names, never the values, of its headers and query
+//! parameters ([`EgressEntry`]). A test can then show that nothing left for a host outside the
+//! allow list ([`hosts_outside_allow_list`], QA-046, SEC-090) and that no request carried a name
+//! outside the lists of SEC-090 ([`names_outside_lists`]).
 //!
 //! The types live here, in the ports crate, so that the desktop adapter, the web adapter of a
 //! later stage and the test kit share them, while the test kit stays out of every build but a
@@ -22,8 +24,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use firecraft_model::{Category, Error, error_code};
 use serde_json::{Map, Value};
 
-use crate::egress::{EgressPolicy, is_allow_listed};
-use crate::http::Method;
+use crate::egress::{EgressPolicy, LOOPBACK_NAME, is_allow_listed};
+use crate::http::{HttpRequest, Method, query_parameter_names};
 
 /// The environment variable from which a test build reads its [`TestRouting`]. A build without
 /// the `testkit` feature never reads it.
@@ -103,7 +105,10 @@ impl RoutingTable {
     }
 }
 
-/// One request the adapter sent: its method, and the host as the request named it.
+/// One request the adapter sent: its method, the host as the request named it, and the names of
+/// its headers and of its query parameters. Never a value: a header value or a parameter value
+/// may be a credential or an identifier (SEC-040, SEC-041), while a name is what the check of
+/// SEC-090 judges.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct EgressEntry {
     /// The method.
@@ -111,15 +116,40 @@ pub struct EgressEntry {
     /// The host as the request's URL names it, after the URL parser normalized it (lower case,
     /// punycode, an IPv6 address in brackets): never the address a route mapped it to.
     pub host: String,
+    /// The names of the headers the caller set, in lower case and in the order they were added.
+    /// The adapter's own `user-agent` and the framing headers are not the caller's and are not
+    /// listed.
+    pub headers: Vec<String>,
+    /// The names of the URL's query parameters, percent-decoded, in order, with `&` and `;` both
+    /// taken as separators ([`crate::http::query_parameter_names`]).
+    pub query: Vec<String>,
 }
 
 impl EgressEntry {
-    /// The entry as one line of JSON, the form of a record file.
+    /// The entry for `request`.
+    #[must_use]
+    pub fn of(request: &HttpRequest) -> Self {
+        Self {
+            method: request.method(),
+            host: request.url().host_str().unwrap_or_default().to_owned(),
+            headers: request
+                .headers()
+                .iter()
+                .map(|header| header.name().to_owned())
+                .collect(),
+            query: query_parameter_names(request.url()).collect(),
+        }
+    }
+
+    /// The entry as one line of JSON, the form of a record file: `{"method": "POST", "host":
+    /// "oauth2.googleapis.com", "headers": ["authorization"], "query": []}`.
     #[must_use]
     pub fn to_json_line(&self) -> String {
         let mut object = Map::new();
         object.insert("method".into(), Value::from(self.method.as_str()));
         object.insert("host".into(), Value::from(self.host.as_str()));
+        object.insert("headers".into(), Value::from(self.headers.clone()));
+        object.insert("query".into(), Value::from(self.query.clone()));
         Value::Object(object).to_string()
     }
 
@@ -127,7 +157,8 @@ impl EgressEntry {
     ///
     /// # Errors
     ///
-    /// `InvalidInput` with code `testkit.record_invalid` when the line is not an entry.
+    /// `InvalidInput` with code `testkit.record_invalid` when the line is not an entry: each of
+    /// the four members is required.
     pub fn from_json_line(line: &str) -> Result<Self, Error> {
         let invalid = || {
             Error::new(
@@ -145,17 +176,35 @@ impl EgressEntry {
             .get("host")
             .and_then(Value::as_str)
             .ok_or_else(invalid)?;
+        let names = |member: &str| -> Option<Vec<String>> {
+            value
+                .get(member)?
+                .as_array()?
+                .iter()
+                .map(|name| name.as_str().map(str::to_owned))
+                .collect()
+        };
         Ok(Self {
             method,
             host: host.to_owned(),
+            headers: names("headers").ok_or_else(invalid)?,
+            query: names("query").ok_or_else(invalid)?,
         })
     }
 }
 
-/// Test output: the host is shown, since the record exists to show where requests went.
+/// Test output: the host and the names are shown, since the record exists to show where requests
+/// went and what they carried; it holds no value.
 impl fmt::Debug for EgressEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {}", self.method.as_str(), self.host)
+        write!(f, "{} {}", self.method.as_str(), self.host)?;
+        if !self.headers.is_empty() {
+            write!(f, " headers {:?}", self.headers)?;
+        }
+        if !self.query.is_empty() {
+            write!(f, " query {:?}", self.query)?;
+        }
+        Ok(())
     }
 }
 
@@ -217,9 +266,44 @@ pub fn hosts_outside_allow_list(policy: &EgressPolicy, entries: &[EgressEntry]) 
     let mut outside: Vec<String> = Vec::new();
     for entry in entries {
         let host = entry.host.as_str();
-        let allowed = host == "127.0.0.1" || host == "[::1]" || policy.may_resolve(host);
+        let allowed = host == "127.0.0.1"
+            || host == "[::1]"
+            || host == LOOPBACK_NAME
+            || policy.may_resolve(host);
         if !allowed && !outside.iter().any(|known| known == host) {
             outside.push(host.to_owned());
+        }
+    }
+    outside
+}
+
+/// SEC-090: the header names and query parameter names of `entries` that are not in
+/// `allowed_headers` and `allowed_query`, each once, in the order they first appear, written as
+/// `header <name>` or `query <name>`. Header names are compared in lower case, as the record
+/// keeps them; query names exactly, as servers read them.
+#[must_use]
+pub fn names_outside_lists(
+    entries: &[EgressEntry],
+    allowed_headers: &[&str],
+    allowed_query: &[&str],
+) -> Vec<String> {
+    let mut outside: Vec<String> = Vec::new();
+    let mut note = |found: String| {
+        if !outside.contains(&found) {
+            outside.push(found);
+        }
+    };
+    for entry in entries {
+        for name in &entry.headers {
+            let name = name.to_ascii_lowercase();
+            if !allowed_headers.contains(&name.as_str()) {
+                note(format!("header {name}"));
+            }
+        }
+        for name in &entry.query {
+            if !allowed_query.contains(&name.as_str()) {
+                note(format!("query {name}"));
+            }
         }
     }
     outside
@@ -303,10 +387,14 @@ impl TestRouting {
 mod tests {
     use std::net::SocketAddr;
 
-    use super::{EgressEntry, EgressRecord, RoutingTable, TestRouting, hosts_outside_allow_list};
-    use crate::egress::EgressPolicy;
-    use crate::http::Method;
+    use super::{
+        EgressEntry, EgressRecord, RoutingTable, TestRouting, hosts_outside_allow_list,
+        names_outside_lists,
+    };
+    use crate::egress::{DestinationClass, EgressPolicy};
+    use crate::http::{HttpRequest, Method};
     use firecraft_testkit::covers;
+    use url::Url;
 
     fn loopback(port: u16) -> SocketAddr {
         SocketAddr::from(([127, 0, 0, 1], port))
@@ -386,15 +474,18 @@ mod tests {
         covers!("QA-057", "QA-046");
         let record = EgressRecord::new();
         let shared = record.clone();
-        for (method, host) in [
-            (Method::Post, "oauth2.googleapis.com"),
-            (Method::Get, "127.0.0.1"),
-        ] {
-            shared.push(EgressEntry {
-                method,
-                host: host.to_owned(),
-            });
-        }
+        shared.push(EgressEntry {
+            method: Method::Post,
+            host: String::from("oauth2.googleapis.com"),
+            headers: vec![String::from("authorization"), String::from("content-type")],
+            query: Vec::new(),
+        });
+        shared.push(EgressEntry {
+            method: Method::Get,
+            host: String::from("127.0.0.1"),
+            headers: Vec::new(),
+            query: vec![String::from("ns")],
+        });
         let entries = record.entries();
         assert_eq!(entries.len(), 2);
         for entry in &entries {
@@ -404,16 +495,69 @@ mod tests {
         }
         assert_eq!(
             format!("{record:?}"),
-            "[POST oauth2.googleapis.com, GET 127.0.0.1]"
+            "[POST oauth2.googleapis.com headers [\"authorization\", \"content-type\"], GET 127.0.0.1 query [\"ns\"]]"
         );
         for line in [
             "",
             "{}",
-            "{\"method\":\"FETCH\",\"host\":\"x\"}",
+            "{\"method\":\"FETCH\",\"host\":\"x\",\"headers\":[],\"query\":[]}",
             "{\"method\":\"GET\"}",
+            "{\"method\":\"GET\",\"host\":\"x\"}",
+            "{\"method\":\"GET\",\"host\":\"x\",\"headers\":[1],\"query\":[]}",
+            "{\"method\":\"GET\",\"host\":\"x\",\"headers\":[],\"query\":\"a\"}",
         ] {
             assert!(EgressEntry::from_json_line(line).is_err(), "{line}");
         }
+    }
+
+    /// The entry of a request holds the names of its headers and query parameters and none of
+    /// their values (QA-057, SEC-090).
+    #[test]
+    fn an_entry_names_headers_and_parameters_and_holds_no_value() {
+        covers!("QA-057", "SEC-090");
+        let url = Url::parse(
+            "https://demo-project-default-rtdb.firebaseio.com/a.json?ns=demo-project;print=pretty&x%5Fy=1",
+        )
+        .unwrap();
+        let request = HttpRequest::new(DestinationClass::RealProject, Method::Get, url)
+            .unwrap()
+            .with_header("Authorization", "Bearer synthetic-access")
+            .unwrap()
+            .with_header("x-goog-user-project", "demo-billing")
+            .unwrap();
+        let entry = EgressEntry::of(&request);
+        assert_eq!(entry.method, Method::Get);
+        assert_eq!(entry.host, "demo-project-default-rtdb.firebaseio.com");
+        assert_eq!(entry.headers, ["authorization", "x-goog-user-project"]);
+        assert_eq!(entry.query, ["ns", "print", "x_y"]);
+        let line = entry.to_json_line();
+        for value in ["synthetic-access", "demo-billing", "pretty", "a.json"] {
+            assert!(!line.contains(value), "{line}");
+            assert!(!format!("{entry:?}").contains(value));
+        }
+    }
+
+    #[test]
+    fn the_name_check_of_sec_090_names_every_unlisted_name_once() {
+        covers!("SEC-090");
+        let entry = |headers: &[&str], query: &[&str]| EgressEntry {
+            method: Method::Get,
+            host: String::from("firestore.googleapis.com"),
+            headers: headers.iter().map(|name| (*name).to_owned()).collect(),
+            query: query.iter().map(|name| (*name).to_owned()).collect(),
+        };
+        let entries = [
+            entry(&["authorization", "content-type"], &[]),
+            entry(&["authorization", "x-device-id"], &["alt", "email"]),
+            entry(&["X-Device-Id"], &["email"]),
+        ];
+        assert_eq!(
+            names_outside_lists(&entries, &["authorization", "content-type"], &["alt"]),
+            ["header x-device-id", "query email"]
+        );
+        assert!(
+            names_outside_lists(&entries[..1], &["authorization", "content-type"], &[]).is_empty()
+        );
     }
 
     #[test]
@@ -422,6 +566,8 @@ mod tests {
         let entry = |host: &str| EgressEntry {
             method: Method::Get,
             host: host.to_owned(),
+            headers: Vec::new(),
+            query: Vec::new(),
         };
         let policy = EgressPolicy::fixed();
         let allowed = [

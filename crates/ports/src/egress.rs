@@ -265,12 +265,15 @@ impl EgressPolicy {
     }
 
     /// Whether a host name may be looked up in DNS at all: a second line of defence for adapters
-    /// that see the name again at lookup time. True for `localhost`, the allow-listed names and
-    /// the conditional names; scheme and port were checked by [`EgressPolicy::check`] already.
+    /// that see the name again at lookup time. True for the allow-listed names and the
+    /// conditional names; scheme and port were checked by [`EgressPolicy::check`] already.
+    ///
+    /// False for `localhost`: SEC-020 says that name is never looked up, because it means the
+    /// loopback addresses, which an adapter uses without a lookup. Should an adapter lose that
+    /// pin, its resolver still refuses the name rather than ask the system resolver.
     #[must_use]
     pub fn may_resolve(&self, name: &str) -> bool {
-        name == LOOPBACK_NAME
-            || is_allow_listed(name)
+        is_allow_listed(name)
             || (self.conditional.release_check && name == RELEASE_API_HOST)
             || self
                 .conditional
@@ -1165,14 +1168,17 @@ mod tests {
         covers!("SEC-020");
         let policy = EgressPolicy::fixed();
         for name in [
-            "localhost",
             "firestore.googleapis.com",
             "db.firebaseio.com",
             "db.europe-west1.firebasedatabase.app",
         ] {
             assert!(policy.may_resolve(name), "{name}");
         }
+        // `localhost` means the loopback addresses and is never looked up (SEC-020), however
+        // it is spelled.
         for name in [
+            "localhost",
+            "LOCALHOST",
             "evil.example",
             "localhost.",
             "firebaseio.com",

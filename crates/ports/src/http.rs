@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_model::secret::erase;
+use firecraft_model::{Category, Error, ErrorCode, SecretBytes, error_code};
 use url::Url;
 
 use crate::egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
@@ -127,11 +128,12 @@ impl Method {
 }
 
 /// One header. The name is stored in lower case; the value is bytes, because HTTP does not
-/// promise UTF-8.
-#[derive(Clone, PartialEq, Eq)]
+/// promise UTF-8. Every value is held in a buffer that erases itself (SEC-005), so that a header
+/// that carries a credential leaves nothing behind when the request is dropped; a header cannot be
+/// cloned by accident ([`Header::duplicate`] is the explicit copy).
 pub struct Header {
     name: String,
-    value: Vec<u8>,
+    value: SecretBytes,
 }
 
 impl Header {
@@ -144,9 +146,19 @@ impl Header {
     ///
     /// `InvalidInput` with code `http.header_invalid`.
     pub fn new(name: &str, value: impl Into<Vec<u8>>) -> Result<Self, Error> {
-        let value = value.into();
+        Self::secret(name, SecretBytes::new(value.into()))
+    }
+
+    /// A header whose value is a secret, such as `Authorization: Bearer …`, taken without a copy.
+    /// A value that is refused is erased with the error.
+    ///
+    /// # Errors
+    ///
+    /// As [`Header::new`].
+    pub fn secret(name: &str, value: SecretBytes) -> Result<Self, Error> {
         let name_ok = !name.is_empty() && name.bytes().all(is_token_byte);
         let value_ok = value
+            .expose()
             .iter()
             .all(|b| *b == b'\t' || (*b >= 0x20 && *b != 0x7f));
         if !name_ok || !value_ok {
@@ -170,7 +182,17 @@ impl Header {
     /// The value.
     #[must_use]
     pub fn value(&self) -> &[u8] {
-        &self.value
+        self.value.expose()
+    }
+
+    /// A copy of the header, its value in a buffer that erases itself in turn. Every call is a
+    /// place where a header, possibly a credential, is duplicated on purpose.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            value: self.value.duplicate(),
+        }
     }
 
     /// Whether the header carries a credential (see [`CREDENTIAL_HEADERS`]).
@@ -209,13 +231,18 @@ fn is_token_byte(byte: u8) -> bool {
 ///   [`admit`] refuses it for a host of another class;
 /// - its URL holds no credential parameter ([`CREDENTIAL_QUERY_PARAMETERS`], SEC-024), neither
 ///   when it is built nor after a redirect.
-#[derive(Clone, PartialEq, Eq)]
+///
+/// Its header values and its body are held in buffers that erase themselves (SEC-005): a secret
+/// is given as [`SecretBytes`] ([`HttpRequest::with_secret_header`],
+/// [`HttpRequest::with_secret_body`]) and taken without a copy. A request cannot be cloned:
+/// [`HttpRequest::follow`] consumes it, and [`HttpRequest::duplicate`] is the one, explicit way to
+/// copy it, every copy erasing itself in turn.
 pub struct HttpRequest {
     class: DestinationClass,
     method: Method,
     url: Url,
     headers: Vec<Header>,
-    body: Vec<u8>,
+    body: SecretBytes,
     redirects: u8,
 }
 
@@ -233,9 +260,24 @@ impl HttpRequest {
             method,
             url,
             headers: Vec::new(),
-            body: Vec::new(),
+            body: SecretBytes::new(Vec::new()),
             redirects: 0,
         })
+    }
+
+    /// A copy of the request, headers and body included, each in a buffer that erases itself.
+    /// Every call is a place where a request, and the credentials it may carry, is copied on
+    /// purpose: a caller that may follow a redirect keeps one to follow.
+    #[must_use]
+    pub fn duplicate(&self) -> Self {
+        Self {
+            class: self.class,
+            method: self.method,
+            url: self.url.clone(),
+            headers: self.headers.iter().map(Header::duplicate).collect(),
+            body: self.body.duplicate(),
+            redirects: self.redirects,
+        }
     }
 
     /// The destination class the request was made for.
@@ -255,8 +297,18 @@ impl HttpRequest {
     /// for a second header of the same name. FireCraft builds no request that repeats a header:
     /// a second `authorization` would leave which credential counts to the server, and a list
     /// goes in one comma-separated value.
-    pub fn with_header(mut self, name: &str, value: impl Into<Vec<u8>>) -> Result<Self, Error> {
-        let header = Header::new(name, value)?;
+    pub fn with_header(self, name: &str, value: impl Into<Vec<u8>>) -> Result<Self, Error> {
+        self.with_secret_header(name, SecretBytes::new(value.into()))
+    }
+
+    /// Adds a header whose value is a secret, such as the `Authorization` value of an access
+    /// token, taken without a copy and held in memory that erases itself (SEC-005).
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpRequest::with_header`]; a refused value is erased with the error.
+    pub fn with_secret_header(mut self, name: &str, value: SecretBytes) -> Result<Self, Error> {
+        let header = Header::secret(name, value)?;
         if header.is_reserved() {
             return Err(Error::new(
                 Category::InvalidInput,
@@ -275,7 +327,14 @@ impl HttpRequest {
 
     /// Sets the body.
     #[must_use]
-    pub fn with_body(mut self, body: Vec<u8>) -> Self {
+    pub fn with_body(self, body: Vec<u8>) -> Self {
+        self.with_secret_body(SecretBytes::new(body))
+    }
+
+    /// Sets a body that is a secret, such as the form body that carries a signed assertion,
+    /// taken without a copy and held in memory that erases itself (SEC-005).
+    #[must_use]
+    pub fn with_secret_body(mut self, body: SecretBytes) -> Self {
         self.body = body;
         self
     }
@@ -301,10 +360,11 @@ impl HttpRequest {
     /// The body.
     #[must_use]
     pub fn body(&self) -> &[u8] {
-        &self.body
+        self.body.expose()
     }
 
-    /// The request to send to a redirect's target (SEC-023). Get `redirect` from
+    /// The request to send to a redirect's target (SEC-023), made from this one without copying
+    /// its headers or its body. Get `redirect` from
     /// [`EgressPolicy::redirect`] for this request's URL; this method then decides from the two
     /// URLs alone, and trusts nothing else:
     ///
@@ -329,7 +389,7 @@ impl HttpRequest {
     /// `redirect` was decided for another URL, `egress.redirect_downgrade` from HTTPS to HTTP,
     /// `http.redirect_limit` past [`MAX_REDIRECTS`], and `http.redirect_unsafe_cross_origin` for
     /// a request to another origin that is not a `GET` or `HEAD` without a body.
-    pub fn follow(&self, redirect: &Redirect) -> Result<Self, Error> {
+    pub fn follow(self, redirect: &Redirect) -> Result<Self, Error> {
         let target = redirect.target();
         refuse_credential_parameters(target)?;
         if *redirect.from_url() != self.url {
@@ -358,11 +418,10 @@ impl HttpRequest {
                 url: target.clone(),
                 headers: self
                     .headers
-                    .iter()
+                    .into_iter()
                     .filter(|header| CROSS_ORIGIN_HEADERS.contains(&header.name()))
-                    .cloned()
                     .collect(),
-                body: Vec::new(),
+                body: SecretBytes::new(Vec::new()),
                 redirects,
             });
         }
@@ -371,12 +430,12 @@ impl HttpRequest {
             301 | 302 => self.method == Method::Post,
             _ => false,
         };
-        let mut next = self.clone();
+        let mut next = self;
         next.url = target.clone();
         next.redirects = redirects;
         if becomes_get {
             next.method = Method::Get;
-            next.body = Vec::new();
+            next.body = SecretBytes::new(Vec::new());
             next.headers
                 .retain(|header| !header.name().starts_with("content-"));
         }
@@ -389,9 +448,10 @@ fn refuse_redirect(code: ErrorCode) -> Error {
 }
 
 /// SEC-024: no credential travels in a URL. The names are compared after percent-decoding, as
-/// the server reads them, and in any letter case.
+/// the server reads them, and in any letter case. Parameters are separated by `&` and by `;`,
+/// which some servers also read as a separator.
 fn refuse_credential_parameters(url: &Url) -> Result<(), Error> {
-    let named = url.query_pairs().any(|(name, _)| {
+    let named = query_parameter_names(url).any(|name| {
         CREDENTIAL_QUERY_PARAMETERS
             .iter()
             .any(|credential| name.eq_ignore_ascii_case(credential))
@@ -403,6 +463,16 @@ fn refuse_credential_parameters(url: &Url) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+/// The names of the query parameters of `url`, percent-decoded, with `&` and `;` both taken as
+/// separators. Values are never read.
+pub fn query_parameter_names(url: &Url) -> impl Iterator<Item = String> + '_ {
+    url.query()
+        .unwrap_or_default()
+        .split(';')
+        .flat_map(|part| url::form_urlencoded::parse(part.as_bytes()))
+        .map(|(name, _)| name.into_owned())
 }
 
 /// Shows the method, the scheme, the host in its log form ([`EgressPolicy::host_for_log`]), the
@@ -474,33 +544,61 @@ impl HttpResponse {
 
     /// Reads the whole body, refusing more than `limit` bytes so that a hostile or broken server
     /// cannot exhaust memory (ARC-004, SEC-061). Every parser of an answer reads it through this
-    /// method, with the limit of its kind of answer ([`limits`]). A body announced as longer than
-    /// the limit is refused before a byte of it is read.
+    /// method or [`HttpResponse::read_secret`], with the limit of its kind of answer ([`limits`]).
+    /// A body announced as longer than the limit is refused before a byte of it is read.
     ///
     /// # Errors
     ///
     /// The stream's error, or `InvalidInput` with code `http.body_too_large` and the limit as a
     /// fact.
     pub async fn read_to_end(mut self, limit: usize) -> Result<Vec<u8>, Error> {
-        let too_large = || {
-            Error::new(Category::InvalidInput, error_code!("http.body_too_large"))
-                .with_fact(firecraft_model::text!("limit"), limit)
-        };
-        if self
-            .content_length()
-            .is_some_and(|announced| u64::try_from(limit).is_ok_and(|limit| announced > limit))
-        {
-            return Err(too_large());
-        }
+        self.refuse_announced_over(limit)?;
         let mut body = Vec::new();
         while let Some(chunk) = self.body.next_chunk().await? {
             if chunk.len() > limit.saturating_sub(body.len()) {
-                return Err(too_large());
+                return Err(too_large(limit));
             }
             body.extend_from_slice(&chunk);
         }
         Ok(body)
     }
+
+    /// Reads a body that is a secret, such as a token answer, into one buffer that erases itself
+    /// (SEC-005): it is allocated once with room for `limit` bytes and never grows, so no copy of
+    /// the secret is left in memory a growing buffer freed. Each chunk the stream gave is erased
+    /// as soon as it is copied. The limits are those of [`HttpResponse::read_to_end`].
+    ///
+    /// # Errors
+    ///
+    /// As [`HttpResponse::read_to_end`]; what was read is erased with the error.
+    pub async fn read_secret(mut self, limit: usize) -> Result<SecretBytes, Error> {
+        self.refuse_announced_over(limit)?;
+        let mut body = SecretBytes::with_capacity(limit);
+        while let Some(mut chunk) = self.body.next_chunk().await? {
+            let fits = chunk.len() <= limit.saturating_sub(body.len())
+                && body.extend_within_capacity(&chunk);
+            erase(&mut chunk);
+            if !fits {
+                return Err(too_large(limit));
+            }
+        }
+        Ok(body)
+    }
+
+    fn refuse_announced_over(&self, limit: usize) -> Result<(), Error> {
+        if self
+            .content_length()
+            .is_some_and(|announced| u64::try_from(limit).is_ok_and(|limit| announced > limit))
+        {
+            return Err(too_large(limit));
+        }
+        Ok(())
+    }
+}
+
+fn too_large(limit: usize) -> Error {
+    Error::new(Category::InvalidInput, error_code!("http.body_too_large"))
+        .with_fact(firecraft_model::text!("limit"), limit)
 }
 
 /// The limits of SEC-061 for the answers M1 reads, in bytes, for [`HttpResponse::read_to_end`].
@@ -568,7 +666,7 @@ mod tests {
         MAX_REDIRECTS, Method, RESERVED_HEADERS, USER_AGENT, admit,
     };
     use crate::egress::{DestinationClass, EgressPolicy};
-    use firecraft_model::{Category, Error};
+    use firecraft_model::{Category, Error, SecretBytes};
     use firecraft_testkit::covers;
     use url::Url;
 
@@ -622,7 +720,7 @@ mod tests {
         let redirect = EgressPolicy::fixed()
             .redirect(request.url(), status, location)
             .map_err(Error::from)?;
-        request.follow(&redirect)
+        request.duplicate().follow(&redirect)
     }
 
     fn names(request: &HttpRequest) -> Vec<&str> {
@@ -875,7 +973,7 @@ mod tests {
             .redirect(first.url(), 307, "/b")
             .unwrap();
         let second = follow(&first, 302, "https://storage.googleapis.com/x").unwrap();
-        assert!(second.follow(&back_home).is_err());
+        assert!(second.duplicate().follow(&back_home).is_err());
         // And a hop back to the first origin starts from what the second request kept.
         let third = follow(&second, 302, "https://firestore.googleapis.com/c").unwrap();
         assert!(third.headers().iter().all(|h| !h.is_credential()));
@@ -1085,5 +1183,130 @@ mod tests {
         assert_eq!(body.len(), 65_536);
         assert_eq!(super::limits::TOKEN_ANSWER, 64 * 1024);
         assert_eq!(super::limits::PROBE_ANSWER, 1024 * 1024);
+    }
+
+    /// SEC-024 with `;` as a separator: some servers read it as `&`, so a credential name after
+    /// it is refused as well.
+    #[test]
+    fn a_credential_after_a_semicolon_is_refused_too() {
+        covers!("SEC-024");
+        for query in [
+            "a=1;access_token=x",
+            "a=1;KEY=x",
+            "token=x;a=1",
+            "a=1&b=2;id%5Ftoken=x",
+            ";auth",
+        ] {
+            let url =
+                Url::parse(&format!("https://firestore.googleapis.com/v1/x?{query}")).unwrap();
+            let error =
+                HttpRequest::new(DestinationClass::RealProject, Method::Get, url).unwrap_err();
+            assert_eq!(error.code().as_str(), "http.credential_in_url", "{query}");
+        }
+        let original = get_with_everything("https://firestore.googleapis.com/a");
+        let error = follow(&original, 307, "/b?x=1;access_token=y").unwrap_err();
+        assert_eq!(error.code().as_str(), "http.credential_in_url");
+        // A semicolon inside a value of another parameter is not a credential name.
+        let url = Url::parse("https://firestore.googleapis.com/v1/x?q=a;b").unwrap();
+        assert!(HttpRequest::new(DestinationClass::RealProject, Method::Get, url).is_ok());
+    }
+
+    /// A secret header value and a secret body are taken without a copy: the request holds the
+    /// very buffers it was given, which erase themselves (SEC-005).
+    #[test]
+    fn secrets_are_held_in_the_buffers_they_came_in() {
+        covers!("SEC-005");
+        let header = SecretBytes::new(format!("Bearer {}", synthetic("access")).into_bytes());
+        let header_at = header.expose().as_ptr();
+        let body = SecretBytes::new(b"grant_type=x&assertion=synthetic".to_vec());
+        let body_at = body.expose().as_ptr();
+        let request = to(
+            Method::Post,
+            Url::parse("https://oauth2.googleapis.com/token").unwrap(),
+        )
+        .with_secret_header("authorization", header)
+        .unwrap()
+        .with_secret_body(body);
+        assert_eq!(request.headers()[0].value().as_ptr(), header_at);
+        assert_eq!(request.body().as_ptr(), body_at);
+        // A same-origin redirect moves them on, still without a copy.
+        let next = follow_owned(request, 307, "/token2").unwrap();
+        assert_eq!(next.headers()[0].value().as_ptr(), header_at);
+        assert_eq!(next.body().as_ptr(), body_at);
+        // A refused secret header is an error that shows nothing of it.
+        let error = to(
+            Method::Get,
+            Url::parse("https://oauth2.googleapis.com/a").unwrap(),
+        )
+        .with_secret_header("authorization", SecretBytes::new(b"a\nb".to_vec()))
+        .unwrap_err();
+        assert_eq!(error.code().as_str(), "http.header_invalid");
+        // The explicit copy holds the same bytes in buffers of its own.
+        let copy = next.duplicate();
+        assert_eq!(copy.body(), next.body());
+        assert_ne!(copy.body().as_ptr(), body_at);
+        assert_eq!(copy.headers()[0].value(), next.headers()[0].value());
+    }
+
+    fn follow_owned(
+        request: HttpRequest,
+        status: u16,
+        location: &str,
+    ) -> Result<HttpRequest, Error> {
+        let redirect = EgressPolicy::fixed()
+            .redirect(request.url(), status, location)
+            .map_err(Error::from)?;
+        request.follow(&redirect)
+    }
+
+    /// A secret answer is read into one buffer of the caller's limit that never grows, and the
+    /// limits of SEC-061 hold for it as for `read_to_end`.
+    #[test]
+    fn a_secret_answer_is_read_into_one_buffer_within_the_limit() {
+        covers!("SEC-005", "SEC-061");
+        use crate::fakes::{FakeHttpClient, ScriptedResponse, block_on};
+        use crate::http::HttpClient;
+        let client = FakeHttpClient::default();
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        let send = |response: ScriptedResponse| {
+            client.respond(response);
+            block_on(client.send(to(Method::Get, url.clone())))
+                .unwrap()
+                .unwrap()
+        };
+        let response = send(
+            ScriptedResponse::new(200)
+                .with_chunk("{\"access_token\":")
+                .with_chunk("\"synthetic\"}"),
+        );
+        let body = block_on(response.read_secret(64)).unwrap().unwrap();
+        assert_eq!(body.expose(), b"{\"access_token\":\"synthetic\"}");
+        assert_eq!(body.capacity(), 64, "allocated once, at the limit");
+        // At the limit exactly: read. One byte more, in any chunk: refused.
+        let response = send(ScriptedResponse::new(200).with_chunk(vec![b'x'; 16]));
+        assert_eq!(
+            block_on(response.read_secret(16)).unwrap().unwrap().len(),
+            16
+        );
+        let response = send(
+            ScriptedResponse::new(200)
+                .with_chunk(vec![b'x'; 10])
+                .with_chunk(vec![b'x'; 7]),
+        );
+        let error = block_on(response.read_secret(16)).unwrap().unwrap_err();
+        assert_eq!(error.code().as_str(), "http.body_too_large");
+        // Announced over the limit: refused before a byte is read.
+        let response = send(
+            ScriptedResponse::new(200)
+                .with_header("content-length", "17")
+                .unwrap()
+                .with_chunk("{}"),
+        );
+        let error = block_on(response.read_secret(16)).unwrap().unwrap_err();
+        assert_eq!(error.code().as_str(), "http.body_too_large");
+        assert_eq!(
+            error.fact("limit").map(|v| v.to_string()),
+            Some(String::from("16"))
+        );
     }
 }

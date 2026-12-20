@@ -58,8 +58,11 @@ const fn standard_value(byte: u8) -> Option<u32> {
 }
 
 /// Decodes standard base64 with padding, ignoring line breaks, spaces and tabs between symbols,
-/// as a PEM body is written. `None` for any other character, padding anywhere but at the end, or
-/// a length that is not a whole number of groups.
+/// as a PEM body is written. `None` for any other character, padding anywhere but at the end, a
+/// length that is not a whole number of groups, or a group whose padding hides bits that are not
+/// zero (RFC 4648 section 3.5): `QR==` is not another spelling of `QQ==`, so every key has one
+/// encoding only. This is the only base64 decoder of the crate; the URL-safe alphabet is only
+/// ever encoded.
 pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
     let is_space = |byte: &u8| matches!(byte, b'\n' | b'\r' | b' ' | b'\t');
     let symbols = input.iter().filter(|byte| !is_space(byte)).count();
@@ -84,12 +87,16 @@ pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
         in_group = in_group.saturating_add(1);
         if in_group == 4 {
             let bytes = group.to_be_bytes();
-            let keep = match padding {
-                0 => 3,
-                1 => 2,
-                2 => 1,
+            // The bits under the padding, which no output byte carries, must be zero.
+            let (keep, unused) = match padding {
+                0 => (3, 0),
+                1 => (2, 0xff),
+                2 => (1, 0xffff),
                 _ => return None,
             };
+            if group & unused != 0 {
+                return None;
+            }
             out.extend(bytes.iter().skip(1).take(keep));
             group = 0;
             in_group = 0;
@@ -146,6 +153,20 @@ mod tests {
             );
         }
         for input in ["Zg=", "Z===", "Zg==Zg==", "Zm9v-_", "Zm9!", "Zm=v"] {
+            assert!(decode_standard(input.as_bytes()).is_none(), "{input:?}");
+        }
+    }
+
+    /// RFC 4648 section 3.5: bits under the padding must be zero, so that every byte string has
+    /// one encoding only. `QR==` is not another spelling of `QQ==`.
+    #[test]
+    fn padding_that_hides_bits_that_are_not_zero_is_refused() {
+        covers!("CON-010");
+        assert_eq!(decode_standard(b"QQ==").unwrap().expose(), b"A");
+        assert_eq!(decode_standard(b"QUE=").unwrap().expose(), b"AA");
+        for input in [
+            "QR==", "QT==", "Q/==", "QUF=", "QUH=", "QU/=", "Zm9vYh==", "Zm9vYmF=",
+        ] {
             assert!(decode_standard(input.as_bytes()).is_none(), "{input:?}");
         }
     }

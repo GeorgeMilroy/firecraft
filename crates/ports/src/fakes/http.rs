@@ -11,7 +11,6 @@ use crate::http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, adm
 use crate::maybe_send::BoxFuture;
 
 /// A response for [`FakeHttpClient`] to return.
-#[derive(Clone, PartialEq, Eq)]
 pub struct ScriptedResponse {
     /// The status code.
     pub status: u16,
@@ -47,6 +46,16 @@ impl ScriptedResponse {
     pub fn with_chunk(mut self, chunk: impl Into<Vec<u8>>) -> Self {
         self.chunks.push(chunk.into());
         self
+    }
+}
+
+impl Clone for ScriptedResponse {
+    fn clone(&self) -> Self {
+        Self {
+            status: self.status,
+            headers: self.headers.iter().map(Header::duplicate).collect(),
+            chunks: self.chunks.clone(),
+        }
     }
 }
 
@@ -110,13 +119,21 @@ impl FakeHttpClient {
     /// Every request that passed the egress check, in order.
     #[must_use]
     pub fn sent(&self) -> Vec<HttpRequest> {
-        lock(&self.state).sent.clone()
+        lock(&self.state)
+            .sent
+            .iter()
+            .map(HttpRequest::duplicate)
+            .collect()
     }
 
     /// Every request the egress check refused, with the error returned for it.
     #[must_use]
     pub fn refused(&self) -> Vec<(HttpRequest, Error)> {
-        lock(&self.state).refused.clone()
+        lock(&self.state)
+            .refused
+            .iter()
+            .map(|(request, error)| (request.duplicate(), error.clone()))
+            .collect()
     }
 
     /// How many scripted responses are left.

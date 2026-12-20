@@ -26,6 +26,7 @@ use std::time::Duration;
 
 use firecraft_model::{Category, Error, UtcTime, error_code, text};
 
+use crate::cache::MAX_TOKEN_LIFETIME;
 use crate::json::{self, Limits};
 use crate::token::AccessToken;
 
@@ -50,7 +51,8 @@ const LIMITS: Limits = Limits {
 pub struct IssuedToken {
     /// The token.
     pub token: AccessToken,
-    /// `expires_in`: at least one second.
+    /// `expires_in`: at least one second, and at most [`MAX_TOKEN_LIFETIME`] whatever the answer
+    /// named (CON-050).
     pub lifetime: Duration,
 }
 
@@ -150,8 +152,9 @@ impl TokenFailure {
 
 /// Reads the token endpoint's answer.
 ///
-/// `body` is the answer's body (it holds the token, so the caller keeps it in a buffer that
-/// erases itself); `date` the value of its `Date` header, if the platform could read one;
+/// `body` is the answer's body. It holds the token, so the caller reads it with
+/// `HttpResponse::read_secret` into a buffer that erases itself and passes its bytes here; the
+/// token is decoded straight into a buffer of its own that erases itself. `date` the value of its `Date` header, if the platform could read one;
 /// `device_now` the device clock when the answer arrived.
 ///
 /// # Errors
@@ -189,7 +192,7 @@ fn success(body: &[u8]) -> Option<IssuedToken> {
         .into_secret();
     Some(IssuedToken {
         token: AccessToken::from_secret(token)?,
-        lifetime: Duration::from_secs(seconds),
+        lifetime: Duration::from_secs(seconds).min(MAX_TOKEN_LIFETIME),
     })
 }
 

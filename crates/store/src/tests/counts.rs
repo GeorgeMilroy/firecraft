@@ -190,3 +190,120 @@ fn an_interrupted_meta_replacement_leaves_the_old_generation_intact() {
         Found::Present(_)
     ));
 }
+
+#[test]
+fn the_count_record_covers_its_own_seal_at_a_step_boundary() {
+    covers!("LOC-012");
+    let rig = Rig::new();
+    rig.open().unwrap();
+    // One seal short of a step: the next own record ends exactly on the boundary, and the
+    // count record that raises the count is one seal more.
+    rig.plant_own(1, &OwnRecord::Count, &4095_u64.to_be_bytes());
+    let mut store = rig.open().unwrap();
+    let meta = KeyId::Meta { generation: 1 };
+    let before = rig.keys.seals_under(meta) as u64;
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let made = rig.keys.seals_under(meta) as u64 - before;
+    assert_eq!(made, 2, "the pointer and the count");
+    assert!(stored_count(&rig, 1) >= 4095 + made);
+}
+
+#[test]
+fn a_rewrite_restarted_in_new_processes_keeps_its_count_above_its_seals() {
+    covers!("LOC-012", "LOC-021");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    let changes = (0..200)
+        .map(|n| Change::Put(note_key(n), note(n)))
+        .collect();
+    run(store.write::<Notes>(changes)).unwrap();
+    drop(store);
+    // Each process ends at another point of the rewrite.
+    for cut in 1..4 {
+        let mut store = rig.open().unwrap();
+        rig.kv.cut_after(cut);
+        assert!(run(store.rewrite::<Notes>()).is_err());
+        drop(store);
+        rig.kv.restore();
+    }
+    let mut store = rig.open().unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    let current = store.current("test_notes").unwrap();
+    let key = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: current.generation,
+    };
+    assert_eq!(current.generation, 2);
+    assert!(current.count >= rig.keys.seals_under(key) as u64);
+    assert!(!rig.keys.nonce_reused());
+}
+
+#[test]
+fn a_meta_replacement_during_a_rewrite_carries_its_next_record() {
+    covers!("LOC-061", "LOC-012");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    let changes = (0..100)
+        .map(|n| Change::Put(note_key(n), note(n)))
+        .collect();
+    run(store.write::<Notes>(changes)).unwrap();
+    // `next` and the first records of the new generation are written, then the process ends.
+    rig.kv.cut_after(2);
+    assert!(run(store.rewrite::<Notes>()).is_err());
+    rig.kv.restore();
+    drop(store);
+    let mut store = rig.open().unwrap();
+    let next = store.next("test_notes").unwrap();
+    run(store.replace_meta_key()).unwrap();
+    assert_eq!(
+        rig.pointer(2, &OwnRecord::Next("test_notes".into())),
+        Some(next)
+    );
+    drop(store);
+    let mut store = rig.open().unwrap();
+    assert_eq!(store.next("test_notes"), Some(next));
+    // The rewrite then continues from the count reserved in `next`.
+    run(store.migrate::<Notes>()).unwrap();
+    let current = store.current("test_notes").unwrap();
+    assert!(current.count >= next.count);
+    assert!(
+        current.count
+            >= rig.keys.seals_under(KeyId::Family {
+                family: Notes::SPEC.key_family(),
+                generation: 2,
+            }) as u64
+    );
+}
+
+#[test]
+fn the_meta_key_is_replaced_while_a_takeover_still_fits_below_the_bound() {
+    covers!("LOC-061", "ARC-045");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(store);
+    // Two steps below the bound: a raise would leave one step, too little for the two seals
+    // of a takeover above every seal counted, so the key is replaced first.
+    rig.plant_own(
+        1,
+        &OwnRecord::Count,
+        &(COUNT_BOUND - 2 * 4096).to_be_bytes(),
+    );
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(2), note(2))).unwrap();
+    assert_eq!(store.meta_generation(), 2);
+    // Three steps below, the raise leaves room and the key stays.
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(store);
+    rig.plant_own(
+        1,
+        &OwnRecord::Count,
+        &(COUNT_BOUND - 3 * 4096).to_be_bytes(),
+    );
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(2), note(2))).unwrap();
+    assert_eq!(store.meta_generation(), 1);
+    assert_eq!(stored_count(&rig, 1), COUNT_BOUND - 2 * 4096);
+}

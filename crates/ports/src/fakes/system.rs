@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn instance_lock_admits_one_holder() {
-        covers!("ARC-020", "ARC-045");
+        covers!("ARC-020");
         let first = FakeInstanceLock::new();
         let second = first.clone();
         let guard = block_on(first.try_acquire()).unwrap().unwrap();

@@ -1,6 +1,6 @@
 //! Stand-ins for `KeyProtector` and `Signer` that keep their contracts but protect nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use firecraft_model::{Category, Error, SecretBytes, error_code};
@@ -41,12 +41,23 @@ struct State {
     derived: bool,
     /// The keys made by `prepare` and not yet dropped.
     prepared: BTreeSet<KeyId>,
+    /// Whether a key prepared while it does not exist is a new key, as a key generated in
+    /// WebCrypto is: then each prepared key has a number of its own, mixed into its output.
+    generating: bool,
+    /// The number of each prepared key, while `generating`.
+    instances: BTreeMap<KeyId, u64>,
+    /// The number the next generated key takes.
+    next_instance: u64,
+    /// Whether the next `create` reports success but keeps nothing.
+    lose_next_created: bool,
+    /// Whether `seal` returns one byte less than its contract says.
+    short_seals: bool,
     /// The device key the next `create` makes.
     next_device: u64,
     /// How many times `create` made a device key.
     created: usize,
-    /// Every key and nonce sealed with, in order.
-    seals: Vec<(KeyId, [u8; NONCE_LEN])>,
+    /// Every key, its number while `generating`, and nonce sealed with, in order.
+    seals: Vec<(KeyId, Option<u64>, [u8; NONCE_LEN])>,
 }
 
 /// A [`KeyProtector`] that binds the key, the nonce and the associated data like the real one, so
@@ -73,6 +84,11 @@ impl Default for FakeKeyProtector {
                 unavailable: None,
                 derived: false,
                 prepared: BTreeSet::new(),
+                generating: false,
+                instances: BTreeMap::new(),
+                next_instance: 1,
+                lose_next_created: false,
+                short_seals: false,
                 next_device: 1,
                 created: 0,
                 seals: Vec::new(),
@@ -117,6 +133,29 @@ impl FakeKeyProtector {
         self
     }
 
+    /// The same device, on which a key that is prepared while it does not exist is a new key, as
+    /// a key generated in WebCrypto is: a key that was forgotten and is prepared again no longer
+    /// opens what the old one sealed. Without it, a key prepared again is the same key, which
+    /// hides a store that replaces a missing key (LOC-062, LOC-067). Has no effect on derived
+    /// keys.
+    #[must_use]
+    pub fn generating(self) -> Self {
+        lock(&self.state).generating = true;
+        self
+    }
+
+    /// Makes the next `create` report success while keeping nothing, as a keychain that accepts
+    /// an item and does not store it would (LOC-062).
+    pub fn lose_next_created(&self) {
+        lock(&self.state).lose_next_created = true;
+    }
+
+    /// Makes every later `seal` return one byte less than the port allows, or the right length
+    /// again with `false`: an adapter that breaks its contract.
+    pub fn set_short_seals(&self, short: bool) {
+        lock(&self.state).short_seals = short;
+    }
+
     /// The fault queue.
     #[must_use]
     pub const fn faults(&self) -> &Faults {
@@ -146,7 +185,7 @@ impl FakeKeyProtector {
         lock(&self.state)
             .seals
             .iter()
-            .filter(|(sealed, _)| *sealed == key)
+            .filter(|(sealed, _, _)| *sealed == key)
             .count()
     }
 
@@ -166,18 +205,37 @@ impl FakeKeyProtector {
         state.device.ok_or_else(no_device_key)
     }
 
-    /// The device key, if `key` exists and can be used now.
-    fn key(state: &State, key: KeyId) -> Result<u64, Error> {
+    /// The device key and, while generating, the key's own number, if `key` exists and can be
+    /// used now.
+    fn key(state: &State, key: KeyId) -> Result<(u64, Option<u64>), Error> {
         let device = Self::usable(state)?;
-        if state.derived || state.prepared.contains(&key) {
-            Ok(device)
+        if state.derived {
+            Ok((device, None))
+        } else if state.prepared.contains(&key) {
+            Ok((device, state.instances.get(&key).copied()))
         } else {
             Err(missing_key())
         }
     }
 
-    fn keystream(device: u64, key: KeyId, nonce: &[u8; NONCE_LEN], length: usize) -> Vec<u8> {
-        let label = key.label();
+    /// What names a key in its output: its label, and its own number while generating.
+    fn name(key: KeyId, instance: Option<u64>) -> Vec<u8> {
+        let mut name = key.label().into_bytes();
+        if let Some(instance) = instance {
+            name.push(b'#');
+            name.extend_from_slice(&instance.to_le_bytes());
+        }
+        name
+    }
+
+    fn keystream(
+        device: u64,
+        key: KeyId,
+        instance: Option<u64>,
+        nonce: &[u8; NONCE_LEN],
+        length: usize,
+    ) -> Vec<u8> {
+        let label = Self::name(key, instance);
         let mut stream = Vec::with_capacity(length.saturating_add(8));
         let mut block = 0_u64;
         while stream.len() < length {
@@ -185,7 +243,7 @@ impl FakeKeyProtector {
                 &fnv1a(&[
                     b"stream",
                     &device.to_le_bytes(),
-                    label.as_bytes(),
+                    &label,
                     nonce,
                     &block.to_le_bytes(),
                 ])
@@ -199,19 +257,19 @@ impl FakeKeyProtector {
 
     fn tag(
         device: u64,
-        key: KeyId,
+        key: (KeyId, Option<u64>),
         nonce: &[u8; NONCE_LEN],
         associated_data: &[u8],
         ciphertext: &[u8],
     ) -> [u8; TAG_LEN] {
-        let label = key.label();
+        let label = Self::name(key.0, key.1);
         let mut tag = [0_u8; TAG_LEN];
         for (half, chunk) in (0_u8..).zip(tag.chunks_mut(8)) {
             let part = fnv1a(&[
                 b"tag",
                 &[half],
                 &device.to_le_bytes(),
-                label.as_bytes(),
+                &label,
                 nonce,
                 associated_data,
                 ciphertext,
@@ -248,6 +306,8 @@ impl KeyProtector for FakeKeyProtector {
                     Err(unavailable())
                 } else if state.device.is_some() {
                     Err(already_exists())
+                } else if std::mem::take(&mut state.lose_next_created) {
+                    Ok(())
                 } else {
                     state.device = Some(state.next_device);
                     state.next_device = state.next_device.wrapping_add(1);
@@ -263,6 +323,7 @@ impl KeyProtector for FakeKeyProtector {
         let mut state = lock(&self.state);
         state.device = None;
         state.prepared.clear();
+        state.instances.clear();
         ready(Ok(()))
     }
 
@@ -272,7 +333,13 @@ impl KeyProtector for FakeKeyProtector {
             None => {
                 let mut state = lock(&self.state);
                 Self::usable(&state).map(|_| {
-                    state.prepared.insert(key);
+                    // A key that already exists is kept as it is; one that does not is made,
+                    // and while generating it is a new key.
+                    if state.prepared.insert(key) && state.generating {
+                        let instance = state.next_instance;
+                        state.next_instance = instance.wrapping_add(1);
+                        state.instances.insert(key, instance);
+                    }
                 })
             }
         };
@@ -280,7 +347,9 @@ impl KeyProtector for FakeKeyProtector {
     }
 
     fn forget(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>> {
-        lock(&self.state).prepared.remove(&key);
+        let mut state = lock(&self.state);
+        state.prepared.remove(&key);
+        state.instances.remove(&key);
         ready(Ok(()))
     }
 
@@ -289,7 +358,8 @@ impl KeyProtector for FakeKeyProtector {
         family: Option<KeyFamily>,
         live: Vec<u32>,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        lock(&self.state).prepared.retain(|key| {
+        let mut state = lock(&self.state);
+        state.prepared.retain(|key| {
             let in_scope = match (family, key) {
                 (Some(wanted), KeyId::Family { family, .. }) => wanted == *family,
                 (None, KeyId::Meta { .. }) => true,
@@ -297,6 +367,12 @@ impl KeyProtector for FakeKeyProtector {
             };
             !in_scope || live.contains(&key.generation())
         });
+        let State {
+            prepared,
+            instances,
+            ..
+        } = &mut *state;
+        instances.retain(|key, _| prepared.contains(key));
         ready(Ok(()))
     }
 
@@ -311,16 +387,19 @@ impl KeyProtector for FakeKeyProtector {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
-                Self::key(&state, key).map(|device| {
-                    state.seals.push((key, nonce));
-                    let stream = Self::keystream(device, key, &nonce, plaintext.len());
+                Self::key(&state, key).map(|(device, instance)| {
+                    state.seals.push((key, instance, nonce));
+                    let stream = Self::keystream(device, key, instance, &nonce, plaintext.len());
                     let mut sealed: Vec<u8> = plaintext
                         .iter()
                         .zip(stream)
                         .map(|(byte, mask)| byte ^ mask)
                         .collect();
-                    let tag = Self::tag(device, key, &nonce, associated_data, &sealed);
+                    let tag = Self::tag(device, (key, instance), &nonce, associated_data, &sealed);
                     sealed.extend_from_slice(&tag);
+                    if state.short_seals {
+                        sealed.pop();
+                    }
                     sealed
                 })
             }
@@ -339,16 +418,18 @@ impl KeyProtector for FakeKeyProtector {
             Some(error) => Err(error),
             None => {
                 let state = lock(&self.state);
-                Self::key(&state, key).and_then(|device| {
+                Self::key(&state, key).and_then(|(device, instance)| {
                     let split = sealed
                         .len()
                         .checked_sub(TAG_LEN)
                         .ok_or_else(authentication_failed)?;
                     let (ciphertext, tag) = sealed.split_at(split);
-                    if Self::tag(device, key, &nonce, associated_data, ciphertext) != tag {
+                    if Self::tag(device, (key, instance), &nonce, associated_data, ciphertext)
+                        != tag
+                    {
                         return Err(authentication_failed());
                     }
-                    let stream = Self::keystream(device, key, &nonce, ciphertext.len());
+                    let stream = Self::keystream(device, key, instance, &nonce, ciphertext.len());
                     Ok(SecretBytes::new(
                         ciphertext
                             .iter()
@@ -494,7 +575,7 @@ mod tests {
 
     #[test]
     fn sealing_binds_key_nonce_and_associated_data() {
-        covers!("ARC-020", "ARC-023");
+        covers!("ARC-020");
         let keys = FakeKeyProtector::with_device_key(7).deriving();
         let sealed = seal(&keys, A1, N1, b"row-1");
         assert_eq!(sealed.len(), 6 + TAG_LEN);
@@ -527,7 +608,7 @@ mod tests {
 
     #[test]
     fn keys_exist_only_once_prepared_unless_derived() {
-        covers!("ARC-020", "LOC-067");
+        covers!("ARC-020");
         let keys = FakeKeyProtector::with_device_key(1);
         assert_eq!(
             block_on(keys.seal(A1, N1, b"x", b""))
@@ -558,7 +639,7 @@ mod tests {
 
     #[test]
     fn the_device_key_is_reported_created_and_erased() {
-        covers!("ARC-020", "LOC-062");
+        covers!("ARC-020");
         let keys = FakeKeyProtector::new();
         assert_eq!(
             block_on(keys.state()).unwrap().unwrap(),
@@ -591,7 +672,7 @@ mod tests {
 
     #[test]
     fn a_nonce_used_twice_under_one_key_is_seen() {
-        covers!("ARC-020", "LOC-012");
+        covers!("ARC-020");
         let keys = FakeKeyProtector::with_device_key(1).deriving();
         seal(&keys, A1, N1, b"");
         seal(&keys, A2, N1, b"");
@@ -603,8 +684,75 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_key_prepared_again_is_another_key() {
+        covers!("ARC-020");
+        let keys = FakeKeyProtector::with_device_key(1).generating();
+        block_on(keys.prepare(A1)).unwrap().unwrap();
+        let sealed = seal(&keys, A1, N1, b"");
+        // Preparing a key that exists keeps it.
+        block_on(keys.prepare(A1)).unwrap().unwrap();
+        assert_eq!(
+            open_code(&keys, A1, N1, &sealed, b""),
+            Ok(b"secret".to_vec())
+        );
+        // Forgotten and prepared again, it is a new key, as a generated WebCrypto key is.
+        block_on(keys.forget(A1)).unwrap().unwrap();
+        block_on(keys.prepare(A1)).unwrap().unwrap();
+        assert_eq!(
+            open_code(&keys, A1, N1, &sealed, b""),
+            Err(AUTHENTICATION_FAILED.as_str())
+        );
+        block_on(keys.prepare(A2)).unwrap().unwrap();
+        let second = seal(&keys, A2, N1, b"");
+        block_on(keys.retain(Some(A), vec![1])).unwrap().unwrap();
+        block_on(keys.prepare(A2)).unwrap().unwrap();
+        assert!(open_code(&keys, A2, N1, &second, b"").is_err());
+        // The same nonce under two different keys of one name is not a reuse.
+        seal(&keys, A2, N1, b"");
+        assert!(!keys.nonce_reused());
+        // Without the option, a key prepared again is the same key, and nothing changes the
+        // bytes a key gives.
+        let plain = FakeKeyProtector::with_device_key(1);
+        block_on(plain.prepare(A1)).unwrap().unwrap();
+        let first = seal(&plain, A1, N1, b"");
+        block_on(plain.forget(A1)).unwrap().unwrap();
+        block_on(plain.prepare(A1)).unwrap().unwrap();
+        assert_eq!(seal(&plain, A1, N2, b"").len(), first.len());
+        assert_eq!(
+            open_code(&plain, A1, N1, &first, b""),
+            Ok(b"secret".to_vec())
+        );
+        let derived = FakeKeyProtector::with_device_key(1).deriving();
+        assert_eq!(seal(&derived, A1, N1, b""), first);
+    }
+
+    #[test]
+    fn a_lost_create_and_short_seals_break_the_contract_on_request() {
+        covers!("ARC-020");
+        let keys = FakeKeyProtector::new();
+        keys.lose_next_created();
+        block_on(keys.create()).unwrap().unwrap();
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Absent
+        );
+        assert_eq!(keys.created(), 0);
+        // Only the next one.
+        block_on(keys.create()).unwrap().unwrap();
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Ready
+        );
+        block_on(keys.prepare(A1)).unwrap().unwrap();
+        keys.set_short_seals(true);
+        assert_eq!(seal(&keys, A1, N1, b"").len(), 6 + TAG_LEN - 1);
+        keys.set_short_seals(false);
+        assert_eq!(seal(&keys, A1, N2, b"").len(), 6 + TAG_LEN);
+    }
+
+    #[test]
     fn signer_is_deterministic_and_checks_its_keys() {
-        covers!("ARC-020", "ARC-023");
+        covers!("ARC-020");
         let signer = FakeSigner::new();
         let key = block_on(signer.import(SecretBytes::new(b"-----BEGIN".to_vec())))
             .unwrap()

@@ -22,9 +22,13 @@ struct State {
     writes_left: Option<usize>,
     /// How many batches committed since the store was made.
     committed: usize,
-    /// Changes another writer makes just before the next batch is checked and applied.
-    interjected: Vec<(&'static str, Vec<u8>, Vec<u8>)>,
+    /// Changes another writer makes just before the next call of the named operation.
+    interjected: Vec<Interjection>,
 }
+
+/// A change another writer makes: the operation it lands before, the table, the key and the
+/// value, or `None` to remove the key.
+type Interjection = (&'static str, &'static str, Vec<u8>, Option<Vec<u8>>);
 
 /// A [`KvStore`] in memory. A batch is applied to a copy that replaces the data only when every
 /// change succeeded and its precondition held, so a failure leaves nothing half-written.
@@ -52,6 +56,10 @@ impl FakeKvStore {
     pub const WRITE: &'static str = "write";
     /// The operation name of `make_backup`.
     pub const MAKE_BACKUP: &'static str = "make_backup";
+    /// The operation name of `has_backup`, for [`FakeKvStore::interject_at`].
+    pub const HAS_BACKUP: &'static str = "has_backup";
+    /// The operation name of `remove_backup`, for [`FakeKvStore::interject_at`].
+    pub const REMOVE_BACKUP: &'static str = "remove_backup";
 
     /// An empty store.
     #[must_use]
@@ -119,9 +127,46 @@ impl FakeKvStore {
     /// Sets `key` of `table` to `value` just before the next batch is checked and applied, as
     /// another writer whose batch lands first would: how a test races two instances.
     pub fn interject(&self, table: Table, key: Vec<u8>, value: Vec<u8>) {
+        self.interject_at(Self::WRITE, table, key, value);
+    }
+
+    /// Sets `key` of `table` to `value` just before the next call of `operation` (one of the
+    /// operation names of this type) does anything, as another writer whose batch lands between
+    /// two steps of the code under test would: how a test races a read, such as a scan or the
+    /// check of a copy, against another instance.
+    pub fn interject_at(
+        &self,
+        operation: &'static str,
+        table: Table,
+        key: Vec<u8>,
+        value: Vec<u8>,
+    ) {
         lock(&self.state)
             .interjected
-            .push((table.name(), key, value));
+            .push((operation, table.name(), key, Some(value)));
+    }
+
+    /// Removes `key` of `table` just before the next batch is checked and applied, as
+    /// [`FakeKvStore::interject`] sets one.
+    pub fn interject_removal(&self, table: Table, key: Vec<u8>) {
+        lock(&self.state)
+            .interjected
+            .push((Self::WRITE, table.name(), key, None));
+    }
+
+    /// Applies the interjections queued for `operation`.
+    fn land(state: &mut State, operation: &str) {
+        let (now, later): (Vec<_>, Vec<_>) = std::mem::take(&mut state.interjected)
+            .into_iter()
+            .partition(|(at, ..)| *at == operation);
+        state.interjected = later;
+        for (_, table, key, value) in now {
+            let entries = state.tables.entry(table).or_default();
+            match value {
+                Some(value) => entries.insert(key, value),
+                None => entries.remove(&key),
+            };
+        }
     }
 
     /// Removes `key` of `table` outside any batch.
@@ -179,10 +224,14 @@ impl KvStore for FakeKvStore {
     fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
         let result = match self.faults.take(Self::GET) {
             Some(error) => Err(error),
-            None => Ok(lock(&self.state)
-                .tables
-                .get(table.name())
-                .and_then(|entries| entries.get(key).cloned())),
+            None => {
+                let mut state = lock(&self.state);
+                Self::land(&mut state, Self::GET);
+                Ok(state
+                    .tables
+                    .get(table.name())
+                    .and_then(|entries| entries.get(key).cloned()))
+            }
         };
         Box::pin(async move { result })
     }
@@ -195,18 +244,22 @@ impl KvStore for FakeKvStore {
     ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
         let result = match self.faults.take(Self::SCAN) {
             Some(error) => Err(error),
-            None => Ok(lock(&self.state)
-                .tables
-                .get(table.name())
-                .map(|entries| {
-                    entries
-                        .iter()
-                        .filter(|(key, _)| range.contains(key))
-                        .take(limit)
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()),
+            None => Ok({
+                let mut state = lock(&self.state);
+                Self::land(&mut state, Self::SCAN);
+                state
+                    .tables
+                    .get(table.name())
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter(|(key, _)| range.contains(key))
+                            .take(limit)
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }),
         };
         Box::pin(async move { result })
     }
@@ -216,9 +269,7 @@ impl KvStore for FakeKvStore {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
-                for (table, key, value) in std::mem::take(&mut state.interjected) {
-                    state.tables.entry(table).or_default().insert(key, value);
-                }
+                Self::land(&mut state, Self::WRITE);
                 match state.writes_left {
                     Some(0) => Err(cut()),
                     left => apply(&state.tables, &batch).map(|next| {
@@ -237,6 +288,7 @@ impl KvStore for FakeKvStore {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
+                Self::land(&mut state, Self::MAKE_BACKUP);
                 if state.backup.is_none() {
                     state.backup = Some(state.tables.clone());
                 }
@@ -247,12 +299,16 @@ impl KvStore for FakeKvStore {
     }
 
     fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
-        let result = Ok(lock(&self.state).backup.is_some());
+        let mut state = lock(&self.state);
+        Self::land(&mut state, Self::HAS_BACKUP);
+        let result = Ok(state.backup.is_some());
         Box::pin(async move { result })
     }
 
     fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        lock(&self.state).backup = None;
+        let mut state = lock(&self.state);
+        Self::land(&mut state, Self::REMOVE_BACKUP);
+        state.backup = None;
         Box::pin(async move { Ok(()) })
     }
 }
@@ -279,7 +335,7 @@ mod tests {
 
     #[test]
     fn scans_are_ordered_bounded_and_per_table() {
-        covers!("ARC-020", "ARC-024");
+        covers!("ARC-020");
         let store = FakeKvStore::new();
         let batch = WriteBatch::new()
             .put(T, b"b".to_vec(), b"2".to_vec())
@@ -313,7 +369,7 @@ mod tests {
 
     #[test]
     fn a_failed_batch_changes_nothing() {
-        covers!("ARC-020", "ARC-024", "LOC-030");
+        covers!("ARC-020");
         let store = FakeKvStore::new();
         block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"old".to_vec())))
             .unwrap()
@@ -338,7 +394,7 @@ mod tests {
 
     #[test]
     fn a_precondition_that_does_not_hold_aborts_the_whole_batch() {
-        covers!("ARC-020", "ARC-024");
+        covers!("ARC-020");
         let store = FakeKvStore::new();
         let fence = |expected: Option<&[u8]>| {
             WriteBatch::new()
@@ -375,7 +431,7 @@ mod tests {
 
     #[test]
     fn an_interjected_change_lands_just_before_the_next_batch_is_checked() {
-        covers!("ARC-020", "ARC-024");
+        covers!("ARC-020");
         // It stands for another tab writing between a read and the batch built on it.
         let store = FakeKvStore::new();
         block_on(store.write(WriteBatch::new().put(U, b"epoch".to_vec(), b"e1".to_vec())))
@@ -399,8 +455,36 @@ mod tests {
     }
 
     #[test]
+    fn an_interjection_can_land_before_any_named_operation() {
+        covers!("ARC-020");
+        let store = FakeKvStore::new();
+        store.interject_at(FakeKvStore::SCAN, T, b"a".to_vec(), b"1".to_vec());
+        store.interject_at(FakeKvStore::HAS_BACKUP, T, b"b".to_vec(), b"2".to_vec());
+        // Nothing lands before its operation is called.
+        assert_eq!(block_on(store.get(T, b"a")).unwrap().unwrap(), None);
+        assert_eq!(keys(&store, T, KeyRange::all(), 10), [&b"a"[..]]);
+        assert!(!block_on(store.has_backup()).unwrap().unwrap());
+        assert_eq!(keys(&store, T, KeyRange::all(), 10), [&b"a"[..], b"b"]);
+        store.interject_at(FakeKvStore::GET, T, b"c".to_vec(), b"3".to_vec());
+        assert_eq!(
+            block_on(store.get(T, b"c")).unwrap().unwrap(),
+            Some(b"3".to_vec())
+        );
+        store.interject_at(FakeKvStore::REMOVE_BACKUP, T, b"d".to_vec(), vec![]);
+        block_on(store.remove_backup()).unwrap().unwrap();
+        assert_eq!(store.len(T), 4);
+        store.interject_removal(T, b"a".to_vec());
+        assert_eq!(store.len(T), 4);
+        block_on(store.write(WriteBatch::new())).unwrap().unwrap();
+        assert_eq!(
+            keys(&store, T, KeyRange::all(), 10),
+            [&b"b"[..], b"c", b"d"]
+        );
+    }
+
+    #[test]
     fn a_cut_lets_the_chosen_number_of_batches_commit() {
-        covers!("ARC-020", "LOC-030");
+        covers!("ARC-020");
         let store = FakeKvStore::new();
         store.cut_after(2);
         for (index, key) in [b"a", b"b", b"c"].into_iter().enumerate() {
@@ -419,7 +503,7 @@ mod tests {
 
     #[test]
     fn a_backup_keeps_the_first_copy_until_removed() {
-        covers!("ARC-020", "LOC-022");
+        covers!("ARC-020");
         let store = FakeKvStore::new();
         block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"v1".to_vec())))
             .unwrap()

@@ -469,6 +469,17 @@ mod tests {
         assert_eq!(Pointer::decode(&[0; 15]), None);
         assert_eq!(Pointer::decode(&[0; 17]), None);
         assert_eq!(Pointer::decode(&[0; 16]), None);
+        // Generation 0 alone, or schema version 0 alone, is not a pointer the layout writes.
+        let zero_generation = Pointer {
+            generation: 0,
+            ..pointer
+        };
+        assert_eq!(Pointer::decode(&zero_generation.encode()), None);
+        let zero_schema = Pointer {
+            schema_version: 0,
+            ..pointer
+        };
+        assert_eq!(Pointer::decode(&zero_schema.encode()), None);
     }
 
     #[test]

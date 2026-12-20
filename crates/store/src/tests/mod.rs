@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use firecraft_model::Error;
 use firecraft_ports::fakes::{FakeKeyProtector, FakeKvStore, FakeRandom, block_on};
-use firecraft_ports::{KeyId, KeyProtector, KvEntry};
+use firecraft_ports::{KeyId, KeyProtector, KvEntry, Random};
 use serde::{Deserialize, Serialize};
 
 use crate::family::{Family, FamilySpec, Lookup};
@@ -109,11 +109,13 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// A device with no key and no store, whose keys exist only once prepared, as on the web.
+    /// A device with no key and no store, whose keys exist only once prepared, as on the web,
+    /// and where a key forgotten and prepared again is a new key, as a generated WebCrypto key
+    /// is (LOC-062, LOC-067).
     pub fn new() -> Self {
         Self {
             kv: FakeKvStore::new(),
-            keys: FakeKeyProtector::new(),
+            keys: FakeKeyProtector::new().generating(),
             random: FakeRandom::with_seed(1),
         }
     }
@@ -181,6 +183,14 @@ impl Rig {
         Pointer::decode(&self.own_plaintext(meta, record)?)
     }
 
+    /// A nonce from the device's `Random`, as the store would draw it, so that no two records a
+    /// test builds share one under a key.
+    fn nonce(&self) -> [u8; 12] {
+        let mut nonce = [0; 12];
+        self.random.fill(&mut nonce).unwrap();
+        nonce
+    }
+
     /// Seals `plaintext` as a record of `family` at `store_key`, under `key` and with
     /// `schema_version` in its associated data, and stores it outside any batch: how a test
     /// builds a record the store did not write.
@@ -192,7 +202,7 @@ impl Rig {
         schema_version: u32,
         plaintext: &[u8],
     ) {
-        let nonce = [0x5a; 12];
+        let nonce = self.nonce();
         let data = associated_data(family, store_key, schema_version);
         let sealed = run(self.keys.seal(key, nonce, plaintext, &data)).unwrap();
         self.kv.tamper(
@@ -205,13 +215,51 @@ impl Rig {
     /// The stored bytes of own record `record` of meta generation `meta` holding `plaintext`.
     pub fn seal_own(&self, meta: u32, record: &OwnRecord, plaintext: &[u8]) -> Vec<u8> {
         let key = record.key(meta);
-        let nonce = [0x6b; 12];
+        let nonce = self.nonce();
         let data = associated_data(META_FAMILY, &key, META_SCHEMA);
         let sealed = run(self
             .keys
             .seal(KeyId::Meta { generation: meta }, nonce, plaintext, &data))
         .unwrap();
         envelope(&nonce, &sealed)
+    }
+
+    /// Runs `write`, which commits batches through this rig, then takes its changes back out of
+    /// the store and has them land, all at once, just before the next batch: how a test has another instance
+    /// write between this one's reading of the store and its first batch, with whatever that
+    /// instance's code really writes.
+    pub fn hold_back<T>(&self, write: impl FnOnce() -> T) -> T {
+        let before = self.entries();
+        let result = write();
+        let after = self.entries();
+        for (key, _) in &after {
+            if !before.iter().any(|(old, _)| old == key) {
+                self.kv.tamper_remove(RECORDS, key);
+            }
+        }
+        for (key, value) in &before {
+            if !after.iter().any(|(new, _)| new == key) {
+                self.kv.interject_removal(RECORDS, key.clone());
+            }
+            self.kv.tamper(RECORDS, key.clone(), value.clone());
+        }
+        for (key, value) in after {
+            if !before.contains(&(key.clone(), value.clone())) {
+                self.kv.interject(RECORDS, key, value);
+            }
+        }
+        result
+    }
+
+    /// The stored count of own record `record` (`count`) or the count of pointer `record` of
+    /// meta generation `meta`.
+    pub fn stored_count(&self, meta: u32, record: &OwnRecord) -> Option<u64> {
+        match record {
+            OwnRecord::Count => self
+                .own_plaintext(meta, record)
+                .and_then(|plain| crate::layout::decode_u64(&plain)),
+            _ => self.pointer(meta, record).map(|pointer| pointer.count),
+        }
     }
 
     /// Stores own record `record` of meta generation `meta` holding `plaintext`.

@@ -294,3 +294,273 @@ fn a_rewrite_moves_every_record_under_a_new_key() {
     // No pre-migration copy for a rewrite: nothing changes schema.
     assert_eq!(rig.kv.backup_entries(RECORDS), None);
 }
+
+#[test]
+fn a_build_that_refuses_the_family_keeps_the_copy_of_an_unfinished_migration() {
+    covers!("LOC-022", "LOC-023");
+    for known in [&OLD_FAMILIES[..], &[Tags::SPEC][..]] {
+        // A store written by the version 1 build, whose migration by the version 2 build
+        // stops after `next` and the first records.
+        let rig = Rig::new();
+        let mut old = rig.open_with(&OLD_FAMILIES, Fencing::Exclusive).unwrap();
+        let changes = (0..70)
+            .map(|n| {
+                crate::store::Change::Put(
+                    note_key(n),
+                    NoteV1 {
+                        title: n.to_string(),
+                    },
+                )
+            })
+            .collect();
+        run(old.write::<NotesV1>(changes)).unwrap();
+        drop(old);
+        let mut new = rig.open().unwrap();
+        rig.kv.cut_after(2);
+        assert!(run(new.migrate::<Notes>()).is_err());
+        drop(new);
+        rig.kv.restore();
+        let copy = rig.kv.backup_entries(RECORDS);
+        assert!(copy.is_some());
+        // The version 1 build refuses the family for its newer `next`; a build without the
+        // family refuses it as unknown. Neither can tell the migration is unfinished.
+        let store = rig.open_with(known, Fencing::Exclusive).unwrap();
+        assert!(matches!(
+            store.status("test_notes"),
+            FamilyStatus::Refused(_)
+        ));
+        assert_eq!(rig.kv.backup_entries(RECORDS), copy);
+    }
+}
+
+#[test]
+fn a_tab_that_lost_the_store_leaves_the_copy() {
+    covers!("LOC-022", "ARC-045");
+    let rig = fixture();
+    let mut store = rig.open_with(&super::FAMILIES, Fencing::Epoch).unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    drop(store);
+    let copy = rig.kv.backup_entries(RECORDS);
+    assert!(copy.is_some());
+    // Another tab takes the store over while this one decides about the copy.
+    rig.kv.interject_at(
+        FakeKvStore::HAS_BACKUP,
+        RECORDS,
+        b"_meta/g1/epoch".to_vec(),
+        rig.seal_own(1, &OwnRecord::Epoch, &9_u64.to_be_bytes()),
+    );
+    rig.open_with(&super::FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), copy);
+    // The tab that holds the store removes it.
+    rig.open_with(&super::FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
+}
+
+#[test]
+fn the_copy_is_kept_while_a_rewrite_is_unfinished() {
+    covers!("LOC-022", "LOC-021");
+    let rig = fixture();
+    let original = rig.entries();
+    let mut store = rig.open().unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    // Before the migrated store is opened again, a rewrite of another family stops after
+    // writing its `next`.
+    rig.kv.cut_after(1);
+    assert!(run(store.rewrite::<Tags>()).is_err());
+    rig.kv.restore();
+    drop(store);
+    let mut store = rig.open().unwrap();
+    assert_eq!(
+        store.status("test_tags"),
+        FamilyStatus::Ready {
+            generation: 1,
+            interrupted: true
+        }
+    );
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
+    run(store.migrate::<Tags>()).unwrap();
+    drop(store);
+    rig.open().unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
+}
+
+#[test]
+fn a_restarted_migration_drops_what_the_earlier_attempt_wrote() {
+    covers!("LOC-012", "LOC-021", "LOC-015");
+    let rig = Rig::new();
+    let mut old = rig.open_with(&OLD_FAMILIES, Fencing::Exclusive).unwrap();
+    let changes = (0..70)
+        .map(|n| {
+            crate::store::Change::Put(
+                note_key(n),
+                NoteV1 {
+                    title: n.to_string(),
+                },
+            )
+        })
+        .collect();
+    run(old.write::<NotesV1>(changes)).unwrap();
+    drop(old);
+    // The first attempt copies the first records, then the process ends.
+    let mut store = rig.open().unwrap();
+    rig.kv.cut_after(2);
+    assert!(run(store.migrate::<Notes>()).is_err());
+    rig.kv.restore();
+    drop(store);
+    // One of the records it copied then fails authentication, and the user deletes it.
+    let (key, mut value) = rig
+        .entries()
+        .into_iter()
+        .find(|(key, _)| key.starts_with(b"test_notes/g1/"))
+        .unwrap();
+    value[20] ^= 1;
+    rig.kv.tamper(RECORDS, key, value);
+    let mut store = rig.open().unwrap();
+    assert_eq!(
+        run(store.migrate::<Notes>()).unwrap_err().code(),
+        MIGRATION_STOPPED
+    );
+    let unreadable = run(store.unreadable::<Notes>()).unwrap();
+    assert_eq!(unreadable.len(), 1);
+    run(store.delete_unreadable::<Notes>(&unreadable[0])).unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    // The deleted record does not come back from the earlier attempt's copy.
+    assert_eq!(notes(&store).len(), 69);
+    assert_eq!(
+        rig.keys_text()
+            .iter()
+            .filter(|key| key.starts_with("test_notes/g2/"))
+            .count(),
+        69
+    );
+}
+
+#[test]
+fn a_write_waits_for_an_interrupted_rewrite_to_finish() {
+    covers!("LOC-021");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    for n in 0..100 {
+        run(store.put::<Notes>(note_key(n), super::note(n))).unwrap();
+    }
+    rig.kv.cut_after(2);
+    assert!(run(store.rewrite::<Notes>()).is_err());
+    rig.kv.restore();
+    drop(store);
+    let mut store = rig.open().unwrap();
+    assert_eq!(
+        store.status("test_notes"),
+        FamilyStatus::Ready {
+            generation: 1,
+            interrupted: true
+        }
+    );
+    // The records of the generation `next` names are kept at start (LOC-066).
+    let g2 = |rig: &Rig| {
+        rig.keys_text()
+            .iter()
+            .filter(|key| key.starts_with("test_notes/g2/"))
+            .count()
+    };
+    assert_eq!(g2(&rig), 64);
+    run(store.put::<Notes>(note_key(100), super::note(100))).unwrap();
+    // The rewrite was finished first, and the record written into the new generation.
+    assert_eq!(
+        store.status("test_notes"),
+        FamilyStatus::Ready {
+            generation: 2,
+            interrupted: false
+        }
+    );
+    assert_eq!(g2(&rig), 101);
+    assert!(
+        !rig.keys_text()
+            .iter()
+            .any(|key| key.starts_with("test_notes/g1/"))
+    );
+}
+
+#[test]
+fn the_generation_a_next_record_names_is_kept_at_start() {
+    covers!("LOC-066", "LOC-067");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    for n in 0..100 {
+        run(store.put::<Notes>(note_key(n), super::note(n))).unwrap();
+    }
+    rig.kv.cut_after(2);
+    assert!(run(store.rewrite::<Notes>()).is_err());
+    rig.kv.restore();
+    drop(store);
+    let before = rig.entries();
+    let store = rig.open().unwrap();
+    assert_eq!(
+        store.next("test_notes").map(|next| next.generation),
+        Some(2)
+    );
+    assert_eq!(rig.entries(), before);
+    assert!(rig.keys.prepared().contains(&KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 2,
+    }));
+}
+
+#[test]
+fn the_old_key_is_dropped_only_after_its_records_are_gone() {
+    covers!("LOC-067");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    let changes = (0..100)
+        .map(|n| crate::store::Change::Put(note_key(n), super::note(n)))
+        .collect();
+    run(store.write::<Notes>(changes)).unwrap();
+    // `next`, two batches of records and the switch commit; the deletion of the old
+    // generation does not.
+    rig.kv.cut_after(4);
+    assert!(run(store.rewrite::<Notes>()).is_err());
+    rig.kv.restore();
+    drop(store);
+    let g1 = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    assert_eq!(
+        rig.pointer(1, &OwnRecord::Current("test_notes".into()))
+            .map(|pointer| pointer.generation),
+        Some(2)
+    );
+    assert!(
+        rig.keys_text()
+            .iter()
+            .any(|key| key.starts_with("test_notes/g1/"))
+    );
+    assert!(rig.keys.prepared().contains(&g1));
+    // The next start deletes the records, then the key.
+    rig.open().unwrap();
+    assert!(
+        !rig.keys_text()
+            .iter()
+            .any(|key| key.starts_with("test_notes/g1/"))
+    );
+    assert!(!rig.keys.prepared().contains(&g1));
+}
+
+#[test]
+fn a_build_that_refuses_a_migrated_family_keeps_the_copy() {
+    covers!("LOC-022", "LOC-023");
+    let rig = fixture();
+    let mut store = rig.open().unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    drop(store);
+    let copy = rig.kv.backup_entries(RECORDS);
+    assert!(copy.is_some());
+    // The version 1 build opens the migrated store before the version 2 build did: it refuses
+    // the family, so the migrated store has not yet been opened successfully.
+    let store = rig.open_with(&OLD_FAMILIES, Fencing::Exclusive).unwrap();
+    assert_eq!(
+        store.status("test_notes"),
+        FamilyStatus::Refused(crate::store::Refusal::NewerSchema { found: 2 })
+    );
+    assert!(store.next("test_notes").is_none());
+    assert_eq!(rig.kv.backup_entries(RECORDS), copy);
+}

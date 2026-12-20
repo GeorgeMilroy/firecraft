@@ -21,8 +21,8 @@ use firecraft_ports::{
 
 use crate::errors::{
     self, FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED, FAMILY_UNKNOWN, FORMAT_NEWER, KEY_NOT_CREATED,
-    KEY_NOT_FOUND, KEY_WRONG, MIGRATION_STOPPED, RECORD_READABLE, STORE_LOST, TAKEOVER_FAILED,
-    TWO_META_GENERATIONS, WRONG_RECORD_KEY,
+    KEY_NOT_FOUND, KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE,
+    STORE_LOST, TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
 };
 use crate::family::{Family, FamilySpec, Lookup};
 use crate::layout::{
@@ -40,6 +40,17 @@ const COPY_CHUNK: usize = 64;
 /// How many times opening starts again when another browser tab changed the store while this
 /// one took it over (ARC-045).
 const TAKEOVER_ATTEMPTS: u32 = 4;
+
+/// The seals a takeover makes under the meta key: the epoch and the count that covers it
+/// (ARC-045, LOC-012).
+const TAKEOVER_SEALS: u64 = 2;
+
+/// Whether a tab can still take the store over from a meta generation whose count stands at
+/// `count`: every seal reserved before counts as made when the store is opened (LOC-012), so the
+/// takeover's seals need a count of their own that stays below the bound (LOC-061).
+fn takeover_fits(count: u64) -> bool {
+    reserve(count, TAKEOVER_SEALS).is_some_and(|raised| raised < COUNT_BOUND)
+}
 
 /// The ports the store works through. It holds no key (ARC-023) and draws every nonce from
 /// `random` (LOC-012).
@@ -151,8 +162,11 @@ pub enum Refusal {
     },
     /// One of its records has an envelope version this build does not know.
     UnknownEnvelope,
-    /// One of its pointer records cannot be read, or the two disagree.
+    /// One of its pointer records cannot be read.
     UnreadablePointer,
+    /// Its pointer records can be read but disagree: its `next` does not name the generation one
+    /// after the one `current` names (LOC-021).
+    InconsistentPointer,
     /// It holds records but has no `current` record.
     MissingPointer,
 }
@@ -164,6 +178,7 @@ impl Refusal {
             Self::NewerSchema { .. } => text!("newer_schema"),
             Self::UnknownEnvelope => text!("unknown_envelope"),
             Self::UnreadablePointer => text!("unreadable_pointer"),
+            Self::InconsistentPointer => text!("inconsistent_pointer"),
             Self::MissingPointer => text!("missing_pointer"),
         }
     }
@@ -317,6 +332,9 @@ pub struct Store {
     /// The seals counted under each key: every reserved seal of a stored count, and every seal
     /// this process made since (LOC-012).
     used: BTreeMap<KeyId, u64>,
+    /// Why this instance must not write, when it opened the store without taking it over: the
+    /// store is read, and every change is refused with this error (ARC-045, LOC-023).
+    not_held: Option<Error>,
 }
 
 impl fmt::Debug for Store {
@@ -340,10 +358,16 @@ impl Store {
     /// are created if the keychain reports that they do not exist, and the first batch writes
     /// `_meta/g1/format` and `_meta/g1/count` (LOC-062, LOC-064). An existing store is opened
     /// without writing anything until every check has passed (LOC-016, LOC-023); then, with
-    /// [`Fencing::Epoch`], it is taken over (ARC-045), records of generations no pointer names
-    /// are deleted (LOC-066), keys of no generation are dropped (LOC-067), and a pre-migration
-    /// copy is removed once nothing is left to migrate (LOC-022). Every seal reserved before
-    /// counts as made (LOC-012).
+    /// [`Fencing::Epoch`], it is taken over (ARC-045) and read again, the meta key is replaced
+    /// if no later takeover would fit below its bound (LOC-061), records of generations no
+    /// pointer names are deleted (LOC-066), keys of no generation are dropped (LOC-067), and a
+    /// pre-migration copy is removed once nothing is left to migrate (LOC-022). Every seal
+    /// reserved before counts as made (LOC-012).
+    ///
+    /// A store whose meta key must be replaced before it can be taken over, while a pointer
+    /// record cannot be read (LOC-061), is opened to be read only: the other families are read
+    /// as usual (LOC-023), and [`Store::write_refusal`] gives the reason every change is
+    /// refused.
     ///
     /// # Errors
     ///
@@ -417,6 +441,7 @@ impl Store {
             epoch_sealed: None,
             families: BTreeMap::new(),
             used: BTreeMap::new(),
+            not_held: None,
         }
     }
 
@@ -442,16 +467,45 @@ impl Store {
                 .own
                 .get(&(store.meta, String::from("count")))
                 .cloned();
-            store.take_over(count).await?;
+            match store.take_over(count).await {
+                // The store cannot be taken over now: it is read, and changes are refused with
+                // the reason (LOC-023, LOC-061, ARC-045).
+                Err(error) if error.code() == META_REPLACEMENT_BLOCKED => {
+                    store.not_held = Some(error);
+                    return Ok(store);
+                }
+                other => other?,
+            }
             let held = store.epoch_sealed.take();
+            let meta = KeyId::Meta {
+                generation: store.meta,
+            };
+            let taken = (store.meta_reserved, store.used.get(&meta).copied());
             // The tab that held the store may have raised a count meanwhile, so everything is
             // read again before anything is sealed (ARC-045).
-            let (again, inventory_again) = Self::load(ports, families, fencing).await?;
+            let (mut again, inventory_again) = Self::load(ports, families, fencing).await?;
             if again.epoch_sealed != held {
                 return Err(firecraft_ports::kv::precondition_failed());
             }
+            // The count of the meta generation is the one this takeover wrote, which no other
+            // tab can have changed since: the seals this process made are then known exactly,
+            // and the start uses one step of the count, not two (ADR-0013 decision 6).
+            if let (reserved, Some(used)) = taken
+                && again.meta == meta.generation()
+                && again.meta_reserved == reserved
+                && used <= reserved
+            {
+                again.used.insert(meta, used);
+            }
             store = again;
             inventory = inventory_again;
+            // Holding the store, this tab makes room before anything else, so that no own
+            // record is written where a later takeover would not fit (LOC-061).
+            match store.make_meta_room(1).await {
+                // Every change will be refused with the reason, and the store is read.
+                Err(error) if error.code() == META_REPLACEMENT_BLOCKED => {}
+                other => other?,
+            }
         }
         store.clean_up(&inventory).await?;
         store.settle_backup().await?;
@@ -465,6 +519,9 @@ impl Store {
         fencing: Fencing,
     ) -> Result<(Self, Inventory), Error> {
         let inventory = Inventory::read(&*ports.kv).await?;
+        // A newer format may lay its own records out differently, so the format records are
+        // read before the layout of the others is judged (LOC-023).
+        Self::refuse_newer_format(ports, families, fencing, &inventory).await?;
         if inventory.malformed_own {
             return Err(errors::format_unreadable());
         }
@@ -570,6 +627,32 @@ impl Store {
         Ok((store, inventory))
     }
 
+    /// Refuses the store when any `format` record that opens names a newer format than this
+    /// build's (LOC-023). A record that does not open is judged later, with the others.
+    async fn refuse_newer_format(
+        ports: &Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+        inventory: &Inventory,
+    ) -> Result<(), Error> {
+        for ((meta, name), stored) in &inventory.own {
+            if name != "format" {
+                continue;
+            }
+            let reader = Self::empty(ports, families, fencing, *meta);
+            let Ok(Opened::Plain(plain)) = reader.open_own(&OwnRecord::Format, stored).await else {
+                continue;
+            };
+            if let Some(version) = decode_u32(plain.expose())
+                && version > STORE_FORMAT
+            {
+                return Err(errors::error(Category::Unsupported, FORMAT_NEWER)
+                    .with_fact(text!("found"), version));
+            }
+        }
+        Ok(())
+    }
+
     /// Decides whether a family is refused (LOC-023), and counts every seal its pointers
     /// reserved as made (LOC-012).
     fn judge(&mut self, id: &str, inventory: &Inventory) {
@@ -588,11 +671,13 @@ impl Store {
             state.refused = Some(Refusal::MissingPointer);
             return;
         };
+        // A migration or rewrite writes the generation one after the live one (LOC-021); any
+        // other `next` would have it write over a generation that holds records.
         if state
             .next
-            .is_some_and(|next| next.generation <= current.generation)
+            .is_some_and(|next| Some(next.generation) != current.generation.checked_add(1))
         {
-            state.refused = Some(Refusal::UnreadablePointer);
+            state.refused = Some(Refusal::InconsistentPointer);
             return;
         }
         let newest = state.next.map_or(current.schema_version, |next| {
@@ -626,17 +711,37 @@ impl Store {
     /// the bytes read at open: every takeover and every raise of the count changes them, so a
     /// takeover that meets another tab's change starts again instead of writing a count lower
     /// than that tab's (LOC-012).
+    ///
+    /// Nothing that rewrites a pointer record is committed before the store is taken: the tab
+    /// that holds it may raise a family's count after this one read it, and only the reading
+    /// again after the takeover sees that (ARC-045). Room for the meta key is made afterwards,
+    /// by the new holder. Only when no takeover fits below the bound in this meta generation is
+    /// the replacement of the meta key itself the takeover (LOC-061): conditional on the same
+    /// count bytes, it is safe because no tab writes an own record of a generation whose count
+    /// stands there, other than by a replacement, which moves the count record
+    /// ([`Store::make_meta_room`]).
     async fn take_over(&mut self, count: Option<Vec<u8>>) -> Result<(), Error> {
         let value = self
             .epoch
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(errors::exhausted)?;
-        // A replacement here moves the count record, so the takeover below finds other bytes
-        // and opening starts again under the new meta generation.
-        self.make_meta_room(1).await?;
-        let batch =
-            WriteBatch::new().require(RECORDS, OwnRecord::Count.key(self.meta).into_bytes(), count);
+        let Some(count) = count else {
+            return Err(errors::damaged());
+        };
+        if !takeover_fits(self.meta_reserved) {
+            return self
+                .replace(Some(Takeover {
+                    epoch: value,
+                    count,
+                }))
+                .await;
+        }
+        let batch = WriteBatch::new().require(
+            RECORDS,
+            OwnRecord::Count.key(self.meta).into_bytes(),
+            Some(count),
+        );
         self.commit(
             batch,
             OwnChanges::put(OwnRecord::Epoch, value.to_be_bytes().to_vec()),
@@ -697,22 +802,33 @@ impl Store {
     }
 
     /// Removes the pre-migration copy once the store opened with nothing left to migrate
-    /// (LOC-022).
+    /// (LOC-022). The copy stays while any family, known to this build or not, has a `next`
+    /// record, is refused or needs migrating: a build that refuses a family cannot tell whether
+    /// another build's migration of it is finished. On the web it is removed only by the tab
+    /// that holds the store.
     async fn settle_backup(&self) -> Result<(), Error> {
-        let pending = self.known.iter().any(|spec| {
-            matches!(
-                self.status(spec.id()),
-                FamilyStatus::NeedsMigration { .. }
-                    | FamilyStatus::Ready {
-                        interrupted: true,
-                        ..
-                    }
-            )
+        let pending = self.families.iter().any(|(id, state)| {
+            state.next.is_some()
+                || state.refused.is_some()
+                || matches!(self.status(id), FamilyStatus::NeedsMigration { .. })
         });
-        if !pending && self.ports.kv.has_backup().await? {
-            self.ports.kv.remove_backup().await?;
+        if pending || self.not_held.is_some() || !self.ports.kv.has_backup().await? {
+            return Ok(());
         }
-        Ok(())
+        if self.fencing == Fencing::Epoch {
+            // Removing the copy cannot carry a precondition, so the epoch is read just before:
+            // a tab that has lost the store leaves the copy to the one that holds it, which may
+            // have just made it for its own migration (ARC-045).
+            let stored = self
+                .ports
+                .kv
+                .get(RECORDS, OwnRecord::Epoch.key(self.meta).as_bytes())
+                .await?;
+            if stored != self.epoch_sealed {
+                return Ok(());
+            }
+        }
+        self.ports.kv.remove_backup().await
     }
 
     /// The state of the family `id`.
@@ -743,6 +859,43 @@ impl Store {
                 interrupted: state.next.is_some(),
             }
         }
+    }
+
+    /// Why every change to this store is refused, if it is: an instance that opened the store
+    /// without taking it over, or whose meta key must be replaced and cannot be while a pointer
+    /// record cannot be read (LOC-061, LOC-023, ARC-045). The store can still be read.
+    #[must_use]
+    pub fn write_refusal(&self) -> Option<Error> {
+        if let Some(error) = &self.not_held {
+            return Some(error.clone());
+        }
+        let room = self
+            .raise(
+                KeyId::Meta {
+                    generation: self.meta,
+                },
+                self.meta_reserved,
+                2,
+            )
+            .ok()?
+            .unwrap_or(self.meta_reserved);
+        (!takeover_fits(room) && self.replacement_blocked()).then(Self::blocked)
+    }
+
+    /// Refuses a change while this instance does not hold the store.
+    fn writable(&self) -> Result<(), Error> {
+        self.not_held.clone().map_or(Ok(()), Err)
+    }
+
+    fn blocked() -> Error {
+        errors::error(Category::Conflict, META_REPLACEMENT_BLOCKED)
+    }
+
+    /// Whether replacing the meta key would delete a pointer record that cannot be read.
+    fn replacement_blocked(&self) -> bool {
+        self.families
+            .values()
+            .any(|state| state.refused == Some(Refusal::UnreadablePointer))
     }
 
     /// The live meta generation (LOC-064).
@@ -841,11 +994,34 @@ impl Store {
         let mut nonce = [0_u8; NONCE_LEN];
         self.ports.random.fill(&mut nonce)?;
         let data = associated_data(family, store_key, schema_version);
-        let sealed = self.ports.keys.seal(key, nonce, plaintext, &data).await?;
+        let sealed = match self.ports.keys.seal(key, nonce, plaintext, &data).await {
+            Ok(sealed) => sealed,
+            Err(error) => return Err(self.lost_or(error).await),
+        };
         if sealed.len() != plaintext.len().saturating_add(TAG_LEN) {
             return Err(errors::adapter_contract());
         }
         Ok(envelope(&nonce, &sealed))
+    }
+
+    /// `error`, or [`errors::STORE_LOST`] when this instance no longer holds the store: the tab
+    /// that took it over may have dropped the keys of generations this one still names
+    /// (LOC-067), and the reason to give is that the store was lost (ARC-045).
+    async fn lost_or(&self, error: Error) -> Error {
+        if self.fencing != Fencing::Epoch {
+            return error;
+        }
+        let stored = self
+            .ports
+            .kv
+            .get(RECORDS, OwnRecord::Epoch.key(self.meta).as_bytes())
+            .await;
+        match stored {
+            Ok(stored) if stored != self.epoch_sealed => {
+                errors::error(Category::Conflict, STORE_LOST)
+            }
+            _ => error,
+        }
     }
 
     async fn open_stored(
@@ -865,6 +1041,9 @@ impl Store {
         match self.ports.keys.open(key, nonce, sealed, &data).await {
             Ok(plain) => Ok(Opened::Plain(plain)),
             Err(error) if error.code() == AUTHENTICATION_FAILED => Ok(Opened::Unauthentic),
+            // Any other failure is passed on as the adapter gave it. When the key port has a
+            // code for a key that does not exist, this is where it becomes the error LOC-016
+            // and LOC-062 ask for (a missing web key while its records exist).
             Err(error) => Err(error),
         }
     }
@@ -1049,21 +1228,32 @@ impl Store {
     /// record (LOC-064). A change to a key whose stored record cannot be read is refused, so
     /// that the record is never replaced or deleted silently (LOC-015). A family whose key would
     /// reach its bound is rewritten into a new generation first (LOC-012), and the meta key is
-    /// replaced the same way (LOC-061).
+    /// replaced the same way (LOC-061). A rewrite of the family that was interrupted is finished
+    /// first: writes to a family wait until its switching batch is committed (LOC-021).
     ///
     /// # Errors
     ///
     /// [`errors::RECORD_UNREADABLE`] as above; [`errors::STORE_LOST`] when another tab took the
-    /// store over (ARC-045); or as [`Store::get`].
+    /// store over (ARC-045); [`errors::EXHAUSTED`] when even a new generation could not take the
+    /// batch below the bound; the refusal of [`Store::write_refusal`]; or as [`Store::get`] and
+    /// [`Store::migrate`].
     pub async fn write<F: Family>(&mut self, changes: Vec<Change<F::Record>>) -> Result<(), Error> {
         let spec = self.declared::<F>()?;
+        self.writable()?;
         let state = self.usable(spec)?;
         let puts = changes
             .iter()
             .filter(|change| matches!(change, Change::Put(..)))
             .count();
         let puts = u64::try_from(puts).map_err(|_| errors::exhausted())?;
-        if let Some(current) = state.current {
+        if state.current.is_none() && puts == 0 {
+            // Nothing is stored, so there is nothing to delete.
+            return Ok(());
+        }
+        if state.next.is_some() {
+            self.move_family::<F>().await?;
+        }
+        if let Some(current) = self.state(spec.id()).current {
             let key = family_key(spec, current.generation);
             if self
                 .raise(key, current.count, puts)?
@@ -1071,9 +1261,6 @@ impl Store {
             {
                 self.move_family::<F>().await?;
             }
-        } else if puts == 0 {
-            // Nothing is stored, so there is nothing to delete.
-            return Ok(());
         }
         self.make_meta_room(1).await?;
         let current = self.state(spec.id()).current;
@@ -1107,7 +1294,12 @@ impl Store {
             }
             addressed.push((store_key, record));
         }
+        // Checked again here, after any rewrite: a batch that a new generation cannot take
+        // below the bound either is refused (LOC-012).
         let raised = self.raise(key, reserved, puts)?;
+        if raised.is_some_and(|raised| raised >= COUNT_BOUND) {
+            return Err(errors::exhausted());
+        }
         let mut batch = WriteBatch::new();
         for (store_key, record) in addressed {
             match record {
@@ -1151,6 +1343,7 @@ impl Store {
         record: &UnreadableRecord,
     ) -> Result<(), Error> {
         let spec = self.declared::<F>()?;
+        self.writable()?;
         let Some(current) = self.not_refused(spec)?.current else {
             return Ok(());
         };
@@ -1186,16 +1379,20 @@ impl Store {
         Ok(Some(raised.max(reserved)))
     }
 
-    /// Replaces the meta key first when `own` more own records, with a raised count, would carry
-    /// the meta generation's count to its bound (LOC-061).
+    /// Replaces the meta key first when the count of the meta generation, raised for `own` more
+    /// own records and the count record, would leave no room below the bound for a takeover
+    /// (LOC-061, ARC-045). So no own record is written in a generation where a takeover would
+    /// not fit, other than by a replacement: that is what lets a tab that finds no room take the
+    /// store over by the replacement itself ([`Store::take_over`]), and it keeps every
+    /// generation's count below the bound.
     async fn make_meta_room(&mut self, own: u64) -> Result<(), Error> {
         let key = KeyId::Meta {
             generation: self.meta,
         };
-        if self
+        let room = self
             .raise(key, self.meta_reserved, own.saturating_add(1))?
-            .is_some_and(|raised| raised >= COUNT_BOUND)
-        {
+            .unwrap_or(self.meta_reserved);
+        if !takeover_fits(room) {
             self.replace_meta_key().await?;
         }
         Ok(())
@@ -1317,6 +1514,7 @@ impl Store {
     /// (LOC-021); the pre-migration copy cannot be written (LOC-022); or as [`Store::write`].
     pub async fn migrate<F: Family>(&mut self) -> Result<(), Error> {
         let spec = self.declared::<F>()?;
+        self.writable()?;
         let state = self.not_refused(spec)?;
         match state.current {
             Some(current)
@@ -1336,6 +1534,7 @@ impl Store {
     /// As [`Store::migrate`].
     pub async fn rewrite<F: Family>(&mut self) -> Result<(), Error> {
         self.declared::<F>()?;
+        self.writable()?;
         self.move_family::<F>().await
     }
 
@@ -1473,24 +1672,31 @@ impl Store {
     /// # Errors
     ///
     /// [`errors::META_REPLACEMENT_BLOCKED`] while a pointer record cannot be read, since
-    /// replacing would delete it (LOC-015); or an error of a port.
+    /// replacing would delete it (LOC-015); [`errors::STORE_LOST`] when another tab took the
+    /// store over (ARC-045); or an error of a port.
     pub async fn replace_meta_key(&mut self) -> Result<(), Error> {
-        if self
-            .families
-            .values()
-            .any(|state| state.refused == Some(Refusal::UnreadablePointer))
-        {
-            return Err(errors::error(
-                Category::Conflict,
-                errors::META_REPLACEMENT_BLOCKED,
-            ));
+        self.writable()?;
+        self.replace(None).await
+    }
+
+    /// The replacement of [`Store::replace_meta_key`], by the instance that holds the store and
+    /// fenced by its epoch, or, with `takeover`, as the takeover itself: then it writes the
+    /// takeover's epoch and applies only while the old generation's count record holds the
+    /// bytes read at open (ARC-045, [`Store::take_over`]).
+    async fn replace(&mut self, takeover: Option<Takeover>) -> Result<(), Error> {
+        if self.replacement_blocked() {
+            return Err(Self::blocked());
         }
         let old = self.meta;
         let new = old.checked_add(1).ok_or_else(errors::exhausted)?;
         let new_key = KeyId::Meta { generation: new };
         self.ports.keys.prepare(new_key).await?;
         let mut own = vec![(OwnRecord::Format, STORE_FORMAT.to_be_bytes().to_vec())];
-        if let Some(epoch) = self.epoch {
+        let epoch = takeover
+            .as_ref()
+            .map(|takeover| takeover.epoch)
+            .or(self.epoch);
+        if let Some(epoch) = epoch {
             own.push((OwnRecord::Epoch, epoch.to_be_bytes().to_vec()));
         }
         for (id, state) in &self.families {
@@ -1516,6 +1722,13 @@ impl Store {
             .await?
             .into_iter()
             .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
+        if let Some(takeover) = takeover {
+            batch = batch.require(
+                RECORDS,
+                OwnRecord::Count.key(old).into_bytes(),
+                Some(takeover.count),
+            );
+        }
         let mut epoch_sealed = None;
         for (record, plaintext) in own {
             let key = record.key(new);
@@ -1531,6 +1744,7 @@ impl Store {
         self.meta = new;
         self.meta_reserved = count;
         if epoch_sealed.is_some() {
+            self.epoch = epoch;
             self.epoch_sealed = epoch_sealed;
         }
         self.ports
@@ -1538,6 +1752,13 @@ impl Store {
             .forget(KeyId::Meta { generation: old })
             .await
     }
+}
+
+/// What a takeover by replacement writes and requires: the new epoch, and the bytes of the old
+/// meta generation's count record read at open.
+struct Takeover {
+    epoch: u64,
+    count: Vec<u8>,
 }
 
 /// The key of generation `generation` of `spec`.
@@ -1553,5 +1774,59 @@ fn plain_u64(opened: Opened) -> Option<u64> {
     match opened {
         Opened::Plain(plain) => decode_u64(plain.expose()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    //! The bound of LOC-012 where no sequence of the public operations reaches it in a test:
+    //! the counts this process holds are set directly.
+
+    use firecraft_ports::{KeyId, WriteBatch};
+    use firecraft_testkit::covers;
+
+    use super::{OwnChanges, family_key};
+    use crate::errors::EXHAUSTED;
+    use crate::family::Family;
+    use crate::layout::{COUNT_BOUND, OwnRecord};
+    use crate::tests::{Notes, Rig, note, note_key, run};
+
+    #[test]
+    fn a_batch_whose_count_would_reach_the_bound_is_refused() {
+        covers!("LOC-012");
+        let rig = Rig::new();
+        let mut store = rig.open().unwrap();
+        // As if this process had already made all but one of the seals the bound allows under
+        // the family's first key: no rewrite can help a family that has no generation yet.
+        store
+            .used
+            .insert(family_key(Notes::SPEC, 1), COUNT_BOUND - 1);
+        let before = rig.entries();
+        assert_eq!(
+            run(store.put::<Notes>(note_key(1), note(1)))
+                .unwrap_err()
+                .code(),
+            EXHAUSTED
+        );
+        assert_eq!(rig.entries(), before);
+    }
+
+    #[test]
+    fn own_records_whose_count_would_reach_the_bound_are_refused() {
+        covers!("LOC-012", "LOC-061");
+        let rig = Rig::new();
+        let mut store = rig.open().unwrap();
+        store
+            .used
+            .insert(KeyId::Meta { generation: 1 }, COUNT_BOUND - 1);
+        let before = rig.entries();
+        let own = OwnChanges::put(OwnRecord::Epoch, 1_u64.to_be_bytes().to_vec());
+        assert_eq!(
+            run(store.commit(WriteBatch::new(), own))
+                .unwrap_err()
+                .code(),
+            EXHAUSTED
+        );
+        assert_eq!(rig.entries(), before);
     }
 }

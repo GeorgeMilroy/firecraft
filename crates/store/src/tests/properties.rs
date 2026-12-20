@@ -181,6 +181,12 @@ enum Step {
     Reopen,
     Rewrite,
     ReplaceMeta,
+    /// Another instance opens the store and writes: on the web it takes the store from this
+    /// one, which then writes nothing more (ARC-045).
+    OtherTab,
+    /// This instance writes and its batches land only after another instance has read the
+    /// store, just before that one's first batch; then the other one opens it.
+    Race(u32),
 }
 
 fn step() -> impl Strategy<Value = Step> {
@@ -190,74 +196,170 @@ fn step() -> impl Strategy<Value = Step> {
         2 => Just(Step::Reopen),
         1 => Just(Step::Rewrite),
         1 => Just(Step::ReplaceMeta),
+        1 => Just(Step::OtherTab),
+        1 => (1_u32..5000).prop_map(Step::Race),
     ]
 }
 
-/// The counts the store keeps of every key that holds a count: (key, stored count).
-fn stored_counts(rig: &Rig, store: &Store) -> Vec<(KeyId, u64)> {
-    let meta = store.meta_generation();
+/// The meta generation the store holds, read from its keys.
+fn live_meta(rig: &Rig) -> u32 {
+    rig.keys_text()
+        .iter()
+        .find_map(|key| match parse_key(key.as_bytes()) {
+            StoreKey::Own { meta, .. } => Some(meta),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// Every count the store keeps, as stored: (key, count). The notes family's `current` and
+/// `next` and the live meta generation's `count`.
+fn stored_counts(rig: &Rig) -> Vec<(KeyId, u64)> {
+    let meta = live_meta(rig);
     let mut counts = vec![(
         KeyId::Meta { generation: meta },
-        u64::from_be_bytes(
-            rig.own_plaintext(meta, &OwnRecord::Count)
-                .unwrap()
-                .try_into()
-                .unwrap(),
-        ),
+        rig.stored_count(meta, &OwnRecord::Count).unwrap(),
     )];
-    if let Some(pointer) = rig.pointer(meta, &OwnRecord::Current("test_notes".into())) {
-        counts.push((
-            KeyId::Family {
-                family: Notes::SPEC.key_family(),
-                generation: pointer.generation,
-            },
-            pointer.count,
-        ));
+    for record in [
+        OwnRecord::Current("test_notes".into()),
+        OwnRecord::Next("test_notes".into()),
+    ] {
+        if let Some(pointer) = rig.pointer(meta, &record) {
+            counts.push((
+                KeyId::Family {
+                    family: Notes::SPEC.key_family(),
+                    generation: pointer.generation,
+                },
+                pointer.count,
+            ));
+        }
     }
     counts
 }
 
+/// The counts seen so far, to check that none is ever lowered.
+#[derive(Default)]
+struct Seen(Vec<(KeyId, u64)>);
+
+impl Seen {
+    /// Checks every stored count: it covers every seal made under its key, and it is never
+    /// lower than before (LOC-012).
+    fn check(&mut self, rig: &Rig, when: &str) -> Result<(), TestCaseError> {
+        for (key, count) in stored_counts(rig) {
+            let seals = u64::try_from(rig.keys.seals_under(key)).unwrap();
+            prop_assert!(
+                count >= seals,
+                "{when}: {key:?}: count {count} below the {seals} seals made"
+            );
+            if let Some((_, earlier)) = self.0.iter().find(|(seen, _)| *seen == key) {
+                prop_assert!(
+                    count >= *earlier,
+                    "{when}: {key:?}: count lowered from {earlier} to {count}"
+                );
+            }
+            self.0.retain(|(seen, _)| *seen != key);
+            self.0.push((key, count));
+        }
+        Ok(())
+    }
+}
+
+fn notes(from: u32, count: u32) -> Vec<Change<Note>> {
+    (from..from + count)
+        .map(|n| {
+            Change::Put(
+                note_key(n),
+                Note {
+                    title: String::new(),
+                    pinned: false,
+                },
+            )
+        })
+        .collect()
+}
+
 proptest! {
-    #![proptest_config(config(24))]
+    #![proptest_config(config(40))]
 
     #[test]
-    fn counts_never_decrease_and_cover_every_seal(steps in prop::collection::vec(step(), 1..10)) {
-        covers!(P: "LOC-012");
+    fn counts_never_decrease_and_cover_every_seal(
+        epoch in any::<bool>(),
+        near in prop::option::of(1_u64..4),
+        steps in prop::collection::vec((step(), prop::option::weighted(0.3, 0_usize..6)), 1..10),
+    ) {
+        covers!(P: "LOC-012", "LOC-061", "ARC-045");
+        let fencing = if epoch { Fencing::Epoch } else { Fencing::Exclusive };
         let rig = Rig::new();
-        let mut store = rig.open().unwrap();
-        let mut next = 0_u32;
-        let mut seen: Vec<(KeyId, u64)> = Vec::new();
-        for step in steps {
+        let open = |rig: &Rig| rig.open_with(&super::FAMILIES, fencing).unwrap();
+        let mut store = open(&rig);
+        run(store.write::<Notes>(notes(0, 1))).unwrap();
+        if let Some(left) = near {
+            // Both counts a few steps below the bound, so that the rewrite and the replacement
+            // of the meta key at the bound happen within a few steps.
+            drop(store);
+            let count = crate::layout::COUNT_BOUND - left * 4096;
+            let notes_current = OwnRecord::Current("test_notes".into());
+            let pointer = crate::layout::Pointer { count, ..rig.pointer(1, &notes_current).unwrap() };
+            rig.plant_own(1, &notes_current, &pointer.encode());
+            rig.plant_own(1, &OwnRecord::Count, &count.to_be_bytes());
+            store = open(&rig);
+        }
+        let mut seen = Seen::default();
+        seen.check(&rig, "at the start")?;
+        let mut next = 10_u32;
+        for (index, (step, cut)) in steps.into_iter().enumerate() {
+            if let Some(cut) = cut {
+                rig.kv.cut_after(cut);
+            }
             match step {
                 Step::Put(count) => {
-                    let changes = (0..count)
-                        .map(|_| {
-                            next += 1;
-                            Change::Put(note_key(next), Note { title: String::new(), pinned: false })
-                        })
-                        .collect();
-                    run(store.write::<Notes>(changes)).unwrap();
+                    let _ = run(store.write::<Notes>(notes(next, count)));
+                    next += count;
                 }
                 Step::Delete(n) => {
                     let _ = run(store.delete::<Notes>(note_key(n)));
                 }
-                Step::Reopen => store = rig.open().unwrap(),
+                Step::Reopen => {
+                    if let Ok(opened) = rig.open_with(&super::FAMILIES, fencing) {
+                        store = opened;
+                    }
+                }
                 Step::Rewrite => {
                     let _ = run(store.rewrite::<Notes>());
                 }
-                Step::ReplaceMeta => run(store.replace_meta_key()).unwrap(),
-            }
-            for (key, count) in stored_counts(&rig, &store) {
-                prop_assert!(
-                    count >= u64::try_from(rig.keys.seals_under(key)).unwrap(),
-                    "{key:?}: count {count} below the seals made"
-                );
-                if let Some((_, earlier)) = seen.iter().find(|(seen_key, _)| *seen_key == key) {
-                    prop_assert!(count >= *earlier, "{key:?}: count lowered");
+                Step::ReplaceMeta => {
+                    let _ = run(store.replace_meta_key());
                 }
-                seen.retain(|(seen_key, _)| *seen_key != key);
-                seen.push((key, count));
+                Step::OtherTab => {
+                    // Desktop instances never write at the same time (the instance lock).
+                    if let Ok(mut other) = rig.open_with(&super::FAMILIES, fencing) {
+                        let _ = run(other.write::<Notes>(notes(next, 1)));
+                        next += 1;
+                        if fencing == Fencing::Epoch {
+                            let _ = run(store.write::<Notes>(notes(next, 1)));
+                            next += 1;
+                        }
+                        store = other;
+                    }
+                }
+                Step::Race(count) => {
+                    if fencing == Fencing::Epoch {
+                        let _ = rig.hold_back(|| run(store.write::<Notes>(notes(next, count))));
+                    } else {
+                        let _ = run(store.write::<Notes>(notes(next, count)));
+                    }
+                    next += count;
+                    if let Ok(opened) = rig.open_with(&super::FAMILIES, fencing) {
+                        store = opened;
+                    }
+                }
             }
+            if cut.is_some() {
+                // The process ended; the next one opens the store.
+                rig.kv.restore();
+                store = open(&rig);
+            }
+            seen.check(&rig, &format!("after step {index}"))?;
         }
         prop_assert!(!rig.keys.nonce_reused());
     }
@@ -272,12 +374,13 @@ enum Operation {
 }
 
 proptest! {
-    #![proptest_config(config(48))]
+    #![proptest_config(config(64))]
 
     #[test]
     fn an_interruption_at_any_point_keeps_every_record(
         operation in prop_oneof![Just(Operation::Migrate), Just(Operation::Rewrite), Just(Operation::ReplaceMeta)],
         cut in 0_usize..8,
+        second in prop::option::of(0_usize..8),
         records in 1_u32..150,
     ) {
         covers!(P: "LOC-012", "LOC-021", "LOC-061");
@@ -289,6 +392,8 @@ proptest! {
             .collect();
         run(old.write::<NotesV1>(changes)).unwrap();
         drop(old);
+        let mut seen = Seen::default();
+        seen.check(&rig, "written")?;
         let generation_1 = |rig: &Rig| -> Vec<(Vec<u8>, Vec<u8>)> {
             rig.entries().into_iter().filter(|(key, _)| key.starts_with(b"test_notes/g1/")).collect()
         };
@@ -322,6 +427,7 @@ proptest! {
         };
         drop(store);
         rig.kv.restore();
+        seen.check(&rig, "after the first interruption")?;
         let store = rig.open().unwrap();
         match store.status("test_notes") {
             FamilyStatus::NeedsMigration { .. } => {
@@ -333,6 +439,16 @@ proptest! {
                 } else {
                     prop_assert_eq!(titles_v1(&rig), expected.clone());
                 }
+                drop(store);
+                // The attempt that starts again is interrupted too.
+                if let Some(second) = second {
+                    let mut store = rig.open().unwrap();
+                    rig.kv.cut_after(second);
+                    let _ = run(store.migrate::<Notes>());
+                    drop(store);
+                    rig.kv.restore();
+                    seen.check(&rig, "after the second interruption")?;
+                }
                 let mut store = rig.open().unwrap();
                 run(store.migrate::<Notes>()).unwrap();
                 prop_assert_eq!(titles_v2(&store), expected);
@@ -340,5 +456,7 @@ proptest! {
             FamilyStatus::Ready { .. } => prop_assert_eq!(titles_v2(&store), expected),
             other => prop_assert!(false, "unexpected status {other:?}"),
         }
+        seen.check(&rig, "at the end")?;
+        prop_assert!(!rig.keys.nonce_reused());
     }
 }

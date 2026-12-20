@@ -306,7 +306,7 @@ fn a_family_must_be_declared_when_the_store_is_opened() {
 
 #[test]
 fn errors_and_debug_forms_show_no_natural_key_or_plaintext() {
-    covers!("SEC-040", "ARC-023");
+    covers!("SEC-040");
     let natural = RecordKey::Natural(b"demo-project".to_vec());
     assert_eq!(format!("{natural:?}"), "Natural(<12 bytes>)");
     let rig = Rig::new();
@@ -346,4 +346,39 @@ fn a_batch_changes_several_records_together() {
     assert_eq!(rig.kv.committed(), before + 1);
     let listing = run(store.list::<Notes>()).unwrap();
     assert_eq!(listing.records.len(), 2);
+}
+
+#[test]
+fn a_missing_key_is_never_made_again_while_its_records_exist() {
+    covers!("LOC-062", "LOC-067");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let key = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    // The browser lost the key while its records exist.
+    run(rig.keys.forget(key)).unwrap();
+    let before = rig.entries();
+    assert!(run(store.put::<Notes>(note_key(2), note(2))).is_err());
+    assert!(run(store.put::<Notes>(note_key(1), note(3))).is_err());
+    assert!(!rig.keys.prepared().contains(&key));
+    assert_eq!(rig.entries(), before);
+}
+
+#[test]
+fn an_adapter_that_returns_a_seal_of_the_wrong_length_is_refused() {
+    covers!("LOC-060");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    rig.keys.set_short_seals(true);
+    let before = rig.entries();
+    assert_eq!(
+        run(store.put::<Notes>(note_key(1), note(1)))
+            .unwrap_err()
+            .code(),
+        crate::errors::ADAPTER_CONTRACT
+    );
+    assert_eq!(rig.entries(), before);
 }

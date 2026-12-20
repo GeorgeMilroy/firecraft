@@ -1,17 +1,19 @@
 //! Opening a store: the first batch, the device key, the refusals and the clean-up at start.
 
 use firecraft_model::FactValue;
+use firecraft_ports::fakes::FakeKvStore;
 use firecraft_ports::{KeyId, KeyProtector, KeyUnavailable};
 use firecraft_testkit::covers;
 
 use super::{FAMILIES, Notes, NotesV1, OLD_FAMILIES, Rig, Tags, note, note_key, run};
 use crate::errors::{
-    FAMILY_REFUSED, FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG,
-    META_DAMAGED, TWO_META_GENERATIONS,
+    FAMILY_REFUSED, FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_CREATED, KEY_NOT_FOUND,
+    KEY_UNAVAILABLE, KEY_WRONG, META_DAMAGED, META_REPLACEMENT_BLOCKED, STORE_LOST,
+    TAKEOVER_FAILED, TWO_META_GENERATIONS,
 };
 use crate::family::Family;
-use crate::layout::{OwnRecord, Pointer, RECORDS, generation_prefix};
-use crate::store::{FamilyStatus, Fencing, Found, RecordKey, Refusal};
+use crate::layout::{COUNT_BOUND, OwnRecord, Pointer, RECORDS, generation_prefix};
+use crate::store::{Change, FamilyStatus, Fencing, Found, RecordKey, Refusal};
 
 /// A rig with a store holding two notes and a tag.
 fn filled() -> Rig {
@@ -532,4 +534,378 @@ fn a_takeover_that_meets_another_change_starts_again() {
         rig.own_plaintext(1, &OwnRecord::Epoch),
         Some(2_u64.to_be_bytes().to_vec())
     );
+}
+
+#[test]
+fn a_takeover_never_lowers_a_count_the_holder_raised_after_it_was_read() {
+    covers!("ARC-045", "LOC-012", "LOC-061");
+    let rig = Rig::new();
+    let mut first = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(first.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(first);
+    // Three steps below the bound: the holder's takeover takes one and its first own record may
+    // take another, which brings the count to where the meta key must be replaced.
+    rig.plant_own(
+        1,
+        &OwnRecord::Count,
+        &(COUNT_BOUND - 3 * 4096).to_be_bytes(),
+    );
+    let mut holder = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(holder.put::<Notes>(note_key(2), note(2))).unwrap();
+    // After the taker read the store and before its first batch, the holder raises the notes
+    // count; the meta count it reserved covers that pointer, so the count record is unchanged.
+    let changes = (3..4100)
+        .map(|n| Change::Put(note_key(n), note(n)))
+        .collect();
+    rig.hold_back(|| run(holder.write::<Notes>(changes)).unwrap());
+    let raised = holder.current("test_notes").unwrap().count;
+    let taker = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    let stored = rig
+        .stored_count(
+            taker.meta_generation(),
+            &OwnRecord::Current("test_notes".into()),
+        )
+        .unwrap();
+    assert!(stored >= raised, "count lowered from {raised} to {stored}");
+    assert!(taker.current("test_notes").unwrap().count >= raised);
+    assert_eq!(
+        run(holder.put::<Notes>(note_key(1), note(9)))
+            .unwrap_err()
+            .code(),
+        STORE_LOST
+    );
+}
+
+#[test]
+fn a_takeover_reads_the_store_again_before_it_seals() {
+    covers!("ARC-045", "LOC-012");
+    let rig = Rig::new();
+    let mut holder = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(holder.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(holder);
+    // The holder raises the notes count, not the meta count, between the taker's reading and
+    // its takeover.
+    let raised = Pointer {
+        generation: 1,
+        schema_version: 2,
+        count: 8192,
+    };
+    let bytes = rig.seal_own(
+        1,
+        &OwnRecord::Current("test_notes".into()),
+        &raised.encode(),
+    );
+    rig.kv
+        .interject(RECORDS, b"_meta/g1/current/test_notes".to_vec(), bytes);
+    let mut taker = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(taker.current("test_notes"), Some(raised));
+    run(taker.put::<Notes>(note_key(2), note(2))).unwrap();
+    assert!(taker.current("test_notes").unwrap().count > raised.count);
+}
+
+#[test]
+fn one_web_start_that_writes_uses_one_step_of_the_meta_count() {
+    covers!("LOC-012", "ARC-045");
+    let rig = Rig::new();
+    let mut first = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(first.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(first);
+    let before = rig.stored_count(1, &OwnRecord::Count).unwrap();
+    let mut second = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    // A write that needs a new pointer record: the takeover's step covers it too.
+    let changes = (2..4100)
+        .map(|n| Change::Put(note_key(n), note(n)))
+        .collect();
+    run(second.write::<Notes>(changes)).unwrap();
+    let after = rig.stored_count(1, &OwnRecord::Count).unwrap();
+    assert_eq!(after - before, 4096);
+}
+
+#[test]
+fn a_tab_that_finds_no_room_for_a_takeover_takes_the_store_by_replacing_the_meta_key() {
+    covers!("ARC-045", "LOC-061", "LOC-012");
+    let rig = filled();
+    let mut first = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    // The count stands where no takeover fits below the bound, as a tab that took the store
+    // over and ended before it replaced the meta key leaves it.
+    rig.plant_own(1, &OwnRecord::Count, &(COUNT_BOUND - 4096).to_be_bytes());
+    let notes = rig.pointer(1, &OwnRecord::Current("test_notes".into()));
+    let mut second = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(second.meta_generation(), 2);
+    assert!(
+        !rig.keys_text()
+            .iter()
+            .any(|key| key.starts_with("_meta/g1/"))
+    );
+    assert_eq!(
+        rig.own_plaintext(2, &OwnRecord::Epoch),
+        Some(2_u64.to_be_bytes().to_vec())
+    );
+    assert_eq!(
+        rig.pointer(2, &OwnRecord::Current("test_notes".into())),
+        notes
+    );
+    assert_eq!(rig.stored_count(2, &OwnRecord::Count), Some(4096));
+    assert_eq!(
+        run(first.put::<Notes>(note_key(5), note(5)))
+            .unwrap_err()
+            .code(),
+        STORE_LOST
+    );
+    run(second.put::<Notes>(note_key(5), note(5))).unwrap();
+    // The replacement applies only while the count record holds the bytes read at open: here
+    // another writer changes it, and a pointer with it, just before, so opening starts again
+    // and keeps the raised pointer.
+    drop(second);
+    rig.plant_own(2, &OwnRecord::Count, &(COUNT_BOUND - 4096).to_be_bytes());
+    let raised = Pointer {
+        count: 1 << 20,
+        ..rig
+            .pointer(2, &OwnRecord::Current("test_notes".into()))
+            .unwrap()
+    };
+    rig.kv.interject(
+        RECORDS,
+        b"_meta/g2/count".to_vec(),
+        rig.seal_own(2, &OwnRecord::Count, &(COUNT_BOUND - 4096).to_be_bytes()),
+    );
+    rig.kv.interject(
+        RECORDS,
+        b"_meta/g2/current/test_notes".to_vec(),
+        rig.seal_own(
+            2,
+            &OwnRecord::Current("test_notes".into()),
+            &raised.encode(),
+        ),
+    );
+    let third = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(third.meta_generation(), 3);
+    assert_eq!(
+        rig.pointer(3, &OwnRecord::Current("test_notes".into())),
+        Some(raised)
+    );
+}
+
+#[test]
+fn a_store_whose_meta_key_cannot_be_replaced_is_still_read() {
+    covers!("LOC-023", "LOC-061", "ARC-045");
+    for fencing in [Fencing::Epoch, Fencing::Exclusive] {
+        // Takeover fits, and the holder cannot make room afterwards; or no takeover fits.
+        for steps in [2, 1] {
+            let rig = filled();
+            rig.open_with(&FAMILIES, fencing).unwrap();
+            let mut tags = rig.value("_meta/g1/current/test_tags").unwrap();
+            let last = tags.len() - 1;
+            tags[last] ^= 1;
+            rig.kv
+                .tamper(RECORDS, b"_meta/g1/current/test_tags".to_vec(), tags);
+            rig.plant_own(
+                1,
+                &OwnRecord::Count,
+                &(COUNT_BOUND - steps * 4096).to_be_bytes(),
+            );
+            // A record of the notes that fails authentication.
+            let (key, mut value) = rig
+                .entries()
+                .into_iter()
+                .find(|(key, _)| key.starts_with(b"test_notes/"))
+                .unwrap();
+            value[20] ^= 1;
+            rig.kv.tamper(RECORDS, key, value);
+            let mut store = rig.open_with(&FAMILIES, fencing).unwrap();
+            let before = rig.entries();
+            assert_eq!(
+                store.write_refusal().map(|error| error.code()),
+                Some(META_REPLACEMENT_BLOCKED),
+                "{fencing:?}, {steps} steps"
+            );
+            let unreadable = run(store.unreadable::<Notes>()).unwrap();
+            assert_eq!(unreadable.len(), 1);
+            if fencing == Fencing::Epoch && steps == 1 {
+                // A tab that could not take the store over changes nothing, even what needs no
+                // own record.
+                assert_eq!(
+                    run(store.delete_unreadable::<Notes>(&unreadable[0]))
+                        .unwrap_err()
+                        .code(),
+                    META_REPLACEMENT_BLOCKED
+                );
+                assert_eq!(rig.entries(), before);
+            }
+            assert_eq!(
+                store.status("test_tags"),
+                FamilyStatus::Refused(Refusal::UnreadablePointer)
+            );
+            // The other families are read as usual.
+            let readable = [1, 2]
+                .into_iter()
+                .filter(|n| {
+                    matches!(
+                        run(store.get::<Notes>(&note_key(*n))).unwrap(),
+                        Found::Present(found) if found == note(*n)
+                    )
+                })
+                .count();
+            assert_eq!(readable, 1);
+            assert_eq!(
+                run(store.put::<Notes>(note_key(3), note(3)))
+                    .unwrap_err()
+                    .code(),
+                META_REPLACEMENT_BLOCKED
+            );
+            assert_eq!(rig.entries(), before);
+        }
+    }
+    // Without the refusal, a store says nothing.
+    let rig = filled();
+    assert!(rig.open().unwrap().write_refusal().is_none());
+}
+
+#[test]
+fn an_inconsistent_pointer_refuses_its_family_with_a_reason_of_its_own() {
+    covers!("LOC-021", "LOC-023", "LOC-066");
+    // `next` must name the generation one after the one `current` names.
+    for generation in [1, 3] {
+        let rig = filled();
+        let next = Pointer {
+            generation,
+            schema_version: 2,
+            count: 4096,
+        };
+        rig.plant_own(1, &OwnRecord::Next("test_notes".into()), &next.encode());
+        let before = rig.entries();
+        let mut store = rig.open().unwrap();
+        assert_eq!(
+            store.status("test_notes"),
+            FamilyStatus::Refused(Refusal::InconsistentPointer)
+        );
+        let error = run(store.migrate::<Notes>()).unwrap_err();
+        assert_eq!(error.code(), FAMILY_REFUSED);
+        assert_eq!(
+            error.fact("reason").and_then(|value| value.as_text()),
+            Some("inconsistent_pointer")
+        );
+        assert!(run(store.rewrite::<Notes>()).is_err());
+        assert!(run(store.put::<Notes>(note_key(3), note(3))).is_err());
+        assert_eq!(rig.entries(), before, "generation {generation}");
+        // Both pointers can be read, so a replacement of the meta key carries them as they are.
+        run(store.replace_meta_key()).unwrap();
+        assert_eq!(
+            rig.pointer(2, &OwnRecord::Next("test_notes".into())),
+            Some(next)
+        );
+    }
+}
+
+#[test]
+fn a_newer_format_is_named_before_the_other_own_records_are_judged() {
+    covers!("LOC-023");
+    // A newer format with keys of two meta generations.
+    let rig = filled();
+    rig.plant_own(1, &OwnRecord::Format, &2_u32.to_be_bytes());
+    run(rig.keys.prepare(KeyId::Meta { generation: 2 })).unwrap();
+    rig.plant_own(2, &OwnRecord::Format, &2_u32.to_be_bytes());
+    let before = rig.entries();
+    assert_eq!(rig.open().unwrap_err().code(), FORMAT_NEWER);
+    assert_eq!(rig.entries(), before);
+    // A newer format with an own-record key this format does not write.
+    let rig = filled();
+    rig.plant_own(1, &OwnRecord::Format, &2_u32.to_be_bytes());
+    rig.kv.tamper(RECORDS, b"_meta/gx".to_vec(), vec![1]);
+    let before = rig.entries();
+    assert_eq!(rig.open().unwrap_err().code(), FORMAT_NEWER);
+    assert_eq!(rig.entries(), before);
+}
+
+#[test]
+fn keys_of_a_family_whose_pointer_cannot_be_read_are_kept() {
+    covers!("LOC-067", "LOC-062", "LOC-066");
+    let rig = filled();
+    let notes_g1 = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    let original = rig.value("_meta/g1/current/test_notes").unwrap();
+    let mut unreadable = original.clone();
+    let last = unreadable.len() - 1;
+    unreadable[last] ^= 1;
+    rig.kv
+        .tamper(RECORDS, b"_meta/g1/current/test_notes".to_vec(), unreadable);
+    let store = rig.open().unwrap();
+    assert_eq!(
+        store.status("test_notes"),
+        FamilyStatus::Refused(Refusal::UnreadablePointer)
+    );
+    assert!(rig.keys.prepared().contains(&notes_g1));
+    drop(store);
+    rig.kv
+        .tamper_remove(RECORDS, b"_meta/g1/current/test_notes");
+    let store = rig.open().unwrap();
+    assert_eq!(
+        store.status("test_notes"),
+        FamilyStatus::Refused(Refusal::MissingPointer)
+    );
+    assert!(rig.keys.prepared().contains(&notes_g1));
+    drop(store);
+    // Once the pointer is back, the records open with the key that sealed them.
+    rig.kv
+        .tamper(RECORDS, b"_meta/g1/current/test_notes".to_vec(), original);
+    let store = rig.open().unwrap();
+    assert!(matches!(
+        run(store.get::<Notes>(&note_key(1))).unwrap(),
+        Found::Present(found) if found == note(1)
+    ));
+}
+
+#[test]
+fn a_device_key_that_is_not_kept_is_reported_and_nothing_is_written() {
+    covers!("LOC-062");
+    let rig = Rig::new();
+    rig.keys.lose_next_created();
+    let error = rig.open().unwrap_err();
+    assert_eq!(error.code(), KEY_NOT_CREATED);
+    assert!(rig.entries().is_empty());
+    // Trying again makes the key and the store.
+    rig.open().unwrap();
+    assert_eq!(rig.keys.created(), 1);
+}
+
+#[test]
+fn a_tab_that_lost_the_store_cannot_replace_the_meta_key() {
+    covers!("ARC-045", "LOC-061");
+    let rig = filled();
+    let mut first = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    let _second = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    let before = rig.entries();
+    assert_eq!(
+        run(first.replace_meta_key()).unwrap_err().code(),
+        STORE_LOST
+    );
+    assert_eq!(rig.entries(), before);
+}
+
+#[test]
+fn opening_gives_up_after_a_bounded_number_of_takeovers() {
+    covers!("ARC-045");
+    let rig = filled();
+    rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    let before = rig.entries();
+    // Another tab changes the store before each of this one's takeovers.
+    for _ in 0..4 {
+        rig.kv.faults().fail_next(
+            FakeKvStore::WRITE,
+            firecraft_ports::kv::precondition_failed(),
+        );
+    }
+    let error = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap_err();
+    assert_eq!(error.code(), TAKEOVER_FAILED);
+    assert_eq!(rig.entries(), before);
+    // Fewer than that, and the store is taken.
+    for _ in 0..3 {
+        rig.kv.faults().fail_next(
+            FakeKvStore::WRITE,
+            firecraft_ports::kv::precondition_failed(),
+        );
+    }
+    rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
 }

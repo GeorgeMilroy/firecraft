@@ -78,7 +78,7 @@ pub fn check_form(path: &str, text: &str, form: Form) -> Vec<Problem> {
                     Form::StoreSchema => format!(
                         "`{id}` is not `<family id>/v<version>`: a family id of lower-case \
                          letters, digits and underscores starting with a letter, and a positive \
-                         version without a leading zero (LOC-020)"
+                         version without a leading zero that fits in 32 bits (LOC-020)"
                     ),
                 },
             ));
@@ -111,6 +111,46 @@ pub fn is_command_id(id: &str) -> bool {
         })
 }
 
+/// Problems with the order of a store schema registry: each family's versions start at 1 and
+/// grow by one, so that no released version is missing from it (LOC-020). Only identifiers of
+/// the right form are judged, each the first time it appears.
+pub fn check_versions(path: &str, text: &str) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let mut last: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in entries(text) {
+        let id = entry.id.trim();
+        if !is_store_schema(id) || seen.contains(&id) {
+            continue;
+        }
+        seen.push(id);
+        let Some((family, version)) = id.split_once("/v") else {
+            continue;
+        };
+        let Ok(version) = version.parse::<u32>() else {
+            continue;
+        };
+        let expected = last.get(family).map_or(Some(1), |last| last.checked_add(1));
+        if Some(version) != expected {
+            problems.push(Problem::new(
+                path,
+                entry.line,
+                match last.get(family) {
+                    None => format!(
+                        "`{id}` is the first version of `{family}`, which must be 1 (LOC-020)"
+                    ),
+                    Some(previous) => format!(
+                        "`{id}` follows `{family}/v{previous}`: a family's versions grow by one \
+                         (LOC-020)"
+                    ),
+                },
+            ));
+        }
+        last.insert(family, version);
+    }
+    problems
+}
+
 /// Whether `id` is `<family id>/v<version>` as LOC-020 fixes it.
 pub fn is_store_schema(id: &str) -> bool {
     let Some((family, version)) = id.split_once("/v") else {
@@ -121,7 +161,8 @@ pub fn is_store_schema(id: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
     let version_ok = version.starts_with(|c: char| ('1'..='9').contains(&c))
-        && version.chars().all(|c| c.is_ascii_digit());
+        && version.chars().all(|c| c.is_ascii_digit())
+        && version.parse::<u32>().is_ok();
     family_ok && version_ok
 }
 
@@ -163,6 +204,9 @@ pub fn run() -> Result<Ran, String> {
     for (path, form) in REGISTRIES {
         let text = repo::read(path)?;
         problems.extend(check_form(path, &text, form));
+        if form == Form::StoreSchema {
+            problems.extend(check_versions(path, &text));
+        }
         println!("registries: {path}: {} identifier(s)", entries(&text).len());
         texts.push((path, text));
     }
@@ -200,7 +244,7 @@ pub fn run() -> Result<Ran, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, check_append_only, check_form, is_command_id};
+    use super::{Form, check_append_only, check_form, check_versions, is_command_id};
     use firecraft_testkit::covers;
 
     fn messages(problems: Vec<crate::catalog::Problem>) -> Vec<String> {
@@ -267,6 +311,35 @@ mod tests {
                 "notes-x/v1",
                 "_meta/v1",
                 "notes/v1x",
+            ]
+        );
+    }
+
+    #[test]
+    fn store_schema_versions_fit_32_bits_start_at_1_and_grow_by_one() {
+        covers!("QA-022", "LOC-020");
+        let form = |text: &str| messages(check_form("s.txt", text, Form::StoreSchema));
+        assert_eq!(form("notes/v4294967295\n"), Vec::<String>::new());
+        assert_eq!(form("notes/v4294967296\n").len(), 1);
+        assert_eq!(
+            messages(check_versions(
+                "s.txt",
+                "# header\nsettings/v1\nnotes/v1\nsettings/v2\nnotes/v2\nnotes/v3\n"
+            )),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            messages(check_versions(
+                "s.txt",
+                "settings/v2\nnotes/v1\nnotes/v3\njobs/v1\njobs/v1\njobs/v2\nnotes/v2\nbad/v0\n"
+            )),
+            [
+                "s.txt:1: `settings/v2` is the first version of `settings`, which must be 1 \
+                 (LOC-020)",
+                "s.txt:3: `notes/v3` follows `notes/v1`: a family's versions grow by one \
+                 (LOC-020)",
+                "s.txt:7: `notes/v2` follows `notes/v3`: a family's versions grow by one \
+                 (LOC-020)",
             ]
         );
     }

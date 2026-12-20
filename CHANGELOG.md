@@ -122,6 +122,9 @@ All notable changes to FireCraft are recorded here. The format follows
   between a Google host and the local machine.
 - Independent security reviews of the network code and of the workflows, with their findings
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
+- The check of the workflows holds the order of every job's steps, so that a step which checks
+  cannot be moved behind the step it guards, and the reader of release archives bounds its memory
+  by the sizes the entries declare.
 - Log messages, fact names and error codes can be built only from text written in the source
   code, so a value met at run time cannot reach a log through them; the check that enforces it
   also reads raw identifiers, macro-filled traits and attributes, and included files. A crash

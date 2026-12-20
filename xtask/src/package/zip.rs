@@ -13,7 +13,11 @@
 //! unpacking program that reads the local headers one after another finds the same files as one
 //! that reads the directory. Encryption, data descriptors, extra fields and comments, which this
 //! writer never writes, are refused, and so is a name that would leave the folder it is unpacked
-//! into; every entry's CRC-32 and size are checked against its unpacked bytes. Names that would
+//! into; every entry's CRC-32 and size are checked against its unpacked bytes. An entry is never
+//! inflated past the size its headers declare, which may not pass a limit for one entry, and the
+//! declared sizes of all entries together may not pass a limit for the archive, checked before
+//! the entry that would pass it is unpacked: what reading takes in memory is bounded by those
+//! limits, not by what a small archive could expand to. Names that would
 //! land on one path where case is ignored, or that end in `.` or a space, are refused by both.
 //! Last, the files read are written again, and the archive must be, byte for byte, what the
 //! writer makes of them: the reader accepts exactly the writer's output, so no field it does not
@@ -41,6 +45,10 @@ const DEFLATED: u16 = 8;
 const LIMIT: usize = 0xFFFF_FFFE;
 /// The largest unpacked entry the reader accepts.
 const READ_LIMIT: usize = 1 << 30;
+/// The most the reader unpacks from one archive, all entries together. Every entry is held in
+/// memory until the archive is written again and compared, so the sizes the headers declare are
+/// added up and the entry that would pass this is refused before it is unpacked.
+const TOTAL_READ_LIMIT: usize = 1 << 31;
 
 /// The CRC-32 of zip and PNG (IEEE 802.3, reflected, polynomial 0xEDB88320).
 pub fn crc32(bytes: &[u8]) -> u32 {
@@ -266,6 +274,26 @@ fn check_flags(flags: u16, what: &str) -> Result<(), String> {
 
 /// The entries of an archive: see the module documentation for what is checked.
 pub fn read(bytes: &[u8]) -> Result<Entries, String> {
+    read_within(bytes, READ_LIMIT, TOTAL_READ_LIMIT)
+}
+
+/// Inflates one entry to at most one byte past `declared`, the size its headers give, so that
+/// what it takes in memory is bounded by what it declares and not by what its data would
+/// expand to (deflate expands about a thousand times at most).
+fn inflate(data: &[u8], declared: usize, name: &str) -> Result<Vec<u8>, String> {
+    let past = || format!("{name}: inflates to more than the {declared} bytes its headers declare");
+    match miniz_oxide::inflate::decompress_to_vec_with_limit(data, declared.saturating_add(1)) {
+        Ok(contents) if contents.len() > declared => Err(past()),
+        Ok(contents) => Ok(contents),
+        Err(error) if error.status == miniz_oxide::inflate::TINFLStatus::HasMoreOutput => {
+            Err(past())
+        }
+        Err(error) => Err(format!("{name}: cannot be inflated ({:?})", error.status)),
+    }
+}
+
+/// [`read`], with the largest entry and the most that all entries together may unpack to.
+fn read_within(bytes: &[u8], entry_limit: usize, total_limit: usize) -> Result<Entries, String> {
     // The end of central directory record: 22 bytes, without a comment, at the very end.
     let end = bytes
         .len()
@@ -300,6 +328,8 @@ pub fn read(bytes: &[u8]) -> Result<Entries, String> {
     // Where the next local entry must start: the first at offset zero, each right after the one
     // before, in the directory's order.
     let mut next_local = 0_usize;
+    // What the entries read so far declare, unpacked: every one of them stays in memory.
+    let mut unpacked_total = 0_usize;
     let mut entries = Entries::new();
     for _ in 0..count {
         if at >= end || u32_at(bytes, at)? != 0x0201_4b50 {
@@ -376,10 +406,28 @@ pub fn read(bytes: &[u8]) -> Result<Entries, String> {
         let data = bytes
             .get(data_start..data_end)
             .ok_or_else(|| format!("{name}: truncated"))?;
+        // The sizes are compared before anything is unpacked: an entry is never inflated past
+        // what it declares, nor an archive past what all its entries declare together.
+        if central.unpacked > entry_limit {
+            return Err(format!(
+                "{name}: its headers declare {} bytes unpacked, more than the {entry_limit} the \
+                 reader accepts for one entry",
+                central.unpacked
+            ));
+        }
+        unpacked_total = unpacked_total
+            .checked_add(central.unpacked)
+            .filter(|total| *total <= total_limit)
+            .ok_or_else(|| {
+                format!(
+                    "{name}: with its {} bytes, the entries would unpack to more than the \
+                     {total_limit} bytes the reader accepts for one archive",
+                    central.unpacked
+                )
+            })?;
         let contents = match central.method {
             STORED => data.to_vec(),
-            DEFLATED => miniz_oxide::inflate::decompress_to_vec_with_limit(data, READ_LIMIT)
-                .map_err(|error| format!("{name}: cannot be inflated ({error:?})"))?,
+            DEFLATED => inflate(data, central.unpacked, &name)?,
             other => return Err(format!("{name}: unknown compression method {other}")),
         };
         if contents.len() != central.unpacked || crc32(&contents) != central.crc {
@@ -445,7 +493,7 @@ mod tests {
         reason = "test code; a wrong offset fails the test"
     )]
 
-    use super::{Entries, crc32, crc32_update, read, valid_name, write};
+    use super::{Entries, READ_LIMIT, crc32, crc32_update, read, read_within, valid_name, write};
     use firecraft_testkit::covers;
 
     fn entries() -> Entries {
@@ -655,6 +703,73 @@ mod tests {
             put32(&mut out, *at, value);
         }
         out
+    }
+
+    /// The name of the program, the archive's last entry and its only deflated one.
+    const PROGRAM: &str = "FireCraft/firecraft.exe";
+
+    #[test]
+    fn an_entry_is_never_inflated_past_the_size_it_declares() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        let (locals, records, _) = layout(&archive);
+        // The program's 500 bytes, declared as 100 in its local header and its directory entry
+        // alike, so that the two still agree.
+        let small = with32(&archive, &[locals[2] + 22, records[2] + 24], 100);
+        let problem = read(&small).unwrap_err();
+        assert_eq!(
+            problem,
+            format!("{PROGRAM}: inflates to more than the 100 bytes its headers declare")
+        );
+        // Declared as nothing at all.
+        let none = with32(&archive, &[locals[2] + 22, records[2] + 24], 0);
+        assert!(
+            read(&none)
+                .unwrap_err()
+                .starts_with(&format!("{PROGRAM}: inflates"))
+        );
+        // A declared size above the limit for one entry is refused before anything is inflated.
+        let problem = read_within(&archive, 400, usize::MAX).unwrap_err();
+        assert_eq!(
+            problem,
+            format!(
+                "{PROGRAM}: its headers declare 500 bytes unpacked, more than the 400 the reader \
+                 accepts for one entry"
+            )
+        );
+        // An entry that inflates to exactly its declared size reads back, large or small.
+        let varied: Vec<u8> = (0_u32..300_000)
+            .map(|at| u8::try_from((at * 7 + at / 13) % 251).unwrap())
+            .collect();
+        let large = Entries::from([(String::from("FireCraft/data"), varied)]);
+        let written = write(&large).unwrap();
+        assert!(written.len() < 300_000, "{}", written.len());
+        assert_eq!(read(&written).unwrap(), large);
+    }
+
+    #[test]
+    fn the_entries_of_one_archive_together_unpack_to_no_more_than_a_limit() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        // NOTICE (6 bytes), empty (0) and the program (500): 506 in all.
+        assert_eq!(read_within(&archive, READ_LIMIT, 506).unwrap(), entries());
+        let problem = read_within(&archive, READ_LIMIT, 505).unwrap_err();
+        assert_eq!(
+            problem,
+            format!(
+                "{PROGRAM}: with its 500 bytes, the entries would unpack to more than the 505 \
+                 bytes the reader accepts for one archive"
+            )
+        );
+        // The sum is taken before the entry is inflated: with its deflated data damaged, the
+        // program is still refused for its declared size, not for its data.
+        let (locals, _, _) = layout(&archive);
+        let mut damaged = archive.clone();
+        let data = locals[2] + 30 + PROGRAM.len();
+        damaged[data] ^= 0xFF;
+        assert!(read(&damaged).is_err());
+        let problem = read_within(&damaged, READ_LIMIT, 505).unwrap_err();
+        assert!(problem.contains("for one archive"), "{problem}");
     }
 
     #[test]

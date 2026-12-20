@@ -2595,8 +2595,124 @@ fn mutate(text: &str, node: &Node, to: &str) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// The steps of the job `job` of a parsed file, or of the action when `job` is empty.
+fn steps_of<'a>(root: &'a Node, job: &str) -> &'a [Node] {
+    let holder = if job.is_empty() {
+        root.get("runs")
+    } else {
+        super::jobs(root)
+            .iter()
+            .find(|(id, _)| id.text == job)
+            .map(|(_, node)| node)
+    };
+    holder
+        .and_then(|holder| holder.get("steps"))
+        .map(Node::items)
+        .unwrap_or_default()
+}
+
+/// The jobs of a file that run steps, by id (the empty id for an action), with their number of
+/// steps.
+fn step_jobs(root: &Node) -> Vec<(String, usize)> {
+    let mut out: Vec<(String, usize)> = super::jobs(root)
+        .iter()
+        .filter(|(_, job)| job.get("steps").is_some())
+        .map(|(id, job)| (id.text.clone(), super::steps(job).len()))
+        .collect();
+    if root.get("runs").is_some() {
+        out.push((String::new(), steps_of(root, "").len()));
+    }
+    out
+}
+
+/// The names of the steps of `job`, in the order of the file.
+fn step_names(root: &Node, job: &str) -> Vec<String> {
+    steps_of(root, job)
+        .iter()
+        .map(|step| {
+            step.get("name")
+                .and_then(Node::text)
+                .unwrap_or_default()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// `text` with the step at `from` (counted from 0) of the job `job` moved to `to`, the other
+/// steps keeping their order: each step's lines, from its `- ` to the next step's, are moved as
+/// they are, so that the step is the same and only its place differs. Panics unless the file
+/// read back has exactly the steps asked for, so that a move the rules refuse is a move and not
+/// a file that no longer parses.
+fn move_step(text: &str, job: &str, from: usize, to: usize) -> String {
+    let root = crate::yaml::parse(text).expect("the file parses");
+    let steps = steps_of(&root, job);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let starts: Vec<usize> = steps
+        .iter()
+        .map(|step| {
+            let at = step.line.checked_sub(1).expect("a step has a line");
+            assert!(
+                lines
+                    .get(at)
+                    .is_some_and(|line| line.trim_start().starts_with("- ")),
+                "the step on line {} does not start with `- `",
+                step.line
+            );
+            at
+        })
+        .collect();
+    let first = *starts.first().expect("the job has steps");
+    let last = *starts.last().expect("the job has steps");
+    let indent = |line: &str| line.len().saturating_sub(line.trim_start().len());
+    let dash = indent(lines.get(last).copied().unwrap_or_default());
+    // The last step ends at the first line, past its own, that is not inside it.
+    let end = lines
+        .iter()
+        .enumerate()
+        .skip(last.saturating_add(1))
+        .find(|(_, line)| !line.trim().is_empty() && indent(line) <= dash)
+        .map_or(lines.len(), |(at, _)| at);
+    let mut blocks: Vec<Vec<&str>> = starts
+        .iter()
+        .enumerate()
+        .map(|(index, start)| {
+            let stop = starts.get(index.saturating_add(1)).copied().unwrap_or(end);
+            let mut block = lines.get(*start..stop).unwrap_or_default().to_vec();
+            while block.last().is_some_and(|line| line.trim().is_empty()) {
+                block.pop();
+            }
+            block
+        })
+        .collect();
+    let moved = blocks.remove(from);
+    blocks.insert(to, moved);
+    let mut out: Vec<&str> = lines.get(..first).unwrap_or_default().to_vec();
+    for block in &blocks {
+        out.extend(block);
+        out.push("");
+    }
+    out.extend(lines.get(end..).unwrap_or_default());
+    let changed = out.join("\n");
+    let mut wanted = step_names(&root, job);
+    let name = wanted.remove(from);
+    wanted.insert(to, name);
+    let reread = crate::yaml::parse(&changed).expect("the moved file parses");
+    assert_eq!(step_names(&reread, job), wanted, "{changed}");
+    changed
+}
+
+/// Every finding of every rule for the file `name`, workflow or action.
+fn every_of(name: &str, text: &str) -> Vec<String> {
+    if name.ends_with("action.yml") {
+        every_action(name, text)
+    } else {
+        every(name, text)
+    }
+}
+
 /// Every value of the file `name` (as the tables name it) changed in turn, each to every one of
-/// its [`variants`]; and the values that could not be found as written.
+/// its [`variants`], and every step moved to every other place of its job; and the values that
+/// could not be found as written.
 fn mutations(name: &str, text: &str) -> (Vec<Mutation>, Vec<String>) {
     let root = crate::yaml::parse(text).expect("the real file parses");
     let mut found = Vec::new();
@@ -2610,18 +2726,40 @@ fn mutations(name: &str, text: &str) -> (Vec<Mutation>, Vec<String>) {
                 skipped.push(format!("{name}:{} {place}", node.line));
                 break;
             };
-            let findings = if name.ends_with("action.yml") {
-                every_action(name, &changed)
-            } else {
-                every(name, &changed)
-            };
             out.push(Mutation {
                 file: name.to_owned(),
                 line: node.line,
                 place: place.clone(),
                 value: format!("{value} -> {to}"),
-                accepted: findings.is_empty(),
+                accepted: every_of(name, &changed).is_empty(),
             });
+        }
+    }
+    // A check guards only the steps after it: each step, moved to every other place.
+    for (job, count) in step_jobs(&root) {
+        let place = if job.is_empty() {
+            String::from("runs.steps")
+        } else {
+            format!("jobs.{job}.steps")
+        };
+        let names = step_names(&root, &job);
+        let lines: Vec<usize> = steps_of(&root, &job).iter().map(|step| step.line).collect();
+        for from in 0..count {
+            for to in (0..count).filter(|to| *to != from) {
+                let changed = move_step(text, &job, from, to);
+                out.push(Mutation {
+                    file: name.to_owned(),
+                    line: lines.get(from).copied().unwrap_or_default(),
+                    place: place.clone(),
+                    value: format!(
+                        "`{}` moved from step {} to step {}",
+                        names.get(from).map_or("", String::as_str),
+                        from.saturating_add(1),
+                        to.saturating_add(1)
+                    ),
+                    accepted: every_of(name, &changed).is_empty(),
+                });
+            }
         }
     }
     (out, skipped)
@@ -2631,6 +2769,7 @@ fn mutations(name: &str, text: &str) -> (Vec<Mutation>, Vec<String>) {
 fn every_value_of_the_real_files_is_held_by_a_table() {
     covers!("SEC-083", "SEC-084", "QA-094");
     let mut changed = 0_usize;
+    let mut moved = 0_usize;
     let mut accepted: Vec<String> = Vec::new();
     for (name, text) in [
         ("checks.yml", REAL_CHECKS),
@@ -2651,6 +2790,11 @@ fn every_value_of_the_real_files_is_held_by_a_table() {
             "{skipped:#?}"
         );
         changed = changed.saturating_add(all.len());
+        moved = moved.saturating_add(
+            all.iter()
+                .filter(|mutation| mutation.value.contains(" moved from step "))
+                .count(),
+        );
         for mutation in all {
             if mutation.accepted && !super::is_display_text(&mutation.place) {
                 accepted.push(format!(
@@ -2662,17 +2806,21 @@ fn every_value_of_the_real_files_is_held_by_a_table() {
     }
     // Every scalar of every file, some in several ways: the experiment did not miss the files.
     assert!(changed > 600, "{changed}");
+    // Every step of every job and action, each moved to every other place of its job.
+    let wanted: usize = super::STEP_ORDER
+        .iter()
+        .map(|(_, _, names)| names.len().saturating_mul(names.len().saturating_sub(1)))
+        .sum();
+    assert_eq!(moved, wanted);
     assert_eq!(accepted, Vec::<String>::new());
     // The places of shown text are those, and only those, of DISPLAY_TEXT.
-    for place in [
-        "name",
-        "jobs.ci.name",
-        "jobs.ci.steps[*].name",
-        "inputs.tools.description",
-    ] {
+    for place in ["name", "jobs.ci.name", "inputs.tools.description"] {
         assert!(super::is_display_text(place), "{place}");
     }
+    // A step's name is held by STEP_ORDER: renaming a step is refused as moving one is.
     for place in [
+        "jobs.ci.steps[*].name",
+        "runs.steps[*].name",
         "jobs.ci.steps[*].with.name",
         "jobs.ci.steps[*]",
         "jobs.ci.steps[*].name.x",
@@ -2681,6 +2829,101 @@ fn every_value_of_the_real_files_is_held_by_a_table() {
     ] {
         assert!(!super::is_display_text(place), "{place}");
     }
+}
+
+#[test]
+fn a_check_moved_before_what_it_checks_or_after_what_it_guards_is_refused() {
+    covers!("QA-094", "SEC-083", "SEC-084", "SEC-089", "REL-041");
+    // (file, job, step, the step it is moved to the place of), each a move that every other
+    // rule let through.
+    for (file, job, step, place_of) in [
+        // The web archive written after the search for paths of the runner: never searched,
+        // yet uploaded with its digest recorded.
+        (
+            "package.yml",
+            "web",
+            "Search the artifacts for paths of this runner",
+            "Write the web archive",
+        ),
+        // The draft release created before the tag is read again.
+        (
+            "release.yml",
+            "publish",
+            "Check that the tag still points at the verified commit",
+            "Create the draft release",
+        ),
+        // Moves that would fail or still be covered when they run, refused all the same.
+        (
+            "release.yml",
+            "attest",
+            "Search the artifacts for paths of this attest runner",
+            "Download the web artifacts",
+        ),
+        (
+            "package.yml",
+            "macos",
+            "Search the artifacts for paths of this runner",
+            "Mount the disk image and run the app from it",
+        ),
+        (
+            "main.yml",
+            "digests",
+            "Put SHA256SUMS beside them",
+            "Download the web artifacts for the plain comparison",
+        ),
+    ] {
+        let text = real(file);
+        let root = crate::yaml::parse(text).unwrap();
+        let names = step_names(&root, job);
+        let at = |name: &str| names.iter().position(|step| step == name).unwrap();
+        let changed = move_step(text, job, at(step), at(place_of));
+        let found = every(file, &changed);
+        assert!(
+            found.iter().any(|message| message.contains("STEP_ORDER")
+                && message.contains("passes and guards nothing")),
+            "{file} {job}: `{step}` moved to the place of `{place_of}`; found {found:#?}"
+        );
+    }
+    // The table holds every job that runs steps, and only those, in every file.
+    for (name, text) in [
+        ("checks.yml", REAL_CHECKS),
+        ("pr.yml", REAL_PR),
+        ("main.yml", REAL_MAIN),
+        ("nightly.yml", REAL_NIGHTLY),
+        ("package.yml", REAL_PACKAGE),
+        ("release.yml", REAL_RELEASE),
+        (ACTION_PATH, REAL_TOOLS),
+        (EMULATORS_PATH, REAL_EMULATORS),
+    ] {
+        let root = crate::yaml::parse(text).unwrap();
+        let mut held: Vec<&str> = super::STEP_ORDER
+            .iter()
+            .filter(|(file, _, _)| *file == name)
+            .map(|(_, job, _)| *job)
+            .collect();
+        held.sort_unstable();
+        let mut present: Vec<String> = step_jobs(&root).into_iter().map(|(job, _)| job).collect();
+        present.sort();
+        assert_eq!(held, present, "{name}");
+    }
+    // A step renamed, or one of an action the table does not know, is refused too: the steps
+    // are held by name.
+    let renamed = edit(
+        REAL_RELEASE,
+        "      - name: Create the draft release\n",
+        "      - name: Create the release\n",
+    );
+    assert!(
+        every("release.yml", &renamed)
+            .iter()
+            .any(|message| message.contains("is `Create the release` where STEP_ORDER"))
+    );
+    let unlisted = "name: Run\ndescription: Runs.\nruns:\n  using: composite\n  steps:\n    - name: Test\n      shell: bash\n      run: cargo test\n";
+    assert!(
+        every_action(".github/actions/run-tests/action.yml", unlisted)
+            .iter()
+            .any(|message| message.contains("the steps of this action are not on STEP_ORDER"))
+    );
 }
 
 #[test]

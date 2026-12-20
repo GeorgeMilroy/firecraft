@@ -66,6 +66,8 @@
 //! 13. Every file holds exactly what the tables list today, and nothing else: the top-level keys
 //!     ([`TOP_KEYS`], [`ACTION_KEYS`]); every job and its keys ([`JOBS`]: no `container`,
 //!     `services`, `defaults` or `continue-on-error`, and `if` or `needs` only where listed); the
+//!     steps of every job and action, by name and in the order they run ([`STEP_ORDER`]), so
+//!     that no check can be moved before what it checks or after what it guards; the
 //!     keys of a step ([`STEP_KEYS`]: no `working-directory`, and `timeout-minutes` only where
 //!     [`STEP_EXTRA_KEYS`] lists it); every `if:` with its place
 //!     ([`CONDITIONS`]: `if: always()` on the required-checks job and on the uploads of the
@@ -83,8 +85,9 @@
 //!     one ([`STEP_IDS`]); each workflow's `concurrency` ([`CONCURRENCY`]); the `types` and
 //!     schedules of the triggers ([`TRIGGER_VALUES`]); and the inputs each workflow and action
 //!     declares ([`INPUTS`]). What no table holds is text shown to people only (the names of
-//!     workflows, jobs and steps, and descriptions); a test changes every other value of every
-//!     file in turn and requires a finding for each.
+//!     workflows and jobs, and descriptions); a test changes every other value of every file in
+//!     turn, and moves every step to every other place of its job, and requires a finding for
+//!     each.
 //!
 //! The files are read with [`crate::yaml`], which refuses anchors, aliases, merge keys, tags,
 //! duplicate keys and multi-document files, so that what is checked is what runs.
@@ -588,6 +591,210 @@ pub const STEP_EXTRA_KEYS: &[(&str, &str, &str, &str, &str)] = &[
     ),
 ];
 
+/// The steps of every job that runs steps, and of every composite action, by name and in the
+/// order they run: (file, job, names), the job empty in an action. A step that checks guards
+/// only what runs after it: moved before the step that writes what it checks, or after the step
+/// that uses what it checked, it still passes and guards nothing, such as the web job's search
+/// for paths of the runner before the archive it must search is written, or the second reading
+/// of the tag after the draft release is created. So another order, a step added, removed or
+/// renamed, is refused until this table changes in the same commit (QA-094, SEC-083).
+pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
+    // checks.yml.
+    (
+        "checks.yml",
+        "ci",
+        &[
+            "Check out with full history",
+            TOOLCHAIN,
+            "Install cargo-nextest, cargo-deny and the web build's tools",
+            "Install the pinned Firebase CLI, emulator JARs and Java 21",
+            "Run the required checks",
+            "Upload the test reports, the trace matrix and any image that differed",
+        ],
+    ),
+    (
+        "checks.yml",
+        "web",
+        &[
+            "Check out",
+            TOOLCHAIN,
+            "Install cargo-nextest and the web build's tools",
+            "Build and check the browser app",
+            "Run the web smoke tests in Firefox",
+            "Upload the web smoke test report",
+        ],
+    ),
+    (
+        "checks.yml",
+        "web-safari",
+        &[
+            "Check out",
+            TOOLCHAIN,
+            "Install cargo-nextest and the web build's tools",
+            "Build and check the browser app",
+            "Run the web smoke tests in Safari",
+            "Upload the web smoke test report",
+        ],
+    ),
+    // pr.yml.
+    ("pr.yml", "codeql", CODEQL_STEPS),
+    (
+        "pr.yml",
+        "title",
+        &["Check out", TOOLCHAIN, "Check the title"],
+    ),
+    ("pr.yml", "required", &["Fail unless every job passed"]),
+    // main.yml.
+    ("main.yml", "codeql", CODEQL_STEPS),
+    (
+        "main.yml",
+        "digests",
+        &[
+            "Check out",
+            TOOLCHAIN,
+            "Download the web artifacts",
+            "Download the Windows artifacts",
+            "Download the macOS artifacts",
+            "Check the artifacts against the digests of the jobs that built them",
+            "Write SHA256SUMS",
+            "Download the web artifacts for the plain comparison",
+            "Download the Windows artifacts for the plain comparison",
+            "Download the macOS artifacts for the plain comparison",
+            "Put SHA256SUMS beside them",
+            "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        ],
+    ),
+    // nightly.yml.
+    (
+        "nightly.yml",
+        "advisories",
+        &[
+            "Refuse any branch but main",
+            "Check out",
+            TOOLCHAIN,
+            "Install cargo-deny",
+            "cargo deny check advisories",
+        ],
+    ),
+    // package.yml: every check after what it checks, and before the digests and the upload.
+    (
+        "package.yml",
+        "web",
+        &[
+            "Check out",
+            TOOLCHAIN,
+            "Install the web build's tools",
+            "Fetch the sources of every package, for every target",
+            "Write the third-party license bundle",
+            "Build and check the browser app",
+            "Write the web archive",
+            "Check the web archive",
+            PATHS_SCAN,
+            DIGESTS_STEP,
+            "Upload the artifacts",
+        ],
+    ),
+    (
+        "package.yml",
+        "windows",
+        &[
+            "Check out",
+            TOOLCHAIN,
+            "Install the pinned Inno Setup compiler",
+            "Build the portable archive and the installer",
+            "Unpack the portable archive and run it",
+            "Install, run and uninstall",
+            PATHS_SCAN,
+            DIGESTS_STEP,
+            "Upload the artifacts",
+        ],
+    ),
+    (
+        "package.yml",
+        "macos",
+        &[
+            "Check out",
+            "Install the toolchain named in rust-toolchain.toml, with both macOS targets",
+            "Build the universal app and its disk image",
+            "Mount the disk image and run the app from it",
+            "Drive the app's window, menu bar and shortcuts from the disk image",
+            PATHS_SCAN,
+            DIGESTS_STEP,
+            "Upload the artifacts",
+        ],
+    ),
+    // release.yml: the tag is read again before anything of `publish` runs.
+    (
+        "release.yml",
+        "verify-tag",
+        &[
+            "Check that the release environment requires approval and admits only version tags",
+            "Check out the tagged commit with full history",
+            TOOLCHAIN,
+            "Check that the tag is a signed, annotated version tag on main",
+        ],
+    ),
+    (
+        "release.yml",
+        "attest",
+        &[
+            "Check out the tagged commit",
+            TOOLCHAIN,
+            "Download the web artifacts",
+            "Download the Windows artifacts",
+            "Download the macOS artifacts",
+            "Check the artifacts against the digests of the jobs that built them",
+            "Write SHA256SUMS",
+            "Check SHA256SUMS",
+            "Search the artifacts for paths of this attest runner",
+            "Write the release notes",
+            "Upload SHA256SUMS",
+            "Upload the release notes",
+        ],
+    ),
+    (
+        "release.yml",
+        "publish",
+        &[
+            "Check that the tag still points at the verified commit",
+            "Download the web artifacts",
+            "Download the Windows artifacts",
+            "Download the macOS artifacts",
+            "Download SHA256SUMS",
+            "Download the release notes",
+            "Check every file against the digests of the packaging jobs and SHA256SUMS",
+            "Create the draft release",
+        ],
+    ),
+    // The composite actions.
+    (
+        ".github/actions/install-tools/action.yml",
+        "",
+        &[
+            "Download, verify and install",
+            "Show the installed versions",
+        ],
+    ),
+    (
+        ".github/actions/install-emulators/action.yml",
+        "",
+        &[
+            "Download, verify and install",
+            "Install Rosetta 2 for the x86-64 CLI",
+            "Show what is installed",
+        ],
+    ),
+];
+
+/// The step that installs the toolchain of `rust-toolchain.toml`, by its name.
+const TOOLCHAIN: &str = "Install the toolchain named in rust-toolchain.toml";
+/// The steps of a CodeQL job.
+const CODEQL_STEPS: &[&str] = &["Check out", "Initialize CodeQL", "Analyze"];
+/// The search of a packaging job's artifacts for paths of the runner (SEC-089).
+const PATHS_SCAN: &str = "Search the artifacts for paths of this runner";
+/// The step of a packaging job that records the digests of what it uploads.
+const DIGESTS_STEP: &str = "Record the SHA-256 of each artifact as an output of this job";
+
 /// Where a condition of [`CONDITIONS`] stands.
 pub enum Condition {
     /// On the job itself.
@@ -714,7 +921,7 @@ pub const ENV: &[(&str, &[&str])] = &[
 // name alone says little: `ref: main` instead of the verified commit, or `TAG: v1.0.0` instead of
 // the pushed tag, keeps every key and every script as it is and still releases something other
 // than what the signed tag names. A new job adds its rows to JOBS, JOB_VALUES, WITH and
-// ENV_VALUES (and to CONDITIONS, STEP_IDS and SCRIPTS where it has such keys).
+// ENV_VALUES (and to STEP_ORDER, CONDITIONS, STEP_IDS and SCRIPTS where it has such keys).
 
 /// The one commit each remote action is used at, wherever a file uses it: (action, as [`USES`]
 /// names it, commit). Rule 1 requires some full commit hash; this requires the one chosen, since
@@ -1557,10 +1764,10 @@ pub const INPUTS: &[Input] = &[
 
 /// The places whose values no table pins, each a path of keys with `*` for any one key and
 /// `[*]` for a list item: text shown to people, which runs nothing and is read by nothing. The
-/// name of a workflow, a job or a step, and the description of a workflow's or an action's
-/// input or output. A job's name is also what a required check is called, but the one required
-/// check, `Required checks`, is held by rule 9; a step's name keys the tables of its script,
-/// inputs, variables and condition, so renaming a step that has any of them is refused there.
+/// name of a workflow or a job, and the description of a workflow's or an action's input or
+/// output. A job's name is also what a required check is called, but the one required check,
+/// `Required checks`, is held by rule 9. A step's name is not among them: [`STEP_ORDER`] holds
+/// the steps by their names, so that renaming one is refused as moving one is.
 /// `every_value_of_the_real_files_is_held_by_a_table` changes every other value of every file in
 /// turn and requires the rules to refuse it.
 #[cfg(test)]
@@ -1568,8 +1775,6 @@ pub const DISPLAY_TEXT: &[&str] = &[
     "name",
     "description",
     "jobs.*.name",
-    "jobs.*.steps[*].name",
-    "runs.steps[*].name",
     "inputs.*.description",
     "on.workflow_call.inputs.*.description",
     "on.workflow_call.outputs.*.description",

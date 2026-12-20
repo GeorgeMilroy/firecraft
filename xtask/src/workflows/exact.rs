@@ -15,8 +15,8 @@ use super::{
     ACTION_KEYS, ACTION_PINS, CHECKS_MATRIX, CONCURRENCY, CONDITIONS, CONTENTS_WRITE_GH_LINES,
     Condition, ENV, ENV_VALUES, Finding, INPUTS, JOB_VALUES, JOBS, NEXTEST_PROFILE_KEYS,
     NEXTEST_TOP_KEYS, PACKAGE_JOBS, Pin, RELEASE_DIGEST_CHECKS, RELEASE_DOWNLOADS, RELEASE_UPLOADS,
-    SCRIPTS, STEP_EXTRA_KEYS, STEP_IDS, STEP_KEYS, TOP_KEYS, TRIGGER_VALUES, USES, Values, WITH,
-    WORKFLOWS_DIR, jobs, starts_cargo, steps,
+    SCRIPTS, STEP_EXTRA_KEYS, STEP_IDS, STEP_KEYS, STEP_ORDER, TOP_KEYS, TRIGGER_VALUES, USES,
+    Values, WITH, WORKFLOWS_DIR, jobs, starts_cargo, steps,
 };
 use crate::package::digests::{self, Job};
 use crate::yaml::{self, Node, printable};
@@ -113,6 +113,23 @@ pub fn check_workflow(name: &str, text: &str) -> Vec<Finding> {
         check_job(&mut exact, &id.text, id.line, job, &mut seen);
     }
     check_pins_present(&mut exact, &seen);
+    for (id, job) in jobs(&root) {
+        let given = job.get("steps").map(|_| steps(job));
+        check_step_order(&mut exact, &id.text, id.line, given);
+    }
+    let file = exact.name;
+    for (_, job, _) in STEP_ORDER.iter().filter(|(at, _, _)| *at == file) {
+        if !jobs(&root).iter().any(|(id, _)| id.text == *job) {
+            exact.add(
+                1,
+                "QA-094",
+                format!(
+                    "STEP_ORDER in xtask/src/workflows.rs gives the steps of the job `{job}`, \
+                     which this file does not have"
+                ),
+            );
+        }
+    }
     let places = Places::of_workflow(&root);
     places.check(&mut exact);
     check_job_values(&mut exact, &root);
@@ -181,6 +198,7 @@ pub fn check_action(display: &str, text: &str) -> Vec<Finding> {
         check_step(&mut exact, "", step, &mut seen);
     }
     check_pins_present(&mut exact, &seen);
+    check_step_order(&mut exact, "", 1, Some(steps));
     let mut places = Places::default();
     for step in steps {
         places.add_step("", step);
@@ -378,6 +396,82 @@ fn check_pins_present(exact: &mut Exact<'_>, seen: &[(String, String)]) {
             );
         }
     }
+}
+
+/// The steps of a job (`job` empty in an action) are, by name and in order, those STEP_ORDER
+/// gives it: `None` for a job without steps, which has no row there. A check guards only the
+/// steps after it, so its place is held as its text is.
+fn check_step_order(exact: &mut Exact<'_>, job: &str, line: usize, given: Option<&[Node]>) {
+    let file = exact.name;
+    let wanted: Option<&[&str]> = STEP_ORDER
+        .iter()
+        .find(|(at, at_job, _)| *at == file && *at_job == job)
+        .map(|(_, _, names)| *names);
+    let names: Option<Vec<&str>> = given.map(|steps| steps.iter().map(step_name).collect());
+    if names.as_deref() == wanted {
+        return;
+    }
+    let whose = if job.is_empty() {
+        String::from("this action")
+    } else {
+        format!("the job `{}`", printable(job))
+    };
+    let list = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| format!("`{}`", printable(name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let Some(wanted) = wanted else {
+        exact.add(
+            line,
+            "QA-094",
+            format!(
+                "the steps of {whose} are not on STEP_ORDER in xtask/src/workflows.rs, which \
+                 gives the steps of every job and action in the order they run"
+            ),
+        );
+        return;
+    };
+    let (Some(names), Some(given)) = (names, given) else {
+        exact.add(
+            line,
+            "QA-094",
+            format!(
+                "{whose} has no steps, but STEP_ORDER in xtask/src/workflows.rs gives it {}",
+                list(wanted)
+            ),
+        );
+        return;
+    };
+    // The first place where the file and the table part, for the line and the message.
+    let at = names
+        .iter()
+        .zip(wanted)
+        .position(|(name, want)| name != want)
+        .unwrap_or_else(|| names.len().min(wanted.len()));
+    let here = given.get(at).map_or(line, |step| step.line);
+    let found = names.get(at).map_or_else(
+        || String::from("nothing"),
+        |name| format!("`{}`", printable(name)),
+    );
+    let expected = wanted.get(at).map_or_else(
+        || String::from("nothing"),
+        |name| format!("`{}`", printable(name)),
+    );
+    exact.add(
+        here,
+        "QA-094",
+        format!(
+            "step {} of {whose} is {found} where STEP_ORDER in xtask/src/workflows.rs gives \
+             {expected}; the steps run in this order: {}. A step that checks guards only the \
+             steps after it, so a check moved before what it checks, or after what it guards, \
+             passes and guards nothing",
+            at.saturating_add(1),
+            list(wanted)
+        ),
+    );
 }
 
 /// An `if:` is one of CONDITIONS, at its place.

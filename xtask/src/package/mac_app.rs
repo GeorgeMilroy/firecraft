@@ -10,13 +10,24 @@
 //! 3. Command-M minimizes the window, which is then restored as a user does, by opening the
 //!    app's bundle again with `open`, and raised. When `open` cannot be shown to reach the
 //!    running app alone (the processes of the bundle, read by unix id before and after, show a
-//!    second instance), that instance is ended by the id read for it, and the window is restored
-//!    through `AXMinimized` instead; the record says which way was taken;
-//! 4. Command-W ends the app with exit status 0. Before the key, the window's `AXFocused` and the
-//!    title of the app's `AXFocusedWindow` are recorded. When the key does not end the app, the
-//!    step fails, and for the diagnosis only, the window is given the focus through
+//!    second instance), the window is restored through `AXMinimized` instead; the record says
+//!    which way was taken. That instance is ended by the id read for it, each signal sent only
+//!    while a reading made right before it still lists the id among the bundle's processes, and
+//!    nothing sent when that reading fails; with `--on-this-machine` it is reported and never
+//!    ended, since it may be a copy of the app that was started by hand;
+//! 4. Command-W ends the app with exit status 0. On the first start, before any key, the
+//!    window's `AXFocused` and `AXMain` are recorded as a baseline; before the key, the window's
+//!    `AXFocused` and the title of the app's `AXFocusedWindow`. When the key does not end the
+//!    app, the step fails, and for the diagnosis only, the window is given the focus through
 //!    `AXFocused`, then clicked on its title bar, each followed by Command-W and a 10 s wait;
-//!    the record says which of them ended the app;
+//!    the record says which of them ended the app. While it still runs, Command-H (which the
+//!    application menu handles, not the window's content) is pressed and the app shown again,
+//!    Command-comma (which opens the settings inside the window) is pressed with the number of
+//!    the window's elements read before and after, and the window's close button is pressed
+//!    through `AXPress`, with how the app ended. Then, besides a fresh start that is closed
+//!    with Command-W, a start of its own is minimized with the window's minimize button instead
+//!    of Command-M, restored and raised as before, and given Command-W, which tells whether the
+//!    way into the Dock matters. Every wait of the diagnosis is bounded, most by 5 or 10 s;
 //! 5. started again, Command-H hides the app, which is then shown again with its window; the
 //!    menu's About item opens the system's About panel, which shows the trademark notice of the
 //!    README (PRD-041); and Command-Q ends the app with exit status 0.
@@ -74,6 +85,11 @@ const KILL: &str = "/bin/kill";
 const REOPEN_SETTLE: Duration = Duration::from_secs(3);
 /// How long the app may take to end after each Command-W of the diagnosis.
 const DIAGNOSIS_WAIT: Duration = Duration::from_secs(10);
+/// How long the diagnosis waits for a window or the app to change after a key or a button:
+/// short, since the step has already failed and these waits only explain why.
+const PROBE_WAIT: Duration = Duration::from_secs(5);
+/// The signals that end a second instance, in order.
+const SIGNALS: [&str; 2] = ["-TERM", "-KILL"];
 
 /// The application menu's items that carry a name, in order, as the window toolkit builds them;
 /// `{}` stands for the product's name.
@@ -164,8 +180,9 @@ pub fn pressed(values: &[Value]) -> Option<String> {
 
 /// Where the check may run: on a continuous-integration runner, or where whoever starts it says
 /// that this machine may be used (`--on-this-machine`). It presses Command-M, Command-W, Command-H
-/// and Command-Q, which go to whatever program is frontmost at that moment; on a machine in use a
-/// change of focus would send them to another program, which could close or quit it.
+/// and Command-Q (and, when Command-W fails, Command-comma), which go to whatever program is
+/// frontmost at that moment; on a machine in use a change of focus would send them to another
+/// program, which could close or quit it.
 pub fn may_run_here(github_actions: Option<&str>, args: &[&str]) -> Result<(), String> {
     match args {
         [] if github_actions == Some("true") => Ok(()),
@@ -303,6 +320,98 @@ pub fn frame_script(pid: u32) -> String {
          \"AXSize\" of window 1 of p)\nend tell",
         opening(pid)
     )
+}
+
+/// Presses, through the Accessibility interface (`AXPress`), the first window's button whose
+/// subrole is `subrole`, such as `AXCloseButton` or `AXMinimizeButton`, as a click on it does;
+/// answers `true` when the window has such a button, `false` when it has none. No key and no
+/// mouse is used, so what the app does with it does not depend on which window has the keys.
+pub fn press_button_script(pid: u32, subrole: &str) -> String {
+    format!(
+        "{}\tset w to window 1 of p\n\trepeat with b in every button of w\n\t\tif subrole of b is \
+         \"{subrole}\" then\n\t\t\tperform action \"AXPress\" of b\n\t\t\treturn true\n\t\tend \
+         if\n\tend repeat\n\treturn false\nend tell",
+        opening(pid)
+    )
+}
+
+/// The number of the app's windows and the number of the accessibility elements inside its
+/// first window (`entire contents`), which a panel that opens in it raises.
+pub fn element_count_script(pid: u32) -> String {
+    format!(
+        "{}\treturn {{count of windows of p, count of (entire contents of window 1 of p)}}\nend \
+         tell",
+        opening(pid)
+    )
+}
+
+/// The two numbers [`element_count_script`] answered: the windows, then the elements of the
+/// first; `None` when the answer is not two counts.
+pub fn element_counts(values: &[Value]) -> Option<(u32, u32)> {
+    match values {
+        [Value::Text(windows), Value::Text(elements)] => {
+            Some((windows.parse().ok()?, elements.parse().ok()?))
+        }
+        _ => None,
+    }
+}
+
+/// How a note words the counts before and after a key: both numbers, and whether they changed.
+pub fn counts_change(before: (u32, u32), after: (u32, u32)) -> String {
+    let changed = if before == after {
+        "unchanged"
+    } else {
+        "changed"
+    };
+    format!(
+        "windows {} before the key and {} after, elements of the first window {} before and {} \
+         after: {changed}",
+        before.0, after.0, before.1, after.1
+    )
+}
+
+/// A key as the record names it: the letter in capitals, or the name of a sign.
+pub fn key_name(key: char) -> String {
+    match key {
+        ',' => String::from("comma"),
+        other => other.to_ascii_uppercase().to_string(),
+    }
+}
+
+/// What is done with a second instance of the app right before a signal would be sent to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Send this signal: the id is still a process of the bundle.
+    Send(&'static str),
+    /// The id is no longer a process of the bundle: it ended, and nothing is sent.
+    Ended,
+    /// The processes could not be read, so the id may now be another program's: nothing is sent.
+    Unconfirmed,
+    /// Reported and never ended: on a developer's machine, or the app's own id.
+    Spared,
+}
+
+/// What is done with the second instance `id` right before `signal`: `current` is the bundle's
+/// processes as read just before, `None` when they could not be read; `pid` is the app this
+/// check started, which only its own handle ends; `on_this_machine` when the check runs on a
+/// developer's machine, where another instance may be one its user started. A signal goes only
+/// to an id read again as a process of the bundle right before it: a process id is reused once
+/// its process has ended, so an id read earlier may by then name another program.
+pub fn instance_ending(
+    id: u32,
+    pid: u32,
+    signal: &'static str,
+    current: Option<&[u32]>,
+    on_this_machine: bool,
+) -> Ending {
+    if on_this_machine || id == pid {
+        return Ending::Spared;
+    }
+    match current {
+        None => Ending::Unconfirmed,
+        Some(ids) if ids.contains(&id) => Ending::Send(signal),
+        Some(_) => Ending::Ended,
+    }
 }
 
 /// A click at a point of the screen, as a mouse makes it.
@@ -696,6 +805,12 @@ fn osascript(script: &str) -> Result<Printed, String> {
     }
 }
 
+/// The first line of a failure, as a note quotes it: the step, what was read and what was
+/// expected, without what was observed before.
+fn first_line(problem: &str) -> &str {
+    problem.lines().next().unwrap_or(problem)
+}
+
 /// What is tried, in this order, after a Command-W that did not end the app.
 #[derive(Clone, Copy)]
 enum CloseTry {
@@ -720,14 +835,18 @@ struct Probe {
     /// The steps that failed without ending the run: the steps after them still say something.
     failed: Vec<String>,
     machine: Vec<(String, &'static str)>,
+    /// Started with `--on-this-machine`: another instance of the app may be one its user
+    /// started, so it is reported and never ended.
+    on_this_machine: bool,
 }
 
 impl Probe {
-    fn new() -> Self {
+    fn new(on_this_machine: bool) -> Self {
         Self {
             seen: Vec::new(),
             failed: Vec::new(),
             machine: super::machine_paths(),
+            on_this_machine,
         }
     }
 
@@ -842,7 +961,20 @@ impl Probe {
         wanted: bool,
         expected: &str,
     ) -> Result<(), String> {
-        self.wait_for(app, step, script, expected, STATE_WAIT, |printed| {
+        self.wait_bool_within(app, step, script, wanted, expected, STATE_WAIT)
+    }
+
+    /// Waits at most `wait` until a script answers `wanted`.
+    fn wait_bool_within(
+        &self,
+        app: &mut Running,
+        step: &str,
+        script: &str,
+        wanted: bool,
+        expected: &str,
+        wait: Duration,
+    ) -> Result<(), String> {
+        self.wait_for(app, step, script, expected, wait, |printed| {
             (parse(printed) == [Value::Bool(wanted)]).then_some(Ok(()))
         })
         .map(|_| ())
@@ -851,7 +983,7 @@ impl Probe {
     /// Brings the app to the front, then presses Command and `key`.
     fn press(&mut self, app: &mut Running, key: char) -> Result<(), String> {
         let pid = app.pid();
-        let step = format!("Command-{}", key.to_ascii_uppercase());
+        let step = format!("Command-{}", key_name(key));
         self.wait_bool(
             app,
             &format!("{step}: bring the app to the front"),
@@ -1010,11 +1142,11 @@ impl Probe {
         }
         if !extra.is_empty() {
             for id in &extra {
-                self.end_instance(*id);
+                self.end_instance(*id, pid);
             }
             self.note(format!(
                 "restore: `open` started another instance (unix ids {extra:?}, the app has \
-                 {pid}), which was ended by its id; restored through AXMinimized"
+                 {pid}); restored through AXMinimized"
             ));
             return false;
         }
@@ -1047,18 +1179,50 @@ impl Probe {
     }
 
     /// Ends a second instance of the app by the unix id read for it, and waits until it is gone
-    /// so that the disk image can be detached.
-    fn end_instance(&mut self, id: u32) {
-        for signal in ["-TERM", "-KILL"] {
-            let mut command = Command::new(KILL);
-            process::remove_variables(&mut command);
-            let _ = command
-                .arg(signal)
-                .arg(id.to_string())
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+    /// so that the disk image can be detached. Before each signal the bundle's processes are
+    /// read again, and the signal is sent only while the id is still one of them
+    /// ([`instance_ending`]); on a developer's machine the instance is reported and left alone.
+    fn end_instance(&mut self, id: u32, pid: u32) {
+        let mut sent: Option<&str> = None;
+        for signal in SIGNALS {
+            let current = self.bundle_ids("the second instance");
+            match instance_ending(id, pid, signal, current.as_deref(), self.on_this_machine) {
+                Ending::Spared => {
+                    self.note(format!(
+                        "the second instance {id} was left running: with --on-this-machine it may \
+                         be a copy of the app that was started by hand, which this check never \
+                         ends; quit it to detach the disk image"
+                    ));
+                    return;
+                }
+                Ending::Ended => {
+                    let after = sent.map_or_else(
+                        || String::from("before any signal"),
+                        |sent| format!("after {sent}"),
+                    );
+                    self.note(format!("the second instance {id} ended {after}"));
+                    return;
+                }
+                Ending::Unconfirmed => {
+                    self.note(format!(
+                        "the second instance {id}: the app's processes could not be read before \
+                         {signal}, so nothing was sent to an id that may no longer be the app's"
+                    ));
+                    return;
+                }
+                Ending::Send(to_send) => {
+                    let mut command = Command::new(KILL);
+                    process::remove_variables(&mut command);
+                    let _ = command
+                        .arg(to_send)
+                        .arg(id.to_string())
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    sent = Some(to_send);
+                }
+            }
             let start = Instant::now();
             while start.elapsed() < EXIT_WAIT {
                 if self
@@ -1127,11 +1291,280 @@ impl Probe {
         }
     }
 
+    /// The window's `AXFocused` and `AXMain` before any key, as a baseline that the restored
+    /// window's are compared with. Neither reading can fail the run.
+    fn baseline(&mut self, app: &Running, when: &str) {
+        let pid = app.pid();
+        let read = |probe: &Self, step: &str, script: &str| match probe.ask(step, script) {
+            Ok(printed) => printed.shown(),
+            Err(problem) => format!("unreadable ({})", first_line(&problem)),
+        };
+        let focused = read(self, "the window's focus", &focused_script(pid));
+        let main = read(self, "the main window", &main_script(pid));
+        self.note(format!(
+            "{when}, before any key: AXFocused of the window {focused}, AXMain of the window \
+             {main}"
+        ));
+    }
+
+    /// Whether the app still runs; when it has ended, the record says so, and that the tries
+    /// of `what` were not made.
+    fn still_runs(&mut self, app: &mut Running, what: &str) -> bool {
+        match app.ended() {
+            None => true,
+            Some(status) => {
+                self.note(format!(
+                    "after the failed Command-W, the app had ended ({status}): {what} not tried"
+                ));
+                false
+            }
+        }
+    }
+
+    /// The number of the app's windows and of the elements of its first window.
+    fn counts(&self, pid: u32) -> Result<(u32, u32), String> {
+        let printed = self
+            .ask("the window's elements", &element_count_script(pid))
+            .map_err(|problem| first_line(&problem).to_owned())?;
+        if !printed.ok {
+            return Err(printed.shown());
+        }
+        element_counts(&parse(&printed.stdout))
+            .ok_or_else(|| format!("the answer {}", printed.shown()))
+    }
+
+    /// After a Command-W and the diagnosis tries that did not end the app, while it still runs:
+    /// whether keys reach the app at all, and whether its window closes when no key asks it to.
+    /// Command-H is handled by the application menu, not by the window's content; Command-comma
+    /// opens the app's settings inside its window, which adds elements to it; the close button is
+    /// pressed through the Accessibility interface, with no key. The step has failed already;
+    /// nothing here can fail the run, and every wait is bounded.
+    fn probe_after_failed_close(&mut self, app: &mut Running) {
+        let pid = app.pid();
+        let when = "after the failed Command-W";
+
+        if !self.still_runs(app, "Command-H, Command-comma and the close button") {
+            return;
+        }
+        match self.press(app, 'h') {
+            Ok(()) => {
+                let hidden = self.wait_bool_within(
+                    app,
+                    &format!("{when}, Command-H"),
+                    &visible_script(pid),
+                    false,
+                    "`false`: the app hidden",
+                    PROBE_WAIT,
+                );
+                match hidden {
+                    Ok(()) => self.note(format!(
+                        "{when}, Command-H: visible false, so the key reached the app's menu"
+                    )),
+                    Err(problem) => self.note(format!(
+                        "{when}, Command-H: the app stayed visible ({})",
+                        first_line(&problem)
+                    )),
+                }
+            }
+            Err(problem) => self.note(format!(
+                "{when}, Command-H: not pressed ({})",
+                first_line(&problem)
+            )),
+        }
+        if !self.still_runs(app, "Command-comma and the close button") {
+            return;
+        }
+        // Shown again as the second start does it, so that the next key has a window to reach.
+        let shown = self
+            .read("show the app", &show_script(pid), "the app shown")
+            .and_then(|_| {
+                self.wait_bool_within(
+                    app,
+                    "show the app",
+                    &visible_script(pid),
+                    true,
+                    "`true`: the app shown",
+                    PROBE_WAIT,
+                )
+            });
+        match shown {
+            Ok(()) => self.note(format!("{when}: shown again, visible true")),
+            Err(problem) => self.note(format!(
+                "{when}: not shown again ({})",
+                first_line(&problem)
+            )),
+        }
+
+        if !self.still_runs(app, "Command-comma and the close button") {
+            return;
+        }
+        match self.counts(pid) {
+            Err(problem) => self.note(format!(
+                "{when}, Command-comma: the window's elements could not be counted before the \
+                 key ({problem}), so the key was not pressed"
+            )),
+            Ok(before) => match self.press(app, ',') {
+                Err(problem) => self.note(format!(
+                    "{when}, Command-comma: not pressed ({})",
+                    first_line(&problem)
+                )),
+                Ok(()) => {
+                    // A moment for the settings to open: until the counts change, at most
+                    // PROBE_WAIT.
+                    let start = Instant::now();
+                    let after = loop {
+                        std::thread::sleep(POLL);
+                        let now = self.counts(pid);
+                        let changed = now.as_ref().is_ok_and(|now| *now != before);
+                        if changed || start.elapsed() >= PROBE_WAIT || app.ended().is_some() {
+                            break now;
+                        }
+                    };
+                    match after {
+                        Ok(after) => {
+                            let limit = if after == before {
+                                format!(" (read again for {} s)", PROBE_WAIT.as_secs())
+                            } else {
+                                String::new()
+                            };
+                            self.note(format!(
+                                "{when}, Command-comma: {}{limit}",
+                                counts_change(before, after)
+                            ));
+                        }
+                        Err(problem) => self.note(format!(
+                            "{when}, Command-comma: the window's elements could not be counted \
+                             after the key ({problem})"
+                        )),
+                    }
+                }
+            },
+        }
+
+        if !self.still_runs(app, "the close button") {
+            return;
+        }
+        let step = "AXPress on the window's AXCloseButton";
+        match self.ask(step, &press_button_script(pid, "AXCloseButton")) {
+            Ok(printed) => {
+                let outcome = match app.wait_exit(DIAGNOSIS_WAIT) {
+                    Some(status) => format!("the app ended ({status})"),
+                    None => format!("the app still ran after {} s", DIAGNOSIS_WAIT.as_secs()),
+                };
+                self.note(format!(
+                    "{when}, {step}: it answered {}; {outcome}",
+                    printed.shown()
+                ));
+            }
+            Err(problem) => self.note(format!(
+                "{when}, {step}: could not be done ({})",
+                first_line(&problem)
+            )),
+        }
+    }
+
+    /// In a start of its own: the window minimized with its own minimize button rather than
+    /// with Command-M, restored by opening the bundle as before, raised, then Command-W. Whether
+    /// the app ends tells whether the way into the Dock matters. Nothing here can fail the run,
+    /// and the app is ended through its handle on the way out.
+    fn probe_minimize_button(
+        &mut self,
+        executable: &Path,
+        home: &Path,
+        work: &Path,
+        bundle: &Path,
+    ) {
+        let when = "start with the minimize button";
+        let mut app = match Running::start(executable, home, work, 4) {
+            Ok(app) => app,
+            Err(problem) => {
+                self.note(format!("{when}: not started ({})", first_line(&problem)));
+                return;
+            }
+        };
+        let pid = app.pid();
+        if let Err(problem) = self.window(&mut app) {
+            self.note(format!("{when}: no window ({})", first_line(&problem)));
+            return;
+        }
+        let step = "AXPress on the window's AXMinimizeButton";
+        match self.ask(step, &press_button_script(pid, "AXMinimizeButton")) {
+            Ok(printed) => self.note(format!("{when}, {step}: it answered {}", printed.shown())),
+            Err(problem) => {
+                self.note(format!(
+                    "{when}, {step}: could not be done ({})",
+                    first_line(&problem)
+                ));
+                return;
+            }
+        }
+        if let Err(problem) = self.wait_bool_within(
+            &mut app,
+            when,
+            &minimized_script(pid),
+            true,
+            "`true`: AXMinimized of the window",
+            PROBE_WAIT,
+        ) {
+            self.note(format!(
+                "{when}: the window was not minimized ({})",
+                first_line(&problem)
+            ));
+            return;
+        }
+        self.note(format!("{when}: AXMinimized true"));
+        if let Err(problem) = self.restore(&mut app, bundle) {
+            self.note(format!(
+                "{when}: the window was not restored ({})",
+                first_line(&problem)
+            ));
+            return;
+        }
+        // Raised as after Command-M, so that only the way into the Dock differs.
+        let raised = self
+            .read("raise the window", &raise_script(pid), "the window raised")
+            .and_then(|_| {
+                self.wait_bool_within(
+                    &mut app,
+                    "raise the window",
+                    &main_script(pid),
+                    true,
+                    "`true`: AXMain of the window",
+                    PROBE_WAIT,
+                )
+            });
+        match raised {
+            Ok(()) => self.note(format!("{when}: raised, AXMain true")),
+            Err(problem) => self.note(format!("{when}: not raised ({})", first_line(&problem))),
+        }
+        if let Ok(focused) = self.ask("the window's focus", &focused_script(pid)) {
+            self.note(format!(
+                "{when}, before Command-W, AXFocused of the window: {}",
+                focused.shown()
+            ));
+        }
+        if let Err(problem) = self.press(&mut app, 'w') {
+            self.note(format!(
+                "{when}, Command-W: not pressed ({})",
+                first_line(&problem)
+            ));
+            return;
+        }
+        match app.wait_exit(DIAGNOSIS_WAIT) {
+            Some(status) => self.note(format!("{when}, Command-W: the app ended ({status})")),
+            None => self.note(format!(
+                "{when}, Command-W: the app still ran after {} s",
+                DIAGNOSIS_WAIT.as_secs()
+            )),
+        }
+    }
+
     /// The whole sequence, on the app at `executable`.
     fn run(&mut self, executable: &Path, home: &Path, work: &Path) -> Result<(), String> {
         let mut app = Running::start(executable, home, work, 1)?;
         let pid = app.pid();
         self.window(&mut app)?;
+        self.baseline(&app, "first start");
 
         let bar = self.read(
             "the menu bar",
@@ -1228,6 +1661,8 @@ impl Probe {
                 ));
             }
             self.diagnose_close(&mut app);
+            // Whether keys reach the app at all, and whether the window closes without one.
+            self.probe_after_failed_close(&mut app);
         }
         drop(app);
         if closed.is_err() {
@@ -1235,10 +1670,14 @@ impl Probe {
             // the restore.
             let mut fresh = Running::start(executable, home, work, 3)?;
             self.window(&mut fresh)?;
+            self.baseline(&fresh, "fresh start");
             self.press(&mut fresh, 'w')?;
             if let Err(problem) = self.ends(&mut fresh, "fresh start, Command-W") {
                 self.defer(&problem);
             }
+            drop(fresh);
+            // Whether the way into the Dock matters: the minimize button instead of the key.
+            self.probe_minimize_button(executable, home, work, bundle);
         }
 
         // Hiding is tried on a fresh start, so that the window's trip to the Dock and back
@@ -1357,7 +1796,8 @@ pub fn verify(names: &Names, args: &[&str]) -> Result<(), String> {
         .join("Contents")
         .join("MacOS")
         .join(EXECUTABLE);
-    let mut probe = Probe::new();
+    // On a developer's machine another instance of the app may be one its user started.
+    let mut probe = Probe::new(args.contains(&"--on-this-machine"));
     // The app is ended inside `run`, on every way out of it, before the image is detached.
     let result = probe.run(&executable, &home, &work);
     drop(mounted);
@@ -1380,8 +1820,9 @@ pub fn verify(names: &Names, args: &[&str]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BUNDLE_ID, bundle_ids_script, click_script, focus_script, focused_script,
-        focused_window_script, frame_script, new_instances, title_bar_point, unix_ids,
+        BUNDLE_ID, Ending, bundle_ids_script, click_script, counts_change, element_count_script,
+        element_counts, focus_script, focused_script, focused_window_script, frame_script,
+        instance_ending, key_name, new_instances, press_button_script, title_bar_point, unix_ids,
     };
     use super::{
         Printed, Value, activate_script, app_menu_keys_script, app_menu_script, check_app_menu,
@@ -1524,6 +1965,124 @@ mod tests {
         ] {
             assert_eq!(title_bar_point(&parse(unreadable)), None, "{unreadable}");
         }
+    }
+
+    #[test]
+    fn a_second_instance_gets_a_signal_only_while_a_reading_right_before_still_lists_it() {
+        covers!("UX-007");
+        // On a runner: each signal goes to an id that the reading just before still lists.
+        for signal in ["-TERM", "-KILL"] {
+            assert_eq!(
+                instance_ending(5000, 4242, signal, Some(&[4242, 5000]), false),
+                Ending::Send(signal)
+            );
+        }
+        // Gone from the reading: it ended, and nothing is sent to an id that may be reused.
+        assert_eq!(
+            instance_ending(5000, 4242, "-KILL", Some(&[4242]), false),
+            Ending::Ended
+        );
+        assert_eq!(
+            instance_ending(5000, 4242, "-TERM", Some(&[]), false),
+            Ending::Ended
+        );
+        // The reading failed: no signal, -KILL least of all, to an id not confirmed.
+        for signal in ["-TERM", "-KILL"] {
+            assert_eq!(
+                instance_ending(5000, 4242, signal, None, false),
+                Ending::Unconfirmed
+            );
+        }
+        // On a developer's machine another instance is reported and never ended, whatever the
+        // reading; and the app's own id is never signalled through its number.
+        for current in [Some(&[4242_u32, 5000][..]), Some(&[][..]), None] {
+            assert_eq!(
+                instance_ending(5000, 4242, "-TERM", current, true),
+                Ending::Spared
+            );
+            assert_eq!(
+                instance_ending(4242, 4242, "-KILL", current, false),
+                Ending::Spared
+            );
+        }
+        assert_eq!(super::SIGNALS, ["-TERM", "-KILL"]);
+    }
+
+    #[test]
+    fn the_buttons_are_pressed_and_the_elements_counted_through_the_accessibility_interface() {
+        covers!("UX-007");
+        for (script, rest) in [
+            (
+                press_button_script(4242, "AXCloseButton"),
+                "\tset w to window 1 of p\n\trepeat with b in every button of w\n\t\tif subrole \
+                 of b is \"AXCloseButton\" then\n\t\t\tperform action \"AXPress\" of b\n\t\t\t\
+                 return true\n\t\tend if\n\tend repeat\n\treturn false\nend tell",
+            ),
+            (
+                press_button_script(4242, "AXMinimizeButton"),
+                "\tset w to window 1 of p\n\trepeat with b in every button of w\n\t\tif subrole \
+                 of b is \"AXMinimizeButton\" then\n\t\t\tperform action \"AXPress\" of b\n\t\t\t\
+                 return true\n\t\tend if\n\tend repeat\n\treturn false\nend tell",
+            ),
+            (
+                element_count_script(4242),
+                "\treturn {count of windows of p, count of (entire contents of window 1 of \
+                 p)}\nend tell",
+            ),
+            (
+                command_key_script(4242, ','),
+                "\tif frontmost of p is false then return false\n\tkeystroke \",\" using command \
+                 down\n\ttry\n\t\treturn unix id of first process whose frontmost is true\n\ton \
+                 error\n\t\treturn \"none\"\n\tend try\nend tell",
+            ),
+        ] {
+            assert_eq!(script, format!("{OPEN}{rest}"));
+            assert!(!script.contains("process \""), "{script}");
+            // Every block that opens is closed, line by line as osascript reads them.
+            let opened = script.lines().filter(|line| {
+                let line = line.trim();
+                line.starts_with("tell ")
+                    || line.starts_with("repeat ")
+                    || (line.starts_with("if ") && line.ends_with(" then"))
+                    || line == "try"
+            });
+            let closed = script
+                .lines()
+                .filter(|line| line.trim().starts_with("end "));
+            assert_eq!(opened.count(), closed.count(), "{script}");
+        }
+
+        // Windows, then the elements of the first.
+        assert_eq!(element_counts(&parse("1, 57\n")), Some((1, 57)));
+        for unreadable in [
+            "",
+            "1\n",
+            "1, 57, 3\n",
+            "1, many\n",
+            "missing value, 3\n",
+            "-1, 3\n",
+        ] {
+            assert_eq!(element_counts(&parse(unreadable)), None, "{unreadable}");
+        }
+        assert_eq!(
+            counts_change((1, 57), (1, 112)),
+            "windows 1 before the key and 1 after, elements of the first window 57 before and \
+             112 after: changed"
+        );
+        assert_eq!(
+            counts_change((1, 57), (2, 57)),
+            "windows 1 before the key and 2 after, elements of the first window 57 before and 57 \
+             after: changed"
+        );
+        assert_eq!(
+            counts_change((1, 57), (1, 57)),
+            "windows 1 before the key and 1 after, elements of the first window 57 before and 57 \
+             after: unchanged"
+        );
+        // The keys as the record names them.
+        assert_eq!(key_name('w'), "W");
+        assert_eq!(key_name('h'), "H");
+        assert_eq!(key_name(','), "comma");
     }
 
     const OPEN: &str =
@@ -1776,7 +2335,7 @@ mod tests {
     #[test]
     fn a_deferred_failure_fails_the_run_at_its_end_with_all_that_was_observed() {
         covers!("UX-007");
-        let mut probe = super::Probe::new();
+        let mut probe = super::Probe::new(false);
         probe.note(String::from("window: 1, AXStandardWindow"));
         assert_eq!(probe.verdict(), Ok(()), "nothing failed yet");
         let problem = probe.fail("Command-H", "`true` after 15 s", "`false`: the app hidden");

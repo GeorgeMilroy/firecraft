@@ -4,15 +4,17 @@
 //!   effects" of Settings, Accessibility, Visual effects. Reduced motion is asked for when it is
 //!   off. `UISettings` is an agile Windows Runtime class that desktop apps may use without a
 //!   package or a window, from any thread; each reading activates one and reads the property,
-//!   within the process. The first reading loads the class, which takes a few milliseconds; later
-//!   ones take a few microseconds.
+//!   within the process. The first reading loads the class: 3.84 ms and 4.20 ms when measured on
+//!   Windows, as long as a whole frame may take (ARC-040), so the desktop app makes it on a thread
+//!   of its own. Later readings took at most 13 µs.
 //! - **macOS**: `NSWorkspace.accessibilityDisplayShouldReduceMotion`, the switch "Reduce motion"
 //!   of System Settings, Accessibility, Display, read from the shared workspace.
 //! - **Other systems** (Linux): not read yet; the reading is `None`.
 //!
 //! Both readings are safe functions of their binding crates, so no `unsafe` is needed here. Each
-//! is a property read with no side effect, made on the thread that asks: the desktop app asks
-//! from its interface thread, at most once every two seconds.
+//! is a property read with no side effect, made on the thread that asks: the desktop app makes
+//! the first reading on a thread of its own and the later ones on its interface thread, at most
+//! once every two seconds.
 
 use firecraft_model::{Level, Record, text};
 use firecraft_ports::Logger;

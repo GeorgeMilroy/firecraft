@@ -99,9 +99,10 @@ pub struct Host {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct System {
     /// Whether the operating system or browser asks for reduced motion, or `None` when the host
-    /// cannot read that setting (Linux at this stage, a browser without `matchMedia`, or a
-    /// reading that failed). Then "Follow the system" means full motion, and Settings says so
-    /// (PRD-003).
+    /// cannot read that setting (Linux at this stage, a browser without `matchMedia`, or
+    /// readings that never succeeded). Then "Follow the system" means full motion, and Settings
+    /// says so (PRD-003). A host that has not read the setting yet passes reduced motion, so
+    /// that a user who asked for it never sees motion while the host finds out.
     pub motion: Option<Motion>,
     /// Whether the primary pointer is coarse (a touch screen).
     pub pointer: Pointer,

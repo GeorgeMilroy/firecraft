@@ -65,6 +65,9 @@ All notable changes to FireCraft are recorded here. The format follows
   release workflow ends in a draft release that the owner publishes by hand. The builds are not
   signed yet; the release notes (`cargo xtask release-notes`) say what Windows and macOS will
   show and how to check a download.
+- Sign-in groundwork: service account key files are checked before import, with one stated reason
+  when one is refused; token answers, `gcloud` results and pasted tokens are each read into a single
+  clear outcome.
 - The FireCraft brand kit (`brand/`): the guidelines, the logo, the icon, the colors and the
   typefaces.
 - The interface follows the brand guidelines: gold for the primary action and the selection, Slate

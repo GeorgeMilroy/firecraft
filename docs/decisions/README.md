@@ -12,7 +12,7 @@ built this way*.
 | [0004](0004-rest-first-transport.md) | REST first; gRPC only where REST cannot do the job | Proposed |
 | [0005](0005-credential-and-data-protection.md) | Device-bound keys protect everything saved | Proposed |
 | [0006](0006-local-store.md) | redb on desktop, IndexedDB on the web, one storage port | Proposed |
-| [0007](0007-connection-methods.md) | Service account, `gcloud`, pasted token and emulator first; Google sign-in later | Proposed |
+| [0007](0007-connection-methods.md) | Service account, `gcloud`, pasted token, emulator and Google sign-in with the user's own client first; one-click sign-in later | Proposed |
 | [0008](0008-license.md) | Dual license: MIT OR Apache-2.0 | Proposed |
 | [0009](0009-firebase-hosting-for-the-web-build.md) | Firebase Hosting for the reference web deployment | Accepted |
 | [0010](0010-embedded-interpreter-for-user-scripts.md) | An embedded interpreter, written in Rust, for user scripts | Proposed |

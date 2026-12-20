@@ -108,7 +108,7 @@ See [Delivery](013-delivery.md).
 | Milestone | Theme | Outcome for the user |
 | --- | --- | --- |
 | M0 | Foundation | The app opens on Windows, macOS and web with the full shell, both themes and settings; the build, test and release pipeline works end to end |
-| M1 | Connections | Add, tag, lock and switch between projects and emulators; credentials stored safely |
+| M1 | Connections | Add, tag, lock and switch between projects and emulators; sign in with a Google account on desktop and pick from its projects; credentials stored safely |
 | M2 | Firestore explorer | Browse, query and edit documents in table, tree and JSON views; saved queries; activity log and undo |
 | M3 | Firestore data movement | Import, export, copy, move, rename, transfer, bulk-edit and back up; background jobs |
 | M4 | Authentication | Find, create, edit, disable, delete, import and export users |
@@ -118,7 +118,7 @@ See [Delivery](013-delivery.md).
 | M8 | Firestore Enterprise and analysis | Pipeline queries, vector search, charts, schema tools, type and code generation, a map of GeoPoints, comparing documents, image previews |
 | M9 | Scripting and automation | Scripts in JavaScript and TypeScript, scripts inside jobs, saved jobs, an automation interface for other programs |
 | M10 | Service depth | Tenants, second factors, password hashes and tokens for Authentication; versions, signed URLs and media previews for Storage; rules and reading as a user for Realtime Database; masking of personal data |
-| M11 | Workspace and reach | Google sign-in, several windows, global search, bookmarks, dashboards, settings sync to the user's own project, Linux, more languages |
+| M11 | Workspace and reach | Google sign-in on the web, several windows, global search, bookmarks, dashboards, settings sync to the user's own project, Linux, more languages |
 | M12 | Assistant and browser companion | An assistant that works with a model the user chooses; a browser extension that works beside the app |
 | M13 | 1.0 hardening | Accessibility and security audits, performance budgets met, signed installers, user guide, full parity confirmed |
 

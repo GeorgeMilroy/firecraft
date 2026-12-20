@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-19 |
+| Last updated | 2026-12-20 |
 
 ## 1. Purpose
 
@@ -69,7 +69,7 @@ Each region shows only what exists at a stage, and never a control that does not
 bar holds the app menu, the product name and the buttons that show or hide the navigator and the
 inspector; the rail holds Home, which is the start screen, and Settings; the navigator and the
 inspector say that there is nothing to show yet; and the status bar says that there is no
-connection.
+connection. From M1 Home lists the user's projects (UX-360).
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
@@ -80,6 +80,18 @@ connection.
 | UX-005 | The status bar MUST show, for the connection of the focused tab: the environment tag, the read-only lock, the session cost meter (PRD-016), and a summary of running jobs. | M2 | UI |
 | UX-006 | When the app is offline or a connection's credential has failed, a persistent banner in the affected tabs MUST say so and offer the next step. | M1 | UI |
 | UX-007 | On desktop the app MUST integrate with the platform: a native title bar or a custom one that keeps native window controls, the macOS menu bar, standard window shortcuts, and, once the store exists (M1), remembered window size and position. From M11 the user chooses between the two (UX-304). At M0 this means, on Windows and macOS, the system's title bar with its window controls and the system's own window keys, and on macOS an application menu titled FireCraft with About, Hide (`Cmd+H`), Hide Others, Show All and Quit (`Cmd+Q`), `Cmd+M` to minimize the window and `Cmd+W` to close it (from M2 `Cmd+W` closes a tab first, UX-140). The app handles those two keys itself, because the toolkit's menu has no Window menu (KC-248). A window minimized with `Cmd+M` MUST work as before once the user brings it back: the toolkit goes on holding such a window to be minimized and would run no interface for it, so the desktop app withdraws that when the window has the keyboard focus again (KC-359). The Edit, View, Window and Help menus arrive with the features they list. The macOS half is also checked on every commit, by driving the packaged app's window, menu bar and keys on the macOS runner (KC-249). | M0 | M |
+
+### Home: the list of projects
+
+From M1, Home is where a session starts. It is titled **Projects** and lists the user's saved
+connections, so that opening a project is one action from the moment the app is up. The connection
+switcher in the top bar (UX-003) lists the same connections from anywhere else in the app.
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| UX-360 | **Home** MUST be the first screen the app shows when it starts, and MUST list every saved connection in the user's groups and order (CON-061). Each entry shows the connection's name, its project ID, its environment tag by text, icon and color (SEC-051), its read-only lock, the principal of its credential or that it is an emulator, and its state whenever it is not ready to use: needs attention (CON-053), its credential must be supplied again (CON-127), or its emulator is stopped (CON-034). A project that two connections reach is listed once for each, because their credential, tag or lock differ. Home MUST offer search over name, project ID and tag when it lists more than eight entries, as the switcher does (UX-003), and each entry MUST offer the connection's own actions that exist at the stage (its settings, CON-060; duplicate, CON-062; remove, CON-109) from a menu that the keyboard and the context menu both reach. | M1 | UI |
+| UX-361 | Selecting an entry of Home MUST open that connection, by one click or tap or by Enter on the focused entry. Opening makes it the active connection, which the switcher, the rail and the status bar then show, and puts its overview in the workspace: its name, project, tag, lock and principal, and for each service the last result of the connection test (CON-002) with its time and a way to run the test again. Opening by itself MUST NOT send a request to the project; the test does, when the user runs it. A connection that is not ready opens on the same overview, with the reason and the next step in place of the results. From M2 the overview leads to the screen of each service the test found reachable. | M1 | UI |
+| UX-362 | Home MUST offer **Add project** as its one primary action. It opens **Add connection** (CON-001) with the methods the platform has: a service account key file that is chosen, dropped or pasted (CON-010); signing in with a Google account and picking from the projects that account can reach (CON-024), through `gcloud` and through Google sign-in in the browser (CON-080); a pasted token (CON-026); and an emulator. A service account key file dropped anywhere on Home MUST start **Add connection** with that file. With no saved connection Home MUST show its empty state (UX-160) with the same action, and on desktop the sign-ins found on the device (CON-126) and the emulators that discovery found (CON-117). | M1 | UI |
 
 ### Windows
 
@@ -432,7 +444,7 @@ bound (UX-350).
 | UX-162 | A confirmation for a risky action MUST state the action, the target connection and its environment tag, and the number of items affected. Its confirm button names the action ("Delete 12 documents"), never "OK". The safe choice has initial focus. | M2 | UI |
 | UX-163 | After a change to remote data, a toast MUST report what changed and offer Undo when the change is undoable. | M2 | UI |
 | UX-164 | Settings MUST be one searchable screen with sections for Appearance, Behavior, Safety, Privacy, Data and About, and MUST show for each setting its default and a reset. A section that has no setting yet says so in a sentence and shows no placeholder control. About is the last section and is also reachable from the app menu. The search matches a setting's name, description, default and section and the names of its choices, whatever the case. | M0 | UI |
-| UX-165 | First run MUST: follow the system theme; show the privacy statement (SEC-093) with the optional release check off; and lead to adding a first connection, with the emulator presented as the risk-free way to try the app. | M1 | UI |
+| UX-165 | First run MUST: follow the system theme; show the privacy statement (SEC-093) with the optional release check off; and lead to adding a first connection, with the emulator presented as the risk-free way to try the app. It ends on Home, whose empty state offers this (UX-362). | M1 | UI |
 | UX-166 | The About screen MUST show version, build hash, licenses of FireCraft and of every bundled third-party component, and the trademark notice (PRD-041). The build hash is the commit recorded when the app was compiled; a build without one is shown as a development build. The Rust libraries are listed by name, version and license from a list that the build generates from what cargo resolves for each shipped app on every target it is built for, and that the gate refuses when it is stale (`cargo xtask licenses`). The list holds a procedural macro, whose output is compiled into the app, but not a library that only a procedural macro or a build script uses, and not a library that only tests use. The full license texts come with every release as the third-party license bundle (spec 013 section 4), and About names that file after the list: installed with the desktop app, and among each release's downloads for the web app. The list lays out only the rows in view and the current row; it is one stop in the keyboard order, where Up, Down, Page Up, Page Down, Home and End move the current row and scroll it into view, and it is exposed to assistive technology as a list whose current row is its focused item and whose items carry their bounds, their position and the size of the set. About says that the list covers the libraries compiled into FireCraft's apps across all platforms, and that each app's license file holds the texts for what that app contains. When reading the version failed or was cancelled, opening the view again reads it again. | M0 | UI |
 | UX-353 | The user MUST be able to set where toasts appear (any corner), how long they stay (within UX-130's minimum for toasts that offer Undo), and whether toasts for successful actions appear at all. Errors and warnings always appear. | M2 | UI |
 | UX-354 | A **notification center** in the top bar MUST list this session's toasts, job outcomes, errors and warnings with their time, show an unread count, and open each entry's source (job, activity entry, view). It is kept in memory and cleared on exit. | M3 | UI |

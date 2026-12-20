@@ -66,7 +66,7 @@ stage it arrives in. The first stages deliver the core:
 
 | Area | What you will be able to do |
 | --- | --- |
-| Connections | Service account keys, your existing `gcloud` sign-in, temporary access tokens, and the Firebase Local Emulator Suite; many projects open at once, each tagged and colored by environment |
+| Connections | Service account keys, sign-in with your Google account on desktop, your existing `gcloud` sign-in, temporary access tokens, and the Firebase Local Emulator Suite; many projects open at once, each tagged and colored by environment |
 | Cloud Firestore | Table, tree and JSON views; visual query builder; every value type; saved queries; import and export (JSON, JSONL, CSV); copy, move, rename; transfer between projects and emulators; bulk edits; local backups |
 | Authentication | Search, create, edit, disable and delete users; custom claims; bulk actions; import and export |
 | Cloud Storage | Browse buckets and folders; upload, download, preview, move and delete; edit metadata and download tokens |
@@ -81,7 +81,7 @@ The stages after that add:
 | Firestore Enterprise and analysis | Pipeline queries, vector search, charts, schema tools, code generation |
 | Scripting and automation | Scripts in JavaScript and TypeScript under the same safety rules as the interface; saved jobs; an automation interface for other programs |
 | Service depth | Tenants, second factors and password hashes; object versions and signed URLs; database rules; masking of personal data |
-| Workspace and reach | Google sign-in, several windows, global search, bookmarks, dashboards, settings sync to your own project, Linux packages, more languages |
+| Workspace and reach | Google sign-in in the browser build, several windows, global search, bookmarks, dashboards, settings sync to your own project, Linux packages, more languages |
 | Assistant and browser companion | An assistant that works with a model you choose, local first; a browser extension that works beside the app |
 
 The full, numbered requirements are in [docs/specs](docs/specs/README.md).

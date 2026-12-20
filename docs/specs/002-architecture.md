@@ -273,7 +273,7 @@ a technical cause.
 | Connect to emulators | Yes | Loopback only | Browsers restrict calls from a secure page to plain-HTTP hosts other than loopback (KC-022), and the page's security policy is fixed when it is built (SEC-070) |
 | Use the CLI while the app is open | Through the running app (SCR-109) | Not applicable | One instance holds the store (ARC-045), so the CLI passes its commands to the app |
 | Find running emulators automatically | Hub probe and locator file | Hub probe on the default port | A browser cannot read the temporary directory (KC-019) |
-| One-click Google sign-in (M11) | Refreshable session | About one hour, then re-consent | Browsers without a backend get no refresh token (KC-005) |
+| Google sign-in (CON-080; on the web from M11) | A session that is renewed without the user | About one hour, then the user signs in again | Browsers without a backend get no refresh token (KC-005) |
 | Vault | Key in the OS keychain; on Linux without a Secret Service, credentials for the session only, or under a passphrase from M13 (SEC-114) | Browser keys that script cannot read | No OS keychain in the browser |
 | Local store durability | Durable | Durable only if the browser grants persistent storage | Browsers may evict site data under storage pressure |
 | Import from files | Any size, streamed | Any size, streamed | |

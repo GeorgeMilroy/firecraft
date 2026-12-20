@@ -50,7 +50,8 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | --- | --- |
 | The vault and encrypted store ([spec 004](004-local-data.md)) | Requirements of spec 004 due in M1 verified; KC-082 to KC-084, KC-089 and KC-091 to KC-093 resolved; the RSA signer decided, which ADR-0014 records (KC-082); the web key design proven by a prototype (LQ-4), shown by the evidence record of LOC-059 |
 | Service account, `gcloud`, pasted-token and emulator connections ([spec 005](005-connections.md)) | Acceptance scenarios 1 to 8 of spec 005 pass, against the emulators and the test kit's stand-ins for Google's endpoints (QA-057). KC-095 resolved, which needs a real project (OD-5): it waits for the owner to provide one and is not an M1 criterion until then |
-| Environment tags, read-only connections, the connection switcher | SEC-050, SEC-051, SEC-054 verified; the read-only gate proven with the test kit's write command (ARC-033) |
+| Environment tags, read-only connections, the connection switcher, the list of projects on Home | SEC-050, SEC-051, SEC-054 verified; the read-only gate proven with the test kit's write command (ARC-033); UX-003 and UX-360 to UX-362 verified |
+| Google sign-in on desktop with an OAuth client the user supplies, listing the account's projects | CON-080, CON-105, CON-106, CON-129, CON-130 and SEC-012 verified, and acceptance scenarios 9 to 11 of spec 005 pass, against the stand-ins of QA-057. The first sign-in with a real client is the owner's (OA-15); until it has been done the release notes say that Google sign-in was tested only against stand-ins |
 | Settings export and import, erase all data, the privacy statement | PRD-007, SEC-092, SEC-093 verified |
 | Egress allow list proven end to end; web build security controls | Requirements of [spec 003](003-security-privacy.md), sections 6 and 9, due in M1 verified; QA-046, QA-053 |
 
@@ -131,7 +132,7 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 
 | Delivers | Exit criteria |
 | --- | --- |
-| Google sign-in on desktop and web | Requirements of [spec 005](005-connections.md) due in M11 verified. One-click sign-in ships only if Google has verified the owner's OAuth client (OA-7, KC-006); sign-in with a client the user supplies ships regardless |
+| Google sign-in on the web; one-click sign-in | Requirements of [spec 005](005-connections.md) due in M11 verified. One-click sign-in ships only if the owner has decided OD-2 and Google has verified the owner's OAuth client (OA-7, KC-006); sign-in with a client the user supplies has shipped on desktop since M1 |
 | Several windows, global search, bookmarks, saved workspaces | Requirements of [spec 006](006-app-shell-design-system.md) due in M11 verified |
 | Dashboards | Requirements of spec 015 due in M11 verified |
 | Settings sync to the user's own project | A test proves that no credential is ever written to the sync target (LOC-053, SEC-065) |
@@ -260,7 +261,7 @@ The project site is ordinary static HTML. The Rust-only rule of
 | OA-4 | Confirm the license (OD-1) and the name (OD-7) | ADR-0008, PRD-040 | Before outside contributions |
 | OA-5 | Decide on code signing and obtain what it needs (OD-3) | REL-020 | Before M13; sooner means signed pre-releases |
 | OA-6 | Provide a dedicated Firebase test project for nightly live tests (OD-5). Point-in-time history, Enterprise databases and Identity Platform tenants cannot be proven on the emulators alone | QA-064 | After M2; needed by M7 |
-| OA-7 | Register an OAuth client for one-click Google sign-in and take it through Google's verification, which can take months (OD-2, KC-006) | CON-082 | Start by M8; needed in M11 |
+| OA-7 | If one-click Google sign-in is wanted (OD-2): register an OAuth client in a Google Cloud project kept for it, read on its Data Access page how Google classes each scope (KC-006a), and take it through Google's brand and scope verification, which needs a home page and a privacy policy on a verified domain, a demonstration video and Google's sign-in button, and can take months (KC-006, KC-379, KC-383) | CON-082 | Start by M8; needed in M11 |
 | OA-8 | Add a code of conduct with a private contact route | Community health | Before outside contributions |
 | OA-9 | Say what "analytics" should cover (OD-11). If request logs for the hosted app or analytics on the project site are wanted, turn them on in the Firebase project | REL-037, REL-038 | M1 |
 | OA-10 | Say whether features that can send data to a destination the user chooses are wanted as drafted: the assistant, and network access from scripts (OD-12) | Specs 014, 016 | Before M9 |
@@ -268,6 +269,7 @@ The project site is ordinary static HTML. The Rust-only rule of
 | OA-12 | Find a fluent reviewer for each interface language catalog; a catalog without one ships labeled as machine-translated | UX-347 | M11 |
 | OA-13 | Before the first release tag: create the environment `release` with the owner as required reviewer, limited to tags `v*.*.*`; add a rule that lets only the owner create tags `v*` and lets nobody move or delete them; register a signing key with the hosting service and sign release tags with it | REL-003, REL-041 | M0, before the packaging dry run |
 | OA-14 | Set the Actions options: a read-only default token, Actions may not create or approve pull requests, workflow runs of every outside contributor wait for approval, only actions owned by GitHub are allowed, no repository-level secret is ever created, and e-mail for failed workflows is on | SEC-083 | M0 |
+| OA-15 | Create a desktop OAuth client in Google's "Personal mode" in a Google Cloud project of the owner's, keep the downloaded file out of the repository, and sign in with it once in a build of M1. Report what happened, which settles how Google treats the redirect address and where it returns `state` (KC-362, KC-363), and confirms the shape of the downloaded file (KC-394) | CON-080 | Before the M1 release |
 
 ## 9. After 1.0
 
@@ -296,7 +298,8 @@ specification before it becomes code.
 | A single maintainer | Reviews and releases stall, and no second person checks security-sensitive changes | Gates are automated where possible; independent automated review until a second maintainer exists (QA-101); an outside review before 1.0 (SEC-102); the specs let others contribute safely |
 | The hosted app exceeds the no-cost plan's monthly transfer allowance (KC-103) | The host switches the site off until the next month | Long cache lifetimes for content-hashed files; the owner watches usage and decides whether to move to the paid plan; the desktop apps and the web archive are unaffected |
 | Full parity is a large scope: the union of five tools, one of them several years into development | 1.0 is far away | Each stage ends in a release that is useful on its own; the parity matrix shows progress row by row; the owner can set a row aside by a recorded decision |
-| Google's verification of the sign-in client takes months (KC-006) | One-click sign-in misses its stage | Start early (OA-7); sign-in with a client the user supplies needs no verification |
+| Google's verification of the sign-in client takes months (KC-006) | One-click sign-in misses its stage | Sign-in with a client the user supplies needs no verification and ships in M1 (KC-377); one-click waits for OD-2 and OA-7 |
+| Google sign-in is built from Google's documentation and tested against stand-ins; the documentation contradicts itself in places (KC-362, KC-363) | The first sign-in with a real account fails | The flow refuses what it does not expect instead of guessing; the owner's first sign-in is an exit step of M1 (OA-15) |
 | No suitable pure-Rust script interpreter exists, or it is too large for the web build | Scripting is delayed or limited on the web | Settled by knowledge check before M9 starts; the platform difference would be stated in the capability matrix |
 | The hosting platform changes what it serves on the app's origin (KC-099) | The app's content security policy admits code the project did not ship | The policy names the app's own files (SEC-070); the nightly web canary checks the response headers and the reserved paths |
 | The web key design does not work as designed (KC-084, KC-089, KC-091) | Saved data or saved credentials on the web are delayed | A prototype comes first in M1 (LQ-4 in spec 004); session-only credentials need none of it |

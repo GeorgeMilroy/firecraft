@@ -84,7 +84,7 @@ is not proof that it is absent. "Planned" means the site says so.
 
 | | Firefoo | FirePilot | Firelize | Firexport | Fuego | FireCraft |
 | --- | --- | --- | --- | --- | --- | --- |
-| Google sign-in | Yes | — | — | Yes | Yes | M11 |
+| Google sign-in | Yes | — | — | Yes | Yes | M1 on desktop, with an OAuth client the user supplies; M11 on the web; one click only after OD-2 |
 | Service account key | Yes | Yes | Yes (only method) | — | Yes | M1 |
 | Existing `gcloud` credentials | — | — | — | — | Yes | M1 |
 | An existing Firebase CLI sign-in | Yes | — | — | — | — | Decision needed: drafted as not used (OD-15), because the CLI documents no way to get a short-lived token (KC-170). **Add connection** offers `gcloud` instead, M1 (CON-124) |

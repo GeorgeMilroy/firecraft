@@ -26,7 +26,9 @@
 //! ## The browser
 //!
 //! WebDriver is JSON over HTTP on loopback, so the client here is a few requests written with the
-//! standard library. Each answer is read by its `Content-Length` or its chunks, never by waiting
+//! standard library. The browser starts headless, or with a window when [`HEADED_VARIABLE`] says
+//! the tests run on a display (as under `xvfb-run`, which Firefox on Linux needs for WebGL). A
+//! test can also withhold every graphics interface ([`Graphics::Withheld`]). Each answer is read by its `Content-Length` or its chunks, never by waiting
 //! for the driver to close the connection. Every wait is bounded, and a test's waits together by
 //! [`TEST_BUDGET`], which stays under the four minutes after which nextest ends a test of the
 //! `web` profile. A Chromium driver passes on the browser's own log (`--enable-chrome-logs`);
@@ -63,6 +65,10 @@ pub const DRIVER_VARIABLE: &str = "FIRECRAFT_WEBDRIVER";
 pub const BROWSER_VARIABLE: &str = "FIRECRAFT_WEB_BROWSER";
 /// The page's content security policy, as `cargo xtask wasm` read it from the verified page.
 pub const POLICY_VARIABLE: &str = "FIRECRAFT_WEB_POLICY";
+/// Set to `1` when the tests run on a display (such as `xvfb-run`): the browser then starts with
+/// a window instead of headless. Headless Firefox on Linux offers no WebGL (Mozilla bug 1375585:
+/// its graphics probe needs an X display, and without one WebGL 2 is blocked).
+pub const HEADED_VARIABLE: &str = "FIRECRAFT_WEB_HEADED";
 
 /// The path the policy's violation reports are sent to.
 pub const REPORT_PATH: &str = "/csp-report";
@@ -75,6 +81,10 @@ pub const FAILED: &str = "data-fc-failed";
 pub const NOT_STARTED: &[&str] = &[REFUSED, FAILED, "data-fc-crashed"];
 /// The `id` of the page's static message, shown when the app's files cannot be loaded.
 pub const UNAVAILABLE_ID: &str = "fc-unavailable";
+/// The `id` of the status paragraph, which holds the app's own message when it cannot start.
+pub const STATUS_ID: &str = "fc-status";
+/// Where the loader keeps why loading failed (`xtask/src/web/dist.rs`).
+pub const LOAD_ERROR: &str = "data-fc-load-error";
 
 /// What one test may spend waiting, in all: under the 240 s after which nextest's `web` profile
 /// ends a test (`.config/nextest.toml`), with room for the server and the test's own work.
@@ -122,6 +132,8 @@ pub struct Environment {
     pub driver: PathBuf,
     pub kind: Kind,
     pub policy: String,
+    /// Whether the browser has a display to start on ([`HEADED_VARIABLE`]).
+    pub headed: bool,
 }
 
 /// The environment `cargo xtask wasm smoke` sets.
@@ -143,11 +155,13 @@ pub fn environment() -> Result<Environment, String> {
     let policy = read(POLICY_VARIABLE)?
         .into_string()
         .map_err(|_| format!("{POLICY_VARIABLE} is not UTF-8"))?;
+    let headed = std::env::var(HEADED_VARIABLE).is_ok_and(|value| value == "1");
     Ok(Environment {
         dist,
         driver,
         kind,
         policy,
+        headed,
     })
 }
 
@@ -174,6 +188,8 @@ pub struct Setup {
     pub strict_header: bool,
     /// Serve the module with a custom section appended: still a valid module, with other bytes.
     pub tampered_module: bool,
+    /// Serve the script with a line appended: still valid JavaScript, with other bytes.
+    pub tampered_script: bool,
     /// More files, by path without the leading `/`.
     pub extra: Vec<(String, Vec<u8>)>,
 }
@@ -214,6 +230,14 @@ fn script_name(files: &BTreeMap<String, Vec<u8>>) -> Result<String, String> {
 pub fn tampered(module: &[u8]) -> Vec<u8> {
     let mut changed = module.to_vec();
     changed.extend_from_slice(&[0, 4, 3, b'f', b'c', b'x']);
+    changed
+}
+
+/// `script` with a comment line appended: still valid JavaScript, which only an integrity check
+/// can tell from the original.
+pub fn tampered_script(script: &[u8]) -> Vec<u8> {
+    let mut changed = script.to_vec();
+    changed.extend_from_slice(b"\n// changed\n");
     changed
 }
 
@@ -268,6 +292,11 @@ impl Server {
             *module = tampered(module);
         }
         let script = script_name(&files)?;
+        if setup.tampered_script
+            && let Some(bytes) = files.get_mut(&script)
+        {
+            *bytes = tampered_script(bytes);
+        }
         files.extend(setup.extra.iter().cloned());
         let report_only = format!("{policy}; report-uri {REPORT_PATH}");
         let strict = setup.strict_header;
@@ -747,10 +776,11 @@ impl Kind {
         }
     }
 
-    /// The capabilities of a headless session, for a runner with no display and no GPU.
+    /// The capabilities of a session, for a runner with no GPU and, unless [`Session::headed`],
+    /// no display.
     ///
     /// Chromium's arguments, each needed:
-    /// - `--headless=new`: there is no display.
+    /// - `--headless=new`, unless headed: there is no display.
     /// - `--enable-unsafe-swiftshader`: without a GPU, WebGL runs only on the SwiftShader software
     ///   renderer, which Chromium no longer falls back to unless allowed. The app needs WebGL 2
     ///   when WebGPU has no adapter, as on a runner.
@@ -763,15 +793,39 @@ impl Kind {
     /// Nor `--disable-dev-shm-usage`, which matters only where `/dev/shm` is small, as in a
     /// container; the runner is a virtual machine.
     ///
-    /// Firefox: `-headless`. Every browser gets page-load and script timeouts shorter than the
-    /// client's own wait, so that the driver reports a slow page itself.
-    pub fn capabilities(self) -> Value {
-        let chromium_arguments = [
-            "--headless=new",
-            "--enable-unsafe-swiftshader",
-            "--window-size=1024,768",
-        ];
+    /// Firefox: `-headless` unless headed, and the preference `webgl.force-enabled`, which lets
+    /// WebGL past the checks that block it where Firefox's graphics probe failed or found no
+    /// hardware (it is read by `WebGLContext::CreateAndInitGL`); Firefox then draws with Mesa's
+    /// software renderer through EGL.
+    ///
+    /// With [`Graphics::Withheld`], the browser offers neither WebGL nor WebGPU: Chromium with
+    /// `--disable-3d-apis`, `--disable-gpu` and the Blink feature `WebGPU` turned off, Firefox with
+    /// `webgl.disabled` and `dom.webgpu.enabled` off.
+    ///
+    /// Every browser gets page-load and script timeouts shorter than the client's own wait, so
+    /// that the driver reports a slow page itself.
+    pub fn capabilities(self, session: Session) -> Value {
+        let mut chromium_arguments = vec!["--enable-unsafe-swiftshader", "--window-size=1024,768"];
+        if !session.headed {
+            chromium_arguments.insert(0, "--headless=new");
+        }
+        if session.graphics == Graphics::Withheld {
+            chromium_arguments.extend([
+                "--disable-3d-apis",
+                "--disable-gpu",
+                "--disable-blink-features=WebGPU",
+            ]);
+        }
         let chromium = json!({ "args": chromium_arguments });
+        let firefox_arguments: Vec<&str> = if session.headed {
+            Vec::new()
+        } else {
+            vec!["-headless"]
+        };
+        let firefox_preferences = match session.graphics {
+            Graphics::Available => json!({ "webgl.force-enabled": true }),
+            Graphics::Withheld => json!({ "webgl.disabled": true, "dom.webgpu.enabled": false }),
+        };
         let mut capabilities = match self {
             Self::Chrome => json!({
                 "browserName": "chrome",
@@ -785,7 +839,10 @@ impl Kind {
             }),
             Self::Firefox => json!({
                 "browserName": "firefox",
-                "moz:firefoxOptions": { "args": ["-headless"] },
+                "moz:firefoxOptions": {
+                    "args": firefox_arguments,
+                    "prefs": firefox_preferences,
+                },
             }),
         };
         if let Some(map) = capabilities.as_object_mut() {
@@ -797,6 +854,24 @@ impl Kind {
         }
         capabilities
     }
+}
+
+/// Whether the browser offers the app a graphics interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Graphics {
+    /// As it can: WebGPU, or WebGL 2 in software.
+    #[default]
+    Available,
+    /// Neither WebGPU nor WebGL, so that the app cannot start.
+    Withheld,
+}
+
+/// How a session is started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Session {
+    /// With a window, on the display the tests run on ([`HEADED_VARIABLE`]).
+    pub headed: bool,
+    pub graphics: Graphics,
 }
 
 /// The last [`OUTPUT_TAIL`] bytes a driver wrote, to standard output or error.
@@ -863,8 +938,18 @@ pub struct Browser {
 }
 
 impl Browser {
-    /// Starts the driver and a headless session in its browser.
+    /// Starts the driver and a session in its browser, headless unless the environment says it
+    /// has a display.
     pub fn start(environment: &Environment) -> Result<Self, String> {
+        Self::start_with(environment, Graphics::Available)
+    }
+
+    /// [`Browser::start`], with the browser's graphics as `graphics` says.
+    pub fn start_with(environment: &Environment, graphics: Graphics) -> Result<Self, String> {
+        let options = Session {
+            headed: environment.headed,
+            graphics,
+        };
         let deadline = Instant::now()
             .checked_add(TEST_BUDGET)
             .ok_or("the clock cannot count the test's time budget")?;
@@ -889,7 +974,7 @@ impl Browser {
             "/session",
             Some(json!({
                 "capabilities": {
-                    "alwaysMatch": environment.kind.capabilities()
+                    "alwaysMatch": environment.kind.capabilities(options)
                 }
             })),
             SESSION_TIMEOUT,
@@ -907,7 +992,11 @@ impl Browser {
                 Ok(browser)
             }
             Err(problem) => Err(browser.failure(
-                &format!("start a headless {:?} session", browser.kind),
+                &format!(
+                    "start a {} {:?} session",
+                    if options.headed { "headed" } else { "headless" },
+                    browser.kind
+                ),
                 &problem,
             )),
         }
@@ -1076,21 +1165,24 @@ impl Browser {
         }
     }
 
-    /// What the page and the browser say, for a failure message: the marks, the page's messages,
-    /// what the browser offers for drawing, the console (Chromium only) and the driver's output.
+    /// What the page and the browser say, for a failure message: first what the browser offers
+    /// for drawing (see [`GRAPHICS_PROBE`]), then the marks, the page's messages and why the
+    /// loader failed, the console (Chromium only) and the driver's output. The first lines matter
+    /// most: continuous integration shows only the first few of a failure.
     pub fn diagnosis(&mut self) -> String {
+        let graphics = self.execute(GRAPHICS_PROBE).map_or_else(
+            |problem| format!("(not available: {problem})"),
+            |value| graphics_line(&value),
+        );
         let page = self
-            .execute(
-                "const text = id => { const e = document.getElementById(id); \
-                 return e ? [e.hidden, e.textContent] : null; };\
-                 let webgl2 = null; try { const c = document.createElement('canvas')\
-                 .getContext('webgl2'); webgl2 = c ? c.getParameter(c.RENDERER) : 'none'; } \
-                 catch (e) { webgl2 = String(e); }\
-                 return { marks: document.documentElement.getAttributeNames(), \
+            .execute(&format!(
+                "const text = id => {{ const e = document.getElementById(id); \
+                 return e ? [e.hidden, e.className, e.textContent] : null; }};\
+                 return {{ marks: document.documentElement.getAttributeNames(), \
+                 loadError: document.documentElement.getAttribute('{LOAD_ERROR}'), \
                  readyState: document.readyState, url: location.href, \
-                 status: text('fc-status'), unavailable: text('fc-unavailable'), \
-                 webgpu: 'gpu' in navigator, webgl2 };",
-            )
+                 status: text('{STATUS_ID}'), unavailable: text('{UNAVAILABLE_ID}') }};"
+            ))
             .unwrap_or_else(Value::String);
         let console = match self.kind {
             Kind::Chrome | Kind::Edge => self
@@ -1117,7 +1209,7 @@ impl Browser {
             Kind::Firefox => String::from("(not available in Firefox)"),
         };
         format!(
-            "the page: {page}\n  its console:\n{}\n  {}",
+            "graphics: {graphics}\n  the page: {page}\n  its console:\n{}\n  {}",
             last_lines(&console, OUTPUT_LINES),
             self.driver_report()
         )
@@ -1155,6 +1247,58 @@ impl Browser {
         }
         request(self.port, method, path, body.as_ref(), wait)
     }
+}
+
+/// What a page can learn of the browser's graphics: for WebGL 2 and WebGL each, whether a
+/// context is created, and if not the `statusMessage` of the `webglcontextcreationerror` event
+/// (Firefox names its blocking reason there, such as `FEATURE_FAILURE_…`), and if so its version
+/// and renderer (the unmasked one through `WEBGL_debug_renderer_info` where offered); whether
+/// `navigator.gpu` exists; and the browser's user agent.
+pub const GRAPHICS_PROBE: &str = "const probe = kind => {\
+     const canvas = document.createElement('canvas'); let message = null;\
+     canvas.addEventListener('webglcontextcreationerror', e => { message = e.statusMessage; });\
+     let gl = null; try { gl = canvas.getContext(kind); } catch (e) { return { error: String(e) }; }\
+     if (!gl) return { context: false, statusMessage: message };\
+     const info = gl.getExtension('WEBGL_debug_renderer_info');\
+     return { context: true, version: gl.getParameter(gl.VERSION), \
+       renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER) };\
+   };\
+   return { webgl2: probe('webgl2'), webgl: probe('webgl'), webgpu: 'gpu' in navigator, \
+     userAgent: navigator.userAgent };";
+
+/// One line of what [`GRAPHICS_PROBE`] found.
+pub fn graphics_line(found: &Value) -> String {
+    let context = |kind: &str| {
+        let probe = &found[kind];
+        if let Some(error) = probe.get("error").and_then(Value::as_str) {
+            format!("{kind} threw {error}")
+        } else if probe["context"] == true {
+            format!(
+                "{kind} {} on {}",
+                probe["version"].as_str().unwrap_or("?"),
+                probe["renderer"].as_str().unwrap_or("?")
+            )
+        } else {
+            format!(
+                "{kind} none ({})",
+                probe["statusMessage"]
+                    .as_str()
+                    .filter(|message| !message.is_empty())
+                    .unwrap_or("no reason given")
+            )
+        }
+    };
+    format!(
+        "{}; {}; WebGPU {}; {}",
+        context("webgl2"),
+        context("webgl"),
+        if found["webgpu"] == true {
+            "offered"
+        } else {
+            "not offered"
+        },
+        found["userAgent"].as_str().unwrap_or("unknown browser")
+    )
 }
 
 /// The message of a failed step: the step and the problem first, then the driver, then the last
@@ -1273,8 +1417,9 @@ impl Drop for Browser {
 #[cfg(test)]
 mod tests {
     use super::{
-        Kind, MAX_ANSWER, MAX_REQUEST, OUTPUT_TAIL, Route, Tail, failure_message, last_lines,
-        read_answer, read_request, request, route, strict_policy, tampered, value_of,
+        Graphics, Kind, MAX_ANSWER, MAX_REQUEST, OUTPUT_TAIL, Route, Session, Tail,
+        failure_message, graphics_line, last_lines, read_answer, read_request, request, route,
+        strict_policy, tampered, tampered_script, value_of,
     };
     use crate::covers;
     use std::collections::BTreeMap;
@@ -1430,7 +1575,7 @@ mod tests {
     #[test]
     fn writes_headless_capabilities_for_each_browser() {
         covers!("QA-053");
-        let chrome = Kind::Chrome.capabilities();
+        let chrome = Kind::Chrome.capabilities(Session::default());
         assert_eq!(chrome["browserName"], "chrome");
         assert_eq!(
             chrome["goog:chromeOptions"]["args"],
@@ -1441,15 +1586,19 @@ mod tests {
             ])
         );
         assert_eq!(chrome["timeouts"]["pageLoad"], 30_000);
-        let edge = Kind::Edge.capabilities();
+        let edge = Kind::Edge.capabilities(Session::default());
         assert_eq!(edge["browserName"], "MicrosoftEdge");
         assert_eq!(
             edge["ms:edgeOptions"]["args"],
             chrome["goog:chromeOptions"]["args"]
         );
-        let firefox = Kind::Firefox.capabilities();
+        let firefox = Kind::Firefox.capabilities(Session::default());
         assert_eq!(firefox["browserName"], "firefox");
         assert_eq!(firefox["moz:firefoxOptions"]["args"][0], "-headless");
+        assert_eq!(
+            firefox["moz:firefoxOptions"]["prefs"]["webgl.force-enabled"],
+            true
+        );
         assert_eq!(firefox["timeouts"]["script"], 20_000);
         assert_eq!(
             Kind::Firefox.driver_arguments(4444),
@@ -1461,6 +1610,78 @@ mod tests {
         assert_eq!(Kind::of(Path::new("/usr/bin/geckodriver")), Kind::Firefox);
         assert_eq!(Kind::of(Path::new("C:/x/msedgedriver.exe")), Kind::Edge);
         assert_eq!(Kind::of(Path::new("chromedriver")), Kind::Chrome);
+    }
+
+    #[test]
+    fn starts_on_a_display_when_told_and_can_withhold_graphics() {
+        // Headless Firefox on a Linux runner offers no WebGL; on a display it can.
+        covers!("QA-053");
+        let headed = Session {
+            headed: true,
+            graphics: Graphics::Available,
+        };
+        let firefox = Kind::Firefox.capabilities(headed);
+        assert_eq!(firefox["moz:firefoxOptions"]["args"], serde_json::json!([]));
+        assert_eq!(
+            firefox["moz:firefoxOptions"]["prefs"]["webgl.force-enabled"],
+            true
+        );
+        let chrome = Kind::Chrome.capabilities(headed);
+        assert_eq!(
+            chrome["goog:chromeOptions"]["args"],
+            serde_json::json!(["--enable-unsafe-swiftshader", "--window-size=1024,768"])
+        );
+        let withheld = Session {
+            headed: false,
+            graphics: Graphics::Withheld,
+        };
+        let firefox = Kind::Firefox.capabilities(withheld);
+        assert_eq!(
+            firefox["moz:firefoxOptions"]["prefs"],
+            serde_json::json!({ "webgl.disabled": true, "dom.webgpu.enabled": false })
+        );
+        let edge = Kind::Edge.capabilities(withheld);
+        let arguments = edge["ms:edgeOptions"]["args"].as_array().unwrap();
+        for argument in [
+            "--headless=new",
+            "--disable-3d-apis",
+            "--disable-blink-features=WebGPU",
+        ] {
+            assert!(arguments.iter().any(|a| a == argument), "{argument}");
+        }
+    }
+
+    #[test]
+    fn says_in_one_line_what_the_browser_offers_for_drawing() {
+        covers!("QA-053");
+        let found = serde_json::json!({
+            "webgl2": { "context": false, "statusMessage": "FEATURE_FAILURE_GLXTEST_FAILED" },
+            "webgl": { "context": true, "version": "WebGL 1.0", "renderer": "llvmpipe" },
+            "webgpu": false,
+            "userAgent": "Mozilla/5.0 Firefox/161.0",
+        });
+        assert_eq!(
+            graphics_line(&found),
+            "webgl2 none (FEATURE_FAILURE_GLXTEST_FAILED); webgl WebGL 1.0 on llvmpipe; WebGPU \
+             not offered; Mozilla/5.0 Firefox/161.0"
+        );
+        let silent = serde_json::json!({
+            "webgl2": { "context": false, "statusMessage": null },
+            "webgl": { "error": "SecurityError" },
+        });
+        assert_eq!(
+            graphics_line(&silent),
+            "webgl2 none (no reason given); webgl threw SecurityError; WebGPU not offered; \
+             unknown browser"
+        );
+    }
+
+    #[test]
+    fn a_tampered_script_keeps_its_bytes_and_gains_a_comment() {
+        covers!("SEC-072");
+        let changed = tampered_script(b"export default 1;");
+        assert!(changed.starts_with(b"export default 1;"));
+        assert!(changed.ends_with(b"\n// changed\n"));
     }
 
     #[test]

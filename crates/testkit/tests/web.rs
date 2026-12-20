@@ -11,8 +11,8 @@
 
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
-    Browser, FAILED, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED, Server, Setup,
-    UNAVAILABLE_ID, environment, integrity, sha256_hex, texts,
+    Browser, FAILED, Graphics, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED, STATUS_ID,
+    Server, Setup, UNAVAILABLE_ID, environment, integrity, sha256_hex, texts,
 };
 use serde_json::Value;
 
@@ -43,10 +43,14 @@ impl Session {
 }
 
 fn open_with(setup: &Setup) -> Result<Session, String> {
+    open_in(setup, Graphics::Available)
+}
+
+fn open_in(setup: &Setup, graphics: Graphics) -> Result<Session, String> {
     let environment = environment().map_err(|e| format!("step `read the environment`: {e}"))?;
     let server = Server::build(&environment.dist, &environment.policy, setup)
         .map_err(|e| format!("step `serve the build`: {e}"))?;
-    let mut browser = Browser::start(&environment)?;
+    let mut browser = Browser::start_with(&environment, graphics)?;
     browser.goto(&server.url())?;
     let marks = browser.wait_for_outcome(START_TIMEOUT)?;
     // Late requests and violation reports arrive after the start.
@@ -60,6 +64,19 @@ fn open_with(setup: &Setup) -> Result<Session, String> {
 
 fn open() -> Result<Session, String> {
     open_with(&Setup::default())
+}
+
+/// The page's two messages, as `[hidden or not shown, text]` each: the app's own (the status
+/// paragraph, shown when its class is `fc-message`) and the loader's (`fc-unavailable`), and how
+/// many canvases the page still has.
+fn messages(browser: &Browser) -> Result<Value, String> {
+    browser.execute(&format!(
+        "const status = document.getElementById('{STATUS_ID}');\
+         const unavailable = document.getElementById('{UNAVAILABLE_ID}');\
+         return {{ status: [status.className !== 'fc-message', status.textContent], \
+         unavailable: [unavailable.hidden, unavailable.textContent], \
+         canvases: document.querySelectorAll('canvas').length }};"
+    ))
 }
 
 /// The URLs of every resource the page loaded, from the page's own record of them, and the page.
@@ -154,6 +171,47 @@ fn the_policy_in_the_page_is_enforced() {
 
 #[test]
 #[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_page_refuses_a_string_at_an_injection_sink() {
+    // KC-232: the page's own policy requires Trusted Types and allows no Trusted Types policy,
+    // so a script cannot make markup from a string, nor create a policy that would call a string
+    // trusted. The server sends the policy only as report-only, which refuses nothing: the
+    // refusals below come from the policy in the page.
+    covers!(W: "SEC-070");
+    let mut session = open().unwrap_or_else(|problem| panic!("{problem}"));
+    session
+        .check_started()
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let outcome = session
+        .browser
+        .execute(
+            "if (!('trustedTypes' in window)) return null;\
+             const outcome = [];\
+             try {\
+               document.createElement('div').innerHTML = '<b>probe</b>';\
+               outcome.push('markup accepted');\
+             } catch (error) { outcome.push(error.name); }\
+             try {\
+               trustedTypes.createPolicy('probe', { createHTML: (text) => text });\
+               outcome.push('policy created');\
+             } catch (error) { outcome.push(error.name); }\
+             return outcome;",
+        )
+        .unwrap_or_else(|problem| panic!("the probe did not run: {problem}"));
+    if outcome.is_null() {
+        // A browser without Trusted Types ignores both directives (Safari before 26): there is
+        // nothing it could enforce, and the rest of the policy is proven by the other tests.
+        eprintln!("this browser has no Trusted Types; nothing to enforce");
+        return;
+    }
+    assert_eq!(
+        outcome,
+        serde_json::json!(["TypeError", "TypeError"]),
+        "the page accepted a string as markup, or let a Trusted Types policy be created"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn the_app_starts_under_a_policy_that_admits_its_script_by_exact_url() {
     // KC-107: the header a host sends can admit the script one by one, with no `'self'`; a
     // script the host serves on the same origin is then refused.
@@ -175,14 +233,14 @@ fn the_app_starts_under_a_policy_that_admits_its_script_by_exact_url() {
         Vec::<String>::new(),
         "the browser reported violations of the policy that names the script by URL"
     );
+    // Through `import()`, which `script-src` governs and Trusted Types do not: the page's policy
+    // refuses a script element's `src` set from a string.
     let outcome = session
         .browser
         .execute_async(
             "const done = arguments[arguments.length - 1];\
-             const script = document.createElement('script');\
-             script.onload = () => done('loaded'); script.onerror = () => done('refused');\
              setTimeout(() => done('no answer'), 5000);\
-             script.src = '/__/other.js'; document.head.append(script);",
+             import('/__/other.js').then(() => done('loaded'), () => done('refused'));",
         )
         .unwrap_or_else(|problem| panic!("the probe did not run: {problem}"));
     assert_eq!(
@@ -243,7 +301,8 @@ fn the_served_files_match_their_names_and_integrity_values() {
         .execute(
             "return [Array.from(document.querySelectorAll('link[integrity]'))\
              .map(link => [new URL(link.href).pathname, link.integrity]), \
-             document.querySelector('script[type=module]').textContent];",
+             document.querySelector('script[type=module]').textContent, \
+             document.querySelector('script[type=importmap]').textContent];",
         )
         .unwrap_or_else(|problem| panic!("cannot read the page: {problem}"));
     let links: Vec<(String, String)> = page[0]
@@ -258,6 +317,8 @@ fn the_served_files_match_their_names_and_integrity_values() {
         })
         .collect();
     let loader = page[1].as_str().unwrap_or_default();
+    let map: Value = serde_json::from_str(page[2].as_str().unwrap_or_default())
+        .unwrap_or_else(|problem| panic!("the import map is not JSON: {problem}: {page}"));
     let served = session.server.served();
     let files: Vec<_> = served
         .iter()
@@ -295,6 +356,13 @@ fn the_served_files_match_their_names_and_integrity_values() {
                 linked.map(|(_, value)| value.as_str()),
                 Some(expected.as_str()),
                 "the preload link of {} has the wrong integrity value: {links:?}",
+                served.path
+            );
+            // And so does the import map, for every other fetch of it.
+            assert_eq!(
+                map["integrity"][&served.path].as_str(),
+                Some(expected.as_str()),
+                "the import map does not give {} its integrity value: {map}",
                 served.path
             );
         } else {
@@ -348,6 +416,12 @@ fn a_changed_module_is_refused_and_the_page_says_so() {
         "the page's message is empty: {message}"
     );
     assert_eq!(message[2], 0, "the canvas is still on the page: {message}");
+    let shown = messages(&session.browser)
+        .unwrap_or_else(|problem| panic!("cannot read the page: {problem}"));
+    assert_eq!(
+        shown["status"][0], true,
+        "the app's own message is shown as well: {shown}"
+    );
     let modules = session
         .server
         .served()
@@ -429,5 +503,76 @@ fn the_page_says_that_assistive_technology_cannot_read_the_app() {
         status.as_str(),
         Some(texts::accessibility_notice().as_str()),
         "the status paragraph does not hold the notice"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_changed_script_is_refused_and_the_page_says_so() {
+    // A script with a line appended is still valid JavaScript, so only
+    // its integrity value (on the preload and in the import map) can stop it.
+    covers!(W: "SEC-072");
+    let setup = Setup {
+        tampered_script: true,
+        ..Setup::default()
+    };
+    let mut session = open_with(&setup).unwrap_or_else(|problem| panic!("{problem}"));
+    if !session.marks.iter().any(|mark| mark == FAILED) || session.started() {
+        let diagnosis = session.browser.diagnosis();
+        panic!(
+            "the changed script was not refused: the root element has {:?}\n  {diagnosis}",
+            session.marks
+        );
+    }
+    let shown = messages(&session.browser)
+        .unwrap_or_else(|problem| panic!("cannot read the page: {problem}"));
+    assert_eq!(
+        shown["unavailable"][0], false,
+        "the page's message stays hidden: {shown}"
+    );
+    assert!(
+        shown["unavailable"][1]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty()),
+        "the page's message is empty: {shown}"
+    );
+    assert_eq!(
+        shown["status"][0], true,
+        "the app's own message is shown as well: {shown}"
+    );
+    assert_eq!(
+        shown["canvases"], 0,
+        "the canvas is still on the page: {shown}"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn without_a_graphics_interface_the_page_says_why_once() {
+    // With neither WebGL 2 nor WebGPU the app cannot start (section 7 of the product
+    // specification names them as what a supported browser has). The page must say why, once,
+    // and not that it could not load: headless Firefox once showed both messages together.
+    covers!(W: "PRD-002");
+    let mut session = open_in(&Setup::default(), Graphics::Withheld)
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    if !session.marks.iter().any(|mark| mark == FAILED) || session.started() {
+        let diagnosis = session.browser.diagnosis();
+        panic!(
+            "the app did not fail for lack of graphics: the root element has {:?}\n  {diagnosis}",
+            session.marks
+        );
+    }
+    let shown = messages(&session.browser)
+        .unwrap_or_else(|problem| panic!("cannot read the page: {problem}"));
+    if shown["status"][0] != false
+        || shown["status"][1].as_str() != Some(texts::start_failed().as_str())
+        || shown["unavailable"][0] != true
+    {
+        let diagnosis = session.browser.diagnosis();
+        panic!("the page does not show exactly the app's own message: {shown}\n  {diagnosis}");
+    }
+    assert_eq!(
+        shown["canvases"], 0,
+        "the canvas is still on the page: {shown}"
     );
 }

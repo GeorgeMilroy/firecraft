@@ -125,6 +125,13 @@ All notable changes to FireCraft are recorded here. The format follows
   not read.
 - The check of the specifications reports a table whose separator line has another number of
   cells than its header, which GitHub would draw as plain text.
+- Error answers of Google's APIs and of its token endpoint are mapped by their documented status,
+  reason and OAuth error code, never by their message, and the permission, service and help link
+  of a refusal are kept apart for the message the user sees.
+- Test stand-ins on the local machine for Google's token endpoint, token information, project
+  listing and the connection-test probes, and a stand-in `gcloud`, each answering as the
+  knowledge register records. A test build of the desktop network code can route Google hosts
+  to them and records every request it sends; a release build cannot.
 
 ### Security
 
@@ -199,3 +206,10 @@ All notable changes to FireCraft are recorded here. The format follows
   that tests leave behind. Property tests follow every redirect hop exactly as the
   specification states it and draw the size-limit, DNS-label and commit-length boundaries on
   purpose.
+- A request names whether it goes to a real project, an emulator or the application's own
+  services, and a host of another kind is refused before it is looked up. A token or key in a
+  URL's query is refused, in a request and in a redirect, and a token answer or probe answer
+  whose announced size is over its limit is refused before it is read.
+- Each network exchange is logged with its method, the host, the path with its project and
+  other identifiers replaced, the status, the duration and the sizes, and nothing else. Proxy
+  settings in the environment are shown by a test to have no effect.

@@ -22,6 +22,10 @@ pub mod http;
 pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod motion;
+/// The test routing and egress record of QA-057: only in a build with the test-only `testkit`
+/// feature (ARC-091).
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+mod routing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod system;
 

@@ -5,7 +5,7 @@ use std::fmt;
 use firecraft_model::{Category, Error, ErrorCode, error_code};
 use url::Url;
 
-use crate::egress::{Destination, EgressPolicy, EgressRefusal, Redirect};
+use crate::egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
 /// The only client identification FireCraft sends (SEC-026): `FireCraft/<version>`.
@@ -81,6 +81,14 @@ pub const CROSS_ORIGIN_HEADERS: &[&str] = &[
     "if-none-match",
     "if-modified-since",
 ];
+
+/// Query parameter names that carry a credential: `access_token`, `token` and `id_token` hold an
+/// OAuth or ID token, `key` an API key, and `auth` the Realtime Database's token parameter
+/// (KC-060, KC-167), which RT-121 forbids as well. A token goes only in the `Authorization` header
+/// (SEC-024), and no requirement allows one of these in a URL, so a request whose URL holds one,
+/// in any letter case and however it is percent-encoded, cannot be built.
+pub const CREDENTIAL_QUERY_PARAMETERS: &[&str] =
+    &["access_token", "key", "token", "id_token", "auth"];
 
 /// The most redirects one request follows. Google's REST APIs do not redirect in normal use; a
 /// longer chain is a loop or an attack, and the caller gets the last redirect unfollowed.
@@ -194,8 +202,16 @@ fn is_token_byte(byte: u8) -> bool {
 
 /// A request. The body is held in memory; streamed uploads arrive with the Storage work of M5,
 /// which will add a streamed body variant fed by a `FileSource`.
+///
+/// Two rules are part of the type, so that no request can break them:
+///
+/// - it carries a [`DestinationClass`] (ARC-093, SEC-054), given to its one constructor, and
+///   [`admit`] refuses it for a host of another class;
+/// - its URL holds no credential parameter ([`CREDENTIAL_QUERY_PARAMETERS`], SEC-024), neither
+///   when it is built nor after a redirect.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
+    class: DestinationClass,
     method: Method,
     url: Url,
     headers: Vec<Header>,
@@ -204,16 +220,28 @@ pub struct HttpRequest {
 }
 
 impl HttpRequest {
-    /// A request with no headers and an empty body.
-    #[must_use]
-    pub const fn new(method: Method, url: Url) -> Self {
-        Self {
+    /// A request of `class`, with no headers and an empty body.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` with code `http.credential_in_url` when the URL's query holds a parameter
+    /// of [`CREDENTIAL_QUERY_PARAMETERS`]. Neither the name nor the value is in the error.
+    pub fn new(class: DestinationClass, method: Method, url: Url) -> Result<Self, Error> {
+        refuse_credential_parameters(&url)?;
+        Ok(Self {
+            class,
             method,
             url,
             headers: Vec::new(),
             body: Vec::new(),
             redirects: 0,
-        }
+        })
+    }
+
+    /// The destination class the request was made for.
+    #[must_use]
+    pub const fn class(&self) -> DestinationClass {
+        self.class
     }
 
     /// Adds a header. The rules hold for every adapter, the browser's included, because they are
@@ -296,12 +324,14 @@ impl HttpRequest {
     ///
     /// # Errors
     ///
-    /// `InvalidInput`, and the redirect is not followed: `http.redirect_not_for_request` when
+    /// `InvalidInput`, and the redirect is not followed: `http.credential_in_url` when the target
+    /// names a credential parameter (SEC-024), `http.redirect_not_for_request` when
     /// `redirect` was decided for another URL, `egress.redirect_downgrade` from HTTPS to HTTP,
     /// `http.redirect_limit` past [`MAX_REDIRECTS`], and `http.redirect_unsafe_cross_origin` for
     /// a request to another origin that is not a `GET` or `HEAD` without a body.
     pub fn follow(&self, redirect: &Redirect) -> Result<Self, Error> {
         let target = redirect.target();
+        refuse_credential_parameters(target)?;
         if *redirect.from_url() != self.url {
             return Err(refuse_redirect(error_code!(
                 "http.redirect_not_for_request"
@@ -323,6 +353,7 @@ impl HttpRequest {
                 )));
             }
             return Ok(Self {
+                class: self.class,
                 method: self.method,
                 url: target.clone(),
                 headers: self
@@ -357,12 +388,30 @@ fn refuse_redirect(code: ErrorCode) -> Error {
     Error::new(Category::InvalidInput, code)
 }
 
+/// SEC-024: no credential travels in a URL. The names are compared after percent-decoding, as
+/// the server reads them, and in any letter case.
+fn refuse_credential_parameters(url: &Url) -> Result<(), Error> {
+    let named = url.query_pairs().any(|(name, _)| {
+        CREDENTIAL_QUERY_PARAMETERS
+            .iter()
+            .any(|credential| name.eq_ignore_ascii_case(credential))
+    });
+    if named {
+        return Err(Error::new(
+            Category::InvalidInput,
+            error_code!("http.credential_in_url"),
+        ));
+    }
+    Ok(())
+}
+
 /// Shows the method, the scheme, the host in its log form ([`EgressPolicy::host_for_log`]), the
 /// header names and the body size. The host's own label, the path and the query may hold
 /// identifiers (SEC-041) and header values may hold credentials (SEC-040), so none is shown.
 impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequest")
+            .field("class", &self.class)
             .field("method", &self.method)
             .field("scheme", &self.url.scheme())
             .field("host", &EgressPolicy::host_for_log(&self.url))
@@ -414,26 +463,54 @@ impl HttpResponse {
             .and_then(|value| std::str::from_utf8(value).ok())
     }
 
+    /// The announced length of the body (`content-length`), when the header is present and a
+    /// number.
+    #[must_use]
+    pub fn content_length(&self) -> Option<u64> {
+        self.header("content-length")
+            .and_then(|value| std::str::from_utf8(value).ok())
+            .and_then(|value| value.trim().parse().ok())
+    }
+
     /// Reads the whole body, refusing more than `limit` bytes so that a hostile or broken server
-    /// cannot exhaust memory (ARC-004).
+    /// cannot exhaust memory (ARC-004, SEC-061). Every parser of an answer reads it through this
+    /// method, with the limit of its kind of answer ([`limits`]). A body announced as longer than
+    /// the limit is refused before a byte of it is read.
     ///
     /// # Errors
     ///
     /// The stream's error, or `InvalidInput` with code `http.body_too_large` and the limit as a
     /// fact.
     pub async fn read_to_end(mut self, limit: usize) -> Result<Vec<u8>, Error> {
+        let too_large = || {
+            Error::new(Category::InvalidInput, error_code!("http.body_too_large"))
+                .with_fact(firecraft_model::text!("limit"), limit)
+        };
+        if self
+            .content_length()
+            .is_some_and(|announced| u64::try_from(limit).is_ok_and(|limit| announced > limit))
+        {
+            return Err(too_large());
+        }
         let mut body = Vec::new();
         while let Some(chunk) = self.body.next_chunk().await? {
             if chunk.len() > limit.saturating_sub(body.len()) {
-                return Err(
-                    Error::new(Category::InvalidInput, error_code!("http.body_too_large"))
-                        .with_fact(firecraft_model::text!("limit"), limit),
-                );
+                return Err(too_large());
             }
             body.extend_from_slice(&chunk);
         }
         Ok(body)
     }
+}
+
+/// The limits of SEC-061 for the answers M1 reads, in bytes, for [`HttpResponse::read_to_end`].
+pub mod limits {
+    /// An answer of the token endpoint or of the token-information endpoint: 64 KiB.
+    pub const TOKEN_ANSWER: usize = 64 * 1024;
+    /// An answer to a discovery or connection probe (the Emulator Hub, the Emulator UI, and the
+    /// project and resource listings of the connection test): 1 MiB. A Google API error answer
+    /// to such a request is read with the same limit.
+    pub const PROBE_ANSWER: usize = 1024 * 1024;
 }
 
 impl fmt::Debug for HttpResponse {
@@ -468,22 +545,29 @@ pub trait HttpClient: MaybeSend + MaybeSync {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>>;
 }
 
-/// The check every `HttpClient` runs first: the request's URL against `policy`.
+/// The check every `HttpClient` runs first: the request's URL against `policy`, then the class of
+/// the host against the class the request carries (ARC-093, SEC-054). It reads only the request,
+/// so it runs before any name is looked up.
 ///
 /// # Errors
 ///
-/// The policy's refusal, as an `InvalidInput` error.
+/// The policy's refusal, as an `InvalidInput` error; `egress.class_mismatch` for a host of
+/// another class.
 pub fn admit(policy: &EgressPolicy, request: &HttpRequest) -> Result<Destination, Error> {
-    policy.check(request.url()).map_err(Error::from)
+    let destination = policy.check(request.url()).map_err(Error::from)?;
+    if destination.class() != request.class() {
+        return Err(EgressRefusal::ClassMismatch.into());
+    }
+    Ok(destination)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        CREDENTIAL_HEADERS, CROSS_ORIGIN_HEADERS, Header, HttpRequest, MAX_REDIRECTS, Method,
-        RESERVED_HEADERS, USER_AGENT,
+        CREDENTIAL_HEADERS, CREDENTIAL_QUERY_PARAMETERS, CROSS_ORIGIN_HEADERS, Header, HttpRequest,
+        MAX_REDIRECTS, Method, RESERVED_HEADERS, USER_AGENT, admit,
     };
-    use crate::egress::EgressPolicy;
+    use crate::egress::{DestinationClass, EgressPolicy};
     use firecraft_model::{Category, Error};
     use firecraft_testkit::covers;
     use url::Url;
@@ -493,8 +577,16 @@ mod tests {
         format!("synthetic-{kind}")
     }
 
+    /// A request of the class the policy gives its URL, so that `admit` would accept it.
+    fn to(method: Method, url: Url) -> HttpRequest {
+        let class = EgressPolicy::fixed()
+            .check(&url)
+            .map_or(DestinationClass::RealProject, |d| d.class());
+        HttpRequest::new(class, method, url).unwrap()
+    }
+
     fn request() -> HttpRequest {
-        HttpRequest::new(
+        to(
             Method::Post,
             Url::parse("https://firestore.googleapis.com/v1/projects/secret-project").unwrap(),
         )
@@ -509,7 +601,7 @@ mod tests {
 
     /// A `GET` carrying every kind of header: credentials, a project, and the harmless ones.
     fn get_with_everything(url: &str) -> HttpRequest {
-        let mut request = HttpRequest::new(Method::Get, Url::parse(url).unwrap());
+        let mut request = to(Method::Get, Url::parse(url).unwrap());
         for name in CREDENTIAL_HEADERS
             .iter()
             .filter(|name| !RESERVED_HEADERS.contains(name))
@@ -671,7 +763,7 @@ mod tests {
         assert!(shown.contains("authorization"));
         assert!(shown.contains("firestore.googleapis.com"));
         // A Realtime Database host names the project: only the wildcard is shown.
-        let rtdb = HttpRequest::new(
+        let rtdb = to(
             Method::Get,
             Url::parse("https://wombat-ledger-5150-default-rtdb.firebaseio.com/a.json?b=c")
                 .unwrap(),
@@ -703,7 +795,7 @@ mod tests {
             }
         }
         // Even a `GET` with a body is not sent on to another origin.
-        let get_with_body = HttpRequest::new(
+        let get_with_body = to(
             Method::Get,
             Url::parse("https://firestore.googleapis.com/a").unwrap(),
         )
@@ -756,9 +848,9 @@ mod tests {
             assert_eq!(names(&next).contains(&"content-type"), has_body, "{status}");
         }
         // `PUT` keeps its method under 301 and 302; `HEAD` stays `HEAD` under 303.
-        let put = HttpRequest::new(Method::Put, original.url().clone()).with_body(b"x".to_vec());
+        let put = to(Method::Put, original.url().clone()).with_body(b"x".to_vec());
         assert_eq!(follow(&put, 301, "/b").unwrap().method(), Method::Put);
-        let head = HttpRequest::new(Method::Head, original.url().clone());
+        let head = to(Method::Head, original.url().clone());
         assert_eq!(follow(&head, 303, "/b").unwrap().method(), Method::Head);
         // The default port written out is the same origin.
         let next = follow(&original, 307, "https://FIRESTORE.googleapis.com:443/b").unwrap();
@@ -813,5 +905,185 @@ mod tests {
                 .as_str(),
             "egress.redirect_downgrade"
         );
+    }
+
+    #[test]
+    fn a_request_cannot_be_built_with_a_credential_in_its_url() {
+        covers!("SEC-024");
+        let secret = synthetic("token");
+        for name in CREDENTIAL_QUERY_PARAMETERS {
+            let upper = name.to_ascii_uppercase();
+            for query in [
+                format!("{name}={secret}"),
+                format!("{upper}={secret}"),
+                format!("alt=json&{name}={secret}"),
+                (*name).to_owned(),
+                format!("{name}="),
+            ] {
+                let url =
+                    Url::parse(&format!("https://firestore.googleapis.com/v1/x?{query}")).unwrap();
+                let error =
+                    HttpRequest::new(DestinationClass::RealProject, Method::Get, url).unwrap_err();
+                assert_eq!(error.category(), Category::InvalidInput, "{query}");
+                assert_eq!(error.code().as_str(), "http.credential_in_url", "{query}");
+                assert!(error.facts().is_empty());
+                let shown = format!("{error} {error:?}");
+                assert!(!shown.contains(&secret), "{shown}");
+            }
+        }
+        // The server decodes a percent-encoded name, so the check does too.
+        for query in [
+            "acc%65ss_token=x",
+            "%6Bey=x",
+            "id%5Ftoken=x",
+            "a=1&tok%65n=x",
+        ] {
+            let url =
+                Url::parse(&format!("https://firestore.googleapis.com/v1/x?{query}")).unwrap();
+            assert!(
+                HttpRequest::new(DestinationClass::RealProject, Method::Get, url).is_err(),
+                "{query}"
+            );
+        }
+        // Names that only contain one of the words, values that do, and the fragment, which is
+        // never sent, are not credential parameters.
+        for query in [
+            "pageToken=abc",
+            "nextPageToken=abc",
+            "tokens=1",
+            "keys=1",
+            "authority=1",
+            "q=access_token",
+            "x=1#access_token=y",
+        ] {
+            let url =
+                Url::parse(&format!("https://firestore.googleapis.com/v1/x?{query}")).unwrap();
+            assert!(
+                HttpRequest::new(DestinationClass::RealProject, Method::Get, url).is_ok(),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redirect_never_puts_a_credential_into_the_url() {
+        covers!("SEC-024");
+        let original = get_with_everything("https://firestore.googleapis.com/a");
+        for location in [
+            "/b?access_token=x",
+            "https://storage.googleapis.com/b?key=x",
+            "?TOKEN=x",
+        ] {
+            let error = follow(&original, 307, location).unwrap_err();
+            assert_eq!(
+                error.code().as_str(),
+                "http.credential_in_url",
+                "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_host_of_another_class_is_refused_before_anything_else() {
+        covers!("ARC-093", "SEC-054");
+        let policy = EgressPolicy::fixed();
+        let urls = [
+            (
+                "https://oauth2.googleapis.com/tokeninfo",
+                DestinationClass::RealProject,
+            ),
+            (
+                "https://db.firebaseio.com/.json",
+                DestinationClass::RealProject,
+            ),
+            ("http://127.0.0.1:8080/", DestinationClass::Emulator),
+            ("http://localhost:9099/", DestinationClass::Emulator),
+            ("http://[::1]:4400/emulators", DestinationClass::Emulator),
+        ];
+        let classes = [
+            DestinationClass::RealProject,
+            DestinationClass::Emulator,
+            DestinationClass::Application,
+        ];
+        for (url, host_class) in urls {
+            for class in classes {
+                let request =
+                    HttpRequest::new(class, Method::Get, Url::parse(url).unwrap()).unwrap();
+                let result = admit(&policy, &request);
+                if class == host_class {
+                    assert_eq!(result.unwrap().class(), class, "{url}");
+                } else {
+                    let error = result.unwrap_err();
+                    assert_eq!(error.category(), Category::InvalidInput);
+                    assert_eq!(
+                        error.code().as_str(),
+                        "egress.class_mismatch",
+                        "{url} {class:?}"
+                    );
+                    assert!(error.facts().is_empty());
+                }
+            }
+        }
+        // A host outside the list is refused as such, whatever the class.
+        let request = HttpRequest::new(
+            DestinationClass::RealProject,
+            Method::Get,
+            Url::parse("https://evil.example/").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            admit(&policy, &request).unwrap_err().code().as_str(),
+            "egress.host_not_allowed"
+        );
+    }
+
+    #[test]
+    fn a_redirect_keeps_the_class_of_the_request() {
+        covers!("ARC-093", "SEC-023");
+        let original = get_with_everything("https://firestore.googleapis.com/a");
+        let next = follow(&original, 302, "https://storage.googleapis.com/b").unwrap();
+        assert_eq!(next.class(), DestinationClass::RealProject);
+        let next = follow(&original, 307, "/c").unwrap();
+        assert_eq!(next.class(), DestinationClass::RealProject);
+        let shown = format!("{next:?}");
+        assert!(shown.contains("RealProject"), "{shown}");
+    }
+
+    #[test]
+    fn an_announced_body_over_the_limit_is_refused_before_it_is_read() {
+        covers!("SEC-061", "ARC-004");
+        use crate::fakes::{FakeHttpClient, ScriptedResponse, block_on};
+        use crate::http::HttpClient;
+        let client = FakeHttpClient::default();
+        let url = Url::parse("http://127.0.0.1:9/").unwrap();
+        // Announced as over the limit: refused, although the body itself is short.
+        client.respond(
+            ScriptedResponse::new(200)
+                .with_header("content-length", "65537")
+                .unwrap()
+                .with_chunk("{}"),
+        );
+        let response = block_on(client.send(to(Method::Get, url.clone())))
+            .unwrap()
+            .unwrap();
+        let error = block_on(response.read_to_end(super::limits::TOKEN_ANSWER))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code().as_str(), "http.body_too_large");
+        assert_eq!(
+            error.fact("limit").map(|v| v.to_string()),
+            Some(String::from("65536"))
+        );
+        // At the limit exactly: read.
+        client.respond(ScriptedResponse::new(200).with_chunk(vec![b'x'; 65_536]));
+        let response = block_on(client.send(to(Method::Get, url)))
+            .unwrap()
+            .unwrap();
+        let body = block_on(response.read_to_end(super::limits::TOKEN_ANSWER))
+            .unwrap()
+            .unwrap();
+        assert_eq!(body.len(), 65_536);
+        assert_eq!(super::limits::TOKEN_ANSWER, 64 * 1024);
+        assert_eq!(super::limits::PROBE_ANSWER, 1024 * 1024);
     }
 }

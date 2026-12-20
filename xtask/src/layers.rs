@@ -286,10 +286,14 @@ const TOKIO_NET_FEATURES: &[&str] = &["net", "full"];
 
 /// Features that exist for tests only and must never be in a release build (ARC-091): the fake
 /// adapters of `ports`; the catalog checker of `i18n`, which brings a Rust parser, its
-/// pseudo-language and its test catalogs; and the CLI's deliberate crash, which a variable of the
-/// environment would otherwise set off in a user's hands.
+/// pseudo-language and its test catalogs; the CLI's deliberate crash, which a variable of the
+/// environment would otherwise set off in a user's hands; and the test routing of QA-057, in
+/// `ports` and in the desktop adapter, which would let a variable of the environment send a
+/// Google host's requests to another address.
 pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft-ports", "fakes"),
+    ("firecraft-ports", "testkit"),
+    ("firecraft-platform-native", "testkit"),
     ("firecraft-i18n", "checker"),
     ("firecraft-i18n", "pseudo"),
     ("firecraft-i18n", "test-catalogs"),
@@ -2310,6 +2314,17 @@ mod tests {
             let found = with_declaration("firecraft-cli", i18n, json!({}));
             assert_single(&found, "firecraft-cli -> firecraft-i18n:", "ARC-091");
         }
+        // The test routing of QA-057, in the adapter an app depends on and in the ports.
+        let native =
+            json!({ "name": "firecraft-platform-native", "kind": null, "features": ["testkit"] });
+        let found = with_declaration("firecraft", native, json!({}));
+        assert_single(&found, "firecraft -> firecraft-platform-native:", "ARC-091");
+        let found = with_declaration(
+            "firecraft-engine",
+            ports(Value::Null, json!(["testkit"])),
+            json!({}),
+        );
+        assert_single(&found, "firecraft-engine -> firecraft-ports:", "ARC-091");
         // A feature that is not test-only is the crate's business.
         let other = json!({ "name": "firecraft-i18n", "kind": null, "features": ["plurals"] });
         assert_eq!(
@@ -2395,6 +2410,12 @@ mod tests {
             release_violations("firecraft-cli", &crash).unwrap().len(),
             1
         );
+        // The test routing of QA-057.
+        let routed = format!(
+            "{}firecraft-platform-native v0.0.1 (/work/crates/platform-native)|testkit\n",
+            clean.replace("crates/ports)|", "crates/ports)|testkit")
+        );
+        assert_eq!(release_violations("firecraft", &routed).unwrap().len(), 2);
         let kit = format!("{clean}firecraft-testkit v0.0.1 (/work/crates/testkit)|\n");
         let found: Vec<String> = release_violations("firecraft", &kit)
             .unwrap()

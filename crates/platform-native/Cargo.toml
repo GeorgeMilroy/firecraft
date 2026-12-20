@@ -8,6 +8,13 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# The test kit's endpoint redirection and egress record (QA-057): a routing table from
+# allow-listed hosts to stand-ins on loopback, read from `FIRECRAFT_TEST_ROUTING` or given in
+# process, and a record of every request sent. Test-only (ARC-091): no release build turns it on,
+# which `cargo xtask layers` proves; without it, none of that code is compiled.
+testkit = ["firecraft-ports/testkit"]
+
 [dependencies]
 firecraft-model.workspace = true
 firecraft-ports.workspace = true
@@ -37,11 +44,21 @@ objc2-app-kit = { workspace = true, features = ["std", "NSAccessibility", "NSWor
 
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
-# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
-firecraft-testkit = { workspace = true, features = ["property"] }
+# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`);
+# `standins`: the stand-ins of QA-057 and the proxy recorder of the SEC-028 test.
+firecraft-testkit = { workspace = true, features = ["property", "standins"] }
 http.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time"] }
 
 [lints]
 workspace = true
+
+# The test routing (QA-057) and the proxy test (SEC-028) need the adapter's `testkit` feature.
+[[test]]
+name = "routing"
+required-features = ["testkit"]
+
+[[test]]
+name = "proxy"
+required-features = ["testkit"]

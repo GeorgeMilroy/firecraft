@@ -29,7 +29,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use firecraft_platform_native::NativeHttpClient;
-use firecraft_ports::{Destination, EgressPolicy, HttpClient, HttpRequest, Method, Url};
+use firecraft_ports::{
+    Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,
+};
 use firecraft_testkit::emulators::{ADMIN_TOKEN, EmulatorSuite, Service, drop_errors};
 use serde_json::{Value, json};
 
@@ -382,7 +384,8 @@ async fn send(
 ) -> (u16, Vec<u8>) {
     let (url, destination): (Url, Destination) = EgressPolicy::fixed().parse(url).unwrap();
     assert_eq!(destination, Destination::Loopback, "{url}");
-    let request = HttpRequest::new(method, url)
+    let request = HttpRequest::new(DestinationClass::Emulator, method, url)
+        .unwrap()
         .with_header("authorization", format!("Bearer {ADMIN_TOKEN}"))
         .unwrap()
         .with_header("content-type", content_type)

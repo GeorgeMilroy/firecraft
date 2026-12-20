@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use firecraft_model::Category;
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
-    EgressPolicy, EgressRefusal, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT, Url,
+    DestinationClass, EgressPolicy, EgressRefusal, HttpClient, HttpRequest, HttpResponse, Method,
+    USER_AGENT, Url,
 };
 use firecraft_testkit::{covers, loopback_listener};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -105,8 +106,19 @@ fn client() -> NativeHttpClient {
     NativeHttpClient::new(EgressPolicy::fixed()).unwrap()
 }
 
+/// A request of the class the policy gives its URL: emulator for loopback, real project for a
+/// Google host, and real project for a URL the policy refuses, which is refused before its class
+/// is looked at.
+fn request(method: Method, url: &str) -> HttpRequest {
+    let url = Url::parse(url).unwrap();
+    let class = EgressPolicy::fixed()
+        .check(&url)
+        .map_or(DestinationClass::RealProject, |d| d.class());
+    HttpRequest::new(class, method, url).unwrap()
+}
+
 fn get(url: &str) -> HttpRequest {
-    HttpRequest::new(Method::Get, Url::parse(url).unwrap())
+    request(Method::Get, url)
 }
 
 fn with_token(request: HttpRequest) -> HttpRequest {
@@ -545,9 +557,9 @@ async fn a_cross_origin_307_never_carries_the_body_or_a_secret_header() {
     let app_check = synthetic("app-check");
     for status in [307, 308] {
         let mut origin = serve(redirect_with(status, &location)).await;
-        let first = HttpRequest::new(
+        let first = request(
             Method::Post,
-            Url::parse(&format!("http://127.0.0.1:{}/token", origin.address.port())).unwrap(),
+            &format!("http://127.0.0.1:{}/token", origin.address.port()),
         )
         .with_header("authorization", format!("Bearer {}", synthetic("access")))
         .unwrap()

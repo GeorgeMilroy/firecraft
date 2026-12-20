@@ -1362,6 +1362,7 @@ version = "0.0.1"
 dependencies = [
  "firecraft-model",
  "firecraft-testkit",
+ "serde_json",
  "url",
 ]
 
@@ -1376,12 +1377,15 @@ dependencies = [
  "base64",
  "egui",
  "egui_kittest",
+ "firecraft-model",
  "firecraft-platform-native",
  "firecraft-ports",
  "firecraft-ui",
  "image",
  "process-wrap",
  "proptest",
+ "rcgen",
+ "rustls",
  "serde_json",
  "sha2",
  "tokio",

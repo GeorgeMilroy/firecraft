@@ -190,7 +190,7 @@ impl BodyStream for FakeBody {
 #[cfg(test)]
 mod tests {
     use super::{FakeHttpClient, ScriptedResponse};
-    use crate::egress::EgressPolicy;
+    use crate::egress::{DestinationClass, EgressPolicy};
     use crate::fakes::block_on;
     use crate::http::{HttpClient, HttpRequest, Method};
     use firecraft_model::{Category, Error, error_code};
@@ -198,7 +198,12 @@ mod tests {
     use url::Url;
 
     fn get(url: &str) -> HttpRequest {
-        HttpRequest::new(Method::Get, Url::parse(url).unwrap())
+        let url = Url::parse(url).unwrap();
+        let class = EgressPolicy::fixed()
+            .check(&url)
+            .map_or(DestinationClass::RealProject, |d| d.class());
+        HttpRequest::new(class, Method::Get, url)
+            .unwrap()
             .with_header("authorization", "Bearer token")
             .unwrap()
     }

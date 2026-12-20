@@ -30,6 +30,9 @@ pub mod hosting;
 #[cfg(feature = "property")]
 pub mod property;
 
+#[cfg(feature = "standins")]
+pub mod standins;
+
 mod net;
 mod temp;
 

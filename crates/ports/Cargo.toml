@@ -13,9 +13,18 @@ publish.workspace = true
 # no production build contains a fake (ARC-091). The crate's own unit tests see the fakes without
 # the feature.
 fakes = []
+# The test routing and the egress record of QA-057 (`src/routing.rs`): the types the desktop
+# adapter's own `testkit` feature and the test kit's stand-ins share. Test-only (ARC-091): no
+# release build turns it on, which `cargo xtask layers` proves. The crate's own unit tests see
+# the module without the feature.
+testkit = []
 
 [dependencies]
 firecraft-model.workspace = true
+# Reads the documented JSON error shapes of Google's APIs (`src/google_error.rs`, ARC-051), and
+# the test routing of QA-057 behind the `testkit` feature. Already in the build graph through the
+# engine; no new crate enters the lock file.
+serde_json.workspace = true
 url.workspace = true
 
 [dev-dependencies]

@@ -43,7 +43,26 @@ web = [
 # themselves (ARC-014). `serde_json` for the generator of arbitrary JSON values.
 property = ["dep:proptest", "dep:serde_json"]
 
+# The stand-ins of QA-057 for the Google endpoints no emulator offers (`src/standins/`): loopback
+# servers with recorded answers, a stand-in `gcloud`, and the proxy recorder of SEC-028. Only tests
+# turn it on (ARC-091). `firecraft-ports` with its test-only `testkit` feature gives the routing
+# table and the egress record the HTTP adapter shares; `serde_json` and `base64` read the token
+# endpoint's assertions; `rustls`, with the `aws-lc-rs` provider the workspace already builds,
+# verifies their RS256 signatures when a test gives a public key, so that the kit needs no RSA
+# library of its own.
+standins = [
+  "dep:firecraft-model",
+  "dep:firecraft-ports",
+  "firecraft-ports/testkit",
+  "dep:serde_json",
+  "dep:base64",
+  "dep:rustls",
+]
+
 [dependencies]
+firecraft-model = { workspace = true, optional = true }
+firecraft-ports = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 proptest = { workspace = true, optional = true }
 firecraft-ui = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
@@ -63,11 +82,15 @@ workspace = true
 
 # The proof of QA-058 sends its requests through the desktop HTTP adapter, as the app will, so
 # that the harness is shown to work with the code that will use it.
+# The stand-ins' tests (QA-057) drive each stand-in through the same adapter with its test-only
+# `testkit` feature, which routes the Google hosts to them; `rcgen` generates the RSA key of the
+# signature test; the ports' fakes give the log sink and clock of the logging test (SEC-042).
 [dev-dependencies]
-firecraft-platform-native.workspace = true
-firecraft-ports.workspace = true
+firecraft-platform-native = { workspace = true, features = ["testkit"] }
+firecraft-ports = { workspace = true, features = ["fakes"] }
+rcgen.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
 
 # Needs Java and the pinned Firebase CLI, so it is marked ignored and runs only where they are
 # installed: with the `e2e` nextest profile (see `src/emulators/mod.rs`).
@@ -80,3 +103,8 @@ required-features = ["emulators"]
 [[test]]
 name = "web"
 required-features = ["web"]
+
+# The stand-ins of QA-057, each driven through the routed desktop adapter.
+[[test]]
+name = "standins"
+required-features = ["standins"]

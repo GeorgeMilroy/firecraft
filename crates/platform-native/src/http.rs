@@ -40,18 +40,27 @@
 //!   long streamed download is not cut off; cancellation is the engine's (ARC-037).
 //! - **HTTP/1.1 only** for now: HTTP/2 would add the `h2` crate tree, and the per-service
 //!   concurrency bound of ARC-044 (M2) is where its benefit can be measured.
+//! - **Destination class**: [`admit`] also refuses a request whose host is of another class than
+//!   the one the request carries (ARC-093, SEC-054), before any lookup.
+//! - **Logging**: with a [`Logger`], every exchange is logged through
+//!   [`firecraft_ports::request_log::record`], which holds the method, the host in its log form,
+//!   a path template, the status, the duration and the sizes, and nothing else (SEC-042).
+//! - **Test routing**: only with the test-only `testkit` feature (ARC-091, QA-057), the client
+//!   can be given a routing table and keeps an egress record; see [`NativeHttpClient::routed`].
+//!   Without the feature that code is not compiled at all.
 
 use std::error::Error as StdError;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use firecraft_model::{Category, Error, ErrorCode, error_code};
 use firecraft_ports::http::admit;
+use firecraft_ports::request_log::{self, Outcome};
 use firecraft_ports::{
-    BodyStream, BoxFuture, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse, Method,
-    USER_AGENT,
+    BodyStream, BoxFuture, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse, Logger,
+    Method, USER_AGENT,
 };
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use rustls_platform_verifier::BuilderVerifierExt;
@@ -69,16 +78,41 @@ pub struct NativeHttpClient {
     client: reqwest::Client,
     policy: EgressPolicy,
     lookups: Arc<AtomicU64>,
+    logger: Option<Logger>,
+    #[cfg(feature = "testkit")]
+    pub(crate) routing: crate::routing::Routing,
 }
 
 impl NativeHttpClient {
     /// A client that enforces `policy`.
     ///
+    /// Built with the test-only `testkit` feature, it also reads the test routing of
+    /// [`firecraft_ports::routing::ROUTING_VARIABLE`] from the environment, so that a test can
+    /// point a whole CLI or app process at stand-ins; a build without the feature never reads it.
+    ///
     /// # Errors
     ///
     /// `Internal` with code `http.client_setup` if the TLS configuration or the platform verifier
-    /// cannot be created.
+    /// cannot be created; with the `testkit` feature, the errors of
+    /// [`firecraft_ports::routing::TestRouting::from_json`] for a variable it cannot read.
     pub fn new(policy: EgressPolicy) -> Result<Self, Error> {
+        let client = Self::build(policy)?;
+        #[cfg(feature = "testkit")]
+        let client = Self {
+            routing: crate::routing::Routing::from_environment()?,
+            ..client
+        };
+        Ok(client)
+    }
+
+    /// Logs every exchange through `logger`, in the form of SEC-042.
+    #[must_use]
+    pub fn with_logger(mut self, logger: Logger) -> Self {
+        self.logger = Some(logger);
+        self
+    }
+
+    pub(crate) fn build(policy: EgressPolicy) -> Result<Self, Error> {
         let lookups = Arc::new(AtomicU64::new(0));
         let resolver = PolicyResolver {
             policy: policy.clone(),
@@ -125,6 +159,9 @@ impl NativeHttpClient {
             client,
             policy,
             lookups,
+            logger: None,
+            #[cfg(feature = "testkit")]
+            routing: crate::routing::Routing::default(),
         })
     }
 
@@ -137,10 +174,31 @@ impl NativeHttpClient {
     }
 
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, Error> {
-        admit(&self.policy, &request)?;
-        let mut builder = self
-            .client
-            .request(method(request.method()), request.url().clone());
+        let started = Instant::now();
+        let result = self.exchange(&request).await;
+        if let Some(logger) = &self.logger {
+            let outcome = match &result {
+                Ok(response) => Outcome::of(response),
+                Err(error) => Outcome::Failed(error),
+            };
+            logger.log(request_log::record(&request, outcome, started.elapsed()));
+        }
+        result
+    }
+
+    async fn exchange(&self, request: &HttpRequest) -> Result<HttpResponse, Error> {
+        admit(&self.policy, request)?;
+        // The checks above ran on the URL the caller named. A test build sends a request to a
+        // routed host to its stand-in from here on, and records every request it sends.
+        #[cfg(feature = "testkit")]
+        let (url, host) = self.routing.route(request)?;
+        #[cfg(not(feature = "testkit"))]
+        let url = request.url().clone();
+        let mut builder = self.client.request(method(request.method()), url);
+        #[cfg(feature = "testkit")]
+        if let Some(host) = host {
+            builder = builder.header(reqwest::header::HOST, host);
+        }
         for header in request.headers() {
             let mut value = reqwest::header::HeaderValue::from_bytes(header.value())
                 .map_err(|_| invalid_request())?;

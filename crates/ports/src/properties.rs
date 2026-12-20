@@ -429,8 +429,11 @@ type Chain = (
 ///   into a GET; 307 and 308 change nothing. A request turned into a GET carries no body, and so
 ///   none of the `content-*` headers that describe one.
 ///
-/// When a request is both past the limit and unsafe to send to another origin, either code is
-/// a correct refusal: the spec does not order them.
+/// - A target whose query names a credential parameter is never sent (SEC-024,
+///   `http.credential_in_url`).
+///
+/// When a request breaks more than one of these rules, any of their codes is a correct refusal:
+/// the spec does not order them.
 fn spec_follow(
     request: &HttpRequest,
     followed: u32,
@@ -440,6 +443,13 @@ fn spec_follow(
     let mut refusals = Vec::new();
     if followed >= 5 {
         refusals.push("http.redirect_limit");
+    }
+    let credential = ["access_token", "key", "token", "id_token", "auth"];
+    if target
+        .query_pairs()
+        .any(|(name, _)| credential.iter().any(|c| name.eq_ignore_ascii_case(c)))
+    {
+        refusals.push("http.credential_in_url");
     }
     let headers = || {
         request
@@ -561,7 +571,11 @@ fn first_request(
     headers: Vec<(String, String)>,
     body: Vec<u8>,
 ) -> HttpRequest {
-    let mut request = HttpRequest::new(method, Url::parse(from).unwrap()).with_body(body);
+    let url = Url::parse(from).unwrap();
+    let class = EgressPolicy::fixed().check(&url).unwrap().class();
+    let mut request = HttpRequest::new(class, method, url)
+        .unwrap()
+        .with_body(body);
     for (name, value) in headers {
         if let Ok(next) = request.clone().with_header(&name, value.into_bytes()) {
             request = next;

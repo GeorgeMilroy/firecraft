@@ -21,7 +21,9 @@
 //!   port only.
 //! - A redirect is followed only to a URL that passes the same check, never from HTTPS to HTTP,
 //!   and never into another [`DestinationClass`]: a Google host never sends a request on to this
-//!   machine or to an emulator, and the reverse (SEC-023, SEC-054). What the followed request may
+//!   machine or to an emulator, and the reverse (SEC-023, SEC-054).
+//! - Every request carries the [`DestinationClass`] it was made for, and a host of another class
+//!   is refused (ARC-093, SEC-054): `crate::http::admit` compares the two. What the followed request may
 //!   carry is decided by `HttpRequest::follow`, from the two URLs.
 //! - A host appears in logs and `Debug` output only in the form [`EgressPolicy::host_for_log`]
 //!   gives, which never names a project (SEC-041, SEC-042).
@@ -33,7 +35,7 @@
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use url::{Host, Url};
 
 /// The fixed hosts of the egress allow list (spec 003, "Egress allow list"), reached over HTTPS.
@@ -52,15 +54,10 @@ pub const FIXED_HOSTS: &[&str] = &[
 /// `my-db.europe-west1.firebasedatabase.app` match, `firebaseio.com` itself does not.
 pub const WILDCARD_SUFFIXES: &[&str] = &["firebaseio.com", "firebasedatabase.app"];
 
-/// The wildcard entries as the allow list writes them, in the order of [`WILDCARD_SUFFIXES`]. A
-/// host admitted by a wildcard is logged as its pattern: the label in front of the suffix is the
-/// project's instance name, an identifier (SEC-041).
-const WILDCARD_PATTERNS: &[&str] = &["*.firebaseio.com", "*.firebasedatabase.app"];
-
 /// How a loopback host appears in logs.
-const LOG_LOOPBACK: &str = "loopback";
+const LOG_LOOPBACK: StaticText = text!("loopback");
 /// How any host outside the fixed tables appears in logs, user-added emulator hosts included.
-const LOG_OTHER: &str = "other";
+const LOG_OTHER: StaticText = text!("other");
 
 /// The one host name that means loopback.
 pub const LOOPBACK_NAME: &str = "localhost";
@@ -96,6 +93,9 @@ pub enum EgressRefusal {
     RedirectDowngrade,
     /// The redirect leaves the request's [`DestinationClass`].
     RedirectCrossesClass,
+    /// The host belongs to another [`DestinationClass`] than the one the request carries
+    /// (ARC-093, SEC-054).
+    ClassMismatch,
 }
 
 impl EgressRefusal {
@@ -113,6 +113,7 @@ impl EgressRefusal {
             Self::NotARedirect => error_code!("egress.not_a_redirect"),
             Self::RedirectDowngrade => error_code!("egress.redirect_downgrade"),
             Self::RedirectCrossesClass => error_code!("egress.redirect_crosses_class"),
+            Self::ClassMismatch => error_code!("egress.class_mismatch"),
         }
     }
 }
@@ -149,30 +150,35 @@ impl Destination {
     #[must_use]
     pub const fn class(self) -> DestinationClass {
         match self {
-            Self::AllowListed => DestinationClass::Google,
-            Self::Loopback | Self::UserEmulator => DestinationClass::Local,
-            Self::ReleaseApi => DestinationClass::Release,
+            Self::AllowListed => DestinationClass::RealProject,
+            Self::Loopback | Self::UserEmulator => DestinationClass::Emulator,
+            Self::ReleaseApi => DestinationClass::Application,
         }
     }
 }
 
-/// The groups of destinations that a redirect may never move a request between (SEC-023,
-/// SEC-054). They follow the policy's own tables:
+/// The destination classes of SEC-054 and ARC-093. Every request carries one, a redirect never
+/// moves a request between two (SEC-023), and the `HttpClient` refuses a host of another class
+/// than the request's. They follow the policy's own tables:
 ///
-/// - [`Google`](Self::Google): the hosts of [`FIXED_HOSTS`] and the subdomains of
+/// - [`RealProject`](Self::RealProject): the hosts of [`FIXED_HOSTS`] and the subdomains of
 ///   [`WILDCARD_SUFFIXES`], where real projects and their tokens live;
-/// - [`Local`](Self::Local): loopback (`127.0.0.1`, `::1`, `localhost`) and the emulator hosts of
-///   [`ConditionalHosts`], where emulators and any other local service live;
-/// - [`Release`](Self::Release): the release API, which carries no credential and belongs to
-///   neither.
+/// - [`Emulator`](Self::Emulator): loopback (`127.0.0.1`, `::1`, `localhost`) and the emulator
+///   hosts of [`ConditionalHosts`], where emulators and any other local service live;
+/// - [`Application`](Self::Application): the release API of the release check (SEC-025), which
+///   carries no credential and belongs to neither.
+///
+/// Which class a request carries is the caller's to say, by the rule of SEC-054: the class of the
+/// connection it is made for, or of the connection being created; emulator for a discovery
+/// probe; real project for the token-information call of CON-021.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DestinationClass {
-    /// Google and Firebase hosts.
-    Google,
-    /// This machine and the emulators the user added.
-    Local,
+    /// Google and Firebase hosts: a real project.
+    RealProject,
+    /// This machine and the emulator hosts the user added.
+    Emulator,
     /// The release API.
-    Release,
+    Application,
 }
 
 /// The conditional entries of the allow list: emulator hosts the user added (CON-035, SEC-022)
@@ -365,6 +371,13 @@ impl EgressPolicy {
     /// it.
     #[must_use]
     pub fn host_for_log(url: &Url) -> &'static str {
+        Self::host_log_text(url).as_str()
+    }
+
+    /// [`EgressPolicy::host_for_log`] as source text, the form a log record's fact takes
+    /// (ARC-081). Every value comes from [`HOST_LOG_FORMS`].
+    #[must_use]
+    pub fn host_log_text(url: &Url) -> StaticText {
         let Some(host) = url.host() else {
             return LOG_OTHER;
         };
@@ -374,23 +387,58 @@ impl EgressPolicy {
         let Host::Domain(name) = host else {
             return LOG_OTHER;
         };
-        if let Some(fixed) = FIXED_HOSTS.iter().find(|fixed| **fixed == name) {
-            return fixed;
-        }
-        if name == RELEASE_API_HOST {
-            return RELEASE_API_HOST;
-        }
-        WILDCARD_PATTERNS
+        HOST_LOG_FORMS
             .iter()
-            .find(|pattern| {
-                pattern
-                    .strip_prefix("*.")
-                    .is_some_and(|suffix| is_strict_subdomain(name, suffix))
-            })
-            .copied()
-            .unwrap_or(LOG_OTHER)
+            .find(|(matches, _)| matches(name))
+            .map_or(LOG_OTHER, |(_, form)| *form)
     }
 }
+
+/// Whether a host name, as the URL parser normalized it, belongs to an entry of [`HOST_LOG_FORMS`].
+pub type HostTest = fn(&str) -> bool;
+
+/// How a named host is shown in logs: the first entry whose test accepts the name gives the form.
+/// The fixed hosts and the release API appear as themselves, a wildcard's subdomains as the
+/// wildcard (SEC-042).
+pub const HOST_LOG_FORMS: &[(HostTest, StaticText)] = &[
+    (
+        |name| name == "oauth2.googleapis.com",
+        text!("oauth2.googleapis.com"),
+    ),
+    (
+        |name| name == "firebase.googleapis.com",
+        text!("firebase.googleapis.com"),
+    ),
+    (
+        |name| name == "firestore.googleapis.com",
+        text!("firestore.googleapis.com"),
+    ),
+    (
+        |name| name == "identitytoolkit.googleapis.com",
+        text!("identitytoolkit.googleapis.com"),
+    ),
+    (
+        |name| name == "firebasedatabase.googleapis.com",
+        text!("firebasedatabase.googleapis.com"),
+    ),
+    (
+        |name| name == "storage.googleapis.com",
+        text!("storage.googleapis.com"),
+    ),
+    (
+        |name| name == "firebasestorage.googleapis.com",
+        text!("firebasestorage.googleapis.com"),
+    ),
+    (|name| name == RELEASE_API_HOST, text!("api.github.com")),
+    (
+        |name| is_strict_subdomain(name, "firebaseio.com"),
+        text!("*.firebaseio.com"),
+    ),
+    (
+        |name| is_strict_subdomain(name, "firebasedatabase.app"),
+        text!("*.firebasedatabase.app"),
+    ),
+];
 
 /// A redirect that the policy allows from one URL to another. Only [`EgressPolicy::redirect`]
 /// makes one, and its fields are private, so that `HttpRequest::follow` works only from what the
@@ -495,7 +543,7 @@ mod tests {
 
     use super::{
         ConditionalHosts, Destination, DestinationClass, EgressPolicy, EgressRefusal, FIXED_HOSTS,
-        MAX_URL_LEN, RELEASE_API_HOST, WILDCARD_PATTERNS, WILDCARD_SUFFIXES,
+        HOST_LOG_FORMS, MAX_URL_LEN, RELEASE_API_HOST, WILDCARD_SUFFIXES,
     };
     use crate::fakes::FakeRandom;
     use crate::system::Random;
@@ -910,10 +958,19 @@ mod tests {
     #[test]
     fn classes_follow_the_policy_tables() {
         covers!("SEC-023", "SEC-054");
-        assert_eq!(Destination::AllowListed.class(), DestinationClass::Google);
-        assert_eq!(Destination::Loopback.class(), DestinationClass::Local);
-        assert_eq!(Destination::UserEmulator.class(), DestinationClass::Local);
-        assert_eq!(Destination::ReleaseApi.class(), DestinationClass::Release);
+        assert_eq!(
+            Destination::AllowListed.class(),
+            DestinationClass::RealProject
+        );
+        assert_eq!(Destination::Loopback.class(), DestinationClass::Emulator);
+        assert_eq!(
+            Destination::UserEmulator.class(),
+            DestinationClass::Emulator
+        );
+        assert_eq!(
+            Destination::ReleaseApi.class(),
+            DestinationClass::Application
+        );
         // A user-added emulator and loopback are one class; the release API is apart from both.
         let policy = EgressPolicy::with_conditional(ConditionalHosts {
             emulator_hosts: vec![(Host::Domain(String::from("devbox.test")), 8080)],
@@ -1000,11 +1057,19 @@ mod tests {
     }
 
     #[test]
-    fn wildcard_patterns_match_the_suffixes() {
-        covers!("SEC-020");
-        assert_eq!(WILDCARD_PATTERNS.len(), WILDCARD_SUFFIXES.len());
-        for (pattern, suffix) in WILDCARD_PATTERNS.iter().zip(WILDCARD_SUFFIXES) {
-            assert_eq!(*pattern, format!("*.{suffix}"));
+    fn log_forms_name_every_entry_of_the_list_and_nothing_else() {
+        covers!("SEC-042");
+        // One form per fixed host, the release API and each wildcard, written as the list writes
+        // it, and no form for anything the list does not hold.
+        let mut expected: Vec<String> = FIXED_HOSTS.iter().map(|h| (*h).to_owned()).collect();
+        expected.push(RELEASE_API_HOST.to_owned());
+        expected.extend(WILDCARD_SUFFIXES.iter().map(|s| format!("*.{s}")));
+        let forms: Vec<&str> = HOST_LOG_FORMS.iter().map(|(_, f)| f.as_str()).collect();
+        assert_eq!(forms, expected);
+        for (matches, form) in HOST_LOG_FORMS {
+            let sample = form.as_str().replace('*', "instance");
+            assert!(matches(&sample), "{form}");
+            assert!(!matches("evil.example"), "{form}");
         }
     }
 

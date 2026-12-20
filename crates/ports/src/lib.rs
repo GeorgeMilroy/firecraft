@@ -8,9 +8,10 @@
 //! under test.
 //!
 //! May depend only on `firecraft-model`. It must not depend on any higher layer, on an adapter, on
-//! an interface library, or on a crate that performs I/O itself: adapters provide the I/O. Its one
-//! external dependency is `url`, the parser whose view of a host the egress policy must share with
-//! the HTTP stack.
+//! an interface library, or on a crate that performs I/O itself: adapters provide the I/O. Its
+//! external dependencies are `url`, the parser whose view of a host the egress policy must share
+//! with the HTTP stack, and `serde_json`, which reads the documented JSON shape of Google's error
+//! answers ([`google_error`]).
 //!
 //! Every port is object-safe, so the engine holds `Arc<dyn Port>`. Asynchronous methods return
 //! [`BoxFuture`], which is `Send` on desktop and not on the web ([`maybe_send`], ARC-041).
@@ -22,12 +23,18 @@ pub mod capability;
 pub mod crash;
 pub mod egress;
 pub mod files;
+pub mod google_error;
 pub mod http;
 pub mod keys;
 pub mod kv;
 pub mod log;
 pub mod maybe_send;
+pub mod request_log;
 pub mod system;
+
+/// Test routing and the egress record of QA-057, for test builds only (ARC-091).
+#[cfg(any(test, feature = "testkit"))]
+pub mod routing;
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;
@@ -39,6 +46,7 @@ pub use capability::{Capability, CapabilityReport, PlatformKind, PortKind, Suppo
 pub use crash::{AfterCrash, CrashNote, install_crash_hook};
 pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
+pub use google_error::{ApiError, ApiErrorDetails, map_error_answer};
 pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};
 pub use keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
 pub use kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};

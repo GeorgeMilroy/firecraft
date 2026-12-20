@@ -10,31 +10,37 @@
 //!   LICENSE-MIT, LICENSE-APACHE, NOTICE, THIRD-PARTY-LICENSES.txt
 //! ```
 //!
-//! The headers' policy is the page's own policy in header form ([`crate::web::header_policy`]):
-//! the script and the tab icon named by their exact URLs instead of `'self'`, and
-//! `frame-ancestors 'none'`. Those URLs need the origin the site is served from, which a release does not know, so the samples name
-//! the placeholder origin [`PLACEHOLDER_ORIGIN`] unless `--origin` gives one. Left unchanged, the
+//! The samples are written from the header rules of [`web::hosting`], the same code from which
+//! the web smoke tests' server sends its headers: the page's policy in header form (the script and
+//! the tab icon named by their exact URLs instead of `'self'`, and `frame-ancestors 'none'`), the
+//! other headers of REL-032, and the caching of the page and of the hashed files. Those URLs need
+//! the origin the site is served from, which a release does not know, so the samples name the
+//! placeholder origin [`PLACEHOLDER_ORIGIN`] unless `--origin` gives one. Left unchanged, the
 //! placeholder makes the browser refuse the script (and the icon): the app does not start, which
-//! fails closed.
+//! fails closed. Every sample names the origin it was made for, and `package verify web` reads it
+//! back, makes the samples again for that origin and compares every byte.
 
 use std::collections::BTreeMap;
 
 use super::third_party::Scope;
 use super::zip::{self, Entries};
 use super::{Names, OUT_DIR};
+use crate::ci::Ran;
 use crate::web;
+use crate::web::hosting::{self, Origin, Rule};
 
 /// The origin the samples name when none is given.
 pub const PLACEHOLDER_ORIGIN: &str = "https://firecraft.example";
 
-/// The headers other than the policy, as REL-032 lists them, for every path.
-const HEADERS: &[(&str, &str)] = &[
-    ("X-Frame-Options", "DENY"),
-    ("Cross-Origin-Opener-Policy", "same-origin"),
-    ("X-Content-Type-Options", "nosniff"),
-    ("Referrer-Policy", "no-referrer"),
-    ("Strict-Transport-Security", "max-age=31536000"),
-];
+/// The names of the samples, in the order they are written.
+const SAMPLES: [&str; 3] = ["firebase.json", "_headers", "README.txt"];
+
+/// The longest line Cloudflare Pages reads in a `_headers` file, and the most rules it reads.
+const HEADERS_LINE_LIMIT: usize = 2000;
+const HEADERS_RULE_LIMIT: usize = 100;
+
+/// What introduces the origin in the README; the origin follows on the next line, indented.
+const README_ORIGIN: &str = "These samples are made for this origin:\n  ";
 
 /// `package web [--origin <https://host>]`.
 pub fn package(names: &Names, args: &[&str]) -> Result<(), String> {
@@ -86,80 +92,113 @@ pub fn archive(
     Ok(entries)
 }
 
-/// The sample header files for a page that declares `named.policy` and loads `named.script` and
-/// `named.icon`, served from `origin`.
-pub fn samples(named: &web::Named, origin: &str) -> Result<Vec<(String, String)>, String> {
-    let origin = origin.trim_end_matches('/');
-    let valid = origin.starts_with("https://")
-        && origin.len() > "https://".len()
-        && origin
-            .trim_start_matches("https://")
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-' | ':'));
-    if !valid {
-        return Err(format!(
-            "`{origin}` is not an https origin (`https://host`, lower case, no path)"
-        ));
+/// The paths of a rule as Firebase Hosting's `source` globs: `**` for every path.
+fn firebase_sources(rule: &Rule) -> Vec<String> {
+    match rule.paths {
+        hosting::Paths::Every => vec![String::from("**")],
+        _ => rule.paths.patterns(),
     }
-    let header_policy = web::header_policy(
-        &named.policy,
-        &format!("{origin}/{}", named.script),
-        &format!("{origin}/{}", named.icon),
-    )?;
-    let mut all: Vec<(&str, String)> = vec![("Content-Security-Policy", header_policy)];
-    all.extend(
-        HEADERS
-            .iter()
-            .map(|(name, value)| (*name, (*value).to_owned())),
-    );
+}
 
-    // firebase.json, as JSON with fixed formatting.
-    let json_headers = |headers: &[(&str, String)]| {
-        headers
+/// `firebase.json`: the `hosting` section, as JSON with fixed formatting.
+fn firebase(rules: &[Rule]) -> Result<String, String> {
+    let mut blocks = Vec::new();
+    for rule in rules {
+        let headers = rule
+            .headers
             .iter()
             .map(|(key, value)| {
                 format!(
                     "          {{ \"key\": {}, \"value\": {} }}",
-                    serde_json::Value::from(*key),
+                    serde_json::Value::from(key.as_str()),
                     serde_json::Value::from(value.as_str())
                 )
             })
             .collect::<Vec<_>>()
-            .join(",\n")
-    };
-    let wasm = [("Content-Type", String::from("application/wasm"))];
-    let firebase = format!(
-        "{{\n  \"hosting\": {{\n    \"public\": \"site\",\n    \"headers\": [\n      {{\n        \
-         \"source\": \"**\",\n        \"headers\": [\n{}\n        ]\n      }},\n      {{\n        \
-         \"source\": \"**/*.wasm\",\n        \"headers\": [\n{}\n        ]\n      }}\n    ]\n  \
-         }}\n}}\n",
-        json_headers(&all),
-        json_headers(&wasm)
-    );
-    serde_json::from_str::<serde_json::Value>(&firebase)
-        .map_err(|error| format!("the firebase.json sample is not JSON: {error}"))?;
-
-    let mut generic = String::from("/*\n");
-    for (name, value) in &all {
-        generic.push_str(&format!("  {name}: {value}\n"));
+            .join(",\n");
+        for source in firebase_sources(rule) {
+            blocks.push(format!(
+                "      {{\n        \"source\": {},\n        \"headers\": [\n{headers}\n        ]\n      }}",
+                serde_json::Value::from(source)
+            ));
+        }
     }
-    generic.push_str("/*.wasm\n  Content-Type: application/wasm\n");
+    let text = format!(
+        "{{\n  \"hosting\": {{\n    \"public\": \"site\",\n    \"headers\": [\n{}\n    ]\n  }}\n}}\n",
+        blocks.join(",\n")
+    );
+    serde_json::from_str::<serde_json::Value>(&text)
+        .map_err(|error| format!("the firebase.json sample is not JSON: {error}"))?;
+    Ok(text)
+}
 
-    let readme = format!(
+/// `_headers`: a block per path, its headers indented below it.
+fn headers_file(rules: &[Rule]) -> Result<String, String> {
+    let mut text = String::new();
+    let mut count = 0_usize;
+    for rule in rules {
+        for pattern in rule.paths.patterns() {
+            count = count.saturating_add(1);
+            text.push_str(&pattern);
+            text.push('\n');
+            for (name, value) in &rule.headers {
+                text.push_str(&format!("  {name}: {value}\n"));
+            }
+        }
+    }
+    if count > HEADERS_RULE_LIMIT {
+        return Err(format!(
+            "the _headers sample has {count} rules; Cloudflare Pages reads {HEADERS_RULE_LIMIT}"
+        ));
+    }
+    if let Some(line) = text.lines().find(|line| line.len() > HEADERS_LINE_LIMIT) {
+        return Err(format!(
+            "a line of the _headers sample is {} characters long; Cloudflare Pages reads \
+             {HEADERS_LINE_LIMIT}: {}",
+            line.len(),
+            line.get(..60).unwrap_or(line)
+        ));
+    }
+    Ok(text)
+}
+
+/// The README of the samples, for `origin`.
+fn readme(origin: &Origin) -> String {
+    let placeholder = if origin.as_str() == PLACEHOLDER_ORIGIN {
+        format!(
+            "{PLACEHOLDER_ORIGIN} is a placeholder. Make the samples for the real origin with \
+             `cargo xtask package web --origin https://host`, or replace {PLACEHOLDER_ORIGIN} in \
+             both files with the origin, written exactly as the browser shows it (https://host). \
+             With the placeholder left in, the browser refuses the script and the app does not \
+             start.\n\n"
+        )
+    } else {
+        String::new()
+    };
+    format!(
         "Response headers for a host that serves the FireCraft web app\n\n\
-         Serve the files of `site/` from the root of an origin that serves nothing else, over \
-         HTTPS.\nThe page declares its own content security policy, but a policy in the page \
+         {README_ORIGIN}{origin}\n\n\
+         {placeholder}\
+         Serve the files of `site/` from the root of that origin, over HTTPS, and nothing else \
+         there. The page declares its own content security policy, but a policy in the page \
          cannot forbid framing and must admit every script of its origin ('self'). Send these \
          headers as well:\n\n\
          - firebase.json: the `hosting` section for Firebase Hosting (deploy it with the files of \
          `site/` as its public folder).\n\
          - _headers: the same headers in the form that several static hosts read from a file \
          named `_headers` at the site's root.\n\n\
-         Before you use either, replace {PLACEHOLDER_ORIGIN} with the origin the site is \
-         served from, written exactly as the browser shows it (https://host). The policy names \
-         the app's script and its tab icon by their full URLs, so that no other script or image \
-         on the origin can load. With the placeholder left in, the browser refuses the script \
-         and the app does not start.\n\n\
+         One origin only\n\n\
+         The policy names the app's script and its tab icon by their full URLs on this one \
+         origin, so that no other script or image there can load. Served from any other origin, \
+         the page still loads, but the browser refuses the script and the app does not start: \
+         it fails closed. Firebase Hosting serves a site on two default domains, \
+         SITE.web.app and SITE.firebaseapp.com, with the same content and configuration, and on \
+         every custom domain connected to it. Its documentation describes no way to redirect \
+         one default domain to the other (a redirect in firebase.json matches the path, not the \
+         domain), but a custom domain can be connected so that it redirects every request to \
+         another domain. So choose the one origin the app is opened from, make the samples for \
+         it, and connect any other custom domain as a redirect to it. On the default domain \
+         that is not chosen, the app does not start.\n\n\
          The headers:\n\
          - Content-Security-Policy: the page's policy, with the script and the icon named by \
          their URLs and frame-ancestors 'none'. It names no address for violation reports.\n\
@@ -170,27 +209,148 @@ pub fn samples(named: &web::Named, origin: &str) -> Result<Vec<(String, String)>
          - Referrer-Policy: no-referrer.\n\
          - Strict-Transport-Security: only HTTPS for a year. Leave it out if the host sends it \
          already.\n\
+         - Cache-Control: {page_cache} for the page (`/` and `/index.html`): a browser may keep \
+         it but asks the host before each use, so that it never starts a page that names files \
+         a newer deploy has removed. Without it, Firebase Hosting lets a browser keep any file \
+         for an hour.\n\
+         - Cache-Control: {hashed_cache} for the script, the module and the icon, which are \
+         named by the hash of their contents: a changed file gets a new name.\n\
          - Content-Type: application/wasm for the module, which browsers need to compile it as \
-         it downloads.\n\n\
-         The files of `site/` are named by the hash of their contents and may be cached for as \
-         long as the host allows; `index.html` should not be cached.\n"
-    );
-    Ok(vec![
-        (String::from("firebase.json"), firebase),
-        (String::from("_headers"), generic),
-        (String::from("README.txt"), readme),
-    ])
+         it downloads.\n",
+        origin = origin.as_str(),
+        page_cache = hosting::PAGE_CACHE,
+        hashed_cache = hosting::HASHED_CACHE,
+    )
+}
+
+/// The sample header files for a page that declares `named.policy` and loads `named.script`,
+/// `named.module` and `named.icon`, served from `origin`.
+pub fn samples(named: &web::Named, origin: &str) -> Result<Vec<(String, String)>, String> {
+    let origin = Origin::parse(origin)?;
+    if !origin.is_https() {
+        return Err(format!(
+            "`{}` is not an https origin (`https://host`, lower case, no path)",
+            origin.as_str()
+        ));
+    }
+    let rules = hosting::rules(&named.policy, &origin, &named.files())?;
+    let texts = [firebase(&rules)?, headers_file(&rules)?, readme(&origin)];
+    Ok(SAMPLES
+        .iter()
+        .map(|name| (*name).to_owned())
+        .zip(texts)
+        .collect())
+}
+
+/// The one origin a sample names: in the README, the line after [`README_ORIGIN`]; in the
+/// others, the URL of `script` in every `script-src`, without the script's name.
+fn named_origin(sample: &str, text: &str, script: &str) -> Result<String, String> {
+    let mut found: Vec<String> = Vec::new();
+    if sample == "README.txt" {
+        for (at, marker) in text.match_indices(README_ORIGIN) {
+            let line = text
+                .get(at.saturating_add(marker.len())..)
+                .and_then(|after| after.lines().next())
+                .unwrap_or("");
+            found.push(line.to_owned());
+        }
+    } else {
+        let suffix = format!("/{script}");
+        for (at, directive) in text.match_indices("script-src ") {
+            let after = text.get(at.saturating_add(directive.len())..).unwrap_or("");
+            let url = after
+                .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '"'))
+                .next()
+                .unwrap_or("");
+            match url.strip_suffix(&suffix) {
+                Some(origin) => found.push(origin.to_owned()),
+                None => {
+                    return Err(format!(
+                        "the {sample} sample's `script-src` does not name /{script} by its URL"
+                    ));
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    match found.as_slice() {
+        [origin] => Ok(origin.clone()),
+        [] => Err(format!(
+            "the {sample} sample names no origin that can be read"
+        )),
+        more => Err(format!(
+            "the {sample} sample names more than one origin: {more:?}"
+        )),
+    }
+}
+
+/// The one origin the samples of an archive were made for: each must name one, the same.
+fn samples_origin(found: &[(String, String)], script: &str) -> Result<String, String> {
+    let mut origins: Vec<(String, String)> = Vec::new();
+    for (name, text) in found {
+        origins.push((name.clone(), named_origin(name, text, script)?));
+    }
+    let first = origins
+        .first()
+        .map(|(_, origin)| origin.clone())
+        .ok_or("the archive holds no header samples")?;
+    if origins.iter().any(|(_, origin)| *origin != first) {
+        return Err(format!(
+            "the header samples name different origins: {}",
+            origins
+                .iter()
+                .map(|(name, origin)| format!("{name} {origin}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(first)
+}
+
+/// The origin the samples `found` (by name, as text) were made for, when they are, byte for byte,
+/// the samples this program makes for the site `named` and that origin, and no other file.
+fn check_samples(named: &web::Named, found: &[(String, String)]) -> Result<String, String> {
+    let origin = samples_origin(found, &named.script)?;
+    let expected = samples(named, &origin)
+        .map_err(|error| format!("the samples name the origin {origin}: {error}"))?;
+    let mut problems = Vec::new();
+    for (name, text) in &expected {
+        match found.iter().find(|(found_name, _)| found_name == name) {
+            None => problems.push(format!("the {name} sample is missing")),
+            Some((_, found_text)) if found_text != text => problems.push(format!(
+                "the {name} sample is not the one made for {origin}"
+            )),
+            Some(_) => {}
+        }
+    }
+    for (name, _) in found {
+        if !expected
+            .iter()
+            .any(|(expected_name, _)| expected_name == name)
+        {
+            problems.push(format!("{name} is not a header sample"));
+        }
+    }
+    if problems.is_empty() {
+        Ok(origin)
+    } else {
+        Err(problems.join("; "))
+    }
 }
 
 /// `package verify web`: the archive reads back; its site passes the web build's own
-/// verification (SEC-070 to SEC-072) and its samples are the ones that site gives; its notices
-/// are this commit's; and no file holds a path of this machine (SEC-089).
-pub fn verify(names: &Names) -> Result<(), String> {
+/// verification (SEC-070 to SEC-072); its header samples are, byte for byte, the ones this
+/// program makes for that site and for the origin they name; its notices are this commit's; and
+/// no file holds a path of this machine (SEC-089). With no path of this machine to search for,
+/// the result is "not run".
+pub fn verify(names: &Names) -> Result<Ran, String> {
     let path = crate::repo::path(OUT_DIR)?.join(names.web());
     let bytes = super::read(&path, &names.web())?;
     let entries = zip::read(&bytes).map_err(|error| format!("verify web: {error}"))?;
     let root = format!("{}/", names.web_root());
     let mut site = web::dist::Files::new();
+    let mut found = Vec::new();
     for (name, contents) in &entries {
         let Some(inner) = name.strip_prefix(&root) else {
             return Err(format!("verify web: {name} is outside the folder {root}"));
@@ -200,66 +360,60 @@ pub fn verify(names: &Names) -> Result<(), String> {
                 return Err(format!("verify web: {name}: the site must be flat"));
             }
             site.insert(file.to_owned(), contents.clone());
+        } else if let Some(sample) = inner.strip_prefix("headers/") {
+            let text = String::from_utf8(contents.clone())
+                .map_err(|_| format!("verify web: {name} is not UTF-8"))?;
+            found.push((sample.to_owned(), text));
         }
     }
+    let named = web::verify_copy(&site).map_err(|error| format!("verify web: {error}"))?;
+    let origin = check_samples(&named, &found).map_err(|error| format!("verify web: {error}"))?;
     let notices = super::notice_files(names, Scope::Web)?;
-    let expected_origin = PLACEHOLDER_ORIGIN;
-    let mut expected = archive(names, &site, &notices, expected_origin)
-        .map_err(|error| format!("verify web: {error}"))?;
-    // An archive made with `--origin` has other samples; the site and the notices still match.
-    let samples_of = |entries: &Entries| -> Vec<String> {
-        entries
-            .keys()
-            .filter(|name| name.contains("/headers/"))
-            .cloned()
-            .collect()
-    };
-    if samples_of(&entries) != samples_of(&expected) {
-        return Err(format!(
-            "verify web: the archive's header samples are not {:?}",
-            samples_of(&expected)
-        ));
-    }
-    let custom_origin = entries
-        .iter()
-        .filter(|(name, _)| name.contains("/headers/"))
-        .any(|(name, contents)| expected.get(name) != Some(contents));
-    if custom_origin {
-        println!("The header samples name another origin than the placeholder; not compared");
-        expected.retain(|name, _| !name.contains("/headers/"));
-    }
-    let mut problems = Vec::new();
-    for (name, contents) in &expected {
-        match entries.get(name) {
-            None => problems.push(format!("{name} is missing")),
-            Some(actual) if actual != contents => problems.push(format!("{name} differs")),
-            Some(_) => {}
-        }
-    }
-    for name in entries.keys() {
-        if !expected.contains_key(name) && !(custom_origin && name.contains("/headers/")) {
-            problems.push(format!("{name} does not belong in the archive"));
-        }
-    }
+    let expected = archive(names, &site, &notices, &origin)
+        .map_err(|error| format!("verify web: the samples' origin {origin}: {error}"))?;
+    let problems = differences(&expected, &entries);
     if !problems.is_empty() {
         return Err(format!("verify web: {}", problems.join("; ")));
     }
-    super::scan_for_paths(
+    let searched = super::scan_for_paths(
         entries
             .iter()
             .map(|(name, contents)| (format!("{}: {name}", names.web()), contents.as_slice())),
     )?;
     println!(
-        "{}: {} files; the site verifies, the notices are this commit's, no path of this machine",
+        "{}: {} files; the site verifies, the header samples are those for {origin}, the notices \
+         are this commit's",
         names.web(),
         entries.len()
     );
-    Ok(())
+    Ok(super::path_search_outcome(
+        searched,
+        &names.web(),
+        &format!("{}: no path of this machine", names.web()),
+    ))
+}
+
+/// How `found` differs from `expected`, entry by entry: missing, different in any byte, or extra.
+fn differences(expected: &Entries, found: &Entries) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, contents) in expected {
+        match found.get(name) {
+            None => problems.push(format!("{name} is missing")),
+            Some(actual) if actual != contents => problems.push(format!("{name} differs")),
+            Some(_) => {}
+        }
+    }
+    for name in found.keys() {
+        if !expected.contains_key(name) {
+            problems.push(format!("{name} does not belong in the archive"));
+        }
+    }
+    problems
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PLACEHOLDER_ORIGIN, samples};
+    use super::{PLACEHOLDER_ORIGIN, check_samples, samples};
     use crate::web::Named;
     use firecraft_testkit::covers;
 
@@ -271,18 +425,19 @@ mod tests {
         Named {
             policy: String::from(POLICY),
             script: String::from(script),
+            module: script.replace(".js", "_bg.wasm"),
             icon: String::from(icon),
         }
+    }
+
+    fn standard() -> Named {
+        named("app-0123456789abcdef.js", "icon-0123456789abcdef.png")
     }
 
     #[test]
     fn the_samples_send_the_header_policy_and_every_header_of_rel_032() {
         covers!("REL-010", "REL-032");
-        let files = samples(
-            &named("app-0123456789abcdef.js", "icon-0123456789abcdef.png"),
-            PLACEHOLDER_ORIGIN,
-        )
-        .unwrap();
+        let files = samples(&standard(), PLACEHOLDER_ORIGIN).unwrap();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["firebase.json", "_headers", "README.txt"]);
         let policy = "default-src 'none'; script-src \
@@ -293,36 +448,89 @@ mod tests {
                       trusted-types 'none'; frame-ancestors 'none'";
         let firebase: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
         assert_eq!(firebase["hosting"]["public"], "site");
-        let all = &firebase["hosting"]["headers"][0];
-        assert_eq!(all["source"], "**");
-        let value = |key: &str| {
-            all["headers"]
+        let rule = |source: &str| {
+            firebase["hosting"]["headers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|rule| rule["source"] == source)
+                .unwrap_or_else(|| panic!("no rule for {source}"))
+                .clone()
+        };
+        let value = |source: &str, key: &str| {
+            rule(source)["headers"]
                 .as_array()
                 .unwrap()
                 .iter()
                 .find(|header| header["key"] == key)
                 .map(|header| header["value"].as_str().unwrap().to_owned())
         };
-        assert_eq!(value("Content-Security-Policy").as_deref(), Some(policy));
-        assert_eq!(value("X-Frame-Options").as_deref(), Some("DENY"));
         assert_eq!(
-            value("Cross-Origin-Opener-Policy").as_deref(),
+            value("**", "Content-Security-Policy").as_deref(),
+            Some(policy)
+        );
+        assert_eq!(value("**", "X-Frame-Options").as_deref(), Some("DENY"));
+        assert_eq!(
+            value("**", "Cross-Origin-Opener-Policy").as_deref(),
             Some("same-origin")
         );
-        assert_eq!(value("X-Content-Type-Options").as_deref(), Some("nosniff"));
-        assert_eq!(value("Referrer-Policy").as_deref(), Some("no-referrer"));
-        assert!(value("Strict-Transport-Security").is_some());
-        let wasm = &firebase["hosting"]["headers"][1];
-        assert_eq!(wasm["source"], "**/*.wasm");
-        assert_eq!(wasm["headers"][0]["value"], "application/wasm");
+        assert_eq!(
+            value("**", "X-Content-Type-Options").as_deref(),
+            Some("nosniff")
+        );
+        assert_eq!(
+            value("**", "Referrer-Policy").as_deref(),
+            Some("no-referrer")
+        );
+        assert!(value("**", "Strict-Transport-Security").is_some());
+        // The page is asked for again before each use; the hashed files are kept for a year.
+        for page in ["/", "/index.html"] {
+            assert_eq!(value(page, "Cache-Control").as_deref(), Some("no-cache"));
+        }
+        for file in [
+            "/app-0123456789abcdef.js",
+            "/app-0123456789abcdef_bg.wasm",
+            "/icon-0123456789abcdef.png",
+        ] {
+            assert_eq!(
+                value(file, "Cache-Control").as_deref(),
+                Some("public, max-age=31536000, immutable"),
+                "{file}"
+            );
+        }
+        let wasm = firebase["hosting"]["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|rule| rule["headers"][0]["key"] == "Content-Type")
+            .collect::<Vec<_>>();
+        assert_eq!(wasm.len(), 1);
+        assert_eq!(wasm[0]["source"], "/app-0123456789abcdef_bg.wasm");
+        assert_eq!(wasm[0]["headers"][0]["value"], "application/wasm");
+
         let generic = &files[1].1;
         assert!(generic.starts_with("/*\n  Content-Security-Policy: "));
         assert!(generic.contains(&format!("  Content-Security-Policy: {policy}\n")));
-        assert!(generic.ends_with("/*.wasm\n  Content-Type: application/wasm\n"));
+        assert!(
+            generic.contains(
+                "\n/\n  Cache-Control: no-cache\n/index.html\n  Cache-Control: no-cache\n"
+            )
+        );
+        assert!(generic.contains(
+            "\n/icon-0123456789abcdef.png\n  Cache-Control: public, max-age=31536000, immutable\n"
+        ));
+        assert!(
+            generic.ends_with("/app-0123456789abcdef_bg.wasm\n  Content-Type: application/wasm\n")
+        );
         for (_, text) in &files {
             assert!(!text.contains("report-uri") && !text.contains("report-to"));
         }
-        assert!(files[2].1.contains(PLACEHOLDER_ORIGIN));
+        let readme = &files[2].1;
+        assert!(readme.contains(&format!("made for this origin:\n  {PLACEHOLDER_ORIGIN}\n")));
+        assert!(readme.contains("is a placeholder"));
+        assert!(readme.contains("SITE.web.app and SITE.firebaseapp.com"));
+        assert!(readme.contains("fails closed"));
+        assert!(readme.contains("Cache-Control: no-cache for the page"));
     }
 
     #[test]
@@ -343,17 +551,128 @@ mod tests {
                 .1
                 .contains("; img-src https://demo-firecraft.web.app/icon-1.png; ")
         );
+        assert!(
+            files[2]
+                .1
+                .contains("origin:\n  https://demo-firecraft.web.app\n")
+        );
+        assert!(!files[2].1.contains("placeholder"));
         for bad in [
             "http://x.example",
             "https://",
             "https://x.example/path",
             "https://X.example",
             "https://x.example; script-src *",
+            "http://127.0.0.1:5",
         ] {
             assert!(
                 samples(&named("app-1.js", "icon-1.png"), bad).is_err(),
                 "{bad}"
             );
         }
+        // A policy line longer than Cloudflare Pages reads in `_headers`.
+        let mut long = named("app-1.js", "icon-1.png");
+        long.policy = long
+            .policy
+            .replace("'sha256-M'", &"'sha256-M' ".repeat(200));
+        let problem = samples(&long, PLACEHOLDER_ORIGIN).unwrap_err();
+        assert!(problem.contains("Cloudflare Pages reads 2000"), "{problem}");
+    }
+
+    #[test]
+    fn the_samples_read_back_only_when_every_byte_is_the_one_made_for_their_origin() {
+        covers!("REL-032");
+        let site = standard();
+        for origin in [PLACEHOLDER_ORIGIN, "https://demo-firecraft.web.app"] {
+            let made = samples(&site, origin).unwrap();
+            assert_eq!(check_samples(&site, &made).unwrap(), origin);
+        }
+        let made = samples(&site, "https://demo-firecraft.web.app").unwrap();
+        let changed = |index: usize, change: &dyn Fn(&str) -> String| {
+            let mut changed = made.clone();
+            changed[index].1 = change(&changed[index].1);
+            assert_ne!(changed, made, "the change changed nothing");
+            check_samples(&site, &changed)
+        };
+        let csp_line = |text: &str| {
+            text.lines()
+                .find(|line| line.contains("Content-Security-Policy"))
+                .unwrap()
+                .to_owned()
+        };
+        // No policy at all, in either file: no origin can be read.
+        for index in [0, 1] {
+            let problem = changed(index, &|text| text.replace(&csp_line(text), "")).unwrap_err();
+            assert!(problem.contains("names no origin"), "{problem}");
+        }
+        // A policy that admits every script.
+        let problem = changed(1, &|text| {
+            text.replace(
+                "script-src https://demo-firecraft.web.app/",
+                "script-src * https://demo-firecraft.web.app/",
+            )
+        })
+        .unwrap_err();
+        assert!(problem.contains("does not name"), "{problem}");
+        // Weakened elsewhere, the origin still read: the bytes differ.
+        for (index, from, to) in [
+            (0, "; frame-ancestors 'none'", ""),
+            (1, "; frame-ancestors 'none'", ""),
+            (1, "  X-Frame-Options: DENY\n", ""),
+            (0, "\"no-cache\"", "\"max-age=86400\""),
+            (1, "connect-src 'self'", "connect-src *"),
+            (2, "fails closed", "works anywhere"),
+        ] {
+            let problem = changed(index, &|text| text.replace(from, to)).unwrap_err();
+            assert!(
+                problem.contains("is not the one made for https://demo-firecraft.web.app"),
+                "{from}: {problem}"
+            );
+        }
+        // Samples that name different origins, or a README that names none.
+        let problem = changed(2, &|text| {
+            text.replace(
+                "  https://demo-firecraft.web.app\n",
+                "  https://other.example\n",
+            )
+        })
+        .unwrap_err();
+        assert!(problem.contains("different origins"), "{problem}");
+        let problem =
+            changed(2, &|text| text.replace("made for this origin:", "for:")).unwrap_err();
+        assert!(
+            problem.contains("README.txt sample names no origin"),
+            "{problem}"
+        );
+        // All three moved to another origin together: each byte is then that origin's.
+        let mut moved = made.clone();
+        for (_, text) in &mut moved {
+            *text = text.replace("demo-firecraft.web.app", "other.example");
+        }
+        assert_eq!(
+            check_samples(&site, &moved).unwrap(),
+            "https://other.example"
+        );
+        // A sample missing or one more.
+        let mut fewer = made.clone();
+        fewer.pop();
+        assert!(
+            check_samples(&site, &fewer)
+                .unwrap_err()
+                .contains("README.txt sample is missing")
+        );
+        let mut more = made.clone();
+        more.push((String::from("netlify.toml"), made[1].1.clone()));
+        assert!(
+            check_samples(&site, &more)
+                .unwrap_err()
+                .contains("netlify.toml is not")
+        );
+        // An origin that is not https is refused even when every byte matches it.
+        let mut http = made.clone();
+        for (_, text) in &mut http {
+            *text = text.replace("https://demo-firecraft.web.app", "http://127.0.0.1:5");
+        }
+        assert!(check_samples(&site, &http).is_err());
     }
 }

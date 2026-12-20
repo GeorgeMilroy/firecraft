@@ -9,20 +9,23 @@
 //! the artifacts for any path of this machine that is left, so that a dependency or a new build
 //! step that brings one back fails the build.
 //!
-//! How it searches ([`scan`]): each file is read three ways, as 8-bit text and as UTF-16
+//! How it searches ([`scan`]): each file is read four ways, as 8-bit text, as 8-bit text with
+//! every percent-encoded byte (`%XX`) decoded once, as in a `file:` URL, and as UTF-16
 //! little-endian from an even and from an odd byte (Windows keeps some strings in that form).
 //! In each reading ASCII letters are lower-cased and every run of separators becomes one `/`: a
 //! separator is `/`, `\`, and their percent-encoded forms once or twice over (`%2F`, `%5C`,
 //! `%252F`, `%255C`). So `D:\work\firecraft`, `D:/work/firecraft`, `D:\work/firecraft`,
 //! `D:\\\\work\\\\firecraft` (escaped twice), `D:%5Cwork%5Cfirecraft`, `/d/work/firecraft` (Git
-//! Bash, MSYS) and `/mnt/d/work/firecraft` (WSL) all read as `…/work/firecraft`.
+//! Bash, MSYS), `/mnt/d/work/firecraft` (WSL), and `/D:/my%20work/firecraft` for a component
+//! `my work` all read as `…/work/firecraft` or `…/my work/firecraft`.
 //!
 //! What is searched for ([`needles`]), in that reading:
 //!
 //! - each path of the machine (home, Cargo home, toolchain, workspace, target directory) by its
 //!   named components after the root, joined by `/` and starting with one (`/work/firecraft`): a
-//!   drive (`d:`), a verbatim prefix (`\\?\`) and the root are left out, so that every way of
-//!   writing what comes before them is found;
+//!   drive (`d:`), a verbatim or device prefix (`\\?\`, `\\.\`, and with them the `UNC` of
+//!   `\\?\UNC\server\share`) and the root are left out, so that every way of writing what comes
+//!   before them is found (a share is then found as `\\server\share` too);
 //! - the 8.3 short name Windows may give each long component of those paths (`/progra~1`), with
 //!   the suffixes `~1` to `~4`;
 //! - the user name and the host name as a path component on their own (`/name/`), which also
@@ -44,10 +47,10 @@
 //! - 8.3 names past `~4`, which Windows makes from a hash of the long name that only the file
 //!   system can tell (reading it needs the Windows API, and so `unsafe`);
 //! - a case difference in a non-ASCII letter; separators escaped in other ways (`\u005c`,
-//!   `\x5c`, HTML references, percent-encoding three times over); other encodings (UTF-16
-//!   big-endian, UTF-32, a legacy code page) and compressed data: none of the build's tools
-//!   writes paths that way. A path split across two strings, or with its components in another
-//!   order, is not found either.
+//!   `\x5c`, HTML references, percent-encoding three times over); percent-encoding in UTF-16;
+//!   other encodings (UTF-16 big-endian, UTF-32, a legacy code page) and compressed data: none
+//!   of the build's tools writes paths that way. A path split across two strings, or with its
+//!   components in another order, is not found either.
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -281,9 +284,21 @@ pub struct Search {
 /// are left out. Counted on the text with both separators, so that the rule is the same whichever
 /// system runs it.
 fn components(text: &str) -> Vec<String> {
-    text.to_ascii_lowercase()
+    let lower = text.to_ascii_lowercase();
+    let parts: Vec<&str> = lower
         .split(['/', '\\'])
-        .filter(|part| !part.is_empty() && !part.ends_with(':') && !matches!(*part, "?" | "."))
+        .filter(|part| !part.is_empty())
+        .collect();
+    // `\\?\UNC\server\share` is the verbatim form of `\\server\share`: its `UNC` is not a
+    // component of the path.
+    let skip = match parts.as_slice() {
+        ["?" | ".", "unc", ..] => 2,
+        _ => 0,
+    };
+    parts
+        .into_iter()
+        .skip(skip)
+        .filter(|part| !part.ends_with(':') && !matches!(*part, "?" | "."))
         .map(str::to_owned)
         .collect()
 }
@@ -514,6 +529,39 @@ fn with_drive(text: &str, start: usize) -> usize {
     }
 }
 
+/// `bytes` with every `%` followed by two hexadecimal digits replaced by the byte they encode,
+/// once: `%20` by a space, `%C5%81` by the two bytes of `Ł` in UTF-8. `%255C` becomes `%5C`,
+/// which [`reading`] then reads as a separator.
+fn percent_decoded(bytes: &[u8]) -> Vec<u8> {
+    let hex = |byte: u8| {
+        char::from(byte)
+            .to_digit(16)
+            .and_then(|digit| u8::try_from(digit).ok())
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0_usize;
+    while let Some(&byte) = bytes.get(at) {
+        let encoded = (byte == b'%')
+            .then(|| {
+                let high = hex(*bytes.get(at.saturating_add(1))?)?;
+                let low = hex(*bytes.get(at.saturating_add(2))?)?;
+                Some(high.wrapping_shl(4) | low)
+            })
+            .flatten();
+        match encoded {
+            Some(decoded) => {
+                out.push(decoded);
+                at = at.saturating_add(3);
+            }
+            None => {
+                out.push(byte);
+                at = at.saturating_add(1);
+            }
+        }
+    }
+    out
+}
+
 /// `bytes` read as UTF-16 little-endian from `offset`, as UTF-8; a unit that is no character
 /// becomes U+FFFD.
 fn utf16(bytes: &[u8], offset: usize) -> Vec<u8> {
@@ -553,20 +601,23 @@ fn occurrences(haystack: &[u8], needle: &[u8]) -> usize {
     count
 }
 
-/// The paths of this machine found in `bytes`, with how often each occurs, in the three readings
+/// The paths of this machine found in `bytes`, with how often each occurs, in the four readings
 /// of the module documentation.
 pub fn scan(bytes: &[u8], search: &Search) -> Vec<(String, usize)> {
     let readings = [
         reading(bytes),
+        reading(&percent_decoded(bytes)),
         reading(&utf16(bytes, 0)),
         reading(&utf16(bytes, 1)),
     ];
     let mut found = Vec::new();
     for needle in &search.needles {
-        let count = readings
-            .iter()
-            .map(|haystack| occurrences(haystack, needle.as_bytes()))
-            .fold(0_usize, usize::saturating_add);
+        let [plain, decoded, even, odd] = readings
+            .each_ref()
+            .map(|haystack| occurrences(haystack, needle.as_bytes()));
+        // An occurrence that the plain and the decoded reading both find is one occurrence: the
+        // larger of their two counts is taken.
+        let count = plain.max(decoded).saturating_add(even).saturating_add(odd);
         if count > 0 {
             found.push((needle.clone(), count));
         }
@@ -920,6 +971,54 @@ mod tests {
         }
         // Generic single names are still not searched for: `work` and `firecraft` alone pass.
         assert!(scan(b"/firecraft/src/work/x.rs and work/firecraft-ui", &search).is_empty());
+    }
+
+    #[test]
+    fn finds_a_percent_encoded_component_and_a_verbatim_unc_path() {
+        covers!("SEC-089");
+        let machine = Machine {
+            home: PathBuf::from(r"C:\Users\Łukasz"),
+            cargo_home: PathBuf::from(r"C:\Users\Łukasz\.cargo"),
+            sysroot: PathBuf::from(r"C:\Users\Łukasz\.rustup\toolchains\stable"),
+            workspace: PathBuf::from(r"D:\my work\firecraft"),
+            target: PathBuf::from(r"D:\my work\firecraft").join("target"),
+            user: Some(String::from("Łukasz")),
+            ..windows_machine()
+        };
+        let search = needles(&machine);
+        for dirty in [
+            "file:///D:/my%20work/firecraft/src/main.rs",
+            "file:///C:/Users/%C5%81ukasz/.cargo/registry",
+            "file:///c:/users/%c5%81ukasz/AppData",
+            "D:%5Cmy%20work%5Cfirecraft",
+        ] {
+            assert!(!scan(dirty.as_bytes(), &search).is_empty(), "{dirty}");
+        }
+        // A workspace on a share, as the verbatim path `\\?\UNC\…` names it, is found in its
+        // plain form as well.
+        let share = Machine {
+            workspace: PathBuf::from(r"\\?\UNC\fileserver\work\firecraft"),
+            target: PathBuf::from(r"\\?\UNC\fileserver\work\firecraft").join("target"),
+            ..windows_machine()
+        };
+        let search = needles(&share);
+        assert!(
+            search
+                .needles
+                .contains(&String::from("/fileserver/work/firecraft")),
+            "{:?}",
+            search.needles
+        );
+        for dirty in [
+            r"\\fileserver\work\firecraft\src\main.rs",
+            r"\\?\UNC\fileserver\work\firecraft\src",
+            "//fileserver/work/firecraft",
+        ] {
+            assert!(!scan(dirty.as_bytes(), &search).is_empty(), "{dirty}");
+        }
+        // A `%` that encodes nothing, or a percent-encoded text that names no path, is not found.
+        assert!(scan(b"100% done, %zz, %4", &search).is_empty());
+        assert!(scan(b"/firecraft/src%2Fmain.rs", &search).is_empty());
     }
 
     #[test]

@@ -21,6 +21,12 @@ pub mod emulators;
 #[cfg(feature = "web")]
 pub mod web;
 
+/// The response headers a host sends with the web build, as the web archive's samples give them.
+/// `cargo xtask package web` compiles this same file to write the samples, so that the smoke
+/// tests' server sends the headers the archive ships.
+#[cfg(feature = "web")]
+pub mod hosting;
+
 #[cfg(feature = "property")]
 pub mod property;
 

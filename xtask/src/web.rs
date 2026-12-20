@@ -18,7 +18,8 @@
 //!    differently, and its bytes, its style and the module's custom sections are held to what
 //!    the build writes ([`content`]).
 //! 4. The build fails if a file holds a path of this machine (SEC-089, [`crate::paths`]) or the
-//!    module is beyond its hard size limit.
+//!    module is beyond its hard size limit. With no path of this machine to search for, the
+//!    build counts as not run, and so do the checks that need it.
 //! 5. Everything is verified again from the files on disk, and the module is measured against
 //!    its size budget.
 //!
@@ -27,6 +28,13 @@
 
 mod content;
 pub(crate) mod dist;
+/// The header rules of the web archive's samples. The file belongs to the test kit, whose smoke
+/// tests' server sends the same headers; it is compiled here by its path because xtask may not
+/// depend on the test kit outside its tests (ARC-091).
+#[path = "../../crates/testkit/src/hosting.rs"]
+pub mod hosting;
+#[cfg(test)]
+mod hosting_tests;
 mod html;
 mod policy;
 mod size;
@@ -264,20 +272,27 @@ fn build_once() -> Result<Ran, String> {
         return Err(crate::paths::failure(&problems));
     }
     for (name, bytes) in &finished {
-        if search.needles.is_empty() {
-            println!(
-                "{DIST_DIR}/{name}: {} bytes, not searched for build paths (nothing to search \
-                 for)",
-                bytes.len()
-            );
-        } else {
-            println!(
-                "{DIST_DIR}/{name}: {} bytes, no path of this machine",
-                bytes.len()
-            );
-        }
+        println!("{DIST_DIR}/{name}: {} bytes", bytes.len());
     }
-    Ok(Ran::Passed)
+    let outcome = searched(&search);
+    if outcome == Ran::Passed {
+        println!("{DIST_DIR}: no path of this machine in any file");
+    }
+    Ok(outcome)
+}
+
+/// What the build's search for paths of this machine shows (SEC-089): with nothing to search for
+/// it proves nothing, so the build counts as not run rather than as checked.
+fn searched(search: &crate::paths::Search) -> Ran {
+    if search.needles.is_empty() {
+        Ran::NotRun(String::from(
+            "the browser app was built, but not searched for paths of this machine: there is \
+             nothing to search for (every path of this machine is too short, and its user and \
+             host names are unknown or too common)",
+        ))
+    } else {
+        Ran::Passed
+    }
 }
 
 /// The WebAssembly module of the build: the one file named `…_bg.wasm`, which must start with the
@@ -319,12 +334,24 @@ pub fn verify() -> Result<Ran, String> {
 }
 
 /// What the header samples of the web archive are made from: the page's policy and the names of
-/// the script and the icon, which the header form names by their URLs.
+/// the script, the module and the icon, which the headers name by their paths and URLs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     pub policy: String,
     pub script: String,
+    pub module: String,
     pub icon: String,
+}
+
+impl Named {
+    /// The names, as the header rules take them.
+    pub fn files(&self) -> hosting::Files<'_> {
+        hosting::Files {
+            script: &self.script,
+            module: &self.module,
+            icon: &self.icon,
+        }
+    }
 }
 
 /// The one file of `files` whose name ends with `suffix`.
@@ -354,6 +381,7 @@ pub fn verify_copy(files: &dist::Files) -> Result<Named, String> {
     Ok(Named {
         policy: dist::page_policy(files)?,
         script: only(files, ".js", "script")?,
+        module: only(files, "_bg.wasm", "WebAssembly module")?,
         icon: only(files, ".png", "icon")?,
     })
 }
@@ -363,16 +391,6 @@ pub fn finished_files() -> Result<dist::Files, String> {
     let files = read(&dist_path()?)?;
     verify_copy(&files)?;
     Ok(files)
-}
-
-/// The policy a host sends as a header for a page that declares `page_policy`, whose script and
-/// icon are served at `script_url` and `icon_url` (REL-032): see [`policy::header_policy`].
-pub fn header_policy(
-    page_policy: &str,
-    script_url: &str,
-    icon_url: &str,
-) -> Result<String, String> {
-    policy::header_policy(page_policy, script_url, icon_url)
 }
 
 /// ARC-065 on the module on disk.
@@ -590,8 +608,11 @@ fn webdriver(
 #[cfg(test)]
 mod tests {
     use super::{
-        TOOLS, dist, locked_version, measure_files, module, pinned, smoke_arguments, webdriver,
+        TOOLS, dist, locked_version, measure_files, module, pinned, searched, smoke_arguments,
+        webdriver,
     };
+    use crate::ci::Ran;
+    use crate::paths::Search;
     use firecraft_testkit::covers;
     use std::path::{Path, PathBuf};
 
@@ -614,6 +635,24 @@ mod tests {
             b"text".to_vec(),
         );
         assert!(module(&not_a_module).is_err());
+    }
+
+    #[test]
+    fn a_build_with_nothing_to_search_for_paths_of_this_machine_is_not_run() {
+        covers!("SEC-089");
+        let nothing = Search {
+            needles: Vec::new(),
+            notes: vec![String::from("the user name is unknown")],
+        };
+        let Ran::NotRun(reason) = searched(&nothing) else {
+            panic!("a build searched for nothing passed");
+        };
+        assert!(reason.contains("not searched"), "{reason}");
+        let something = Search {
+            needles: vec![String::from("/work/firecraft")],
+            notes: Vec::new(),
+        };
+        assert_eq!(searched(&something), Ran::Passed);
     }
 
     #[test]

@@ -4,9 +4,16 @@
 //! smaller. A program is marked executable for Unix systems; nothing else of the file system is
 //! recorded.
 //!
-//! The reader exists to verify an archive this program wrote: it reads the central directory,
-//! refuses a name that would leave the folder it is unpacked into, and checks every entry's
-//! CRC-32 and size.
+//! The reader exists to verify an archive this program wrote, and it reads it the way every
+//! unpacking program must agree with: by the central directory, and by the local headers in
+//! order. Each local header must repeat its directory entry (name, method, flags, CRC-32 and
+//! sizes); the local entries must fill the file from offset zero up to the central directory,
+//! in the directory's order, with no gap, overlap or byte that no entry claims; the directory must
+//! end where the end record starts, and the end record must end the file, with no comment. So an
+//! unpacking program that reads the local headers one after another finds the same files as one
+//! that reads the directory. Encryption, data descriptors, extra fields and comments, which this
+//! writer never writes, are refused, and so is a name that would leave the folder it is unpacked
+//! into; every entry's CRC-32 and size are checked against its unpacked bytes.
 
 use std::collections::BTreeMap;
 
@@ -182,70 +189,178 @@ fn field16(bytes: &[u8], at: usize, offset: usize) -> Result<usize, String> {
     Ok(usize::from(u16_at(bytes, at)?))
 }
 
-/// The entries of an archive, each checked against its CRC-32 and size.
+/// General-purpose flags: bit 0, the entry is encrypted; bit 3, its CRC-32 and sizes follow the
+/// data in a data descriptor; bit 6, strong encryption; bit 13, the central directory is
+/// encrypted.
+const ENCRYPTED: u16 = 1 | (1 << 6) | (1 << 13);
+const DATA_DESCRIPTOR: u16 = 1 << 3;
+/// The flags the reader accepts: the UTF-8 name, and bits 1 and 2, which only say how hard a
+/// deflated entry was compressed.
+const ACCEPTED_FLAGS: u16 = UTF8_NAME | (1 << 1) | (1 << 2);
+
+/// The fields of a central directory record or a local header that must agree.
+#[derive(Debug, PartialEq, Eq)]
+struct Header<'a> {
+    flags: u16,
+    method: u16,
+    crc: u32,
+    packed: usize,
+    unpacked: usize,
+    name: &'a [u8],
+}
+
+/// Refuses the flags of an entry that this reader does not read as plain data.
+fn check_flags(flags: u16, what: &str) -> Result<(), String> {
+    if flags & ENCRYPTED != 0 {
+        return Err(format!("{what} is encrypted"));
+    }
+    if flags & DATA_DESCRIPTOR != 0 {
+        return Err(format!(
+            "{what} has a data descriptor: its CRC-32 and sizes are not in its header"
+        ));
+    }
+    if flags & !ACCEPTED_FLAGS != 0 {
+        return Err(format!("{what} has the unknown flags {flags:#06x}"));
+    }
+    Ok(())
+}
+
+/// The entries of an archive: see the module documentation for what is checked.
 pub fn read(bytes: &[u8]) -> Result<Entries, String> {
-    // The end of central directory record: 22 bytes, without a comment.
+    // The end of central directory record: 22 bytes, without a comment, at the very end.
     let end = bytes
         .len()
         .checked_sub(22)
         .ok_or("not a zip archive: too short")?;
     if u32_at(bytes, end)? != 0x0605_4b50 {
         return Err(String::from(
-            "not a zip archive this program wrote: no end record without a comment",
+            "not a zip archive this program wrote: the file does not end with an end record \
+             without a comment",
         ));
     }
+    if field16(bytes, end, 20)? != 0 {
+        return Err(String::from("the archive has a comment"));
+    }
+    if field16(bytes, end, 4)? != 0 || field16(bytes, end, 6)? != 0 {
+        return Err(String::from("the archive spans more than one disk"));
+    }
     let count = field16(bytes, end, 10)?;
-    let mut at = field32(bytes, end, 16)?;
+    if field16(bytes, end, 8)? != count {
+        return Err(String::from(
+            "the end record gives two different numbers of entries",
+        ));
+    }
+    let directory_size = field32(bytes, end, 12)?;
+    let directory = field32(bytes, end, 16)?;
+    if directory.checked_add(directory_size) != Some(end) {
+        return Err(String::from(
+            "the central directory does not end where the end record starts",
+        ));
+    }
+    let mut at = directory;
+    // Where the next local entry must start: the first at offset zero, each right after the one
+    // before, in the directory's order.
+    let mut next_local = 0_usize;
     let mut entries = Entries::new();
     for _ in 0..count {
-        if u32_at(bytes, at)? != 0x0201_4b50 {
+        if at >= end || u32_at(bytes, at)? != 0x0201_4b50 {
             return Err(String::from("a damaged central directory"));
         }
-        let method = u16_at(bytes, at.saturating_add(10))?;
-        let crc = u32_at(bytes, at.saturating_add(16))?;
-        let packed = field32(bytes, at, 20)?;
-        let unpacked = field32(bytes, at, 24)?;
         let name_len = field16(bytes, at, 28)?;
-        let extra_len = field16(bytes, at, 30)?;
-        let comment_len = field16(bytes, at, 32)?;
-        let local = field32(bytes, at, 42)?;
         let name_start = at.saturating_add(46);
-        let name = bytes
-            .get(name_start..name_start.saturating_add(name_len))
-            .ok_or("a truncated central directory")?;
-        let name = String::from_utf8(name.to_vec())
+        let central = Header {
+            flags: u16_at(bytes, at.saturating_add(8))?,
+            method: u16_at(bytes, at.saturating_add(10))?,
+            crc: u32_at(bytes, at.saturating_add(16))?,
+            packed: field32(bytes, at, 20)?,
+            unpacked: field32(bytes, at, 24)?,
+            name: bytes
+                .get(name_start..name_start.saturating_add(name_len))
+                .ok_or("a truncated central directory")?,
+        };
+        let name = String::from_utf8(central.name.to_vec())
             .map_err(|_| String::from("an entry name that is not UTF-8"))?;
         if !valid_name(&name) {
             return Err(format!(
                 "the entry `{name}` would be unpacked outside its folder"
             ));
         }
+        check_flags(central.flags, &name)?;
+        if field16(bytes, at, 30)? != 0 || field16(bytes, at, 32)? != 0 {
+            return Err(format!(
+                "{name}: its directory entry has an extra field or a comment, which this \
+                 program never writes"
+            ));
+        }
+        if field16(bytes, at, 34)? != 0 {
+            return Err(format!("{name}: on another disk"));
+        }
+        let local = field32(bytes, at, 42)?;
+        if local != next_local {
+            return Err(format!(
+                "{name}: its local header is at byte {local}, but the entry before it ends at \
+                 byte {next_local}: the local entries must follow one another with nothing \
+                 between, around or over them"
+            ));
+        }
         if u32_at(bytes, local)? != 0x0403_4b50 {
             return Err(format!("{name}: no local header where the directory says"));
         }
-        let data_start = local
-            .saturating_add(30)
-            .saturating_add(field16(bytes, local, 26)?)
-            .saturating_add(field16(bytes, local, 28)?);
+        let local_name_len = field16(bytes, local, 26)?;
+        let local_name_start = local.saturating_add(30);
+        let local_header = Header {
+            flags: u16_at(bytes, local.saturating_add(6))?,
+            method: u16_at(bytes, local.saturating_add(8))?,
+            crc: u32_at(bytes, local.saturating_add(14))?,
+            packed: field32(bytes, local, 18)?,
+            unpacked: field32(bytes, local, 22)?,
+            name: bytes
+                .get(local_name_start..local_name_start.saturating_add(local_name_len))
+                .ok_or_else(|| format!("{name}: a truncated local header"))?,
+        };
+        if local_header != central {
+            return Err(format!(
+                "{name}: its local header does not repeat its directory entry (name, method, \
+                 flags, CRC-32 and sizes)"
+            ));
+        }
+        if field16(bytes, local, 28)? != 0 {
+            return Err(format!(
+                "{name}: its local header has an extra field, which this program never writes"
+            ));
+        }
+        let data_start = local_name_start.saturating_add(local_name_len);
+        let data_end = data_start.saturating_add(central.packed);
+        if data_end > directory {
+            return Err(format!("{name}: its data runs into the central directory"));
+        }
         let data = bytes
-            .get(data_start..data_start.saturating_add(packed))
+            .get(data_start..data_end)
             .ok_or_else(|| format!("{name}: truncated"))?;
-        let contents = match method {
+        let contents = match central.method {
             STORED => data.to_vec(),
             DEFLATED => miniz_oxide::inflate::decompress_to_vec_with_limit(data, READ_LIMIT)
                 .map_err(|error| format!("{name}: cannot be inflated ({error:?})"))?,
             other => return Err(format!("{name}: unknown compression method {other}")),
         };
-        if contents.len() != unpacked || crc32(&contents) != crc {
+        if contents.len() != central.unpacked || crc32(&contents) != central.crc {
             return Err(format!("{name}: its size or CRC-32 does not match"));
         }
         if entries.insert(name.clone(), contents).is_some() {
             return Err(format!("{name} is in the archive twice"));
         }
-        at = name_start
-            .saturating_add(name_len)
-            .saturating_add(extra_len)
-            .saturating_add(comment_len);
+        next_local = data_end;
+        at = name_start.saturating_add(name_len);
+    }
+    if next_local != directory {
+        return Err(format!(
+            "bytes {next_local} to {directory}, before the central directory, belong to no entry"
+        ));
+    }
+    if at != end {
+        return Err(String::from(
+            "the central directory holds more than its entries",
+        ));
     }
     Ok(entries)
 }
@@ -275,6 +390,11 @@ pub fn unpack(entries: &Entries, dir: &std::path::Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::arithmetic_side_effects,
+        reason = "test code; a wrong offset fails the test"
+    )]
+
     use super::{Entries, crc32, crc32_update, read, valid_name, write};
     use firecraft_testkit::covers;
 
@@ -310,6 +430,155 @@ mod tests {
         let notice = first.windows(16).position(|w| w == b"FireCraft/NOTICE");
         let program = first.windows(13).position(|w| w == b"FireCraft/fir");
         assert!(notice < program);
+    }
+
+    /// The local and directory offsets of the archive's entries, and the directory's offset.
+    fn layout(archive: &[u8]) -> (Vec<usize>, Vec<usize>, usize) {
+        let end = archive.len() - 22;
+        let count = usize::from(u16::from_le_bytes([archive[end + 10], archive[end + 11]]));
+        let directory = u32::from_le_bytes(archive[end + 16..end + 20].try_into().unwrap());
+        let directory = usize::try_from(directory).unwrap();
+        let (mut locals, mut records) = (Vec::new(), Vec::new());
+        let mut at = directory;
+        for _ in 0..count {
+            records.push(at);
+            let offset = u32::from_le_bytes(archive[at + 42..at + 46].try_into().unwrap());
+            locals.push(usize::try_from(offset).unwrap());
+            let name_len = usize::from(u16::from_le_bytes([archive[at + 28], archive[at + 29]]));
+            at += 46 + name_len;
+        }
+        (locals, records, directory)
+    }
+
+    fn put32(archive: &mut [u8], at: usize, value: usize) {
+        archive[at..at + 4].copy_from_slice(&u32::try_from(value).unwrap().to_le_bytes());
+    }
+
+    /// `archive` with `junk` inserted at byte `at`, and every offset past it moved, so that only
+    /// the inserted bytes are wrong.
+    fn with_inserted(archive: &[u8], at: usize, junk: &[u8]) -> Vec<u8> {
+        let (locals, records, directory) = layout(archive);
+        let mut out = archive[..at].to_vec();
+        out.extend_from_slice(junk);
+        out.extend_from_slice(&archive[at..]);
+        let moved = |offset: usize| {
+            if offset >= at {
+                offset + junk.len()
+            } else {
+                offset
+            }
+        };
+        for (local, record) in locals.iter().zip(&records) {
+            put32(&mut out, moved(*record) + 42, moved(*local));
+        }
+        let end = out.len() - 22;
+        put32(&mut out, end + 16, moved(directory));
+        out
+    }
+
+    #[test]
+    fn the_local_headers_must_repeat_the_directory() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        let (locals, _, _) = layout(&archive);
+        let first = locals[0];
+        // Name, method, flags, CRC-32, packed and unpacked size of the first local header.
+        for (field, at, value) in [
+            ("name", first + 30, b'x'),
+            ("method", first + 8, 9),
+            ("flags", first + 7, 0),
+            ("CRC-32", first + 14, 0x55),
+            ("packed size", first + 18, 0x55),
+            ("unpacked size", first + 22, 0x55),
+        ] {
+            let mut changed = archive.clone();
+            assert_ne!(changed[at], value, "{field}");
+            changed[at] = value;
+            let problem = read(&changed).unwrap_err();
+            assert!(
+                problem.contains("does not repeat its directory entry"),
+                "{field}: {problem}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_byte_before_the_directory_belongs_to_one_entry_in_order() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        let (locals, records, directory) = layout(&archive);
+        // Bytes before the first entry, between two entries, and before the directory.
+        for at in [0, locals[1], directory] {
+            let changed = with_inserted(&archive, at, b"hidden");
+            let problem = read(&changed).unwrap_err();
+            assert!(
+                problem.contains("nothing between") || problem.contains("belong to no entry"),
+                "at {at}: {problem}"
+            );
+        }
+        // Two directory entries for one local entry: the second overlaps the first.
+        let mut overlapping = archive.clone();
+        put32(&mut overlapping, records[1] + 42, locals[0]);
+        assert!(read(&overlapping).unwrap_err().contains("nothing between"));
+        // A local entry the directory leaves out: the archive's last entry, dropped from the
+        // directory alone, is data no entry claims.
+        let mut unlisted = archive[..records[2]].to_vec();
+        unlisted.extend_from_slice(&archive[archive.len() - 22..]);
+        let end = unlisted.len() - 22;
+        unlisted[end + 8] -= 1;
+        unlisted[end + 10] -= 1;
+        put32(&mut unlisted, end + 12, records[2] - directory);
+        assert!(read(&unlisted).unwrap_err().contains("belong to no entry"));
+    }
+
+    #[test]
+    fn data_after_the_end_record_a_comment_or_a_wrong_directory_size_is_refused() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        let mut after = archive.clone();
+        after.extend_from_slice(b"appended");
+        assert!(
+            read(&after)
+                .unwrap_err()
+                .contains("does not end with an end record")
+        );
+        let mut comment = archive.clone();
+        let end = comment.len() - 22;
+        comment[end + 20] = 2;
+        comment.extend_from_slice(b"hi");
+        // With its comment the end record no longer ends the file; without the comment's
+        // bytes it says it has one.
+        assert!(read(&comment).is_err());
+        let mut said = archive.clone();
+        said[end + 20] = 2;
+        assert!(read(&said).unwrap_err().contains("has a comment"));
+        let mut size = archive.clone();
+        size[end + 12] = size[end + 12].wrapping_add(1);
+        assert!(
+            read(&size)
+                .unwrap_err()
+                .contains("does not end where the end record")
+        );
+    }
+
+    #[test]
+    fn encryption_and_data_descriptors_are_refused() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        let (locals, records, _) = layout(&archive);
+        for (flag, found) in [
+            (1_u8, "is encrypted"),
+            (1 << 3, "data descriptor"),
+            (1 << 6, "is encrypted"),
+            (1 << 4, "unknown flags"),
+        ] {
+            let mut changed = archive.clone();
+            // In the directory and in the local header alike, so that they still agree.
+            changed[records[0] + 8] |= flag;
+            changed[locals[0] + 6] |= flag;
+            let problem = read(&changed).unwrap_err();
+            assert!(problem.contains(found), "{flag:#x}: {problem}");
+        }
     }
 
     #[test]

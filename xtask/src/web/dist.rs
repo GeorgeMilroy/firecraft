@@ -76,31 +76,145 @@ const OUTCOME_MARKS: &[&str] = &[
 /// Where the loader keeps why loading failed (at most 200 characters), for the smoke tests'
 /// failure messages; nothing reads it otherwise.
 const LOAD_ERROR_MARK: &str = "data-fc-load-error";
-/// The attributes that make a browser load or navigate to a URL.
-const URL_ATTRIBUTES: &[&str] = &[
-    "href",
-    "src",
-    "srcset",
-    "imagesrcset",
-    "data",
-    "action",
-    "formaction",
-    "poster",
-    "background",
-    "cite",
-    "codebase",
-    "longdesc",
-    "manifest",
-    "ping",
-    "lowsrc",
-    "dynsrc",
-    "archive",
-    "classid",
-    "usemap",
-    "profile",
-    "icon",
-    "xlink:href",
+/// The elements the built page holds and the attributes each may carry: an allow-list, taken from
+/// the page as `cargo xtask wasm` writes it. Any other element or attribute fails [`verify`], so
+/// that nothing the build does not write (an attribute that fetches, pings, navigates, reports or
+/// changes the referrer, an event handler, an inline style) can pass unnoticed. Of these
+/// attributes only `href` names a URL, and it must name a file of the build.
+const ALLOWED_ELEMENTS: &[(&str, &[&str])] = &[
+    // The document; `lang` names its language.
+    ("html", &["lang"]),
+    // The head, written out so that its end is where the page says.
+    ("head", &[]),
+    // The character set (first in the head), the policy (`http-equiv` and `content`), and the
+    // named settings of `META_NAMES`, each with its one `content`.
+    ("meta", &["charset", "http-equiv", "name", "content"]),
+    // The tab's title.
+    ("title", &[]),
+    // The page's one inline style, admitted by its hash.
+    ("style", &[]),
+    // The tab icon (`rel`, `type`, `href`) and the script's preload (`rel`, `href`,
+    // `crossorigin`, `integrity`); each is compared byte for byte with what the build writes.
+    ("link", &["rel", "type", "href", "crossorigin", "integrity"]),
+    // The import map and the loader, inline, each admitted by its hash.
+    ("script", &["type"]),
+    // The body.
+    ("body", &[]),
+    // The status paragraph for assistive technology and the static message the loader shows:
+    // `id` for the code that finds them, `class` for the style, `role` for assistive
+    // technology, `hidden` until the message is shown.
+    ("p", &["id", "class", "role", "hidden"]),
+    // The canvas the app draws on, found by its `id`.
+    ("canvas", &["id"]),
 ];
+
+/// The `meta` elements with a `name`, and the one `content` each may have.
+const META_NAMES: &[(&str, &str)] = &[
+    // The page is laid out at the width of a phone's screen, at its own scale.
+    ("viewport", "width=device-width, initial-scale=1"),
+    // No request of the page sends the page's address.
+    ("referrer", "no-referrer"),
+    // The browser draws its own parts of the page in the light or the dark scheme.
+    ("color-scheme", "light dark"),
+];
+
+/// The one attribute of [`ALLOWED_ELEMENTS`] that names a URL.
+const URL_ATTRIBUTE: &str = "href";
+
+/// Why `element` breaks the allow-list of [`ALLOWED_ELEMENTS`] and [`META_NAMES`], if it does;
+/// one message per attribute, each naming the element and the attribute.
+fn not_allowed(element: &Element) -> Vec<String> {
+    let shown = |attribute: &str, value: &Option<String>| match value {
+        Some(value) => format!("<{} {attribute}=\"{value}\">", element.name),
+        None => format!("<{} {attribute}>", element.name),
+    };
+    let what = |attribute: &str| {
+        if attribute.starts_with("on") {
+            " (an inline event handler)"
+        } else if attribute == "style" {
+            " (an inline style)"
+        } else if attribute == "srcdoc" {
+            " (a document inside the page)"
+        } else {
+            ""
+        }
+    };
+    let Some((_, allowed)) = ALLOWED_ELEMENTS
+        .iter()
+        .find(|(name, _)| *name == element.name)
+    else {
+        let mut problems: Vec<String> = element
+            .attributes
+            .iter()
+            .map(|(attribute, value)| {
+                format!(
+                    "{}{} is not admitted: the page has no <{}> element",
+                    shown(attribute, value),
+                    what(attribute),
+                    element.name
+                )
+            })
+            .collect();
+        if problems.is_empty() {
+            problems.push(format!(
+                "<{}> is not admitted: the page has no such element",
+                element.name
+            ));
+        }
+        return problems;
+    };
+    let mut problems: Vec<String> = element
+        .attributes
+        .iter()
+        .filter(|(attribute, _)| !allowed.contains(&attribute.as_str()))
+        .map(|(attribute, value)| {
+            format!(
+                "{}{} is not admitted: <{}> carries only {allowed:?}",
+                shown(attribute, value),
+                what(attribute),
+                element.name
+            )
+        })
+        .collect();
+    if element.name == "meta" {
+        let mut keys: Vec<&str> = element
+            .attributes
+            .iter()
+            .map(|(attribute, _)| attribute.as_str())
+            .collect();
+        keys.sort_unstable();
+        let fits = match keys.as_slice() {
+            ["charset"] => true,
+            ["content", "http-equiv"] => is_policy(element),
+            ["content", "name"] => {
+                let name = element.get("name").unwrap_or("");
+                let content = element.get("content").unwrap_or("");
+                META_NAMES
+                    .iter()
+                    .any(|(known, value)| known.eq_ignore_ascii_case(name) && *value == content)
+            }
+            _ => false,
+        };
+        if !fits {
+            let written: Vec<String> = element
+                .attributes
+                .iter()
+                .map(|(attribute, value)| match value {
+                    Some(value) => format!(" {attribute}=\"{value}\""),
+                    None => format!(" {attribute}"),
+                })
+                .collect();
+            problems.push(format!(
+                "<meta{}> is not admitted: a meta element is the character set, the policy, or \
+                 one of {:?} with its content",
+                written.concat(),
+                META_NAMES
+            ));
+        }
+    }
+    problems
+}
+
 /// What the script may not hold: a comment naming a source map, which a browser's developer tools
 /// would fetch.
 const SOURCE_MAP_MARK: &str = "sourcemappingurl";
@@ -768,10 +882,11 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
         }
     }
 
-    // SEC-071: no attribute of any element refers to anything but a file of this build, no
-    // inline handler, style attribute or `srcdoc` (the policy refuses the first two; the page
-    // needs none of them), and no character reference in any attribute: the page the build
-    // writes holds none, and so none can make this reading differ from a browser's.
+    // SEC-071: every element and attribute is one the page as built holds (an allow-list), the
+    // one URL attribute names a file of this build, and no attribute holds a character reference:
+    // the page the build writes holds none, and so none can make this reading differ from a
+    // browser's.
+    let first = head.first().map(|element| element.start);
     for element in document.elements() {
         for name in &element.referenced {
             problems.push(format!(
@@ -779,40 +894,47 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
                 element.name
             ));
         }
-        for (attribute, value) in &element.attributes {
-            let value = value.as_deref().unwrap_or("");
-            if attribute.starts_with("on") {
+        problems.extend(not_allowed(element));
+        // A second character set, which a browser may follow by reading the page again in
+        // another encoding: only the first element of the head names one.
+        if Some(element.start) != first {
+            if let Some(value) = element.get("charset") {
                 problems.push(format!(
-                    "<{} {attribute}> is an inline event handler",
+                    "<{} charset=\"{value}\"> names a character set: only the first element \
+                     of the head, <meta charset=\"utf-8\">, does",
                     element.name
                 ));
-            } else if attribute == "style" {
-                problems.push(format!("<{} style> is an inline style", element.name));
-            } else if attribute == "srcdoc" {
+            }
+            if element
+                .get("http-equiv")
+                .is_some_and(|value| value.eq_ignore_ascii_case("content-type"))
+            {
                 problems.push(format!(
-                    "<{} srcdoc> is a document inside the page",
+                    "<{} http-equiv=\"content-type\"> names a character set: only the first \
+                     element of the head, <meta charset=\"utf-8\">, does",
                     element.name
                 ));
-            } else if URL_ATTRIBUTES.contains(&attribute.as_str()) {
-                let local = value
-                    .strip_prefix('/')
-                    .filter(|name| files.contains_key(*name));
-                match local {
-                    None => problems.push(format!(
-                        "<{} {attribute}=\"{value}\"> is not a file of this build: the page \
-                         loads nothing from another origin or outside the build",
+            }
+        }
+        if let Some(value) = element.get(URL_ATTRIBUTE) {
+            let local = value
+                .strip_prefix('/')
+                .filter(|name| files.contains_key(*name));
+            match local {
+                None => problems.push(format!(
+                    "<{} {URL_ATTRIBUTE}=\"{value}\"> is not a file of this build: the page \
+                     loads nothing from another origin or outside the build",
+                    element.name
+                )),
+                // The icon is the page's one image, fetched only by its link.
+                Some(name) if name == icon_name && icon_element != Some(element.start) => {
+                    problems.push(format!(
+                        "<{} {URL_ATTRIBUTE}=\"{value}\"> names the icon: only the icon link \
+                         does",
                         element.name
-                    )),
-                    // The icon is the page's one image, fetched only by its link.
-                    Some(name) if name == icon_name && icon_element != Some(element.start) => {
-                        problems.push(format!(
-                            "<{} {attribute}=\"{value}\"> names the icon: only the icon link \
-                             does",
-                            element.name
-                        ));
-                    }
-                    Some(_) => {}
+                    ));
                 }
+                Some(_) => {}
             }
         }
     }
@@ -1282,6 +1404,130 @@ mod tests {
     }
 
     #[test]
+    fn an_element_or_attribute_the_page_does_not_hold_is_found() {
+        covers!("SEC-071", "SEC-070");
+        // Each with the element and the attribute the message names. Most use an element the
+        // page holds, so that the attributes of an admitted element are held to their list.
+        for (from, to, found) in [
+            (
+                "<body>",
+                "<body><img attributionsrc=\"https://evil.example/x\">",
+                "<img attributionsrc=\"https://evil.example/x\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><a attributionsrc href=\"/index.html\" rel=\"opener\">x</a>",
+                "<a rel=\"opener\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><p rel=\"opener\">x</p>",
+                "<p rel=\"opener\"> is not admitted: <p> carries only",
+            ),
+            (
+                "<title>",
+                "<meta name=\"referrer\" content=\"unsafe-url\">\n<title>",
+                "<meta name=\"referrer\" content=\"unsafe-url\"> is not admitted",
+            ),
+            (
+                "<title>",
+                "<meta name=\"generator\" content=\"x\">\n<title>",
+                "<meta name=\"generator\" content=\"x\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><p ping=\"https://evil.example/p\">x</p>",
+                "<p ping=\"https://evil.example/p\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body background=\"https://evil.example/b.png\">",
+                "<body background=\"https://evil.example/b.png\"> is not admitted",
+            ),
+            (
+                "<canvas id=\"fc-canvas\">",
+                "<canvas id=\"fc-canvas\" poster=\"https://evil.example/p.png\">",
+                "<canvas poster=\"https://evil.example/p.png\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><p srcset=\"https://evil.example/i.png 1x\">x</p>",
+                "<p srcset=",
+            ),
+            (
+                "</head>",
+                "<link rel=\"preload\" as=\"image\" \
+                 imagesrcset=\"https://evil.example/i.png 1x\"></head>",
+                "<link imagesrcset=\"https://evil.example/i.png 1x\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><p formaction=\"https://evil.example/f\">x</p>",
+                "<p formaction=\"https://evil.example/f\"> is not admitted",
+            ),
+            (
+                "<html lang=\"en\">",
+                "<html lang=\"en\" manifest=\"https://evil.example/m\">",
+                "<html manifest=\"https://evil.example/m\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><p style=\"color: red\">x</p>",
+                "<p style=\"color: red\"> (an inline style) is not admitted",
+            ),
+            (
+                "<canvas id=\"fc-canvas\">",
+                "<canvas id=\"fc-canvas\" onclick=\"go()\">",
+                "<canvas onclick=\"go()\"> (an inline event handler) is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><p hidden id=\"x\" data-x=\"1\">x</p>",
+                "<p data-x=\"1\"> is not admitted",
+            ),
+            (
+                "<body>",
+                "<body><button>x</button>",
+                "<button> is not admitted",
+            ),
+        ] {
+            let problems = verify_changed(|page| page.replacen(from, to, 1));
+            assert_found(&problems, found);
+        }
+    }
+
+    #[test]
+    fn a_second_character_set_is_found() {
+        covers!("SEC-070");
+        for (from, to, found) in [
+            (
+                "<body>",
+                "<body><meta charset=\"iso-2022-kr\">",
+                "<meta charset=\"iso-2022-kr\"> names a character set",
+            ),
+            (
+                "<title>",
+                "<meta charset=\"utf-8\">\n<title>",
+                "<meta charset=\"utf-8\"> names a character set",
+            ),
+            (
+                "<title>",
+                "<meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-2022-kr\">\n\
+                 <title>",
+                "<meta http-equiv=\"content-type\"> names a character set",
+            ),
+            (
+                "<body>",
+                "<body><p charset=\"utf-8\">x</p>",
+                "<p charset=\"utf-8\"> names a character set",
+            ),
+        ] {
+            let problems = verify_changed(|page| page.replacen(from, to, 1));
+            assert_found(&problems, found);
+        }
+    }
+
+    #[test]
     fn a_document_in_an_attribute_or_a_style_that_names_a_url_is_found() {
         covers!("SEC-071");
         let problems =
@@ -1391,13 +1637,25 @@ mod tests {
                 verify_changed(|page| page.replace("</head>", &format!("{added}</head>")));
             assert_found(&problems, "it has 2 icon links");
         }
+        // An image element is no element of the page; the icon named by another link is not
+        // the icon link.
         let problems =
             verify_changed(|page| page.replace("<body>", &format!("<body><img src=\"/{icon}\">")));
-        assert_found(&problems, "names the icon: only the icon link does");
+        assert_found(&problems, "the page has no <img> element");
         let problems = verify_changed(|page| {
             page.replace("<body>", "<body><img src=\"data:image/png;base64,AA==\">")
         });
-        assert_found(&problems, "is not a file of this build");
+        assert_found(
+            &problems,
+            "<img src=\"data:image/png;base64,AA==\"> is not admitted",
+        );
+        let problems = verify_changed(|page| {
+            page.replace(
+                "</head>",
+                &format!("<link rel=\"prefetch\" href=\"/{icon}\"></head>"),
+            )
+        });
+        assert_found(&problems, "names the icon: only the icon link does");
         let problems = verify_changed(|page| page.replace(&link, ""));
         assert_found(&problems, "it has 0 icon links");
         // The policy admits images from the origin only, by `'self'`.

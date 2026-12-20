@@ -157,7 +157,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         ["verify", "installer"] => windows::verify_installer(&names()?),
         ["verify", "dmg"] => macos::verify(&names()?),
         ["verify", "mac-app"] => mac_app::verify(&names()?).map(|()| Ran::Passed),
-        ["verify", "web"] => web::verify(&names()?).map(|()| Ran::Passed),
+        ["verify", "web"] => web::verify(&names()?),
         ["verify", "sums"] => sums::verify().map(|()| Ran::Passed),
         ["verify", "digests"] => digests::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "paths"] => verify_paths(),

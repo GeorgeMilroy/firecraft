@@ -11,8 +11,9 @@
 
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
-    Browser, FAILED, Graphics, Kind, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED,
-    STATUS_ID, Server, Setup, UNAVAILABLE_ID, environment, integrity, sha256_hex, texts,
+    Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED,
+    STATUS_ID, Server, Setup, UNAVAILABLE_ID, environment, integrity, lacks, only_file, sha256_hex,
+    texts,
 };
 use serde_json::Value;
 
@@ -67,6 +68,47 @@ fn open_in(setup: &Setup, graphics: Graphics) -> Result<Session, String> {
 
 fn open() -> Result<Session, String> {
     open_with(&Setup::default())
+}
+
+/// The browser's user agent, which says its version.
+fn user_agent(browser: &Browser) -> String {
+    browser
+        .execute("return navigator.userAgent;")
+        .ok()
+        .and_then(|agent| agent.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The names of the build's script and module.
+fn script_and_module() -> Result<(String, String), String> {
+    let environment = environment()?;
+    let names: std::collections::BTreeMap<String, Vec<u8>> = std::fs::read_dir(&environment.dist)
+        .map_err(|problem| format!("cannot read the build: {problem}"))?
+        .filter_map(Result::ok)
+        .map(|entry| (entry.file_name().to_string_lossy().into_owned(), Vec::new()))
+        .collect();
+    Ok((only_file(&names, ".js")?, only_file(&names, "_bg.wasm")?))
+}
+
+/// How often the server answered a request for `path` (query and fragment left out) with 200.
+fn served_ok(server: &Server, path: &str) -> usize {
+    server
+        .served()
+        .iter()
+        .filter(|served| served.status == 200 && served.path.split(['?', '#']).next() == Some(path))
+        .count()
+}
+
+/// Waits up to `timeout` for a violation report that names `text`, and returns every report.
+fn wait_for_report(server: &Server, text: &str, timeout: std::time::Duration) -> Vec<String> {
+    let start = std::time::Instant::now();
+    loop {
+        let reports = server.reports();
+        if reports.iter().any(|report| report.contains(text)) || start.elapsed() > timeout {
+            return reports;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// The page's two messages, as `[hidden or not shown, text]` each: the app's own (the status
@@ -205,6 +247,15 @@ fn the_page_refuses_a_string_at_an_injection_sink() {
     session
         .check_started()
         .unwrap_or_else(|problem| panic!("{problem}"));
+    // Every browser these tests drive has Trusted Types at a supported version (KC-232): one
+    // without them fails here rather than passing a test that proved nothing.
+    let agent = user_agent(&session.browser);
+    if let Some(reason) = lacks(session.kind, Feature::TrustedTypes, &agent) {
+        panic!(
+            "not applicable, so not passed: this browser cannot show the refusal ({reason}); \
+             the smoke tests run supported browsers only"
+        );
+    }
     let outcome = session
         .browser
         .execute(
@@ -221,12 +272,12 @@ fn the_page_refuses_a_string_at_an_injection_sink() {
              return outcome;",
         )
         .unwrap_or_else(|problem| panic!("the probe did not run: {problem}"));
-    if outcome.is_null() {
-        // A browser without Trusted Types ignores both directives (Safari before 26): there is
-        // nothing it could enforce, and the rest of the policy is proven by the other tests.
-        eprintln!("this browser has no Trusted Types; nothing to enforce");
-        return;
-    }
+    assert!(
+        !outcome.is_null(),
+        "{:?} ({agent}) has no `trustedTypes`, though it has Trusted Types from the version \
+         KC-232 names: the page's directives could not be shown to work",
+        session.kind
+    );
     assert_eq!(
         outcome,
         serde_json::json!(["TypeError", "TypeError"]),
@@ -258,23 +309,143 @@ fn the_app_starts_under_a_policy_that_admits_its_script_by_exact_url() {
         "the browser reported violations of the policy that names the script by URL"
     );
     // Through `import()`, which `script-src` governs and Trusted Types do not: the page's policy
-    // refuses a script element's `src` set from a string.
-    let outcome = session
-        .browser
-        .execute_async(
-            "const done = arguments[arguments.length - 1];\
-             setTimeout(() => done('no answer'), 5000);\
-             import('/__/other.js').then(() => done('loaded'), () => done('refused'));",
-        )
-        .unwrap_or_else(|problem| panic!("the probe did not run: {problem}"));
+    // refuses a script element's `src` set from a string. First the control: the same kind of
+    // import, from the same context, of the app's own script, which the policy admits by its
+    // URL. Should `import()` not work from the driver's context at all, this fails, rather than
+    // the refusal below passing for the wrong reason.
+    let (script, _) = script_and_module().unwrap_or_else(|problem| panic!("{problem}"));
+    let import = |path: &str| {
+        session
+            .browser
+            .execute_async(&format!(
+                "const done = arguments[arguments.length - 1];\
+                 setTimeout(() => done('no answer'), 5000);\
+                 import('{path}').then(() => done('loaded'), (error) => done('refused: ' + error));"
+            ))
+            .unwrap_or_else(|problem| panic!("the probe did not run: {problem}"))
+    };
+    let own = import(&format!("/{script}"));
     assert_eq!(
-        outcome, "refused",
-        "another script on the app's origin was not refused"
+        own, "loaded",
+        "the app's own script could not be imported from the probe's context, so a refusal of \
+         another script would prove nothing"
+    );
+    let outcome = import("/__/other.js");
+    assert!(
+        outcome
+            .as_str()
+            .is_some_and(|text| text.starts_with("refused")),
+        "another script on the app's origin was not refused: {outcome}"
+    );
+    // Refused for the right reason: the policy, which reported it under `script-src`, and not a
+    // failed request.
+    let reports = wait_for_report(&session.server, "/__/other.js", SETTLE.saturating_mul(5));
+    let blocked_by_script_src = reports.iter().any(|report| {
+        let report: Value = serde_json::from_str(report).unwrap_or_default();
+        let body = &report["csp-report"];
+        let blocked = body["blocked-uri"].as_str().unwrap_or_default();
+        let directive = body["effective-directive"]
+            .as_str()
+            .or_else(|| body["violated-directive"].as_str())
+            .unwrap_or_default();
+        blocked.ends_with("/__/other.js") && directive.starts_with("script-src")
+    });
+    assert!(
+        blocked_by_script_src,
+        "no violation report names the refused script under `script-src`: {reports:?}"
+    );
+    assert_eq!(
+        served_ok(&session.server, "/__/other.js"),
+        0,
+        "the other script was fetched from the server"
     );
     let marks = session.browser.marks().unwrap_or_default();
     assert!(
         !marks.iter().any(|mark| mark == "data-fc-other"),
         "the other script ran: {marks:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_app_starts_with_every_header_the_archive_sends() {
+    // The headers of the web archive's samples, made by the same code for the server's origin
+    // and sent as written: the policy with `frame-ancestors 'none'`, `X-Frame-Options`,
+    // `Cross-Origin-Opener-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, the caching,
+    // and the module's content type. A report-only copy of each policy reports any violation.
+    covers!(W: "REL-032", "SEC-070");
+    let setup = Setup {
+        hosted: true,
+        ..Setup::default()
+    };
+    let mut session = open_with(&setup).unwrap_or_else(|problem| panic!("{problem}"));
+    session
+        .check_started()
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let (script, module) = script_and_module().unwrap_or_else(|problem| panic!("{problem}"));
+    for path in ["/", &format!("/{script}"), &format!("/{module}")] {
+        assert!(
+            served_ok(&session.server, path) >= 1,
+            "{path} was not served: {:?}",
+            session
+                .server
+                .served()
+                .iter()
+                .map(|served| format!("{} {}", served.path, served.status))
+                .collect::<Vec<_>>()
+        );
+    }
+    assert_eq!(
+        session.server.reports(),
+        Vec::<String>::new(),
+        "the browser reported violations under the headers the archive sends"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_headers_alone_keep_a_page_of_another_origin_from_framing_the_app() {
+    // With the archive's headers (`frame-ancestors 'none'` and `X-Frame-Options: DENY`) the
+    // browser refuses the framed page before it runs anything: the page is answered, but its
+    // script and module are never asked for, so the app's own check (SEC-075), which needs them,
+    // plays no part. `a_page_of_another_origin_cannot_frame_the_app` shows that without these
+    // headers the framed page does load them.
+    covers!(W: "REL-032", "SEC-075");
+    let environment = environment().unwrap_or_else(|problem| panic!("{problem}"));
+    let setup = Setup {
+        hosted: true,
+        ..Setup::default()
+    };
+    let app = Server::build(&environment.dist, &environment.policy, &setup)
+        .unwrap_or_else(|problem| panic!("step `serve the build`: {problem}"));
+    let framer = Server::framer(&app.url())
+        .unwrap_or_else(|problem| panic!("step `serve the framing page`: {problem}"));
+    let mut browser = Browser::start(&environment).unwrap_or_else(|problem| panic!("{problem}"));
+    browser
+        .goto(&framer.url())
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let start = std::time::Instant::now();
+    while served_ok(&app, "/") == 0 && start.elapsed() < START_TIMEOUT {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(
+        served_ok(&app, "/") >= 1,
+        "the framing page never asked for the app's page"
+    );
+    // Time for a framed page that was not refused to ask for its files.
+    std::thread::sleep(SETTLE.saturating_mul(3));
+    let (script, module) = script_and_module().unwrap_or_else(|problem| panic!("{problem}"));
+    let fetched: Vec<String> = app
+        .served()
+        .iter()
+        .filter(|served| served.path != "/" && served.path != "/favicon.ico")
+        .map(|served| format!("{} {}", served.path, served.status))
+        .collect();
+    assert_eq!(
+        fetched,
+        Vec::<String>::new(),
+        "the framed page asked for more than itself (the script is /{script}, the module \
+         /{module}): the browser let it run in the frame"
     );
 }
 
@@ -614,6 +785,12 @@ fn a_page_of_another_origin_cannot_frame_the_app() {
         Value::from(0),
         "the framed page still has a canvas"
     );
+    // Without the host's headers the framed page loads its code: the refusal above is the app's.
+    let (script, _) = script_and_module().unwrap_or_else(|problem| panic!("{problem}"));
+    assert!(
+        served_ok(&app, &format!("/{script}")) >= 1,
+        "the framed page never asked for its script"
+    );
 }
 
 #[test]
@@ -641,8 +818,9 @@ fn the_page_says_that_assistive_technology_cannot_read_the_app() {
 #[test]
 #[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn a_changed_script_is_refused_and_the_page_says_so() {
-    // A script with a line appended is still valid JavaScript, so only
-    // its integrity value (on the preload and in the import map) can stop it.
+    // A script with a line appended is still valid JavaScript, so only its integrity value (on
+    // the preload and in the import map) can stop it. Which of the two did is not told apart
+    // here: `the_import_map_alone_refuses_a_changed_script` takes the preload away.
     covers!(W: "SEC-072");
     let setup = Setup {
         tampered_script: true,
@@ -675,6 +853,85 @@ fn a_changed_script_is_refused_and_the_page_says_so() {
     assert_eq!(
         shown["canvases"], 0,
         "the canvas is still on the page: {shown}"
+    );
+    // The script was served, so it was refused for its bytes, not for being missing.
+    let (script, _) = script_and_module().unwrap_or_else(|problem| panic!("{problem}"));
+    assert!(
+        served_ok(&session.server, &format!("/{script}")) >= 1,
+        "the changed script was never served"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_import_map_alone_refuses_a_changed_script() {
+    // The page served without its modulepreload link, so that the import map's `integrity` is
+    // the only integrity value of the script (KC-231). Nothing inline changes, so the policy's
+    // hashes still match, which the empty list of violation reports shows.
+    covers!(W: "SEC-072");
+    let setup = Setup {
+        tampered_script: true,
+        without_preload: true,
+        ..Setup::default()
+    };
+    let mut session = open_with(&setup).unwrap_or_else(|problem| panic!("{problem}"));
+    let agent = user_agent(&session.browser);
+    if let Some(reason) = lacks(session.kind, Feature::ImportMapIntegrity, &agent) {
+        panic!(
+            "not applicable, so not passed: this browser cannot show the import map's check \
+             ({reason}); the smoke tests run supported browsers only"
+        );
+    }
+    if !session.marks.iter().any(|mark| mark == FAILED) || session.started() {
+        let diagnosis = session.browser.diagnosis();
+        panic!(
+            "the changed script was not refused by the import map alone: the root element has \
+             {:?}\n  {diagnosis}",
+            session.marks
+        );
+    }
+    let preloads = session
+        .browser
+        .execute("return document.querySelectorAll('link[rel=modulepreload]').length;")
+        .unwrap_or_else(|problem| panic!("cannot read the page: {problem}"));
+    assert_eq!(preloads, 0, "the page still has its preload link");
+    let shown = messages(&session.browser)
+        .unwrap_or_else(|problem| panic!("cannot read the page: {problem}"));
+    assert_eq!(
+        shown["unavailable"][0], false,
+        "the page's message stays hidden: {shown}"
+    );
+    let (script, _) = script_and_module().unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+        served_ok(&session.server, &format!("/{script}")),
+        1,
+        "the script was not fetched once, by the import alone"
+    );
+    assert_eq!(
+        session.server.reports(),
+        Vec::<String>::new(),
+        "the page without its preload broke the policy"
+    );
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_page_without_its_preload_starts_with_the_unchanged_script() {
+    // The control of `the_import_map_alone_refuses_a_changed_script`: the same page, with the
+    // script as built, starts, so that the refusal there is the changed bytes' doing.
+    covers!(W: "SEC-072");
+    let setup = Setup {
+        without_preload: true,
+        ..Setup::default()
+    };
+    let mut session = open_with(&setup).unwrap_or_else(|problem| panic!("{problem}"));
+    session
+        .check_started()
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    assert_eq!(
+        session.server.reports(),
+        Vec::<String>::new(),
+        "the page without its preload broke the policy"
     );
 }
 

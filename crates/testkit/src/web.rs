@@ -16,10 +16,13 @@
 //! (KC-207). The policy comes from `cargo xtask wasm`, which reads it from the page with the same
 //! tokenizer that verified it; the server never looks for it in the page itself. The header
 //! carries no `frame-ancestors`, so that the framing test shows the app's own refusal (SEC-075).
-//! A test can also have the build served with an enforced header policy that admits the app's
-//! script and its tab icon by their exact URLs (KC-107), a changed module, or extra files. A
-//! request for anything else, such as the `/favicon.ico` a browser asks for when a page links no
-//! icon, is answered 404 and recorded with the rest (see [`Server::served`]).
+//! A test can also have the build served with the enforced header policy of the web archive's
+//! samples, which admits the app's script and its tab icon by their exact URLs (KC-107); with
+//! every header those samples carry, for each path as they give it ([`crate::hosting`], the code
+//! the samples are written from); with a changed module or script; with the page's preload link
+//! taken out, so that only the import map checks the script; or with extra files. A request for
+//! anything else, such as the `/favicon.ico` a browser asks for when a page links no icon, is
+//! answered 404 and recorded with the rest (see [`Server::served`]).
 //!
 //! The server reads at most [`MAX_REQUEST`] bytes of a request, answers each connection on a
 //! thread of its own up to [`MAX_CONNECTIONS`] at a time (the rest one by one on the accepting
@@ -55,6 +58,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256, Sha384};
+
+use crate::hosting::{self, Origin, Rule};
 
 /// The texts the page shows, as the app writes them, so that a test compares the page with them.
 pub use firecraft_ui::app::page as texts;
@@ -185,9 +190,18 @@ struct Log {
 /// How the server serves the build.
 #[derive(Debug, Clone, Default)]
 pub struct Setup {
-    /// Also send an enforced policy that admits the app's script and its icon by their exact URLs
-    /// and has no `'self'` in `script-src` or `img-src` (KC-107).
+    /// Also send the enforced policy of the archive's samples, made by the same code for the
+    /// server's origin: it admits the app's script and its icon by their exact URLs, has no
+    /// `'self'` in `script-src` or `img-src` (KC-107), and has `frame-ancestors 'none'`. Violations
+    /// of it are reported to the server.
     pub strict_header: bool,
+    /// Send every header the archive's samples give each path, as they give them: the policy
+    /// above (enforced exactly as written there, with a report-only copy that reports to the
+    /// server), the other headers of REL-032, the caching, and the module's content type.
+    pub hosted: bool,
+    /// Serve the page without its modulepreload link, so that only the import map gives the
+    /// script its integrity value. Nothing inline changes, so the policy's hashes still match.
+    pub without_preload: bool,
     /// Serve the module with a custom section appended: still a valid module, with other bytes.
     pub tampered_module: bool,
     /// Serve the script with a line appended: still valid JavaScript, with other bytes.
@@ -199,10 +213,12 @@ pub struct Setup {
 /// What a server answers.
 #[derive(Clone)]
 enum Content {
-    /// The build directory's files, with the policy headers.
+    /// The build directory's files, with the policy headers for every answer, and the header
+    /// rules of the archive's samples.
     Build {
         files: Arc<BTreeMap<String, Vec<u8>>>,
         headers: Vec<(String, String)>,
+        rules: Vec<Rule>,
     },
     /// One page that frames `url`.
     Framer { url: String },
@@ -244,44 +260,98 @@ pub fn tampered_script(script: &[u8]) -> Vec<u8> {
     changed
 }
 
-/// The page's policy with `script-src` admitting the script at `script_url` and `img-src` the
-/// icon at `icon_url`, instead of the whole origin: `'self'` there is replaced by the URL, and
-/// `img-src` must be exactly `img-src 'self'`. Nothing else changes. `header_policy` of xtask
-/// makes the same change, with `frame-ancestors 'none'` added.
-pub fn strict_policy(policy: &str, script_url: &str, icon_url: &str) -> Result<String, String> {
-    let (mut script_named, mut icon_named) = (false, false);
-    let mut directives: Vec<String> = Vec::new();
-    for directive in policy.split(';') {
-        let words: Vec<&str> = directive.split_whitespace().collect();
-        if words.first() == Some(&"script-src") && words.contains(&"'self'") {
-            script_named = true;
-            directives.push(
-                words
-                    .iter()
-                    .map(|word| if *word == "'self'" { script_url } else { word })
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
-        } else if words.first() == Some(&"img-src") {
-            if words != ["img-src", "'self'"] {
-                return Err(format!(
-                    "the policy has `{}`, not `img-src 'self'`: {policy}",
-                    words.join(" ")
-                ));
-            }
-            icon_named = true;
-            directives.push(format!("img-src {icon_url}"));
-        } else {
-            directives.push(words.join(" "));
-        }
+/// `page` without the modulepreload link of `script`, and the line it stands on: the one link
+/// that gives the script its integrity value besides the import map. Fails unless the page holds
+/// that link exactly once, as `cargo xtask wasm` writes it.
+pub fn without_preload(page: &[u8], script: &str) -> Result<Vec<u8>, String> {
+    let page = std::str::from_utf8(page).map_err(|_| String::from("the page is not UTF-8"))?;
+    let start = format!("<link rel=\"modulepreload\" href=\"/{script}\"");
+    let found: Vec<usize> = page.match_indices(&start).map(|(at, _)| at).collect();
+    let [at] = found.as_slice() else {
+        return Err(format!(
+            "the page must hold one modulepreload link for /{script}; it holds {}",
+            found.len()
+        ));
+    };
+    let rest = page.get(*at..).unwrap_or_default();
+    let end = rest
+        .find(">\n")
+        .ok_or("the modulepreload link does not end its line")?
+        .saturating_add(2);
+    let mut changed = page.get(..*at).unwrap_or_default().to_owned();
+    changed.push_str(rest.get(end..).unwrap_or_default());
+    Ok(changed.into_bytes())
+}
+
+/// The headers of an answer to a request for `path` of the build: those the header `rules` give
+/// the path, then `fixed`, which every answer carries; then `Cache-Control: no-store` and the
+/// route's content type, unless the rules gave either. The rules' headers are sent as they are.
+pub fn response_headers(
+    rules: &[Rule],
+    fixed: &[(String, String)],
+    path: &str,
+    content_type: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut headers = hosting::headers_for(rules, path);
+    headers.extend(fixed.iter().cloned());
+    let has = |headers: &[(String, String)], name: &str| {
+        headers
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case(name))
+    };
+    if !has(&headers, "Cache-Control") {
+        headers.push((String::from("Cache-Control"), String::from("no-store")));
     }
-    if !script_named {
-        return Err(format!("the policy has no `script-src 'self'`: {policy}"));
+    if let Some(content_type) = content_type
+        && !has(&headers, "Content-Type")
+    {
+        headers.push((String::from("Content-Type"), content_type.to_owned()));
     }
-    if !icon_named {
-        return Err(format!("the policy has no `img-src 'self'`: {policy}"));
+    headers
+}
+
+/// A browser feature a smoke test relies on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// Trusted Types (KC-232).
+    TrustedTypes,
+    /// The `integrity` key of an import map (KC-231).
+    ImportMapIntegrity,
+}
+
+/// The browser's major version, from its user agent: the number after `Edg/` for Edge,
+/// `Chrome/` for Chrome, `Firefox/` for Firefox.
+pub fn major_version(kind: Kind, user_agent: &str) -> Option<u32> {
+    let marker = match kind {
+        Kind::Chrome => "Chrome/",
+        Kind::Edge => "Edg/",
+        Kind::Firefox => "Firefox/",
+    };
+    let (_, after) = user_agent.split_once(marker)?;
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Why `feature` cannot be shown in a browser of `kind` at `user_agent`, if it cannot: the
+/// browser is older than the first version that has it. Chrome and Edge have both features from
+/// Chromium 127 (Trusted Types from 83), Firefox has import map integrity from 138 and Trusted
+/// Types from 148 (KC-231, KC-232); no browser kind these tests drive lacks either altogether.
+pub fn lacks(kind: Kind, feature: Feature, user_agent: &str) -> Option<String> {
+    let first = match (kind, feature) {
+        (Kind::Chrome | Kind::Edge, Feature::TrustedTypes) => 83,
+        (Kind::Chrome | Kind::Edge, Feature::ImportMapIntegrity) => 127,
+        (Kind::Firefox, Feature::TrustedTypes) => 148,
+        (Kind::Firefox, Feature::ImportMapIntegrity) => 138,
+    };
+    match major_version(kind, user_agent) {
+        Some(version) if version >= first => None,
+        Some(version) => Some(format!(
+            "{kind:?} {version} predates {feature:?}, which {kind:?} has from version {first}"
+        )),
+        None => Some(format!(
+            "the version of {kind:?} cannot be read from its user agent {user_agent:?}"
+        )),
     }
-    Ok(directives.join("; "))
 }
 
 impl Server {
@@ -308,37 +378,54 @@ impl Server {
             *module = tampered(module);
         }
         let script = only_file(&files, ".js")?;
+        let module = only_file(&files, "_bg.wasm")?;
         let icon = only_file(&files, ".png")?;
         if setup.tampered_script
             && let Some(bytes) = files.get_mut(&script)
         {
             *bytes = tampered_script(bytes);
         }
+        if setup.without_preload
+            && let Some(page) = files.get_mut(hosting::PAGE)
+        {
+            *page = without_preload(page, &script)?;
+        }
         files.extend(setup.extra.iter().cloned());
         let report_only = format!("{policy}; report-uri {REPORT_PATH}");
-        let strict = setup.strict_header;
+        let (strict, hosted) = (setup.strict_header, setup.hosted);
         let policy = policy.to_owned();
         Self::start(move |address| {
             let mut headers = vec![(
                 String::from("Content-Security-Policy-Report-Only"),
                 report_only,
             )];
+            let origin = Origin::parse(&format!("http://{address}"))?;
+            let names = hosting::Files {
+                script: &script,
+                module: &module,
+                icon: &icon,
+            };
+            let header_policy = hosting::header_policy(&policy, &origin, &script, &icon)?;
             if strict {
-                let (script_url, icon_url) = (
-                    format!("http://{address}/{script}"),
-                    format!("http://{address}/{icon}"),
-                );
                 headers.push((
                     String::from("Content-Security-Policy"),
-                    format!(
-                        "{}; report-uri {REPORT_PATH}",
-                        strict_policy(&policy, &script_url, &icon_url)?
-                    ),
+                    format!("{header_policy}; report-uri {REPORT_PATH}"),
                 ));
             }
+            let rules = if hosted {
+                // The samples' policy is enforced as written; this copy only reports.
+                headers.push((
+                    String::from("Content-Security-Policy-Report-Only"),
+                    format!("{header_policy}; report-uri {REPORT_PATH}"),
+                ));
+                hosting::rules(&policy, &origin, &names)?
+            } else {
+                Vec::new()
+            };
             Ok(Content::Build {
                 files: Arc::new(files),
                 headers,
+                rules,
             })
         })
     }
@@ -656,18 +743,15 @@ fn answer(stream: TcpStream, content: &Content, log: &Mutex<Log>) {
     let Ok(request) = read_request(&mut reader) else {
         return;
     };
-    let mut headers: Vec<(String, String)> =
-        vec![(String::from("Cache-Control"), String::from("no-store"))];
-    let files = match content {
+    let (files, fixed, rules) = match content {
         Content::Build {
             files,
-            headers: policy,
-        } => {
-            headers.extend(policy.iter().cloned());
-            Some(files.as_ref())
-        }
-        Content::Framer { .. } => None,
+            headers,
+            rules,
+        } => (Some(files.as_ref()), headers.as_slice(), rules.as_slice()),
+        Content::Framer { .. } => (None, [].as_slice(), [].as_slice()),
     };
+    let mut content_type = None;
     let (status, body) = match route(&request.method, &request.path, files) {
         Route::Report => {
             let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
@@ -677,8 +761,11 @@ fn answer(stream: TcpStream, content: &Content, log: &Mutex<Log>) {
             }
             (204, Vec::new())
         }
-        Route::File { name, content_type } => {
-            headers.push((String::from("Content-Type"), String::from(content_type)));
+        Route::File {
+            name,
+            content_type: file_type,
+        } => {
+            content_type = Some(file_type);
             let bytes = files
                 .and_then(|files| files.get(&name))
                 .cloned()
@@ -686,10 +773,7 @@ fn answer(stream: TcpStream, content: &Content, log: &Mutex<Log>) {
             (200, bytes)
         }
         Route::Framer => {
-            headers.push((
-                String::from("Content-Type"),
-                String::from("text/html; charset=utf-8"),
-            ));
+            content_type = Some("text/html; charset=utf-8");
             let url = match content {
                 Content::Framer { url } => url.as_str(),
                 Content::Build { .. } => "",
@@ -703,6 +787,7 @@ fn answer(stream: TcpStream, content: &Content, log: &Mutex<Log>) {
         Route::NotFound => (404, Vec::new()),
         Route::MethodNotAllowed => (405, Vec::new()),
     };
+    let headers = response_headers(rules, fixed, &request.path, content_type);
     let mut head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         match status {
@@ -1438,11 +1523,13 @@ impl Drop for Browser {
 #[cfg(test)]
 mod tests {
     use super::{
-        Graphics, Kind, MAX_ANSWER, MAX_REQUEST, OUTPUT_TAIL, Route, Session, Tail,
-        failure_message, graphics_line, last_lines, read_answer, read_request, request, route,
-        strict_policy, tampered, tampered_script, value_of,
+        Feature, Graphics, Kind, MAX_ANSWER, MAX_REQUEST, OUTPUT_TAIL, Route, Session, Tail,
+        failure_message, graphics_line, lacks, last_lines, major_version, read_answer,
+        read_request, request, response_headers, route, tampered, tampered_script, value_of,
+        without_preload,
     };
     use crate::covers;
+    use crate::hosting::{Files, Origin, rules};
     use std::collections::BTreeMap;
     use std::io::{BufReader, Cursor, Read};
     use std::path::Path;
@@ -1713,26 +1800,109 @@ mod tests {
         assert!(changed.ends_with(b"\n// changed\n"));
     }
 
+    const PAGE_POLICY: &str = "default-src 'none'; script-src 'self' 'sha256-L' \
+                               'wasm-unsafe-eval'; style-src 'sha256-S'; img-src 'self'; \
+                               connect-src 'self' http://localhost:*; \
+                               require-trusted-types-for 'script'; trusted-types 'none'";
+
     #[test]
-    fn admits_the_script_and_the_icon_by_url_in_the_strict_policy() {
-        covers!("SEC-070");
-        let policy = "default-src 'none'; script-src 'self' 'sha256-L' 'wasm-unsafe-eval'; \
-                      style-src 'sha256-S'; img-src 'self'; connect-src 'self' http://localhost:*";
-        let (script, icon) = (
-            "http://127.0.0.1:5/app-1.js",
-            "http://127.0.0.1:5/icon-1.png",
-        );
+    fn sends_each_path_the_headers_of_the_archives_samples_as_they_are() {
+        covers!("REL-032", "SEC-070");
+        let origin = Origin::parse("http://127.0.0.1:5").unwrap();
+        let files = Files {
+            script: "app-1.js",
+            module: "app-1_bg.wasm",
+            icon: "icon-1.png",
+        };
+        let rules = rules(PAGE_POLICY, &origin, &files).unwrap();
+        let fixed = vec![(
+            String::from("Content-Security-Policy-Report-Only"),
+            String::from("x; report-uri /csp-report"),
+        )];
+        let value = |headers: &[(String, String)], name: &str| -> Vec<String> {
+            headers
+                .iter()
+                .filter(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+                .collect()
+        };
+        let page = response_headers(&rules, &fixed, "/", Some("text/html; charset=utf-8"));
+        let policy = value(&page, "Content-Security-Policy");
         assert_eq!(
-            strict_policy(policy, script, icon).unwrap(),
-            "default-src 'none'; script-src http://127.0.0.1:5/app-1.js 'sha256-L' \
-             'wasm-unsafe-eval'; style-src 'sha256-S'; img-src http://127.0.0.1:5/icon-1.png; \
-             connect-src 'self' http://localhost:*"
+            policy,
+            [
+                "default-src 'none'; script-src http://127.0.0.1:5/app-1.js 'sha256-L' \
+                 'wasm-unsafe-eval'; style-src 'sha256-S'; img-src http://127.0.0.1:5/icon-1.png; \
+                 connect-src 'self' http://localhost:*; require-trusted-types-for 'script'; \
+                 trusted-types 'none'; frame-ancestors 'none'"
+            ]
         );
-        assert!(strict_policy("default-src 'none'", script, icon).is_err());
-        let no_image = policy.replace(" img-src 'self';", "");
-        assert!(strict_policy(&no_image, script, icon).is_err());
-        let wider = policy.replace("img-src 'self'", "img-src 'self' data:");
-        assert!(strict_policy(&wider, script, icon).is_err());
+        assert_eq!(value(&page, "X-Frame-Options"), ["DENY"]);
+        assert_eq!(value(&page, "Cross-Origin-Opener-Policy"), ["same-origin"]);
+        assert_eq!(value(&page, "X-Content-Type-Options"), ["nosniff"]);
+        assert_eq!(value(&page, "Referrer-Policy"), ["no-referrer"]);
+        assert_eq!(value(&page, "Cache-Control"), ["no-cache"]);
+        assert_eq!(value(&page, "Content-Type"), ["text/html; charset=utf-8"]);
+        assert_eq!(value(&page, "Content-Security-Policy-Report-Only").len(), 1);
+        let module = response_headers(&rules, &fixed, "/app-1_bg.wasm", Some("x/y"));
+        assert_eq!(value(&module, "Content-Type"), ["application/wasm"]);
+        assert_eq!(
+            value(&module, "Cache-Control"),
+            ["public, max-age=31536000, immutable"]
+        );
+        // Without the rules: no caching, and the route's type.
+        let plain = response_headers(&[], &fixed, "/app-1.js", Some("text/javascript"));
+        assert_eq!(value(&plain, "Cache-Control"), ["no-store"]);
+        assert_eq!(value(&plain, "Content-Type"), ["text/javascript"]);
+        assert!(value(&plain, "Content-Security-Policy").is_empty());
+    }
+
+    #[test]
+    fn takes_out_the_preload_link_and_nothing_else() {
+        covers!("SEC-072");
+        let page = "<head>\n<script type=\"importmap\">{}</script>\n\
+                    <link rel=\"modulepreload\" href=\"/app-1.js\" crossorigin=\"anonymous\" \
+                    integrity=\"sha384-x\">\n<script type=\"module\">import('/app-1.js');</script>\n";
+        let changed =
+            String::from_utf8(without_preload(page.as_bytes(), "app-1.js").unwrap()).unwrap();
+        assert_eq!(
+            changed,
+            "<head>\n<script type=\"importmap\">{}</script>\n\
+             <script type=\"module\">import('/app-1.js');</script>\n"
+        );
+        assert!(without_preload(changed.as_bytes(), "app-1.js").is_err());
+        let twice = format!("{page}{page}");
+        assert!(without_preload(twice.as_bytes(), "app-1.js").is_err());
+    }
+
+    #[test]
+    fn knows_which_browsers_have_trusted_types_and_import_map_integrity() {
+        covers!("SEC-070", "SEC-072");
+        let chrome = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+                      Chrome/150.0.0.0 Safari/537.36";
+        let edge = format!("{chrome} Edg/149.0.1.2");
+        let firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:150.0) Gecko/20100101 Firefox/150.0";
+        assert_eq!(major_version(Kind::Chrome, chrome), Some(150));
+        assert_eq!(major_version(Kind::Edge, &edge), Some(149));
+        assert_eq!(major_version(Kind::Firefox, firefox), Some(150));
+        for (kind, agent) in [
+            (Kind::Chrome, chrome),
+            (Kind::Edge, edge.as_str()),
+            (Kind::Firefox, firefox),
+        ] {
+            for feature in [Feature::TrustedTypes, Feature::ImportMapIntegrity] {
+                assert_eq!(lacks(kind, feature, agent), None, "{kind:?} {feature:?}");
+            }
+        }
+        let old_firefox = firefox.replace("Firefox/150.0", "Firefox/140.0");
+        assert!(lacks(Kind::Firefox, Feature::TrustedTypes, &old_firefox).is_some());
+        assert_eq!(
+            lacks(Kind::Firefox, Feature::ImportMapIntegrity, &old_firefox),
+            None
+        );
+        let old_chrome = chrome.replace("Chrome/150", "Chrome/120");
+        assert!(lacks(Kind::Chrome, Feature::ImportMapIntegrity, &old_chrome).is_some());
+        assert!(lacks(Kind::Edge, Feature::TrustedTypes, "no version").is_some());
     }
 
     #[test]

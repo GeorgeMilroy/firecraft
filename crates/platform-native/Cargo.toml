@@ -29,6 +29,8 @@ firecraft-ports.workspace = true
 # `rustls-platform-verifier` uses in a browser) out of the build graph and out of `cargo deny`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 getrandom.workspace = true
+# The `KvStore` adapter (`src/kv.rs`, ADR-0006).
+redb.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
@@ -60,8 +62,9 @@ apple-native-keyring-store.workspace = true
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`);
-# `standins`: the stand-ins of QA-057 and the proxy recorder of the SEC-028 test.
-firecraft-testkit = { workspace = true, features = ["property", "standins"] }
+# `standins`: the stand-ins of QA-057 and the proxy recorder of the SEC-028 test; `kv`: the
+# conformance suite of the `KvStore` port, which the redb store runs (`tests/store.rs`).
+firecraft-testkit = { workspace = true, features = ["property", "standins", "kv"] }
 http.workspace = true
 rcgen.workspace = true
 # Reads the byte-exact vector of LOC-065, a JSON file of the store crate, in the vault's tests.

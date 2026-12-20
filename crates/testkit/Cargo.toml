@@ -64,6 +64,11 @@ standins = [
 # check the bytes handed to the signer without a real RSA key. Only tests turn it on (ARC-091).
 signer = ["dep:firecraft-model", "dep:firecraft-ports"]
 
+# The conformance suite of the `KvStore` port (ADR-0006, `src/kv.rs`): checks written against the
+# port alone, which the in-memory fake (`tests/kv.rs`), the desktop store and the browser's store
+# each run. Only tests turn it on (ARC-091).
+kv = ["dep:firecraft-model", "dep:firecraft-ports"]
+
 [dependencies]
 firecraft-model = { workspace = true, optional = true }
 firecraft-ports = { workspace = true, optional = true }
@@ -110,6 +115,11 @@ required-features = ["emulators"]
 [[test]]
 name = "web"
 required-features = ["web"]
+
+# The in-memory key-value fake, run through the conformance suite.
+[[test]]
+name = "kv"
+required-features = ["kv"]
 
 # The stand-ins of QA-057, each driven through the routed desktop adapter.
 [[test]]

@@ -420,22 +420,9 @@ fn make_private(file: &File, metadata: &fs::Metadata, mode: u32) -> io::Result<(
 }
 
 /// Creates `dir` and its parents; on Unix with mode `0700`, and narrows an existing `dir` to
-/// `0700` if it grants anyone but the user anything.
+/// `0700` if it grants anyone but the user anything. The store creates its directory the same way.
 fn create_private_dir(dir: &Path) -> io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(dir)?;
-    refuse_link(dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {
-            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
-        }
-    }
-    Ok(())
+    crate::paths::create_private_dir(dir).map(|_| ())
 }
 
 /// On Unix, a file the options create gets mode `0600`.
@@ -553,30 +540,9 @@ impl Drop for RotatingFileSink {
     }
 }
 
-/// The operating systems whose log locations LOC-005 and LOC-050 give.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Os {
-    /// Windows.
-    Windows,
-    /// macOS.
-    MacOs,
-    /// Linux and other Unix systems that follow the XDG base directories.
-    Linux,
-}
-
-impl Os {
-    /// The system this program was built for.
-    #[must_use]
-    pub const fn current() -> Self {
-        if cfg!(windows) {
-            Self::Windows
-        } else if cfg!(target_os = "macos") {
-            Self::MacOs
-        } else {
-            Self::Linux
-        }
-    }
-}
+/// The operating systems whose log locations LOC-005 and LOC-050 give; the store's are the same
+/// (see [`crate::paths`]).
+pub use crate::paths::Os;
 
 /// The log directory of spec 004, section 3, for this system and user.
 ///

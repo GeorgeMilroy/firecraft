@@ -33,6 +33,10 @@ pub mod property;
 #[cfg(feature = "standins")]
 pub mod standins;
 
+/// The conformance suite of the `KvStore` port, behind the `kv` feature.
+#[cfg(feature = "kv")]
+pub mod kv;
+
 /// A recording stand-in for the `Signer` port, behind the `signer` feature.
 #[cfg(feature = "signer")]
 pub mod signer;

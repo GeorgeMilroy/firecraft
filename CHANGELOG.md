@@ -146,6 +146,14 @@ All notable changes to FireCraft are recorded here. The format follows
   service account assertions signed RS256, all with the library that already carries TLS. A
   keychain that does not answer within 30 seconds is reported as unavailable, and a key is never
   created by reading one. Linux follows in M11.
+- The desktop store: one database file in the user's local application data folder, created
+  readable by the user only on macOS and Linux and never opened through a link. Every batch of
+  changes is committed whole and on disk before it is reported done, or not at all; a file cut
+  short or damaged opens at its last whole commit or is refused, and a crash between two batches
+  loses nothing that was reported saved. One copy of FireCraft holds the store at a time; a
+  second is told so, and the hold ends with the process however it ends. Before a migration the
+  store is copied into `premigration/`, and the migration does not start when the copy cannot be
+  written. One set of conformance tests holds every store engine to the same rules.
 
 ### Security
 

@@ -81,6 +81,11 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
 # Desktop task runtime (spec 002 section 3). Features are added per crate.
 tokio = { version = "1.54.2", default-features = false }
+# The desktop key-value store (ADR-0006): one file, transactional, its commits durable when they
+# return (KC-334). Pure Rust, MIT OR Apache-2.0. Pinned exactly because the store's crash safety
+# rests on the documented behaviour of this version (LOC-030). `std` is its file backend and its
+# only default feature; `logging` and `cache_metrics` stay off.
+redb = { version = "=5.0.1", default-features = false, features = ["std"] }
 # The operating system's random generator. The version already in the build graph (`jobserver` uses it
 # while building `aws-lc-sys`), so no second copy is compiled.
 getrandom = { version = "0.4.4", default-features = false }

@@ -9,8 +9,9 @@
 //!
 //! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`],
 //! [`NativeProcess`], the rotating log, [`RotatingFileSink`] in the location [`log_directory`]
-//! gives, and the vault: [`DesktopKeyProtector`] over the keychain (Windows and macOS) and
-//! [`DesktopSigner`]. Beside the ports,
+//! gives, the vault: [`DesktopKeyProtector`] over the keychain (Windows and macOS) and
+//! [`DesktopSigner`], and the store's adapters in the location [`store_directory`] gives:
+//! [`RedbStore`] for `KvStore` and [`FileInstanceLock`] for `InstanceLock`. Beside the ports,
 //! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
@@ -21,9 +22,15 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod instance;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod kv;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod motion;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod paths;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
 /// The test routing and egress record of QA-057: only in a build with the test-only `testkit`
@@ -48,9 +55,15 @@ pub const PLATFORM: PlatformKind = PlatformKind::Desktop;
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::NativeHttpClient;
 #[cfg(not(target_arch = "wasm32"))]
+pub use instance::FileInstanceLock;
+#[cfg(not(target_arch = "wasm32"))]
+pub use kv::RedbStore;
+#[cfg(not(target_arch = "wasm32"))]
 pub use log::{RotatingFileSink, RotationPolicy, log_directory};
 #[cfg(not(target_arch = "wasm32"))]
 pub use motion::SystemMotion;
+#[cfg(not(target_arch = "wasm32"))]
+pub use paths::store_directory_for;
 #[cfg(not(target_arch = "wasm32"))]
 pub use process::NativeProcess;
 #[cfg(not(target_arch = "wasm32"))]
@@ -93,6 +106,23 @@ impl DesktopSystem {
     }
 }
 
+/// The store directory of spec 004, section 3, for this system and user (LOC-005, LOC-006).
+/// Nothing is created: [`RedbStore::open`] and [`FileInstanceLock`] create it when they need it.
+///
+/// # Errors
+///
+/// `Unsupported` with code `store.no_location` when the environment does not say where the
+/// user's folders are.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn store_directory() -> Result<std::path::PathBuf, firecraft_model::Error> {
+    store_directory_for(paths::Os::current(), |name| std::env::var_os(name)).ok_or_else(|| {
+        firecraft_model::Error::new(
+            firecraft_model::Category::Unsupported,
+            firecraft_model::error_code!("store.no_location"),
+        )
+    })
+}
+
 /// What the desktop adapters can do on the system this build runs on (ARC-022).
 #[must_use]
 pub fn capabilities() -> CapabilityReport {
@@ -113,18 +143,17 @@ pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
             | PortKind::Spawner
             | PortKind::LogSink
             | PortKind::Process
-            | PortKind::Signer => Support::Supported,
+            | PortKind::Signer
+            | PortKind::KvStore
+            | PortKind::InstanceLock => Support::Supported,
             // The keychain stores exist for Windows and macOS; Linux's is KC-178, in M11.
             PortKind::KeyProtector => match system {
                 DesktopSystem::Windows | DesktopSystem::MacOs => Support::Supported,
                 DesktopSystem::Linux => not_built,
             },
-            PortKind::KvStore
-            | PortKind::Files
-            | PortKind::FilePicker
-            | PortKind::Opener
-            | PortKind::LocalListener
-            | PortKind::InstanceLock => not_built,
+            PortKind::Files | PortKind::FilePicker | PortKind::Opener | PortKind::LocalListener => {
+                not_built
+            }
         };
         report = report.with(port, None, support);
     }

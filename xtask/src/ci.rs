@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use crate::catalog::Milestone;
 use crate::date::Date;
 use crate::{
-    annotations, e2e, kc, layers, licenses, parity, paths, process, registries, repo, secrets,
-    sources, specs, trace, wasm, web, workflows,
+    annotations, e2e, icon, kc, layers, licenses, parity, paths, process, registries, repo,
+    secrets, sources, specs, trace, wasm, web, workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -140,6 +140,11 @@ const CHECKS: &[Check] = &[
         name: "licenses",
         requirement: "UX-166",
         action: Action::InProcess(|_| passed(licenses::run(false))),
+    },
+    Check {
+        name: "icon",
+        requirement: "PRD-043",
+        action: Action::InProcess(|_| passed(icon::run(false))),
     },
     Check {
         name: "secrets",

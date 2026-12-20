@@ -206,9 +206,62 @@ pub fn policy(hosts: &Hosts, scripts_sha256: &[&str], style_sha256: &str) -> Str
     .join("; ")
 }
 
+/// The policy a host sends as a response header for a page that declares `page_policy`
+/// (REL-032, KC-107): the same policy, with the script admitted by its exact URL instead of
+/// `'self'` (which would admit any script the host serves on the origin, KC-099), and with
+/// `frame-ancestors 'none'`, which only a header can carry (KC-094). Nothing else changes, Trusted
+/// Types included (a page policy without them is refused); no address for violation reports is
+/// added. The web smoke tests serve the build with the same
+/// script-src change (`strict_policy` of the test kit), and the test below holds the two to the
+/// same example.
+pub fn header_policy(page_policy: &str, script_url: &str) -> Result<String, String> {
+    let url_is_plain = script_url.starts_with("https://")
+        && !script_url.contains([' ', ';', ',', '\'', '"'])
+        && script_url.ends_with(".js");
+    if !url_is_plain {
+        return Err(format!(
+            "`{script_url}` is not an https URL of a script that a policy can name"
+        ));
+    }
+    let mut replaced = false;
+    let mut directives: Vec<String> = Vec::new();
+    for directive in page_policy.split(';') {
+        let words: Vec<&str> = directive.split_whitespace().collect();
+        let Some(&name) = words.first() else {
+            continue;
+        };
+        if name == "frame-ancestors" || name.starts_with("report-") {
+            return Err(format!("the page's policy already has `{name}`"));
+        }
+        if name == "script-src" && words.contains(&"'self'") {
+            replaced = true;
+            directives.push(
+                words
+                    .iter()
+                    .map(|word| if *word == "'self'" { script_url } else { word })
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+        } else {
+            directives.push(words.join(" "));
+        }
+    }
+    if !replaced {
+        return Err(String::from("the page's policy has no `script-src 'self'`"));
+    }
+    // The header must not be weaker than the page: Trusted Types stay on.
+    for required in ["require-trusted-types-for 'script'", "trusted-types 'none'"] {
+        if !directives.iter().any(|directive| directive == required) {
+            return Err(format!("the page's policy has no `{required}`"));
+        }
+    }
+    directives.push(String::from("frame-ancestors 'none'"));
+    Ok(directives.join("; "))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Hosts, hosts, policy};
+    use super::{Hosts, header_policy, hosts, policy};
     use firecraft_testkit::covers;
 
     const SOURCE: &str = r#"
@@ -273,5 +326,30 @@ mod tests {
              worker-src 'none'; base-uri 'none'; form-action 'none'; \
              require-trusted-types-for 'script'; trusted-types 'none'"
         );
+    }
+
+    #[test]
+    fn the_header_form_names_the_script_by_url_and_refuses_framing() {
+        covers!("SEC-070", "REL-032");
+        // The example of the test kit's `admits_the_script_by_its_url_in_the_strict_policy`,
+        // with an https URL, gives the same directives, and `frame-ancestors 'none'` after them.
+        let page = "default-src 'none'; script-src 'self' 'sha256-M' 'sha256-L' \
+                    'wasm-unsafe-eval'; style-src 'sha256-S'; connect-src 'self' \
+                    http://localhost:*; require-trusted-types-for 'script'; trusted-types 'none'";
+        assert_eq!(
+            header_policy(page, "https://firecraft.example/app-1.js").unwrap(),
+            "default-src 'none'; script-src https://firecraft.example/app-1.js 'sha256-M' \
+             'sha256-L' 'wasm-unsafe-eval'; style-src 'sha256-S'; connect-src 'self' \
+             http://localhost:*; require-trusted-types-for 'script'; trusted-types 'none'; \
+             frame-ancestors 'none'"
+        );
+        // A page policy without Trusted Types is refused rather than copied weaker.
+        let untyped = page.replace("; trusted-types 'none'", "");
+        assert!(header_policy(&untyped, "https://x.example/a.js").is_err());
+        assert!(header_policy("default-src 'none'", "https://x.example/a.js").is_err());
+        assert!(header_policy(page, "http://x.example/a.js").is_err());
+        assert!(header_policy(page, "https://x.example/a.js; script-src *").is_err());
+        let framed = format!("{page}; frame-ancestors *");
+        assert!(header_policy(&framed, "https://x.example/a.js").is_err());
     }
 }

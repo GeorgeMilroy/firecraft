@@ -25,7 +25,7 @@
 //! share one build.
 
 mod content;
-mod dist;
+pub(crate) mod dist;
 mod html;
 mod policy;
 mod size;
@@ -315,6 +315,41 @@ pub fn verify() -> Result<Ran, String> {
             problems.join("\n  ")
         ))
     }
+}
+
+/// SEC-070 to SEC-072 on the files of `files`, a copy of the build (the web archive's site), and
+/// the page's policy and the script's name, from which the header samples are made.
+pub fn verify_copy(files: &dist::Files) -> Result<(String, String), String> {
+    let problems = dist::verify(files, &hosts()?);
+    if !problems.is_empty() {
+        return Err(format!(
+            "the copy of the web build does not match its files (SEC-070, SEC-071, SEC-072):\n  {}",
+            problems.join("\n  ")
+        ));
+    }
+    module(files)?;
+    let policy = dist::page_policy(files)?;
+    let scripts: Vec<&String> = files.keys().filter(|name| name.ends_with(".js")).collect();
+    match scripts.as_slice() {
+        [script] => Ok((policy, (*script).clone())),
+        _ => Err(format!(
+            "the web build must hold one script; it holds {}",
+            scripts.len()
+        )),
+    }
+}
+
+/// The files of the finished build on disk, verified.
+pub fn finished_files() -> Result<dist::Files, String> {
+    let files = read(&dist_path()?)?;
+    verify_copy(&files)?;
+    Ok(files)
+}
+
+/// The policy a host sends as a header for a page that declares `page_policy`, whose script is
+/// served at `script_url` (REL-032): see [`policy::header_policy`].
+pub fn header_policy(page_policy: &str, script_url: &str) -> Result<String, String> {
+    policy::header_policy(page_policy, script_url)
 }
 
 /// ARC-065 on the module on disk.

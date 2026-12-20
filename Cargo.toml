@@ -132,6 +132,13 @@ base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # Pure Rust, BSD-3-Clause AND MIT. `std` for compressing from and into byte buffers through
 # `std::io`; the other features tune or expose the C interface and are not needed.
 brotli = { version = "9.1.3", default-features = false, features = ["std"] }
+# xtask, for the release artifacts (REL-010): deflates the entries of the zip archives it writes
+# and inflates them again to verify them, and compresses the PNG images of the app icon. Pure Rust,
+# MIT OR Zlib OR Apache-2.0, maintained by the rust-lang project family; already in the build graph
+# (through `png` and `flate2`), so no crate is added to the lock file. Its only dependency,
+# `adler2`, runs nothing at build time, and it has no build script. `with-alloc` (its default)
+# for compressing into and out of a `Vec`; nothing else.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # Test-only, through the test kit's `property` feature: the property tests of ARC-004 (and later
 # QA-061). MIT OR Apache-2.0. Default features are off: `fork` and `timeout` would run each case
 # in a child process (`rusty-fork`, `tempfile`, `wait-timeout`), and `bit-set` serves strategies

@@ -28,12 +28,14 @@ mod ci;
 mod date;
 mod e2e;
 mod evidence;
+mod icon;
 mod junit;
 mod kc;
 mod layers;
 mod licenses;
 mod markdown;
 mod markers;
+mod package;
 mod parity;
 mod paths;
 mod process;
@@ -87,6 +89,10 @@ Commands:
   licenses [--write]
                 Check that crates/ui/assets/rust-libraries.tsv lists every Rust library the
                 shipped apps compile in, with its license (UX-166); --write regenerates it
+  icon [--write]
+                Check that the app icon files in apps/firecraft/assets/icon are what the code in
+                xtask/src/icon.rs renders (PRD-043); --write renders them: PNG at 16 to 1024
+                pixels, the Windows .ico, the macOS .icns and the window icon's raw pixels
   rules         Check the rules about the repository itself (ARC-003, ARC-005, ARC-081, PRD-005,
                 QA-011, QA-042, QA-071, QA-074)
   secrets [--since <revision>]
@@ -137,6 +143,25 @@ Commands:
                 run --locked --package firecraft-testkit --features emulators --profile e2e
                 --run-ignored only`, with any further arguments passed on. Needs cargo-nextest,
                 Java 21 and the pinned Firebase CLI. `ci` runs the same command
+  package <what>
+                Build and check the release artifacts into target/package/out (REL-010):
+                  licenses       the third-party license bundle
+                  windows        the portable zip and the Inno Setup installer (Windows;
+                                 ISCC from FIRECRAFT_ISCC or PATH)
+                  macos          the universal FireCraft.app in a disk image (macOS)
+                  web [--origin https://<host>]
+                                 the web archive from apps/firecraft-web/dist (run `wasm`
+                                 first), with header samples for that origin
+                  sums           SHA256SUMS over every artifact there
+                  verify portable|installer|dmg|web|sums|paths
+                                 unpack, install or mount an artifact and check its files, run
+                                 the self-test from it (SEC-084); check SHA256SUMS; scan every
+                                 artifact for paths of this machine (SEC-089)
+                Programs are built for release with build paths remapped, as `build paths` does
+  release-notes <X.Y.Z|vX.Y.Z|unreleased>
+                Print the release notes: the changelog section of that version, what the
+                unsigned builds make the operating systems say (REL-014), and how to check a
+                download against SHA256SUMS
   help          Show this message";
 
 fn main() -> ExitCode {
@@ -181,6 +206,10 @@ fn main() -> ExitCode {
         ["wasm", "paths"] => paths::run(),
         ["wasm", "smoke", extra @ ..] => web::smoke(extra),
         ["workflows"] => workflows::run().map(|()| Ran::Passed),
+        ["package", rest @ ..] => package::run(rest),
+        ["release-notes", rest @ ..] => package::release_notes(rest).map(|()| Ran::Passed),
+        ["icon"] => icon::run(false).map(|()| Ran::Passed),
+        ["icon", "--write"] => icon::run(true).map(|()| Ran::Passed),
         ["title"] => title::run().map(|()| Ran::Passed),
         ["e2e", extra @ ..] => e2e(extra).map(|()| Ran::Passed),
         ["help" | "--help" | "-h"] => {

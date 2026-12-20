@@ -5267,6 +5267,7 @@ dependencies = [
  "base64",
  "brotli",
  "firecraft-testkit",
+ "miniz_oxide 0.9.1",
  "proc-macro2",
  "saphyr-parser",
  "serde_json",

@@ -128,22 +128,59 @@ pub fn give_back(ctx: &Context, target: Id) {
     ctx.request_repaint();
 }
 
-fn keeps_tab_id(id: Id) -> Id {
-    id.with(ident!("keeps-tab"))
+fn keeps_tab_id() -> Id {
+    Id::unique(ident!("firecraft-keeps-tab"))
 }
 
-/// Marks `id` as a control that keeps Tab for itself: a code field, where Tab indents. Escape
-/// is the way out of such a control (Escape, then Tab), so what gives the focus back after an
-/// Escape leaves it alone.
+/// The controls marked by [`keep_tab`] in the pass `pass` and in the one before it. A mark
+/// lasts no longer: an id drawn as a code field once and later as another control is that
+/// other control then, and the marks of controls no longer drawn are dropped.
+#[derive(Clone, Debug, Default)]
+struct TabKeepers {
+    pass: u64,
+    now: Vec<Id>,
+    before: Vec<Id>,
+}
+
+impl TabKeepers {
+    /// The marks as they stand in the pass `pass`.
+    fn at(mut self, pass: u64) -> Self {
+        if self.pass != pass {
+            self.before = if self.pass.saturating_add(1) == pass {
+                core::mem::take(&mut self.now)
+            } else {
+                Vec::new()
+            };
+            self.now = Vec::new();
+            self.pass = pass;
+        }
+        self
+    }
+}
+
+/// Marks `id`, drawn in this pass, as a control that keeps Tab for itself: a code field, where
+/// Tab indents. Escape is the way out of such a control (Escape, then Tab), so what gives the
+/// focus back after an Escape leaves it alone. Call it in every pass that draws the control; the
+/// mark holds for this pass and the next, since an Escape is read before the control is drawn
+/// again.
 pub fn keep_tab(ctx: &Context, id: Id) {
-    ctx.data_mut(|data| data.insert_temp(keeps_tab_id(id), true));
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|data| {
+        let keepers = data.get_temp_mut_or_default::<TabKeepers>(keeps_tab_id());
+        *keepers = core::mem::take(keepers).at(pass);
+        if !keepers.now.contains(&id) {
+            keepers.now.push(id);
+        }
+    });
 }
 
-/// Whether `id` was marked by [`keep_tab`].
+/// Whether `id` was marked by [`keep_tab`] in this pass or the one before it.
 #[must_use]
 pub fn keeps_tab(ctx: &Context, id: Id) -> bool {
-    ctx.data(|data| data.get_temp::<bool>(keeps_tab_id(id)))
-        .unwrap_or(false)
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|data| data.get_temp::<TabKeepers>(keeps_tab_id()))
+        .map(|keepers| keepers.at(pass))
+        .is_some_and(|keepers| keepers.now.contains(&id) || keepers.before.contains(&id))
 }
 
 /// Paints the focus ring around `rect`, outside it by the ring's offset.

@@ -93,11 +93,16 @@ pub(crate) fn handle_window_keys(ctx: &egui::Context, platform: PlatformKind) {
     }
 }
 
-/// Consumes a press of `shortcut` made with its modifiers and no other, and returns whether
-/// there was one. egui's own matching ignores an extra Shift or Option, and Control held with
-/// Command, so Command-Shift-W would close the window and Ctrl+Shift+I, which opens a browser's
-/// developer tools, would toggle the inspector. Here Command and Control held together on a Mac
-/// are not Command alone.
+/// Consumes every press of `shortcut` made with its modifiers and no other, and returns whether
+/// one of them was a first press. egui's own matching ignores an extra Shift or Option, and
+/// Control held with Command, so Command-Shift-W would close the window and Ctrl+Shift+I, which
+/// opens a browser's developer tools, would toggle the inspector. Here Command and Control held
+/// together on a Mac are not Command alone. The modifiers compared are Ctrl or Command, Shift,
+/// and Alt or Option: egui reports no Windows or Super key outside macOS.
+///
+/// A key held down repeats; the shortcuts toggle and act on the window, so a repeat must not act
+/// again, or a held Command-B would open and close the navigator at the key-repeat rate. A
+/// repeat is still consumed, so that it reaches nothing else in the frame either.
 fn consume_exact(ctx: &egui::Context, shortcut: &KeyboardShortcut) -> bool {
     let wanted = shortcut.modifiers;
     let exact = |pressed: &Modifiers| {
@@ -108,15 +113,21 @@ fn consume_exact(ctx: &egui::Context, shortcut: &KeyboardShortcut) -> bool {
             && (wanted.command || !(pressed.ctrl || pressed.mac_cmd))
     };
     ctx.input_mut(|input| {
-        let before = input.events.len();
-        input.events.retain(|event| {
-            !matches!(
-                event,
-                egui::Event::Key { key, modifiers, pressed: true, .. }
-                    if *key == shortcut.logical_key && exact(modifiers)
-            )
+        let mut first_press = false;
+        input.events.retain(|event| match event {
+            egui::Event::Key {
+                key,
+                modifiers,
+                pressed: true,
+                repeat,
+                ..
+            } if *key == shortcut.logical_key && exact(modifiers) => {
+                first_press |= !*repeat;
+                false
+            }
+            _ => true,
         });
-        input.events.len() != before
+        first_press
     })
 }
 

@@ -133,13 +133,39 @@ impl Rig {
     }
 
     fn mount_built(&self, width: f32, height: f32, app: App) -> Shell {
+        self.mount_framed(width, height, app, |_, _| {})
+    }
+
+    /// Mounts the app as [`Rig::mount_at`] does, at a height of 720, and runs `after` in each
+    /// frame once the app has drawn it, on the app's own `Ui`: what `after` reads of the frame's
+    /// input is what the app left for anything drawn after it, and what it draws is drawn as a
+    /// screen's or an overlay's controls are.
+    pub fn mount_then(
+        &self,
+        width: f32,
+        after: impl FnMut(&mut egui::Ui, &App) + 'static,
+    ) -> Shell {
+        let mut harness = self.mount_framed(width, 720.0, self.app(), after);
+        self.spawner.run_until_stalled();
+        harness.run_ok();
+        harness
+    }
+
+    fn mount_framed(
+        &self,
+        width: f32,
+        height: f32,
+        app: App,
+        mut after: impl FnMut(&mut egui::Ui, &App) + 'static,
+    ) -> Shell {
         // The harness applies the appearance the app will apply itself, so that the two never
         // disagree after the harness has set up its context.
         let mount = Mount::new(width)
             .height(height)
             .appearance(self.preferences.appearance(self.system));
-        let harness = mount.build((app, self.system), |ui, (app, system)| {
+        let harness = mount.build((app, self.system), move |ui, (app, system)| {
             app.frame(ui, *system);
+            after(ui, app);
         });
         self.context.set(harness.ctx.clone()).unwrap();
         harness

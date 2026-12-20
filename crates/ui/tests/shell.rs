@@ -11,8 +11,8 @@
 
 mod common;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use common::{Rig, Shell, activate, click, has, resize, shows};
 use egui::accesskit::Role;
@@ -23,7 +23,8 @@ use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::{focused, press, press_with, tab_through};
 use firecraft_testkit::ui::tree;
-use firecraft_ui::app::{Destination, LayoutClass, Region, Which};
+use firecraft_ui::app::{App, Destination, LayoutClass, Region, Which};
+use firecraft_ui::components::TextArea;
 use firecraft_ui::tokens::{breakpoint, shell};
 
 const REGIONS: [Region; 6] = [
@@ -1066,6 +1067,222 @@ fn the_shell_shortcuts_act_only_with_their_own_modifiers() {
         assert!(region_shown(&harness, Region::Inspector), "{os:?}");
         assert_eq!(harness.state().0.destination(), Destination::Settings);
     }
+}
+
+/// Holds `key` down with `modifiers` for `repeats` frames after the first, as a host reports a
+/// held key: one press, then a repeated press in each frame, then the release. Returns the
+/// window commands of every frame.
+fn hold(
+    harness: &mut Shell,
+    modifiers: Modifiers,
+    key: Key,
+    repeats: usize,
+) -> Vec<ViewportCommand> {
+    let mut sent = Vec::new();
+    for repeat in std::iter::once(false).chain(std::iter::repeat_n(true, repeats)) {
+        harness.input_mut().events.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers,
+        });
+        harness.step();
+        sent.extend(window_commands(harness));
+    }
+    harness.input_mut().events.push(egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: false,
+        repeat: false,
+        modifiers,
+    });
+    harness.step();
+    sent.extend(window_commands(harness));
+    harness.run_ok();
+    sent
+}
+
+#[test]
+fn a_held_shortcut_acts_once_and_its_repeats_reach_nothing_else() {
+    covers!(UI: "UX-002", "UX-007", "UX-121");
+    // The presses of the shortcuts' keys that the app left in a frame's input for whatever is
+    // drawn after it: none, whether first presses or repeats.
+    let left = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&left);
+    let mut harness = Rig::new().mount_then(1280.0, move |ui, _| {
+        let found = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            key: Key::B | Key::I | Key::M | Key::W,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
+        });
+        count.fetch_add(found, Ordering::Relaxed);
+    });
+    // Windows: a held Ctrl+B hides the navigator once, and its repeats show it no more than
+    // they hide it again.
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    assert!(region_shown(&harness, Region::Navigator));
+    let _ = hold(&mut harness, ctrl, Key::B, 7);
+    assert!(
+        !region_shown(&harness, Region::Navigator),
+        "the repeats toggled it back"
+    );
+    let _ = hold(&mut harness, ctrl, Key::I, 7);
+    assert!(
+        region_shown(&harness, Region::Inspector),
+        "the repeats toggled it back"
+    );
+    // A Mac: a held Command-M minimizes the window once.
+    harness.ctx.set_os(OperatingSystem::Mac);
+    let command = Modifiers::MAC_CMD | Modifiers::COMMAND;
+    assert_eq!(
+        hold(&mut harness, command, Key::M, 5),
+        [ViewportCommand::Minimized(true)]
+    );
+    assert_eq!(
+        hold(&mut harness, command, Key::W, 5),
+        [ViewportCommand::Close]
+    );
+    assert_eq!(
+        left.load(Ordering::Relaxed),
+        0,
+        "a shortcut's press reached what is drawn after the app"
+    );
+}
+
+/// Draws `add` at the foot of the workspace, on the shell's layer, as a screen draws its controls:
+/// the shell tells which region holds a control by its layer and where it is. No screen of this
+/// version has a code field, so the tests of the focus rules for one draw it here.
+fn in_the_workspace(ui: &mut egui::Ui, app: &App, add: impl FnOnce(&mut egui::Ui)) {
+    let Some(workspace) = app.region_rect(Region::Workspace) else {
+        return;
+    };
+    let rect = egui::Rect::from_min_size(
+        workspace.left_bottom() + Vec2::new(24.0, -200.0),
+        Vec2::new(320.0, 180.0),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), add);
+}
+
+/// The id of the control a test draws, once drawn.
+type Drawn = Arc<Mutex<Option<egui::Id>>>;
+
+fn drawn(cell: &Drawn) -> egui::Id {
+    cell.lock().unwrap().expect("the control was drawn")
+}
+
+#[test]
+fn escape_in_a_code_field_of_a_region_leaves_it_and_tab_moves_on() {
+    covers!(UI: "UX-121");
+    let field: Drawn = Arc::default();
+    let cell = Arc::clone(&field);
+    let mut text = String::from("select 1");
+    let mut harness = Rig::new().mount_then(1280.0, move |ui, app| {
+        in_the_workspace(ui, app, |ui| {
+            let response = TextArea::code("Query", &mut text).show(ui);
+            *cell.lock().unwrap() = Some(response.id);
+        });
+    });
+    let field = drawn(&field);
+    harness.ctx.memory_mut(|memory| memory.request_focus(field));
+    harness.run_ok();
+    assert_eq!(focused(&harness), Some(field));
+    // Tab indents there; Escape is the way out, and the shell leaves it so.
+    press(&mut harness, Key::Escape);
+    assert_ne!(
+        focused(&harness),
+        Some(field),
+        "Escape gave the focus back to the code field, which then cannot be left"
+    );
+    press(&mut harness, Key::Tab);
+    let next = focused(&harness);
+    assert!(
+        next.is_some() && next != Some(field),
+        "Tab after Escape did not move on"
+    );
+}
+
+#[test]
+fn a_control_outside_the_regions_is_not_the_one_escape_gives_the_focus_back_to() {
+    covers!(UI: "UX-121");
+    // A menu or a dialog: a layer of its own over the regions, which gives the focus back
+    // itself when Escape closes it. This one does nothing on Escape, so what the shell does
+    // shows.
+    let outside: Drawn = Arc::default();
+    let cell = Arc::clone(&outside);
+    let mut harness = Rig::new().mount_then(1280.0, move |ui, _| {
+        let _ = egui::Area::new(egui::Id::unique("test-overlay"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(Pos2::new(600.0, 300.0))
+            .show(ui.ctx(), |ui| {
+                *cell.lock().unwrap() = Some(ui.button("Outside").id);
+            });
+    });
+    // First a control of a region, then the one outside.
+    harness
+        .get_by_role_and_label(Role::Button, "Show inspector")
+        .focus();
+    harness.run_ok();
+    let outside = drawn(&outside);
+    harness
+        .ctx
+        .memory_mut(|memory| memory.request_focus(outside));
+    harness.run_ok();
+    assert_eq!(focused(&harness), Some(outside));
+    press(&mut harness, Key::Escape);
+    assert_ne!(
+        focused(&harness),
+        Some(outside),
+        "the shell took a control outside its regions for its own"
+    );
+}
+
+#[test]
+fn an_id_drawn_as_a_code_field_and_later_as_another_control_loses_the_exception() {
+    covers!(UI: "UX-121");
+    let code = Arc::new(AtomicBool::new(true));
+    let id: Drawn = Arc::default();
+    let (draw_code, cell) = (Arc::clone(&code), Arc::clone(&id));
+    let mut text = String::from("select 1");
+    let mut harness = Rig::new().mount_then(1280.0, move |ui, app| {
+        in_the_workspace(ui, app, |ui| {
+            if draw_code.load(Ordering::Relaxed) {
+                let response = TextArea::code("Query", &mut text).show(ui);
+                *cell.lock().unwrap() = Some(response.id);
+            } else if let Some(id) = *cell.lock().unwrap() {
+                // The same id, now a plain control that takes the focus.
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(120.0, 32.0), egui::Sense::hover());
+                let _ = ui.interact(rect, id, egui::Sense::click());
+            }
+        });
+    });
+    let id = drawn(&id);
+    code.store(false, Ordering::Relaxed);
+    for _ in 0..3 {
+        harness.step();
+    }
+    harness.ctx.memory_mut(|memory| memory.request_focus(id));
+    harness.run_ok();
+    assert_eq!(focused(&harness), Some(id));
+    // An ordinary control of a region: Escape leaves the focus on it (UX-121).
+    press(&mut harness, Key::Escape);
+    assert_eq!(
+        focused(&harness),
+        Some(id),
+        "the control is still treated as the code field it once was"
+    );
 }
 
 #[test]

@@ -52,7 +52,9 @@ All notable changes to FireCraft are recorded here. The format follows
   library it contains, the trademark notice, and what this platform cannot do, with the reason.
 - `cargo xtask licenses`, which keeps the list of bundled Rust libraries current.
 - Property tests showing that no input from a command line, a file, the network or the
-  environment makes the code panic.
+  environment makes the code panic. Each compares the code with a rule restated from the
+  specifications or a standard, each generator is shown to reach every outcome, and
+  `cargo xtask rules` holds every property test to the test kit's configuration.
 - The web smoke tests and the desktop self-test run inside `cargo xtask ci`, before the trace
   reads their reports, and continuous integration reruns the smoke tests in Firefox
   (`cargo xtask wasm smoke --browser`). A check can be "not applicable" on a platform, with its
@@ -62,7 +64,11 @@ All notable changes to FireCraft are recorded here. The format follows
 ### Fixed
 
 - The log file starts a new line after a line that a crash or a full disk left incomplete, so
-  every entry stays one whole line.
+  every entry stays one whole line. The log is used even when its file can be appended to but
+  not read, and the line break it adds counts towards the file's size limit.
+- The system clock rounds a reading before 1970 down to its millisecond instead of towards zero.
+- The parameter schema describes integer map keys as the reader reads them: no leading zero and
+  no `-0`.
 - `firecraft-cli` reads a map key as an integer only when it is written as JSON writes an integer:
   `"01"`, `"-0"` and `"+1"` are refused, as other JSON tools refuse them.
 - The desktop app no longer loses the last lines of its log when it exits, and says in the log
@@ -84,7 +90,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - Independent security reviews of the network code and of the workflows, with their findings
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
 - Log messages, fact names and error codes can be built only from text written in the source
-  code, so a value met at run time cannot reach a log through them. A crash writes a note with
+  code, so a value met at run time cannot reach a log through them; the check that enforces it
+  also reads raw identifiers, macro-filled traits and attributes, and included files. A crash writes a note with
   the version, the platform and a source location, and never the error's message.
 - The CLI writes no log file, limits the size of its parameters, refuses a key given twice and
   escapes control characters, format characters and line separators in text it prints back.

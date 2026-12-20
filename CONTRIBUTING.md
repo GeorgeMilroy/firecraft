@@ -62,16 +62,18 @@ adds `!` after the type and a `BREAKING CHANGE:` footer.
 
 A property test lives in a `properties` module of the crate it tests, compiled only for tests. It
 uses the generator library only through `firecraft_testkit::property` and takes its configuration
-only from `property::config(cases)`: a fixed seed, no stored failure files and a bounded number of
-shrink steps, so the same commit runs the same cases and a failure prints its minimal input
-(QA-074).
+only from `property::config(cases)`: a fixed seed, no stored failure files, and shrinking bounded
+in steps and in time, so the same commit runs the same cases and a failure prints its minimal
+input before the test runner ends the test (QA-074). Start every `proptest!` block with
+`#![proptest_config(config(N))]`; `cargo xtask rules` refuses a block without it, a `TestRunner`
+or a proptest `Config` built anywhere else, and a committed `proptest-regressions` file.
 
 - State a rule that is written independently of the code under test: a reference implementation, a
   list restated from the specification, or the behavior of a trusted library. That the code
   returns is not a rule.
 - Make the generator favor the inputs that matter (delimiters, format characters, edge values, real
   host names and language tags with a twist), and show with a plain test that it reaches every
-  outcome.
+  outcome: draw values with `property::draw(&strategy, count)` and assert a floor for each.
 - Show that the property can fail: break the code it guards, see the minimal input, restore.
 - Fix a defect the property finds and pin it with a named unit test of the minimal input.
 - Choose the number of cases so that all properties together stay under about 20 seconds. For a

@@ -20,6 +20,11 @@ const LIMIT: usize = 10;
 /// the rest.
 const TEXT_LIMIT: usize = 3000;
 
+/// How many annotations the report of one command, or one notice, may take. What the check of
+/// the Mac window observes is longer than one annotation holds, and a job's log cannot be read
+/// without signing in.
+const PARTS: usize = 4;
+
 /// How many diagnostic lines of one command are kept from its start and from its end. A compiler
 /// reports the cause first; a test runner reports its failures last.
 const KEPT_EACH_END: usize = 25;
@@ -138,6 +143,51 @@ fn command(title: &str, text: &str) -> String {
     )
 }
 
+/// `text` in at most [`PARTS`] pieces of whole lines, each within [`TEXT_LIMIT`] where its
+/// lines allow. The last piece takes what is left, and a line longer than the limit stays whole:
+/// [`command`] cuts either.
+fn parts(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut length = 0_usize;
+    for line in text.split_inclusive('\n') {
+        let line_length = line.chars().count();
+        if !current.is_empty()
+            && length.saturating_add(line_length) > TEXT_LIMIT.saturating_add(1)
+            && parts.len().saturating_add(1) < PARTS
+        {
+            parts.push(std::mem::take(&mut current));
+            length = 0;
+        }
+        current.push_str(line);
+        length = length.saturating_add(line_length);
+    }
+    parts.push(current);
+    parts
+        .into_iter()
+        .map(|part| part.trim_end_matches(['\r', '\n']).to_owned())
+        .collect()
+}
+
+/// `title` with each piece of `text` ([`parts`]): the first under the title itself, the others
+/// marked as its continuation.
+fn titled_parts(title: &str, text: &str) -> Vec<(String, String)> {
+    let parts = parts(text);
+    let total = parts.len();
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let title = if index == 0 {
+                title.to_owned()
+            } else {
+                format!("{title} (part {} of {total})", index.saturating_add(1))
+            };
+            (title, part)
+        })
+        .collect()
+}
+
 /// One notice annotation as a workflow command: a record that a passing command makes public,
 /// cut and escaped as an error's is.
 fn notice_command(title: &str, text: &str) -> String {
@@ -154,7 +204,9 @@ pub fn defer_notice(title: &str, text: &str) {
     if in_a_workflow()
         && let Ok(mut notices) = NOTICES.lock()
     {
-        notices.push(notice_command(title, text));
+        for (title, part) in titled_parts(title, text) {
+            notices.push(notice_command(&title, &part));
+        }
     }
 }
 
@@ -177,19 +229,16 @@ pub fn build(failed_checks: &[(String, String)], failed_tests: &[(String, String
 }
 
 /// The annotations for any other command of `cargo xtask` that did not pass: the command with
-/// what it reported, then each failed test, within the same limit. `outcome` is `failed` or
-/// `did not run`.
+/// what it reported, in up to [`PARTS`] annotations when it is long, then each failed test,
+/// within the same limit. `outcome` is `failed` or `did not run`.
 pub fn for_command(
     command_line: &str,
     outcome: &str,
     report: &str,
     failed_tests: &[(String, String)],
 ) -> Vec<String> {
-    let first = (
-        format!("cargo xtask {command_line} {outcome}"),
-        report.to_owned(),
-    );
-    limited(std::iter::once(first).chain(tests(failed_tests)).collect())
+    let report = titled_parts(&format!("cargo xtask {command_line} {outcome}"), report);
+    limited(report.into_iter().chain(tests(failed_tests)).collect())
 }
 
 fn tests(failed: &[(String, String)]) -> impl Iterator<Item = (String, String)> + '_ {
@@ -368,6 +417,52 @@ mod tests {
             super::defer_notice("t", "x");
             assert!(super::take_notices().is_empty());
         }
+    }
+
+    #[test]
+    fn a_long_report_takes_up_to_four_annotations_of_whole_lines() {
+        covers!("QA-093");
+        // 100 lines of 99 characters and a line break: 10,000 characters.
+        let line = format!("{}\n", "x".repeat(99));
+        let report = line.repeat(100);
+        let commands = super::for_command("package verify mac-app", "failed", &report, &[]);
+        assert_eq!(commands.len(), 4);
+        assert!(
+            commands[0].starts_with("::error title=cargo xtask package verify mac-app failed::")
+        );
+        assert!(commands[1].starts_with(
+            "::error title=cargo xtask package verify mac-app failed (part 2 of 4)::"
+        ));
+        // No line is split, none is lost, and no part is cut.
+        let mut lines = 0_usize;
+        for command in &commands {
+            let text = command
+                .split_once("::")
+                .unwrap()
+                .1
+                .split_once("::")
+                .unwrap()
+                .1;
+            assert!(!text.contains("cut; the job log"), "{text}");
+            for line in text.split("%0A") {
+                assert_eq!(line, "x".repeat(99));
+                lines = lines.saturating_add(1);
+            }
+            assert!(text.split("%0A").count() <= 30);
+        }
+        assert_eq!(lines, 100);
+        // A report that is longer still loses its end, with the note.
+        let commands = super::for_command("x", "failed", &line.repeat(200), &[]);
+        assert_eq!(commands.len(), 4);
+        assert!(commands[3].ends_with("%0A… (cut; the job log has the rest)"));
+        assert!(!commands[2].contains("cut; the job log"));
+        // A short report is one annotation, as before, and so is one long line.
+        assert_eq!(super::for_command("x", "failed", "a\nb\n", &[]).len(), 1);
+        assert_eq!(super::titled_parts("t", &"a".repeat(9000)).len(), 1);
+        assert_eq!(
+            super::titled_parts("t", ""),
+            [(String::from("t"), String::new())]
+        );
     }
 
     #[test]

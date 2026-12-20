@@ -69,6 +69,9 @@ All notable changes to FireCraft are recorded here. The format follows
   why a command line was refused. Its self-test passes only when a marker painted by the app is
   read back from the renderer.
 - The web app downloads its WebAssembly module once instead of twice.
+- The web page shows one message when the app cannot run: the app's own reason, or that
+  FireCraft could not load, and no longer both. A browser with neither WebGPU nor WebGL 2 is
+  told that it lacks them.
 
 ### Security
 
@@ -83,11 +86,18 @@ All notable changes to FireCraft are recorded here. The format follows
   escapes control characters, format characters and line separators in text it prints back.
 - The web app refuses to run inside a frame of another origin, and its policy admits scripts only
   from its own origin and connections only to the hosts of the egress allow list and to loopback.
-- The web app's loader checks the integrity of the WebAssembly module as well as of the script,
-  and the page says that FireCraft could not load when a file fails its check. The policy allows
-  no workers and no inline style other than the toolkit's own two, by their hashes.
+- The web app checks the integrity of its script on every fetch, through an import map, and of
+  the WebAssembly module, and the page says that FireCraft could not load when a file fails its
+  check. The policy allows no workers and no inline style other than the toolkit's own two, by
+  their hashes, and requires Trusted Types with no policy, so that no script on the page can
+  make markup or code from a string.
 - `cargo xtask wasm` reads the page as a browser does and refuses a page that a browser could
-  read differently, any reference to another origin, and any file that holds a path, a user name
-  or a host name of the build machine.
+  read differently (a character reference in an attribute, a byte outside ASCII, an encoding
+  declared late, a document in an attribute, a URL in the page's style), any reference to
+  another origin, a source map, an unknown custom section of the WebAssembly module, and any
+  file that holds a path, a user name or a host name of the build machine, however the path's
+  prefix and separators are written.
+- The web app keeps a response when one of its headers is malformed: that header is dropped,
+  and the log records only how many were.
 - The install action of the workflows refuses an archive member that would be unpacked outside
   its directory.

@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- The Info.plist of FireCraft.app (REL-010). `cargo xtask package macos` fills in the two
-     placeholders below: the workspace version, and the minimum macOS version of PRD-062. -->
+     placeholders below: the workspace version, and the minimum macOS version of PRD-062.
+     The executable is named FireCraft, not after its Cargo binary, because the default menu
+     of the window toolkit titles its items with the process name ("About FireCraft",
+     "Quit FireCraft"), and the process takes its name from the executable's file name. -->
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
@@ -9,7 +12,7 @@
 	<key>CFBundleDisplayName</key>
 	<string>FireCraft</string>
 	<key>CFBundleExecutable</key>
-	<string>firecraft</string>
+	<string>FireCraft</string>
 	<key>CFBundleIconFile</key>
 	<string>FireCraft.icns</string>
 	<key>CFBundleIdentifier</key>

@@ -6,8 +6,8 @@
 //! 1. The apps are built for `x86_64-apple-darwin` and `aarch64-apple-darwin` with
 //!    `MACOSX_DEPLOYMENT_TARGET` at the minimum system version, and joined with `lipo`.
 //! 2. `FireCraft.app` is assembled: `Contents/Info.plist` from `packaging/macos/Info.plist`,
-//!    `Contents/MacOS/firecraft` and `firecraft-cli`, `Contents/Resources/FireCraft.icns` and the
-//!    notices.
+//!    `Contents/MacOS/FireCraft` (the desktop app, see [`EXECUTABLE`]) and `firecraft-cli`,
+//!    `Contents/Resources/FireCraft.icns` and the notices.
 //! 3. The CLI, then the bundle, are signed ad hoc (`codesign --force --sign -`). Apple silicon
 //!    runs no code without a signature; an ad hoc one names no developer, so Gatekeeper still
 //!    treats the app as unsigned, and the release notes say so (REL-014).
@@ -16,7 +16,8 @@
 //! `package verify dmg` mounts the image read-only, checks both architectures with `lipo
 //! -archs`, the signature with `codesign --verify --strict`, the files and the notices, runs the
 //! self-test and the CLI from the mounted volume, searches every file for a path of this machine,
-//! and detaches the image whatever happened.
+//! and detaches the image whatever happened. `package verify mac-app` then drives the app's
+//! window, menu bar and shortcuts from the mounted image ([`super::mac_app`]).
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,12 @@ pub const PLIST_TEMPLATE: &str = "packaging/macos/Info.plist";
 pub const ICNS: &str = "apps/firecraft/assets/icon/FireCraft.icns";
 /// The bundle's folder name.
 pub const APP: &str = "FireCraft.app";
+/// The file name of the desktop app inside the bundle (`CFBundleExecutable`). The Cargo binary is
+/// `firecraft`, but a Mac app's process takes its name from this file, and the menu the window
+/// toolkit builds titles its items with that name ("About FireCraft", "Hide FireCraft", "Quit
+/// FireCraft"). Beside it is `firecraft-cli`: the default file system of macOS ignores case, so
+/// no other program in the folder may be named `firecraft` in any case.
+pub const EXECUTABLE: &str = super::PRODUCT;
 
 /// The Info.plist of a version.
 pub fn plist(template: &str, version: &str) -> Result<String, String> {
@@ -85,12 +92,12 @@ pub fn layout(
 /// The programs inside the bundle, by path from the image's folder.
 fn program_paths() -> [String; 2] {
     [
-        format!("{APP}/Contents/MacOS/{DESKTOP_APP}"),
+        format!("{APP}/Contents/MacOS/{EXECUTABLE}"),
         format!("{APP}/Contents/MacOS/{CLI_APP}"),
     ]
 }
 
-fn only_on_macos(what: &str) -> Result<(), String> {
+pub(super) fn only_on_macos(what: &str) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         Ok(())
     } else {
@@ -208,8 +215,8 @@ fn link_applications(_: &Path) -> Result<(), String> {
 }
 
 /// Detaches the mounted image when dropped, so that a failed check does not leave it attached.
-struct Mounted {
-    point: PathBuf,
+pub(super) struct Mounted {
+    pub(super) point: PathBuf,
 }
 
 impl Drop for Mounted {
@@ -225,14 +232,12 @@ impl Drop for Mounted {
     }
 }
 
-/// `package verify dmg`.
-pub fn verify(names: &Names) -> Result<(), String> {
-    only_on_macos("`cargo xtask package verify dmg`")?;
+/// Mounts the disk image of `names` read-only, without showing it in the Finder, at a folder of
+/// `work`. The image is detached when the value returned is dropped, whatever happens after.
+pub(super) fn mount(names: &Names, work: &Path, step: &str) -> Result<Mounted, String> {
     let dmg = repo::path(OUT_DIR)?.join(names.dmg());
-    super::scan_for_paths([(names.dmg(), super::read(&dmg, &names.dmg())?.as_slice())])?;
-    let work = super::fresh_work_dir("dmg-test")?;
     let point = work.join("volume");
-    Tool::new("verify dmg: hdiutil attach", "hdiutil")
+    Tool::new(step, "hdiutil")
         .args([
             "attach",
             "-readonly",
@@ -243,7 +248,16 @@ pub fn verify(names: &Names) -> Result<(), String> {
         .arg(&point)
         .arg(&dmg)
         .run()?;
-    let mounted = Mounted { point };
+    Ok(Mounted { point })
+}
+
+/// `package verify dmg`.
+pub fn verify(names: &Names) -> Result<(), String> {
+    only_on_macos("`cargo xtask package verify dmg`")?;
+    let dmg = repo::path(OUT_DIR)?.join(names.dmg());
+    super::scan_for_paths([(names.dmg(), super::read(&dmg, &names.dmg())?.as_slice())])?;
+    let work = super::fresh_work_dir("dmg-test")?;
+    let mounted = mount(names, &work, "verify dmg: hdiutil attach")?;
     let volume = mounted.point.clone();
     let app = volume.join(APP);
 
@@ -285,7 +299,7 @@ pub fn verify(names: &Names) -> Result<(), String> {
     if !problems.is_empty() {
         return Err(format!("verify dmg: {}", problems.join("; ")));
     }
-    for program in [DESKTOP_APP, CLI_APP] {
+    for program in [EXECUTABLE, CLI_APP] {
         let output = Tool::new("verify dmg: lipo -archs", "lipo")
             .arg("-archs")
             .arg(app.join("Contents").join("MacOS").join(program))
@@ -307,7 +321,7 @@ pub fn verify(names: &Names) -> Result<(), String> {
             .map(|(name, bytes)| (format!("{}: {name}", names.dmg()), bytes.as_slice())),
     )?;
     let macos = app.join("Contents").join("MacOS");
-    Tool::new("verify dmg: self-test", macos.join(DESKTOP_APP))
+    Tool::new("verify dmg: self-test", macos.join(EXECUTABLE))
         .arg("--self-test")
         .current_dir(&work)
         .run()?;
@@ -333,7 +347,9 @@ pub fn verify(names: &Names) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, layout, plist};
+    use super::{
+        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, layout, plist, program_paths,
+    };
     use firecraft_testkit::covers;
     use std::collections::BTreeMap;
 
@@ -359,7 +375,12 @@ mod tests {
             "<string>1.2.3</string>"
         );
         assert_eq!(value("CFBundleVersion"), "<string>1.2.3</string>");
-        assert_eq!(value("CFBundleExecutable"), "<string>firecraft</string>");
+        assert_eq!(value("CFBundleExecutable"), "<string>FireCraft</string>");
+        assert_eq!(
+            value("CFBundleExecutable"),
+            format!("<string>{EXECUTABLE}</string>")
+        );
+        assert_eq!(value("CFBundleName"), "<string>FireCraft</string>");
         assert_eq!(value("CFBundleIconFile"), "<string>FireCraft.icns</string>");
         assert_eq!(value("CFBundlePackageType"), "<string>APPL</string>");
         assert_eq!(value("NSHighResolutionCapable"), "<true/>");
@@ -393,5 +414,22 @@ mod tests {
             ]
         );
         assert!(APP.ends_with(".app"));
+    }
+
+    #[test]
+    fn the_desktop_app_inside_the_bundle_is_named_as_the_product_and_the_cli_beside_it() {
+        covers!("REL-010", "UX-007");
+        assert_eq!(
+            program_paths(),
+            [
+                "FireCraft.app/Contents/MacOS/FireCraft",
+                "FireCraft.app/Contents/MacOS/firecraft-cli",
+            ]
+        );
+        // The file system of a Mac ignores case: no two programs may differ by case alone.
+        let [app, cli] = program_paths().map(|path| path.to_ascii_lowercase());
+        assert_ne!(app, cli);
+        // The Windows artifacts keep the Cargo binary's name.
+        assert_eq!(super::super::DESKTOP_APP, "firecraft");
     }
 }

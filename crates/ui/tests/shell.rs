@@ -1,6 +1,6 @@
 //! Interface tests of the application shell: its regions (UX-001), the side regions' sizes and
-//! states (UX-002), the layout classes (UX-040, UX-041, UX-042), and that it stays idle
-//! (ARC-062).
+//! states (UX-002), the layout classes (UX-040, UX-041, UX-042), that it stays idle (ARC-062),
+//! and the window shortcuts of a Mac app (UX-007).
 
 #![allow(
     clippy::unwrap_used,
@@ -16,8 +16,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{Rig, Shell, activate, click, has, resize, shows};
 use egui::accesskit::Role;
+use egui::os::OperatingSystem;
 use egui::{Key, Modifiers, Pos2, Vec2, ViewportCommand, ViewportId};
 use egui_kittest::kittest::Queryable as _;
+use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::{focused, press, press_with, tab_through};
 use firecraft_testkit::ui::tree;
@@ -765,4 +767,127 @@ fn the_app_menu_used_with_the_pointer_leaves_no_focus_ring_and_from_the_keyboard
     assert!(harness.query_by_role(Role::Menu).is_some());
     press(&mut harness, Key::Escape);
     assert!(has_focus(&harness, Role::Button, "Menu"));
+}
+
+/// The window commands of UX-007 (minimize and close) the app sent in the last frame.
+fn window_commands(harness: &Shell) -> Vec<ViewportCommand> {
+    harness
+        .output()
+        .viewport_output
+        .get(&ViewportId::ROOT)
+        .unwrap()
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                ViewportCommand::Minimized(_) | ViewportCommand::Close
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+/// Presses `key` with `modifiers`, as the host reports it, pressed and released within one
+/// frame, and returns the window commands of that frame and of the few after it. Each step runs
+/// one frame, so that no frame's commands go unread.
+fn window_commands_after(
+    harness: &mut Shell,
+    modifiers: Modifiers,
+    key: Key,
+) -> Vec<ViewportCommand> {
+    for pressed in [true, false] {
+        harness.input_mut().events.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers,
+        });
+    }
+    let mut sent = Vec::new();
+    for _ in 0..4 {
+        harness.step();
+        sent.extend(window_commands(harness));
+    }
+    sent
+}
+
+#[test]
+fn on_a_mac_command_m_minimizes_and_command_w_closes_the_window_once_each() {
+    covers!(UI: "UX-007");
+    let mut harness = Rig::new().mount(1280.0);
+    harness.ctx.set_os(egui::os::OperatingSystem::Mac);
+    // What the host reports for the Command key on a Mac (egui-winit sets both).
+    let command = Modifiers::MAC_CMD | Modifiers::COMMAND;
+    assert_eq!(
+        window_commands_after(&mut harness, command, Key::M),
+        [ViewportCommand::Minimized(true)]
+    );
+    assert_eq!(
+        window_commands_after(&mut harness, command, Key::W),
+        [ViewportCommand::Close]
+    );
+    // The letters alone do nothing.
+    assert_eq!(
+        window_commands_after(&mut harness, Modifiers::NONE, Key::M),
+        []
+    );
+    assert_eq!(
+        window_commands_after(&mut harness, Modifiers::NONE, Key::W),
+        []
+    );
+    // With Settings open and its search field being edited, the keys still work and type
+    // nothing.
+    focus_search(&mut harness, "ab");
+    assert_eq!(
+        window_commands_after(&mut harness, command, Key::M),
+        [ViewportCommand::Minimized(true)]
+    );
+    assert_eq!(
+        window_commands_after(&mut harness, command, Key::W),
+        [ViewportCommand::Close]
+    );
+    assert_eq!(harness.state().0.destination(), Destination::Settings);
+    let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+    assert_eq!(field.value().as_deref(), Some("ab"), "the shortcut typed");
+}
+
+#[test]
+fn the_window_shortcuts_do_nothing_on_windows_or_on_the_web() {
+    covers!(UI: "UX-007");
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let cases = [
+        // Windows: Ctrl+M and Ctrl+W mean nothing for a window there.
+        (PlatformKind::Desktop, OperatingSystem::Windows, ctrl),
+        (PlatformKind::Desktop, OperatingSystem::Nix, ctrl),
+        // The web, on any system: the keys belong to the browser.
+        (
+            PlatformKind::Web,
+            OperatingSystem::Mac,
+            Modifiers::MAC_CMD | Modifiers::COMMAND,
+        ),
+        (PlatformKind::Web, OperatingSystem::Windows, ctrl),
+    ];
+    for (platform, os, modifiers) in cases {
+        let mut rig = Rig::new();
+        rig.platform = platform;
+        let mut harness = rig.mount(1280.0);
+        harness.ctx.set_os(os);
+        for key in [Key::M, Key::W] {
+            assert_eq!(
+                window_commands_after(&mut harness, modifiers, key),
+                [],
+                "{platform:?} on {os:?}: {key:?}"
+            );
+        }
+        click(&mut harness, "Settings");
+        for key in [Key::M, Key::W] {
+            assert_eq!(
+                window_commands_after(&mut harness, modifiers, key),
+                [],
+                "{platform:?} on {os:?}, Settings open: {key:?}"
+            );
+        }
+    }
 }

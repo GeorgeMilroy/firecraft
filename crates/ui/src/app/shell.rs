@@ -19,9 +19,10 @@
 use egui::accesskit::Role;
 use egui::{
     Align, Area, CornerRadius, Id, Key, KeyboardShortcut, LayerId, Layout, Modifiers, Order, Pos2,
-    Rect, RichText, ScrollArea, Stroke, Ui, UiBuilder, Vec2,
+    Rect, RichText, ScrollArea, Stroke, Ui, UiBuilder, Vec2, ViewportCommand,
 };
 use firecraft_i18n::tr;
+use firecraft_ports::PlatformKind;
 
 use super::layout::{LayoutClass, PerClass};
 use super::screens::Screens;
@@ -58,6 +59,39 @@ pub mod shortcuts {
         KeyboardShortcut::new(Modifiers::COMMAND, Key::I);
     /// Opens Settings.
     pub const SETTINGS: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+    /// Minimizes the window: the desktop app on macOS only (UX-007).
+    pub const MINIMIZE_WINDOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::M);
+    /// Closes the window, which ends the app: the desktop app on macOS only (UX-007), while no
+    /// tab claims the key first.
+    pub const CLOSE_WINDOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+}
+
+/// The window shortcuts of a Mac app (UX-007): Command-M minimizes the window and Command-W
+/// closes it, as the items of a Window menu do. The menu bar the desktop host gets from its
+/// toolkit has only the application menu (About, Hide, Hide Others, Show All, Quit), so nothing
+/// else gives these keys their meaning, and a Command key that no menu item claims reaches the
+/// app as an ordinary key press.
+///
+/// Only the desktop app on macOS acts on them. On Windows and Linux Ctrl+M and Ctrl+W mean
+/// nothing for a window (Alt+F4 closes it, and the system handles that), and in a browser they
+/// belong to the browser, whatever system it runs on.
+///
+/// The shortcuts are read after everything else in the frame has had its chance to consume the
+/// key, so that a later owner of `Mod+W` (closing a tab, from M2) claims it first and the window
+/// closes only when nothing did. A text field being edited needs no exception: a key pressed with
+/// Command never types.
+pub(crate) fn handle_window_keys(ctx: &egui::Context, platform: PlatformKind) {
+    if platform != PlatformKind::Desktop || ctx.os() != egui::os::OperatingSystem::Mac {
+        return;
+    }
+    let pressed =
+        |shortcut: &KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(shortcut));
+    if pressed(&shortcuts::MINIMIZE_WINDOW) {
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+    if pressed(&shortcuts::CLOSE_WINDOW) {
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
 }
 
 /// Where the workspace is.

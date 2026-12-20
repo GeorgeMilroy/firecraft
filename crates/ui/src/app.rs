@@ -286,6 +286,8 @@ impl App {
                     });
             });
         let _ = ui.advance_cursor_after_rect(ui.max_rect());
+        // Last, once every screen has had its chance to claim the keys (UX-007).
+        shell::handle_window_keys(&ctx, self.screens.platform);
         let about_opened = core::mem::take(&mut self.screens.about_opened);
         if self.shell.destination == Destination::Settings
             && (before != Destination::Settings || about_opened)

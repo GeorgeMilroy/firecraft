@@ -31,7 +31,8 @@ use firecraft_ports::http::limits;
 
 use crate::json::{self, Limits, Value};
 use crate::received::ReceivedText;
-use crate::request::Request;
+use crate::remedy::ServiceName;
+use crate::request::{ProjectId, ProjectNumber, Request};
 
 /// The limits of an error answer: SEC-061's limit of a probe or listing answer, and a nesting
 /// far above the four levels AIP-193 uses.
@@ -46,6 +47,9 @@ pub const MAX_DETAIL_LEN: usize = 512;
 
 /// The domain of the `ErrorInfo` reasons the register records (KC-182, KC-273, KC-275).
 const GOOGLEAPIS_DOMAIN: &str = "googleapis.com";
+
+/// The host of the page that enables an API (KC-279).
+const CONSOLE_HOST: &str = "console.developers.google.com";
 
 /// What kind of refusal an error answer is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -176,8 +180,10 @@ impl Refusal {
             .or_else(|| (refused && permission.is_some()).then_some(RefusalKind::PermissionMissing))
             .or_else(|| named_status.and_then(kind_of_status))
             .unwrap_or_else(|| kind_of_http_status(status));
+        let service = kept(metadata.and_then(|m| m.get("service")));
+        let consumer = kept(metadata.and_then(|m| m.get("consumer")));
         let enable_link = (kind == RefusalKind::ServiceDisabled)
-            .then(|| help_link(error))
+            .then(|| help_link(error, service.as_ref(), consumer.as_ref()))
             .flatten();
         Self {
             request,
@@ -186,9 +192,8 @@ impl Refusal {
             permission: matches!(kind, RefusalKind::PermissionMissing)
                 .then_some(permission)
                 .flatten(),
-            service: kept(metadata.and_then(|m| m.get("service"))),
-            project: kept(metadata.and_then(|m| m.get("consumer")))
-                .or_else(|| kept(metadata.and_then(|m| m.get("resource")))),
+            service,
+            project: consumer.or_else(|| kept(metadata.and_then(|m| m.get("resource")))),
             enable_link,
         }
     }
@@ -232,8 +237,8 @@ impl Refusal {
         self.project.as_ref()
     }
 
-    /// For a disabled API, the `https` link of the answer's first `google.rpc.Help` that enables
-    /// it (KC-279). Never opened here: the opener's rules judge it.
+    /// For a disabled API, the link of the answer's first `google.rpc.Help`, kept only when it is
+    /// the page KC-279 records (see [`help_link`]). Never opened here: the opener's rules judge it.
     #[must_use]
     pub const fn enable_link(&self) -> Option<&Url> {
         self.enable_link.as_ref()
@@ -316,16 +321,73 @@ fn first_detail<'a>(error: &'a Value, kind: &str) -> Option<&'a Value> {
         })
 }
 
-/// The `url` of the first link of the first `google.rpc.Help`, when it is an `https` URL.
-fn help_link(error: &Value) -> Option<Url> {
+/// The `url` of the first link of the first `google.rpc.Help`, when it is exactly the page that
+/// enables an API as KC-279 records it, so that its scheme, host and path are those of one page
+/// FireCraft knows (SEC-011); anything else is dropped, and the refusal offers the command alone.
+fn help_link(
+    error: &Value,
+    service: Option<&ReceivedText>,
+    consumer: Option<&ReceivedText>,
+) -> Option<Url> {
     let link = first_detail(error, "google.rpc.Help")?
         .get("links")
         .and_then(Value::as_array)?
         .first()?;
     let text = kept(link.get("url"))?;
-    Url::parse(text.as_received())
-        .ok()
-        .filter(|url| url.scheme() == "https")
+    let url = Url::parse(text.as_received()).ok()?;
+    is_enable_page(&url, text.as_received(), service, consumer).then_some(url)
+}
+
+/// Whether `url`, parsed from `received`, is
+/// `https://console.developers.google.com/apis/api/<service>/overview?project=<project>`
+/// (KC-279) and nothing more.
+///
+/// - The text received is the URL as the parser writes it, byte for byte: a link the parser
+///   would change (`..` or `.` in its path, an upper-case letter in its scheme or host, a default
+///   port, an empty query or fragment) is not the page, whatever it would become.
+/// - Scheme `https`, host exactly [`CONSOLE_HOST`], no user, password, port or fragment.
+/// - The path is four segments, the third the service the refusal names; when it names none, a
+///   service name of the form [`ServiceName`] accepts. A segment with an encoded `/` or `%` fails
+///   that form.
+/// - The query is the one parameter `project`, unencoded, whose value is a project ID or number
+///   of the forms [`ProjectId`] and [`ProjectNumber`] accept; when the refusal names its project
+///   (`metadata.consumer`, `projects/<project>`, KC-182), the value is that project. KC-279 writes
+///   the project's ID there; a number is accepted too, since the consumer may name the project by
+///   its number. A consumer of any other form drops the link.
+fn is_enable_page(
+    url: &Url,
+    received: &str,
+    service: Option<&ReceivedText>,
+    consumer: Option<&ReceivedText>,
+) -> bool {
+    let plain = url.as_str() == received
+        && url.scheme() == "https"
+        && url.host_str() == Some(CONSOLE_HOST)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && url.fragment().is_none();
+    let Some(mut segments) = url.path_segments().filter(|_| plain) else {
+        return false;
+    };
+    let (Some("apis"), Some("api"), Some(named), Some("overview"), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return false;
+    };
+    let service_matches = ServiceName::parse(named).is_ok()
+        && service.is_none_or(|service| service.as_received() == named);
+    let Some(project) = url.query().and_then(|query| query.strip_prefix("project=")) else {
+        return false;
+    };
+    let project_shaped = ProjectId::parse(project).is_ok() || ProjectNumber::parse(project).is_ok();
+    let project_matches = consumer
+        .is_none_or(|consumer| consumer.as_received().strip_prefix("projects/") == Some(project));
+    service_matches && project_shaped && project_matches
 }
 
 /// A string member, when it is not empty and within [`MAX_DETAIL_LEN`].

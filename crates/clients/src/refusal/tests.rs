@@ -1,5 +1,6 @@
 use super::{MAX_DETAIL_LEN, Refusal, RefusalKind};
-use crate::request::Request;
+use crate::remedy::{Principal, Remedy, command, remedy};
+use crate::request::{ProjectId, Request};
 use firecraft_model::Category;
 use firecraft_ports::http::limits;
 use firecraft_testkit::covers;
@@ -282,6 +283,208 @@ fn what_the_answer_named_is_kept_apart_and_never_shown() {
     assert_eq!(plain.enable_link(), None);
 }
 
+/// The page KC-279 records for enabling `firestore.googleapis.com` in `demo-project`.
+const ENABLE_PAGE: &str = "https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project";
+
+/// A `SERVICE_DISABLED` answer (KC-182) for `firestore.googleapis.com` and the project
+/// `consumer`, whose `Help` link is `link`.
+fn disabled_with(link: &str, consumer: Option<&str>) -> Refusal {
+    let consumer = consumer.map_or(String::new(), |c| format!(r#""consumer":"{c}","#));
+    let body = format!(
+        r#"{{"error":{{"code":403,"status":"PERMISSION_DENIED","details":[
+        {{"@type":"type.googleapis.com/google.rpc.Help","links":[{{"description":"d","url":"{link}"}}]}},
+        {{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED","domain":"googleapis.com","metadata":{{{consumer}"service":"firestore.googleapis.com"}}}}]}}}}"#
+    );
+    read(403, &body)
+}
+
+#[test]
+fn the_enable_link_is_kept_in_the_form_the_register_records() {
+    covers!("CON-103", "SEC-011");
+    for (link, consumer) in [
+        (ENABLE_PAGE, Some("projects/demo-project")),
+        (ENABLE_PAGE, None),
+        (
+            "https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=123456789012",
+            Some("projects/123456789012"),
+        ),
+    ] {
+        let refusal = disabled_with(link, consumer);
+        assert_eq!(refusal.kind(), RefusalKind::ServiceDisabled);
+        assert_eq!(
+            refusal.enable_link().map(|url| url.as_str()),
+            Some(link),
+            "{link}"
+        );
+    }
+}
+
+#[test]
+fn an_enable_link_of_any_other_form_is_dropped_and_the_command_is_still_offered() {
+    covers!("CON-103", "SEC-011");
+    let page = |rest: &str| format!("https://console.developers.google.com{rest}");
+    let overview = "/apis/api/firestore.googleapis.com/overview";
+    let hostile = [
+        // Another host, and hosts that only contain or end with the console's name.
+        String::from(
+            "https://example.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://evil.console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://xconsole.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://console.developers.google.com.example.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://CONSOLE.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        // Another scheme, a port (the default one included), user information.
+        String::from(
+            "http://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://console.developers.google.com:443/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://console.developers.google.com:8443/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://someone@console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        String::from(
+            "https://someone:pw@console.developers.google.com/apis/api/firestore.googleapis.com/overview?project=demo-project",
+        ),
+        // Another path, and paths that a parser would turn into the right one.
+        page("/apis/library/firestore.googleapis.com?project=demo-project"),
+        page("/apis/api/firestore.googleapis.com?project=demo-project"),
+        page("/apis/api/firestore.googleapis.com/overview/?project=demo-project"),
+        page("/apis/api/firestore.googleapis.com/overview/more?project=demo-project"),
+        page("/x/apis/api/firestore.googleapis.com/overview?project=demo-project"),
+        page("/apis/api/x/../firestore.googleapis.com/overview?project=demo-project"),
+        page("/apis/api/firestore.googleapis.com/./overview?project=demo-project"),
+        page("/apis/api/firestore.googleapis.com%2Foverview?project=demo-project"),
+        page("/apis/api/firestore.googleapis.com%2Fx/overview?project=demo-project"),
+        page("/apis/api//overview?project=demo-project"),
+        // A service that is not the refusal's.
+        page("/apis/api/storage.googleapis.com/overview?project=demo-project"),
+        // A query of any other form.
+        page(overview),
+        page(&format!("{overview}?")),
+        page(&format!("{overview}?project=demo-project&authuser=1")),
+        page(&format!("{overview}?authuser=1&project=demo-project")),
+        page(&format!(
+            "{overview}?project=demo-project&project=demo-project"
+        )),
+        page(&format!("{overview}?project=demo-elsewhere")),
+        page(&format!("{overview}?project=demo%2Dproject")),
+        page(&format!("{overview}?project=")),
+        page(&format!("{overview}?Project=demo-project")),
+        // A fragment.
+        page(&format!("{overview}?project=demo-project#x")),
+        page(&format!("{overview}?project=demo-project#")),
+    ];
+    let project = ProjectId::parse("demo-project").unwrap();
+    let principal = Principal::parse("someone@example.com").unwrap();
+    for link in &hostile {
+        let refusal = disabled_with(link, Some("projects/demo-project"));
+        assert_eq!(refusal.kind(), RefusalKind::ServiceDisabled, "{link}");
+        assert_eq!(refusal.enable_link(), None, "{link}");
+        // The refusal is complete without a link: the command alone is offered.
+        let next = remedy(&refusal);
+        let Remedy::EnableService {
+            service,
+            link: None,
+        } = &next
+        else {
+            panic!("{link}: {next:?}");
+        };
+        assert!(service.is_some());
+        assert_eq!(
+            command(&next, &project, &principal).as_deref(),
+            Some("gcloud services enable firestore.googleapis.com --project=demo-project")
+        );
+    }
+    // The page of another project than the one the refusal names, by ID or by number.
+    for consumer in [
+        "projects/demo-elsewhere",
+        "projects/123456789012",
+        "demo-project",
+    ] {
+        assert_eq!(
+            disabled_with(ENABLE_PAGE, Some(consumer)).enable_link(),
+            None,
+            "{consumer}"
+        );
+    }
+}
+
+/// One part of a link: the part KC-279 records three times in four, else one of `others`, so
+/// that links which differ from the page in one part alone are frequent.
+fn part(good: &'static str, others: Vec<&'static str>) -> BoxedStrategy<&'static str> {
+    prop_oneof![3 => Just(good), 1 => prop::sample::select(others)].boxed()
+}
+
+/// A link of an error answer for the property test below: the page KC-279 records, or the page
+/// with any of its parts replaced by one of the ways of not being it.
+fn any_link() -> impl Strategy<Value = String> {
+    (
+        part(
+            "https://",
+            vec!["http://", "HTTPS://", "https:/", "//", "ftp://"],
+        ),
+        part(
+            "",
+            vec!["someone@", "someone:pw@", "console.developers.google.com@"],
+        ),
+        part(
+            "console.developers.google.com",
+            vec![
+                "Console.developers.google.com",
+                "console.developers.google.com.",
+                "evil.console.developers.google.com",
+                "xconsole.developers.google.com",
+                "console.developers.google.com.example.com",
+                "example.com",
+                "127.0.0.1",
+                "[::1]",
+                "console.developers.google.com\\@example.com",
+            ],
+        ),
+        part("", vec![":443", ":0", ":8443", ":"]),
+        part(
+            "/apis/api/firestore.googleapis.com/overview",
+            vec![
+                "/apis/api/storage.googleapis.com/overview",
+                "/apis/api/firestore.googleapis.com/overview/",
+                "/apis/api/x/../firestore.googleapis.com/overview",
+                "/apis/api/firestore.googleapis.com%2Foverview",
+                "/APIS/api/firestore.googleapis.com/overview",
+                "",
+                "/",
+            ],
+        ),
+        part(
+            "?project=demo-project",
+            vec![
+                "?project=123456789012",
+                "?project=demo-elsewhere",
+                "?project=demo-project&a=b",
+                "?a=b",
+                "",
+                "?",
+            ],
+        ),
+        part("", vec!["#", "#x"]),
+        prop_oneof![3 => Just(String::new()), 1 => "[ -~]{1,3}"],
+    )
+        .prop_map(|(scheme, user, host, port, path, query, fragment, noise)| {
+            format!("{scheme}{user}{host}{port}{path}{query}{fragment}{noise}")
+        })
+}
+
 proptest! {
     #![proptest_config(config(512))]
 
@@ -294,8 +497,40 @@ proptest! {
             "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "OTHER",
         ]),
         permission in "[a-z.]{0,12}synthetic[a-z.]{0,12}",
+        link in any_link(),
+        consumer in prop::sample::select(vec![
+            None, Some("projects/demo-project"), Some("projects/123456789012"),
+        ]),
     ) {
-        covers!(P: "SEC-061", "ARC-004", "ARC-051");
+        covers!(P: "SEC-061", "ARC-004", "ARC-051", "CON-103");
+        // Whatever link a disabled API's answer carries, one that is kept is the console's page
+        // for the refusal's service and project, on no other host and in no other form.
+        let mut quoted = String::new();
+        for c in link.chars() {
+            match c {
+                '"' | '\\' => {
+                    quoted.push('\\');
+                    quoted.push(c);
+                }
+                _ => quoted.push(c),
+            }
+        }
+        if let Some(kept) = disabled_with(&quoted, consumer).enable_link() {
+            prop_assert_eq!(kept.host_str(), Some("console.developers.google.com"));
+            // The project is the one the refusal names, or, when it names none, one of the
+            // well-formed projects the links carry.
+            let projects = consumer.map_or(vec!["demo-project", "123456789012", "demo-elsewhere"], |c| {
+                vec![c.strip_prefix("projects/").unwrap()]
+            });
+            let pages: Vec<String> = projects
+                .iter()
+                .map(|project| format!(
+                    "https://console.developers.google.com/apis/api/firestore.googleapis.com/overview?project={project}"
+                ))
+                .collect();
+            prop_assert!(pages.iter().any(|page| page == kept.as_str()), "{}", kept);
+            prop_assert_eq!(link.as_str(), kept.as_str());
+        }
         // Raw bytes, and a well-formed answer naming a recognisable permission.
         let shaped = answer(status, Some("PERMISSION_DENIED"), reason, "googleapis.com",
             &format!(r#"{{"permission":"{permission}","service":"{permission}"}}"#));

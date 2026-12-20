@@ -31,6 +31,8 @@ pub mod request;
 pub mod revocation;
 pub mod scopes;
 pub mod signin;
+#[cfg(test)]
+mod tests_debug;
 pub mod unsettled;
 
 pub use account::{AccountStanding, HeldGrant, HeldGrantDecision, decide_for_held};

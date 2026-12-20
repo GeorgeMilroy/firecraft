@@ -269,6 +269,65 @@ fn a_subject_is_printable_ascii_without_a_space_and_shows_nowhere() {
     assert!(AuthorizationCode::new(SecretBytes::new(Vec::new())).is_none());
 }
 
+/// A full exchange answer whose `refresh_token` member is `member`, written as JSON (`None`: no
+/// such member).
+fn exchange_with(member: Option<&str>) -> String {
+    let token = quoted(&id_token(&payload("1234567890", "user@example.com")));
+    let mut members = vec![
+        ("access_token", "\"made-up-access\""),
+        ("expires_in", "3599"),
+        ("token_type", "\"Bearer\""),
+        ("id_token", token.as_str()),
+    ];
+    if let Some(member) = member {
+        members.push(("refresh_token", member));
+    }
+    answer(&members)
+}
+
+#[test]
+fn an_answer_without_a_refresh_token_null_or_empty_carries_none() {
+    covers!("CON-131", "CON-135");
+    // An empty string carries no token: the sign-in's own rule for an absent one applies
+    // (a first sign-in is refused, one more scope keeps the stored token).
+    for member in [None, Some("null"), Some(r#""""#)] {
+        let exchanged = read_exchange_answer(200, exchange_with(member).as_bytes()).unwrap();
+        assert!(exchanged.refresh.is_none(), "{member:?}");
+    }
+}
+
+#[test]
+fn a_refresh_token_that_is_present_but_unusable_is_a_malformed_answer() {
+    covers!("CON-131", "CON-135");
+    let longest = format!("\"1//{}\"", "a".repeat(8 * 1024 - 3));
+    let exchanged = read_exchange_answer(200, exchange_with(Some(&longest)).as_bytes()).unwrap();
+    assert_eq!(exchanged.refresh.unwrap().expose().len(), 8 * 1024);
+
+    let too_long = format!("\"1//{}\"", "a".repeat(8 * 1024 - 2));
+    for member in [
+        r#""1//has a space""#,
+        r#""1//caf\u00e9""#,
+        r#""1//tab\there""#,
+        r#""1//made-up\u0000""#,
+        too_long.as_str(),
+        "5",
+        "true",
+        "{}",
+        r#"["1//made-up"]"#,
+    ] {
+        // Not `MissingRefreshToken`, whose message sends the user to their Google Account, and
+        // never a success that keeps the stored token while the new one is dropped.
+        let failure =
+            read_exchange_answer(200, exchange_with(Some(member)).as_bytes()).unwrap_err();
+        assert_eq!(failure, ExchangeFailure::Malformed, "{member}");
+        let error = failure.to_error();
+        let shown = format!("{failure:?} {error} {error:?}");
+        for part in ["1//", "space", "caf", "aaaa"] {
+            assert!(!shown.contains(part), "{shown}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(config(256))]
 
@@ -300,6 +359,32 @@ proptest! {
                     | ExchangeFailure::InvalidSubject
                     | ExchangeFailure::RepeatedMember
             )),
+        }
+    }
+
+    /// Whatever string the answer's `refresh_token` is, the exchange either carries it whole or
+    /// is refused: a non-empty `refresh_token` is never dropped from an answer that is used.
+    #[test]
+    fn a_refresh_token_of_any_text_is_carried_whole_or_refused(
+        text in prop_oneof![
+            firecraft_testkit::property::hostile_text(64),
+            "[!-~]{1,64}",
+            (8180_usize..8200).prop_map(|len| "a".repeat(len)),
+        ],
+    ) {
+        covers!(P: "CON-131", "CON-135");
+        let mut member = Vec::new();
+        crate::json::write_string(&mut member, &text);
+        let member = String::from_utf8(member).unwrap();
+        match read_exchange_answer(200, exchange_with(Some(&member)).as_bytes()) {
+            Ok(exchanged) => match exchanged.refresh {
+                None => prop_assert!(text.is_empty()),
+                Some(refresh) => prop_assert_eq!(refresh.expose(), text.as_bytes()),
+            },
+            Err(failure) => {
+                prop_assert!(!text.is_empty());
+                prop_assert_eq!(failure, ExchangeFailure::Malformed);
+            }
         }
     }
 }

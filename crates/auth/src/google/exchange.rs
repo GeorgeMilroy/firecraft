@@ -85,6 +85,33 @@ impl fmt::Debug for RefreshToken {
     }
 }
 
+/// What an answer of the token endpoint says about a refresh token (CON-131, CON-135).
+pub(super) enum RefreshMember {
+    /// The answer carries none: no `refresh_token` member, `null`, or the empty string, which
+    /// holds no token and so drops nothing Google sent.
+    Absent,
+    /// A refresh token of the shape [`RefreshToken::from_secret`] takes.
+    Usable(RefreshToken),
+    /// A member that is there and not empty but is no usable token: not a string, or text that
+    /// [`RefreshToken::from_secret`] refuses. The answer must not be used, since using it would
+    /// drop the token Google sent. What it held is erased and never described.
+    Unusable,
+}
+
+/// Takes the `refresh_token` member out of `answer` and says which of the three it is.
+pub(super) fn take_refresh_token(answer: &mut json::Node) -> RefreshMember {
+    let Some(member) = answer.take_member("refresh_token") else {
+        return RefreshMember::Absent;
+    };
+    match member.value {
+        json::Value::Null => RefreshMember::Absent,
+        json::Value::String(text) if text.bytes().is_empty() => RefreshMember::Absent,
+        json::Value::String(text) => RefreshToken::from_secret(text.into_secret())
+            .map_or(RefreshMember::Unusable, RefreshMember::Usable),
+        _ => RefreshMember::Unusable,
+    }
+}
+
 /// The `sub` of the ID token: Google's stable identifier of the account, 1 to 255 printable ASCII
 /// characters without a space (CON-131, KC-375). It recognises the account and nothing else: it
 /// can be compared, stored with the credential and given back as `login_hint` (CON-080).
@@ -194,8 +221,8 @@ pub enum ExchangeFailure {
     InvalidSubject,
     /// An object in the answer, or in the ID token's payload, named a member twice (SEC-061).
     RepeatedMember,
-    /// A 200 answer that is not JSON, is larger than 64 KiB or deeper than 16, or lacks a usable
-    /// access token or lifetime.
+    /// A 200 answer that is not JSON, is larger than 64 KiB or deeper than 16, lacks a usable
+    /// access token or lifetime, or carries a refresh token that is not empty and not usable.
     Malformed,
     /// The token endpoint refused the code with an OAuth error, such as `invalid_grant` for a
     /// code that was used or a verifier that does not match (KC-368). The code is cleaned for
@@ -356,7 +383,8 @@ fn refusal(status: u16, body: &[u8]) -> ExchangeFailure {
 /// The checks, in order: the status; the answer is a JSON object within 64 KiB and a depth of 16,
 /// with no member named twice; `token_type` is `Bearer`; a usable access token and lifetime; an
 /// ID token whose payload, within the same limit and with no member named twice, names a valid
-/// `sub`. Unknown members are ignored (KC-366). The refresh token is read when it is there.
+/// `sub`. Unknown members are ignored (KC-366). The refresh token is read when it is there; one
+/// that is there, not empty and not usable makes the answer malformed.
 ///
 /// # Errors
 ///
@@ -387,11 +415,14 @@ pub fn read_exchange_answer(status: u16, body: &[u8]) -> Result<Exchanged, Excha
         .and_then(json::Node::as_text)
         .ok_or(ExchangeFailure::MissingIdToken)
         .and_then(|id_token| read_id_token(id_token.bytes()))?;
-    let refresh = answer
-        .take_member("refresh_token")
-        .and_then(json::Node::into_text)
-        .map(json::Text::into_secret)
-        .and_then(RefreshToken::from_secret);
+    // A refresh token that is there but unusable is not an absent one: reading it as absent
+    // would refuse a first sign-in with the wrong remedy, or keep the stored token while the new
+    // one is dropped (CON-131, CON-135).
+    let refresh = match take_refresh_token(&mut answer) {
+        RefreshMember::Absent => None,
+        RefreshMember::Usable(token) => Some(token),
+        RefreshMember::Unusable => return Err(ExchangeFailure::Malformed),
+    };
     let granted = GrantedScopes::from_answer(
         answer
             .member("scope")

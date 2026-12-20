@@ -29,7 +29,9 @@ pub const ELLIPSIS: char = '\u{2026}';
 
 /// A value from outside FireCraft, cleaned for showing (SEC-128).
 ///
-/// It holds no secret: it is what a user may see. Its `Debug` form shows the cleaned value.
+/// It holds no secret, but it may name an account or a project, which a log must not (SEC-041):
+/// its `Debug` form shows its length only, and [`OutsideText::shown`] and
+/// [`OutsideText::details`] are the only ways to the text.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct OutsideText {
     shown: String,
@@ -76,9 +78,11 @@ impl OutsideText {
     }
 }
 
+/// Shows the length only, counted in characters of the whole cleaned value. Cleaning replaces
+/// each character by exactly one mark, so this is also the length of what was received.
 impl fmt::Debug for OutsideText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("OutsideText").field(&self.full).finish()
+        write!(f, "OutsideText(<{} characters>)", self.full.chars().count())
     }
 }
 
@@ -121,6 +125,28 @@ mod tests {
         let plain = OutsideText::clean("Démo – プロジェクト user@example.com");
         assert_eq!(plain.shown(), "Démo – プロジェクト user@example.com");
         assert!(!plain.was_cut());
+    }
+
+    #[test]
+    fn debug_shows_no_character_of_the_value_only_its_length() {
+        covers!("SEC-041", "SEC-128");
+        let raw = "held.person@example.com\u{202E}";
+        let text = OutsideText::clean(raw);
+        let shown = format!("{text:?} {text:#?}");
+        for part in [
+            "held",
+            "person",
+            "@",
+            "example",
+            MARK.encode_utf8(&mut [0; 4]),
+        ] {
+            assert!(!shown.contains(part), "{shown}");
+        }
+        // The length counts characters: each replaced character became exactly one mark.
+        assert_eq!(format!("{text:?}"), "OutsideText(<24 characters>)");
+        assert_eq!(text.details().chars().count(), raw.chars().count());
+        // The text is reached only through the two accessors.
+        assert_eq!(text.shown(), format!("held.person@example.com{MARK}"));
     }
 
     #[test]

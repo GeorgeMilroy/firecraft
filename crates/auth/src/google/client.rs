@@ -227,7 +227,7 @@ impl OAuthClient {
 impl fmt::Debug for OAuthClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OAuthClient")
-            .field("name", &self.name)
+            .field("name", &"<name>")
             .field("id", &self.id)
             .field("secret", &self.secret)
             .finish()

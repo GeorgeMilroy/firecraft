@@ -199,7 +199,9 @@ fn the_chooser_shows_the_start_of_the_id_and_nothing_shows_the_secret() {
     let shown = format!("{client:?} {client:#?}");
     assert!(!shown.contains(SECRET), "{shown}");
     assert!(!shown.contains("123456789012"), "{shown}");
-    assert!(shown.contains("Mine"), "{shown}");
+    // The name the user typed is reached through its accessor, never through `Debug`.
+    assert!(!shown.contains("Mine"), "{shown}");
+    assert_eq!(client.name(), "Mine");
 }
 
 proptest! {

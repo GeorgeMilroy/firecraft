@@ -121,6 +121,68 @@ fn googles_refusals_are_told_apart_by_their_documented_fields_only() {
     assert_eq!(code.shown(), "invalid_dpop_proof");
 }
 
+/// A renewal answer of Google's shape whose `refresh_token` member is `member`, written as JSON
+/// (`None`: no such member).
+fn renewal_with(member: Option<&str>) -> String {
+    let refresh = member.map_or(String::new(), |value| {
+        format!(r#","refresh_token":{value}"#)
+    });
+    format!(
+        r#"{{"access_token":"made-up-access","expires_in":3599,"token_type":"Bearer"{refresh}}}"#
+    )
+}
+
+#[test]
+fn an_answer_without_a_refresh_token_null_or_empty_gives_the_access_token_at_once() {
+    covers!("CON-135", "CON-130");
+    // An empty string carries no token: nothing Google sent is dropped by reading it as none.
+    for member in [None, Some("null"), Some(r#""""#)] {
+        let renewal = read_renewal_answer(200, renewal_with(member).as_bytes()).unwrap();
+        assert!(
+            matches!(renewal.into_step(), RenewalStep::Ready(_)),
+            "{member:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refresh_token_that_is_present_but_unusable_makes_the_answer_unusable() {
+    covers!("CON-135", "CON-130", "CON-051");
+    let longest = format!("\"1//{}\"", "a".repeat(8 * 1024 - 3));
+    let renewal = read_renewal_answer(200, renewal_with(Some(&longest)).as_bytes()).unwrap();
+    let RenewalStep::StoreFirst(rotated) = renewal.into_step() else {
+        panic!("a token of 8 KiB was not handed over");
+    };
+    assert_eq!(rotated.hand_over().0.expose().len(), 8 * 1024);
+
+    let too_long = format!("\"1//{}\"", "a".repeat(8 * 1024 - 2));
+    for member in [
+        r#""1//has a space""#,
+        r#""1//caf\u00e9""#,
+        r#""1//tab\there""#,
+        r#""1//made-up\u0000""#,
+        too_long.as_str(),
+        "5",
+        "true",
+        "{}",
+        r#"["1//made-up"]"#,
+    ] {
+        let failure = read_renewal_answer(200, renewal_with(Some(member)).as_bytes()).unwrap_err();
+        assert_eq!(
+            failure,
+            RenewalFailure::Transient { status: Some(200) },
+            "{member}"
+        );
+        // The stored grant is still good as far as FireCraft knows: try again, no attention.
+        assert!(!failure.needs_attention());
+        let error = failure.to_error();
+        let shown = format!("{failure:?} {error} {error:?}");
+        for part in ["1//", "space", "caf", "aaaa"] {
+            assert!(!shown.contains(part), "{shown}");
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(config(256))]
 
@@ -137,6 +199,36 @@ proptest! {
         {
             prop_assert!(matches!(status, 400 | 401));
             prop_assert!(body.get("error").is_some_and(|value| value.is_string()));
+        }
+    }
+
+    /// Whatever string the answer's `refresh_token` is, the answer either hands the rotated token
+    /// over to be stored first or is refused: the access token is never ready while a non-empty
+    /// `refresh_token` is dropped.
+    #[test]
+    fn a_refresh_token_of_any_text_is_stored_first_or_refused(
+        text in prop_oneof![
+            firecraft_testkit::property::hostile_text(64),
+            "[!-~]{1,64}",
+            (8180_usize..8200).prop_map(|len| "a".repeat(len)),
+        ],
+    ) {
+        covers!(P: "CON-130", "CON-135");
+        let mut member = Vec::new();
+        crate::json::write_string(&mut member, &text);
+        let member = String::from_utf8(member).unwrap();
+        match read_renewal_answer(200, renewal_with(Some(&member)).as_bytes()) {
+            Ok(renewal) => match renewal.into_step() {
+                RenewalStep::Ready(_) => prop_assert!(text.is_empty()),
+                RenewalStep::StoreFirst(rotated) => {
+                    let (refresh, _) = rotated.hand_over();
+                    prop_assert_eq!(refresh.expose(), text.as_bytes());
+                }
+            },
+            Err(failure) => {
+                prop_assert!(!text.is_empty());
+                prop_assert!(!failure.needs_attention());
+            }
         }
     }
 }

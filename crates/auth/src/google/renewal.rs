@@ -23,7 +23,7 @@ use firecraft_model::{Category, Error, OutsideText, error_code, text};
 use firecraft_ports::HttpRequest;
 
 use super::client::OAuthClient;
-use super::exchange::{RefreshToken, token_endpoint_request};
+use super::exchange::{RefreshMember, RefreshToken, take_refresh_token, token_endpoint_request};
 use super::form;
 use super::scopes::GrantedScopes;
 use crate::json;
@@ -248,15 +248,18 @@ pub fn read_renewal_answer(status: u16, body: &[u8]) -> Result<Renewal, RenewalF
 }
 
 /// A 200 answer: the bearer token, and the new refresh token and the scopes when it carries
-/// them. Unknown members are ignored (KC-366).
+/// them. Unknown members are ignored (KC-366). A refresh token that is there, not empty and not
+/// usable makes the answer unusable (`None`): the access token must not be used while the token
+/// Google sent is dropped (CON-135), and the stored grant is still good as far as FireCraft knows,
+/// so the failure is one that may be tried again.
 fn success(body: &[u8]) -> Option<Renewal> {
     let mut answer = json::read(body, LIMITS).ok()?;
     let (token, lifetime) = take_bearer(&mut answer)?;
-    let rotated = answer
-        .take_member("refresh_token")
-        .and_then(json::Node::into_text)
-        .map(json::Text::into_secret)
-        .and_then(RefreshToken::from_secret);
+    let rotated = match take_refresh_token(&mut answer) {
+        RefreshMember::Absent => None,
+        RefreshMember::Usable(refresh) => Some(refresh),
+        RefreshMember::Unusable => return None,
+    };
     let granted = answer
         .member("scope")
         .and_then(json::Node::as_text)

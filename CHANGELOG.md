@@ -146,6 +146,10 @@ All notable changes to FireCraft are recorded here. The format follows
   prefix and separators are written.
 - The web app keeps a response when one of its headers is malformed: that header is dropped,
   and the log records only how many were.
+- The release publishes exactly the files it compared with the digests of the jobs that built
+  them, and refuses a folder or a link among them. Every commit of `main` rehearses those
+  comparisons. The workflow check holds every value of the workflow files, not only their keys,
+  and the reader of the packaged archives accepts only what its own writer produces.
 - The install action of the workflows refuses an archive member that would be unpacked outside
   its directory, and any member that is not a plain file or a directory.
 - The required checks in continuous integration cannot be skipped, made conditional or

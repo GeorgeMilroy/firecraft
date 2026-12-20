@@ -37,8 +37,9 @@ Three things shape the choice of tools:
 - **One place for the logic:** everything is in `cargo xtask package`, so each workflow step is
   one command that runs the same way on a developer's machine.
 - **One workflow, two callers:** `package.yml` builds and checks the artifacts. `main` calls it on
-  every commit as a dry run and keeps nothing; `release` calls it for a verified tag and keeps the
-  artifacts. Only the job that creates the draft release may write to the repository, and it runs
+  every commit as a dry run and keeps the artifacts for one day, the shortest the host allows, so
+  that a later job can rehearse the release's digest checks on them; `release` calls it for a
+  verified tag and keeps the artifacts for seven days. Only the job that creates the draft release may write to the repository, and it runs
   no code of the repository.
 - **Checks run in the job that built:** code that runs while an artifact is built is the code that
   is shipped, so a later step of any job could not catch a build that is not honest; the verify
@@ -85,3 +86,5 @@ owner accepts the record knowing what it first said.
 - 2026-12-20: two decisions were added after the review of the pipeline: the checks run in the job
   that built an artifact, with the job's recorded SHA-256 binding the release to it, and the
   Windows programs link the C runtime statically.
+- 2026-12-20: the dry run on `main` first kept nothing. It now keeps its artifacts for one day,
+  because the rehearsal of the release's digest checks (SEC-084) needs them in a second job.

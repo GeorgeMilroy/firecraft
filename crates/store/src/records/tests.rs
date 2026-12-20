@@ -1,0 +1,230 @@
+//! The records of the `connections` and `credentials` families: their JSON (LOC-068), their
+//! IDs, and that no `Debug` form shows a secret or an identifier (SEC-040, SEC-041).
+
+use firecraft_model::SecretBytes;
+use firecraft_ports::fakes::FakeRandom;
+use firecraft_testkit::covers;
+
+use super::{
+    ConnectionRecord, Connections, CredentialRecord, Credentials, EmulatorHost, EmulatorService,
+    Environment, GoogleSignInRecord, Method, OAuthClientRecord, RecordId, Secret,
+    ServiceAccountKeyRecord, UserProject,
+};
+use crate::family::Family;
+
+/// Bytes no test value contains by chance, standing for a sealed key or a token.
+const SEALED: &[u8] = b"\x01sealed-key-bytes-made-in-the-test";
+const REFRESH: &[u8] = b"refresh-token-made-in-the-test";
+const CLIENT_SECRET: &[u8] = b"client-secret-made-in-the-test";
+
+pub fn id(seed: u64) -> RecordId {
+    RecordId::new(&FakeRandom::with_seed(seed)).unwrap()
+}
+
+pub fn connection(credential: Option<RecordId>) -> ConnectionRecord {
+    ConnectionRecord {
+        name: String::from("Demo development"),
+        project_id: String::from("demo-project"),
+        method: Method::ServiceAccountKey,
+        environment: Environment::Development,
+        read_only: false,
+        principal: Some(String::from("deploy@demo-project.iam.gserviceaccount.com")),
+        credential,
+        user_project: UserProject::ConnectionProject,
+        emulators: Vec::new(),
+    }
+}
+
+pub fn service_account_key() -> CredentialRecord {
+    CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord {
+        client_email: String::from("deploy@demo-project.iam.gserviceaccount.com"),
+        project_id: String::from("demo-project"),
+        key_id: Some(String::from("key-id-0")),
+        sealed_key: Secret::new(SecretBytes::new(SEALED.to_vec())),
+    })
+}
+
+pub fn google_sign_in(client: RecordId) -> CredentialRecord {
+    CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+        client,
+        sub: String::from("1234567890"),
+        email: String::from("someone@example.com"),
+        scopes: vec![String::from(
+            "https://www.googleapis.com/auth/firebase.readonly",
+        )],
+        refresh_token: Secret::new(SecretBytes::new(REFRESH.to_vec())),
+    })
+}
+
+pub fn oauth_client() -> CredentialRecord {
+    CredentialRecord::OAuthClient(OAuthClientRecord {
+        name: String::from("My client"),
+        client_id: String::from("123-abc.apps.googleusercontent.com"),
+        client_secret: Secret::new(SecretBytes::new(CLIENT_SECRET.to_vec())),
+    })
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+#[test]
+fn ids_are_version_4_uuids_and_nothing_else_parses() {
+    covers!("LOC-045");
+    let random = FakeRandom::with_seed(7);
+    let first = RecordId::new(&random).unwrap();
+    let second = RecordId::new(&random).unwrap();
+    assert_ne!(first, second);
+    for made in [&first, &second] {
+        assert_eq!(made.as_str().len(), 36);
+        assert_eq!(RecordId::parse(made.as_str()).as_ref(), Some(made));
+        assert_eq!(made.as_str().as_bytes()[14], b'4');
+    }
+    for bad in [
+        "",
+        "0b0e7f4c-6a2e-4d1b-9c3f-1a2b3c4d5e6",
+        "0b0e7f4c-6a2e-4d1b-9c3f-1a2b3c4d5e6fa",
+        "0B0E7F4C-6A2E-4D1B-9C3F-1A2B3C4D5E6F",
+        "0b0e7f4c-6a2e-1d1b-9c3f-1a2b3c4d5e6f",
+        "0b0e7f4c-6a2e-4d1b-7c3f-1a2b3c4d5e6f",
+        "0b0e7f4c06a2e-4d1b-9c3f-1a2b3c4d5e6f",
+    ] {
+        assert!(RecordId::parse(bad).is_none(), "{bad:?}");
+    }
+    assert!(RecordId::parse("0b0e7f4c-6a2e-4d1b-9c3f-1a2b3c4d5e6f").is_some());
+}
+
+#[test]
+fn every_kind_of_credential_and_a_connection_go_through_their_json_and_back() {
+    covers!("LOC-068");
+    let client = id(3);
+    for record in [
+        service_account_key(),
+        google_sign_in(client.clone()),
+        oauth_client(),
+    ] {
+        let plaintext = Credentials::encode(&record).unwrap();
+        assert_eq!(
+            plaintext.capacity(),
+            plaintext.len(),
+            "one buffer of its exact size"
+        );
+        let back = Credentials::decode(1, &plaintext).unwrap();
+        assert_eq!(
+            Credentials::encode(&back).unwrap(),
+            plaintext,
+            "{record:?} reads back as written"
+        );
+        for secret in [SEALED, REFRESH, CLIENT_SECRET] {
+            assert!(
+                !contains(&plaintext, secret),
+                "a secret is written as base64url"
+            );
+        }
+    }
+    let json: serde_json::Value =
+        serde_json::from_slice(&Credentials::encode(&service_account_key()).unwrap()).unwrap();
+    let key = &json["serviceAccountKey"];
+    assert_eq!(
+        key["clientEmail"],
+        "deploy@demo-project.iam.gserviceaccount.com"
+    );
+    assert_eq!(key["keyId"], "key-id-0");
+    let mut encoded = Vec::new();
+    firecraft_auth::base64::encode_url_safe(SEALED, &mut encoded);
+    assert_eq!(key["sealedKey"], String::from_utf8(encoded).unwrap());
+    let CredentialRecord::ServiceAccountKey(read) =
+        Credentials::decode(1, &Credentials::encode(&service_account_key()).unwrap()).unwrap()
+    else {
+        panic!("the kind is kept");
+    };
+    assert_eq!(read.signing_key().as_bytes(), SEALED);
+    let key = read.key();
+    assert_eq!(key.project_id(), "demo-project");
+    assert_eq!(key.sealed().as_bytes(), SEALED);
+    let again = ServiceAccountKeyRecord::of(&key);
+    assert_eq!(again.sealed_key.expose(), SEALED);
+    assert_eq!(again.key_id.as_deref(), Some("key-id-0"));
+
+    let mut emulator = connection(None);
+    emulator.method = Method::Emulator;
+    emulator.environment = Environment::Local;
+    emulator.user_project = UserProject::Project(String::from("demo-other"));
+    emulator.emulators = vec![EmulatorHost {
+        service: EmulatorService::Firestore,
+        host: String::from("127.0.0.1"),
+        port: 8080,
+        https: false,
+    }];
+    for record in [connection(Some(id(4))), emulator] {
+        let plaintext = Connections::encode(&record).unwrap();
+        assert_eq!(Connections::decode(1, &plaintext), Some(record));
+    }
+}
+
+#[test]
+fn a_member_this_build_does_not_know_or_a_byte_string_not_in_base64url_is_unreadable() {
+    covers!("LOC-068", "LOC-015");
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&Connections::encode(&connection(None)).unwrap()).unwrap();
+    json["colour"] = serde_json::json!("red");
+    assert!(Connections::decode(1, json.to_string().as_bytes()).is_none());
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&Credentials::encode(&service_account_key()).unwrap()).unwrap();
+    json["serviceAccountKey"]["extra"] = serde_json::json!(1);
+    assert!(Credentials::decode(1, json.to_string().as_bytes()).is_none());
+    for bad in ["AQ==", "A Q", "+/", "x"] {
+        let mut json: serde_json::Value =
+            serde_json::from_slice(&Credentials::encode(&oauth_client()).unwrap()).unwrap();
+        json["oAuthClient"]["clientSecret"] = serde_json::json!(bad);
+        assert!(
+            Credentials::decode(1, json.to_string().as_bytes()).is_none(),
+            "{bad:?}"
+        );
+    }
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&Connections::encode(&connection(Some(id(5)))).unwrap()).unwrap();
+    json["credential"] = serde_json::json!("not-an-id");
+    assert!(Connections::decode(1, json.to_string().as_bytes()).is_none());
+    // Another schema version is not read as this one.
+    assert!(Connections::decode(2, &Connections::encode(&connection(None)).unwrap()).is_none());
+}
+
+#[test]
+fn no_debug_form_shows_a_secret_or_an_identifier() {
+    covers!("SEC-040", "SEC-041", "SEC-005");
+    let client = id(6);
+    let shown = format!(
+        "{:?} {:?} {:?} {:?} {:#?}",
+        service_account_key(),
+        google_sign_in(client),
+        oauth_client(),
+        connection(Some(id(8))),
+        Secret::new(SecretBytes::new(REFRESH.to_vec())),
+    );
+    for hidden in [
+        "sealed-key",
+        "refresh-token",
+        "client-secret",
+        "demo-project",
+        "deploy@",
+        "someone@",
+        "1234567890",
+        "apps.googleusercontent",
+        "My client",
+        "Demo development",
+        "key-id-0",
+    ] {
+        assert!(!shown.contains(hidden), "{hidden} in {shown}");
+    }
+}
+
+#[test]
+fn only_a_service_account_key_goes_with_its_last_connection() {
+    covers!("CON-054", "CON-132", "SEC-007");
+    assert!(service_account_key().goes_with_its_last_connection());
+    assert!(!google_sign_in(id(9)).goes_with_its_last_connection());
+    assert!(!oauth_client().goes_with_its_last_connection());
+}

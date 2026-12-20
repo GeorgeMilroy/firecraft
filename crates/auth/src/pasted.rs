@@ -213,7 +213,8 @@ pub fn read_only_enforcement(kind: CredentialKind, need: ScopeNeed) -> ReadOnlyE
         }
         CredentialKind::ServiceAccountKey
         | CredentialKind::Gcloud
-        | CredentialKind::PastedToken => ReadOnlyEnforcement::EngineAlone,
+        | CredentialKind::PastedToken
+        | CredentialKind::GoogleSignIn => ReadOnlyEnforcement::EngineAlone,
     }
 }
 
@@ -234,7 +235,10 @@ pub enum RealtimeDatabaseData {
 #[must_use]
 pub const fn realtime_database_data(kind: CredentialKind) -> RealtimeDatabaseData {
     match kind {
-        CredentialKind::ServiceAccountKey => RealtimeDatabaseData::FromProbe,
+        // A Google sign-in asks for the Realtime Database's own scopes (section 4 of spec 005).
+        CredentialKind::ServiceAccountKey | CredentialKind::GoogleSignIn => {
+            RealtimeDatabaseData::FromProbe
+        }
         CredentialKind::Gcloud | CredentialKind::PastedToken => RealtimeDatabaseData::NotKnown,
     }
 }

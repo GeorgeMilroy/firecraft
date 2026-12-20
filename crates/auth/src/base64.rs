@@ -3,6 +3,10 @@
 //!
 //! Both write into a buffer allocated once at its final size, so that a key or a signature never
 //! leaves a copy behind in a buffer that grew.
+//!
+//! The URL-safe form is also how the store writes a byte string in a record's JSON (LOC-068), so
+//! its encoder and its decoder are public: the store's record families use them rather than a
+//! second implementation.
 
 use firecraft_model::SecretBytes;
 
@@ -26,7 +30,7 @@ fn symbol(index: u32) -> u8 {
 }
 
 /// Appends the URL-safe, unpadded encoding of `input` to `out`, reserving its room first.
-pub(crate) fn encode_url_safe(input: &[u8], out: &mut Vec<u8>) {
+pub fn encode_url_safe(input: &[u8], out: &mut Vec<u8>) {
     out.reserve_exact(url_safe_len(input.len()));
     for chunk in input.chunks(3) {
         let mut group = [0_u8; 3];
@@ -42,6 +46,58 @@ pub(crate) fn encode_url_safe(input: &[u8], out: &mut Vec<u8>) {
             }
         }
     }
+}
+
+/// The value of one symbol of the URL-safe alphabet.
+const fn url_safe_value(byte: u8) -> Option<u32> {
+    let value = match byte {
+        b'A'..=b'Z' => byte.wrapping_sub(b'A'),
+        b'a'..=b'z' => byte.wrapping_sub(b'a').wrapping_add(26),
+        b'0'..=b'9' => byte.wrapping_sub(b'0').wrapping_add(52),
+        b'-' => 62,
+        b'_' => 63,
+        _ => return None,
+    };
+    Some(value as u32)
+}
+
+/// Decodes the URL-safe form without padding (RFC 4648 section 5) straight into a buffer of its
+/// exact size that erases itself. `None` for any character outside the alphabet (padding, white
+/// space and the standard alphabet's `+` and `/` included), for a length no encoding has, and
+/// for a last symbol whose unused bits are not zero, so that every byte string has one encoding
+/// only.
+#[must_use]
+pub fn decode_url_safe(input: &[u8]) -> Option<SecretBytes> {
+    let tail = input.len().rem_euclid(4);
+    if tail == 1 {
+        return None;
+    }
+    let size = input
+        .len()
+        .saturating_div(4)
+        .saturating_mul(3)
+        .saturating_add(tail.saturating_sub(1));
+    let mut out = SecretBytes::with_capacity(size);
+    for chunk in input.chunks(4) {
+        let mut group: u32 = 0;
+        for byte in chunk {
+            group = group.wrapping_shl(6) | url_safe_value(*byte)?;
+        }
+        let (bits, keep, unused) = match chunk.len() {
+            4 => (group, 3_usize, 0),
+            3 => (group.wrapping_shl(6), 2, 0xff),
+            _ => (group.wrapping_shl(12), 1, 0xffff),
+        };
+        if bits & unused != 0 {
+            return None;
+        }
+        let bytes = bits.to_be_bytes();
+        let part = bytes.get(1..keep.saturating_add(1)).unwrap_or_default();
+        if !out.extend_within_capacity(part) {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 /// The value of one symbol of the standard alphabet.
@@ -61,8 +117,7 @@ const fn standard_value(byte: u8) -> Option<u32> {
 /// as a PEM body is written. `None` for any other character, padding anywhere but at the end, a
 /// length that is not a whole number of groups, or a group whose padding hides bits that are not
 /// zero (RFC 4648 section 3.5): `QR==` is not another spelling of `QQ==`, so every key has one
-/// encoding only. This is the only base64 decoder of the crate; the URL-safe alphabet is only
-/// ever encoded.
+/// encoding only.
 pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
     let is_space = |byte: &u8| matches!(byte, b'\n' | b'\r' | b' ' | b'\t');
     let symbols = input.iter().filter(|byte| !is_space(byte)).count();
@@ -107,7 +162,7 @@ pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_standard, encode_url_safe};
+    use super::{decode_standard, decode_url_safe, encode_url_safe};
     use firecraft_testkit::covers;
 
     fn url(input: &[u8]) -> String {
@@ -169,5 +224,35 @@ mod tests {
         ] {
             assert!(decode_standard(input.as_bytes()).is_none(), "{input:?}");
         }
+    }
+
+    #[test]
+    fn the_url_safe_form_decodes_back_and_has_one_spelling_only() {
+        covers!("LOC-068");
+        for input in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+            &[0xfb, 0xff, 0xbf, 0x00, 0x3e][..],
+        ] {
+            let encoded = url(input);
+            let decoded = decode_url_safe(encoded.as_bytes()).unwrap();
+            assert_eq!(decoded.expose(), input, "{encoded}");
+            assert_eq!(decoded.capacity(), input.len(), "{encoded}");
+        }
+        // Padding, white space, the standard alphabet, a length no encoding has, and unused bits
+        // that are not zero are all refused.
+        for bad in ["Zg==", "Zm 9v", "+/8", "Z", "Zm9vY", "Zh", "Zm8="] {
+            assert!(decode_url_safe(bad.as_bytes()).is_none(), "{bad:?}");
+        }
+        assert!(decode_url_safe(b"Zm8").is_some());
+        assert!(
+            decode_url_safe(b"Zm9").is_none(),
+            "the last symbol hides a bit that is set"
+        );
     }
 }

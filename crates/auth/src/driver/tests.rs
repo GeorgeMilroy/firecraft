@@ -1,0 +1,714 @@
+//! The driver around the cache, with a source made in the test, the fake spawner, clock and HTTP
+//! client: one shared renewal (CON-051), cancellation (ARC-037), what is stored first (CON-135),
+//! the retry after a rejection (CON-052), pasted tokens (CON-028), `gcloud`'s minute (CON-050)
+//! and redirects (SEC-023).
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the counts here are small and fixed by the test"
+)]
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use firecraft_model::{Category, Error, SecretBytes, UtcTime, error_code};
+use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeSpawner, ScriptedResponse};
+use firecraft_ports::{
+    BoxFuture, Clock, DestinationClass, EgressPolicy, HttpRequest, HttpResponse, Method, Url,
+};
+use firecraft_testkit::covers;
+
+use super::{NOT_PASTED, RENEW_LATER, TokenDriver, UNKNOWN_CONNECTION, send_following};
+use crate::attach::{QuotaProject, USER_PROJECT_HEADER, WRONG_CLASS};
+use crate::cache::{FAILED_RENEWAL_PAUSE, GCLOUD_INTERVAL, Renewal, RenewalFailure, Renewed};
+use crate::scopes::{Access, ScopeNeed, ScopeSet, scopes_for};
+use crate::source::{KeepFirst, Obtained, PastedSource, TokenSource};
+use crate::token::AccessToken;
+use crate::token_info::CredentialKind;
+
+/// A door a future waits at until the test opens it.
+#[derive(Default)]
+struct Gate {
+    open: AtomicBool,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl Gate {
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+        let wakers =
+            std::mem::take(&mut *self.wakers.lock().unwrap_or_else(PoisonError::into_inner));
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    fn close(&self) {
+        self.open.store(false, Ordering::SeqCst);
+    }
+
+    fn pass(self: Arc<Self>) -> impl Future<Output = ()> {
+        std::future::poll_fn(move |context| {
+            if self.open.load(Ordering::SeqCst) {
+                return Poll::Ready(());
+            }
+            self.wakers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(context.waker().clone());
+            Poll::Pending
+        })
+    }
+}
+
+/// What the test source gives for one call.
+enum Script {
+    Token {
+        lifetime: Duration,
+    },
+    TokenKeepingFirst {
+        lifetime: Duration,
+        store: Arc<Gate>,
+        fails: bool,
+    },
+    Fail(RenewalFailure),
+}
+
+/// A source made in the test: it counts its calls, waits at its gate, and gives what the test
+/// scripted, or an hour's token.
+struct TestSource {
+    renewal: Renewal,
+    kind: CredentialKind,
+    clock: FakeClock,
+    gate: Arc<Gate>,
+    calls: AtomicUsize,
+    script: Mutex<VecDeque<Script>>,
+    /// The order in which a token was handed back and what came with it was stored.
+    events: Arc<Mutex<Vec<&'static str>>>,
+}
+
+impl TestSource {
+    fn new(renewal: Renewal, kind: CredentialKind, clock: &FakeClock) -> Arc<Self> {
+        let gate = Arc::new(Gate::default());
+        gate.open();
+        Arc::new(Self {
+            renewal,
+            kind,
+            clock: clock.clone(),
+            gate,
+            calls: AtomicUsize::new(0),
+            script: Mutex::new(VecDeque::new()),
+            events: Arc::default(),
+        })
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    fn then(&self, script: Script) {
+        self.script
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(script);
+    }
+
+    fn events(&self) -> Vec<&'static str> {
+        self.events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
+fn token(n: usize) -> AccessToken {
+    AccessToken::from_secret(SecretBytes::new(format!("tok-{n}").into_bytes())).unwrap()
+}
+
+impl TokenSource for TestSource {
+    fn renewal(&self) -> Renewal {
+        self.renewal
+    }
+
+    fn kind(&self) -> CredentialKind {
+        self.kind
+    }
+
+    fn obtain(&self, _scopes: ScopeSet) -> BoxFuture<'_, Result<Obtained, RenewalFailure>> {
+        Box::pin(async move {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            Arc::clone(&self.gate).pass().await;
+            let script = self
+                .script
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or(Script::Token {
+                    lifetime: Duration::from_secs(3600),
+                });
+            let now = self.clock.monotonic();
+            match script {
+                Script::Token { lifetime } => Ok(Obtained::token(Renewed {
+                    token: token(n),
+                    deadline: now.saturating_add(lifetime),
+                })),
+                Script::TokenKeepingFirst {
+                    lifetime,
+                    store,
+                    fails,
+                } => {
+                    let events = Arc::clone(&self.events);
+                    events
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push("obtained");
+                    let step: BoxFuture<'static, Result<(), Error>> = Box::pin(async move {
+                        store.pass().await;
+                        events
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push("stored");
+                        if fails {
+                            Err(Error::new(
+                                Category::Internal,
+                                error_code!("test.store_failed"),
+                            ))
+                        } else {
+                            Ok(())
+                        }
+                    });
+                    Ok(Obtained {
+                        renewed: Renewed {
+                            token: token(n),
+                            deadline: now.saturating_add(lifetime),
+                        },
+                        keep_first: Some(KeepFirst::new(step)),
+                    })
+                }
+                Script::Fail(failure) => Err(failure),
+            }
+        })
+    }
+}
+
+struct Rig {
+    clock: FakeClock,
+    spawner: FakeSpawner,
+    driver: TokenDriver<&'static str>,
+}
+
+fn rig() -> Rig {
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_798_200_000_000));
+    let spawner = FakeSpawner::new();
+    let driver = TokenDriver::new(
+        Arc::new(clock.clone()),
+        Arc::new(spawner.clone()),
+        EgressPolicy::fixed(),
+    );
+    Rig {
+        clock,
+        spawner,
+        driver,
+    }
+}
+
+fn scopes() -> ScopeSet {
+    scopes_for(ScopeNeed::Firestore, Access::ReadWrite)
+}
+
+type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+fn poll<T>(future: &mut Pending<'_, T>) -> Poll<T> {
+    future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Runs `future` to its end, letting the spawner's tasks run whenever it waits.
+fn drive<T>(spawner: &FakeSpawner, future: impl Future<Output = T>) -> T {
+    let mut future: Pending<'_, T> = Box::pin(future);
+    for _ in 0..64 {
+        if let Poll::Ready(output) = poll(&mut future) {
+            return output;
+        }
+        spawner.run_until_stalled();
+    }
+    panic!("the future did not finish");
+}
+
+/// The generation a request was given, as text, so that requests can be compared.
+fn using<'a>(rig: &'a Rig, connection: &'static str) -> Pending<'a, Result<String, Error>> {
+    Box::pin(async move {
+        rig.driver
+            .with_token(&connection, scopes(), |token, _, _| {
+                String::from_utf8(token.expose().to_vec()).unwrap()
+            })
+            .await
+    })
+}
+
+#[test]
+fn every_request_that_needs_a_token_shares_one_renewal() {
+    covers!("CON-051", "CON-050");
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    source.gate.close();
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    let mut waiting: Vec<_> = (0..5).map(|_| using(&rig, "demo")).collect();
+    for request in &mut waiting {
+        assert!(poll(request).is_pending());
+    }
+    rig.spawner.run_until_stalled();
+    assert_eq!(source.calls(), 1, "one renewal, however many wait");
+    source.gate.open();
+    rig.spawner.run_until_stalled();
+    for request in &mut waiting {
+        let Poll::Ready(Ok(token)) = poll(request) else {
+            panic!("every waiting request gets the token");
+        };
+        assert_eq!(token, "tok-1");
+    }
+    assert_eq!(source.calls(), 1);
+    // Another scope set is another slot, with a renewal of its own (CON-050).
+    let other = scopes_for(ScopeNeed::Authentication, Access::ReadWrite);
+    let got = drive(
+        &rig.spawner,
+        rig.driver
+            .with_token(&"demo", other, |token, _, _| token.expose().to_vec()),
+    );
+    assert_eq!(got.unwrap(), b"tok-2");
+}
+
+#[test]
+fn a_request_that_stops_waiting_does_not_stop_the_renewal_for_the_others() {
+    covers!("ARC-037", "CON-051");
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    source.gate.close();
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    let mut first = using(&rig, "demo");
+    let mut second = using(&rig, "demo");
+    assert!(poll(&mut first).is_pending());
+    assert!(poll(&mut second).is_pending());
+    rig.spawner.run_until_stalled();
+    // The first request is cancelled: its future is dropped.
+    drop(first);
+    source.gate.open();
+    rig.spawner.run_until_stalled();
+    assert_eq!(
+        poll(&mut second).map(Result::unwrap),
+        Poll::Ready(String::from("tok-1"))
+    );
+    // Every waiter gone, the renewal still ends and its token is kept.
+    source.gate.close();
+    rig.clock.advance(Duration::from_secs(3600));
+    let mut alone = using(&rig, "demo");
+    assert!(poll(&mut alone).is_pending());
+    drop(alone);
+    source.gate.open();
+    rig.spawner.run_until_stalled();
+    assert_eq!(rig.spawner.pending(), 0);
+    let got = drive(&rig.spawner, using(&rig, "demo"));
+    assert_eq!(got.unwrap(), "tok-2");
+    assert_eq!(
+        source.calls(),
+        2,
+        "the cancelled request's renewal was not made again"
+    );
+}
+
+#[test]
+fn what_a_source_hands_back_is_stored_before_its_token_is_used() {
+    covers!("CON-135", "CON-051");
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::GoogleSignIn,
+        &rig.clock,
+    );
+    let store = Arc::new(Gate::default());
+    source.then(Script::TokenKeepingFirst {
+        lifetime: Duration::from_secs(3600),
+        store: Arc::clone(&store),
+        fails: false,
+    });
+    rig.driver
+        .add("signed-in", Arc::clone(&source) as Arc<dyn TokenSource>);
+    let mut request = using(&rig, "signed-in");
+    assert!(poll(&mut request).is_pending());
+    rig.spawner.run_until_stalled();
+    // The token is obtained, and not handed out while the store has not confirmed.
+    assert_eq!(source.events(), ["obtained"]);
+    assert!(poll(&mut request).is_pending());
+    store.open();
+    rig.spawner.run_until_stalled();
+    assert_eq!(source.events(), ["obtained", "stored"]);
+    assert_eq!(
+        poll(&mut request).map(Result::unwrap),
+        Poll::Ready(String::from("tok-1"))
+    );
+
+    // A store that fails: the token is never used, and the request gets the store's error.
+    rig.driver
+        .add("signed-in", Arc::clone(&source) as Arc<dyn TokenSource>);
+    let failing = Arc::new(Gate::default());
+    failing.open();
+    source.then(Script::TokenKeepingFirst {
+        lifetime: Duration::from_secs(3600),
+        store: failing,
+        fails: true,
+    });
+    let error = drive(&rig.spawner, using(&rig, "signed-in")).unwrap_err();
+    assert_eq!(error.code().as_str(), "test.store_failed");
+    // Within the pause the same error stands; after it, a new renewal is made (CON-051).
+    let again = drive(&rig.spawner, using(&rig, "signed-in")).unwrap_err();
+    assert_eq!(again.code().as_str(), "test.store_failed");
+    assert_eq!(source.calls(), 2);
+    rig.clock.advance(FAILED_RENEWAL_PAUSE);
+    assert_eq!(
+        drive(&rig.spawner, using(&rig, "signed-in")).unwrap(),
+        "tok-3"
+    );
+}
+
+fn probe() -> HttpRequest {
+    HttpRequest::new(
+        DestinationClass::RealProject,
+        Method::Get,
+        Url::parse("https://firestore.googleapis.com/v1/projects/demo-project/databases").unwrap(),
+    )
+    .unwrap()
+}
+
+fn send(rig: &Rig, http: &FakeHttpClient, connection: &'static str) -> Result<HttpResponse, Error> {
+    drive(&rig.spawner, async move {
+        rig.driver
+            .send(
+                http,
+                &connection,
+                scopes(),
+                QuotaProject::Project("demo-project"),
+                probe(),
+            )
+            .await
+    })
+}
+
+fn authorization(request: &HttpRequest) -> Option<String> {
+    request
+        .headers()
+        .iter()
+        .find(|header| header.name() == "authorization")
+        .map(|header| String::from_utf8(header.value().to_vec()).unwrap())
+}
+
+#[test]
+fn a_rejected_request_is_retried_once_with_one_renewal_and_a_second_rejection_is_an_error() {
+    covers!("CON-052", "CON-050");
+    let rig = rig();
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    http.respond(ScriptedResponse::new(401));
+    http.respond(ScriptedResponse::new(200));
+    assert_eq!(send(&rig, &http, "demo").unwrap().status, 200);
+    assert_eq!(source.calls(), 2, "the first token, and one renewal");
+    let sent = http.sent();
+    assert_eq!(authorization(&sent[0]).as_deref(), Some("Bearer tok-1"));
+    assert_eq!(authorization(&sent[1]).as_deref(), Some("Bearer tok-2"));
+    // A service account sends no quota project (CON-023).
+    assert!(sent.iter().all(|request| {
+        request
+            .headers()
+            .iter()
+            .all(|header| header.name() != USER_PROJECT_HEADER)
+    }));
+    // A minute later the token is rejected again, and so is the renewed one: one renewal, then
+    // an `Auth` error.
+    rig.clock.advance(Duration::from_secs(61));
+    http.respond(ScriptedResponse::new(401));
+    http.respond(ScriptedResponse::new(401));
+    let error = send(&rig, &http, "demo").unwrap_err();
+    assert_eq!(error.code().as_str(), "auth.token.rejected_twice");
+    assert_eq!(error.category(), Category::Auth);
+    assert_eq!(source.calls(), 3);
+    assert_eq!(http.sent().len(), 4);
+}
+
+#[test]
+fn a_request_of_another_class_is_refused_before_any_token_is_obtained() {
+    covers!("SEC-054", "CON-032");
+    let rig = rig();
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    let emulator = HttpRequest::new(
+        DestinationClass::Emulator,
+        Method::Get,
+        Url::parse("http://127.0.0.1:8080/").unwrap(),
+    )
+    .unwrap();
+    let error = drive(
+        &rig.spawner,
+        rig.driver
+            .send(&http, &"demo", scopes(), QuotaProject::NotChosen, emulator),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), WRONG_CLASS);
+    assert_eq!(source.calls(), 0);
+    assert!(http.sent().is_empty());
+    let unknown = drive(&rig.spawner, using(&rig, "nobody")).unwrap_err();
+    assert_eq!(unknown.code(), UNKNOWN_CONNECTION);
+}
+
+#[test]
+fn a_pasted_token_is_used_until_it_is_rejected_and_then_the_user_is_asked_for_another() {
+    covers!("CON-027", "CON-028", "CON-029");
+    let rig = rig();
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    rig.driver.add("pasted", Arc::new(PastedSource));
+    // Before a token is pasted, the user is asked for one.
+    let error = drive(&rig.spawner, using(&rig, "pasted")).unwrap_err();
+    assert_eq!(error.code().as_str(), "auth.token.paste_needed");
+    let refused = rig
+        .driver
+        .supply_pasted(&"pasted", SecretBytes::new(b"two words".to_vec()))
+        .unwrap_err();
+    assert_eq!(refused.code().as_str(), "auth.pasted_token.refused");
+    rig.driver
+        .supply_pasted(&"pasted", SecretBytes::new(b"  pasted-1\n".to_vec()))
+        .unwrap();
+    http.respond(ScriptedResponse::new(200));
+    assert_eq!(send(&rig, &http, "pasted").unwrap().status, 200);
+    // The service stops accepting it: the connection needs attention and asks for a new one.
+    http.respond(ScriptedResponse::new(401));
+    let error = send(&rig, &http, "pasted").unwrap_err();
+    assert_eq!(error.code().as_str(), "auth.token.paste_needed");
+    assert!(rig.driver.needs_attention(&"pasted", scopes()).is_some());
+    rig.driver
+        .supply_pasted(&"pasted", SecretBytes::new(b"pasted-2".to_vec()))
+        .unwrap();
+    assert!(rig.driver.needs_attention(&"pasted", scopes()).is_none());
+    http.respond(ScriptedResponse::new(200));
+    assert_eq!(send(&rig, &http, "pasted").unwrap().status, 200);
+    let sent = http.sent();
+    assert_eq!(sent.len(), 3, "never sent anywhere to be inspected");
+    assert!(
+        sent.iter()
+            .all(|request| request.url().host_str() == Some("firestore.googleapis.com"))
+    );
+    assert_eq!(authorization(&sent[0]).as_deref(), Some("Bearer pasted-1"));
+    assert_eq!(authorization(&sent[2]).as_deref(), Some("Bearer pasted-2"));
+    // A user credential names its quota project.
+    assert!(
+        sent[0]
+            .headers()
+            .iter()
+            .any(|header| header.name() == USER_PROJECT_HEADER)
+    );
+    // Only a pasted-token connection takes a paste.
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    rig.driver.add("demo", source);
+    let error = rig
+        .driver
+        .supply_pasted(&"demo", SecretBytes::new(b"tok".to_vec()))
+        .unwrap_err();
+    assert_eq!(error.code(), NOT_PASTED);
+}
+
+/// CON-050's once-a-minute limit is the cache's, and the driver does not get around it: within
+/// the minute a request is told when to ask again, and `gcloud` is not run.
+#[test]
+fn the_driver_runs_gcloud_at_most_once_a_minute() {
+    covers!("CON-050");
+    let rig = rig();
+    let source = TestSource::new(Renewal::Gcloud, CredentialKind::Gcloud, &rig.clock);
+    source.then(Script::Token {
+        lifetime: Duration::from_secs(20),
+    });
+    rig.driver
+        .add("gcloud", Arc::clone(&source) as Arc<dyn TokenSource>);
+    // Whatever scopes a request names, a `gcloud` token has one slot.
+    assert_eq!(drive(&rig.spawner, using(&rig, "gcloud")).unwrap(), "tok-1");
+    rig.clock.advance(Duration::from_secs(30));
+    for _ in 0..3 {
+        let error = drive(&rig.spawner, using(&rig, "gcloud")).unwrap_err();
+        assert_eq!(error.code(), RENEW_LATER);
+        assert!(error.fact("wait_ms").is_some());
+    }
+    let error = rig
+        .driver
+        .renewal_requested(&"gcloud", scopes())
+        .unwrap_err();
+    assert_eq!(error.code(), RENEW_LATER);
+    assert_eq!(source.calls(), 1);
+    rig.clock.advance(GCLOUD_INTERVAL);
+    assert_eq!(drive(&rig.spawner, using(&rig, "gcloud")).unwrap(), "tok-2");
+    assert_eq!(source.calls(), 2);
+}
+
+#[test]
+fn removing_a_connection_discards_its_tokens_and_the_renewal_it_was_waiting_for() {
+    covers!("CON-054");
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    assert_eq!(drive(&rig.spawner, using(&rig, "demo")).unwrap(), "tok-1");
+    rig.clock.advance(Duration::from_secs(3600));
+    source.gate.close();
+    let mut waiting = using(&rig, "demo");
+    assert!(poll(&mut waiting).is_pending());
+    rig.spawner.run_until_stalled();
+    rig.driver.remove(&"demo");
+    source.gate.open();
+    rig.spawner.run_until_stalled();
+    let Poll::Ready(Err(error)) = poll(&mut waiting) else {
+        panic!("the waiting request fails");
+    };
+    assert_eq!(error.code().as_str(), "auth.token.renewal_discarded");
+    let error = drive(&rig.spawner, using(&rig, "demo")).unwrap_err();
+    assert_eq!(error.code(), UNKNOWN_CONNECTION);
+    // Added again, it starts from nothing.
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    assert_eq!(drive(&rig.spawner, using(&rig, "demo")).unwrap(), "tok-3");
+}
+
+#[test]
+fn a_renewal_that_cannot_start_fails_like_any_other() {
+    covers!("CON-051");
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    rig.spawner.faults().fail_next(
+        FakeSpawner::SPAWN,
+        Error::new(Category::Internal, error_code!("test.no_runtime")),
+    );
+    let error = drive(&rig.spawner, using(&rig, "demo")).unwrap_err();
+    assert_eq!(error.code().as_str(), "test.no_runtime");
+    assert_eq!(source.calls(), 0);
+    // The user asks again: the pause ends and a renewal starts (CON-051).
+    rig.driver.renewal_requested(&"demo", scopes()).unwrap();
+    assert_eq!(drive(&rig.spawner, using(&rig, "demo")).unwrap(), "tok-1");
+}
+
+#[test]
+fn a_failure_that_needs_attention_stops_every_renewal_until_the_user_asks() {
+    covers!("CON-053", "CON-051");
+    let rig = rig();
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    source.then(Script::Fail(RenewalFailure::NeedsAttention(Error::new(
+        Category::Auth,
+        error_code!("auth.token.credential_refused"),
+    ))));
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    for _ in 0..3 {
+        let error = drive(&rig.spawner, using(&rig, "demo")).unwrap_err();
+        assert_eq!(error.code().as_str(), "auth.token.credential_refused");
+        rig.clock.advance(Duration::from_secs(60));
+    }
+    assert_eq!(source.calls(), 1);
+    assert!(rig.driver.needs_attention(&"demo", scopes()).is_some());
+    rig.driver.renewal_requested(&"demo", scopes()).unwrap();
+    assert_eq!(drive(&rig.spawner, using(&rig, "demo")).unwrap(), "tok-2");
+}
+
+fn redirect(status: u16, location: &str) -> ScriptedResponse {
+    ScriptedResponse::new(status)
+        .with_header("location", location)
+        .unwrap()
+}
+
+#[test]
+fn a_redirect_to_another_origin_carries_no_credential_and_one_outside_the_rules_is_not_followed() {
+    covers!("SEC-023", "SEC-024");
+    let rig = rig();
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    let source = TestSource::new(Renewal::Never, CredentialKind::PastedToken, &rig.clock);
+    rig.driver.add("pasted", source);
+    rig.driver
+        .supply_pasted(&"pasted", SecretBytes::new(b"pasted-1".to_vec()))
+        .unwrap();
+    http.respond(redirect(
+        302,
+        "https://firebase.googleapis.com/v1beta1/projects",
+    ));
+    http.respond(ScriptedResponse::new(200));
+    assert_eq!(send(&rig, &http, "pasted").unwrap().status, 200);
+    let sent = http.sent();
+    assert_eq!(sent.len(), 2);
+    assert!(authorization(&sent[0]).is_some());
+    assert_eq!(sent[1].url().host_str(), Some("firebase.googleapis.com"));
+    assert!(
+        sent[1].headers().is_empty(),
+        "neither the token nor the quota project"
+    );
+    // The same origin keeps the request's headers.
+    http.respond(redirect(307, "/v1/projects/demo-project/databases?page=2"));
+    http.respond(ScriptedResponse::new(200));
+    assert_eq!(send(&rig, &http, "pasted").unwrap().status, 200);
+    assert!(authorization(&http.sent()[3]).is_some());
+    // Outside the allow list, or down to plain HTTP: returned as it is.
+    for target in [
+        "https://elsewhere.invalid/",
+        "http://firestore.googleapis.com/",
+    ] {
+        http.respond(redirect(302, target));
+        assert_eq!(send(&rig, &http, "pasted").unwrap().status, 302, "{target}");
+    }
+    assert_eq!(http.sent().len(), 6);
+    // Directly too, without the driver.
+    http.respond(redirect(303, "https://firebase.googleapis.com/x"));
+    http.respond(ScriptedResponse::new(204));
+    let request = probe().with_header("authorization", "Bearer x").unwrap();
+    let response = drive(
+        &rig.spawner,
+        send_following(&http, &EgressPolicy::fixed(), request),
+    );
+    assert_eq!(response.unwrap().status, 204);
+    assert!(authorization(http.sent().last().unwrap()).is_none());
+}

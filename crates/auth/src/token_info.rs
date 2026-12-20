@@ -250,18 +250,23 @@ pub enum CredentialKind {
     Gcloud,
     /// A token the user pasted (CON-026).
     PastedToken,
+    /// A Google sign-in with the user's OAuth client (CON-080): a user credential, whose
+    /// connection may choose to send no `x-goog-user-project` (CON-023).
+    GoogleSignIn,
 }
 
 /// Whether requests carry the `x-goog-user-project` header (CON-023, CON-029).
 ///
 /// Never for a service account key. For a `gcloud` connection, unless the account the
 /// token-information answer named is a service account: while it is unknown, the header is sent.
-/// Always for a pasted token, which is a user credential (CON-029) and is never inspected.
+/// Always for a pasted token, which is a user credential (CON-029) and is never inspected, and
+/// for a Google sign-in unless its connection chose to send none, which is the caller's to apply
+/// (CON-023).
 #[must_use]
 pub fn sends_user_project(kind: CredentialKind, account: &Account) -> bool {
     match kind {
         CredentialKind::ServiceAccountKey => false,
-        CredentialKind::PastedToken => true,
+        CredentialKind::PastedToken | CredentialKind::GoogleSignIn => true,
         CredentialKind::Gcloud => match account {
             Account::Unknown => true,
             Account::Known(address) => !is_service_account(address),

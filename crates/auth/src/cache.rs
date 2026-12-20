@@ -256,6 +256,12 @@ impl TokenSlot {
         self.renewing.is_some()
     }
 
+    /// The ticket of the renewal running, if one is: what a request told to wait waits for.
+    #[must_use]
+    pub const fn renewing(&self) -> Option<Ticket> {
+        self.renewing
+    }
+
     fn may_start(&self, now: MonotonicTime, forced: bool) -> bool {
         match self.renewal {
             Renewal::TokenEndpoint => true,
@@ -532,6 +538,11 @@ impl<C: Clone + Eq + Hash> TokenCache<C> {
     #[must_use]
     pub fn get(&self, connection: &C, scopes: ScopeSet) -> Option<&TokenSlot> {
         self.slots.get(&(connection.clone(), scopes))
+    }
+
+    /// The slot of `connection` and `scopes`, if there is one, to be told what happened.
+    pub fn get_mut(&mut self, connection: &C, scopes: ScopeSet) -> Option<&mut TokenSlot> {
+        self.slots.get_mut(&(connection.clone(), scopes))
     }
 
     /// Discards every token of `connection` at once (CON-054). They are erased as they drop.

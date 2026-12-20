@@ -48,6 +48,8 @@ pub const RECORD_READABLE: ErrorCode = error_code!("store.record.readable");
 pub const STORE_LOST: ErrorCode = error_code!("store.epoch.lost");
 /// Taking the store over kept meeting another tab's changes (ARC-045).
 pub const TAKEOVER_FAILED: ErrorCode = error_code!("store.epoch.takeover_failed");
+/// [`crate::Store::write_pair`] was given one family twice.
+pub const SAME_FAMILY: ErrorCode = error_code!("store.write.same_family");
 /// A count or generation number cannot grow any further.
 pub const EXHAUSTED: ErrorCode = error_code!("store.count.exhausted");
 /// An adapter returned something its port does not allow, such as a sealed value of the wrong

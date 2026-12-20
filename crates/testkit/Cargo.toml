@@ -98,6 +98,7 @@ workspace = true
 # signature test; the ports' fakes give the log sink and clock of the logging test (SEC-042).
 [dev-dependencies]
 firecraft-auth.workspace = true
+firecraft-store.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }
 firecraft-ports = { workspace = true, features = ["fakes"] }
 rcgen.workspace = true
@@ -139,4 +140,11 @@ bench = false
 # The `gcloud` sign-in end to end, with the stand-in program and the desktop `Process` adapter.
 [[test]]
 name = "gcloud"
+required-features = ["standins"]
+
+# Signing in over HTTP end to end: a key imported with the desktop signer and kept in the store,
+# the token driver against the token endpoint and API stand-ins, and the `gcloud` source against
+# the stand-in program.
+[[test]]
+name = "signin"
 required-features = ["standins"]

@@ -12,6 +12,7 @@ use std::fmt;
 use std::ops::Bound;
 use std::sync::Arc;
 
+use firecraft_model::secret::erase;
 use firecraft_model::{Category, Error, SecretBytes, StaticText, text};
 use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
@@ -21,8 +22,8 @@ use firecraft_ports::{
 
 use crate::errors::{
     self, FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED, FAMILY_UNKNOWN, FORMAT_NEWER, KEY_NOT_CREATED,
-    KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE, STORE_LOST,
-    TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
+    KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE, SAME_FAMILY,
+    STORE_LOST, TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
 };
 use crate::family::{Family, FamilySpec, Lookup};
 use crate::layout::{
@@ -1245,17 +1246,95 @@ impl Store {
     pub async fn write<F: Family>(&mut self, changes: Vec<Change<F::Record>>) -> Result<(), Error> {
         let spec = self.declared::<F>()?;
         self.writable()?;
-        let state = self.usable(spec)?;
-        let puts = changes
-            .iter()
-            .filter(|change| matches!(change, Change::Put(..)))
-            .count();
-        let puts = u64::try_from(puts).map_err(|_| errors::exhausted())?;
-        if state.current.is_none() && puts == 0 {
+        self.usable(spec)?;
+        let puts = count_puts(&changes)?;
+        if !self.has_work(spec, puts) {
             // Nothing is stored, so there is nothing to delete.
             return Ok(());
         }
-        if state.next.is_some() {
+        self.make_room::<F>(puts).await?;
+        self.make_meta_room(1).await?;
+        let mut batch = WriteBatch::new();
+        let mut own = OwnChanges::default();
+        let pointer = self.stage::<F>(changes, puts, &mut batch, &mut own).await?;
+        self.commit(batch, own).await?;
+        self.apply_current(spec, pointer);
+        Ok(())
+    }
+
+    /// Applies `first` to the records of `F` and `second` to those of `G` in one batch: both
+    /// apply, or neither does. A connection and the credential only it used are removed this
+    /// way (CON-054, SEC-007), and a connection is saved with a new credential this way, so that
+    /// no crash leaves a connection without its credential or a credential nothing uses.
+    ///
+    /// Each family is treated as [`Store::write`] treats it: its count is raised in the same
+    /// batch, a family near its bound is rewritten first, and a change to a record that cannot be
+    /// read is refused.
+    ///
+    /// # Errors
+    ///
+    /// [`errors::SAME_FAMILY`] when `F` and `G` are one family; otherwise as [`Store::write`] for
+    /// either family.
+    pub async fn write_pair<F: Family, G: Family>(
+        &mut self,
+        first: Vec<Change<F::Record>>,
+        second: Vec<Change<G::Record>>,
+    ) -> Result<(), Error> {
+        let first_spec = self.declared::<F>()?;
+        let second_spec = self.declared::<G>()?;
+        if first_spec.id() == second_spec.id() {
+            return Err(errors::error(Category::InvalidInput, SAME_FAMILY));
+        }
+        self.writable()?;
+        self.usable(first_spec)?;
+        self.usable(second_spec)?;
+        let first_puts = count_puts(&first)?;
+        let second_puts = count_puts(&second)?;
+        let first_work = self.has_work(first_spec, first_puts);
+        let second_work = self.has_work(second_spec, second_puts);
+        if !first_work && !second_work {
+            return Ok(());
+        }
+        // Every rewrite and meta replacement happens before anything is sealed for the batch, so
+        // that nothing staged is sealed under a generation that is then replaced.
+        if first_work {
+            self.make_room::<F>(first_puts).await?;
+        }
+        if second_work {
+            self.make_room::<G>(second_puts).await?;
+        }
+        self.make_meta_room(2).await?;
+        let mut batch = WriteBatch::new();
+        let mut own = OwnChanges::default();
+        let first_pointer = if first_work {
+            self.stage::<F>(first, first_puts, &mut batch, &mut own)
+                .await?
+        } else {
+            None
+        };
+        let second_pointer = if second_work {
+            self.stage::<G>(second, second_puts, &mut batch, &mut own)
+                .await?
+        } else {
+            None
+        };
+        self.commit(batch, own).await?;
+        self.apply_current(first_spec, first_pointer);
+        self.apply_current(second_spec, second_pointer);
+        Ok(())
+    }
+
+    /// Whether changes with `puts` puts have anything to do in `spec`: a family with nothing
+    /// stored has nothing to delete.
+    fn has_work(&self, spec: FamilySpec, puts: u64) -> bool {
+        self.state(spec.id()).current.is_some() || puts > 0
+    }
+
+    /// Finishes an interrupted rewrite of `F`, and rewrites `F` into a new generation when
+    /// `puts` more seals would take its key to the bound (LOC-012, LOC-021).
+    async fn make_room<F: Family>(&mut self, puts: u64) -> Result<(), Error> {
+        let spec = F::SPEC;
+        if self.state(spec.id()).next.is_some() {
             self.move_family::<F>().await?;
         }
         if let Some(current) = self.state(spec.id()).current {
@@ -1267,7 +1346,19 @@ impl Store {
                 self.move_family::<F>().await?;
             }
         }
-        self.make_meta_room(1).await?;
+        Ok(())
+    }
+
+    /// Seals `changes` of `F` into `batch`, and the family's raised `current` record into `own`
+    /// (LOC-012, LOC-064). Returns the pointer to keep once the batch has committed.
+    async fn stage<F: Family>(
+        &mut self,
+        changes: Vec<Change<F::Record>>,
+        puts: u64,
+        batch: &mut WriteBatch,
+        own: &mut OwnChanges,
+    ) -> Result<Option<Pointer>, Error> {
+        let spec = F::SPEC;
         let current = self.state(spec.id()).current;
         let generation = current.map_or(1, |current| current.generation);
         let schema_version =
@@ -1305,20 +1396,24 @@ impl Store {
         if raised.is_some_and(|raised| raised >= COUNT_BOUND) {
             return Err(errors::exhausted());
         }
-        let mut batch = WriteBatch::new();
+        let mut staged = std::mem::take(batch);
         for (store_key, record) in addressed {
             match record {
                 Some(record) => {
-                    let plaintext = F::encode(&record)?;
+                    let mut plaintext = F::encode(&record)?;
+                    drop(record);
                     let sealed = self
                         .seal(key, spec.id(), &store_key, schema_version, &plaintext)
-                        .await?;
-                    batch = batch.put(RECORDS, store_key.into_bytes(), sealed);
+                        .await;
+                    // A record of the credentials family holds secrets in its plaintext: the
+                    // buffer is erased as soon as it is sealed (SEC-005).
+                    erase(&mut plaintext);
+                    staged = staged.put(RECORDS, store_key.into_bytes(), sealed?);
                 }
-                None => batch = batch.delete(RECORDS, store_key.into_bytes()),
+                None => staged = staged.delete(RECORDS, store_key.into_bytes()),
             }
         }
-        let mut own = OwnChanges::default();
+        *batch = staged;
         let new_current = raised.map(|count| Pointer {
             generation,
             schema_version,
@@ -1328,14 +1423,24 @@ impl Store {
             own.puts
                 .push((OwnRecord::Current(spec.id().to_owned()), pointer.encode()));
         }
-        self.commit(batch, own).await?;
-        if let Some(pointer) = new_current {
+        Ok(new_current)
+    }
+
+    /// Keeps the `current` pointer a committed batch wrote.
+    fn apply_current(&mut self, spec: FamilySpec, pointer: Option<Pointer>) {
+        if let Some(pointer) = pointer {
             self.families
                 .entry(spec.id().to_owned())
                 .or_default()
                 .current = Some(pointer);
         }
-        Ok(())
+    }
+
+    /// Whether the store was opened with the family `id`: only such a family's records can be
+    /// read or written.
+    #[must_use]
+    pub fn knows(&self, id: &str) -> bool {
+        self.known.iter().any(|spec| spec.id() == id)
     }
 
     /// Deletes a record that cannot be read, at the user's request (LOC-015).
@@ -1773,6 +1878,15 @@ struct Takeover {
 }
 
 /// The key of generation `generation` of `spec`.
+/// How many of `changes` store a record: each is one seal (LOC-012).
+fn count_puts<R>(changes: &[Change<R>]) -> Result<u64, Error> {
+    let puts = changes
+        .iter()
+        .filter(|change| matches!(change, Change::Put(..)))
+        .count();
+    u64::try_from(puts).map_err(|_| errors::exhausted())
+}
+
 const fn family_key(spec: FamilySpec, generation: u32) -> KeyId {
     KeyId::Family {
         family: spec.key_family(),

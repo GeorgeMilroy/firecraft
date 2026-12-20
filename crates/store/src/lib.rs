@@ -11,6 +11,10 @@
 //! - [`Store`]: opening, reading, writing, counts, migrations and rewrites, the replacement of
 //!   the meta key and the epoch (LOC-012, LOC-015, LOC-016, LOC-021 to LOC-023, LOC-061 to
 //!   LOC-066, ARC-045).
+//! - [`records`]: the records of the `connections` and `credentials` families (spec 004
+//!   section 2, LOC-068).
+//! - [`keeping`]: saving and removing a connection with its credential, and where a credential
+//!   is kept on each platform (CON-054, SEC-001, SEC-007, SEC-076).
 //! - [`errors`]: the stable codes of its errors.
 //!
 //! May depend on layers L0 to L2. It must not depend on `engine` or `ui`, on an adapter, on a
@@ -19,7 +23,9 @@
 
 pub mod errors;
 pub mod family;
+pub mod keeping;
 pub mod layout;
+pub mod records;
 mod store;
 
 #[cfg(test)]

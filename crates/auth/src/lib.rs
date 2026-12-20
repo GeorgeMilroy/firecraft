@@ -7,9 +7,9 @@
 //! crate (`clients`), on any higher layer, on an adapter or on an interface library. Signing and
 //! network access go through ports, so that key material stays inside the adapters (ARC-023).
 //!
-//! What is here today are the decisions of signing in that need no request and no process: each
-//! is a function from bytes and times to an outcome, and a later package sends the requests,
-//! runs `gcloud` and keeps what must be kept.
+//! The decisions of signing in are functions from bytes and times to an outcome, which need no
+//! request and no process. Around them, [`source`] sends the requests and runs `gcloud` through
+//! the ports, and [`driver`] is the one place that waits, renews and retries.
 //!
 //! - [`key_file`]: reading a service account key file and importing its key (CON-010 to
 //!   CON-012).
@@ -22,13 +22,21 @@
 //! - [`gcloud`]: where `gcloud` may be run from and what its outcomes mean (CON-022, CON-125,
 //!   SEC-117, SEC-118, SEC-121, SEC-126).
 //! - [`pasted`]: a token the user pastes (CON-026 to CON-029).
+//! - [`source`]: where a connection's tokens come from: a service account, `gcloud`, a pasted
+//!   token, and the interface a Google sign-in implements (CON-011, CON-021, CON-026, CON-135).
+//! - [`driver`]: the driver around the cache: one shared renewal, the retry after a rejection,
+//!   redirects (CON-050 to CON-052, ARC-037, SEC-023).
+//! - [`attach`]: what a request carries for a connection and a destination class (SEC-024,
+//!   CON-023, CON-024, CON-032).
 //!
 //! No type here that holds a key, a token or an assertion can be printed: each has a redacted
 //! `Debug` form, and errors are [`firecraft_model::Error`] values, which hold no run-time text.
 
 pub mod assertion;
-mod base64;
+pub mod attach;
+pub mod base64;
 pub mod cache;
+pub mod driver;
 pub mod gcloud;
 mod http_date;
 mod json;
@@ -36,6 +44,7 @@ pub mod key_file;
 pub mod pasted;
 mod pkcs8;
 pub mod scopes;
+pub mod source;
 pub mod token;
 pub mod token_answer;
 pub mod token_info;

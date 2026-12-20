@@ -96,6 +96,29 @@ disallowed-methods = [
   { path = "tokio::net::TcpListener::bind", reason = "ARC-021: inbound connections are accepted through the LocalListener port only; a test takes its listener from firecraft_testkit::loopback_listener" },
   { path = "std::net::UdpSocket::bind", reason = "ARC-021: no crate opens a datagram socket; requests go through the HttpClient port" },
   { path = "tokio::net::UdpSocket::bind", reason = "ARC-021: no crate opens a datagram socket; requests go through the HttpClient port" },
+  # Local sockets and named pipes, which need no dependency: Unix domain sockets in the standard
+  # library and in tokio exist only on Unix, tokio's named pipes only on Windows, hence
+  # `allow-invalid`. A named pipe opened as a file (`std::fs::OpenOptions` on `\\.\pipe\…`) is
+  # not seen here.
+  { path = "std::os::unix::net::UnixListener::bind", reason = "ARC-021: no crate but the adapters listens on a socket", allow-invalid = true },
+  { path = "std::os::unix::net::UnixListener::bind_addr", reason = "ARC-021: no crate but the adapters listens on a socket", allow-invalid = true },
+  { path = "std::os::unix::net::UnixDatagram::bind", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "std::os::unix::net::UnixDatagram::bind_addr", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "std::os::unix::net::UnixDatagram::unbound", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "std::os::unix::net::UnixDatagram::pair", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "std::os::unix::net::UnixStream::connect", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
+  { path = "std::os::unix::net::UnixStream::connect_addr", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
+  { path = "tokio::net::UnixListener::bind", reason = "ARC-021: no crate but the adapters listens on a socket", allow-invalid = true },
+  { path = "tokio::net::UnixListener::bind_addr", reason = "ARC-021: no crate but the adapters listens on a socket", allow-invalid = true },
+  { path = "tokio::net::UnixDatagram::bind", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "tokio::net::UnixDatagram::unbound", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "tokio::net::UnixDatagram::pair", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "tokio::net::UnixStream::connect", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
+  { path = "tokio::net::UnixStream::connect_addr", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
+  { path = "tokio::net::UnixSocket::new_stream", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
+  { path = "tokio::net::UnixSocket::new_datagram", reason = "ARC-021: no crate opens a datagram socket", allow-invalid = true },
+  { path = "tokio::net::windows::named_pipe::ServerOptions::create", reason = "ARC-021: no crate but the adapters listens on a named pipe", allow-invalid = true },
+  { path = "tokio::net::windows::named_pipe::ClientOptions::open", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
   { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
   { path = "tokio::net::lookup_host", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
   # What is sent and logged.

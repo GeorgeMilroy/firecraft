@@ -28,8 +28,21 @@
 //!   a test-only crate does not become allowed in the build.
 //! - Networking (ARC-021): only the platform adapters name a networking library as a normal or
 //!   build dependency: the desktop one the native libraries of [`NATIVE_NETWORKING`], the browser
-//!   one the bindings of [`BROWSER_BINDINGS`]. `tokio`'s `net` feature is allowed only in the
-//!   crates of [`TOKIO_NET_ALLOWED`]. Dev-dependencies and the test kit are exempt.
+//!   one the bindings of [`BROWSER_BINDINGS`]. No other crate builds a library of
+//!   [`NATIVE_NETWORKING`] through other crates either: the resolved graph is walked through
+//!   normal and build dependencies, transitively, as for the interface libraries. The walk does
+//!   not go below another workspace crate (which is checked on its own), below an interface
+//!   library (ARC-011 governs those, and the toolkit reaches a D-Bus client and an event loop on
+//!   Linux), or below `tokio`: `cargo metadata` unifies features across the workspace, so once the
+//!   desktop adapter turns on `tokio`'s networking, every crate that uses `tokio` appears to reach
+//!   `mio` and `socket2` through it. `tokio`'s `net` feature is allowed only in the crates of
+//!   [`TOKIO_NET_ALLOWED`], and its socket constructors are banned in `clippy.toml`. The system
+//!   crates of [`SYSTEM_SOCKETS`], which offer safe socket calls, may not be named outside the
+//!   desktop adapter; they are not followed through other crates, which use them for files and
+//!   processes. No crate's manifest, and nothing in the resolved graph, turns on a feature of the
+//!   `windows` crate under `Networking` or `Web` ([`WINDOWS_NETWORKING`]), whose Windows Runtime
+//!   socket and HTTP classes are safe to call. Dev-dependencies and the test kit are exempt from
+//!   the rest.
 //! - Test-only code (ARC-091): no normal or build dependency declared in a workspace manifest
 //!   turns on a feature of [`TEST_ONLY_FEATURES`], and none of them is in the default feature set
 //!   of its crate. The declarations are read from `cargo metadata`; the resolved features of each
@@ -170,10 +183,12 @@ pub const MODEL_ALLOWED: &[&str] = &[];
 /// External crates that `model` may name as dev-dependencies, for its tests only.
 pub const MODEL_DEV_ALLOWED: &[&str] = &[];
 
-/// Networking libraries that only the desktop adapter may name as a normal or build dependency
-/// (ARC-021): HTTP clients and servers, TLS stacks and their certificate stores, sockets, name
-/// resolution, WebSockets, the event loop below `tokio`'s networking, and the crypto libraries
-/// that exist to serve TLS. Any other crate opens connections through the `HttpClient` port.
+/// Networking libraries that only the desktop adapter may build into a crate, directly or through
+/// other crates (ARC-021): HTTP clients and servers, TLS stacks and their certificate stores,
+/// sockets, name resolution, WebSockets, the event loops and runtimes that open sockets, local
+/// sockets and pipes, and the crypto libraries that exist to serve TLS. Any other crate opens
+/// connections through the `HttpClient` port. A deny list: a library missing here is not
+/// recognized, so it names the common ones of each kind.
 pub const NATIVE_NETWORKING: &[&str] = &[
     "reqwest",
     "hyper",
@@ -202,7 +217,44 @@ pub const NATIVE_NETWORKING: &[&str] = &[
     "mio",
     "aws-lc-rs",
     "aws-lc-sys",
+    // Event loops and runtimes with sockets of their own.
+    "async-io",
+    "async-net",
+    "async-std",
+    "smol",
+    "polling",
+    "tokio-uring",
+    "glommio",
+    "monoio",
+    "compio",
+    // Servers and frameworks.
+    "axum",
+    "actix-web",
+    "actix-server",
+    "warp",
+    "rocket",
+    "tide",
+    "poem",
+    "salvo",
+    "tonic",
+    "tiny_http",
+    // Local sockets, named pipes and the bus clients built on them.
+    "interprocess",
+    "parity-tokio-ipc",
+    "zbus",
+    "dbus",
 ];
+
+/// System crates whose safe functions open sockets (`rustix::net`, `nix::sys::socket`): only the
+/// desktop adapter may name one as a normal or build dependency. Other crates reach them for
+/// files, processes and the window system (`tempfile`, the toolkit on Linux), and only a crate
+/// that names one can call it, so they are not followed through other crates.
+pub const SYSTEM_SOCKETS: &[&str] = &["rustix", "nix"];
+
+/// The feature prefixes of the `windows` crate whose Windows Runtime classes open sockets or
+/// send HTTP requests (`Networking_Sockets`, `Web_Http` and the rest), safely. No manifest and
+/// nothing in the resolved graph may turn one on.
+pub const WINDOWS_NETWORKING: &[&str] = &["Networking", "Web"];
 
 /// The browser bindings, through which a WebAssembly crate reaches `fetch` and the rest of the
 /// browser (ARC-021): only the web adapter may name them. Every `gloo-*` crate counts as well
@@ -507,6 +559,8 @@ pub struct Graph {
     /// Every feature entry of each workspace crate that names a feature of a dependency
     /// (`x/feature` or `x?/feature`), with the feature it belongs to.
     pub forwards: BTreeMap<String, Vec<(String, String, String)>>,
+    /// The features turned on in the resolved graph, by package ID.
+    pub resolved_features: BTreeMap<String, Vec<String>>,
 }
 
 impl Graph {
@@ -578,6 +632,15 @@ impl Graph {
                 }
             }
             graph.edges.insert(id.to_owned(), targets);
+            let features = node
+                .get("features")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            graph.resolved_features.insert(id.to_owned(), features);
         }
         Ok(graph)
     }
@@ -737,8 +800,11 @@ pub fn check(graph: &Graph) -> Vec<Violation> {
             violations.extend(model_violations(graph));
         }
         violations.extend(network_violations(from, declared, graph));
+        violations.extend(indirect_network_violations(from, graph));
+        violations.extend(windows_feature_violations(from, declared, graph));
         violations.extend(test_feature_violations(from, declared, graph));
     }
+    violations.extend(resolved_windows_violations(graph));
     violations
 }
 
@@ -782,6 +848,18 @@ fn network_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<V
                 ),
             ));
         }
+        if SYSTEM_SOCKETS.contains(&to) && from != NATIVE_ADAPTER {
+            out.push(violation(
+                from,
+                to,
+                "ARC-021",
+                format!(
+                    "only `{NATIVE_ADAPTER}` may depend on a system crate that opens sockets \
+                     (SYSTEM_SOCKETS in xtask/src/layers.rs); other crates connect through the \
+                     `HttpClient` port"
+                ),
+            ));
+        }
         if is_browser_binding(to) && from != WEB_ADAPTER {
             out.push(violation(
                 from,
@@ -821,6 +899,123 @@ fn network_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<V
         })
     {
         out.push(tokio_net_violation(from));
+    }
+    out
+}
+
+/// ARC-021: networking libraries that a crate other than the desktop adapter and the test kit
+/// builds through other crates. Direct dependencies are reported by [`network_violations`]; see
+/// the module documentation for where the walk stops, and why.
+fn indirect_network_violations(from: &str, graph: &Graph) -> Vec<Violation> {
+    if from == TESTKIT || from == NATIVE_ADAPTER {
+        return Vec::new();
+    }
+    let is_networking = |name: &str| NATIVE_NETWORKING.contains(&name);
+    let stop = |name: &str| {
+        is_networking(name)
+            || graph.members.contains_key(name)
+            || INTERFACE_LIBRARIES.contains(&name)
+            || name == "tokio"
+    };
+    reachable(from, graph, &stop)
+        .into_iter()
+        .filter(|(name, path)| is_networking(name) && path.len() > 1)
+        .map(|(_, path)| Violation {
+            from: from.to_owned(),
+            path,
+            dev: false,
+            rule: "ARC-021",
+            reason: format!(
+                "only `{NATIVE_ADAPTER}` may build a networking library (NATIVE_NETWORKING in \
+                 xtask/src/layers.rs), even through another crate; other crates connect through \
+                 the `HttpClient` port"
+            ),
+        })
+        .collect()
+}
+
+/// Whether a feature of the `windows` crate gives its Windows Runtime networking classes.
+fn is_windows_networking(feature: &str) -> bool {
+    WINDOWS_NETWORKING.iter().any(|prefix| {
+        feature == *prefix
+            || feature
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('_'))
+    })
+}
+
+fn windows_networking_reason(feature: &str) -> String {
+    format!(
+        "turns on the `windows` feature `{feature}`, whose Windows Runtime classes open sockets or \
+         send HTTP requests (WINDOWS_NETWORKING in xtask/src/layers.rs); connections go through \
+         the `HttpClient` port"
+    )
+}
+
+/// ARC-021: a feature of the `windows` crate under `Networking` or `Web`, turned on by a
+/// declaration of the crate's manifest (dev-dependencies included) or by one of its own features.
+fn windows_feature_violations(from: &str, declared: &[Declared], graph: &Graph) -> Vec<Violation> {
+    let mut out = Vec::new();
+    let windows: Vec<&Declared> = declared
+        .iter()
+        .filter(|dependency| dependency.name == "windows")
+        .collect();
+    for dependency in &windows {
+        for feature in dependency
+            .features
+            .iter()
+            .filter(|feature| is_windows_networking(feature))
+        {
+            out.push(Violation {
+                from: from.to_owned(),
+                path: vec![String::from("windows")],
+                dev: dependency.dev,
+                rule: "ARC-021",
+                reason: windows_networking_reason(feature),
+            });
+        }
+    }
+    let keys: BTreeSet<&str> = windows
+        .iter()
+        .map(|dependency| dependency.key.as_str())
+        .collect();
+    for (_, dependency, feature) in graph.forwards.get(from).into_iter().flatten() {
+        if keys.contains(dependency.as_str()) && is_windows_networking(feature) {
+            out.push(violation(
+                from,
+                "windows",
+                "ARC-021",
+                windows_networking_reason(feature),
+            ));
+        }
+    }
+    out
+}
+
+/// ARC-021: a feature of the `windows` crate under `Networking` or `Web` turned on anywhere in
+/// the resolved graph, by a crate outside the workspace as well.
+fn resolved_windows_violations(graph: &Graph) -> Vec<Violation> {
+    let mut out = Vec::new();
+    for (id, features) in &graph.resolved_features {
+        if graph.names.get(id).map(String::as_str) != Some("windows") {
+            continue;
+        }
+        for feature in features
+            .iter()
+            .filter(|feature| is_windows_networking(feature))
+        {
+            out.push(violation(
+                "windows",
+                "",
+                "ARC-021",
+                format!(
+                    "the resolved graph turns on the feature `{feature}`, whose Windows Runtime \
+                     classes open sockets or send HTTP requests (WINDOWS_NETWORKING in \
+                     xtask/src/layers.rs); `cargo tree --invert windows --edges features` shows \
+                     which crate"
+                ),
+            ));
+        }
     }
     out
 }
@@ -1159,7 +1354,7 @@ fn model_violations(graph: &Graph) -> Vec<Violation> {
 #[cfg(test)]
 mod tests {
     use super::{
-        BROWSER_BINDINGS, Graph, INTERFACE_LIBRARIES, NATIVE_NETWORKING, check,
+        BROWSER_BINDINGS, Graph, INTERFACE_LIBRARIES, NATIVE_NETWORKING, SYSTEM_SOCKETS, check,
         has_workspace_lints, release_violations, wasm_packages,
     };
     use firecraft_testkit::covers;
@@ -1839,6 +2034,199 @@ mod tests {
             json!({}),
         );
         assert_single(&found, "firecraft-store -> rustls:", "ARC-021");
+    }
+
+    /// The legal graph with `extra` packages added, and `dependency` added to the normal
+    /// dependencies of `crate_name`.
+    fn with_packages(
+        crate_name: &str,
+        dependency: &'static str,
+        extra: &[Spec<'static>],
+    ) -> Vec<String> {
+        let mut specs = legal();
+        specs.extend(extra.iter().cloned());
+        if let Some(spec) = specs.iter_mut().find(|(name, _, _)| *name == crate_name) {
+            spec.1.push(dependency);
+        }
+        violations(&specs)
+    }
+
+    #[test]
+    fn a_networking_library_reached_through_another_crate_fails() {
+        covers!("ARC-021");
+        // A crate that is not on the list, which builds one that is: the engine would open a
+        // socket through it unseen if only direct dependencies were read.
+        let wrapper: &[Spec<'static>] = &[
+            ("socket-wrapper", vec!["async-io"], vec![]),
+            ("async-io", vec!["polling"], vec![]),
+            ("polling", vec![], vec![]),
+        ];
+        let found = with_packages("firecraft-engine", "socket-wrapper", wrapper);
+        assert_eq!(
+            found,
+            [
+                "firecraft-engine -> socket-wrapper -> async-io: only `firecraft-platform-native` \
+                 may build a networking library (NATIVE_NETWORKING in xtask/src/layers.rs), even \
+                 through another crate; other crates connect through the `HttpClient` port \
+                 [ARC-021]"
+            ],
+            "reported once, for the crate that names the wrapper, and not below the library"
+        );
+        // The same wrapper under the desktop adapter is its business, and an app that uses the
+        // adapter does not reach it through the adapter.
+        assert_eq!(
+            with_packages("firecraft-platform-native", "socket-wrapper", wrapper),
+            Vec::<String>::new()
+        );
+        // A dev-dependency builds nothing into the crate.
+        let mut specs = legal();
+        specs.extend(wrapper.iter().cloned());
+        if let Some(engine) = specs
+            .iter_mut()
+            .find(|(name, _, _)| *name == "firecraft-engine")
+        {
+            engine.2.push("socket-wrapper");
+        }
+        assert_eq!(violations(&specs), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_walk_stops_below_tokio_and_below_the_interface_libraries() {
+        covers!("ARC-021");
+        // Feature unification: once the adapter turns on `tokio`'s networking, `tokio` reaches
+        // `mio` and `socket2` for every crate that uses it. Its networking is held by the `net`
+        // rule and the lint bans instead.
+        let tokio: &[Spec<'static>] = &[
+            ("tokio", vec!["mio", "socket2"], vec![]),
+            ("mio", vec![], vec![]),
+            ("socket2", vec![], vec![]),
+        ];
+        assert_eq!(
+            with_packages("firecraft-cli", "tokio", tokio),
+            Vec::<String>::new()
+        );
+        // The toolkit's own stack (a D-Bus client for accessibility on Linux) is ARC-011's
+        // business.
+        let mut specs = legal();
+        specs.push(("zbus", vec!["async-io"], vec![]));
+        specs.push(("async-io", vec![], vec![]));
+        if let Some(winit) = specs.iter_mut().find(|(name, _, _)| *name == "winit") {
+            winit.1.push("zbus");
+        }
+        assert_eq!(violations(&specs), Vec::<String>::new());
+        // A networking library beside `tokio`, not below it, is reported.
+        let found = with_packages(
+            "firecraft-store",
+            "runtime",
+            &[
+                ("runtime", vec!["tokio", "smol"], vec![]),
+                ("tokio", vec![], vec![]),
+                ("smol", vec![], vec![]),
+            ],
+        );
+        assert_single(&found, "firecraft-store -> runtime -> smol:", "ARC-021");
+    }
+
+    #[test]
+    fn only_the_desktop_adapter_names_a_system_crate_that_opens_sockets() {
+        covers!("ARC-021");
+        for library in SYSTEM_SOCKETS {
+            let found = with_edge("firecraft-engine", library, false);
+            assert_single(
+                &found,
+                &format!("firecraft-engine -> {library}:"),
+                "ARC-021",
+            );
+            assert!(found[0].contains("SYSTEM_SOCKETS"));
+            assert_eq!(
+                with_edge("firecraft-platform-native", library, false),
+                Vec::<String>::new()
+            );
+            assert_eq!(
+                with_edge("firecraft-engine", library, true),
+                Vec::<String>::new()
+            );
+        }
+        // Reached through a crate that uses it for files, it is not followed.
+        assert_eq!(
+            with_packages(
+                "xtask",
+                "tempfile",
+                &[
+                    ("tempfile", vec!["rustix"], vec![]),
+                    ("rustix", vec![], vec![])
+                ],
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn no_manifest_and_no_resolved_graph_turns_on_the_windows_networking_classes() {
+        covers!("ARC-021");
+        let windows = |kind: Value, features: Value| json!({ "name": "windows", "kind": kind, "features": features });
+        for feature in ["Networking_Sockets", "Web_Http", "Networking", "Web"] {
+            let found = with_declaration(
+                "firecraft-ui",
+                windows(Value::Null, json!(["UI_ViewManagement", feature])),
+                json!({}),
+            );
+            assert_single(&found, "firecraft-ui -> windows:", "ARC-021");
+            assert!(found[0].contains(&format!("`{feature}`")), "{found:#?}");
+        }
+        // In the desktop adapter, in a test, in the test kit, and from a feature of the crate.
+        for crate_name in ["firecraft-platform-native", "firecraft-testkit"] {
+            let found = with_declaration(
+                crate_name,
+                windows(Value::Null, json!(["Networking_Sockets"])),
+                json!({}),
+            );
+            assert_single(&found, &format!("{crate_name} -> windows:"), "ARC-021");
+        }
+        let found = with_declaration(
+            "firecraft-engine",
+            windows(json!("dev"), json!(["Web_Http"])),
+            json!({}),
+        );
+        assert_single(
+            &found,
+            "firecraft-engine -> windows (dev-dependency):",
+            "ARC-021",
+        );
+        let renamed = json!({ "name": "windows", "rename": "win", "kind": null, "optional": true });
+        let found = with_declaration(
+            "firecraft-store",
+            renamed,
+            json!({ "sockets": ["win?/Networking_Sockets"] }),
+        );
+        assert_single(&found, "firecraft-store -> windows:", "ARC-021");
+        // Other features, and names that only begin alike, are the crate's business.
+        assert_eq!(
+            with_declaration(
+                "firecraft-ui",
+                windows(
+                    Value::Null,
+                    json!(["UI_ViewManagement", "WebUI", "Win32_Networking"])
+                ),
+                json!({}),
+            ),
+            Vec::<String>::new()
+        );
+        // Turned on by a crate outside the workspace: seen in the resolved graph.
+        let mut specs = legal();
+        specs.push(("windows", vec![], vec![]));
+        let mut json = metadata(&specs);
+        for node in json["resolve"]["nodes"].as_array_mut().unwrap() {
+            if node["id"] == id("windows").as_str() {
+                node["features"] = json!(["Foundation", "Networking_Sockets"]);
+            }
+        }
+        let found: Vec<String> = check(&Graph::from_metadata(&json).unwrap())
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_single(&found, "windows:", "ARC-021");
+        assert!(found[0].contains("`Networking_Sockets`"), "{found:#?}");
     }
 
     #[test]

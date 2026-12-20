@@ -1,6 +1,6 @@
 //! The desktop `Clock`, `Random` and `Spawner`.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use firecraft_model::{Category, Error, MonotonicTime, UtcTime, error_code};
 use firecraft_ports::{BoxFuture, Clock, Random, Spawner};
@@ -29,19 +29,39 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn now_utc(&self) -> UtcTime {
-        let millis = match SystemTime::now().duration_since(UNIX_EPOCH) {
-            Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
-            // A system clock set before 1970: negative, saturating.
-            Err(before) => i64::try_from(before.duration().as_millis())
-                .map_or(i64::MIN, |millis| millis.saturating_neg()),
-        };
-        UtcTime::from_millis_since_epoch(millis)
+        utc_time(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|before| before.duration()),
+        )
     }
 
     fn monotonic(&self) -> MonotonicTime {
         let nanos = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
         MonotonicTime::from_nanos(nanos)
     }
+}
+
+/// The time of a system clock reading, given as its distance from 1970-01-01T00:00:00Z: `Ok`
+/// after it, `Err` before it (a clock set before 1970). The time is the millisecond that holds
+/// the reading, so a reading before 1970 is rounded down, away from zero, as one after it is
+/// rounded down towards zero; a reading beyond what milliseconds in an `i64` can count saturates.
+pub(crate) fn utc_time(reading: Result<Duration, Duration>) -> UtcTime {
+    let millis = match reading {
+        Ok(after) => i64::try_from(after.as_millis()).unwrap_or(i64::MAX),
+        Err(before) => {
+            let whole = before.as_millis();
+            // A part of a millisecond before 1970 belongs to the millisecond below it.
+            let partial = before.as_nanos() % 1_000_000 != 0;
+            let millis = if partial {
+                whole.saturating_add(1)
+            } else {
+                whole
+            };
+            i64::try_from(millis).map_or(i64::MIN, |millis| millis.saturating_neg())
+        }
+    };
+    UtcTime::from_millis_since_epoch(millis)
 }
 
 /// The operating system's secure random generator, through `getrandom` 0.4 (`ProcessPrng` on
@@ -91,5 +111,30 @@ impl Spawner for TokioSpawner {
 
     fn yield_now(&self) -> BoxFuture<'static, ()> {
         Box::pin(tokio::task::yield_now())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::utc_time;
+    use firecraft_testkit::covers;
+
+    /// The property `any_clock_reading_gives_the_millisecond_that_holds_it` fails on the
+    /// conversion that `now_utc` had before it: a reading part of a millisecond before 1970 was
+    /// rounded towards zero, into the millisecond after it, so that 1.5 ms before 1970 read as
+    /// 1 ms before it.
+    #[test]
+    fn a_reading_before_1970_is_rounded_down_to_its_millisecond() {
+        covers!("ARC-004");
+        let millis = |reading| utc_time(reading).millis_since_epoch();
+        assert_eq!(millis(Err(Duration::from_micros(1_500))), -2);
+        assert_eq!(millis(Err(Duration::from_micros(1_000))), -1);
+        assert_eq!(millis(Err(Duration::from_nanos(1))), -1);
+        assert_eq!(millis(Err(Duration::ZERO)), 0);
+        assert_eq!(millis(Ok(Duration::from_micros(1_500))), 1);
+        assert_eq!(millis(Ok(Duration::MAX)), i64::MAX);
+        assert_eq!(millis(Err(Duration::MAX)), i64::MIN);
     }
 }

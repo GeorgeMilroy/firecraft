@@ -115,7 +115,9 @@ LOC-011, LOC-012, LOC-013, LOC-019, LOC-021, LOC-023, LOC-060, LOC-061 and LOC-0
    made when the store is opened, and a count is never lowered. A start of the app or the CLI that
    writes therefore uses at most 4,096 of a count, so one generation lasts at least 2^31 / 4,096 =
    2^19 (524,288) such starts, and the cost is one durable write of a count per 4,096 seals. A
-   larger step would save writes that cost little and use a key up after fewer starts.
+   larger step would save writes that cost little and use a key up after fewer starts. The count
+   raised for a takeover (ARC-045) covers the instance's own records of that start, so a start
+   that takes the store over and writes still uses one step.
 7. **The bound.** Before a generation's count reaches 2^31, its key is replaced. By ADR-0005's
    analysis, the chance that two of *n* records sealed under one key share a random nonce is about
    n² / 2^97; at 2^31 records that is about 2^-35. The bound is half of ADR-0005's 2^32 and is a
@@ -127,7 +129,13 @@ LOC-011, LOC-012, LOC-013, LOC-019, LOC-021, LOC-023, LOC-060, LOC-061 and LOC-0
      records again under meta generation *m*+1, with a `count` of one step, which covers these
      seals, and deletes every key under `_meta/g<m>/`. An interrupted replacement therefore leaves
      generation *m* intact and nothing of *m*+1, and an atomic batch can never leave two meta
-     generations.
+     generations. The instance that holds the store replaces the meta key while a takeover,
+     two seals, still fits below 2^31. An instance that finds no room for a takeover takes the
+     store over by the replacement itself: the batch writes the next epoch under the new meta
+     key and requires the old count record to be unchanged. On desktop, where the new key is
+     derived, the seals of a replacement batch that fails are not covered by a stored count; a
+     later attempt seals the same few records again under the same key, which the margin of this
+     bound absorbs.
 8. **Migrations and rewrites** both use a new generation, numbered one more than the live one. The
    store writes `next` for it, then every record of the family again under the new generation's key,
    with the new schema version for a migration and the same one for a rewrite, beside the old

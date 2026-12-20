@@ -77,3 +77,13 @@ Three checks enforce the rules:
   - the current crates silently drop translations in two cases found during the comparison: a PO catalog loaded from memory, and the standard spacing of the plural-forms header;
   - the pure-Rust `gettext` reader has had no release since 2019.
 - **The same macro with `intl_pluralrules`.** Smaller (about 6 KB after Brotli). Rejected for the same outdated CLDR data as Fluent. It also needs a hand-written fallback from `pt-BR` and `zh-Hans` to their base language.
+
+## Revisions before acceptance
+
+This record was changed in place while it was Proposed. Each change is listed here, so that the
+owner accepts the record knowing what it first said.
+
+- 2026-12-19: the record first gave the plural call as `tr!("Delete {count} documents", count = n)`,
+  with the English singular written beside it. Before any code followed it, the call became
+  `tr!(one: …, other: …, count = n)`, so that a count cannot skip the plural rule, and the
+  fallback of a plural message that lacks a form was added.

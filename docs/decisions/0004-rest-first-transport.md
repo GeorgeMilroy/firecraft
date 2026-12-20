@@ -51,3 +51,15 @@ web build refreshes by polling.
   heavy native-only dependencies, do not compile for the browser, and would put code we have not
   reviewed between the user's credentials and the network.
 - **A small proxy server to give the browser gRPC.** Rejected outright: FireCraft has no server.
+
+## Revisions before acceptance
+
+This record was changed in place while it was Proposed. Each change is listed here, so that the
+owner accepts the record knowing what it first said.
+
+- 2026-12-19: the record first added gRPC for Firestore live updates "on desktop, after 1.0", and
+  said that the web build has feature parity "for everything in 1.0" and that live updates "are not
+  in 1.0". After the owner decided that 1.0 reaches full parity with the five tools, in stages, the
+  record was changed to add gRPC in stage M7, with the web build at parity for everything except
+  Firestore live updates. The rule of the registry asks for a superseding record in such a case;
+  none was written.

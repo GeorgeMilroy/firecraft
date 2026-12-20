@@ -75,3 +75,13 @@ Three things shape the choice of tools:
   background picture and icon positions that the disk image does not need.
 - **A packaging tool that does everything (`cargo-bundle`, `cargo-packager`):** a large dependency
   that would decide the layout of each artifact; the few steps needed are small enough to own.
+
+## Revisions before acceptance
+
+This record was changed in place while it was Proposed. Each change is listed here, so that the
+owner accepts the record knowing what it first said.
+
+- 2026-12-20: a citation was corrected and the alternative of a zip archive for macOS was added.
+- 2026-12-20: two decisions were added after the review of the pipeline: the checks run in the job
+  that built an artifact, with the job's recorded SHA-256 binding the release to it, and the
+  Windows programs link the C runtime statically.

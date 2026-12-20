@@ -170,7 +170,7 @@ pub fn check_ran(path: &str, xml: &str, what: &str, profile: &str) -> Result<(),
 }
 
 /// The report at `path`, or `None` when there is none.
-fn read_optional(path: &str) -> Result<Option<String>, String> {
+pub fn read_optional(path: &str) -> Result<Option<String>, String> {
     if repo::path(path)?.exists() {
         repo::read(path).map(Some)
     } else {
@@ -271,7 +271,10 @@ fn desktop_row(
     }
 }
 
-/// Builds the desktop app for release as `build paths` does, and returns its binary.
+/// Builds the desktop app for release as `build paths` does, and returns its binary: the path
+/// cargo itself reports for it, so that a target triple (`CARGO_BUILD_TARGET`, `build.target`) or
+/// another target directory (`CARGO_TARGET_DIR`, `build.target-dir`) can never leave the row
+/// testing an older binary at the usual place.
 fn release_desktop() -> Result<PathBuf, String> {
     let machine = paths::Machine::here()?;
     let flags = OsString::from(paths::rustflags(&machine));
@@ -279,29 +282,74 @@ fn release_desktop() -> Result<PathBuf, String> {
         "Building {DESKTOP_PACKAGE} for release as the `build paths` row did; cargo rebuilds \
          nothing that is up to date"
     );
-    process::cargo_with_env(
+    // The messages go to standard output as JSON; the compiler's own diagnostics are still
+    // rendered on standard error, as in any build.
+    let messages = process::cargo_output_with_env(
         &[
             "build",
             "--release",
             "--locked",
             "--package",
             DESKTOP_PACKAGE,
+            "--message-format=json-render-diagnostics",
         ],
         &[("CARGO_ENCODED_RUSTFLAGS", &flags)],
     )?;
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| machine.workspace.join("target"));
-    let binary = target
-        .join("release")
-        .join(format!("{DESKTOP_PACKAGE}{}", std::env::consts::EXE_SUFFIX));
+    let binary = executable_of(&String::from_utf8_lossy(&messages), DESKTOP_PACKAGE)?;
     if binary.is_file() {
         Ok(binary)
     } else {
         Err(format!(
-            "the release build of {DESKTOP_PACKAGE} passed but left no binary at {}",
+            "the release build of {DESKTOP_PACKAGE} passed, but the binary cargo reported, {}, is \
+             not a file",
             binary.display()
         ))
+    }
+}
+
+/// The executable of the binary target `name` among cargo's JSON messages (`--message-format
+/// json`): the `executable` of its one `compiler-artifact` message.
+pub fn executable_of(messages: &str, name: &str) -> Result<PathBuf, String> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for line in messages.lines() {
+        // Cargo writes one JSON object per line; a line that is not one is no artifact.
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let field = |value: &serde_json::Value, key: &str| value.get(key).cloned();
+        let target = field(&message, "target").unwrap_or_default();
+        let is_binary = target
+            .get("kind")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"));
+        let is_artifact = message
+            .get("reason")
+            .is_some_and(|reason| reason == "compiler-artifact");
+        if is_artifact && target.get("name").is_some_and(|found| found == name) && is_binary {
+            match message
+                .get("executable")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some(executable) => found.push(PathBuf::from(executable)),
+                None => {
+                    return Err(format!(
+                        "cargo reported no executable for the binary {name}"
+                    ));
+                }
+            }
+        }
+    }
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!(
+            "cargo's messages name no executable for the binary {name}, so the binary to test is \
+             unknown"
+        )),
+        _ => Err(format!(
+            "cargo's messages name {} executables for the binary {name}, so the binary to test is \
+             ambiguous",
+            found.len()
+        )),
     }
 }
 
@@ -326,8 +374,8 @@ fn run_desktop(binary: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CLI_ENV, NO_EMULATORS_ENV, Probe, check_ran, cli_names, desktop_row, java_names,
-        missing_prerequisites, row,
+        CLI_ENV, NO_EMULATORS_ENV, Probe, check_ran, cli_names, desktop_row, executable_of,
+        java_names, missing_prerequisites, row,
     };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
@@ -575,6 +623,49 @@ mod tests {
         assert!(
             error.contains("no desktop self-test ran") && error.contains("the desktop profile"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn the_binary_to_test_is_the_one_cargo_reports() {
+        covers!("QA-093");
+        // A build for an explicit target triple into another target directory: the executable
+        // is where cargo put it, not `target/release`.
+        let built = "/home/builder/out/x86_64-unknown-linux-gnu/release/firecraft";
+        let bin = format!(
+            r#"{{"reason":"compiler-artifact","target":{{"name":"firecraft","kind":["bin"]}},"executable":"{built}"}}"#
+        );
+        let messages = format!(
+            "{lib}\nnot json\n{bin}\n{done}\n",
+            lib = r#"{"reason":"compiler-artifact","target":{"name":"firecraft_ui","kind":["lib"]},"executable":null}"#,
+            done = r#"{"reason":"build-finished","success":true}"#,
+        );
+        assert_eq!(
+            executable_of(&messages, "firecraft"),
+            Ok(PathBuf::from(built))
+        );
+        // No artifact for the binary, or two, leave the binary unknown.
+        let none = r#"{"reason":"build-finished","success":true}"#;
+        assert!(
+            executable_of(none, "firecraft")
+                .unwrap_err()
+                .contains("name no executable")
+        );
+        let line = format!(
+            r#"{{"reason":"compiler-artifact","target":{{"name":"firecraft","kind":["bin"]}},"executable":"{built}"}}"#
+        );
+        let twice = format!("{line}\n{line}\n");
+        assert!(
+            executable_of(&twice, "firecraft")
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        // A library of the same name is not the binary, and does not hide it.
+        let library = r#"{"reason":"compiler-artifact","target":{"name":"firecraft","kind":["lib"]},"executable":null}"#;
+        assert!(executable_of(library, "firecraft").is_err());
+        assert_eq!(
+            executable_of(&format!("{library}\n{line}\n"), "firecraft"),
+            Ok(PathBuf::from(built))
         );
     }
 }

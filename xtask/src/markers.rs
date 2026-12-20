@@ -57,6 +57,9 @@ pub struct Scan {
     pub tests: BTreeMap<String, (String, usize)>,
     /// The binaries whose sources were scanned.
     pub binaries: BTreeSet<String>,
+    /// The test functions of [`Scan::tests`] that carry `#[ignore]` without a condition, so that
+    /// they run only when asked for (`--run-ignored`).
+    pub ignored: BTreeSet<String>,
 }
 
 /// A `mod name;` declaration, to be followed to its file.
@@ -88,6 +91,8 @@ struct FileScan {
     mods: Vec<ModDecl>,
     /// Test functions by full name within the target, with their line.
     tests: Vec<(String, usize)>,
+    /// The test functions of `tests` that carry `#[ignore]` without a condition.
+    ignored: Vec<String>,
 }
 
 /// Where the walk is: module path, inline modules of this file, the enclosing test, and the
@@ -134,6 +139,9 @@ pub fn scan(
             };
             for (line, message) in scanned.problems {
                 result.problems.push(Problem::new(&shown, line, message));
+            }
+            for test in scanned.ignored {
+                result.ignored.insert(format!("{} {test}", target.binary));
             }
             for (test, line) in scanned.tests {
                 let key = format!("{} {test}", target.binary);
@@ -229,6 +237,7 @@ fn scan_source(text: &str, module: &[String], condition: Option<&str>) -> Result
         problems: Vec::new(),
         mods: Vec::new(),
         tests: Vec::new(),
+        ignored: Vec::new(),
     };
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let context = Context {
@@ -476,6 +485,9 @@ fn walk(tokens: &[TokenTree], context: Context<'_>, scan: &mut FileScan) {
                         let full = full.join("::");
                         if is_test {
                             scan.tests.push((full.clone(), line_of(token)));
+                            if attributes.iter().any(is_ignore_attribute) {
+                                scan.ignored.push(full.clone());
+                            }
                         }
                         let own_condition = condition
                             .clone()
@@ -557,6 +569,46 @@ fn is_test_attribute(attribute: &TokenStream) -> bool {
     is_path && tokens.len() <= path_end.saturating_add(1) && is_ident(path.last(), "test")
 }
 
+/// Whether an attribute is `ignore` or `ignore = "reason"`. `cfg_attr(…, ignore)` is not: it
+/// ignores the test only under its condition.
+fn is_ignore_attribute(attribute: &TokenStream) -> bool {
+    let tokens: Vec<TokenTree> = attribute.clone().into_iter().collect();
+    match tokens.as_slice() {
+        [TokenTree::Ident(name)] => name == "ignore",
+        [
+            TokenTree::Ident(name),
+            TokenTree::Punct(eq),
+            TokenTree::Literal(_),
+        ] => name == "ignore" && eq.as_char() == '=',
+        _ => false,
+    }
+}
+
+/// Problems for the tests of `binaries` (`package::binary`) that are not ignored. The `ci`
+/// profile leaves those binaries out and every other profile runs only their ignored tests, so a
+/// test there that is not ignored would be run by no row of `cargo xtask ci` (QA-030).
+pub fn not_ignored(scan: &Scan, binaries: &[String]) -> Vec<Problem> {
+    scan.tests
+        .iter()
+        .filter(|(name, _)| {
+            name.split_once(' ')
+                .is_some_and(|(binary, _)| binaries.iter().any(|listed| listed == binary))
+        })
+        .filter(|(name, _)| !scan.ignored.contains(*name))
+        .map(|(name, (path, line))| {
+            Problem::new(
+                path,
+                *line,
+                format!(
+                    "the test {name} is not #[ignore]d, but its binary is left out of the `ci` \
+                     profile and the profiles that run it run only ignored tests, so no row of \
+                     `cargo xtask ci` would run it; mark it #[ignore = \"…\"] (QA-030)"
+                ),
+            )
+        })
+        .collect()
+}
+
 /// The value of `#[path = "…"]`.
 fn path_attribute(attribute: &TokenStream) -> Option<String> {
     let tokens: Vec<TokenTree> = attribute.clone().into_iter().collect();
@@ -629,7 +681,7 @@ fn marker_arguments(stream: TokenStream) -> Result<(Verify, Vec<String>), String
 
 #[cfg(test)]
 mod tests {
-    use super::{Marker, Target, scan, string_literal};
+    use super::{Marker, Target, not_ignored, scan, string_literal};
     use crate::catalog::Verify;
     use firecraft_testkit::covers;
     use std::collections::BTreeMap;
@@ -919,5 +971,40 @@ mod d {
         assert_eq!(string_literal("r##\"QA-030\"##").as_deref(), Some("QA-030"));
         assert_eq!(string_literal("\"QA\\x2d030\""), None);
         assert_eq!(string_literal("b\"QA-030\""), None);
+    }
+
+    #[test]
+    fn every_test_of_a_binary_the_ci_profile_leaves_out_must_be_ignored() {
+        covers!("QA-030");
+        let source = "#[test]\n#[ignore = \"needs a browser\"]\nfn reasoned() {}\n\
+                      #[tokio::test]\n#[ignore]\nasync fn bare() {}\n\
+                      #[test]\nfn forgotten() {}\n\
+                      #[test]\n#[cfg_attr(not(test), ignore)]\nfn only_sometimes() {}\n";
+        let files: BTreeMap<PathBuf, String> =
+            BTreeMap::from([(PathBuf::from("tests/web.rs"), source.to_owned())]);
+        let read = |path: &Path| files.get(path).cloned();
+        let display = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        let targets = [Target {
+            binary: String::from("pkg::web"),
+            root: PathBuf::from("tests/web.rs"),
+        }];
+        let result = scan(&targets, &read, &display);
+        assert_eq!(
+            result.ignored.iter().collect::<Vec<_>>(),
+            ["pkg::web bare", "pkg::web reasoned"]
+        );
+        let problems: Vec<String> = not_ignored(&result, &[String::from("pkg::web")])
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(problems.len(), 2, "{problems:#?}");
+        assert!(
+            problems[0]
+                .starts_with("tests/web.rs:8: the test pkg::web forgotten is not #[ignore]d")
+                && problems[1].starts_with("tests/web.rs:11: the test pkg::web only_sometimes"),
+            "{problems:#?}"
+        );
+        // A binary the ci profile runs may hold tests that are not ignored.
+        assert!(not_ignored(&result, &[String::from("pkg::other")]).is_empty());
     }
 }

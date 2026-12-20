@@ -149,6 +149,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // In a workflow, nothing a command prints, nor any program it starts, is read as a workflow
+    // command; the annotations below are printed after the region closes. `ci` opens one region
+    // per check, so that it can print its own annotations at the end.
+    let commands_off = (args.first() != Some(&"ci")).then(process::CommandsOff::start);
     let result = match args.as_slice() {
         ["ci", flags @ ..] => match ci_options(flags) {
             Some(options) => ci::run(options, today).map(|()| Ran::Passed),
@@ -185,6 +189,7 @@ fn main() -> ExitCode {
         }
         _ => return usage(),
     };
+    drop(commands_off);
     match result {
         Ok(Ran::Passed) => ExitCode::SUCCESS,
         Ok(Ran::NotRun(reason)) => {

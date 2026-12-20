@@ -233,14 +233,48 @@ const CHECKS: &[Check] = &[
     },
 ];
 
+/// The nextest profile of the web smoke tests (`.config/nextest.toml`).
+const WEB_PROFILE: &str = "web";
+
 /// The web smoke tests, when the browser app was built: without the build they cannot run, and
-/// the rows of the build report why.
+/// the rows of the build report why. Like the `emulators` and `desktop` rows, the row passes only
+/// when the report shows that at least one test ran, whatever nextest was told about a run that
+/// selects none.
 fn web_smoke() -> Result<Ran, String> {
-    match web::build()? {
-        Ran::Passed => web::smoke(&[]),
-        Ran::NotRun(reason) => Ok(Ran::NotRun(format!(
-            "the browser app was not built, so there is nothing to test: {reason}"
-        ))),
+    let path = trace::junit_path(WEB_PROFILE);
+    web_smoke_row(&web::build, &|| web::smoke(&[]), &|| {
+        e2e::read_optional(&path)
+    })
+}
+
+/// The logic of the `web smoke` row, with the build, the tests and the reader of their report
+/// given as values, so that its tests start nothing.
+fn web_smoke_row(
+    build: &dyn Fn() -> Result<Ran, String>,
+    smoke: &dyn Fn() -> Result<Ran, String>,
+    read_report: &dyn Fn() -> Result<Option<String>, String>,
+) -> Result<Ran, String> {
+    match build()? {
+        Ran::Passed => {}
+        Ran::NotRun(reason) => {
+            return Ok(Ran::NotRun(format!(
+                "the browser app was not built, so there is nothing to test: {reason}"
+            )));
+        }
+    }
+    match smoke()? {
+        Ran::Passed => {}
+        not_run @ Ran::NotRun(_) => return Ok(not_run),
+    }
+    let path = trace::junit_path(WEB_PROFILE);
+    match read_report()? {
+        Some(xml) => {
+            e2e::check_ran(&path, &xml, "web smoke test", WEB_PROFILE).map(|()| Ran::Passed)
+        }
+        None => Err(format!(
+            "the web smoke tests passed but wrote no report at {path}, so no test is known to have \
+             run"
+        )),
     }
 }
 
@@ -351,7 +385,12 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
                 println!("{}: {reason}", check.name);
                 Outcome::NotApplicable(reason)
             }
-            None => settle(run_check(&check.action, &inputs), options.strict),
+            None => {
+                // In a workflow, nothing the row prints, nor any program it starts, is read as a
+                // workflow command; the annotations below are printed after every region closed.
+                let _commands_off = process::CommandsOff::start();
+                settle(run_check(&check.action, &inputs), options.strict)
+            }
         };
         if let Outcome::Failed(message) = &outcome {
             eprintln!("{}: FAILED: {message}", check.name);
@@ -446,8 +485,9 @@ fn run_check(action: &Action, inputs: &Inputs) -> Outcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKS, Outcome, label, not_applicable, settle, tally};
+    use super::{CHECKS, Outcome, label, not_applicable, settle, tally, web_smoke_row};
     use crate::catalog::Milestone;
+    use crate::ci::Ran;
     use crate::trace::PLATFORM_BOUND;
     use firecraft_testkit::covers;
 
@@ -521,6 +561,41 @@ mod tests {
         assert_eq!(
             label(&Outcome::NotApplicable(String::from("no display"))),
             ("not applicable", "no display")
+        );
+    }
+
+    #[test]
+    fn the_web_smoke_row_passes_only_when_its_report_shows_a_test_that_ran() {
+        covers!("QA-093", "QA-053");
+        let ran = r#"<testsuites tests="1"><testsuite name="firecraft-testkit::web">
+            <testcase name="the_app_starts_in_the_browser"/></testsuite></testsuites>"#;
+        let none = r#"<testsuites tests="0"></testsuites>"#;
+        let built = || Ok(Ran::Passed);
+        let passed = || Ok(Ran::Passed);
+        let row = |report: Option<&str>| {
+            web_smoke_row(&built, &passed, &|| Ok(report.map(str::to_owned)))
+        };
+        assert_eq!(row(Some(ran)), Ok(Ran::Passed));
+        // `NEXTEST_NO_TESTS=pass`, or a filter that selects nothing, lets nextest pass with no
+        // test run; the report shows it.
+        let error = row(Some(none)).unwrap_err();
+        assert!(error.contains("no web smoke test ran"), "{error}");
+        let error = row(None).unwrap_err();
+        assert!(
+            error.contains("wrote no report at target/nextest/web/junit.xml"),
+            "{error}"
+        );
+        // Without a build or a WebDriver the row does not run, and no report is read.
+        let unread = || -> Result<Option<String>, String> { panic!("the report was read") };
+        let no_build = || Ok(Ran::NotRun(String::from("no trunk")));
+        assert!(matches!(
+            web_smoke_row(&no_build, &passed, &unread),
+            Ok(Ran::NotRun(reason)) if reason.ends_with("no trunk")
+        ));
+        let no_driver = || Ok(Ran::NotRun(String::from("no WebDriver")));
+        assert_eq!(
+            web_smoke_row(&built, &no_driver, &unread),
+            Ok(Ran::NotRun(String::from("no WebDriver")))
         );
     }
 

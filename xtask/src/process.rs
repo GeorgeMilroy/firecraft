@@ -1,12 +1,146 @@
 //! Running cargo and other tools from the workspace root.
+//!
+//! Every program started here runs without the environment variables that would change what the
+//! gate proves ([`REMOVED_PREFIXES`]), and in a workflow its output passes through inside a
+//! region in which GitHub Actions reads no workflow command ([`CommandsOff`]).
 
+use std::collections::hash_map::RandomState;
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
+use std::hash::{BuildHasher as _, Hasher as _};
 use std::io::{BufRead as _, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::annotations::{self, Kept};
+
+/// The environment variables, by prefix, that no program started here inherits, because each can
+/// change what a check proves while the check still passes:
+///
+/// - `NEXTEST_`: nextest's settings, such as `NEXTEST_RETRIES` (a test that passes only on a
+///   retry would pass, against QA-070), `NEXTEST_NO_TESTS=pass` (a row that selected no test
+///   would pass) or `NEXTEST_PROFILE`; the configuration file and the arguments decide instead.
+/// - `PROPTEST_`: the property tests' cases, seed, generator and shrinking; the gate runs the
+///   committed configuration (QA-074).
+/// - `CARGO_ALIAS_`: an alias such as `CARGO_ALIAS_NEXTEST` would turn `cargo nextest` into
+///   another command.
+pub const REMOVED_PREFIXES: &[&str] = &["NEXTEST_", "PROPTEST_", "CARGO_ALIAS_"];
+
+/// Variables under [`REMOVED_PREFIXES`] that are kept all the same. None is needed today.
+pub const KEPT_VARIABLES: &[&str] = &[];
+
+/// Whether the variable `name` is removed from the environment of every program started here.
+pub fn removed_variable(name: &OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        // A name that is not Unicode is none of the variables above.
+        return false;
+    };
+    // Windows' variable names ignore case, so a prefix in any case is the same variable there.
+    let upper = name.to_ascii_uppercase();
+    REMOVED_PREFIXES
+        .iter()
+        .any(|prefix| upper.starts_with(prefix))
+        && !KEPT_VARIABLES.iter().any(|kept| upper == *kept)
+}
+
+/// Removes from `command`'s environment every variable of this process that
+/// [`removed_variable`] names.
+pub fn remove_variables(command: &mut Command) -> &mut Command {
+    for (name, _) in std::env::vars_os() {
+        if removed_variable(&name) {
+            command.env_remove(name);
+        }
+    }
+    command
+}
+
+/// Whether a region of [`CommandsOff`] is open in this process.
+static COMMANDS_OFF: AtomicBool = AtomicBool::new(false);
+
+/// A region of this program's standard output in which GitHub Actions reads no workflow command:
+/// opened with `::stop-commands::<token>`, closed with `::<token>::`, with a token nobody can
+/// guess. The output of the programs started here passes through inside one, so that a line a
+/// test prints (`::stop-commands::…`, `::error::…`, `::add-mask::…`) is shown as text and never
+/// acted on, and cannot stop the runner from reading the annotations this program prints after
+/// the region closes.
+///
+/// Outside a workflow, or inside a region already open, it does nothing. The region closes when
+/// the value is dropped, so an annotation printed after that is read.
+#[derive(Debug)]
+pub struct CommandsOff {
+    token: Option<String>,
+}
+
+impl CommandsOff {
+    /// Opens a region when this process runs in a workflow and none is open.
+    pub fn start() -> Self {
+        Self::start_if(annotations::in_a_workflow())
+    }
+
+    fn start_if(enabled: bool) -> Self {
+        if !enabled || COMMANDS_OFF.swap(true, Ordering::SeqCst) {
+            return Self { token: None };
+        }
+        let token = token();
+        let mut out = std::io::stdout().lock();
+        // What this program printed so far is read before the region opens.
+        let _ = std::io::stderr().flush();
+        let _ = writeln!(out, "{}", stop_line(&token));
+        let _ = out.flush();
+        Self { token: Some(token) }
+    }
+
+    /// Whether this value opened a region.
+    #[cfg(test)]
+    const fn is_open(&self) -> bool {
+        self.token.is_some()
+    }
+}
+
+impl Drop for CommandsOff {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            let _ = std::io::stderr().flush();
+            let mut out = std::io::stdout().lock();
+            let _ = writeln!(out, "{}", resume_line(&token));
+            let _ = out.flush();
+            COMMANDS_OFF.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// The line that opens a region of [`CommandsOff`].
+pub fn stop_line(token: &str) -> String {
+    format!("::stop-commands::{token}")
+}
+
+/// The line that closes it.
+pub fn resume_line(token: &str) -> String {
+    format!("::{token}::")
+}
+
+/// 128 bits as 32 hexadecimal digits that no program started here can guess: two SipHash values
+/// under the keys of std's `RandomState`, which std draws from the operating system's random
+/// source, over the process id, the time and an address, so that two tokens of one process
+/// differ too. No dependency is needed for it.
+fn token() -> String {
+    let mut text = String::with_capacity(32);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    for round in 0_u8..2 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u8(round);
+        hasher.write_u32(std::process::id());
+        hasher.write_u128(now);
+        hasher.write_usize(std::ptr::from_ref(&text).addr());
+        let _ = write!(text, "{:016x}", hasher.finish());
+    }
+    text
+}
 
 /// The workspace root: the parent of this crate's directory.
 pub fn workspace_root() -> Result<PathBuf, String> {
@@ -23,6 +157,7 @@ pub fn workspace_root() -> Result<PathBuf, String> {
 pub fn cargo_command(args: &[&str]) -> Result<Command, String> {
     let program = std::env::var_os("CARGO").unwrap_or_else(|| OsString::from("cargo"));
     let mut command = Command::new(program);
+    remove_variables(&mut command);
     command.args(args).current_dir(workspace_root()?);
     Ok(command)
 }
@@ -65,7 +200,13 @@ fn inherit(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String>)> {
 
 /// Runs `command`, copies each line of its output to this program's own output as it arrives,
 /// and returns its exit status with the diagnostic lines it printed.
+///
+/// The output passes through inside a region of [`CommandsOff`], so that none of it is read as a
+/// workflow command. Both of the child's streams go to standard output, where the region's own
+/// lines are, so that no line of the child can reach the runner before the region opens or after
+/// it closes.
 fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String>)> {
+    let commands_off = CommandsOff::start();
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -79,13 +220,15 @@ fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String
     });
     let err = child.stderr.take().map(|pipe| {
         let kept = Arc::clone(&kept);
-        std::thread::spawn(move || copy_lines(pipe, std::io::stderr(), &kept))
+        std::thread::spawn(move || copy_lines(pipe, std::io::stdout(), &kept))
     });
     let status = child.wait()?;
     for thread in [out, err].into_iter().flatten() {
         // A copying thread that failed only loses output; the exit status still decides.
         let _ = thread.join();
     }
+    // Every line of the child has been copied; the region closes after the last.
+    drop(commands_off);
     let lines = kept.lock().map(|kept| kept.lines()).unwrap_or_default();
     Ok((status, lines))
 }
@@ -112,8 +255,15 @@ fn copy_lines(from: impl Read, mut to: impl Write, kept: &Mutex<Kept>) {
 
 /// Runs `cargo <args>` and returns its standard output, failing unless it exits successfully.
 pub fn cargo_output(args: &[&str]) -> Result<Vec<u8>, String> {
+    cargo_output_with_env(args, &[])
+}
+
+/// [`cargo_output`] with the environment variables `env` set for the command. Its standard error
+/// is shown as it comes.
+pub fn cargo_output_with_env(args: &[&str], env: &[(&str, &OsStr)]) -> Result<Vec<u8>, String> {
     let rendered = format!("cargo {}", args.join(" "));
     let output = cargo_command(args)?
+        .envs(env.iter().copied())
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
@@ -142,7 +292,7 @@ pub fn git_capture(args: &[&str]) -> Result<Captured, String> {
 /// The variables through which a caller (such as a Git hook) points git at another repository
 /// are removed, so that git always works on the repository that contains `dir`.
 pub fn git_capture_in(dir: &Path, args: &[&str]) -> Result<Captured, String> {
-    let output = Command::new("git")
+    let output = remove_variables(&mut Command::new("git"))
         .args(args)
         .current_dir(dir)
         .env_remove("GIT_DIR")
@@ -224,4 +374,149 @@ pub fn cargo_subcommand_installed(name: &str) -> bool {
             .status()
             .is_ok_and(|status| status.success())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CommandsOff, KEPT_VARIABLES, REMOVED_PREFIXES, removed_variable, resume_line, stop_line,
+        token,
+    };
+    use firecraft_testkit::covers;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_variables_that_change_what_a_check_proves_never_reach_a_child() {
+        covers!("QA-093", "QA-070", "QA-074");
+        for name in [
+            "NEXTEST_RETRIES",
+            "NEXTEST_NO_TESTS",
+            "NEXTEST_PROFILE",
+            "NEXTEST_TEST_THREADS",
+            "PROPTEST_CASES",
+            "PROPTEST_RNG_SEED",
+            "PROPTEST_RNG_ALGORITHM",
+            "PROPTEST_MAX_SHRINK_ITERS",
+            "PROPTEST_FORK",
+            "CARGO_ALIAS_NEXTEST",
+            // Windows' names ignore case.
+            "nextest_retries",
+            "Proptest_Cases",
+        ] {
+            assert!(removed_variable(OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "PATH",
+            "CARGO",
+            "CARGO_TERM_COLOR",
+            "RUST_BACKTRACE",
+            "GITHUB_ACTIONS",
+            "FIRECRAFT_DESKTOP_BINARY",
+            "XTASK_NO_EMULATORS",
+            "MY_NEXTEST_RETRIES",
+        ] {
+            assert!(!removed_variable(OsStr::new(name)), "{name}");
+        }
+        assert_eq!(REMOVED_PREFIXES, ["NEXTEST_", "PROPTEST_", "CARGO_ALIAS_"]);
+        assert!(KEPT_VARIABLES.is_empty());
+    }
+
+    #[test]
+    fn a_command_built_here_starts_without_those_variables() {
+        covers!("QA-093");
+        // The command's own environment, as the child will get it: every removed variable of
+        // this process is listed with no value.
+        let names: Vec<String> = std::env::vars_os()
+            .filter(|(name, _)| removed_variable(name))
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        let command = super::cargo_command(&["--version"]).unwrap();
+        for name in &names {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(set, value)| set.to_string_lossy() == *name && value.is_none()),
+                "{name}"
+            );
+        }
+    }
+
+    /// What GitHub Actions does with lines of output: the workflow commands it acts on, given
+    /// that `::stop-commands::<token>` makes it ignore every command until `::<token>::`.
+    fn acted_on<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+        let mut stopped: Option<String> = None;
+        let mut acted = Vec::new();
+        for line in lines {
+            if let Some(token) = &stopped {
+                if *line == format!("::{token}::") {
+                    stopped = None;
+                }
+                continue;
+            }
+            if let Some(token) = line.strip_prefix("::stop-commands::") {
+                stopped = Some(token.to_owned());
+            } else if line.starts_with("::") {
+                acted.push(*line);
+            }
+        }
+        acted
+    }
+
+    #[test]
+    fn output_inside_the_region_is_never_read_as_a_command_and_what_follows_it_is() {
+        covers!("QA-093");
+        let token = token();
+        let (stop, resume) = (stop_line(&token), resume_line(&token));
+        assert_eq!(stop, format!("::stop-commands::{token}"));
+        assert_eq!(resume, format!("::{token}::"));
+        // A test that tries to stop the commands itself, or to write one.
+        let lines = [
+            "::error title=before::read",
+            stop.as_str(),
+            "::stop-commands::guess",
+            "::error title=from a test::not read",
+            "::guess::",
+            "::add-mask::not read",
+            resume.as_str(),
+            "::error title=cargo xtask ci: tests failed::read",
+        ];
+        assert_eq!(
+            acted_on(&lines),
+            [
+                "::error title=before::read",
+                "::error title=cargo xtask ci: tests failed::read"
+            ]
+        );
+        // Without the region, the test's own stop would swallow the annotation after it.
+        let unframed = [
+            "::stop-commands::guess",
+            "::error title=cargo xtask ci: tests failed::lost",
+        ];
+        assert_eq!(acted_on(&unframed), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn each_token_is_long_hexadecimal_and_new() {
+        covers!("QA-093");
+        let first = token();
+        let second = token();
+        assert_eq!(first.len(), 32);
+        assert!(
+            first.bytes().all(|byte| byte.is_ascii_hexdigit()),
+            "{first}"
+        );
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_region_opens_only_in_a_workflow_and_never_inside_another() {
+        covers!("QA-093");
+        assert!(!CommandsOff::start_if(false).is_open());
+        let outer = CommandsOff::start_if(true);
+        assert!(outer.is_open());
+        assert!(!CommandsOff::start_if(true).is_open());
+        drop(outer);
+        let again = CommandsOff::start_if(true);
+        assert!(again.is_open());
+    }
 }

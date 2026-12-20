@@ -38,7 +38,10 @@
 //! with its reason in [`PLATFORM_BOUND`] (the desktop app's E proof on Linux, until M11). Such a
 //! kind is not held against the requirement here: it is never counted as satisfied, never fails,
 //! and a requirement whose every other kind is satisfied has the status "not applicable", which
-//! is not "verified". The entry ends by itself once its milestone is completed.
+//! is not "verified". The exemption covers only a kind none of whose tests ran in any report
+//! read: a test of it that ran is judged as on every other platform, and one that failed or was
+//! flaky is a problem. The entry ends by itself once its milestone is completed, and from then on
+//! the trace reports it as a problem until it is removed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -96,6 +99,26 @@ pub const PLATFORM_BOUND: &[PlatformBound] = &[PlatformBound {
              and its runner has no display or graphics driver to open the window in",
 }];
 
+/// Problems for the entries of `table` whose milestone is completed: they exempt nothing any
+/// more, and an entry left in the table would read as if the proof were still bound.
+pub fn stale_bounds(table: &[PlatformBound], completed: &[Milestone]) -> Vec<Problem> {
+    table
+        .iter()
+        .filter(|entry| completed.contains(&entry.until))
+        .map(|entry| {
+            Problem::new(
+                "xtask/src/trace.rs",
+                0,
+                format!(
+                    "PLATFORM_BOUND exempts the {} proof of {} on {} until {}, which is \
+                     completed: the proof is required there now, so remove the entry",
+                    entry.verify, entry.requirement, entry.os, entry.until
+                ),
+            )
+        })
+        .collect()
+}
+
 /// The entries of [`PLATFORM_BOUND`] in force on `os` with the milestones `completed`.
 pub fn bound_here<'a>(
     table: &'a [PlatformBound],
@@ -120,6 +143,34 @@ impl PlatformBound {
 
 /// The profile `cargo xtask ci` and `cargo xtask trace --run` run.
 pub const CI_PROFILE: &str = "ci";
+
+/// The test binaries the `ci` profile leaves out, as (package, binary): the emulator tests, the
+/// web smoke tests and the desktop self-test, each run by a row of its own with
+/// `--run-ignored only`. Every test in them must therefore be `#[ignore]`d, or no row would run
+/// it; the trace checks that ([`markers::not_ignored`]), and `cargo xtask workflows` checks that
+/// the profile's filter is [`ci_default_filter`].
+pub const CI_EXCLUDED_BINARIES: &[(&str, &str)] = &[
+    ("firecraft-testkit", "emulators"),
+    ("firecraft-testkit", "web"),
+    ("firecraft", "self_test"),
+];
+
+/// The `default-filter` of the `ci` profile: everything but [`CI_EXCLUDED_BINARIES`].
+pub fn ci_default_filter() -> String {
+    let parts: Vec<String> = CI_EXCLUDED_BINARIES
+        .iter()
+        .map(|(package, binary)| format!("(package({package}) & binary({binary}))"))
+        .collect();
+    format!("not ({})", parts.join(" | "))
+}
+
+/// [`CI_EXCLUDED_BINARIES`] as the trace names binaries: `package::binary`.
+pub fn ci_excluded_binary_ids() -> Vec<String> {
+    CI_EXCLUDED_BINARIES
+        .iter()
+        .map(|(package, binary)| format!("{package}::{binary}"))
+        .collect()
+}
 
 /// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
 /// may lack what those tests need: E (the emulators, the desktop app) from `ci`, `e2e` or
@@ -371,60 +422,88 @@ pub fn build(input: &Input<'_>) -> Matrix {
     }
     for requirement in input.catalog.requirements.values() {
         let found = tests_by_requirement.get(requirement.id.as_str());
-        let kinds: Vec<(Verify, KindResult)> = requirement
-            .verify
-            .iter()
-            .map(|verify| {
-                let tests = found
-                    .and_then(|kinds| kinds.get(verify))
-                    .map(|tests| {
-                        tests
-                            .iter()
-                            .map(|test| {
-                                let outcome = input
-                                    .results
-                                    .and_then(|results| results.get(*test).copied());
-                                ((*test).to_owned(), outcome)
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let evidence = (!verify.is_test())
-                    .then(|| {
-                        newest
-                            .get(requirement.id.as_str())
-                            .map(|record| (*record).clone())
-                    })
-                    .flatten();
-                let mut result = KindResult {
-                    tests,
-                    evidence,
-                    absent: Vec::new(),
-                    not_applicable: None,
-                };
-                let bound = input
-                    .bound
-                    .iter()
-                    .find(|entry| entry.requirement == requirement.id && entry.verify == *verify);
-                if let Some(entry) = bound.filter(|_| !result.satisfied(*verify)) {
-                    result.not_applicable = Some(entry.describe());
-                } else if verify.is_test()
-                    && !result.satisfied(*verify)
-                    && result.tests.iter().any(|(_, outcome)| outcome.is_none())
-                {
-                    // A report that is never written on this platform cannot prove anything.
-                    result.absent = report_profiles(*verify)
-                        .iter()
-                        .filter(|profile| input.absent.contains(profile))
-                        .filter(|profile| {
-                            !input.bound.iter().any(|entry| entry.profile == **profile)
+        let kinds: Vec<(Verify, KindResult)> =
+            requirement
+                .verify
+                .iter()
+                .map(|verify| {
+                    let tests = found
+                        .and_then(|kinds| kinds.get(verify))
+                        .map(|tests| {
+                            tests
+                                .iter()
+                                .map(|test| {
+                                    let outcome = input
+                                        .results
+                                        .and_then(|results| results.get(*test).copied());
+                                    ((*test).to_owned(), outcome)
+                                })
+                                .collect()
                         })
-                        .map(|profile| junit_path(profile))
-                        .collect();
-                }
-                (*verify, result)
-            })
-            .collect();
+                        .unwrap_or_default();
+                    let evidence = (!verify.is_test())
+                        .then(|| {
+                            newest
+                                .get(requirement.id.as_str())
+                                .map(|record| (*record).clone())
+                        })
+                        .flatten();
+                    let mut result = KindResult {
+                        tests,
+                        evidence,
+                        absent: Vec::new(),
+                        not_applicable: None,
+                    };
+                    let bound = input.bound.iter().find(|entry| {
+                        entry.requirement == requirement.id && entry.verify == *verify
+                    });
+                    // A test that ran here is judged as on any platform: the exemption is for a
+                    // proof that cannot be made here, not for one that was made and failed.
+                    let ran = result.tests.iter().any(|(_, outcome)| {
+                        outcome.is_some_and(|outcome| outcome != Outcome::Skipped)
+                    });
+                    if let Some(entry) = bound {
+                        for (test, outcome) in &result.tests {
+                            if matches!(outcome, Some(Outcome::Failed | Outcome::Flaky)) {
+                                matrix.problems.push(Problem::new(
+                                    &requirement.path,
+                                    requirement.line,
+                                    format!(
+                                        "the {verify} test {test} of {} {} on {}, where \
+                                     PLATFORM_BOUND exempts that proof only while no test of it \
+                                     runs; a test that ran is judged as everywhere (QA-030, \
+                                     QA-070)",
+                                        requirement.id,
+                                        if *outcome == Some(Outcome::Failed) {
+                                            "failed"
+                                        } else {
+                                            "was flaky"
+                                        },
+                                        entry.os
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(entry) = bound.filter(|_| !ran) {
+                        result.not_applicable = Some(entry.describe());
+                    } else if verify.is_test()
+                        && !result.satisfied(*verify)
+                        && result.tests.iter().any(|(_, outcome)| outcome.is_none())
+                    {
+                        // A report that is never written on this platform cannot prove anything.
+                        result.absent = report_profiles(*verify)
+                            .iter()
+                            .filter(|profile| input.absent.contains(profile))
+                            .filter(|profile| {
+                                !input.bound.iter().any(|entry| entry.profile == **profile)
+                            })
+                            .map(|profile| junit_path(profile))
+                            .collect();
+                    }
+                    (*verify, result)
+                })
+                .collect();
         let other_kinds = found
             .into_iter()
             .flatten()
@@ -896,7 +975,9 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         &|path| repo::relative(path).unwrap_or_else(|| path.to_string_lossy().into_owned()),
     );
     let (evidence, mut problems) = evidence_records(&catalog)?;
-    problems.extend(scan.problems);
+    problems.extend(scan.problems.iter().cloned());
+    problems.extend(markers::not_ignored(&scan, &ci_excluded_binary_ids()));
+    problems.extend(stale_bounds(PLATFORM_BOUND, &completed));
     let absent: Vec<&str> = PROFILES
         .into_iter()
         .filter(|profile| !read.contains(&junit_path(profile)))
@@ -1032,7 +1113,7 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 mod tests {
     use super::{
         Input, Matrix, PLATFORM_BOUND, PlatformBound, Status, bound_here, build, markdown,
-        not_judged_reason, to_json, totals,
+        not_judged_reason, stale_bounds, to_json, totals,
     };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
@@ -1577,5 +1658,72 @@ mod tests {
                 .describe()
                 .starts_with("not applicable on linux until M11: ")
         );
+    }
+
+    #[test]
+    fn a_bound_test_that_ran_is_judged_and_one_that_failed_is_a_problem() {
+        covers!("QA-030", "QA-093");
+        // The E test of QA-001 ran on the bound platform.
+        for (outcome, word) in [(Outcome::Failed, "failed"), (Outcome::Flaky, "was flaky")] {
+            let ran = results(&[
+                ("pkg a", Outcome::Passed),
+                ("pkg c", Outcome::Passed),
+                ("pkg x", outcome),
+            ]);
+            let matrix = slow_on(&[], &ran, &["web", "bench", "desktop"], &[&BOUND]);
+            // Not exempt: the kind is judged, and the status shows that it is unproven.
+            assert_eq!(statuses(&matrix)[0], "partial");
+            let first = &matrix.rows[0].kinds;
+            assert!(first.iter().all(|(_, kind)| kind.not_applicable.is_none()));
+            assert_eq!(
+                problems(&matrix),
+                [format!(
+                    "docs/specs/012-quality.md:1: the E test pkg x of QA-001 {word} on linux, \
+                     where PLATFORM_BOUND exempts that proof only while no test of it runs; a \
+                     test that ran is judged as everywhere (QA-030, QA-070)"
+                )]
+            );
+            // Due, it fails as on any platform.
+            let matrix = slow_on(&M0, &ran, &["web", "bench", "desktop"], &[&BOUND]);
+            assert!(
+                problems(&matrix).contains(
+                    &"docs/specs/012-quality.md:1: QA-001 is due in the completed milestone M0 \
+                      but lacks a passing E test (QA-030, QA-038)"
+                        .to_owned()
+                ),
+                "{:?}",
+                problems(&matrix)
+            );
+        }
+        // A test listed as skipped did not run, so the proof is still not applicable.
+        let skipped = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+            ("pkg x", Outcome::Skipped),
+        ]);
+        let matrix = slow_on(&[], &skipped, &["web", "bench", "desktop"], &[&BOUND]);
+        assert_eq!(statuses(&matrix)[0], "not applicable");
+        assert_eq!(problems(&matrix), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_exemption_whose_milestone_is_completed_must_be_removed() {
+        covers!("QA-030");
+        let before: Vec<Milestone> = (0..11).map(Milestone::Stage).collect();
+        assert!(stale_bounds(&[BOUND], &before).is_empty());
+        let after: Vec<Milestone> = (0..=11).map(Milestone::Stage).collect();
+        let found: Vec<String> = stale_bounds(&[BOUND], &after)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "xtask/src/trace.rs: PLATFORM_BOUND exempts the E proof of QA-001 on linux until \
+                 M11, which is completed: the proof is required there now, so remove the entry"
+            ]
+        );
+        // Whatever the platform that runs the trace.
+        assert_eq!(stale_bounds(PLATFORM_BOUND, &after).len(), 1);
     }
 }

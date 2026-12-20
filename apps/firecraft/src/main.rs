@@ -26,7 +26,10 @@
 //!   egui with every frame.
 //! - Reduced motion follows the system (UX-125): `platform-native` reads the setting when the
 //!   window opens, on a thread of its own so that the interface thread does not wait for it
-//!   (ARC-040), with motion reduced until the answer arrives; and again, while frames are drawn,
+//!   (ARC-040), with motion reduced until the answer arrives. An answer that has not arrived
+//!   five seconds after the window opened (a call into the system that hangs) counts as a failed
+//!   reading, so Settings says so, and is still taken if it arrives later. The setting is read
+//!   again, while frames are drawn,
 //!   once at least two seconds have passed since the last reading, by the app's monotonic clock.
 //!   The app does not repaint to read it again: a change made while the window is idle shows
 //!   with the first frame drawn after it (when the pointer moves over the window or the window
@@ -371,6 +374,10 @@ fn start_error(error: &eframe::Error) -> firecraft_model::StaticText {
 /// How long a reading of the system's reduced-motion setting is used before it is read again.
 const MOTION_READ_INTERVAL: Duration = Duration::from_secs(2);
 
+/// How long the frames wait for the first reading before they take it as failed: a call into the
+/// system that never returns must not leave motion reduced for good with no word of why.
+const FIRST_READING_WAIT: Duration = Duration::from_secs(5);
+
 /// What the frames know of the system's reduced-motion setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Known {
@@ -411,7 +418,9 @@ where
 /// The system's reduced-motion setting as the frames see it. The first reading is made off the
 /// interface thread ([`read_first_off_thread`]); until it arrives the frames draw with motion
 /// reduced, so that a user who asked for it never sees motion while the app finds out, and
-/// Settings says nothing about it. From then on a frame drawn [`MOTION_READ_INTERVAL`] or more
+/// Settings says nothing about it; once [`FIRST_READING_WAIT`] has passed without it, the
+/// setting reads as never read, as after a failed reading, and the first reading is still taken
+/// when it comes. From then on a frame drawn [`MOTION_READ_INTERVAL`] or more
 /// after the last reading reads it again, on the interface thread, where it takes microseconds.
 /// Reading is a call into the operating system, so it is not made on every frame, and it never
 /// asks for a frame itself: an idle window stays idle (ARC-043). A reading that fails after one
@@ -419,6 +428,8 @@ where
 struct FollowedMotion<R> {
     /// The first reading, until it arrives.
     first: Option<FirstReading<R>>,
+    /// When the frames began to wait for the first reading.
+    waited_from: MonotonicTime,
     /// The reader, once the first reading has brought it back.
     read: Option<R>,
     read_at: MonotonicTime,
@@ -430,6 +441,7 @@ impl<R: FnMut() -> Option<bool>> FollowedMotion<R> {
     const fn new(first: FirstReading<R>, now: MonotonicTime) -> Self {
         Self {
             first: Some(first),
+            waited_from: now,
             read: None,
             read_at: now,
             known: Known::NotYet,
@@ -446,7 +458,8 @@ impl<R: FnMut() -> Option<bool>> FollowedMotion<R> {
     }
 
     /// The setting for a frame drawn at `now`: reduced while the first reading has not arrived,
-    /// and `None` when it has never been read.
+    /// and `None` when it has never been read, or has not arrived [`FIRST_READING_WAIT`] after
+    /// the frames began to wait for it.
     fn at(&mut self, now: MonotonicTime) -> Option<Motion> {
         if let Some(first) = &self.first {
             match first.try_recv() {
@@ -456,7 +469,13 @@ impl<R: FnMut() -> Option<bool>> FollowedMotion<R> {
                     self.read_at = now;
                     self.accept(reading);
                 }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if self.known == Known::NotYet
+                        && now.saturating_duration_since(self.waited_from) >= FIRST_READING_WAIT
+                    {
+                        self.known = Known::Failed;
+                    }
+                }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.first = None;
                     self.known = Known::Failed;
@@ -523,8 +542,8 @@ mod resources;
 mod tests {
     use super::resources::{Product, read16, read32, resources};
     use super::{
-        FirstReading, FollowedMotion, MOTION_READ_INTERVAL, Mode, Usage, Verdict, WINDOW_ICON,
-        WINDOW_ICON_SIZE, exit, read_first_off_thread, self_test_code,
+        FIRST_READING_WAIT, FirstReading, FollowedMotion, MOTION_READ_INTERVAL, Mode, Usage,
+        Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, read_first_off_thread, self_test_code,
     };
     use firecraft_model::MonotonicTime;
     use firecraft_testkit::covers;
@@ -605,9 +624,9 @@ mod tests {
         let reads = Cell::new(0_u32);
         let (send, receive) = mpsc::channel();
         let mut motion = FollowedMotion::new(receive, at(0));
-        // Not read yet: reduced, not unknown, so that Settings shows no notice, for as long as
-        // it takes, and no frame reads the setting itself.
-        for millis in [0, 16, 2_000, 10_000] {
+        // Not read yet: reduced, not unknown, so that Settings shows no notice, for up to five
+        // seconds, and no frame reads the setting itself.
+        for millis in [0, 16, 2_000, 4_999] {
             assert_eq!(motion.at(at(millis)), Some(Motion::Reduced), "{millis}");
         }
         // It arrives: full motion from the next frame, read again two seconds after it arrived.
@@ -616,10 +635,10 @@ mod tests {
             Some(true)
         };
         send.send((Some(false), read)).unwrap();
-        assert_eq!(motion.at(at(10_016)), Some(Motion::Full));
+        assert_eq!(motion.at(at(5_016)), Some(Motion::Full));
         assert_eq!(reads.get(), 0);
-        assert_eq!(motion.at(at(12_015)), Some(Motion::Full));
-        assert_eq!(motion.at(at(12_016)), Some(Motion::Reduced));
+        assert_eq!(motion.at(at(7_015)), Some(Motion::Full));
+        assert_eq!(motion.at(at(7_016)), Some(Motion::Reduced));
         assert_eq!(reads.get(), 1);
 
         // Made on a thread of its own: the frame does not wait for it.
@@ -637,10 +656,42 @@ mod tests {
         assert_eq!(motion.at(at(16)), Some(Motion::Reduced), "the frame waited");
         assert!(!woken.load(Ordering::SeqCst));
         release.send(()).unwrap();
+        // A wake that never comes fails here, rather than holding the test until the runner
+        // ends it.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !woken.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reading thread never woke the frames"
+            );
             std::thread::yield_now();
         }
         assert_eq!(motion.at(at(32)), Some(Motion::Full), "the reading arrived");
+    }
+
+    #[test]
+    fn a_first_reading_that_does_not_arrive_in_five_seconds_reads_as_failed_until_it_comes() {
+        covers!("UX-125");
+        let interval = u64::try_from(FIRST_READING_WAIT.as_millis()).unwrap();
+        assert_eq!(interval, 5_000);
+        let system = Cell::new(Some(true));
+        let (send, receive) = mpsc::channel();
+        let mut motion = FollowedMotion::new(receive, at(1_000));
+        assert_eq!(motion.at(at(5_999)), Some(Motion::Reduced));
+        // A call into the system that hangs: after five seconds Settings says the setting could
+        // not be read, as after a failed reading, rather than keeping motion reduced in silence.
+        assert_eq!(motion.at(at(6_000)), None);
+        assert_eq!(motion.at(at(60_000)), None);
+        // It comes after all: it is taken, and read again two seconds later.
+        send.send((Some(false), || system.get())).unwrap();
+        assert_eq!(motion.at(at(61_000)), Some(Motion::Full));
+        assert_eq!(motion.at(at(63_000)), Some(Motion::Reduced));
+        // A late answer that is a failure leaves the setting unknown.
+        let (send, receive) = mpsc::channel();
+        let mut motion = FollowedMotion::new(receive, at(0));
+        assert_eq!(motion.at(at(5_000)), None);
+        send.send((None, || None)).unwrap();
+        assert_eq!(motion.at(at(6_000)), None);
     }
 
     #[test]

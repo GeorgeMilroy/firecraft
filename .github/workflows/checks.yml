@@ -112,9 +112,10 @@ jobs:
           retention-days: 30
 
   web:
-    # QA-053 in a second browser. The `ci` job runs the web smoke tests inside the gate on every
-    # system, in the browser whose WebDriver the image offers first (Chrome), and the trace
-    # judges them there. This job runs the same tests in Firefox, through the geckodriver the
+    # QA-053 in a second browser (`web-safari` below is the third). The `ci` job runs the web
+    # smoke tests inside the gate on every system, in the browser whose WebDriver the image offers
+    # first (Chrome), and the trace judges them there. This job runs the same tests in Firefox,
+    # through the geckodriver the
     # runner image already has (GECKOWEBDRIVER; nothing is downloaded), so that a failure only
     # Gecko shows also blocks merging: the app starts, no policy violation is reported, every
     # request stays on the page's origin, the files match their names and integrity values, a
@@ -163,6 +164,58 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-report-firefox
+          path: target/nextest/web/junit.xml
+          if-no-files-found: warn
+          retention-days: 30
+
+  web-safari:
+    # QA-053 in a third browser: the same tests in Safari, through the safaridriver that macOS
+    # ships at /usr/bin/safaridriver and the runner image enables (KC-260; no variable names it,
+    # and nothing is downloaded or enabled here). Safari admits one WebDriver session at a time,
+    # so the tests run one after another, and it has no headless mode, so its window is shown on
+    # the runner's own display. A test that needs graphics withheld through a browser argument
+    # cannot be carried out in Safari; the smoke command leaves it out by name and a notice says
+    # so. A notice also records the browser's version, its user agent and whether it made a
+    # WebGL 2 context. Its report is uploaded but not traced, as the Firefox job's is. Without the
+    # driver the smoke command exits with "not run" (code 3), which fails this job.
+    name: web (safari, macos-15)
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      RUST_BACKTRACE: "1"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install cargo-nextest and the web build's tools
+        uses: ./.github/actions/install-tools
+        with:
+          tools: nextest trunk wasm-bindgen wasm-opt
+
+      - name: Build and check the browser app
+        shell: bash
+        run: cargo xtask wasm
+
+      - name: Run the web smoke tests in Safari
+        shell: bash
+        run: cargo xtask wasm smoke --browser safari
+
+      - name: Upload the web smoke test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-report-safari
           path: target/nextest/web/junit.xml
           if-no-files-found: warn
           retention-days: 30

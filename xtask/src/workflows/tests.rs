@@ -1017,6 +1017,8 @@ fn every_script_of_the_checks_is_on_the_allow_list() {
         "cargo xtask ci",
         "cargo xtask wasm smoke --browser firefox",
         "xvfb-run -a cargo xtask wasm smoke --browser firefox -- --retries 3",
+        "cargo xtask wasm smoke --browser safari --test-threads 4",
+        "sudo safaridriver --enable",
     ] {
         let text = edit(
             CHECKS,
@@ -1709,6 +1711,62 @@ fn the_real_files_follow_every_rule() {
         Vec::<String>::new()
     );
     assert_eq!(every_nextest(REAL_NEXTEST), Vec::<String>::new());
+}
+
+#[test]
+fn the_safari_job_runs_only_its_listed_command_on_its_pinned_image() {
+    covers!("QA-053", "QA-030", "QA-091", "SEC-083");
+    let job = "  web-safari:\n";
+    assert!(REAL_CHECKS.contains(job));
+    let (_, safari) = REAL_CHECKS.split_once(job).unwrap();
+    for line in [
+        "    name: web (safari, macos-15)\n",
+        "    runs-on: macos-15\n",
+        "    permissions:\n      contents: read\n",
+        "        run: cargo xtask wasm smoke --browser safari\n",
+        "          name: web-report-safari\n",
+    ] {
+        assert!(safari.contains(line), "{line}");
+    }
+    // Neither sudo, nor a download, nor a cache, nor a secret.
+    for word in ["sudo", "curl", "wget", "cache", "secrets"] {
+        assert!(!safari.contains(word), "{word}");
+    }
+    // Each change below to the Safari job is refused.
+    for (from, to, finding) in [
+        (
+            "        run: cargo xtask wasm smoke --browser safari\n",
+            "        run: cargo xtask wasm smoke --browser safari -- --retries 3\n",
+            "this script is not one of CHECKS_SCRIPTS",
+        ),
+        (
+            "        run: cargo xtask wasm smoke --browser safari\n",
+            "        run: |\n          sudo safaridriver --enable\n          cargo xtask wasm smoke --browser safari\n",
+            "this script is not one of CHECKS_SCRIPTS",
+        ),
+        (
+            "    name: web (safari, macos-15)\n",
+            "    name: web (safari, macos-15)\n    container: evil/cargo:latest\n",
+            "the job `web-safari` may not have `container`",
+        ),
+        (
+            "    runs-on: macos-15\n    timeout-minutes: 45\n",
+            "    runs-on: macos-latest\n    timeout-minutes: 45\n",
+            "is not a pinned image on RUNNER_IMAGES",
+        ),
+        (
+            "          name: web-report-safari\n",
+            "          name: web-report-safari\n          overwrite: true\n",
+            "`overwrite` may not be given to `actions/upload-artifact` here",
+        ),
+    ] {
+        let changed = edit(REAL_CHECKS, from, to);
+        let found = every("checks.yml", &changed);
+        assert!(
+            found.iter().any(|message| message.contains(finding)),
+            "{to:?}: expected {finding:?}, found {found:#?}"
+        );
+    }
 }
 
 /// A change to one of the real files, and a finding it must now yield.

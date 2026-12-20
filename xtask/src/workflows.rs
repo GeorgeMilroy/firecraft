@@ -382,6 +382,8 @@ pub const CHECKS_SCRIPTS: &[&str] = &[
     "cargo xtask wasm",
     // On the image's virtual display: headless Firefox on Linux offers no WebGL (KC-230).
     "xvfb-run -a cargo xtask wasm smoke --browser firefox",
+    // Safari on macOS, which has a display and no headless mode; xtask runs it one test at a time.
+    "cargo xtask wasm smoke --browser safari",
 ];
 
 /// Every environment variable `checks.yml` may set, at any level. A variable can change what a
@@ -466,18 +468,8 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
             "steps",
         ],
     ),
-    (
-        "checks.yml",
-        "web",
-        &[
-            "name",
-            "runs-on",
-            "timeout-minutes",
-            "permissions",
-            "env",
-            "steps",
-        ],
-    ),
+    ("checks.yml", "web", WEB_JOB),
+    ("checks.yml", "web-safari", WEB_JOB),
     ("package.yml", "web", PACKAGE_JOB),
     ("package.yml", "windows", PACKAGE_JOB),
     ("package.yml", "macos", PACKAGE_JOB),
@@ -535,6 +527,15 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
 
 /// A job that runs steps, with nothing else.
 const STEP_JOB: &[&str] = &["name", "runs-on", "timeout-minutes", "permissions", "steps"];
+/// A job of `checks.yml` that runs the web smoke tests in one more browser.
+const WEB_JOB: &[&str] = &[
+    "name",
+    "runs-on",
+    "timeout-minutes",
+    "permissions",
+    "env",
+    "steps",
+];
 /// A job that calls a reusable workflow with inputs.
 const CALL_JOB: &[&str] = &["name", "permissions", "uses", "with"];
 /// A job of `package.yml`.
@@ -581,6 +582,7 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
     // The reports of the gate matter most when a check failed (QA-030).
     ("checks.yml", "ci", Condition::Upload, "always()"),
     ("checks.yml", "web", Condition::Upload, "always()"),
+    ("checks.yml", "web-safari", Condition::Upload, "always()"),
     // A skipped required check would count as passed (QA-090).
     ("pr.yml", "required", Condition::Job, "always()"),
     // A merge-queue run has no pull request title.

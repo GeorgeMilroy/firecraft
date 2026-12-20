@@ -21,7 +21,7 @@ use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     EgressPolicy, EgressRefusal, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT, Url,
 };
-use firecraft_testkit::covers;
+use firecraft_testkit::{covers, loopback_listener};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -36,7 +36,9 @@ struct Server {
 }
 
 async fn serve(response: String) -> Server {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = loopback_listener().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let listener = TcpListener::from_std(listener).unwrap();
     let address = listener.local_addr().unwrap();
     let connections = Arc::new(AtomicUsize::new(0));
     let (sender, requests) = mpsc::unbounded_channel();
@@ -377,7 +379,7 @@ fn untrusted_tls_server() -> (SocketAddr, std::thread::JoinHandle<String>) {
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)
         .unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = loopback_listener().unwrap();
     let address = listener.local_addr().unwrap();
     let handle = std::thread::spawn(move || {
         let (mut tcp, _) = listener.accept().unwrap();
@@ -427,7 +429,7 @@ async fn a_certificate_the_system_does_not_trust_is_refused() {
 async fn errors_carry_no_url_host_or_header() {
     covers!("SEC-040", "SEC-041");
     // A port on which nothing listens: the connection is refused.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = loopback_listener().unwrap();
     let port = listener.local_addr().unwrap().port();
     drop(listener);
     let client = client();

@@ -90,6 +90,12 @@ disallowed-methods = [
   { path = "std::net::TcpStream::connect", reason = "ARC-021: outbound connections go through the HttpClient port" },
   { path = "std::net::TcpStream::connect_timeout", reason = "ARC-021: outbound connections go through the HttpClient port" },
   { path = "tokio::net::TcpStream::connect", reason = "ARC-021: outbound connections go through the HttpClient port" },
+  { path = "tokio::net::TcpSocket::new_v4", reason = "ARC-021: outbound connections go through the HttpClient port, inbound ones through LocalListener" },
+  { path = "tokio::net::TcpSocket::new_v6", reason = "ARC-021: outbound connections go through the HttpClient port, inbound ones through LocalListener" },
+  { path = "std::net::TcpListener::bind", reason = "ARC-021: inbound connections are accepted through the LocalListener port only; a test takes its listener from firecraft_testkit::loopback_listener" },
+  { path = "tokio::net::TcpListener::bind", reason = "ARC-021: inbound connections are accepted through the LocalListener port only; a test takes its listener from firecraft_testkit::loopback_listener" },
+  { path = "std::net::UdpSocket::bind", reason = "ARC-021: no crate opens a datagram socket; requests go through the HttpClient port" },
+  { path = "tokio::net::UdpSocket::bind", reason = "ARC-021: no crate opens a datagram socket; requests go through the HttpClient port" },
   { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
   { path = "tokio::net::lookup_host", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
   # What is sent and logged.

@@ -30,8 +30,10 @@ pub mod hosting;
 #[cfg(feature = "property")]
 pub mod property;
 
+mod net;
 mod temp;
 
+pub use net::loopback_listener;
 pub use temp::TempDir;
 
 /// Names the requirements a test proves, and what kind of test it is (QA-030).

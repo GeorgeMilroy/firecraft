@@ -9,7 +9,7 @@
 
 use std::ffi::OsString;
 use std::io::{Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -263,7 +263,7 @@ struct Hub {
 
 impl Hub {
     fn serve(ready_after: Duration) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener = crate::loopback_listener().unwrap();
         let ports = Ports {
             hub: listener.local_addr().unwrap().port(),
             ..Ports::free().unwrap()

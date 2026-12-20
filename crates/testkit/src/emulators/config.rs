@@ -3,7 +3,6 @@
 use std::collections::hash_map::RandomState;
 use std::ffi::OsString;
 use std::hash::{BuildHasher as _, Hasher as _};
-use std::net::{Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -36,7 +35,7 @@ impl Ports {
     /// ready, and the harness starts again with new ports.
     pub fn free() -> Result<Self, HarnessError> {
         let listeners = (0..7)
-            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
+            .map(|_| crate::loopback_listener())
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| HarnessError::io("cannot find a free port on 127.0.0.1", error))?;
         let ports = listeners

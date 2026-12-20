@@ -68,7 +68,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -587,7 +587,7 @@ impl Server {
     }
 
     fn start(content: impl FnOnce(SocketAddr) -> Result<Content, String>) -> Result<Self, String> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let listener = crate::loopback_listener()
             .map_err(|error| format!("cannot listen on loopback: {error}"))?;
         let address = listener
             .local_addr()
@@ -1330,7 +1330,7 @@ impl Browser {
         deadline: Instant,
         attempts: usize,
     ) -> Result<Self, String> {
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let port = crate::loopback_listener()
             .and_then(|listener| listener.local_addr())
             .map(|address| address.port())
             .map_err(|error| format!("cannot find a free port: {error}"))?;
@@ -2370,7 +2370,7 @@ mod tests {
     /// connection open for `hold`, as a driver that ignores `Connection: close` would.
     fn stand_in(answer: &'static [u8], hold: std::time::Duration) -> u16 {
         use std::io::{BufRead, Write};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let listener = crate::loopback_listener().unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -2429,7 +2429,7 @@ mod tests {
             "{problem}"
         );
         let closed = {
-            let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let listener = crate::loopback_listener().unwrap();
             listener.local_addr().unwrap().port()
         };
         let problem = request(
@@ -2489,7 +2489,7 @@ mod tests {
     fn an_answer_that_trickles_in_is_given_up_at_the_calls_deadline() {
         covers!("QA-053");
         use std::io::{BufRead, Write};
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let listener = crate::loopback_listener().unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();

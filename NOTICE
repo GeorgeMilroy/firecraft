@@ -6,18 +6,25 @@ This product embeds the third-party works listed below in its binaries. Each is
 distributed under its own license, whose full text is in the file named with it.
 
 
+Space Grotesk, version 2.000
+  Copyright 2020 The Space Grotesk Project Authors
+  (https://github.com/floriankarsten/space-grotesk)
+  License: SIL Open Font License, Version 1.1
+  File: crates/ui/assets/fonts/SpaceGrotesk-Bold.ttf
+  License text: crates/ui/assets/fonts/SpaceGrotesk-OFL.txt
+
 Inter, version 4.001
   Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)
   License: SIL Open Font License, Version 1.1
   File: crates/ui/assets/fonts/InterVariable.ttf
   License text: crates/ui/assets/fonts/Inter-OFL.txt
 
-JetBrains Mono, version 2.211
-  Copyright 2020 The JetBrains Mono Project Authors
-  (https://github.com/JetBrains/JetBrainsMono)
+DM Mono, version 1.000
+  Copyright 2020 The DM Mono Project Authors
+  (https://www.github.com/googlefonts/dm-mono)
   License: SIL Open Font License, Version 1.1
-  File: crates/ui/assets/fonts/JetBrainsMonoVariable.ttf
-  License text: crates/ui/assets/fonts/JetBrainsMono-OFL.txt
+  File: crates/ui/assets/fonts/DMMono-Regular.ttf
+  License text: crates/ui/assets/fonts/DMMono-OFL.txt
 
 Lucide icons, version 1.94.0, as a font
   Copyright Lucide Icons and Contributors (https://lucide.dev)

@@ -52,16 +52,22 @@ pub const TEXTS_DIR: &str = "xtask/licenses";
 /// The bundled fonts and icons: name, version, license, and the file of its license text.
 pub const ASSETS: &[(&str, &str, &str, &str)] = &[
     (
+        "Space Grotesk",
+        "2.000",
+        "SIL Open Font License 1.1",
+        "crates/ui/assets/fonts/SpaceGrotesk-OFL.txt",
+    ),
+    (
         "Inter",
         "4.001",
         "SIL Open Font License 1.1",
         "crates/ui/assets/fonts/Inter-OFL.txt",
     ),
     (
-        "JetBrains Mono",
-        "2.211",
+        "DM Mono",
+        "1.000",
         "SIL Open Font License 1.1",
-        "crates/ui/assets/fonts/JetBrainsMono-OFL.txt",
+        "crates/ui/assets/fonts/DMMono-OFL.txt",
     ),
     (
         "Lucide (icons, as a font)",

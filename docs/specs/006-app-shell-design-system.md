@@ -18,16 +18,21 @@ screens contain; this document defines *what they are made of*.
 FireCraft is a tool people keep open all day next to their editor. It should feel calm, dense
 without being cramped, and unmistakably fast.
 
-- **Calm surfaces, one warm accent.** Neutral graphite (dark) and warm paper (light) surfaces. A
-  single ember-orange accent marks the primary action and the current selection. Color is otherwise
+- **Calm surfaces, one warm accent.** Slate panels on Coal (dark) and Snow panels on white (light).
+  A single gold accent marks the primary action and the current selection. Color is otherwise
   reserved for meaning: environment, status, data type.
 - **Data first.** Content takes the space; chrome recedes. Controls appear where the pointer or
   focus is.
-- **Two type families.** A humanist sans for interface text and a monospace for data, paths, IDs
-  and code, so the eye can tell interface from data at a glance.
+- **A sans for the interface, a monospace for data.** Paths, IDs and code are set apart, so the eye
+  can tell interface from data at a glance. Titles have a typeface of their own.
 - **Motion with a purpose.** Short transitions show where something came from or went. Nothing
   animates for decoration.
 - **The same in both themes.** Light and dark are designed together and tested together.
+
+The identity these rest on is the [brand kit](../../brand/README.md): its guidelines give the logo,
+the icon, the named colors, the typefaces, the shape of a button and the voice. Section 6 turns them
+into tokens. Interface text follows the guidelines' voice: it names the project, the action and its
+effect, uses sentence case, and keeps the spelling of IDs, collection names and code.
 
 ## 3. The shell
 
@@ -143,30 +148,38 @@ wide at a scale of 200% has a layout width of 640 points and is laid out as Medi
 
 Screens never contain a literal color, size, spacing or font. They use **tokens**. The contrast
 test (UX-064) is the authority for the values below: a value that fails it is corrected here and in
-the code together. Seven values of the first design failed it and were corrected: dark `text-muted`,
-`border-strong` and `danger`, and light `text-muted`, `border-strong`, `accent` and `warning`.
+the code together.
+
+The named colors are those of the [brand guidelines](../../brand/README.md): Coal `#101116`, Slate
+`#1D2029`, Mist `#B6BDCB`, Snow `#F6F7FA`, Gold `#FFD34D`, Orange `#FF801F` and Coral `#FF5359`, and
+on white `#525968` for secondary text, `#964000` for links and `#B51E32` for destructive actions. The
+guidelines name no color for the steps between surfaces, for control edges, for muted text or for the
+other statuses; those are chosen here. They differ from the guidelines in one value: in the dark theme
+Coral does not reach 4.5:1 as text on a hovered or selected row, so error text is a lighter coral, and
+Coral itself stays the fill of a destructive button.
 
 ### Color tokens
 
 | Token | Role | Dark | Light |
 | --- | --- | --- | --- |
-| `canvas` | Window background | `#111315` | `#F6F5F2` |
-| `surface` | Panels, cards | `#181B1F` | `#FFFFFF` |
-| `raised` | Popovers, dialogs | `#1F2328` | `#FFFFFF` |
-| `field` | Inputs and other things to type in or press | `#262B31` | `#FFFFFF` |
-| `hover` | Hovered row or control | `#2E343B` | `#EEEDE9` |
-| `selected` | Selected row or item | accent at 18% over `surface` | accent at 12% over `surface` |
-| `border` | Dividers, resting control edges | `#323841` | `#DEDCD6` |
-| `border-strong` | Control edges that must reach 3:1 | `#757E8B` | `#85827B` |
-| `text` | Primary text | `#E8EAED` | `#1B1D21` |
-| `text-secondary` | Labels, secondary text | `#B4BAC2` | `#4A4F57` |
-| `text-muted` | Hints, placeholders, disabled | `#98A0AA` | `#60666F` |
-| `accent` | Accent text, icons and links, the focus ring, thin marks of selection | `#FF8A3D` | `#BC3F0B` |
-| `accent-fill` | Fill of the primary button, of a switch that is on and of other filled accent controls | `#FF8A3D` | `#FF8A3D` |
-| `accent-fill-ink` | Text and marks on `accent-fill` | `#1A0F06` | `#1A0F06` |
-| `danger` | Destructive actions, errors | `#FF7370` | `#C92A2A` |
-| `danger-ink` | Text on `danger` | `#1A0F06` | `#FFFFFF` |
-| `warning` | Warnings | `#F2B63C` | `#966000` |
+| `canvas` | Window background | Coal `#101116` | `#FFFFFF` |
+| `surface` | Panels, cards | Slate `#1D2029` | Snow `#F6F7FA` |
+| `raised` | Popovers, dialogs | `#262A36` | `#FFFFFF` |
+| `field` | Inputs and other things to type in or press | Coal `#101116` | `#FFFFFF` |
+| `hover` | Hovered row or control | `#2E3342` | `#E9EBF1` |
+| `selected` | Selected row or item | `accent-fill` at 14% over `surface` | `accent-fill` at 30% over `surface` |
+| `border` | Dividers, resting control edges | `#363C4C` | `#DADDE6` |
+| `border-strong` | Control edges that must reach 3:1 | `#7C8497` | `#737A8B` |
+| `text` | Primary text | Snow `#F6F7FA` | Coal `#101116` |
+| `text-secondary` | Labels, secondary text | Mist `#B6BDCB` | `#525968` |
+| `text-muted` | Hints, placeholders, disabled | `#A0A8B8` | `#5E6575` |
+| `accent` | Accent text, icons and links, the focus ring, thin marks of selection | Gold `#FFD34D` | `#964000` |
+| `accent-fill` | Fill of the primary button, of a switch that is on and of other filled accent controls | Gold `#FFD34D` | Gold `#FFD34D` |
+| `accent-fill-ink` | Text and marks on `accent-fill` | Coal `#101116` | Coal `#101116` |
+| `danger` | Error text, icons of errors, destructive menu items | `#FF7B80` | `#B51E32` |
+| `danger-fill` | Fill of a destructive button | Coral `#FF5359` | `#B51E32` |
+| `danger-ink` | Text on `danger-fill` | Coal `#101116` | `#FFFFFF` |
+| `warning` | Warnings | Orange `#FF801F` | `#7A5C00` |
 | `success` | Success | `#3FBF7F` | `#1E7F4F` |
 | `info` | Neutral information | `#4DA3FF` | `#1C6DD0` |
 | `env-production` | Production tag | `danger` | `danger` |
@@ -178,13 +191,13 @@ the code together. Seven values of the first design failed it and were corrected
 | `backdrop` | Dimming behind a dialog | black at 55% | black at 55% |
 
 The accent has two jobs, which need different colors in the light theme. As text, an icon, a link or
-the focus ring it must reach 4.5:1 on every surface, so the light `accent` is a dark ember. As the
-fill of the primary button it keeps the vivid orange of the dark theme, with dark ink, so that a
-primary button never looks like a danger button. That orange does not reach 3:1 against the light
-surfaces around it, so a filled accent control draws its edge in `accent`.
+the focus ring it must reach 4.5:1 on every surface, so the light `accent` is the guidelines' link
+color, a burnt orange. As the fill of the primary button it is Gold with Coal text in both themes.
+Gold does not reach 3:1 against the light surfaces around it, so a filled accent control draws its
+edge in `accent`. A view has one gold action.
 
 Some colors are derived from the tokens above, so that they follow any correction: the hover and
-pressed fills of filled buttons (a hover mixes 12% of `text` into the fill, a press 16% of black),
+pressed fills of filled buttons (a hover mixes 12% of `text` into the fill, a press 12% of black),
 and the tinted backgrounds of status chips and banners (the status color at 14% over the surface
 beneath). The contrast test covers the derived colors as well, as backgrounds for the text and icons
 drawn on them.
@@ -200,10 +213,10 @@ follow the accent. The Midnight theme (UX-344) adds its own column of values, se
 
 | Group | Tokens |
 | --- | --- |
-| Type (points) | `display` 24 semibold · `title` 18 semibold · `heading` 15 semibold · `body` 14 · `small` 13 · `caption` 12 · `mono` 13 · `mono-small` 12 |
-| Line height | 1.45 × size for wrapped text; single-line controls center their text |
+| Type (points) | `display` 32 and `title` 20 in the title face · `heading` 16 bold · `body` 16 · `button` 14 bold · `small` 14 · `caption` 12 · `mono` 14 · `mono-small` 12 |
+| Line height | 1.5 × size for wrapped text; single-line controls center their text |
 | Spacing | 2 · 4 · 8 · 12 · 16 · 24 · 32 · 48 |
-| Corner radius | 4 (rows, chips) · 6 (controls) · 10 (cards, dialogs) |
+| Corner radius | 4 (rows, chips) · 8 (controls) · 12 (cards, dialogs) |
 | Control height | `compact` 24 · `regular` 32 · `large` 40 |
 | Row height | `compact` 24 · `comfortable` 32 |
 | Icon size | 14 · 16 · 20 · 24 |
@@ -211,8 +224,9 @@ follow the accent. The Midnight theme (UX-344) adds its own column of values, se
 | Focus ring | 2 points in `accent`, offset 2 points, never clipped |
 | Elevation | Two levels: popover, dialog |
 
-**Fonts.** Inter for interface text and JetBrains Mono for data and code, both under the SIL Open
-Font License and embedded in the app. **Icons.** Lucide, under the ISC license, embedded.
+**Fonts.** Space Grotesk Bold for titles, Inter for interface text and DM Mono for data and code, all
+under the SIL Open Font License and embedded in the app. Space Grotesk and DM Mono have no Greek or
+Cyrillic, which fall back to Inter. **Icons.** Lucide, under the ISC license, embedded.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |

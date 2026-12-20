@@ -1,45 +1,37 @@
 //! Color tokens (spec 006, "Color tokens") for the dark and light themes.
 //!
-//! The contrast test (UX-064) is the authority for these values, and the spec's table holds the
-//! same ones. These differ from the first design, each because the test failed it:
+//! The colors are those of the brand guidelines (`brand/FireCraft-Brand.pdf`, "Color"): Coal,
+//! Slate, Snow, Mist, Gold, Orange and Coral, and for the light theme their counterparts on
+//! white. The contrast test (UX-064) has the last word, and the spec's table holds the same
+//! values. Where a token is not simply the guidelines' color, this is why:
 //!
-//! | Token | Theme | First design | Now | Why |
+//! | Token | Theme | Guidelines | Here | Why |
 //! | --- | --- | --- | --- | --- |
-//! | `text-muted` | dark | `#8A929C` | `#98A0AA` | 3.99:1 on `hover`, 4.01:1 on `selected` |
-//! | `border-strong` | dark | `#5A6472` | `#6E7886` | 2.88:1 on `surface`, 2.63:1 on `raised` |
-//! | `danger` | dark | `#F0524F` | `#FF7370` | 4.09:1 on `field`, 3.61:1 on `hover` as text |
-//! | `text-muted` | light | `#6B717A` | `#60666F` | 4.20:1 on `hover`, 4.17:1 on `selected` |
-//! | `accent` | light | `#D9480F` | `#BC3F0B` | `accent-ink` on it 4.30:1 |
-//! | `warning` | light | `#A66A00` | `#966000` | 4.48:1 on `surface` as text |
-//! | `border-strong` | light | `#8E8B84` | `#85827B` | 2.72:1 on `danger-tint`, 2.90:1 on `hover` |
-//! | `border-strong` | dark | `#6E7886` | `#757E8B` | 2.89:1 on `warning-tint`, 2.81:1 on `hover` |
+//! | `danger` | dark | Coral `#FF5359` | `#FF7B80` | as text, Coral is 3.98:1 on `hover` and 3.64:1 on `selected`; it stays the fill of a destructive button, `danger-fill` |
+//! | `warning` | dark | none | Orange `#FF801F` | an amber is too close to the Gold of the accent to tell apart |
+//! | `warning` | light | none | `#7A5C00` | a brown orange is too close to the accent, `#964000` |
+//! | `raised`, `hover`, `border`, `border-strong`, `text-muted`, `success`, `info` | both | none | below | steps between the guidelines' colors, each as far apart as the test asks |
 //!
-//! The two `border-strong` corrections came when the contrast test began to check the pairs the
-//! components really draw: a secondary button's edge sits on a banner's tint.
-//!
-//! The accent has two jobs, which need different colors in the light theme:
+//! The accent has two jobs, which need different colors in the light theme, and in the dark
+//! theme so has the danger color:
 //!
 //! - `accent` is the color of accent text, icons, links, the focus ring and thin marks such as
 //!   a selected tab's underline. It reaches 4.5:1 on every surface, so in the light theme it is
-//!   a dark ember (`#BC3F0B`).
+//!   the guidelines' link color, a burnt orange (`#964000`).
 //! - `accent-fill` fills the primary button, a switch that is on, and other filled accent
-//!   controls, with `accent-fill-ink` on it. In the light theme it is the same vivid orange as
-//!   the dark theme's accent, with dark ink, so that a primary button never looks like a danger
-//!   button (`#C92A2A`, 1.00:1 against the old light accent). That orange reaches only 2.15:1 on
-//!   the light canvas, so filled accent controls draw their edge in `accent`; in the dark theme
-//!   the fill is `accent` itself and the edge disappears into it.
+//!   controls, with `accent-fill-ink` on it: Gold with Coal text in both themes. Gold reaches
+//!   only 1.43:1 on white, so filled accent controls draw their edge in `accent`; in the dark
+//!   theme the fill is `accent` itself and the edge disappears into it.
+//! - `danger` is the color of error text, of status icons and of a destructive menu item.
+//! - `danger-fill` fills the destructive button, with `danger-ink` on it.
 //!
-//! Tokens that joined the first design because a component needs them:
-//!
-//! - `danger-ink`: text on a `danger` fill (the danger button).
-//! - `accent-fill` and `accent-fill-ink`, above. They replace `accent-ink`.
-//! - `shadow` and `backdrop`: the shadow of the two elevation levels and the dimming behind a
-//!   dialog.
+//! `shadow` and `backdrop` are the shadow of the two elevation levels and the dimming behind a
+//! dialog.
 //!
 //! Hover and pressed fills of filled controls, and the tinted backgrounds of status chips and
 //! banners, are derived from these tokens by [`Palette::get`], so they follow any correction. A
 //! hover mixes 12% of `text` into the fill (lighter in the dark theme, darker in the light one);
-//! a press mixes 16% of black into it, so a pressed control is always darker than one at rest
+//! a press mixes 12% of black into it, so a pressed control is always darker than one at rest
 //! or hovered.
 
 use egui::Color32;
@@ -65,6 +57,7 @@ pub struct Palette {
     pub accent_fill: Color32,
     pub accent_fill_ink: Color32,
     pub danger: Color32,
+    pub danger_fill: Color32,
     pub danger_ink: Color32,
     pub warning: Color32,
     pub success: Color32,
@@ -95,62 +88,71 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-const DARK_SURFACE: Color32 = hex(0x18_1B_1F);
-const DARK_ACCENT: Color32 = hex(0xFF_8A_3D);
-const LIGHT_SURFACE: Color32 = hex(0xFF_FF_FF);
-const LIGHT_ACCENT: Color32 = hex(0xBC_3F_0B);
-/// The ink of a filled accent control, and of a danger fill in the dark theme.
-const EMBER_INK: Color32 = hex(0x1A_0F_06);
+/// The colors the guidelines name.
+const COAL: Color32 = hex(0x0010_1116);
+const SLATE: Color32 = hex(0x1D_20_29);
+const MIST: Color32 = hex(0xB6_BD_CB);
+const SNOW: Color32 = hex(0xF6_F7_FA);
+const GOLD: Color32 = hex(0xFF_D3_4D);
+const ORANGE: Color32 = hex(0xFF_80_1F);
+const CORAL: Color32 = hex(0xFF_53_59);
+const WHITE: Color32 = hex(0xFF_FF_FF);
+/// The guidelines' secondary text, links and destructive actions on white.
+const ON_WHITE_SECONDARY: Color32 = hex(0x52_59_68);
+const ON_WHITE_LINK: Color32 = hex(0x96_40_00);
+const ON_WHITE_DANGER: Color32 = hex(0x00B5_1E32);
 /// No color at all: a fill or edge that is not drawn.
 pub const CLEAR: Color32 = Color32::TRANSPARENT;
 
 /// What a press darkens a fill toward.
 const PRESS_SHADE: Color32 = Color32::BLACK;
 
-/// The dark theme: neutral graphite surfaces.
+/// The dark theme: Slate panels on Coal. A field is Coal too, so it reads as cut into its panel.
 pub const DARK: Palette = Palette {
-    canvas: hex(0x11_13_15),
-    surface: DARK_SURFACE,
-    raised: hex(0x1F_23_28),
-    field: hex(0x26_2B_31),
-    hover: hex(0x2E_34_3B),
-    selected: mix(DARK_ACCENT, DARK_SURFACE, shape::SELECTED_MIX_DARK),
-    border: hex(0x32_38_41),
-    border_strong: hex(0x75_7E_8B),
-    text: hex(0xE8_EA_ED),
-    text_secondary: hex(0xB4_BA_C2),
-    text_muted: hex(0x98_A0_AA),
-    accent: DARK_ACCENT,
-    accent_fill: DARK_ACCENT,
-    accent_fill_ink: EMBER_INK,
-    danger: hex(0xFF_73_70),
-    danger_ink: EMBER_INK,
-    warning: hex(0xF2_B6_3C),
+    canvas: COAL,
+    surface: SLATE,
+    raised: hex(0x26_2A_36),
+    field: COAL,
+    hover: hex(0x2E_33_42),
+    selected: mix(GOLD, SLATE, shape::SELECTED_MIX_DARK),
+    border: hex(0x36_3C_4C),
+    border_strong: hex(0x7C_84_97),
+    text: SNOW,
+    text_secondary: MIST,
+    text_muted: hex(0xA0_A8_B8),
+    accent: GOLD,
+    accent_fill: GOLD,
+    accent_fill_ink: COAL,
+    danger: hex(0xFF_7B_80),
+    danger_fill: CORAL,
+    danger_ink: COAL,
+    warning: ORANGE,
     success: hex(0x3F_BF_7F),
     info: hex(0x4D_A3_FF),
     shadow: Color32::from_black_alpha(110),
     backdrop: Color32::from_black_alpha(shape::BACKDROP_ALPHA),
 };
 
-/// The light theme: warm paper surfaces.
+/// The light theme: Snow panels on white.
 pub const LIGHT: Palette = Palette {
-    canvas: hex(0xF6_F5_F2),
-    surface: LIGHT_SURFACE,
-    raised: hex(0xFF_FF_FF),
-    field: hex(0xFF_FF_FF),
-    hover: hex(0xEE_ED_E9),
-    selected: mix(LIGHT_ACCENT, LIGHT_SURFACE, shape::SELECTED_MIX_LIGHT),
-    border: hex(0xDE_DC_D6),
-    border_strong: hex(0x85_82_7B),
-    text: hex(0x1B_1D_21),
-    text_secondary: hex(0x4A_4F_57),
-    text_muted: hex(0x60_66_6F),
-    accent: LIGHT_ACCENT,
-    accent_fill: DARK_ACCENT,
-    accent_fill_ink: EMBER_INK,
-    danger: hex(0xC9_2A_2A),
-    danger_ink: hex(0xFF_FF_FF),
-    warning: hex(0x96_60_00),
+    canvas: WHITE,
+    surface: SNOW,
+    raised: WHITE,
+    field: WHITE,
+    hover: hex(0xE9_EB_F1),
+    selected: mix(GOLD, SNOW, shape::SELECTED_MIX_LIGHT),
+    border: hex(0xDA_DD_E6),
+    border_strong: hex(0x73_7A_8B),
+    text: COAL,
+    text_secondary: ON_WHITE_SECONDARY,
+    text_muted: hex(0x5E_65_75),
+    accent: ON_WHITE_LINK,
+    accent_fill: GOLD,
+    accent_fill_ink: COAL,
+    danger: ON_WHITE_DANGER,
+    danger_fill: ON_WHITE_DANGER,
+    danger_ink: WHITE,
+    warning: hex(0x7A_5C_00),
     success: hex(0x1E_7F_4F),
     info: hex(0x1C_6D_D0),
     shadow: Color32::from_black_alpha(46),
@@ -183,9 +185,14 @@ pub enum Token {
     /// A filled accent control being pressed.
     AccentFillPressed,
     Danger,
+    /// The fill of a destructive button.
+    DangerFill,
+    /// Text on `danger-fill`.
     DangerInk,
-    DangerHover,
-    DangerPressed,
+    /// A destructive button under the pointer.
+    DangerFillHover,
+    /// A destructive button being pressed.
+    DangerFillPressed,
     Warning,
     Success,
     Info,
@@ -198,7 +205,7 @@ pub enum Token {
 
 impl Token {
     /// Every token, in declaration order.
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 28] = [
         Self::Canvas,
         Self::Surface,
         Self::Raised,
@@ -216,9 +223,10 @@ impl Token {
         Self::AccentFillHover,
         Self::AccentFillPressed,
         Self::Danger,
+        Self::DangerFill,
         Self::DangerInk,
-        Self::DangerHover,
-        Self::DangerPressed,
+        Self::DangerFillHover,
+        Self::DangerFillPressed,
         Self::Warning,
         Self::Success,
         Self::Info,
@@ -249,9 +257,10 @@ impl Token {
             Self::AccentFillHover => ident!("accent-fill-hover").as_str(),
             Self::AccentFillPressed => ident!("accent-fill-pressed").as_str(),
             Self::Danger => ident!("danger").as_str(),
+            Self::DangerFill => ident!("danger-fill").as_str(),
             Self::DangerInk => ident!("danger-ink").as_str(),
-            Self::DangerHover => ident!("danger-hover").as_str(),
-            Self::DangerPressed => ident!("danger-pressed").as_str(),
+            Self::DangerFillHover => ident!("danger-fill-hover").as_str(),
+            Self::DangerFillPressed => ident!("danger-fill-pressed").as_str(),
             Self::Warning => ident!("warning").as_str(),
             Self::Success => ident!("success").as_str(),
             Self::Info => ident!("info").as_str(),
@@ -285,9 +294,10 @@ impl Palette {
             Token::AccentFillHover => mix(self.text, self.accent_fill, shape::HOVER_MIX),
             Token::AccentFillPressed => mix(PRESS_SHADE, self.accent_fill, shape::PRESS_MIX),
             Token::Danger => self.danger,
+            Token::DangerFill => self.danger_fill,
             Token::DangerInk => self.danger_ink,
-            Token::DangerHover => mix(self.text, self.danger, shape::HOVER_MIX),
-            Token::DangerPressed => mix(PRESS_SHADE, self.danger, shape::PRESS_MIX),
+            Token::DangerFillHover => mix(self.text, self.danger_fill, shape::HOVER_MIX),
+            Token::DangerFillPressed => mix(PRESS_SHADE, self.danger_fill, shape::PRESS_MIX),
             Token::Warning => self.warning,
             Token::Success => self.success,
             Token::Info => self.info,

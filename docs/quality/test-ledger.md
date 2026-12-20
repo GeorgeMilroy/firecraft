@@ -23,3 +23,4 @@ renamed, split or rewritten so that the same thing is still proved is not a remo
 | Test | Removed in | Reason |
 | --- | --- | --- |
 | `xtask`: `a_pending_check_fails_once_its_subject_exists` | `bca47a5`, 2026-12-20 | It tested the "not yet" result of `cargo xtask ci`, which that commit removed once the three checks that used it had a real subject (the size budget, the file names and hashes, the build-path check). The commit did not name the test; it is recorded here afterwards. |
+| `xtask`: `the_colors_are_the_design_systems_tokens` | `def7295`, 2026-12-20 | It tied the colors of the icon that was drawn in code to the app's color tokens. The icon is now the brand kit's image, so there are no drawing colors left to compare; `every_size_is_the_brand_kits_opaque_square_with_the_stack_in_it` checks the image itself. |

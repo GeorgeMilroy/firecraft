@@ -347,7 +347,7 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
     ui.label(
         Type::Body
             .wrapped(setting.label())
-            .family(fonts::semibold())
+            .family(fonts::bold())
             .color(LABEL.color(&palette)),
     );
     ui.label(

@@ -7,7 +7,7 @@
 //! filter their options as the user types.
 //!
 //! Selection is never shown by color alone (UX-123): a selected segment has an accent edge and
-//! a semibold label besides its fill, like a selected toggle button, and the select's list puts
+//! a bold label besides its fill, like a selected toggle button, and the select's list puts
 //! a check mark before the chosen option.
 //!
 //! The select names its popup after its label: two selects with the same label in one parent
@@ -241,7 +241,7 @@ pub fn radio_group(
 }
 
 /// A segmented control: two to five options side by side, one selected (for example Table,
-/// Tree, JSON). The selected option is filled, edged in the accent, and its label is semibold
+/// Tree, JSON). The selected option is filled, edged in the accent, and its label is bold
 /// in the accent; assistive technology hears it as the selected radio button of a group.
 /// `disabled` disables every option and says why.
 pub fn segmented(
@@ -266,7 +266,7 @@ pub fn segmented(
                     if is_selected {
                         text = text
                             .color(SELECTED_TEXT.color(&palette))
-                            .family(fonts::semibold());
+                            .family(fonts::bold());
                     }
                     let response = crate::components::styled(ui, |ui| {
                         crate::preview::settle(ui);

@@ -11,7 +11,7 @@ use egui::{Atom, Response, RichText, Stroke, Ui, Vec2, Visuals};
 use crate::a11y;
 use crate::appearance::Look;
 use crate::components::feedback::paint_spinner;
-use crate::fonts;
+use crate::fonts::Type;
 use crate::icons::Icon;
 use crate::tokens::contrast::{GROUNDS, Ink, SURFACES};
 use crate::tokens::{self, color::Palette, color::Token, stroke};
@@ -29,7 +29,11 @@ const PRIMARY_LABEL: Ink = Ink::text(
 );
 const DANGER_LABEL: Ink = Ink::text(
     Token::DangerInk,
-    &[Token::Danger, Token::DangerHover, Token::DangerPressed],
+    &[
+        Token::DangerFill,
+        Token::DangerFillHover,
+        Token::DangerFillPressed,
+    ],
 );
 const LABEL: Ink = Ink::text(Token::Text, SURFACES);
 const EDGE: Ink = Ink::graphic(Token::BorderStrong, GROUNDS);
@@ -153,11 +157,11 @@ impl Button {
             } else if let Some(icon) = icon {
                 atoms.push(icon.text(size, ink).into());
             }
-            let mut text = RichText::new(label.as_str());
-            if selected == Some(true) {
-                text = text.family(fonts::semibold());
-            }
-            atoms.push(text.into());
+            atoms.push(
+                RichText::new(label.as_str())
+                    .text_style(Type::Button.style())
+                    .into(),
+            );
             let mut button = egui::Button::new(egui::Atoms::from(atoms))
                 .min_size(Vec2::new(look.min_target(), look.control_height()));
             // In a column, a label longer than the width wraps. In a wrapping row the button

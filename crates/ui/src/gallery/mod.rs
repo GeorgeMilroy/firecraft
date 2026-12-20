@@ -511,7 +511,7 @@ fn component(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text)
             .text_style(Type::Small.style())
-            .family(fonts::semibold())
+            .family(fonts::bold())
             .color(COMPONENT_CAPTION.color(&palette(ui))),
     );
     ui.add_space(space::XXS);
@@ -605,6 +605,7 @@ fn type_name(kind: Type) -> String {
         Type::Title => tr!(context: "type style", "Title"),
         Type::Heading => tr!(context: "type style", "Heading"),
         Type::Body => tr!(context: "type style", "Body"),
+        Type::Button => tr!(context: "type style", "Button"),
         Type::Small => tr!(context: "type style", "Small"),
         Type::Caption => tr!(context: "type style", "Caption"),
         Type::Mono => tr!(context: "type style", "Monospace"),
@@ -627,7 +628,7 @@ fn type_scale(ui: &mut Ui) {
         ui.label(
             Type::Body
                 .wrapped(tr!(
-                    "Wrapped text is set with lines 1.45 times its size apart, so a paragraph stays easy to follow from one line to the next."
+                    "Wrapped text is set with lines 1.5 times its size apart, so a paragraph stays easy to follow from one line to the next."
                 ))
                 .color(text),
         );

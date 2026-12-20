@@ -45,8 +45,9 @@ pub const RUST_LIBRARIES: &str = include_str!("../../assets/rust-libraries.tsv")
 
 const MIT: &str = include_str!("../../../../LICENSE-MIT");
 const APACHE: &str = include_str!("../../../../LICENSE-APACHE");
+const SPACE_GROTESK_LICENSE: &str = include_str!("../../assets/fonts/SpaceGrotesk-OFL.txt");
 const INTER_LICENSE: &str = include_str!("../../assets/fonts/Inter-OFL.txt");
-const JETBRAINS_MONO_LICENSE: &str = include_str!("../../assets/fonts/JetBrainsMono-OFL.txt");
+const DM_MONO_LICENSE: &str = include_str!("../../assets/fonts/DMMono-OFL.txt");
 const LUCIDE_LICENSE: &str = include_str!("../../assets/fonts/Lucide-LICENSE.txt");
 
 /// The name of the file of full license texts that comes with FireCraft: installed with the
@@ -163,7 +164,7 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
         ui.label(
             Type::Body
                 .wrapped(text)
-                .family(fonts::semibold())
+                .family(fonts::bold())
                 .color(HEADING.color(&palette)),
         );
     };
@@ -235,16 +236,22 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
     heading(ui, tr!("Fonts and icons"));
     for (name, title, salt, text) in [
         (
+            tr!("Space Grotesk 2.000, under the SIL Open Font License 1.1"),
+            tr!("Space Grotesk license"),
+            ident!("license-space-grotesk"),
+            SPACE_GROTESK_LICENSE,
+        ),
+        (
             tr!("Inter 4.001, under the SIL Open Font License 1.1"),
             tr!("Inter license"),
             ident!("license-inter"),
             INTER_LICENSE,
         ),
         (
-            tr!("JetBrains Mono 2.211, under the SIL Open Font License 1.1"),
-            tr!("JetBrains Mono license"),
-            ident!("license-jetbrains-mono"),
-            JETBRAINS_MONO_LICENSE,
+            tr!("DM Mono 1.000, under the SIL Open Font License 1.1"),
+            tr!("DM Mono license"),
+            ident!("license-dm-mono"),
+            DM_MONO_LICENSE,
         ),
         (
             tr!("Lucide icons 1.94.0, under the ISC license"),

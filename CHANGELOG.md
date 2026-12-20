@@ -67,6 +67,9 @@ All notable changes to FireCraft are recorded here. The format follows
   show and how to check a download.
 - The FireCraft brand kit (`brand/`): the guidelines, the logo, the icon, the colors and the
   typefaces.
+- The interface follows the brand guidelines: gold for the primary action and the selection, Slate
+  panels on Coal in the dark theme and Snow panels on white in the light one, Space Grotesk for
+  titles, Inter for text and DM Mono for data, and larger text.
 - The app icon, the Fire Stack, in the window, the Windows program file, the macOS app and the web
   page. `cargo xtask icon` builds its files from the brand kit's images.
 - Property tests showing that no input from a command line, a file, the network or the

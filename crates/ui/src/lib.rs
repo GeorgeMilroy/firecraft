@@ -14,7 +14,8 @@
 //!   rules. No other module holds such a literal (UX-062).
 //! - [`appearance`]: theme, density, interface scale, pointer and motion, applied to an egui
 //!   context at once (UX-060, UX-061, UX-063, UX-068).
-//! - [`fonts`] and [`icons`]: the embedded Inter, JetBrains Mono and Lucide fonts (UX-065).
+//! - [`fonts`] and [`icons`]: the embedded Space Grotesk, Inter, DM Mono and Lucide fonts
+//!   (UX-065).
 //! - [`components`]: the components of spec 006, section 7, as thin functions over egui. Each
 //!   declares the colors it draws and what it draws them on, and the contrast test checks
 //!   exactly those (UX-064).

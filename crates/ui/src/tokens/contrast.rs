@@ -125,7 +125,7 @@ pub const PAIRS: &[Ink] = &[
         AccentFillInk,
         &[AccentFill, AccentFillHover, AccentFillPressed],
     ),
-    Ink::text(DangerInk, &[Danger, DangerHover, DangerPressed]),
+    Ink::text(DangerInk, &[DangerFill, DangerFillHover, DangerFillPressed]),
     // Text on status chips and banners.
     Ink::text(Text, TINTS),
     Ink::text(TextSecondary, TINTS),
@@ -135,6 +135,8 @@ pub const PAIRS: &[Ink] = &[
     // can be.
     Ink::graphic(Accent, SURFACES),
     Ink::graphic(Accent, TINTS),
+    // A destructive button has no edge of another color, so its fill has to stand out itself.
+    Ink::graphic(DangerFill, GROUNDS),
     // Status icons and stripes, on surfaces and on their own tints.
     Ink::graphic(Danger, SURFACES),
     Ink::graphic(Warning, SURFACES),

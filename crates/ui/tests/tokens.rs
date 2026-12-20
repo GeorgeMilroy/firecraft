@@ -127,7 +127,7 @@ fn the_palettes_are_opaque_where_contrast_is_measured() {
 fn fonts_and_icons_are_embedded() {
     covers!("UX-065");
     let definitions = fonts::definitions();
-    assert_eq!(definitions.font_data.len(), 4);
+    assert_eq!(definitions.font_data.len(), 5);
     for (name, data) in &definitions.font_data {
         assert!((*data.font).as_ref().len() > 10_000, "{name} is empty");
     }
@@ -146,7 +146,8 @@ fn fonts_and_icons_are_embedded() {
             );
         }
         for kind in Type::ALL {
-            let text = "FireCraft 0123456789 äéñ “quotes” …";
+            // Space Grotesk and DM Mono lack the Greek and the Cyrillic: Inter stands in.
+            let text = "FireCraft 0123456789 äéñ “quotes” … Αθήνα Київ";
             assert!(
                 fonts.has_glyphs(&kind.font(), text),
                 "{kind:?} lacks glyphs"

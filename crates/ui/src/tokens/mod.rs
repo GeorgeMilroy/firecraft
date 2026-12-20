@@ -2,8 +2,8 @@
 //! sizes, spacings, radii, durations and type sizes (UX-062). Everything else refers to these
 //! names, and `tests/source_rules.rs` fails on a literal anywhere else.
 //!
-//! The values are the initial design of spec 006, corrected where the contrast test (UX-064)
-//! failed them; [`color`] lists each correction. [`contrast`] holds the table of foreground and
+//! The values are the brand guidelines' (`brand/FireCraft-Brand.pdf`), corrected where the
+//! contrast test (UX-064) failed them; [`color`] lists each correction. [`contrast`] holds the table of foreground and
 //! background pairs that the contrast test checks and the documentation shows.
 
 pub mod color;
@@ -28,9 +28,9 @@ pub mod radius {
     /// Rows and chips.
     pub const ROW: u8 = 4;
     /// Controls.
-    pub const CONTROL: u8 = 6;
+    pub const CONTROL: u8 = 8;
     /// Cards and dialogs.
-    pub const CARD: u8 = 10;
+    pub const CARD: u8 = 12;
     /// A pill: switches and the switch knob. Large enough for any control height.
     pub const PILL: u8 = 255;
 }
@@ -66,18 +66,19 @@ pub mod target {
 
 /// Type scale (spec 006: "Type (points)").
 pub mod text {
-    pub const DISPLAY: f32 = 24.0;
-    pub const TITLE: f32 = 18.0;
-    pub const HEADING: f32 = 15.0;
-    pub const BODY: f32 = 14.0;
-    pub const SMALL: f32 = 13.0;
+    pub const DISPLAY: f32 = 32.0;
+    pub const TITLE: f32 = 20.0;
+    pub const HEADING: f32 = 16.0;
+    pub const BODY: f32 = 16.0;
+    pub const BUTTON: f32 = 14.0;
+    pub const SMALL: f32 = 14.0;
     pub const CAPTION: f32 = 12.0;
-    pub const MONO: f32 = 13.0;
+    pub const MONO: f32 = 14.0;
     pub const MONO_SMALL: f32 = 12.0;
     /// Line height of wrapped text, as a multiple of its size.
-    pub const LINE_HEIGHT: f32 = 1.45;
-    /// The `wght` axis value of semibold text.
-    pub const WEIGHT_SEMIBOLD: f32 = 600.0;
+    pub const LINE_HEIGHT: f32 = 1.5;
+    /// The `wght` axis value of bold text.
+    pub const WEIGHT_BOLD: f32 = 700.0;
     /// The OpenType tag of the weight axis of a variable font.
     pub const WEIGHT_AXIS: [u8; 4] = *b"wght";
     /// Width of a text field or select that has no better width from its context.
@@ -168,10 +169,10 @@ pub mod shape {
     pub const HOVER_MIX: f32 = 0.12;
     /// Share of black mixed into a filled control's fill while it is pressed, so a press always
     /// reads as darker. Its ink keeps 4.5:1 on the result (the contrast test).
-    pub const PRESS_MIX: f32 = 0.16;
-    /// Share of the accent in the `selected` fill, dark and light (spec 006 color table).
-    pub const SELECTED_MIX_DARK: f32 = 0.18;
-    pub const SELECTED_MIX_LIGHT: f32 = 0.12;
+    pub const PRESS_MIX: f32 = 0.12;
+    /// Share of `accent-fill` in the `selected` fill, dark and light (spec 006 color table).
+    pub const SELECTED_MIX_DARK: f32 = 0.14;
+    pub const SELECTED_MIX_LIGHT: f32 = 0.3;
     /// Share of a status color in the background of a banner or chip that carries the status.
     pub const STATUS_TINT: f32 = 0.14;
     /// Opacity of the backdrop behind a dialog.

@@ -1,5 +1,8 @@
 //! The desktop `Clock`, `Random` and `Spawner`.
 
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use firecraft_model::{Category, Error, MonotonicTime, UtcTime, error_code};
@@ -40,6 +43,50 @@ impl Clock for SystemClock {
         let nanos = u64::try_from(self.origin.elapsed().as_nanos()).unwrap_or(u64::MAX);
         MonotonicTime::from_nanos(nanos)
     }
+
+    /// Sleeps on the timer of the `tokio` runtime that polls the future, which must have its
+    /// timer turned on (`enable_time`). The deadline is taken on this clock's own reading when
+    /// `sleep` is called, and the future completes only once [`Clock::monotonic`] has reached
+    /// it: `tokio` rounds a deadline up to its next millisecond, and the reading is checked
+    /// again after every wake-up, so the promise does not rest on how `tokio` rounds. Dropping
+    /// the future drops `tokio`'s timer entry with it.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        let clock = *self;
+        let deadline = clock.monotonic().saturating_add(duration);
+        Box::pin(async move {
+            if deadline <= clock.monotonic() {
+                // Due already: complete on a later turn, not in this poll (the port's rule for
+                // zero). The wake-up is given now, inside this poll, so that a sleep dropped
+                // afterwards leaves none behind; `tokio` runs a task woken while it runs after
+                // the other ready tasks.
+                PendOnce(false).await;
+            }
+            loop {
+                let left = deadline.saturating_duration_since(clock.monotonic());
+                if left.is_zero() {
+                    return;
+                }
+                tokio::time::sleep(left).await;
+            }
+        })
+    }
+}
+
+/// Pending once, waking its task at once, then ready.
+struct PendOnce(bool);
+
+impl Future for PendOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
 }
 
 /// The time of a system clock reading, given as its distance from 1970-01-01T00:00:00Z: `Ok`
@@ -74,6 +121,15 @@ impl Random for OsRandom {
         getrandom::fill(buffer)
             .map_err(|_| Error::new(Category::Internal, error_code!("random.unavailable")))
     }
+}
+
+/// Turns on, in a `tokio` runtime that is about to be built, the drivers the adapters of this
+/// crate need: the I/O driver, for every socket (the HTTP client, the sign-in listener), and the
+/// timer, for [`SystemClock`]'s `sleep` and the adapters' own time limits. `tokio` panics when a
+/// socket or a sleep is polled on a runtime built without its driver, so an app builds its
+/// runtime through this, and turns on no networking feature of `tokio` itself (ARC-021).
+pub fn enable_drivers(builder: &mut tokio::runtime::Builder) -> &mut tokio::runtime::Builder {
+    builder.enable_io().enable_time()
 }
 
 /// Spawns onto a `tokio` runtime.
@@ -118,8 +174,65 @@ impl Spawner for TokioSpawner {
 mod tests {
     use std::time::Duration;
 
-    use super::utc_time;
+    use super::{SystemClock, enable_drivers, utc_time};
+    use firecraft_ports::Clock;
+    use firecraft_testkit::clock::{CHECKS, run};
     use firecraft_testkit::covers;
+
+    /// A runtime as the apps' must be for `sleep`: with its timer.
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+    }
+
+    /// A runtime built through `enable_drivers` runs a sleep and takes a socket: each panics
+    /// inside `tokio` on a runtime without its driver.
+    #[test]
+    fn a_runtime_with_the_drivers_sleeps_and_takes_a_socket() {
+        covers!("ARC-004");
+        let runtime = enable_drivers(&mut tokio::runtime::Builder::new_current_thread())
+            .build()
+            .unwrap();
+        let clock = SystemClock::new();
+        runtime.block_on(async move {
+            clock.sleep(Duration::from_millis(1)).await;
+            let listener = firecraft_testkit::loopback_listener().unwrap();
+            listener.set_nonblocking(true).unwrap();
+            assert!(tokio::net::TcpListener::from_std(listener).is_ok());
+        });
+    }
+
+    /// The conformance checks of the port, with real waits of tens of milliseconds and no upper
+    /// bound, so that a loaded machine makes them slower, not failed.
+    #[test]
+    fn the_system_clock_passes_the_conformance_checks() {
+        covers!("ARC-020", "ARC-037");
+        let clock = SystemClock::new();
+        let failures = runtime().block_on(run(&clock));
+        assert!(failures.is_empty(), "{failures:#?}");
+        assert_eq!(CHECKS.len(), 4);
+    }
+
+    /// The same on a runtime of several threads, as the desktop app's is, where a woken task may
+    /// run on another thread than the one that slept.
+    #[test]
+    fn the_system_clock_sleeps_no_earlier_than_asked_on_a_multi_threaded_runtime() {
+        covers!("ARC-020");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap();
+        let clock = SystemClock::new();
+        let slept = runtime.block_on(async move {
+            let start = clock.monotonic();
+            clock.sleep(Duration::from_millis(20)).await;
+            clock.monotonic().saturating_duration_since(start)
+        });
+        assert!(slept >= Duration::from_millis(20), "{slept:?}");
+    }
 
     /// The property `any_clock_reading_gives_the_millisecond_that_holds_it` fails on the
     /// conversion that `now_utc` had before it: a reading part of a millisecond before 1970 was

@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::fakes::{FakeHttpClient, ScriptedResponse};
-use firecraft_ports::{BoxFuture, HttpClient, HttpRequest, HttpResponse, Method};
+use firecraft_ports::fakes::{FakeClock, FakeHttpClient, ScriptedResponse};
+use firecraft_ports::{BoxFuture, Clock, HttpClient, HttpRequest, HttpResponse, Method};
 use firecraft_testkit::covers;
 
 use super::{
@@ -10,26 +10,7 @@ use super::{
     revocation_decision, revocation_request, revoke,
 };
 use crate::google::exchange::RefreshToken;
-use crate::google::signin::Timer;
-use crate::test_support::{run, secret};
-
-/// A timer whose every wait is already over.
-struct Elapsed;
-
-impl Timer for Elapsed {
-    fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(async {})
-    }
-}
-
-/// A timer that never fires.
-struct Never;
-
-impl Timer for Never {
-    fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(std::future::pending())
-    }
-}
+use crate::test_support::{run, run_advancing, secret};
 
 /// An endpoint that never answers.
 struct Silent;
@@ -74,14 +55,16 @@ fn only_success_confirms_a_revocation() {
         );
     }
     let http = FakeHttpClient::default();
+    // A clock that is never advanced: only the answer can end these.
+    let clock = FakeClock::default();
     http.respond(ScriptedResponse::new(200));
     assert_eq!(
-        run(revoke(&http, &Never, &token())),
+        run(revoke(&http, &clock, &token())),
         RevocationOutcome::Confirmed
     );
     http.respond(ScriptedResponse::new(400).with_chunk(br#"{"error":"invalid_token"}"#.to_vec()));
     assert_eq!(
-        run(revoke(&http, &Never, &token())),
+        run(revoke(&http, &clock, &token())),
         RevocationOutcome::NotConfirmed
     );
     http.faults().fail_next(
@@ -89,7 +72,7 @@ fn only_success_confirms_a_revocation() {
         Error::new(Category::Network, error_code!("test.offline")),
     );
     assert_eq!(
-        run(revoke(&http, &Never, &token())),
+        run(revoke(&http, &clock, &token())),
         RevocationOutcome::NotConfirmed
     );
 }
@@ -97,9 +80,17 @@ fn only_success_confirms_a_revocation() {
 #[test]
 fn a_revocation_without_an_answer_in_ten_seconds_is_not_confirmed() {
     covers!("CON-106");
+    let clock = FakeClock::default();
     assert_eq!(
-        run(revoke(&Silent, &Elapsed, &token())),
+        run_advancing(&clock, revoke(&Silent, &clock, &token())),
         RevocationOutcome::NotConfirmed
+    );
+    // Given up when the ten seconds were over, and not before.
+    assert_eq!(
+        clock
+            .monotonic()
+            .saturating_duration_since(firecraft_model::MonotonicTime::ORIGIN),
+        Duration::from_secs(10)
     );
     assert_eq!(super::REVOCATION_TIME_LIMIT, Duration::from_secs(10));
 }

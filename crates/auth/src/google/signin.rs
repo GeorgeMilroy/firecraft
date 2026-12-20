@@ -10,8 +10,9 @@
 //!
 //! Connections are served side by side, so that one that sends nothing cannot hold up the others
 //! (the adapter closes it after ten seconds, and keeps at most sixteen open). The five-minute
-//! wait is measured on the `Clock` port and woken by a [`Timer`], so that a test drives it with
-//! its own clock. Nothing here is logged; the code, the verifier, `state` and the address live
+//! wait is measured on the `Clock` port and woken by its [`Clock::sleep`], so that a test drives
+//! it with its own clock. The sign-in measures time on [`Clock::monotonic`] alone: a wake-up only
+//! makes it look again, so a sleep that ends early or late changes nothing but when. Nothing here is logged; the code, the verifier, `state` and the address live
 //! in memory that erases itself and in types whose `Debug` form shows none of them.
 //!
 //! **One sign-in at a time.** The engine keeps one [`SignInGate`]. [`SignInGate::begin`] gives
@@ -25,8 +26,8 @@ use std::time::Duration;
 
 use firecraft_model::{Category, Error, OutsideText, SecretBytes, error_code, text};
 use firecraft_ports::{
-    BoxFuture, Clock, HttpClient, LocalListener, LoopbackListener, LoopbackStream, MaybeSend,
-    MaybeSync, Opener, Random, http::limits,
+    BoxFuture, Clock, HttpClient, LocalListener, LoopbackListener, LoopbackStream, Opener, Random,
+    http::limits,
 };
 
 use super::account::{AccountStanding, HeldGrant, standing_of};
@@ -46,14 +47,6 @@ use crate::token_answer::IssuedToken;
 /// How long a sign-in waits for Google's answer (SEC-127): some refusals never come back to the
 /// listener (KC-367).
 pub const SIGN_IN_WAIT: Duration = Duration::from_secs(5 * 60);
-
-/// Wakes a waiting sign-in after a while. The engine gives one backed by its runtime; a test
-/// gives one driven by its own clock. The sign-in measures time on the `Clock` port: a wake-up
-/// only makes it look again, so a timer that fires early or late changes nothing but when.
-pub trait Timer: MaybeSend + MaybeSync {
-    /// A future that completes after about `duration`.
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
-}
 
 /// Which of two futures finished first.
 pub(super) enum Raced<A, B> {
@@ -171,12 +164,10 @@ pub struct SignInPorts<'a> {
     pub opener: &'a dyn Opener,
     /// The token endpoint.
     pub http: &'a dyn HttpClient,
-    /// The five-minute wait.
+    /// The five-minute wait: measured on its monotonic reading, and woken by its `sleep`.
     pub clock: &'a dyn Clock,
     /// The verifier and `state` (SEC-012).
     pub random: &'a dyn Random,
-    /// What wakes the wait.
-    pub timer: &'a dyn Timer,
 }
 
 /// An account FireCraft holds, as a sign-in again or a grant of one more scope names it.
@@ -429,7 +420,7 @@ async fn wait_for_answer(
     let mut accepting: Option<Accepting> = Some(accept(listener));
     let mut serving: Vec<BoxFuture<'_, Served>> = Vec::new();
     let mut cancelled = ticket.cancelled();
-    let mut tick = ports.timer.sleep(SIGN_IN_WAIT);
+    let mut tick = ports.clock.sleep(SIGN_IN_WAIT);
     loop {
         let event = std::future::poll_fn(|context: &mut Context<'_>| {
             if cancelled.as_mut().poll(context).is_ready() {
@@ -458,7 +449,9 @@ async fn wait_for_answer(
                 if now >= deadline {
                     return WaitEnd::TimedOut;
                 }
-                tick = ports.timer.sleep(deadline.saturating_duration_since(now));
+                // Only a look at the clock ends the wait: a wake-up before the deadline sleeps
+                // again for the rest.
+                tick = ports.clock.sleep(deadline.saturating_duration_since(now));
             }
             Event::Accepted(listener, Ok(stream)) => {
                 accepting = Some(accept(listener));

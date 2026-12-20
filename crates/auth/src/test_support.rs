@@ -5,8 +5,12 @@
 //! key (see `pkcs8::tests::synthetic_pkcs8`). Nothing here can sign, and no key is committed.
 
 use std::future::Future;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 
 use firecraft_model::SecretBytes;
+use firecraft_ports::fakes::FakeClock;
 
 pub(crate) use crate::pkcs8::tests::synthetic_pem;
 
@@ -83,6 +87,37 @@ pub(crate) fn secret(text: &str) -> SecretBytes {
 /// Runs a future built on the fakes, which never wait.
 pub(crate) fn run<F: Future>(future: F) -> F::Output {
     firecraft_ports::fakes::block_on(future).expect("the fakes never wait")
+}
+
+/// Runs a future built on the fakes whose only waits are sleeps on `clock`: whenever it has
+/// nothing else to do, the clock moves on to the nearest sleep's deadline, and no further, as
+/// virtual time passes.
+pub(crate) fn run_advancing<F: Future>(clock: &FakeClock, future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    for _ in 0..10_000 {
+        let flag = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&flag));
+        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return output;
+        }
+        if !flag.0.load(Ordering::SeqCst) {
+            let nearest = clock
+                .nearest_sleeper()
+                .expect("the future waits for something other than the clock");
+            clock.advance(nearest);
+        }
+    }
+    panic!("the future did not finish");
+}
+
+/// Records that a waker was used.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The base64 body of `pem`, without its armour and line breaks.

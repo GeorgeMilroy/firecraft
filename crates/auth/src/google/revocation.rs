@@ -14,11 +14,11 @@
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::{DestinationClass, HttpClient, HttpRequest, Method, Url};
+use firecraft_ports::{Clock, DestinationClass, HttpClient, HttpRequest, Method, Url};
 
 use super::exchange::RefreshToken;
 use super::form;
-use super::signin::{Raced, Timer, race};
+use super::signin::{Raced, race};
 use crate::FORM_CONTENT_TYPE;
 
 /// Google's revocation endpoint (KC-175). A constant of the application.
@@ -63,17 +63,17 @@ pub const fn read_revocation_answer(status: u16) -> RevocationOutcome {
     }
 }
 
-/// Revokes `token`, giving it [`REVOCATION_TIME_LIMIT`] by `timer` (CON-106).
+/// Revokes `token`, giving it [`REVOCATION_TIME_LIMIT`] by `clock` (CON-106).
 pub async fn revoke(
     http: &dyn HttpClient,
-    timer: &dyn Timer,
+    clock: &dyn Clock,
     token: &RefreshToken,
 ) -> RevocationOutcome {
     let Ok(request) = revocation_request(token) else {
         return RevocationOutcome::NotConfirmed;
     };
     let sent = Box::pin(async move { http.send(request).await });
-    match race(sent, timer.sleep(REVOCATION_TIME_LIMIT)).await {
+    match race(sent, clock.sleep(REVOCATION_TIME_LIMIT)).await {
         Raced::First(Ok(response)) => read_revocation_answer(response.status),
         Raced::First(Err(_)) | Raced::Second(()) => RevocationOutcome::NotConfirmed,
     }

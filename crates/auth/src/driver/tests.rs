@@ -16,14 +16,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use firecraft_model::{Category, Error, SecretBytes, UtcTime, error_code};
+use firecraft_model::{Category, Error, FactValue, SecretBytes, UtcTime, error_code};
 use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeSpawner, ScriptedResponse};
 use firecraft_ports::{
     BoxFuture, Clock, DestinationClass, EgressPolicy, HttpRequest, HttpResponse, Method, Url,
 };
 use firecraft_testkit::covers;
 
-use super::{NOT_PASTED, RENEW_LATER, TokenDriver, UNKNOWN_CONNECTION, send_following};
+use super::{
+    MAX_RENEWAL_WAIT, NOT_PASTED, RENEW_LATER, TokenDriver, UNKNOWN_CONNECTION, send_following,
+};
 use crate::attach::{QuotaProject, USER_PROJECT_HEADER, WRONG_CLASS};
 use crate::cache::{FAILED_RENEWAL_PAUSE, GCLOUD_INTERVAL, Renewal, RenewalFailure, Renewed};
 use crate::scopes::{Access, ScopeNeed, ScopeSet, scopes_for};
@@ -546,7 +548,8 @@ fn a_pasted_token_is_used_until_it_is_rejected_and_then_the_user_is_asked_for_an
 }
 
 /// CON-050's once-a-minute limit is the cache's, and the driver does not get around it: within
-/// the minute a request is told when to ask again, and `gcloud` is not run.
+/// the minute a request is told when to ask again while more than the driver's longest wait is
+/// left, and `gcloud` is not run.
 #[test]
 fn the_driver_runs_gcloud_at_most_once_a_minute() {
     covers!("CON-050");
@@ -563,8 +566,9 @@ fn the_driver_runs_gcloud_at_most_once_a_minute() {
     for _ in 0..3 {
         let error = drive(&rig.spawner, using(&rig, "gcloud")).unwrap_err();
         assert_eq!(error.code(), RENEW_LATER);
-        assert!(error.fact("wait_ms").is_some());
+        assert_eq!(error.fact("wait_ms"), Some(FactValue::Unsigned(30_000)));
     }
+    assert_eq!(rig.clock.sleepers(), 0);
     let error = rig
         .driver
         .renewal_requested(&"gcloud", scopes())
@@ -574,6 +578,101 @@ fn the_driver_runs_gcloud_at_most_once_a_minute() {
     rig.clock.advance(GCLOUD_INTERVAL);
     assert_eq!(drive(&rig.spawner, using(&rig, "gcloud")).unwrap(), "tok-2");
     assert_eq!(source.calls(), 2);
+}
+
+/// A `gcloud` connection whose token ran out within its minute, with no more than the driver's
+/// longest wait left of that minute.
+fn gcloud_near_the_end_of_its_minute(rig: &Rig) -> Arc<TestSource> {
+    let source = TestSource::new(Renewal::Gcloud, CredentialKind::Gcloud, &rig.clock);
+    source.then(Script::Token {
+        lifetime: Duration::from_secs(20),
+    });
+    rig.driver
+        .add("gcloud", Arc::clone(&source) as Arc<dyn TokenSource>);
+    assert_eq!(drive(&rig.spawner, using(rig, "gcloud")).unwrap(), "tok-1");
+    rig.clock
+        .advance(GCLOUD_INTERVAL - MAX_RENEWAL_WAIT + Duration::from_secs(2));
+    source
+}
+
+/// Within the last part of `gcloud`'s minute, no longer than the driver's longest wait, a
+/// request waits on the clock for the minute to end, then runs `gcloud` and gets its token,
+/// instead of failing with "ask again later".
+#[test]
+fn a_request_waits_out_the_end_of_gcloud_s_minute_and_then_renews() {
+    covers!("CON-050", "CON-051");
+    let rig = rig();
+    let source = gcloud_near_the_end_of_its_minute(&rig);
+    let left = MAX_RENEWAL_WAIT - Duration::from_secs(2);
+    let mut waiting = using(&rig, "gcloud");
+    assert!(poll(&mut waiting).is_pending());
+    // One wait, for exactly what is left of the minute; `gcloud` has not run again.
+    assert_eq!(rig.clock.sleepers(), 1);
+    assert_eq!(rig.clock.nearest_sleeper(), Some(left));
+    assert_eq!(source.calls(), 1);
+    // A second request waits as well, and both share the one renewal at the end.
+    let mut second = using(&rig, "gcloud");
+    assert!(poll(&mut second).is_pending());
+    assert_eq!(rig.clock.sleepers(), 2);
+    // Advanced step by step: a millisecond short of the end, nothing happens.
+    rig.clock.advance(left - Duration::from_millis(1));
+    rig.spawner.run_until_stalled();
+    assert!(poll(&mut waiting).is_pending());
+    assert!(poll(&mut second).is_pending());
+    assert_eq!(rig.clock.nearest_sleeper(), Some(Duration::from_millis(1)));
+    assert_eq!(source.calls(), 1);
+    rig.clock.advance(Duration::from_millis(1));
+    assert_eq!(drive(&rig.spawner, waiting).unwrap(), "tok-2");
+    assert_eq!(drive(&rig.spawner, second).unwrap(), "tok-2");
+    assert_eq!(source.calls(), 2);
+    assert_eq!(rig.clock.sleepers(), 0);
+}
+
+/// A request is cancelled by being dropped (ARC-037): dropped during its wait, it leaves no wait
+/// behind and starts nothing.
+#[test]
+fn a_request_dropped_during_its_wait_leaves_nothing_behind() {
+    covers!("ARC-037", "CON-050");
+    let rig = rig();
+    let source = gcloud_near_the_end_of_its_minute(&rig);
+    let mut waiting = using(&rig, "gcloud");
+    assert!(poll(&mut waiting).is_pending());
+    assert_eq!(rig.clock.sleepers(), 1);
+    drop(waiting);
+    assert_eq!(rig.clock.sleepers(), 0);
+    rig.clock.advance(GCLOUD_INTERVAL);
+    assert_eq!(rig.spawner.run_until_stalled(), 0);
+    assert_eq!(source.calls(), 1);
+}
+
+/// The wait holds no lock: the connection can be removed or given another source meanwhile, and
+/// the request that waited then does not go on with what replaced it (CON-054, CON-101).
+#[test]
+fn a_request_whose_connection_changed_during_its_wait_does_not_go_on() {
+    covers!("CON-054", "CON-101");
+    for replaced in [false, true] {
+        let rig = rig();
+        let source = gcloud_near_the_end_of_its_minute(&rig);
+        let mut waiting = using(&rig, "gcloud");
+        assert!(poll(&mut waiting).is_pending());
+        let other = TestSource::new(Renewal::Gcloud, CredentialKind::Gcloud, &rig.clock);
+        if replaced {
+            rig.driver
+                .add("gcloud", Arc::clone(&other) as Arc<dyn TokenSource>);
+        } else {
+            rig.driver.remove(&"gcloud");
+        }
+        rig.clock.advance(MAX_RENEWAL_WAIT);
+        let error = drive(&rig.spawner, waiting).unwrap_err();
+        let expected = if replaced {
+            "auth.token.renewal_discarded"
+        } else {
+            UNKNOWN_CONNECTION.as_str()
+        };
+        assert_eq!(error.code().as_str(), expected, "replaced: {replaced}");
+        assert_eq!(source.calls(), 1, "replaced: {replaced}");
+        assert_eq!(other.calls(), 0, "replaced: {replaced}");
+    }
 }
 
 #[test]

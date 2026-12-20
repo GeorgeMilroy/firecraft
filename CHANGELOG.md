@@ -184,6 +184,11 @@ All notable changes to FireCraft are recorded here. The format follows
   command that needs it fails with one error. Commands that change a setting or the data run
   only for the user, and every command that writes passes one safety gate before it runs, whose
   first rule refuses writes to a read-only connection.
+- Waiting in time, the same way on desktop and in the browser: a request of a `gcloud` connection
+  that arrives in the last ten seconds of `gcloud`'s once-a-minute limit now waits for the minute to
+  end and then gets its token, instead of failing with "try again later"; cancelling the request
+  ends the wait. A Google sign-in's five-minute wait and a revocation's ten seconds are timed the
+  same way.
 
 ### Security
 

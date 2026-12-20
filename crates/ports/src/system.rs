@@ -1,6 +1,8 @@
 //! The small ports: `Clock`, `Random`, `Spawner`, `Opener`, `Process`, `LocalListener` and
 //! `InstanceLock`.
 
+use std::time::Duration;
+
 use firecraft_model::{Error, MonotonicTime, SecretBytes, UtcTime};
 use url::Url;
 
@@ -13,15 +15,33 @@ use process::{LocationFacts, ProgramLocation, Run, SearchInputs};
 /// The current time (spec 002 section 5). `model` never reads a clock (ARC-014); this port is
 /// where time enters.
 ///
-/// An adapter **must** return a monotonic reading that never decreases. Timers (sleeping until a
-/// deadline) arrive with the retry backoff of ARC-052 in M2, as a method of this port, so that
-/// the fake clock controls them too.
+/// An adapter **must** return a monotonic reading that never decreases. Waiting is a method of
+/// this port too ([`Clock::sleep`]), so that the fake clock controls every wait as it controls
+/// every reading.
 pub trait Clock: MaybeSend + MaybeSync {
     /// The wall-clock time, for timestamps shown to the user or stored.
     fn now_utc(&self) -> UtcTime;
 
     /// A monotonic reading, for measuring intervals and deadlines.
     fn monotonic(&self) -> MonotonicTime;
+
+    /// A future that completes once `duration` has passed since this call.
+    ///
+    /// An adapter **must**:
+    ///
+    /// - complete it no earlier than `duration` after the call, measured on the reading
+    ///   [`Clock::monotonic`] gives: a caller that reads the clock once the future completes
+    ///   finds at least the deadline;
+    /// - be free to complete it later, by any amount: a browser slows the timers of a hidden tab,
+    ///   and a loaded machine runs a woken task late. A caller that needs a limit measures it on
+    ///   [`Clock::monotonic`] and treats a wake-up only as the moment to look again;
+    /// - leave nothing behind when the future is dropped before it completes: no timer still set,
+    ///   nothing woken later. Dropping it is how a wait is cancelled (ARC-037);
+    /// - complete a zero `duration` on a later turn, never inside the first poll, so that a loop
+    ///   that sleeps lets other tasks run.
+    ///
+    /// The deadline is fixed when `sleep` is called, not when the future is first polled.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()>;
 }
 
 /// Cryptographically secure random bytes (spec 002 section 5): keys, nonces, PKCE verifiers.

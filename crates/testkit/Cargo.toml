@@ -70,6 +70,11 @@ signer = ["dep:firecraft-model", "dep:firecraft-ports"]
 # each run. Only tests turn it on (ARC-091).
 kv = ["dep:firecraft-model", "dep:firecraft-ports"]
 
+# The conformance checks of the `Clock` port's `sleep` (`src/clock.rs`): written against the port
+# alone, run by the fake clock (`tests/clock.rs`), the desktop clock and the browser's clock. Only
+# tests turn it on (ARC-091).
+clock = ["dep:firecraft-model", "dep:firecraft-ports"]
+
 [dependencies]
 firecraft-model = { workspace = true, optional = true }
 firecraft-ports = { workspace = true, optional = true }
@@ -123,6 +128,11 @@ required-features = ["web"]
 [[test]]
 name = "kv"
 required-features = ["kv"]
+
+# The fake clock, run through the conformance checks of `Clock::sleep`.
+[[test]]
+name = "clock"
+required-features = ["clock"]
 
 # The stand-ins of QA-057, each driven through the routed desktop adapter.
 [[test]]

@@ -26,6 +26,11 @@
 //! - *Time out.* Without an `AbortController` the browser's own limits apply; per-request
 //!   timeouts and cancellation arrive with ARC-037 (M1).
 
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
 use crate::headers::response_headers;
 use firecraft_model::{
     Category, Error, ErrorCode, Level, MonotonicTime, Record, UtcTime, error_code, text,
@@ -228,6 +233,97 @@ impl Clock for BrowserClock {
         let nanos = float_to_i64(millis * 1_000_000.0);
         MonotonicTime::from_nanos(u64::try_from(nanos).unwrap_or(0))
     }
+
+    /// Sleeps through `setTimeout`, in whole milliseconds rounded up. The deadline is taken on
+    /// this clock's own reading when `sleep` is called, and the future completes only once
+    /// [`Clock::monotonic`] has reached it, checked again after every timeout, so a timeout that
+    /// fires a little early sleeps again for the rest. A browser may fire it much later: it slows
+    /// the timers of a hidden tab. Dropping the future clears the timeout. A page without a
+    /// window, where no timeout can be set, waits on later browser tasks instead.
+    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
+        let clock = *self;
+        let deadline = clock.monotonic().saturating_add(duration);
+        Box::pin(async move {
+            if deadline <= clock.monotonic() {
+                // Due already: complete on a later turn, not in this poll (the port's rule for
+                // zero). The wake-up is given now, inside this poll, so that a sleep dropped
+                // afterwards leaves none behind.
+                PendOnce(false).await;
+            }
+            loop {
+                let left = deadline.saturating_duration_since(clock.monotonic());
+                if left.is_zero() {
+                    return;
+                }
+                timeout(left).await;
+            }
+        })
+    }
+}
+
+/// Pending once, waking its task at once, then ready.
+struct PendOnce(bool);
+
+impl Future for PendOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+/// The longest delay `setTimeout` takes as it is: a longer one fires at once (a signed 32-bit
+/// count of milliseconds). A longer sleep waits this long and looks again.
+const MAX_TIMEOUT_MS: i32 = i32::MAX;
+
+/// The whole milliseconds of `left`, rounded up, at most [`MAX_TIMEOUT_MS`].
+fn timeout_millis(left: Duration) -> i32 {
+    i32::try_from(left.as_nanos().div_ceil(1_000_000)).unwrap_or(MAX_TIMEOUT_MS)
+}
+
+/// A timeout set with `setTimeout`, cleared when this is dropped, whether it fired or not.
+struct SetTimeout {
+    window: web_sys::Window,
+    handle: i32,
+}
+
+impl Drop for SetTimeout {
+    fn drop(&mut self) {
+        self.window.clear_timeout_with_handle(self.handle);
+    }
+}
+
+/// Completes after a `setTimeout` of about `left`, or on a later browser task where none can be
+/// set. Dropping it before it completes clears the timeout.
+async fn timeout(left: Duration) {
+    let Ok(window) = window() else {
+        next_task().await;
+        return;
+    };
+    let mut set: Option<SetTimeout> = None;
+    let promise = Promise::new(&mut |resolve, _reject| {
+        if let Ok(handle) = window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, timeout_millis(left))
+        {
+            set = Some(SetTimeout {
+                window: window.clone(),
+                handle,
+            });
+        }
+    });
+    if set.is_none() {
+        next_task().await;
+        return;
+    }
+    // `set` lives until the promise settles or this future is dropped; either way it is cleared.
+    let _ = JsFuture::from(promise).await;
+    drop(set);
 }
 
 /// Converts a float to an integer. `as` from float to integer saturates at the bounds and maps

@@ -33,7 +33,7 @@ workspace = true
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 firecraft-store.workspace = true
-firecraft-testkit = { workspace = true, features = ["kv"] }
+firecraft-testkit = { workspace = true, features = ["kv", "clock"] }
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = ["Crypto", "File", "HtmlAnchorElement", "IdbFactory", "IdbOpenDbRequest", "Response", "SubtleCrypto", "Url", "Window"] }

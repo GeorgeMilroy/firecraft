@@ -21,9 +21,13 @@
 //!   ([`send_following`]): a redirect to another origin keeps none of the request's credentials
 //!   (SEC-023).
 //!
-//! The ports give the driver no timer yet (the `Clock` port gets one with ARC-052). When the
-//! cache says `gcloud` may run again only later ([`crate::cache::Decision::WaitUntil`]), the
-//! request fails with [`RENEW_LATER`] and the time left, instead of sleeping.
+//! When the cache says `gcloud` may run again only later ([`crate::cache::Decision::WaitUntil`],
+//! within `gcloud`'s minute, CON-050), a request waits on the `Clock` port if the time left is
+//! at most [`MAX_RENEWAL_WAIT`], then asks the cache again; beyond it, the request fails at once
+//! with [`RENEW_LATER`] and the time left, so that no command hangs for most of a minute on its
+//! own without saying why. The wait holds no lock; dropping the request ends it (ARC-037); and a
+//! request whose connection was removed or given another source meanwhile does not go on with
+//! what replaced it (CON-054, CON-101).
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -31,6 +35,7 @@ use std::hash::Hash;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use firecraft_model::{Category, Error, MonotonicTime, SecretBytes, error_code, text};
 use firecraft_ports::{
@@ -39,7 +44,9 @@ use firecraft_ports::{
 };
 
 use crate::attach::{Credential, QuotaProject, attach, attachment};
-use crate::cache::{Decision, Generation, Renewal, RenewalFailure, Ticket, TokenCache};
+use crate::cache::{
+    Decision, FAILED_RENEWAL_PAUSE, Generation, Renewal, RenewalFailure, Ticket, TokenCache,
+};
 use crate::pasted::read_pasted_token;
 use crate::scopes::ScopeSet;
 use crate::source::{Obtained, TokenSource, asks_for_scopes};
@@ -57,9 +64,16 @@ const MAX_ROUNDS: usize = 8;
 pub const UNKNOWN_CONNECTION: firecraft_model::ErrorCode =
     error_code!("auth.driver.unknown_connection");
 
-/// `gcloud` ran less than a minute ago (CON-050): ask again after the time given, in
-/// milliseconds, as the fact `wait_ms`.
+/// `gcloud` ran less than a minute ago (CON-050), and more than [`MAX_RENEWAL_WAIT`] of the
+/// minute is left: ask again after the time given, in milliseconds, as the fact `wait_ms`.
 pub const RENEW_LATER: firecraft_model::ErrorCode = error_code!("auth.driver.renew_later");
+
+/// The longest a request waits inside the driver for `gcloud`'s minute to end (CON-050) before
+/// it is told to ask again later instead ([`RENEW_LATER`]). It is the pause after a failed
+/// renewal (CON-051), the longest the rows hold a request back on their own account: a wait
+/// that long is part of an ordinary request, and a longer one is for the engine to show and to
+/// let the user cancel (ARC-052).
+pub const MAX_RENEWAL_WAIT: Duration = FAILED_RENEWAL_PAUSE;
 
 /// The cache kept answering with something other than a token or an error.
 pub const NO_PROGRESS: firecraft_model::ErrorCode = error_code!("auth.driver.no_progress");
@@ -123,6 +137,8 @@ impl Future for Waiting {
 enum Next<R> {
     Done(Result<R, Error>),
     Wait(Arc<Done>),
+    /// Sleep this long, then ask again, if the connection still has this source.
+    Sleep(Duration, Arc<dyn TokenSource>),
     Again,
 }
 
@@ -373,7 +389,9 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// # Errors
     ///
     /// [`UNKNOWN_CONNECTION`]; the cache's error (a failed renewal, "needs attention", a pasted
-    /// token that is needed); [`RENEW_LATER`].
+    /// token that is needed); [`RENEW_LATER`] when more than [`MAX_RENEWAL_WAIT`] of `gcloud`'s
+    /// minute is left, after waiting when less is; `auth.token.renewal_discarded` when the
+    /// connection was given another source during that wait.
     pub async fn with_token<R>(
         &self,
         connection: &C,
@@ -506,6 +524,22 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
             match next {
                 Next::Done(result) => return result,
                 Next::Wait(done) => Waiting(done).await?,
+                Next::Sleep(duration, source) => {
+                    // Outside the lock: other requests, `add` and `remove` go on meanwhile.
+                    self.inner.clock.sleep(duration).await;
+                    // A connection removed meanwhile is unknown at the next question; one given
+                    // another source does not go on with it (CON-101), as a renewal of the old
+                    // source is never taken.
+                    let replaced = self
+                        .inner
+                        .lock()
+                        .sources
+                        .get(connection)
+                        .is_some_and(|held| !Arc::ptr_eq(held, &source));
+                    if replaced {
+                        return Err(discarded());
+                    }
+                }
                 Next::Again => {}
             }
         }
@@ -544,7 +578,14 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                     .and_then(|ticket| state.waits.get(&ticket))
                     .map_or(Next::Again, |done| Next::Wait(Arc::clone(done)));
             }
-            Decision::WaitUntil(at) => return Next::Done(Err(renew_later(now, at))),
+            Decision::WaitUntil(at) => {
+                let left = at.saturating_duration_since(now);
+                return if left <= MAX_RENEWAL_WAIT {
+                    Next::Sleep(left, source)
+                } else {
+                    Next::Done(Err(renew_later(now, at)))
+                };
+            }
             Decision::Fail(error) => return Next::Done(Err(error)),
         };
         let token = state

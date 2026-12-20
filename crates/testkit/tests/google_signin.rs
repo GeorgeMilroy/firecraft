@@ -17,7 +17,7 @@ use std::time::Duration;
 use firecraft_auth::google::{
     AccountStanding, ExchangeFailure, GrantEndCause, OAuthClient, RefreshOutcome, RefreshToken,
     RenewalFailure, RevocationOutcome, ServiceSelection, SignInFailure, SignInFailureKind,
-    SignInGate, SignInMode, SignInPorts, SignInRequest, SignedIn, Timer, read_renewal_answer,
+    SignInGate, SignInMode, SignInPorts, SignInRequest, SignedIn, read_renewal_answer,
     refresh_request, revoke, sign_in,
 };
 use firecraft_model::{SecretBytes, UtcTime};
@@ -25,7 +25,7 @@ use firecraft_platform_native::{NativeHttpClient, NativeLocalListener, OsRandom,
 use firecraft_ports::fakes::FakeClock;
 use firecraft_ports::routing::EgressRecord;
 use firecraft_ports::{
-    BoxFuture, Clock, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,
+    Clock, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,
 };
 use firecraft_testkit::covers;
 use firecraft_testkit::standins::browser::{Hostile, Reply, StandInBrowser, Visit};
@@ -36,26 +36,21 @@ use firecraft_testkit::standins::signin::{
 use firecraft_testkit::standins::{assert_only_allowed_hosts, assert_only_allowed_names};
 use sha2::{Digest as _, Sha256};
 
-/// Sleeps as long as it is asked, on the runtime's timer.
-struct RealTimer;
-
-impl Timer for RealTimer {
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(tokio::time::sleep(duration))
-    }
-}
-
-/// Lets the clock jump: each sleep moves the fake clock on by what was asked, after a moment of
-/// real time, so that five minutes pass at once.
-struct JumpingTimer(FakeClock);
-
-impl Timer for JumpingTimer {
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        let clock = self.0.clone();
-        Box::pin(async move {
+/// Runs `work` while letting the fake `clock` jump: every tenth of a second of real time, the
+/// clock moves on to the deadline of its nearest sleep, so that five minutes pass at once while
+/// the real loopback I/O of `work` goes on as it is.
+async fn with_jumping_clock<T>(clock: &FakeClock, work: impl Future<Output = T>) -> T {
+    let jumping = async {
+        loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
-            clock.advance(duration);
-        })
+            if let Some(nearest) = clock.nearest_sleeper() {
+                clock.advance(nearest);
+            }
+        }
+    };
+    tokio::select! {
+        output = work => output,
+        () = jumping => unreachable!("the clock jumps for as long as it is polled"),
     }
 }
 
@@ -85,7 +80,6 @@ impl Rig {
     async fn sign_in_with(
         &self,
         clock: &dyn Clock,
-        timer: &dyn Timer,
         mode: SignInMode,
     ) -> Result<SignedIn, SignInFailure> {
         let listener = NativeLocalListener::new();
@@ -95,7 +89,6 @@ impl Rig {
             http: &self.http,
             clock,
             random: &OsRandom,
-            timer,
         };
         let request = SignInRequest {
             client: &self.client,
@@ -107,7 +100,7 @@ impl Rig {
     }
 
     async fn sign_in(&self) -> Result<SignedIn, SignInFailure> {
-        self.sign_in_with(&SystemClock::new(), &RealTimer, SignInMode::First)
+        self.sign_in_with(&SystemClock::new(), SignInMode::First)
             .await
     }
 
@@ -301,10 +294,8 @@ async fn with_no_answer_the_wait_ends_after_five_minutes_of_the_test_clock() {
     rig.browser.reply_with(Reply::Nothing);
     rig.browser.send_first(&[Hostile::OtherState]);
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_800_000_000_000));
-    let failure = failure(
-        rig.sign_in_with(&clock, &JumpingTimer(clock.clone()), SignInMode::First)
-            .await,
-    );
+    let failure =
+        failure(with_jumping_clock(&clock, rig.sign_in_with(&clock, SignInMode::First)).await);
     assert!(matches!(failure.kind, SignInFailureKind::TimedOut));
     assert_eq!(failure.unexpected_requests, 1);
     assert!(rig.oauth.received().is_empty());
@@ -420,27 +411,27 @@ async fn revocation_is_confirmed_only_by_a_200_and_a_silent_endpoint_does_not_ho
     let desk = rig.oauth.sign_in();
     desk.answer_revocations_with(RevokeAnswer::InvalidToken);
     assert_eq!(
-        revoke(&rig.http, &RealTimer, token).await,
+        revoke(&rig.http, &SystemClock::new(), token).await,
         RevocationOutcome::NotConfirmed
     );
     desk.answer_revocations_with(RevokeAnswer::NoAnswer);
     let started = std::time::Instant::now();
-    let jumping = JumpingTimer(FakeClock::new(UtcTime::from_millis_since_epoch(0)));
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(0));
     assert_eq!(
-        revoke(&rig.http, &jumping, token).await,
+        with_jumping_clock(&clock, revoke(&rig.http, &clock, token)).await,
         RevocationOutcome::NotConfirmed
     );
     assert!(started.elapsed() < Duration::from_secs(5));
     desk.answer_revocations_with(RevokeAnswer::AsGoogle);
     assert_eq!(
-        revoke(&rig.http, &RealTimer, token).await,
+        revoke(&rig.http, &SystemClock::new(), token).await,
         RevocationOutcome::Confirmed
     );
     assert!(desk.live_refresh_tokens().is_empty());
     assert_eq!(desk.revocations(), 1);
     // A token Google no longer holds is not confirmed (KC-389).
     assert_eq!(
-        revoke(&rig.http, &RealTimer, token).await,
+        revoke(&rig.http, &SystemClock::new(), token).await,
         RevocationOutcome::NotConfirmed
     );
     rig.assert_nothing_secret("");

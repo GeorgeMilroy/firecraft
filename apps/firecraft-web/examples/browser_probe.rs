@@ -23,6 +23,8 @@
 //! - [`file_source`]: the `FileSource` over a `File` the page makes and over bytes, read in
 //!   pieces;
 //! - [`download_link`]: the `FileSink` of downloads, its link read and never clicked;
+//! - [`clock`]: the conformance checks of the `Clock` port's `sleep` against `BrowserClock`, on
+//!   `setTimeout`;
 //! - [`placement`]: whether a request placed from a continuation of a Rust future, which runs as
 //!   a microtask during a request's success event, is still admitted, whether one placed after
 //!   awaiting a WebCrypto call is refused or admitted, which differs by engine (KC-089), and the
@@ -36,7 +38,8 @@ mod probe {
     use firecraft_platform_web::indexeddb::{KEYS, RECORDS, backup_name};
     use firecraft_platform_web::kv::{object_store_names, write_durability};
     use firecraft_platform_web::{
-        BlobSource, BrowserRandom, BrowserSpawner, DownloadSink, IndexedDbStore, WebInstanceLock,
+        BlobSource, BrowserClock, BrowserRandom, BrowserSpawner, DownloadSink, IndexedDbStore,
+        WebInstanceLock,
     };
     use firecraft_ports::fakes::FakeKeyProtector;
     use firecraft_ports::{
@@ -116,6 +119,24 @@ mod probe {
             }
             if failures.is_empty() {
                 Ok(format!("{} checks", CHECKS.len()))
+            } else {
+                Err(failures
+                    .iter()
+                    .map(|failure| format!("{failure:?}"))
+                    .collect::<Vec<_>>()
+                    .join("; "))
+            }
+        })
+    }
+
+    /// The conformance checks of `Clock::sleep` on the browser's clock. The prefix is unused:
+    /// the checks keep nothing in the origin.
+    #[wasm_bindgen]
+    pub fn clock(_prefix: String) -> Promise {
+        report(async move {
+            let failures = firecraft_testkit::clock::run(&BrowserClock).await;
+            if failures.is_empty() {
+                Ok(format!("{} checks", firecraft_testkit::clock::CHECKS.len()))
             } else {
                 Err(failures
                     .iter()

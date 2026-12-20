@@ -217,11 +217,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
             return exit::USAGE;
         }
     };
-    let Ok(runtime) = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("firecraft-engine")
-        .build()
-    else {
+    let Ok(runtime) = task_runtime() else {
         logger.log(Record::new(
             Level::Error,
             text!("the task runtime could not start"),
@@ -302,6 +298,15 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
         (Ok(()), None) => 0,
         (Ok(()), Some(verdict)) => self_test_code(verdict.get().copied()),
     }
+}
+
+/// The runtime the engine's tasks run on: two threads, with the drivers the desktop adapters
+/// need. A socket and a wait on the clock (`Clock::sleep`) each need theirs: `tokio` panics when
+/// one is polled on a runtime built without it.
+fn task_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    builder.worker_threads(2).thread_name("firecraft-engine");
+    firecraft_platform_native::enable_drivers(&mut builder).build()
 }
 
 /// The store's ports for `mode`. The self-test opens no store and builds no key protector: it
@@ -664,9 +669,10 @@ mod tests {
     use super::{
         FIRST_READING_WAIT, FirstReading, FollowedMotion, MINIMIZE_GRACE, MOTION_READ_INTERVAL,
         Minimized, Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, follow_minimized,
-        read_first_off_thread, self_test_code, store_ports,
+        read_first_off_thread, self_test_code, store_ports, task_runtime,
     };
     use firecraft_model::MonotonicTime;
+    use firecraft_ports::Clock as _;
     use firecraft_testkit::covers;
     use firecraft_ui::appearance::Motion;
     use std::cell::Cell;
@@ -691,6 +697,19 @@ mod tests {
         );
         assert!(store_ports(Mode::SelfTest, &logger).is_none());
         assert!(store_ports(Mode::Window, &logger).is_some());
+    }
+
+    /// A wait on the clock works on the engine's runtime. `tokio` panics when one is polled on
+    /// a runtime built without its timer, which nothing shows until the first command that
+    /// waits; the adapter's own test shows that the same call turns on the I/O driver.
+    #[test]
+    fn the_task_runtime_has_the_adapters_drivers() {
+        covers!("ARC-004");
+        let runtime = task_runtime().unwrap();
+        let clock = firecraft_platform_native::SystemClock::new();
+        runtime.block_on(async move {
+            clock.sleep(Duration::from_millis(1)).await;
+        });
     }
 
     #[test]

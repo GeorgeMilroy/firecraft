@@ -85,7 +85,7 @@ pub use process::NativeProcess;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store_setup::StoreSetup;
 #[cfg(not(target_arch = "wasm32"))]
-pub use system::{OsRandom, SystemClock, TokioSpawner};
+pub use system::{OsRandom, SystemClock, TokioSpawner, enable_drivers};
 #[cfg(not(target_arch = "wasm32"))]
 pub use vault::{DesktopKeyProtector, DesktopSigner, SystemKeychain};
 

@@ -93,8 +93,9 @@ process-wrap = { workspace = true, features = ["process-group"] }
 firecraft-ports = { workspace = true, features = ["fakes"] }
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`);
 # `standins`: the stand-ins of QA-057 and the proxy recorder of the SEC-028 test; `kv`: the
-# conformance suite of the `KvStore` port, which the redb store runs (`tests/store.rs`).
-firecraft-testkit = { workspace = true, features = ["property", "standins", "kv"] }
+# conformance suite of the `KvStore` port, which the redb store runs (`tests/store.rs`); `clock`:
+# the conformance checks of `Clock::sleep`, which `SystemClock` runs (`src/system.rs`).
+firecraft-testkit = { workspace = true, features = ["property", "standins", "kv", "clock"] }
 http.workspace = true
 rcgen.workspace = true
 # Reads the byte-exact vector of LOC-065, a JSON file of the store crate, in the vault's tests.

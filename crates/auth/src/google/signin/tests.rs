@@ -3,10 +3,8 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use firecraft_model::{Category, Error, UtcTime, error_code};
 use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeRandom, ScriptedResponse};
@@ -17,14 +15,14 @@ use firecraft_testkit::covers;
 
 use super::{
     HeldAccount, RefreshOutcome, SIGN_IN_WAIT, SignInFailureKind, SignInGate, SignInMode,
-    SignInPorts, SignInRequest, SignedIn, Timer, sign_in,
+    SignInPorts, SignInRequest, SignedIn, sign_in,
 };
 use crate::google::account::{AccountStanding, HeldGrant, HeldGrantDecision};
 use crate::google::client::OAuthClient;
 use crate::google::exchange::tests::{answer, full_answer, id_token, payload};
 use crate::google::exchange::{ExchangeFailure, Subject};
 use crate::google::scopes::{GrantedScopes, ServiceSelection};
-use crate::test_support::{run, secret};
+use crate::test_support::{run, run_advancing, secret};
 
 const SUB: &str = "10769150350006150715113082367";
 
@@ -141,32 +139,6 @@ impl Opener for Browser {
     }
 }
 
-/// A timer of virtual time: when the sign-in has nothing else to do and looks at it, the test's
-/// clock moves on by the whole wait, and it fires.
-struct VirtualTimer(FakeClock);
-
-struct Sleep {
-    clock: FakeClock,
-    duration: Duration,
-}
-
-impl Future for Sleep {
-    type Output = ();
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-        self.clock.advance(self.duration);
-        Poll::Ready(())
-    }
-}
-
-impl Timer for VirtualTimer {
-    fn sleep(&self, duration: Duration) -> BoxFuture<'static, ()> {
-        Box::pin(Sleep {
-            clock: self.0.clone(),
-            duration,
-        })
-    }
-}
-
 fn get(query: &str) -> Peer {
     Peer::Sends(
         format!("GET /?{query} HTTP/1.1\r\nHost: 127.0.0.1:52000\r\nAccept: */*\r\n\r\n")
@@ -217,14 +189,12 @@ impl Rig {
 
     fn run(&self, mode: SignInMode, held: &[HeldGrant]) -> Result<SignedIn, super::SignInFailure> {
         let client = client();
-        let timer = VirtualTimer(self.clock.clone());
         let ports = SignInPorts {
             listener: &self.queue,
             opener: &self.browser,
             http: &self.http,
             clock: &self.clock,
             random: &self.random,
-            timer: &timer,
         };
         let request = SignInRequest {
             client: &client,
@@ -232,7 +202,9 @@ impl Rig {
             mode,
             held,
         };
-        run(sign_in(ports, request, self.gate.begin()))
+        // Virtual time: when the sign-in has nothing else to do, the clock moves on to its wait's
+        // deadline.
+        run_advancing(&self.clock, sign_in(ports, request, self.gate.begin()))
     }
 
     fn listener_closed(&self) -> bool {
@@ -370,20 +342,13 @@ fn beginning_another_sign_in_or_cancelling_ends_the_wait() {
     let ticket = rig.gate.begin();
     let _next = rig.gate.begin();
     let client = client();
-    // A timer that never fires: only the gate can end this wait.
-    struct NeverTimer;
-    impl Timer for NeverTimer {
-        fn sleep(&self, _: Duration) -> BoxFuture<'static, ()> {
-            Box::pin(std::future::pending())
-        }
-    }
+    // The clock is never advanced: only the gate can end this wait.
     let ports = SignInPorts {
         listener: &rig.queue,
         opener: &rig.browser,
         http: &rig.http,
         clock: &rig.clock,
         random: &rig.random,
-        timer: &NeverTimer,
     };
     let request = |mode| SignInRequest {
         client: &client,

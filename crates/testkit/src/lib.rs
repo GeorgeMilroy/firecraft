@@ -37,6 +37,10 @@ pub mod standins;
 #[cfg(feature = "kv")]
 pub mod kv;
 
+/// The conformance checks of the `Clock` port's `sleep`, behind the `clock` feature.
+#[cfg(feature = "clock")]
+pub mod clock;
+
 /// A recording stand-in for the `Signer` port, behind the `signer` feature.
 #[cfg(feature = "signer")]
 pub mod signer;

@@ -106,10 +106,7 @@ fn run_main(sink: Arc<RingBufferSink>) -> u8 {
     let watcher = interrupt::start();
     // One thread is enough: the engine's tasks are I/O-bound, and the CLI runs one command.
     // Ctrl+C is watched on a thread of its own.
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_io()
-        .build()
-    {
+    let runtime = match task_runtime() {
         Ok(runtime) => runtime,
         Err(_) => {
             output::err_error(&Error::new(
@@ -120,6 +117,14 @@ fn run_main(sink: Arc<RingBufferSink>) -> u8 {
         }
     };
     runtime.block_on(run(request, sink, &watcher))
+}
+
+/// The runtime the command runs on: one thread, with the drivers the desktop adapters need. A
+/// socket and a wait on the clock (`Clock::sleep`) each need theirs: `tokio` panics when one is
+/// polled on a runtime built without it.
+fn task_runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    firecraft_platform_native::enable_drivers(&mut tokio::runtime::Builder::new_current_thread())
+        .build()
 }
 
 /// The test-only way to make the CLI crash, for the end-to-end test of the crash note. It exists
@@ -310,7 +315,22 @@ mod tests {
     use firecraft_platform_native::{PLATFORM, capabilities};
     use firecraft_testkit::covers;
 
-    use super::table_lines;
+    use super::{table_lines, task_runtime};
+    use firecraft_platform_native::SystemClock;
+    use firecraft_ports::Clock as _;
+
+    /// A wait on the clock works on the CLI's runtime: `tokio` panics when one is polled on a
+    /// runtime built without its timer. The adapter's own test shows that the same call turns
+    /// on the I/O driver.
+    #[test]
+    fn the_task_runtime_has_the_adapters_drivers() {
+        covers!("ARC-004");
+        let runtime = task_runtime().unwrap();
+        let clock = SystemClock::new();
+        runtime.block_on(async move {
+            clock.sleep(std::time::Duration::from_millis(1)).await;
+        });
+    }
 
     #[test]
     fn the_table_shows_titles_in_the_current_language() {

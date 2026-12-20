@@ -208,6 +208,15 @@ fn indexeddb_returns_the_store_keys_in_byte_order() {
 
 #[test]
 #[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_browser_clock_passes_the_conformance_checks_of_sleep() {
+    // `setTimeout` in a visible tab: a sleep ends no earlier than asked by `performance.now()`,
+    // a dropped one clears its timeout, and two end in deadline order.
+    covers!(W: "ARC-037");
+    passes("clock").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn requests_are_placed_where_the_browser_admits_them() {
     // Records whether a continuation of a Rust future may still place a request during a
     // success event, and whether a request placed after a wait on WebCrypto is refused or

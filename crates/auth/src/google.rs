@@ -54,5 +54,5 @@ pub use revocation::{
 pub use scopes::{GrantedScopes, ServiceSelection, SignInService};
 pub use signin::{
     HeldAccount, RefreshOutcome, SIGN_IN_WAIT, SignInFailure, SignInFailureKind, SignInGate,
-    SignInMode, SignInPorts, SignInRequest, SignInTicket, SignedIn, Timer, sign_in,
+    SignInMode, SignInPorts, SignInRequest, SignInTicket, SignedIn, sign_in,
 };

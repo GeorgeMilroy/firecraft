@@ -282,6 +282,28 @@ fn log_sink() -> (
 /// desktop entry. Windows and macOS take theirs from the package.
 const APP_ID: &str = "io.github.georgemilroy.firecraft";
 
+/// FireCraft's icon (PRD-043) at 64 by 64 pixels, as the straight-alpha RGBA rows that
+/// `cargo xtask icon --write` renders, so that the app needs no image decoder.
+const WINDOW_ICON: &[u8] = include_bytes!("../assets/icon/firecraft-64.rgba");
+
+/// The side of [`WINDOW_ICON`], in pixels.
+const WINDOW_ICON_SIZE: u32 = 64;
+
+/// The icon of the window and of its taskbar button. On macOS the Dock shows the app bundle's
+/// icon, drawn at every size, and a window icon would replace it with this small one, so the
+/// window gets none there; an empty icon also keeps the toolkit's own logo out.
+fn window_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        egui::IconData::default()
+    } else {
+        egui::IconData {
+            rgba: WINDOW_ICON.to_vec(),
+            width: WINDOW_ICON_SIZE,
+            height: WINDOW_ICON_SIZE,
+        }
+    }
+}
+
 fn native_options(mode: Mode) -> eframe::NativeOptions {
     let viewport = egui::ViewportBuilder::default()
         .with_title(ui_app::product_name())
@@ -290,9 +312,7 @@ fn native_options(mode: Mode) -> eframe::NativeOptions {
         .with_min_inner_size(ui_app::MIN_WINDOW_SIZE)
         // UX-007: the system's own title bar and window controls.
         .with_decorations(true)
-        // No icon until the packaging stage brings FireCraft's own: an empty icon keeps the
-        // toolkit's default logo out, and the system shows its generic one.
-        .with_icon(Arc::new(egui::IconData::default()))
+        .with_icon(Arc::new(window_icon()))
         .with_visible(mode == Mode::Window);
     eframe::NativeOptions {
         viewport,
@@ -356,8 +376,17 @@ impl eframe::App for Desktop {
 }
 
 #[cfg(test)]
+#[path = "../build/resources.rs"]
+mod resources;
+
+#[cfg(test)]
+#[allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: offsets into a resource file of a few hundred kilobytes"
+)]
 mod tests {
-    use super::{Mode, Usage, Verdict, exit, self_test_code};
+    use super::resources::{Product, read16, read32, resources};
+    use super::{Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, self_test_code};
     use firecraft_testkit::covers;
     use std::ffi::OsString;
 
@@ -401,5 +430,174 @@ mod tests {
         for other in [exit::FAILED, exit::USAGE, exit::UNAVAILABLE, 101] {
             assert!(!codes.contains(&other), "{other}");
         }
+    }
+
+    #[test]
+    fn the_window_icon_is_a_square_of_rgba_pixels() {
+        covers!("PRD-043");
+        let side = WINDOW_ICON_SIZE as usize;
+        assert_eq!(WINDOW_ICON.len(), side * side * 4);
+        // The corner lies outside the rounded tile; the middle of the tile is opaque.
+        assert_eq!(WINDOW_ICON[3], 0);
+        let middle = (side / 2 * side + side / 2) * 4;
+        assert_eq!(WINDOW_ICON[middle + 3], 255);
+    }
+
+    /// One resource read back: type, name, language and data.
+    type Resource = (u16, u16, u16, Vec<u8>);
+
+    fn read_resources(bytes: &[u8]) -> Vec<Resource> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let size = read32(bytes, at).unwrap() as usize;
+            let header = read32(bytes, at + 4).unwrap() as usize;
+            assert_eq!(header, 32);
+            assert_eq!(read16(bytes, at + 8).unwrap(), 0xFFFF);
+            assert_eq!(read16(bytes, at + 12).unwrap(), 0xFFFF);
+            let kind = read16(bytes, at + 10).unwrap();
+            let name = read16(bytes, at + 14).unwrap();
+            let language = read16(bytes, at + 22).unwrap();
+            found.push((
+                kind,
+                name,
+                language,
+                bytes[at + 32..at + 32 + size].to_vec(),
+            ));
+            at += 32 + size.next_multiple_of(4);
+        }
+        assert_eq!(at, bytes.len());
+        found
+    }
+
+    /// The blocks of version information under `at`, depth first: key, type and value.
+    fn read_blocks(bytes: &[u8], at: usize, out: &mut Vec<(String, u16, Vec<u8>)>) -> usize {
+        let length = read16(bytes, at).unwrap() as usize;
+        let value_length = read16(bytes, at + 2).unwrap() as usize;
+        let kind = read16(bytes, at + 4).unwrap();
+        let mut key = Vec::new();
+        let mut cursor = at + 6;
+        loop {
+            let unit = read16(bytes, cursor).unwrap();
+            cursor += 2;
+            if unit == 0 {
+                break;
+            }
+            key.push(unit);
+        }
+        let start = cursor.next_multiple_of(4);
+        let value_bytes = if kind == 1 {
+            value_length * 2
+        } else {
+            value_length
+        };
+        out.push((
+            String::from_utf16(&key).unwrap(),
+            kind,
+            bytes[start..start + value_bytes].to_vec(),
+        ));
+        let mut child = (start + value_bytes).next_multiple_of(4);
+        while child < at + length {
+            child = read_blocks(bytes, child, out).next_multiple_of(4);
+        }
+        at + length
+    }
+
+    #[test]
+    fn the_windows_resources_hold_the_icon_and_the_version_and_read_back() {
+        covers!("PRD-043", "REL-010");
+        let ico = include_bytes!("../assets/icon/firecraft.ico");
+        let product = Product {
+            name: "Example",
+            file_name: "example.exe",
+            copyright: "Example copyright",
+        };
+        let res = resources(ico, "1.2.3", &product).unwrap();
+        let found = read_resources(&res);
+        // The empty first entry, one entry per image, the group, the version.
+        let count = read16(ico, 4).unwrap() as usize;
+        assert_eq!(found.len(), count + 3);
+        assert_eq!(found[0], (0, 0, 0, Vec::new()));
+        let group = &found[count + 1];
+        assert_eq!((group.0, group.1, group.2), (14, 1, 0x0409));
+        assert_eq!(group.3[..6], ico[..6]);
+        for index in 0..count {
+            let entry = 6 + index * 16;
+            let length = read32(ico, entry + 8).unwrap() as usize;
+            let offset = read32(ico, entry + 12).unwrap() as usize;
+            let (kind, name, language, data) = &found[index + 1];
+            assert_eq!((*kind, *name, *language), (3, index as u16 + 1, 0x0409));
+            assert_eq!(data.as_slice(), &ico[offset..offset + length]);
+            let in_group = 6 + index * 14;
+            assert_eq!(group.3[in_group..in_group + 12], ico[entry..entry + 12]);
+            assert_eq!(read16(&group.3, in_group + 12).unwrap(), index as u16 + 1);
+        }
+
+        let version = &found[count + 2];
+        assert_eq!((version.0, version.1, version.2), (16, 1, 0x0409));
+        let mut blocks = Vec::new();
+        assert_eq!(read_blocks(&version.3, 0, &mut blocks), version.3.len());
+        let (key, kind, fixed) = &blocks[0];
+        assert_eq!(
+            (key.as_str(), *kind, fixed.len()),
+            ("VS_VERSION_INFO", 0, 52)
+        );
+        let word = |at: usize| read32(fixed, at).unwrap();
+        assert_eq!(word(0), 0xFEEF_04BD);
+        assert_eq!((word(8), word(12)), (0x0001_0002, 0x0003_0000));
+        assert_eq!((word(16), word(20)), (0x0001_0002, 0x0003_0000));
+        assert_eq!(word(36), 1, "an application");
+        let text = |value: &[u8]| {
+            let units: Vec<u16> = value
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_le_bytes(*pair))
+                .collect();
+            String::from_utf16(units.strip_suffix(&[0]).unwrap()).unwrap()
+        };
+        let strings: Vec<(String, String)> = blocks
+            .iter()
+            .filter(|(key, kind, value)| *kind == 1 && !value.is_empty() && key != "Translation")
+            .map(|(key, _, value)| (key.clone(), text(value)))
+            .collect();
+        let expected = [
+            ("FileDescription", "Example"),
+            ("FileVersion", "1.2.3"),
+            ("InternalName", "Example"),
+            ("LegalCopyright", "Example copyright"),
+            ("OriginalFilename", "example.exe"),
+            ("ProductName", "Example"),
+            ("ProductVersion", "1.2.3"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
+        assert_eq!(strings, expected);
+        let keys: Vec<&str> = blocks.iter().map(|(key, _, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "VS_VERSION_INFO",
+                "StringFileInfo",
+                "040904B0",
+                "FileDescription",
+                "FileVersion",
+                "InternalName",
+                "LegalCopyright",
+                "OriginalFilename",
+                "ProductName",
+                "ProductVersion",
+                "VarFileInfo",
+                "Translation",
+            ]
+        );
+        let translation = blocks
+            .iter()
+            .find(|(key, _, _)| key == "Translation")
+            .unwrap();
+        assert_eq!(translation.2, [0x09, 0x04, 0xB0, 0x04]);
+
+        assert!(resources(b"not an icon", "1.2.3", &product).is_err());
+        assert!(resources(ico, "1.2", &product).is_err());
+        assert!(resources(ico, "1.2.x", &product).is_err());
     }
 }

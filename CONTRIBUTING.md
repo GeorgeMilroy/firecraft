@@ -75,7 +75,9 @@ shrink steps, so the same commit runs the same cases and a failure prints its mi
 - Show that the property can fail: break the code it guards, see the minimal input, restore.
 - Fix a defect the property finds and pin it with a named unit test of the minimal input.
 - Choose the number of cases so that all properties together stay under about 20 seconds. For a
-  deeper run on your machine set `PROPTEST_CASES`; continuous integration sets nothing.
+  deeper run on your machine set `PROPTEST_CASES` when you run `cargo nextest` yourself:
+  `cargo xtask` removes every `PROPTEST_*` and `NEXTEST_*` variable from the programs it starts,
+  so the gate always proves the same thing.
 
 ## Local checks
 

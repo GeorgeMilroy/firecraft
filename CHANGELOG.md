@@ -66,8 +66,12 @@ All notable changes to FireCraft are recorded here. The format follows
 - `firecraft-cli` reads a map key as an integer only when it is written as JSON writes an integer:
   `"01"`, `"-0"` and `"+1"` are refused, as other JSON tools refuse them.
 - The desktop app no longer loses the last lines of its log when it exits, and says in the log
-  why a command line was refused. Its self-test passes only when a marker painted by the app is
-  read back from the renderer.
+  why a command line was refused. Its self-test passes only when the frame read back from the
+  renderer holds the app's own drawing as well as a known marker; it names the graphics device
+  in the log and ends with an exit code of its own for each outcome.
+- `cargo xtask ci` tests the desktop binary that cargo has just built, fails when the web smoke
+  tests ran no test, and counts a failed test as failed even where its proof is not applicable
+  on the platform.
 - The web app downloads its WebAssembly module once instead of twice.
 - The web page shows one message when the app cannot run: the app's own reason, or that
   FireCraft could not load, and no longer both. A browser with neither WebGPU nor WebGL 2 is
@@ -100,4 +104,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - The web app keeps a response when one of its headers is malformed: that header is dropped,
   and the log records only how many were.
 - The install action of the workflows refuses an archive member that would be unpacked outside
-  its directory.
+  its directory, and any member that is not a plain file or a directory.
+- The required checks in continuous integration cannot be skipped, made conditional or
+  redirected by a workflow setting or an environment variable without `cargo xtask workflows`
+  failing, and what a tool prints while the checks run cannot issue workflow commands. The
+  temporary directories of tests are private to their owner on macOS and Linux.

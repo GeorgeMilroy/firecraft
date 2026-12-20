@@ -66,7 +66,10 @@ only from `property::config(cases)`: a fixed seed, no stored failure files, and 
 in steps and in time, so the same commit runs the same cases and a failure prints its minimal
 input before the test runner ends the test (QA-074). Start every `proptest!` block with
 `#![proptest_config(config(N))]`; `cargo xtask rules` refuses a block without it, a `TestRunner`
-or a proptest `Config` built anywhere else, and a committed `proptest-regressions` file.
+or a proptest `Config` built anywhere else, and a committed `proptest-regressions` file. Name the
+kit's configuration as `config`, `property::config` or `firecraft_testkit::property::config`,
+imported from the kit and not shadowed; do not rename proptest's macros or runner items; and draw
+values in a plain test with `property::draw`, not with a runner of your own.
 
 - State a rule that is written independently of the code under test: a reference implementation, a
   list restated from the specification, or the behavior of a trusted library. That the code

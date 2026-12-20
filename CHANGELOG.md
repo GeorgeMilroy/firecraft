@@ -95,6 +95,18 @@ All notable changes to FireCraft are recorded here. The format follows
   under a choice of licenses, gives the license FireCraft takes it under, with only that text.
 - The release notes say what a matching checksum shows and that it is not a signature, how
   Smart App Control decides, and for how long macOS offers Open Anyway.
+- The keyboard focus never disappears after a change of window size: when the control that
+  opened the navigator or the inspector is not shown in the new layout, the focus goes to the
+  region's toggle. Opening either with Enter or Space on its button moves the focus into the
+  page or drawer, as its shortcut does.
+- The list of Rust libraries in About can be read row by row from the keyboard and with a
+  screen reader (arrows, Page Up and Page Down, Home and End), however long it is. About says
+  that the list covers FireCraft's apps on all platforms, and that each app's license file
+  holds the texts for what that app contains.
+- The desktop window can be as low as 320 layout points, so that it fits a small screen at an
+  interface scale of 200%.
+- The web archive's header samples send `Cache-Control` for the page and for the files named
+  by their hash, and their README explains that the policy fits one origin only.
 
 ### Security
 
@@ -141,3 +153,20 @@ All notable changes to FireCraft are recorded here. The format follows
   review.
 - The release refuses an environment that admits anything but `v*.*.*` tags, and a re-run of
   its publish job cannot create a second draft.
+- `package verify web` compares the header samples byte for byte with the ones made for the
+  origin they name, and refuses samples whose origins differ or cannot be read. The archive
+  reader checks every local header against the central directory, requires the entries to fill
+  the archive exactly and in order, and refuses comments, extra fields, encryption and data
+  descriptors.
+- The web build's page is held to an allow-list of elements, attributes and `meta` values, and
+  a second character set is refused. The build-path search also finds single components that
+  are percent-encoded and the verbatim form of a network share's path.
+- The web smoke tests send the archive's own headers from the same code that writes the
+  samples, check that those headers alone keep another origin from framing the app, check the
+  import map's integrity without the preload, and fail instead of skipping in a browser
+  without Trusted Types.
+- The source rules refuse an implementation of the log-text trait or of serde's traits that a
+  macro assembles from pieces, look-alike configurations of property tests, and failure files
+  that tests leave behind. Property tests follow every redirect hop exactly as the
+  specification states it and draw the size-limit, DNS-label and commit-length boundaries on
+  purpose.

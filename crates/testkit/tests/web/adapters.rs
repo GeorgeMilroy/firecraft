@@ -209,9 +209,11 @@ fn indexeddb_returns_the_store_keys_in_byte_order() {
 #[test]
 #[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn requests_are_placed_where_the_browser_admits_them() {
-    // Also records whether a continuation of a Rust future may still place a request during a
-    // success event, the open point of KC-089, and the durability write transactions report
-    // (KC-335). The adapter relies on neither: it places its requests from request callbacks.
+    // Records whether a continuation of a Rust future may still place a request during a
+    // success event, and whether a request placed after a wait on WebCrypto is refused or
+    // admitted, which differs by engine (KC-089), and the durability write transactions report
+    // (KC-335). The adapter relies on none of the three: it places its requests from request
+    // callbacks, and the test fails only on an answer no engine may give.
     covers!(W: "ARC-024", "LOC-030");
     passes("placement").unwrap_or_else(|problem| panic!("{problem}"));
 }

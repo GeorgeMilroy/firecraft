@@ -180,7 +180,7 @@ fn a_key_kept_in_indexeddb_works_in_another_connection_and_after_a_reload_and_ne
 
 #[test]
 #[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
-fn requests_placed_from_callbacks_commit_and_one_placed_after_another_wait_is_refused() {
+fn requests_placed_from_callbacks_commit_and_one_placed_after_another_wait_is_never_half_done() {
     covers!(W: "LOC-059");
     let mut session = open().unwrap_or_else(|problem| panic!("{problem}"));
     session
@@ -219,26 +219,42 @@ fn requests_placed_from_callbacks_commit_and_one_placed_after_another_wait_is_re
         "callback",
         &Value::String(String::from("committed")),
     );
-    want(
-        &mut problems,
-        &answer,
-        "after_crypto",
-        &Value::String(String::from("refused TransactionInactiveError, committed")),
-    );
     let keys = answer
         .get("keys")
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    if !keys.contains(&Value::String(String::from("from-callback"))) {
+    let kept = |key: &str| keys.contains(&Value::String(key.to_owned()));
+    if !kept("from-callback") {
         problems.push(String::from(
             "the put from the callback is not in the store",
         ));
     }
-    if keys.contains(&Value::String(String::from("after-crypto"))) {
-        problems.push(String::from(
-            "the put after the WebCrypto wait is in the store",
-        ));
+    // After a wait on WebCrypto an engine either refuses the put, as placed on a transaction
+    // that is no longer active, or still admits it: engines differ (KC-089), and the design
+    // relies on neither, since it places no request after a wait. Both answers are recorded.
+    // What is judged is that nothing is half done: the transaction commits, and the store holds
+    // the put exactly when the engine admitted it.
+    match answer.get("after_crypto").and_then(Value::as_str) {
+        Some("refused TransactionInactiveError, committed") => {
+            if kept("after-crypto") {
+                problems.push(String::from(
+                    "the put refused after the WebCrypto wait is in the store",
+                ));
+            }
+        }
+        Some("admitted, committed") => {
+            if !kept("after-crypto") {
+                problems.push(String::from(
+                    "the put admitted after the WebCrypto wait is not in the store",
+                ));
+            }
+        }
+        _ => problems.push(format!(
+            "after_crypto is {}, neither a put refused with TransactionInactiveError nor an \
+             admitted one, each with a committed transaction",
+            answer.get("after_crypto").unwrap_or(&Value::Null)
+        )),
     }
     verdict(session.kind, "KC-089 request placement", &answer, &problems)
         .unwrap_or_else(|problem| panic!("{problem}"));
@@ -311,7 +327,6 @@ fn keys_wrapped_under_a_passphrase_key_unwrap_as_non_extractable_keys() {
     for (field, wanted) in [
         ("wrap_unextractable", "InvalidAccessError"),
         ("unwrap_wrong_iv", "OperationError"),
-        ("hkdf_extractable", "SyntaxError"),
         ("derive_from_aes", "InvalidAccessError"),
     ] {
         want(
@@ -322,7 +337,9 @@ fn keys_wrapped_under_a_passphrase_key_unwrap_as_non_extractable_keys() {
         );
     }
     // Whether the browser offers Argon2id is recorded, not judged: the design does not rely on
-    // it (see the module's documentation).
+    // it (see the module's documentation). So is what it answers to an HKDF key imported as
+    // extractable, which the specification refuses and one engine accepts (KC-091): the design
+    // never asks for an extractable key.
     verdict(
         session.kind,
         "KC-091 wrap and unwrap under a passphrase key (AES-GCM, 96-bit IV, 128-bit tag)",

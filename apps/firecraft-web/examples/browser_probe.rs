@@ -21,9 +21,9 @@
 //! - [`copy_before_migration`]: the copy of LOC-022 holds every record, over several pages;
 //! - [`key_order`]: the keys the store writes come back from IndexedDB in byte order (LOC-063);
 //! - [`placement`]: whether a request placed from a continuation of a Rust future, which runs as
-//!   a microtask during a request's success event, is still admitted, and that one placed after
-//!   awaiting a WebCrypto call is refused (KC-089), and the durability the adapter's write
-//!   transactions report (KC-335).
+//!   a microtask during a request's success event, is still admitted, whether one placed after
+//!   awaiting a WebCrypto call is refused or admitted, which differs by engine (KC-089), and the
+//!   durability the adapter's write transactions report (KC-335).
 
 #[cfg(target_arch = "wasm32")]
 mod probe {
@@ -554,7 +554,8 @@ mod probe {
                     JsFuture::from(request_done(&read)?).await.map(|_| ())
                 })
                 .await?;
-                // After awaiting a WebCrypto call, which resolves from a task of its own.
+                // After awaiting a WebCrypto call. Engines differ in whether the transaction
+                // is still active then (KC-089).
                 let crypto = placed_after(&database, "after-crypto", async |_store| {
                     let subtle = window.crypto()?.subtle();
                     let digest = subtle.digest_with_str_and_u8_array("SHA-256", &[1, 2, 3])?;
@@ -571,13 +572,18 @@ mod probe {
             .map_err(|thrown| format!("the probe itself failed: {}", name_of(&thrown)));
             remove(&name).await;
             let line = outcome?;
-            // KC-089: a request after the WebCrypto wait must be refused; the adapter places no
-            // request from a continuation, so either answer to the first case is recorded.
-            if line.contains("after awaiting WebCrypto: refused with TransactionInactiveError") {
-                Ok(line)
-            } else {
-                Err(line)
-            }
+            // KC-089: the adapter places no request from a continuation and none after a wait,
+            // so what an engine answers to either is recorded, not required. What fails is an
+            // answer that is neither of the two an engine may give after the WebCrypto wait: the
+            // put refused as placed on an inactive transaction, or admitted, and the transaction
+            // committed in both.
+            let whole = [
+                "refused with TransactionInactiveError, transaction committed;",
+                "admitted, transaction committed;",
+            ]
+            .iter()
+            .any(|answer| line.contains(&format!("after awaiting WebCrypto: {answer}")));
+            if whole { Ok(line) } else { Err(line) }
         })
     }
 }

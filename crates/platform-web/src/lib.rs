@@ -11,7 +11,9 @@
 //! (ARC-080).
 //!
 //! Built so far: `WebHttpClient`, `BrowserClock`, `BrowserRandom` and `BrowserSpawner`, in the
-//! `browser` module, which exists only in the WebAssembly build because the browser's handles
+//! `browser` module; the store's `KvStore` on IndexedDB (`IndexedDbStore`, in `kv`) and the
+//! `InstanceLock` on Web Locks (`WebInstanceLock`, in `lock`), whose layout and errors are the
+//! plain data of [`indexeddb`]; which exists only in the WebAssembly build because the browser's handles
 //! are not `Send` and the desktop build requires it of every port; and the `page` module, also
 //! WebAssembly only, through which the browser app reaches the document: whether it is framed by
 //! another origin (SEC-075), its canvas, the user's motion and pointer preferences, and the
@@ -27,11 +29,20 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod headers;
+pub mod indexeddb;
+#[cfg(target_arch = "wasm32")]
+pub mod kv;
+#[cfg(target_arch = "wasm32")]
+pub mod lock;
 #[cfg(target_arch = "wasm32")]
 pub mod page;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
+#[cfg(target_arch = "wasm32")]
+pub use kv::IndexedDbStore;
+#[cfg(target_arch = "wasm32")]
+pub use lock::{WebInstanceGuard, WebInstanceLock};
 
 use firecraft_ports::capability::{operations, reasons};
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
@@ -56,16 +67,16 @@ pub fn capabilities() -> CapabilityReport {
             | PortKind::Clock
             | PortKind::Random
             | PortKind::Spawner
-            | PortKind::LogSink => Support::Supported,
+            | PortKind::LogSink
+            | PortKind::KvStore
+            | PortKind::InstanceLock => Support::Supported,
             PortKind::Process => Support::Unsupported(reasons::BROWSER_CANNOT_RUN_PROGRAMS),
             PortKind::LocalListener => Support::Unsupported(reasons::BROWSER_CANNOT_LISTEN),
             PortKind::KeyProtector
             | PortKind::Signer
-            | PortKind::KvStore
             | PortKind::Files
             | PortKind::FilePicker
-            | PortKind::Opener
-            | PortKind::InstanceLock => not_built,
+            | PortKind::Opener => not_built,
         };
         report = report.with(port, None, support);
     }
@@ -78,7 +89,7 @@ pub fn capabilities() -> CapabilityReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{REDIRECT_TARGET, capabilities};
+    use super::{PLATFORM, REDIRECT_TARGET, capabilities};
     use firecraft_ports::capability::{operations, reasons};
     use firecraft_ports::{PortKind, Support};
     use firecraft_testkit::covers;
@@ -123,5 +134,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The checked-in copy of the matrix (ARC-046).
+    const MATRIX: &str = include_str!("../capabilities.txt");
+
+    fn cell(support: Support) -> &'static str {
+        match support {
+            Support::Supported => "supported",
+            Support::Unsupported(reason) => reason.as_str(),
+        }
+    }
+
+    #[test]
+    fn the_report_matches_the_checked_in_matrix() {
+        // A capability of the browser cannot appear or disappear without a change to the
+        // checked-in copy, which a reviewer sees. One column: the browser, whichever it is; an
+        // operation that differs from its port has a line of its own, `port/operation`.
+        covers!("ARC-046", "ARC-022");
+        let rows: Vec<Vec<&str>> = MATRIX
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        let report = capabilities();
+        let mut reported: Vec<Vec<String>> = PortKind::ALL
+            .iter()
+            .map(|port| {
+                let support = report.support(*port, None).unwrap();
+                vec![port.as_str().to_owned(), cell(support).to_owned()]
+            })
+            .collect();
+        for entry in report.entries() {
+            if let Some(operation) = entry.operation {
+                reported.push(vec![
+                    format!("{}/{operation}", entry.port.as_str()),
+                    cell(entry.support).to_owned(),
+                ]);
+            }
+        }
+        let reported: Vec<Vec<&str>> = reported
+            .iter()
+            .map(|row| row.iter().map(String::as_str).collect())
+            .collect();
+        assert_eq!(rows, reported, "capabilities.txt and capabilities differ");
+        assert_eq!(PLATFORM.as_str(), "web");
     }
 }

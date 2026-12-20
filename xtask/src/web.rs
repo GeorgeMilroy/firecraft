@@ -495,9 +495,11 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
                 .join("\n"),
         );
     }
+    let probe = build_probe()?;
     let args = nextest_arguments(driver.browser, &extra);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let status = process::cargo_command(&args)?
+        .env(SMOKE_PROBE_VARIABLE, &probe)
         .env(SMOKE_DIST_VARIABLE, dist_path()?)
         .env(SMOKE_DRIVER_VARIABLE, &path)
         .env(SMOKE_BROWSER_VARIABLE, driver.browser)
@@ -514,6 +516,64 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
             driver.browser
         ))
     }
+}
+
+/// The browser probe (`apps/firecraft-web/examples/browser_probe.rs`): test code that the
+/// browser tests load beside the app's build to run the store's adapters in the browser. It is
+/// built only here, where a driver will run it, as an example of the browser app, so that no
+/// release build contains it (ARC-091); `cargo xtask wasm` lints it for the browser target.
+pub const PROBE_PACKAGE: &str = "firecraft-web";
+pub const PROBE_EXAMPLE: &str = "browser_probe";
+/// Where the bound probe is written, relative to the workspace.
+const PROBE_DIR: &str = "target/web-probe";
+/// The directory of the bound probe, as `crates/testkit/tests/web/adapters.rs` reads it.
+const SMOKE_PROBE_VARIABLE: &str = "FIRECRAFT_WEB_PROBE";
+
+/// The arguments of the probe's build.
+fn probe_build_arguments() -> Vec<&'static str> {
+    vec![
+        "build",
+        "--locked",
+        "--release",
+        "--target",
+        crate::wasm::TARGET,
+        "--package",
+        PROBE_PACKAGE,
+        "--example",
+        PROBE_EXAMPLE,
+    ]
+}
+
+/// Builds the probe and binds it with the `wasm-bindgen` that the app's build uses (whose
+/// version `cargo xtask wasm` has checked), into [`PROBE_DIR`]: `browser_probe.js` and
+/// `browser_probe_bg.wasm`. Returns the directory.
+fn build_probe() -> Result<PathBuf, String> {
+    process::cargo(&probe_build_arguments())?;
+    let workspace = process::workspace_root()?;
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| workspace.join("target"), |dir| workspace.join(dir));
+    let module = target
+        .join(crate::wasm::TARGET)
+        .join("release")
+        .join("examples")
+        .join(format!("{PROBE_EXAMPLE}.wasm"));
+    let out = repo::path(PROBE_DIR)?;
+    // A probe of an earlier run must not pass for this one's.
+    if out.exists() {
+        std::fs::remove_dir_all(&out)
+            .map_err(|error| format!("cannot remove {PROBE_DIR}: {error}"))?;
+    }
+    let status = Command::new("wasm-bindgen")
+        .args(["--target", "web", "--no-typescript", "--out-dir"])
+        .arg(&out)
+        .arg(&module)
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|error| format!("could not start wasm-bindgen for the probe: {error}"))?;
+    if !status.success() {
+        return Err(format!("wasm-bindgen failed on the probe ({status})"));
+    }
+    Ok(out)
 }
 
 /// Where the tests write what they observed of the browser (`FIRECRAFT_WEB_OBSERVED`).
@@ -823,6 +883,32 @@ mod tests {
         assert!(smoke_arguments(&["--browser", "opera"]).is_err());
         assert!(smoke_arguments(&["--browser"]).is_err());
         assert!(smoke_arguments(&["--browser=chrome", "--browser=edge"]).is_err());
+    }
+
+    #[test]
+    fn the_probe_is_an_example_of_the_browser_app_built_for_the_browser() {
+        // The browser tests load the probe by these names; a rename on either side would leave
+        // them without it.
+        covers!("QA-053");
+        assert_eq!(
+            super::probe_build_arguments().join(" "),
+            "build --locked --release --target wasm32-unknown-unknown --package firecraft-web \
+             --example browser_probe"
+        );
+        let manifest: toml::Table =
+            toml::from_str(&crate::repo::read("apps/firecraft-web/Cargo.toml").unwrap()).unwrap();
+        let examples = manifest
+            .get("example")
+            .and_then(toml::Value::as_array)
+            .unwrap();
+        assert!(examples.iter().any(|example| {
+            example.get("name").and_then(toml::Value::as_str) == Some(super::PROBE_EXAMPLE)
+        }));
+        assert!(
+            crate::repo::path("apps/firecraft-web/examples/browser_probe.rs")
+                .unwrap()
+                .is_file()
+        );
     }
 
     #[test]

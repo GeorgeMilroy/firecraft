@@ -1,0 +1,26 @@
+# The capabilities the browser adapters report: the checked-in copy of the matrix that ARC-046
+# keeps true. A test of `firecraft-platform-web` (src/lib.rs) compares it with `capabilities`, so
+# a change to either is a change to both.
+#
+# One line per port of `PortKind::ALL`, in that order, then one line per operation reported apart
+# from its port (`port/operation`): the port, then its support in the browser. `supported`, or the
+# reason code of an unsupported port. Web Locks exist only in a secure context (KC-344): a page
+# without them reports the store's lock as supported here and refuses every write at run time
+# with `store.locks_unavailable` (`src/lock.rs`).
+#
+# port                          browser
+http_client                     supported
+key_protector                   capability.not_built_yet
+signer                          capability.not_built_yet
+kv_store                        supported
+clock                           supported
+random                          supported
+files                           capability.not_built_yet
+file_picker                     capability.not_built_yet
+opener                          capability.not_built_yet
+process                         platform.browser_cannot_run_programs
+local_listener                  platform.browser_cannot_listen
+spawner                         supported
+instance_lock                   supported
+log_sink                        supported
+http_client/redirect_target     http.redirect_hidden_by_browser

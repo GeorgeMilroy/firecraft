@@ -1455,7 +1455,12 @@ dependencies = [
  "firecraft-model",
  "firecraft-platform-web",
  "firecraft-ports",
+ "firecraft-store",
+ "firecraft-testkit",
  "firecraft-ui",
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

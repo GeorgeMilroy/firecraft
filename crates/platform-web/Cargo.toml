@@ -19,6 +19,20 @@ js-sys.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = [
   "Crypto",
+  # The store on IndexedDB (`src/kv.rs`). The transaction options (durability) and the Web Locks
+  # of `src/lock.rs` are reached through `Reflect`: the bindings offer them only as unstable
+  # interfaces, which would need a compiler flag for the whole build.
+  "DomException",
+  "DomStringList",
+  "IdbDatabase",
+  "IdbFactory",
+  "IdbKeyRange",
+  "IdbObjectStore",
+  "IdbOpenDbRequest",
+  "IdbRequest",
+  "IdbTransaction",
+  "IdbTransactionMode",
+  "Navigator",
   # The page module: the document, its canvas and status paragraph, the frames around it
   # (SEC-075) and the media queries of the user's preferences.
   "Document",

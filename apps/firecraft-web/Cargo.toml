@@ -24,3 +24,22 @@ firecraft-ui.workspace = true
 
 [lints]
 workspace = true
+
+# The browser probe (`examples/browser_probe.rs`): test code that the browser tests of
+# `crates/testkit/tests/web` load beside the app's build, to run the store's adapters, the
+# conformance suite of ADR-0006 and the store crate in a real browser. It is not part of the app,
+# whose release build has no dev-dependency (ARC-091). A test that needs an adapter belongs in an
+# app, which may depend on its platform's adapter (`cargo xtask layers`).
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+firecraft-ports = { workspace = true, features = ["fakes"] }
+firecraft-store.workspace = true
+firecraft-testkit = { workspace = true, features = ["kv"] }
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+web-sys = { workspace = true, features = ["Crypto", "IdbFactory", "IdbOpenDbRequest", "SubtleCrypto", "Window"] }
+
+[[example]]
+name = "browser_probe"
+test = false
+doctest = false
+bench = false

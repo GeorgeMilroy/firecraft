@@ -21,6 +21,21 @@ pub fn run() -> Result<(), String> {
         packages.len(),
         packages.join(", ")
     );
-    process::cargo(&args)
+    process::cargo(&args)?;
+    // The browser probe of the browser tests is an example of the browser app, which the
+    // command above does not reach: it gets the same lints for the same target.
+    process::cargo(&[
+        "clippy",
+        "--target",
+        TARGET,
+        "--locked",
+        "--package",
+        crate::web::PROBE_PACKAGE,
+        "--example",
+        crate::web::PROBE_EXAMPLE,
+        "--",
+        "-D",
+        "warnings",
+    ])
     // The release build and its checks (ARC-065, SEC-070 to SEC-072) are in `web`.
 }

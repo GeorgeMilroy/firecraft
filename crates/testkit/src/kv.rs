@@ -35,7 +35,6 @@
 //! adapter, not here.
 
 use std::fmt;
-use std::future::Future;
 use std::ops::Bound;
 
 use firecraft_model::{Category, Error};
@@ -155,7 +154,7 @@ pub async fn run(fresh: &mut Fresh<'_>, options: &Options) -> Vec<Failure> {
 /// test of an adapter that answers from another thread. Not for the browser, whose test runner
 /// awaits [`run`] itself.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn block_on<F: Future>(future: F) -> F::Output {
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
     use std::sync::Arc;
     use std::task::{Context, Poll, Wake, Waker};
     use std::thread::{self, Thread};

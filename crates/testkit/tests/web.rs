@@ -12,6 +12,13 @@
 //! A test that a browser cannot carry out (see `cannot` in `src/web.rs`) refuses to pass there;
 //! `cargo xtask wasm smoke` leaves it out of that browser's run by name and says so in a notice.
 
+// The store's adapters in the browser, through the probe (`web/adapters.rs`), and the prototype
+// of LOC-059 (`web/prototype.rs`).
+#[path = "web/adapters.rs"]
+mod adapters;
+#[path = "web/prototype.rs"]
+mod prototype;
+
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
     Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, Need, REFUSED, SETTLE, START_TIMEOUT,

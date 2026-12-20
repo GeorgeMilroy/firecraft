@@ -1,0 +1,228 @@
+//! Browser tests of the store's adapters on IndexedDB and Web Locks (W).
+//!
+//! `cargo xtask wasm smoke` builds the probe (`apps/firecraft-web/examples/browser_probe.rs`),
+//! binds it, and names its directory in [`PROBE_VARIABLE`]. Each test serves it beside the app's
+//! build, under `/probe/`, with a page of its own whose module script imports it, runs the one
+//! function the address names with a database prefix of the test's own, and writes the line the
+//! function answers into the root element ([`LINE_MARK`]); the test waits for that mark. The page
+//! is served by the same server, at the same origin as the app, so it reaches the same IndexedDB,
+//! Web Locks and WebCrypto. It is not the app's page, so the app's content security policy is
+//! neither used nor changed: IndexedDB, WebCrypto and Web Locks are not governed by any directive
+//! of a policy, so the app needs none to reach them.
+//!
+//! Every line is recorded for the run's public notice, whether it passed or not, so that the
+//! first run in each browser can be read from the notice alone.
+
+use std::time::{Duration, Instant};
+
+use firecraft_testkit::covers;
+use firecraft_testkit::web::{Browser, Setup, observe};
+
+use super::{Session, open_with};
+
+/// The directory of the bound probe, which `cargo xtask wasm smoke` sets.
+const PROBE_VARIABLE: &str = "FIRECRAFT_WEB_PROBE";
+/// The mark of the root element that holds the probe's answer.
+const LINE_MARK: &str = "data-fc-probe-line";
+/// How long one function of the probe may take: the conformance suite opens a database for each
+/// of its checks and writes 8 MiB in one batch.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(150);
+
+/// The probe's page: it imports the probe, runs the function named by `run` in the address with
+/// the prefix `prefix`, and writes its line (or why it could not) into the root element.
+const PAGE: &str = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+<title>FireCraft browser probe</title>\n</head>\n<body>\n<script type=\"module\">\n\
+const root = document.documentElement;\n\
+const answer = line => root.setAttribute('data-fc-probe-line', line);\n\
+try {\n\
+  const query = new URLSearchParams(location.search);\n\
+  const probe = await import('/probe/browser_probe.js');\n\
+  await probe.default();\n\
+  const run = probe[query.get('run')];\n\
+  if (typeof run !== 'function') { answer('fail: the probe has no function ' + query.get('run')); }\n\
+  else { answer(String(await run(query.get('prefix')))); }\n\
+} catch (error) {\n\
+  answer('fail: the probe threw ' + String(error && error.name) + ' ' + String(error && error.message));\n\
+}\n\
+</script>\n</body>\n</html>\n";
+
+/// The probe's files and page, as extra files of the server.
+fn probe_files() -> Result<Vec<(String, Vec<u8>)>, String> {
+    let dir = std::env::var_os(PROBE_VARIABLE).ok_or_else(|| {
+        format!("{PROBE_VARIABLE} is not set: run the browser tests with `cargo xtask wasm smoke`")
+    })?;
+    let dir = std::path::PathBuf::from(dir);
+    let mut files = vec![(String::from("probe/index.html"), PAGE.as_bytes().to_vec())];
+    for name in ["browser_probe.js", "browser_probe_bg.wasm"] {
+        let bytes = std::fs::read(dir.join(name))
+            .map_err(|problem| format!("the probe's {name} cannot be read: {problem}"))?;
+        files.push((format!("probe/{name}"), bytes));
+    }
+    Ok(files)
+}
+
+/// The app's build served with the probe beside it, and a browser on the app's page.
+fn session() -> Result<Session, String> {
+    let setup = Setup {
+        extra: probe_files()?,
+        ..Setup::default()
+    };
+    let mut session = open_with(&setup)?;
+    session.check_started()?;
+    Ok(session)
+}
+
+/// The line the probe's page wrote, once it wrote one.
+fn wait_for_line(browser: &Browser, timeout: Duration) -> Result<String, String> {
+    let started = Instant::now();
+    loop {
+        let value = browser.execute(&format!(
+            "return document.documentElement.getAttribute('{LINE_MARK}');"
+        ))?;
+        if let Some(line) = value.as_str() {
+            return Ok(line.to_owned());
+        }
+        if started.elapsed() >= timeout {
+            return Err(format!(
+                "the probe wrote no line within {} s",
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Runs `function` of the probe on its page and returns its line, recorded for the run's notice
+/// whatever it says, its verdict first.
+fn run(session: &mut Session, function: &str) -> Result<String, String> {
+    let url = format!(
+        "{}probe/index.html?run={function}&prefix=fc-probe-{function}",
+        session.server.url()
+    );
+    session.browser.goto(&url)?;
+    let line = match wait_for_line(&session.browser, PROBE_TIMEOUT) {
+        Ok(line) => line,
+        Err(problem) => {
+            let diagnosis = session.browser.diagnosis();
+            return Err(format!("{function}: {problem}\n  {diagnosis}"));
+        }
+    };
+    let (verdict, rest) = line.split_once(": ").unwrap_or(("fail", line.as_str()));
+    observe(&format!("{verdict} {:?} {function}: {rest}", session.kind))
+        .map_err(|problem| format!("the line was not recorded: {problem}"))?;
+    Ok(line)
+}
+
+/// Runs `function` in a session of its own, and fails with its line unless it passed.
+fn passes(function: &str) -> Result<(), String> {
+    let mut session = session()?;
+    let line = run(&mut session, function)?;
+    if line.starts_with("pass:") {
+        Ok(())
+    } else {
+        Err(line)
+    }
+}
+
+/// What the origin holds outside IndexedDB, as `{ cookies, local, session, caches, files }`.
+const OUTSIDE_INDEXEDDB: &str = "const done = arguments[arguments.length - 1];\
+     setTimeout(() => done({ error: 'no answer' }), 15000);\
+     const found = { cookies: document.cookie, local: localStorage.length, \
+       session: sessionStorage.length };\
+     const caches_ = typeof caches === 'undefined' ? Promise.resolve('none') \
+       : caches.keys().then(keys => keys.length);\
+     const files = navigator.storage && navigator.storage.getDirectory \
+       ? navigator.storage.getDirectory().then(async root => { let n = 0; \
+           for await (const entry of root.keys()) { n += 1; } return n; }) \
+           .catch(error => 'refused ' + error.name) \
+       : Promise.resolve('none');\
+     Promise.all([caches_, files]).then(([c, f]) => { found.caches = c; found.files = f; \
+       done(found); }, error => done({ error: String(error) }));";
+
+/// Runs the store through the probe, then fails unless the origin holds nothing outside
+/// IndexedDB; the line is recorded either way.
+fn nothing_outside_indexeddb() -> Result<(), String> {
+    let mut session = session()?;
+    let line = run(&mut session, "store_on_indexeddb")?;
+    if !line.starts_with("pass:") {
+        return Err(line);
+    }
+    let found = session.browser.execute_async(OUTSIDE_INDEXEDDB)?;
+    let at = |field: &str| found.get(field).cloned().unwrap_or_default();
+    let clean = at("cookies") == ""
+        && at("local") == 0
+        && at("session") == 0
+        && (at("caches") == 0 || at("caches") == "none")
+        && (at("files") == 0
+            || at("files") == "none"
+            || at("files")
+                .as_str()
+                .is_some_and(|text| text.starts_with("refused")));
+    let verdict = if clean { "pass" } else { "fail" };
+    let line = format!("{verdict} {:?} outside IndexedDB: {found}", session.kind);
+    observe(&line).map_err(|problem| format!("the line was not recorded: {problem}"))?;
+    if clean { Ok(()) } else { Err(line) }
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_store_on_indexeddb_passes_the_conformance_suite() {
+    covers!(W: "ARC-024", "LOC-030");
+    passes("conformance").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_store_crate_reads_its_records_back_from_indexeddb_after_reopening_and_a_rewrite() {
+    covers!(W: "LOC-067", "ARC-024");
+    passes("store_on_indexeddb").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_tab_that_lost_the_store_writes_nothing_after_the_takeover() {
+    covers!(W: "ARC-045");
+    passes("epoch_fence").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_web_lock_admits_one_holder_and_tells_the_one_it_was_taken_from() {
+    covers!(W: "ARC-045", "LOC-031");
+    passes("instance_lock").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_copy_before_a_migration_holds_every_record() {
+    covers!(W: "LOC-022");
+    passes("copy_before_migration").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn indexeddb_returns_the_store_keys_in_byte_order() {
+    covers!(W: "LOC-063");
+    passes("key_order").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn requests_are_placed_where_the_browser_admits_them() {
+    // Also records whether a continuation of a Rust future may still place a request during a
+    // success event, the open point of KC-089, and the durability write transactions report
+    // (KC-335). The adapter relies on neither: it places its requests from request callbacks.
+    covers!(W: "ARC-024", "LOC-030");
+    passes("placement").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_store_leaves_nothing_outside_indexeddb() {
+    // After the store has been written and read through the probe, the origin holds no cookie,
+    // nothing in `localStorage` or `sessionStorage`, no Cache API entry and nothing in the
+    // origin-private file system (LOC-008). Where an interface is missing, the browser cannot
+    // hold anything in it, and the line says so.
+    covers!(W: "LOC-008");
+    nothing_outside_indexeddb().unwrap_or_else(|problem| panic!("{problem}"));
+}

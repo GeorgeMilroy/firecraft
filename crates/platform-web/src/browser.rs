@@ -19,13 +19,20 @@
 //! - *Stop a request before DNS.* The adapter still runs `admit` before calling `fetch`, and the
 //!   page's content security policy (SEC-070), which the build generates from the same allow list,
 //!   is a second line that the browser enforces.
+//! - *Fail on a response header the port refuses.* The desktop stack fails the whole response
+//!   on a control character in a header value; `fetch` hands such a value over. The adapter
+//!   drops that header, keeps the response, and logs how many it dropped (see
+//!   [`crate::headers`]).
 //! - *Time out.* Without an `AbortController` the browser's own limits apply; per-request
 //!   timeouts and cancellation arrive with ARC-037 (M1).
 
-use firecraft_model::{Category, Error, ErrorCode, MonotonicTime, UtcTime, error_code};
+use crate::headers::response_headers;
+use firecraft_model::{
+    Category, Error, ErrorCode, Level, MonotonicTime, Record, UtcTime, error_code, text,
+};
 use firecraft_ports::http::admit;
 use firecraft_ports::{
-    BodyStream, BoxFuture, Clock, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse,
+    BodyStream, BoxFuture, Clock, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger,
     Random, Spawner,
 };
 use js_sys::futures::JsFuture;
@@ -55,13 +62,24 @@ fn window() -> Result<web_sys::Window, Error> {
 #[derive(Clone, Debug, Default)]
 pub struct WebHttpClient {
     policy: EgressPolicy,
+    logger: Option<Logger>,
 }
 
 impl WebHttpClient {
     /// A client that enforces `policy`.
     #[must_use]
     pub const fn new(policy: EgressPolicy) -> Self {
-        Self { policy }
+        Self {
+            policy,
+            logger: None,
+        }
+    }
+
+    /// The same client, logging through `logger` how many response headers it dropped.
+    #[must_use]
+    pub fn with_logger(mut self, logger: Logger) -> Self {
+        self.logger = Some(logger);
+        self
     }
 
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, Error> {
@@ -100,7 +118,17 @@ impl WebHttpClient {
                 error_code!("http.redirect_hidden_by_browser"),
             ));
         }
-        let headers = read_headers(&response.headers())?;
+        let read = response_headers(header_pairs(&response.headers())?);
+        if read.dropped > 0
+            && let Some(logger) = &self.logger
+        {
+            // How many, never which: a name or a value may carry data (SEC-040).
+            logger.log(
+                Record::new(Level::Warn, text!("response header dropped"))
+                    .with_fact(text!("count"), read.dropped),
+            );
+        }
+        let headers = read.headers;
         let reader = match response.body() {
             Some(stream) => Some(
                 ReadableStreamDefaultReader::new(&stream)
@@ -130,8 +158,9 @@ const fn network(code: ErrorCode) -> Error {
     Error::new(Category::Network, code)
 }
 
-/// The response headers that CORS lets script read.
-fn read_headers(headers: &web_sys::Headers) -> Result<Vec<Header>, Error> {
+/// The response headers that CORS lets script read, as name and value pairs; what the port
+/// refuses is dropped by [`crate::headers::response_headers`].
+fn header_pairs(headers: &web_sys::Headers) -> Result<Vec<(String, String)>, Error> {
     let unexpected = || browser_error(error_code!("browser.unexpected_value"));
     let mut out = Vec::new();
     let Some(entries) = js_sys::try_iter(headers).map_err(|_| unexpected())? else {
@@ -144,7 +173,7 @@ fn read_headers(headers: &web_sys::Headers) -> Result<Vec<Header>, Error> {
             .map_err(|_| unexpected())?;
         let name = pair.get(0).as_string().ok_or_else(unexpected)?;
         let value = pair.get(1).as_string().ok_or_else(unexpected)?;
-        out.push(Header::new(&name, value.into_bytes())?);
+        out.push((name, value));
     }
     Ok(out)
 }

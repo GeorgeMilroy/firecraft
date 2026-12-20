@@ -15,8 +15,9 @@
 //! are not `Send` and the desktop build requires it of every port; and the `page` module, also
 //! WebAssembly only, through which the browser app reaches the document: whether it is framed by
 //! another origin (SEC-075), its canvas, the user's motion and pointer preferences, and the
-//! marks and messages it leaves in the page. The [`capabilities`] report is
-//! plain data and compiles everywhere, so desktop tests check it.
+//! marks and messages it leaves in the page. The [`capabilities`] report and the reading of
+//! response headers ([`headers`]) are plain data and compile everywhere, so desktop tests check
+//! them.
 //!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
@@ -25,6 +26,7 @@
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+pub mod headers;
 #[cfg(target_arch = "wasm32")]
 pub mod page;
 

@@ -437,7 +437,7 @@ fn generated(prefix: &str, suite: &EmulatorSuite) -> String {
 #[tokio::test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
 async fn the_pinned_emulators_start_answer_reset_and_stop() {
-    firecraft_testkit::covers!(E: "QA-058", "QA-050");
+    firecraft_testkit::covers!(C: "QA-058", "QA-050");
     let started = Instant::now();
     let suite = EmulatorSuite::start().unwrap();
     eprintln!("the suite was ready after {:?}", started.elapsed());
@@ -541,7 +541,7 @@ async fn the_pinned_emulators_start_answer_reset_and_stop() {
 #[test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
 fn a_test_that_panics_leaves_no_process_no_port_and_no_directory() {
-    firecraft_testkit::covers!(E: "QA-055");
+    firecraft_testkit::covers!(C: "QA-055");
     let observed = std::sync::Mutex::new(None);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let suite = EmulatorSuite::start().unwrap();
@@ -671,7 +671,7 @@ fn preflight(port: u16, path: &str, private_network: bool) -> Answer {
 #[test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
 fn each_emulator_is_recognised_by_an_answer_that_changes_nothing() {
-    firecraft_testkit::covers!(E: "QA-050");
+    firecraft_testkit::covers!(C: "QA-050");
     let suite = EmulatorSuite::start().unwrap();
     let project = suite.project_id().to_owned();
 

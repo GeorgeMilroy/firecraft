@@ -179,38 +179,61 @@ pub fn cargo(args: &[&str]) -> Result<(), String> {
 
 /// [`cargo`] with the environment variables `env` set for the command.
 pub fn cargo_with_env(args: &[&str], env: &[(&str, &OsStr)]) -> Result<(), String> {
+    cargo_keeping(args, env).0
+}
+
+/// [`cargo`], and the lines of its output that report what a system answered for an entry of
+/// the knowledge register ([`annotations::is_record`]), so that they can be made public. Only in
+/// a workflow does the output pass through this program; elsewhere it is inherited, shown as it
+/// comes, and no line is returned.
+pub fn cargo_with_records(args: &[&str]) -> (Result<(), String>, Vec<String>) {
+    cargo_keeping(args, &[])
+}
+
+fn cargo_keeping(args: &[&str], env: &[(&str, &OsStr)]) -> (Result<(), String>, Vec<String>) {
     let rendered = format!("cargo {}", args.join(" "));
-    let mut command = cargo_command(args)?;
+    let mut command = match cargo_command(args) {
+        Ok(command) => command,
+        Err(error) => return (Err(error), Vec::new()),
+    };
     command.envs(env.iter().copied());
-    let (status, diagnostics) = if annotations::in_a_workflow() {
+    let ran = if annotations::in_a_workflow() {
         pass_through(command)
     } else {
         inherit(command)
-    }
-    .map_err(|error| format!("could not start `{rendered}`: {error}"))?;
+    };
+    let (status, kept) = match ran {
+        Ok(ran) => ran,
+        Err(error) => {
+            return (
+                Err(format!("could not start `{rendered}`: {error}")),
+                Vec::new(),
+            );
+        }
+    };
     if status.success() {
-        return Ok(());
+        return (Ok(()), kept.records());
     }
     let mut message = format!("`{rendered}` failed ({status})");
-    for line in diagnostics {
+    for line in kept.lines() {
         message.push('\n');
         message.push_str(&line);
     }
-    Err(message)
+    (Err(message), kept.records())
 }
 
-fn inherit(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String>)> {
-    Ok((command.status()?, Vec::new()))
+fn inherit(mut command: Command) -> std::io::Result<(ExitStatus, Kept)> {
+    Ok((command.status()?, Kept::default()))
 }
 
 /// Runs `command`, copies each line of its output to this program's own output as it arrives,
-/// and returns its exit status with the diagnostic lines it printed.
+/// and returns its exit status with the diagnostic and register lines it printed.
 ///
 /// The output passes through inside a region of [`CommandsOff`], so that none of it is read as a
 /// workflow command. Both of the child's streams go to standard output, where the region's own
 /// lines are, so that no line of the child can reach the runner before the region opens or after
 /// it closes.
-fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String>)> {
+fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Kept)> {
     let commands_off = CommandsOff::start();
     let mut child = command
         .stdout(Stdio::piped())
@@ -234,8 +257,11 @@ fn pass_through(mut command: Command) -> std::io::Result<(ExitStatus, Vec<String
     }
     // Every line of the child has been copied; the region closes after the last.
     drop(commands_off);
-    let lines = kept.lock().map(|kept| kept.lines()).unwrap_or_default();
-    Ok((status, lines))
+    let kept = kept
+        .lock()
+        .map(|mut kept| std::mem::take(&mut *kept))
+        .unwrap_or_default();
+    Ok((status, kept))
 }
 
 /// Copies `from` to `to` line by line, as bytes, and offers each line to `kept`.

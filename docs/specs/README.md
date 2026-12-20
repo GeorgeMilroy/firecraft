@@ -59,7 +59,7 @@ Supporting material:
 | --- | --- |
 | U | Unit test |
 | P | Property-based test |
-| C | Contract test at the API level: against the Firebase Local Emulator Suite, or against recorded Google responses for what no emulator offers (QA-057) |
+| C | Contract test at the API level: an adapter against what it adapts or a stand-in for it. That is the Firebase Local Emulator Suite, recorded Google responses and stand-in programs for what no emulator offers (QA-057), and the operating system's keychain |
 | UI | Interface test through the accessibility tree and image snapshots (egui_kittest) |
 | E | End-to-end test: a whole user journey through the CLI or GUI against the emulators |
 | W | Web smoke test in a headless browser |

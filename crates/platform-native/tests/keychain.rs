@@ -99,7 +99,7 @@ fn system() -> &'static str {
 #[test]
 #[ignore = "touches the operating system's keychain: run by the keychain row of cargo xtask ci"]
 fn the_item_is_created_read_back_used_by_a_second_process_and_deleted() {
-    covers!(E: "LOC-017");
+    covers!(C: "LOC-017");
     let suffix = suffix();
     let _cleanup = Cleanup(SystemKeychain::for_test(&suffix).unwrap());
     let keys = protector(&suffix);
@@ -178,7 +178,7 @@ fn the_item_is_created_read_back_used_by_a_second_process_and_deleted() {
 #[test]
 #[ignore = "touches the operating system's keychain: run by the keychain row of cargo xtask ci"]
 fn a_second_process_opens_the_record_of_the_first() {
-    covers!(E: "LOC-017");
+    covers!(C: "LOC-017");
     let (Ok(suffix), Ok(sealed)) = (
         std::env::var(SUFFIX_VARIABLE),
         std::env::var(SEALED_VARIABLE),
@@ -206,7 +206,7 @@ fn the_item_stays_on_this_device() {
     // local-machine, never the default that roams with the profile (KC-092, KC-327). macOS: the
     // item is found through the file-based keychain of the user's login, which iCloud Keychain
     // never synchronizes (KC-330, KC-331).
-    covers!(E: "LOC-017");
+    covers!(C: "LOC-017");
     let suffix = suffix();
     let _cleanup = Cleanup(SystemKeychain::for_test(&suffix).unwrap());
     let keys = protector(&suffix);
@@ -231,7 +231,7 @@ fn the_item_stays_on_this_device() {
 fn a_test_build_never_names_the_apps_item() {
     // The app's service is a constant; a test build's item is always under the test prefix
     // (LOC-017), whatever suffix a test gives, and no other suffix is accepted.
-    covers!(E: "LOC-017");
+    covers!(C: "LOC-017");
     assert!(SystemKeychain::for_test("").is_err());
     assert!(SystemKeychain::for_test("../x").is_err());
     assert!(SystemKeychain::for_test("ABC").is_err());

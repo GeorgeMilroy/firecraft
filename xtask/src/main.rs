@@ -108,13 +108,14 @@ Commands:
                 reachable from HEAD, as the output states. Merge commits are scanned against
                 their first parent
   trace         Build the requirement trace matrix from the test reports (QA-030):
-                target/nextest/<profile>/junit.xml for the profiles ci, web, bench, e2e and
-                desktop, each read when it exists. A report older than the newest Rust source
-                is refused. A due requirement that lacks only E, W or B proof whose report is
-                absent (E: ci, e2e, desktop or keychain, W: web, B: bench) is not judged: the check does
-                not run (exit code 3) rather than fail. A proof that cannot be made on this
-                platform (PRD-002's E proof on Linux until M11) is not applicable: not held
-                against the requirement, and never counted as verified
+                target/nextest/<profile>/junit.xml for the profiles ci, web, bench, e2e,
+                desktop and keychain, each read when it exists. A report older than the newest Rust source
+                is refused. A due requirement that lacks only E, C, W or B proof whose report is
+                absent (E: ci, e2e or desktop; C: e2e or keychain, each test by its binary; W:
+                web, B: bench) is not judged: the check does not run (exit code 3) rather than
+                fail. A proof that cannot be made on this platform (PRD-002's E and LOC-017's C
+                proof on Linux until M11) is not applicable: not held against the requirement,
+                and never counted as verified
   trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012), then build the browser
                 app into apps/firecraft-web/dist with Trunk (release, offline, locked, build

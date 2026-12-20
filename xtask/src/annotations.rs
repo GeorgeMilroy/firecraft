@@ -73,7 +73,20 @@ pub fn is_diagnostic(line: &str) -> bool {
 /// How many lines after a panic line are kept with it: they hold the assertion and its values.
 const AFTER_A_PANIC: usize = 6;
 
-/// The diagnostic lines of one command's output: the first and the last few, in order.
+/// How many register lines of one command are kept.
+const RECORDS_KEPT: usize = 20;
+
+/// Whether a line of a tool's output reports what a system answered for an entry of the
+/// knowledge register: it begins with the entry's ID, `KC-` and a digit, as the keychain contract
+/// tests print them.
+pub fn is_record(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("KC-")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// The diagnostic lines of one command's output: the first and the last few, in order; and the
+/// first register lines ([`is_record`]).
 #[derive(Debug, Default)]
 pub struct Kept {
     first: Vec<String>,
@@ -81,12 +94,16 @@ pub struct Kept {
     dropped: usize,
     /// Lines still to keep because they follow a panic line.
     following: usize,
+    records: Vec<String>,
 }
 
 impl Kept {
     /// Looks at one line of output and keeps it if it is a diagnostic.
     pub fn offer(&mut self, line: &str) {
         let line = strip_ansi(line);
+        if is_record(&line) && self.records.len() < RECORDS_KEPT {
+            self.records.push(line.trim().to_owned());
+        }
         if line.contains("panicked at") {
             self.following = AFTER_A_PANIC;
         } else if self.following > 0 && !line.trim().is_empty() {
@@ -105,6 +122,11 @@ impl Kept {
             self.dropped = self.dropped.saturating_add(1);
         }
         self.last.push_back(line);
+    }
+
+    /// The register lines kept, in order.
+    pub fn records(&self) -> Vec<String> {
+        self.records.clone()
     }
 
     /// The kept lines, with a line that says how many were left out between the two ends.
@@ -296,8 +318,8 @@ fn failed_tests_in(read: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String
 #[cfg(test)]
 mod tests {
     use super::{
-        Kept, build, command, failed_tests_in, for_command, is_diagnostic, notice_command,
-        strip_ansi,
+        Kept, build, command, failed_tests_in, for_command, is_diagnostic, is_record,
+        notice_command, strip_ansi,
     };
     use firecraft_testkit::covers;
 
@@ -354,6 +376,26 @@ mod tests {
         );
         assert_eq!(lines.get(26).map(String::as_str), Some("error: number 35"));
         assert_eq!(lines.last().map(String::as_str), Some("error: number 59"));
+    }
+
+    #[test]
+    fn register_lines_are_kept_apart_from_the_diagnostics() {
+        // The keychain row makes the register lines public (LOC-017); the diagnostics are not
+        // changed by them.
+        covers!("QA-093", "LOC-017");
+        assert!(is_record("KC-358 (windows): read back in 3 ms"));
+        assert!(!is_record("cleanup: KC-358"));
+        assert!(!is_record("KC-x"));
+        let mut kept = Kept::default();
+        kept.offer("\u{1b}[32mKC-358 (macos): read back in 9 ms\u{1b}[0m\n");
+        kept.offer("ordinary output\n");
+        kept.offer("error: something\n");
+        assert_eq!(kept.records(), ["KC-358 (macos): read back in 9 ms"]);
+        assert_eq!(kept.lines(), ["error: something"]);
+        for n in 0..30 {
+            kept.offer(&format!("KC-1 {n}"));
+        }
+        assert_eq!(kept.records().len(), 20);
     }
 
     #[test]

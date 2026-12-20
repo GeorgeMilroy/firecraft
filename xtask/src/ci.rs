@@ -190,7 +190,7 @@ const CHECKS: &[Check] = &[
     },
     Check {
         // The same command as `cargo xtask e2e`. It writes the e2e report, from which the trace
-        // learns the results of the tests of Verify code E.
+        // learns the results of the contract tests against the emulators (Verify code C).
         name: "emulators",
         requirement: "QA-058",
         action: Action::InProcess(|_| e2e::run_in_ci()),
@@ -198,7 +198,7 @@ const CHECKS: &[Check] = &[
     Check {
         // The contract tests against this machine's keychain, which create and delete items of
         // their own: only under --strict (continuous integration). They write the keychain
-        // report (Verify code E).
+        // report (Verify code C).
         name: "keychain",
         requirement: "LOC-017",
         action: Action::InProcess(|inputs| keychain::run_in_ci(inputs.strict)),

@@ -6,9 +6,9 @@
 //! - Test results come from the JUnit reports of nextest's profiles in [`PROFILES`], at
 //!   `target/nextest/<profile>/junit.xml`: `ci` for the ordinary tests, `web` for the web smoke
 //!   tests (W), `bench` for benchmarks with a budget (B), `e2e` for the tests against the
-//!   emulators (E), `desktop` for the desktop app's self-test (E) and `keychain` for the contract
-//!   tests against the real keychain (E). A report that does not exist is not an error by itself: the requirements
-//!   that need its tests stay unverified. `cargo xtask trace` reads the reports the last runs
+//!   emulators (C), `desktop` for the desktop app's self-test (E) and `keychain` for the contract
+//!   tests against the real keychain (C). A report that does not exist is not an error by itself:
+//!   the requirements that need its tests stay unverified. `cargo xtask trace` reads the reports the last runs
 //!   left and refuses one older than the newest Rust source; `cargo xtask trace --run` runs the
 //!   `ci` tests first. `cargo xtask ci` removes every report, runs the tests once and then reads
 //!   their report. A test that was skipped, or that is missing from the reports, does not count.
@@ -31,7 +31,12 @@
 //! often absent. A kind is not judged when it is a test kind without a passing test, a report its
 //! results can come from is absent ([`report_profiles`]), and at least one test names the
 //! requirement with that kind but has no result in the reports read, so the absent report could
-//! still prove it. A requirement whose every unproven kind is not judged has the status "not
+//! still prove it. The contract tests (C) are bound tighter, by the binary each is in
+//! ([`profile_of`]): most run in the `ci` profile everywhere, those against the emulators in
+//! `e2e` and those against the real keychain in `keychain`. A C kind is not judged only when
+//! every C test of it without a result belongs to an `e2e` or `keychain` report that is absent,
+//! so that a test missing from a report that was read is never excused by another one's
+//! absence; and a C test whose binary another profile runs counts for nothing and is a problem. A requirement whose every unproven kind is not judged has the status "not
 //! judged"; when it is due, the check reports "not run" (exit code 3) instead of failing, naming
 //! the absent reports. Any other gap of a due requirement, including a kind with no test at all,
 //! stays a failure, and a failure outranks "not run". `--strict` in `cargo xtask ci` fails a
@@ -63,8 +68,8 @@ pub const OUTPUT_DIR: &str = "target/trace";
 
 /// The nextest profiles whose JUnit reports hold test results (`.config/nextest.toml`): `ci` for
 /// the ordinary tests, `web` for web smoke tests (W), `bench` for benchmarks with a budget (B),
-/// `e2e` for the tests against the emulators (E), `desktop` for the desktop app's self-test (E),
-/// `keychain` for the contract tests against the operating system's keychain (E, LOC-017).
+/// `e2e` for the tests against the emulators (C), `desktop` for the desktop app's self-test (E),
+/// `keychain` for the contract tests against the operating system's keychain (C, LOC-017).
 /// A new profile is one more name here.
 pub const PROFILES: [&str; 6] = ["ci", "web", "bench", "e2e", "desktop", "keychain"];
 
@@ -108,7 +113,7 @@ pub const PLATFORM_BOUND: &[PlatformBound] = &[
         check: "keychain",
         profile: "keychain",
         requirement: "LOC-017",
-        verify: Verify::E,
+        verify: Verify::C,
         os: "linux",
         until: Milestone::Stage(11),
         reason: "the desktop vault has no keychain store on Linux until M11 (KC-178, SEC-114), so \
@@ -192,16 +197,44 @@ pub fn ci_excluded_binary_ids() -> Vec<String> {
 }
 
 /// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
-/// may lack what those tests need: E (the emulators, the desktop app, the keychain) from `ci`,
-/// `e2e`, `desktop` or `keychain`, W from `web`, B from `bench`. The other test kinds run everywhere, in the `ci` profile, so a gap in them is never
-/// excused by a missing report.
+/// may lack what those tests need: E (the emulators, the desktop app) from `ci`, `e2e` or
+/// `desktop`, C (the emulators, the operating system's keychain) from `e2e` or `keychain`, each
+/// test by its binary ([`profile_of`]), W from `web`, B from `bench`. The other test kinds run
+/// everywhere, in the `ci` profile, as the C tests of every other binary do, so a gap in them is
+/// never excused by a missing report.
 pub const fn report_profiles(verify: Verify) -> &'static [&'static str] {
     match verify {
-        Verify::E => &["ci", "e2e", "desktop", "keychain"],
+        Verify::E => &["ci", "e2e", "desktop"],
+        Verify::C => &["e2e", "keychain"],
         Verify::W => &["web"],
         Verify::B => &["bench"],
-        Verify::U | Verify::P | Verify::C | Verify::Ui | Verify::R | Verify::M => &[],
+        Verify::U | Verify::P | Verify::Ui | Verify::R | Verify::M => &[],
     }
+}
+
+/// The profile whose report holds the results of the tests of `binary`, as the trace names
+/// binaries (`package::binary`): the profile of a binary that the `ci` profile leaves out
+/// ([`CI_EXCLUDED_BINARIES`]), and `ci` for every other.
+pub fn profile_of(binary: &str) -> &'static str {
+    match binary {
+        "firecraft-testkit::emulators" => "e2e",
+        "firecraft-testkit::web" => "web",
+        "firecraft::self_test" => "desktop",
+        "firecraft-platform-native::keychain" => "keychain",
+        _ => CI_PROFILE,
+    }
+}
+
+/// The binary of a test named `binary test::path`.
+fn binary_of(test: &str) -> &str {
+    test.split_once(' ').map_or(test, |(binary, _)| binary)
+}
+
+/// Whether a C test of `binary` can have its result: only the `ci` report and those of
+/// [`report_profiles`] for C hold contract tests.
+fn c_report(binary: &str) -> bool {
+    let profile = profile_of(binary);
+    profile == CI_PROFILE || report_profiles(Verify::C).contains(&profile)
 }
 
 /// The JUnit report of a nextest profile.
@@ -449,88 +482,136 @@ pub fn build(input: &Input<'_>) -> Matrix {
     let mut unlisted_kinds: Vec<Problem> = Vec::new();
     for requirement in input.catalog.requirements.values() {
         let found = tests_by_requirement.get(requirement.id.as_str());
-        let kinds: Vec<(Verify, KindResult)> =
-            requirement
-                .verify
-                .iter()
-                .map(|verify| {
-                    let tests = found
-                        .and_then(|kinds| kinds.get(verify))
-                        .map(|tests| {
-                            tests
-                                .iter()
-                                .map(|test| {
-                                    let outcome = input
-                                        .results
-                                        .and_then(|results| results.get(*test).copied());
-                                    ((*test).to_owned(), outcome)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let evidence = (!verify.is_test())
-                        .then(|| {
-                            newest
-                                .get(requirement.id.as_str())
-                                .map(|record| (*record).clone())
-                        })
-                        .flatten();
-                    let mut result = KindResult {
-                        tests,
-                        evidence,
-                        absent: Vec::new(),
-                        not_applicable: None,
-                    };
-                    let bound = input.bound.iter().find(|entry| {
-                        entry.requirement == requirement.id && entry.verify == *verify
-                    });
-                    // A test that ran here is judged as on any platform: the exemption is for a
-                    // proof that cannot be made here, not for one that was made and failed.
-                    let ran = result.tests.iter().any(|(_, outcome)| {
-                        outcome.is_some_and(|outcome| outcome != Outcome::Skipped)
-                    });
-                    if let Some(entry) = bound {
-                        for (test, outcome) in &result.tests {
-                            if matches!(outcome, Some(Outcome::Failed | Outcome::Flaky)) {
-                                matrix.problems.push(Problem::new(
-                                    &requirement.path,
-                                    requirement.line,
-                                    format!(
-                                        "the {verify} test {test} of {} {} on {}, where \
+        let kinds: Vec<(Verify, KindResult)> = requirement
+            .verify
+            .iter()
+            .map(|verify| {
+                let tests: Vec<(String, Option<Outcome>)> = found
+                    .and_then(|kinds| kinds.get(verify))
+                    .map(|tests| {
+                        tests
+                            .iter()
+                            .map(|test| {
+                                // A contract test's result comes only from a report that
+                                // holds contract tests; one run by another profile counts
+                                // for nothing.
+                                let outcome = input
+                                    .results
+                                    .filter(|_| *verify != Verify::C || c_report(binary_of(test)))
+                                    .and_then(|results| results.get(*test).copied());
+                                ((*test).to_owned(), outcome)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if *verify == Verify::C {
+                    for (test, _) in &tests {
+                        let binary = binary_of(test);
+                        if c_report(binary) {
+                            continue;
+                        }
+                        let (path, line) = places
+                            .get(&(test.as_str(), *verify, requirement.id.as_str()))
+                            .copied()
+                            .unwrap_or((requirement.path.as_str(), requirement.line));
+                        matrix.problems.push(Problem::new(
+                            path,
+                            line,
+                            format!(
+                                "covers!(C: ...) in {test} names {}, but the {} profile runs \
+                                     the binary {binary}, and a C test's result comes only from \
+                                     the ci, e2e or keychain report, so the marker counts for \
+                                     nothing (QA-030); give the marker the kind of the tests that \
+                                     profile runs, or move the test",
+                                requirement.id,
+                                profile_of(binary)
+                            ),
+                        ));
+                    }
+                }
+                let evidence = (!verify.is_test())
+                    .then(|| {
+                        newest
+                            .get(requirement.id.as_str())
+                            .map(|record| (*record).clone())
+                    })
+                    .flatten();
+                let mut result = KindResult {
+                    tests,
+                    evidence,
+                    absent: Vec::new(),
+                    not_applicable: None,
+                };
+                let bound = input
+                    .bound
+                    .iter()
+                    .find(|entry| entry.requirement == requirement.id && entry.verify == *verify);
+                // A test that ran here is judged as on any platform: the exemption is for a
+                // proof that cannot be made here, not for one that was made and failed.
+                let ran = result
+                    .tests
+                    .iter()
+                    .any(|(_, outcome)| outcome.is_some_and(|outcome| outcome != Outcome::Skipped));
+                if let Some(entry) = bound {
+                    for (test, outcome) in &result.tests {
+                        if matches!(outcome, Some(Outcome::Failed | Outcome::Flaky)) {
+                            matrix.problems.push(Problem::new(
+                                &requirement.path,
+                                requirement.line,
+                                format!(
+                                    "the {verify} test {test} of {} {} on {}, where \
                                      PLATFORM_BOUND exempts that proof only while no test of it \
                                      runs; a test that ran is judged as everywhere (QA-030, \
                                      QA-070)",
-                                        requirement.id,
-                                        if *outcome == Some(Outcome::Failed) {
-                                            "failed"
-                                        } else {
-                                            "was flaky"
-                                        },
-                                        entry.os
-                                    ),
-                                ));
-                            }
+                                    requirement.id,
+                                    if *outcome == Some(Outcome::Failed) {
+                                        "failed"
+                                    } else {
+                                        "was flaky"
+                                    },
+                                    entry.os
+                                ),
+                            ));
                         }
                     }
-                    if let Some(entry) = bound.filter(|_| !ran) {
-                        result.not_applicable = Some(entry.describe());
-                    } else if verify.is_test()
-                        && !result.satisfied(*verify)
-                        && result.tests.iter().any(|(_, outcome)| outcome.is_none())
-                    {
-                        // A report that is never written on this platform cannot prove anything.
-                        result.absent = report_profiles(*verify)
+                }
+                if let Some(entry) = bound.filter(|_| !ran) {
+                    result.not_applicable = Some(entry.describe());
+                } else if verify.is_test()
+                    && !result.satisfied(*verify)
+                    && result.tests.iter().any(|(_, outcome)| outcome.is_none())
+                {
+                    // A report that is never written on this platform cannot prove anything.
+                    let could_prove = |profile: &str| {
+                        report_profiles(*verify).contains(&profile)
+                            && input.absent.contains(&profile)
+                            && !input.bound.iter().any(|entry| entry.profile == profile)
+                    };
+                    result.absent = if *verify == Verify::C {
+                        // Each test by its binary's report: not judged only when every test
+                        // without a result waits for an absent report that could prove it.
+                        let waiting: BTreeSet<&str> = result
+                            .tests
                             .iter()
-                            .filter(|profile| input.absent.contains(profile))
-                            .filter(|profile| {
-                                !input.bound.iter().any(|entry| entry.profile == **profile)
-                            })
-                            .map(|profile| junit_path(profile))
+                            .filter(|(_, outcome)| outcome.is_none())
+                            .map(|(test, _)| profile_of(binary_of(test)))
                             .collect();
-                    }
-                    (*verify, result)
-                })
-                .collect();
+                        if waiting.iter().all(|profile| could_prove(profile)) {
+                            waiting.iter().map(|profile| junit_path(profile)).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        report_profiles(*verify)
+                            .iter()
+                            .filter(|profile| could_prove(profile))
+                            .map(|profile| junit_path(profile))
+                            .collect()
+                    };
+                }
+                (*verify, result)
+            })
+            .collect();
         let other_kinds: Vec<(Verify, String)> = found
             .into_iter()
             .flatten()
@@ -1185,8 +1266,9 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Input, Matrix, PLATFORM_BOUND, PROFILES, PlatformBound, Status, bound_here, build,
-        markdown, not_judged_reason, stale_bounds, to_json, totals,
+        CI_EXCLUDED_BINARIES, CI_PROFILE, Input, Matrix, PLATFORM_BOUND, PROFILES, PlatformBound,
+        Status, bound_here, build, markdown, not_judged_reason, profile_of, stale_bounds, to_json,
+        totals,
     };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
@@ -1928,7 +2010,7 @@ mod tests {
                 keychain.requirement,
                 keychain.verify
             ),
-            ("keychain", "keychain", "LOC-017", Verify::E)
+            ("keychain", "keychain", "LOC-017", Verify::C)
         );
         let before: Vec<Milestone> = (0..11).map(Milestone::Stage).collect();
         assert_eq!(bound_here(PLATFORM_BOUND, "linux", &before).len(), 2);
@@ -2015,5 +2097,215 @@ mod tests {
             stale_bounds(PLATFORM_BOUND, &after).len(),
             PLATFORM_BOUND.len()
         );
+    }
+    const CONTRACT_SPEC: &str = "\
+| QA-001 | It MUST a. | M0 | C |
+| QA-002 | It MUST b. | M0 | C |
+| QA-003 | It MUST c. | M0 | C |
+| QA-004 | It MUST d. | M0 | C |
+| QA-005 | It MUST e. | M0 | C |
+";
+
+    /// A contract test of an ordinary binary, which the `ci` profile runs.
+    const IN_CI: &str = "pkg contract";
+    /// A contract test against the real keychain, which only the `keychain` profile runs.
+    const KEYCHAIN_TEST: &str = "firecraft-platform-native::keychain the_item_stays";
+    /// A contract test against the emulators, which only the `e2e` profile runs.
+    const EMULATOR_TEST: &str = "firecraft-testkit::emulators one_request";
+    /// A test of the web smoke binary, which only the `web` profile runs.
+    const WEB_TEST: &str = "firecraft-testkit::web the_app_starts";
+    const KEYCHAIN: &str = "target/nextest/keychain/junit.xml";
+
+    /// The matrix of `CONTRACT_SPEC`: QA-001 has a C test in the ci profile, QA-002 one against
+    /// the keychain, QA-003 one against the emulators, QA-004 one of each of the ci and keychain
+    /// profiles, and QA-005 one in the web smoke binary.
+    fn contract(results: &Results, absent: &[&str], bound: &[&PlatformBound]) -> Matrix {
+        let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", CONTRACT_SPEC)]);
+        assert_eq!(problems, Vec::<String>::new());
+        let markers = [
+            marker(IN_CI, Verify::C, &["QA-001", "QA-004"]),
+            marker(KEYCHAIN_TEST, Verify::C, &["QA-002", "QA-004"]),
+            marker(EMULATOR_TEST, Verify::C, &["QA-003"]),
+            marker(WEB_TEST, Verify::C, &["QA-005"]),
+        ];
+        build(&Input {
+            catalog: &catalog,
+            completed: &M0,
+            markers: &markers,
+            results: Some(results),
+            absent,
+            evidence: &[],
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
+            bound,
+        })
+    }
+
+    fn lacks(line: usize, id: &str) -> String {
+        format!(
+            "docs/specs/012-quality.md:{line}: {id} is due in the completed milestone M0 but \
+             lacks a passing C test (QA-030, QA-038)"
+        )
+    }
+
+    #[test]
+    fn each_test_binary_is_read_from_the_report_of_the_profile_that_runs_it() {
+        covers!("QA-030", "QA-093");
+        assert_eq!(
+            profile_of("firecraft-platform-native::keychain"),
+            "keychain"
+        );
+        assert_eq!(profile_of("firecraft-testkit::emulators"), "e2e");
+        assert_eq!(profile_of("firecraft-testkit::web"), "web");
+        assert_eq!(profile_of("firecraft::self_test"), "desktop");
+        assert_eq!(profile_of("firecraft-platform-native"), CI_PROFILE);
+        assert_eq!(profile_of("firecraft-platform-native::store"), CI_PROFILE);
+        // Every binary the ci profile leaves out has a report of its own, and no two share one.
+        let mut seen = BTreeSet::new();
+        for (package, binary) in CI_EXCLUDED_BINARIES {
+            let profile = profile_of(&format!("{package}::{binary}"));
+            assert_ne!(profile, CI_PROFILE, "{package}::{binary}");
+            assert!(PROFILES.contains(&profile), "{profile}");
+            assert!(seen.insert(profile), "{profile}");
+        }
+    }
+
+    #[test]
+    fn a_ci_contract_test_missing_from_its_report_is_not_excused_by_another_absent_report() {
+        covers!("QA-030", "QA-093");
+        // The ci report was read and lists none of the contract tests; the keychain and e2e
+        // reports are absent.
+        let none = Results::new();
+        let matrix = contract(&none, &["keychain", "e2e", "web", "bench", "desktop"], &[]);
+        assert_eq!(
+            statuses(&matrix),
+            [
+                "unverified",
+                "not judged",
+                "not judged",
+                "unverified",
+                "unverified"
+            ]
+        );
+        assert_eq!(matrix.not_judged, ["QA-002", "QA-003"]);
+        assert_eq!(
+            matrix.absent_reports.iter().collect::<Vec<_>>(),
+            [E2E, KEYCHAIN]
+        );
+        // QA-001's test, and QA-004's ci test beside its keychain test, are missing from a report
+        // that was read: a failure, which no absent report excuses.
+        let found = problems(&matrix);
+        assert!(found.contains(&lacks(1, "QA-001")), "{found:?}");
+        assert!(found.contains(&lacks(4, "QA-004")), "{found:?}");
+        assert!(
+            !found.iter().any(|line| line.contains("not judged")),
+            "{found:?}"
+        );
+        // Nor does the absence of the ci report itself: a C test of the ci profile runs
+        // everywhere, as a unit test does.
+        let matrix = contract(&none, &PROFILES, &[]);
+        assert_eq!(statuses(&matrix)[0], "unverified");
+        assert!(problems(&matrix).contains(&lacks(1, "QA-001")));
+        // Once the ci test passes, QA-004 is proven whatever the keychain report says.
+        let ci = results(&[(IN_CI, Outcome::Passed)]);
+        let matrix = contract(&ci, &["keychain", "e2e"], &[]);
+        assert_eq!(statuses(&matrix)[0], "verified");
+        assert_eq!(statuses(&matrix)[3], "verified");
+    }
+
+    #[test]
+    fn a_keychain_contract_test_is_not_judged_without_its_report_and_judged_with_it() {
+        covers!("QA-030", "QA-093");
+        let ci = results(&[(IN_CI, Outcome::Passed)]);
+        // A contributor's machine: no keychain report.
+        let matrix = contract(&ci, &["keychain", "e2e"], &[]);
+        assert_eq!(statuses(&matrix)[1], "not judged");
+        let row = &matrix.rows[1].kinds[0].1;
+        assert_eq!(row.absent, [KEYCHAIN]);
+        // Continuous integration: the report is read, and the test is judged by it.
+        let passed = results(&[(IN_CI, Outcome::Passed), (KEYCHAIN_TEST, Outcome::Passed)]);
+        assert_eq!(statuses(&contract(&passed, &["e2e"], &[]))[1], "verified");
+        let failed = results(&[(IN_CI, Outcome::Passed), (KEYCHAIN_TEST, Outcome::Failed)]);
+        let matrix = contract(&failed, &["e2e"], &[]);
+        assert_eq!(statuses(&matrix)[1], "unverified");
+        assert!(problems(&matrix).contains(&lacks(2, "QA-002")));
+        // A report that was read but does not list the test is a failure too.
+        let matrix = contract(&ci, &["e2e"], &[]);
+        assert_eq!(statuses(&matrix)[1], "unverified");
+        assert!(problems(&matrix).contains(&lacks(2, "QA-002")));
+    }
+
+    #[test]
+    fn a_keychain_contract_test_is_not_applicable_where_its_proof_is_bound() {
+        covers!("QA-030", "QA-093");
+        // As LOC-017's keychain proof is bound to Linux until M11.
+        let bound = PlatformBound {
+            check: "keychain",
+            profile: "keychain",
+            requirement: "QA-002",
+            verify: Verify::C,
+            ..BOUND
+        };
+        let ci = results(&[(IN_CI, Outcome::Passed)]);
+        let matrix = contract(&ci, &["keychain", "e2e"], &[&bound]);
+        assert_eq!(statuses(&matrix)[1], "not applicable");
+        assert!(!matrix.not_judged.contains(&String::from("QA-002")));
+        assert_eq!(statuses(&matrix)[3], "verified");
+        // The report that is never written there excuses no other requirement's keychain test:
+        // with QA-004's proof bound instead, QA-002's test waits for that report in vain.
+        let other = PlatformBound {
+            requirement: "QA-004",
+            ..bound
+        };
+        let matrix = contract(&ci, &["keychain", "e2e"], &[&other]);
+        assert_eq!(statuses(&matrix)[1], "unverified");
+        assert!(!matrix.not_judged.contains(&String::from("QA-002")));
+        assert!(problems(&matrix).contains(&lacks(2, "QA-002")));
+        // A keychain test that ran there is judged as everywhere.
+        let failed = results(&[(IN_CI, Outcome::Passed), (KEYCHAIN_TEST, Outcome::Failed)]);
+        let matrix = contract(&failed, &["e2e"], &[&bound]);
+        assert_eq!(statuses(&matrix)[1], "unverified");
+    }
+
+    #[test]
+    fn an_emulator_contract_test_is_not_judged_where_the_emulators_did_not_run() {
+        covers!("QA-030", "QA-093");
+        let ci = results(&[(IN_CI, Outcome::Passed)]);
+        let matrix = contract(&ci, &["keychain", "e2e"], &[]);
+        assert_eq!(statuses(&matrix)[2], "not judged");
+        assert_eq!(matrix.rows[2].kinds[0].1.absent, [E2E]);
+        let ran = results(&[(IN_CI, Outcome::Passed), (EMULATOR_TEST, Outcome::Passed)]);
+        assert_eq!(statuses(&contract(&ran, &["keychain"], &[]))[2], "verified");
+        // The emulators ran, and their report does not list the test: a failure.
+        let matrix = contract(&ci, &["keychain"], &[]);
+        assert_eq!(statuses(&matrix)[2], "unverified");
+        assert!(problems(&matrix).contains(&lacks(3, "QA-003")));
+    }
+
+    #[test]
+    fn a_contract_test_that_another_profile_runs_counts_for_nothing() {
+        covers!("QA-030");
+        // The web smoke binary passed, but its report holds no contract tests.
+        let ran = results(&[(IN_CI, Outcome::Passed), (WEB_TEST, Outcome::Passed)]);
+        let matrix = contract(&ran, &["keychain", "e2e"], &[]);
+        assert_eq!(statuses(&matrix)[4], "unverified");
+        let found = problems(&matrix);
+        assert!(found.contains(&lacks(5, "QA-005")), "{found:?}");
+        assert!(
+            found.contains(
+                &"src/lib.rs:3: covers!(C: ...) in firecraft-testkit::web the_app_starts names \
+                  QA-005, but the web profile runs the binary firecraft-testkit::web, and a C \
+                  test's result comes only from the ci, e2e or keychain report, so the marker \
+                  counts for nothing (QA-030); give the marker the kind of the tests that profile \
+                  runs, or move the test"
+                    .to_owned()
+            ),
+            "{found:?}"
+        );
+        // Without its report, it is not judged either: it is a failure.
+        let matrix = contract(&results(&[(IN_CI, Outcome::Passed)]), &["web"], &[]);
+        assert_eq!(statuses(&matrix)[4], "unverified");
+        assert!(!matrix.not_judged.contains(&String::from("QA-005")));
     }
 }

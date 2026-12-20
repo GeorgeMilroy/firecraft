@@ -7,9 +7,9 @@
 # - `ci`: the ordinary tests. `cargo xtask ci` and `cargo xtask trace --run` use it.
 # - `web`: the web smoke tests (Verify code W), ordinary Rust tests that drive a browser.
 # - `bench`: the benchmarks with a budget (Verify code B), run as tests.
-# - `e2e`: the tests against the Firebase emulators (Verify code E, QA-058).
+# - `e2e`: the contract tests against the Firebase emulators (Verify code C, QA-058).
 # - `desktop`: the desktop app's self-test against its release binary (Verify code E, PRD-002).
-# - `keychain`: the contract tests against the operating system's keychain (Verify code E,
+# - `keychain`: the contract tests against the operating system's keychain (Verify code C,
 #   LOC-017).
 #
 # `cargo xtask ci` runs `ci`, `e2e`, `web`, `desktop` and `keychain`, each in a row of its own,

@@ -1,9 +1,9 @@
-//! The end-to-end tests (Verify code E): the tests against the Firebase emulators (QA-058), shared
-//! by `cargo xtask e2e` and the `emulators` row of `cargo xtask ci`, and the desktop app's
-//! self-test (PRD-002), the `desktop` row of `cargo xtask ci` (see [`desktop_in_ci`]).
+//! The tests against the Firebase emulators (QA-058, contract tests of Verify code C), shared by
+//! `cargo xtask e2e` and the `emulators` row of `cargo xtask ci`, and the desktop app's self-test
+//! (PRD-002, Verify code E), the `desktop` row of `cargo xtask ci` (see [`desktop_in_ci`]).
 //!
 //! Both run the same nextest command with the `e2e` profile, which writes
-//! `target/nextest/e2e/junit.xml`; the trace reads that report for the tests of Verify code E.
+//! `target/nextest/e2e/junit.xml`; the trace reads that report for the tests of Verify code C.
 //!
 //! `ci` first looks for the prerequisites the way the test harness does, without starting
 //! anything (see [`missing_prerequisites`]): a contributor without Java or the Firebase CLI gets

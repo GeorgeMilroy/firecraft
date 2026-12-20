@@ -1,21 +1,45 @@
+<div align="center">
+
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="brand/logos/FireCraft-dark.png">
-    <img alt="FireCraft" width="320" src="brand/logos/FireCraft-light.png">
+    <img alt="FireCraft" width="400" src="brand/logos/FireCraft-light.png">
   </picture>
 </h1>
 
 **Your Firebase workspace, on your machine.**
 
-A free, open-source, fully local admin GUI for Firebase, for Windows, macOS and the web, written in Rust.
+FireCraft is a free, open-source app for managing Firebase locally.<br>
+Inspect data, run queries and review changes in one place, on Windows, macOS and the web.
 
-FireCraft lets you browse, query, edit, import, export and move data in Cloud Firestore, Firebase
-Authentication, Cloud Storage for Firebase and Realtime Database from one fast, keyboard-friendly
-interface with light and dark themes.
+[Features](#planned-scope) ·
+[Downloads](#downloads) ·
+[Specifications](docs/specs/README.md) ·
+[Delivery plan](docs/specs/013-delivery.md) ·
+[Contributing](CONTRIBUTING.md) ·
+[Brand kit](brand/README.md)
 
-> **Status: early development.** There is nothing to download yet. The project is built spec-first:
-> the [specifications](docs/specs/README.md) are approved, apart from outlines for the last stages, and the app is being built in stages that
-> each end in a release. Follow the [delivery plan](docs/specs/013-delivery.md) for progress.
+</div>
+
+> **Status: early development.** There is nothing to download yet. The window, the themes and the
+> settings work today; connecting to a project comes next. FireCraft is built in stages that each end
+> in a release, from [specifications](docs/specs/README.md) written first. Follow the
+> [delivery plan](docs/specs/013-delivery.md) for progress.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="crates/ui/tests/snapshots/shell-settings-dark-comfortable-1280.png">
+  <img alt="The settings screen of FireCraft, with the choice of theme and density" src="crates/ui/tests/snapshots/shell-settings-light-comfortable-1280.png">
+</picture>
+
+## What FireCraft is for
+
+Browse, query, edit, import, export and move data in Cloud Firestore, Firebase Authentication, Cloud
+Storage for Firebase and Realtime Database, from one fast, keyboard-friendly interface with light and
+dark themes.
+
+**What "local" means.** The app and everything it saves are on your device, and there is no FireCraft
+server in between. Firebase itself is still online: FireCraft connects directly to your projects, or to
+the emulators on your machine.
 
 ## Principles
 

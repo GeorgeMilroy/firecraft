@@ -74,10 +74,11 @@ Commands:
                 self-test against its release binary (row `desktop`, nextest profile
                 `desktop`), then the trace, which reads every report. A row whose proof cannot
                 be made on this platform (the desktop self-test on Linux until M11) is not
-                applicable: never passed, never failed. The contract tests against this
-                machine's keychain (row `keychain`, as `keychain` below) run only with
-                --strict; a plain run reports them as not run. --strict fails a check that could
-                not run for a missing tool, report or Git history, or XTASK_NO_EMULATORS;
+                applicable: never passed, never failed. The contract tests that change this
+                machine, its keychain and on Windows its drive letters (row `keychain`, as
+                `keychain` below), run only with --strict; a plain run reports them as not
+                run. --strict fails a check that could not run for a missing tool, report or
+                Git history, or XTASK_NO_EMULATORS;
                 --fail-fast stops at the first failure; --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
@@ -155,11 +156,13 @@ Commands:
                 run --locked --package firecraft-testkit --features emulators --profile e2e
                 --run-ignored only`, with any further arguments passed on. Needs cargo-nextest,
                 Java 21 and the pinned Firebase CLI. `ci` runs the same command
-  keychain      Run the contract tests of the desktop vault against this machine's keychain
-                (LOC-017): `cargo nextest run --locked --package firecraft-platform-native
-                --features keychain-test --profile keychain --run-ignored only --no-capture`.
-                They create, read and delete items of their own under test-only service names,
-                and print what the system answered (KC-358, KC-327, KC-093)
+  keychain      Run the contract tests that change this machine: those of the desktop vault
+                against its keychain (LOC-017), and on Windows the one that maps two free drive
+                letters with subst and net use (SEC-126): `cargo nextest run --locked --package
+                firecraft-platform-native --features keychain-test --profile keychain
+                --run-ignored only --no-capture`. They create, read and delete keychain items of
+                their own under test-only service names, map and remove the letters, and print
+                what the system answered (KC-358, KC-327, KC-093, KC-398)
   package <what>
                 Build and check the release artifacts into target/package/out (REL-010):
                   licenses       the third-party license bundle

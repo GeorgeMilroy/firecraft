@@ -309,6 +309,7 @@ fn workspace_tests() -> Result<BTreeSet<String>, String> {
     }
     let scan = markers::scan(
         &targets,
+        crate::trace::SYSTEM_BINARIES,
         &|path: &Path| std::fs::read_to_string(path).ok(),
         &|path: &Path| path.to_string_lossy().into_owned(),
     );

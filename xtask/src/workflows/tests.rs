@@ -1414,11 +1414,13 @@ fn no_nextest_profile_retries() {
 }
 
 /// The `ci` profile's filter, restated: every binary but the emulator tests, the web smoke tests,
-/// the desktop self-test and the keychain contract tests.
+/// the desktop self-test and the contract tests of the keychain row (the keychain's and the drive
+/// letters').
 const CI_FILTER: &str = "not ((package(firecraft-testkit) & binary(emulators)) | \
                          (package(firecraft-testkit) & binary(web)) | \
                          (package(firecraft) & binary(self_test)) | \
-                         (package(firecraft-platform-native) & binary(keychain)))";
+                         (package(firecraft-platform-native) & binary(keychain)) | \
+                         (package(firecraft-platform-native) & binary(drives)))";
 
 #[test]
 fn the_ci_profile_leaves_out_exactly_the_binaries_whose_tests_must_be_ignored() {

@@ -90,9 +90,11 @@ jobs:
         # the desktop app's self-test against its release binary (PRD-002). On Linux the self-test
         # is "not applicable" until M11: the runner has no display or graphics driver, and Linux
         # is not a tier-1 desktop platform before then (PLATFORM_BOUND in xtask/src/trace.rs).
-        # --strict also runs the contract tests of the desktop vault against the runner's own
-        # keychain (LOC-017), with test-only item names; on Linux they are "not applicable" until
-        # M11, which brings its keychain store.
+        # --strict also runs the contract tests that change the runner itself (the keychain row):
+        # those of the desktop vault against its own keychain (LOC-017), with test-only item
+        # names, and on Windows the one that maps two free drive letters with subst and net use
+        # (SEC-126, KC-398); on Linux the row is "not applicable" until M11, which brings its
+        # keychain store.
         shell: bash
         run: cargo xtask ci --strict
 

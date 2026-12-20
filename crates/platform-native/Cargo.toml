@@ -120,3 +120,10 @@ required-features = ["testkit"]
 [[test]]
 name = "keychain"
 required-features = ["keychain-test"]
+
+# The contract test of what Windows gives as the real path behind a `subst` drive and a mapped
+# network drive (SEC-126, KC-398). It maps drive letters, so it is `#[ignore]`d, the `ci` profile
+# leaves the binary out, and only the `keychain` row runs it, as it runs the keychain's. It needs
+# no feature; on systems other than Windows the binary is empty.
+[[test]]
+name = "drives"

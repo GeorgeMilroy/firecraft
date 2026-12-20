@@ -71,8 +71,8 @@ enum Action {
 #[derive(Clone, Debug)]
 pub struct Inputs {
     pub today: Date,
-    /// `--strict`: the rows that run only in continuous integration (the keychain contract
-    /// tests) run.
+    /// `--strict`: the rows that run only in continuous integration (the contract tests that
+    /// change the machine: the keychain's, and on Windows the drive letters') run.
     pub strict: bool,
     /// The revision after which `secrets` scans the history; see `secrets::Range`.
     pub since: Option<String>,
@@ -196,9 +196,10 @@ const CHECKS: &[Check] = &[
         action: Action::InProcess(|_| e2e::run_in_ci()),
     },
     Check {
-        // The contract tests against this machine's keychain, which create and delete items of
-        // their own: only under --strict (continuous integration). They write the keychain
-        // report (Verify code C).
+        // The contract tests that change this machine: against its keychain, which create and
+        // delete items of their own, and on Windows the drive-letter test, which maps letters
+        // and removes them. Only under --strict (continuous integration). They write the
+        // keychain report (Verify code C).
         name: "keychain",
         requirement: "LOC-017",
         action: Action::InProcess(|inputs| keychain::run_in_ci(inputs.strict)),

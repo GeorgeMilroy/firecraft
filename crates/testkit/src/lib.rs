@@ -45,6 +45,8 @@ pub mod clock;
 #[cfg(feature = "signer")]
 pub mod signer;
 
+/// The words of the drive-letter contract test (KC-398), tested on every machine.
+pub mod drives;
 mod net;
 mod temp;
 

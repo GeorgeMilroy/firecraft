@@ -19,7 +19,9 @@
 //! - a marker in a test function, or in a module, that carries a `cfg` or `cfg_attr` whose
 //!   condition is anything other than `test` and `feature = "…"` combined with `all`, `any` and
 //!   `not`. Such code may not even compile where the tests run, such as `#[cfg(windows)]` or
-//!   `#[cfg(any())]`.
+//!   `#[cfg(any())]`. The one exception is a binary named in a [`SystemBinary`] table, compiled
+//!   on one system only: a marker under exactly its condition is kept apart
+//!   ([`Scan::system_markers`]), and the trace counts it only on that system.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +30,18 @@ use std::str::FromStr;
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
 use crate::catalog::{Problem, Verify};
+
+/// A test binary compiled on one system only, whose markers count only there.
+#[derive(Debug)]
+pub struct SystemBinary {
+    /// The binary, as nextest names it (`package::name`).
+    pub binary: &'static str,
+    /// The `cfg` that restricts every test of it, as the scan writes a condition:
+    /// `#[cfg(windows)]`.
+    pub condition: &'static str,
+    /// The system it is compiled on, as `std::env::consts::OS` names it.
+    pub os: &'static str,
+}
 
 /// A crate target whose sources are scanned, from `cargo metadata`.
 #[derive(Clone, Debug)]
@@ -60,6 +74,9 @@ pub struct Scan {
     /// The test functions of [`Scan::tests`] that carry `#[ignore]` without a condition, so that
     /// they run only when asked for (`--run-ignored`).
     pub ignored: BTreeSet<String>,
+    /// The markers of the binaries of a [`SystemBinary`] table that are under exactly its
+    /// condition, with the system they count on.
+    pub system_markers: Vec<(Marker, &'static str)>,
 }
 
 /// A `mod name;` declaration, to be followed to its file.
@@ -105,16 +122,19 @@ struct Context<'a> {
     condition: Option<&'a str>,
 }
 
-/// Scans every target from its root file, following `mod` declarations. `read` returns a file's
-/// text, or `None` when it does not exist; `display` turns a path into the form used in reports.
+/// Scans every target from its root file, following `mod` declarations. `systems` names the
+/// binaries compiled on one system only. `read` returns a file's text, or `None` when it does not
+/// exist; `display` turns a path into the form used in reports.
 pub fn scan(
     targets: &[Target],
+    systems: &[SystemBinary],
     read: &dyn Fn(&Path) -> Option<String>,
     display: &dyn Fn(&Path) -> String,
 ) -> Scan {
     let mut result = Scan::default();
     for target in targets {
         result.binaries.insert(target.binary.clone());
+        let system = systems.iter().find(|system| system.binary == target.binary);
         // Where each test function of this target is defined, to find two with one name.
         let mut defined: BTreeMap<String, (String, usize)> = BTreeMap::new();
         // (file, module path, whether the file owns a directory: crate roots and mod.rs, and the
@@ -164,24 +184,39 @@ pub fn scan(
                     .or_insert_with(|| (shown.clone(), line));
             }
             for marker in scanned.markers {
-                match (marker.test, marker.condition) {
-                    (Some(_), Some(condition)) => result.problems.push(Problem::new(
+                let restricted_to =
+                    system.filter(|system| marker.condition.as_deref() == Some(system.condition));
+                match (marker.test, marker.condition, restricted_to) {
+                    (Some(test), Some(_), Some(system)) => {
+                        result.system_markers.push((
+                            Marker {
+                                test: format!("{} {test}", target.binary),
+                                kind: marker.kind,
+                                ids: marker.ids,
+                                path: shown.clone(),
+                                line: marker.line,
+                            },
+                            system.os,
+                        ));
+                    }
+                    (Some(_), Some(condition), None) => result.problems.push(Problem::new(
                         &shown,
                         marker.line,
                         format!(
                             "covers! is in a test compiled only under `{condition}`; a test that \
                              may not compile where the tests run cannot prove a requirement; only \
-                             `test` and `feature = \"…\"` may restrict it (QA-030)"
+                             `test` and `feature = \"…\"` may restrict it, or the condition of a \
+                             binary of SYSTEM_BINARIES in xtask/src/trace.rs (QA-030)"
                         ),
                     )),
-                    (Some(test), None) => result.markers.push(Marker {
+                    (Some(test), None, _) => result.markers.push(Marker {
                         test: format!("{} {test}", target.binary),
                         kind: marker.kind,
                         ids: marker.ids,
                         path: shown.clone(),
                         line: marker.line,
                     }),
-                    (None, _) => result.problems.push(Problem::new(
+                    (None, _, _) => result.problems.push(Problem::new(
                         &shown,
                         marker.line,
                         "covers! is outside a test function; it must be the first statement of a \
@@ -681,7 +716,7 @@ fn marker_arguments(stream: TokenStream) -> Result<(Verify, Vec<String>), String
 
 #[cfg(test)]
 mod tests {
-    use super::{Marker, Target, not_ignored, scan, string_literal};
+    use super::{Marker, SystemBinary, Target, not_ignored, scan, string_literal};
     use crate::catalog::Verify;
     use firecraft_testkit::covers;
     use std::collections::BTreeMap;
@@ -698,7 +733,7 @@ mod tests {
             binary: String::from("pkg"),
             root: PathBuf::from(root),
         }];
-        let result = scan(&targets, &read, &display);
+        let result = scan(&targets, &[], &read, &display);
         let problems = result.problems.iter().map(ToString::to_string).collect();
         (result.markers, problems)
     }
@@ -952,6 +987,70 @@ mod d {
     }
 
     #[test]
+    fn a_binary_compiled_on_one_system_only_keeps_its_markers_apart() {
+        // The drive-letter test is compiled on Windows only: its markers are kept with their
+        // system, never counted with the others, and only under exactly the condition named.
+        covers!("QA-030");
+        let root = "#![cfg(windows)]\n#![allow(clippy::unwrap_used)]\nmod more;\n\
+                    #[test]\n#[ignore]\nfn on_windows() { covers!(C: \"SEC-126\"); }\n";
+        let more = "#[test]\n#[ignore]\nfn deeper() { covers!(C: \"SEC-126\"); }\n";
+        let other = "#![cfg(unix)]\n#[test]\nfn on_unix() { covers!(C: \"SEC-126\"); }\n";
+        let files: BTreeMap<PathBuf, String> = BTreeMap::from([
+            (PathBuf::from("tests/drives.rs"), root.to_owned()),
+            (PathBuf::from("tests/more.rs"), more.to_owned()),
+            (PathBuf::from("tests/other.rs"), other.to_owned()),
+        ]);
+        let read = |path: &Path| files.get(path).cloned();
+        let display = |path: &Path| path.to_string_lossy().replace('\\', "/");
+        let targets = [
+            Target {
+                binary: String::from("pkg::drives"),
+                root: PathBuf::from("tests/drives.rs"),
+            },
+            Target {
+                binary: String::from("pkg::other"),
+                root: PathBuf::from("tests/other.rs"),
+            },
+        ];
+        let systems = [
+            SystemBinary {
+                binary: "pkg::drives",
+                condition: "#[cfg(windows)]",
+                os: "windows",
+            },
+            // Another binary's condition is not this one's.
+            SystemBinary {
+                binary: "pkg::other",
+                condition: "#[cfg(windows)]",
+                os: "windows",
+            },
+        ];
+        let result = scan(&targets, &systems, &read, &display);
+        assert!(result.markers.is_empty());
+        let kept: Vec<(String, &str)> = result
+            .system_markers
+            .iter()
+            .map(|(marker, os)| (marker.test.clone(), *os))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (String::from("pkg::drives on_windows"), "windows"),
+                (String::from("pkg::drives more::deeper"), "windows")
+            ]
+        );
+        let problems: Vec<String> = result.problems.iter().map(ToString::to_string).collect();
+        assert_eq!(problems.len(), 1, "{problems:#?}");
+        assert!(problems[0].starts_with(
+            "tests/other.rs:3: covers! is in a test compiled only under `#[cfg(unix)]`"
+        ));
+        // Without the table, the binary is refused as any other.
+        let plain = scan(&targets, &[], &read, &display);
+        assert!(plain.system_markers.is_empty());
+        assert_eq!(plain.problems.len(), 3);
+    }
+
+    #[test]
     fn recognizes_tests_with_any_visibility() {
         covers!("QA-030");
         let source = "#[test]\npub(crate) fn a() { covers!(\"QA-030\"); }\n\
@@ -988,7 +1087,7 @@ mod d {
             binary: String::from("pkg::web"),
             root: PathBuf::from("tests/web.rs"),
         }];
-        let result = scan(&targets, &read, &display);
+        let result = scan(&targets, &[], &read, &display);
         assert_eq!(
             result.ignored.iter().collect::<Vec<_>>(),
             ["pkg::web bare", "pkg::web reasoned"]

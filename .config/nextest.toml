@@ -9,8 +9,9 @@
 # - `bench`: the benchmarks with a budget (Verify code B), run as tests.
 # - `e2e`: the contract tests against the Firebase emulators (Verify code C, QA-058).
 # - `desktop`: the desktop app's self-test against its release binary (Verify code E, PRD-002).
-# - `keychain`: the contract tests against the operating system's keychain (Verify code C,
-#   LOC-017).
+# - `keychain`: the contract tests that change the machine they run on (Verify code C): those
+#   against the operating system's keychain (LOC-017), and on Windows those that map drive
+#   letters (SEC-126, KC-398).
 #
 # `cargo xtask ci` runs `ci`, `e2e`, `web`, `desktop` and `keychain`, each in a row of its own,
 # before the trace reads their reports.
@@ -27,12 +28,13 @@ retries = 0
 # every other result with it. The slowest test of this profile takes about fifteen seconds on a
 # developer machine. Ending a test is not a retry: it counts as a failure.
 slow-timeout = { period = "60s", terminate-after = 4 }
-# The emulator tests, the web smoke tests, the desktop self-test and the keychain contract tests
-# are marked #[ignore] as well; this keeps them out by name. The filter is built from
+# The emulator tests, the web smoke tests, the desktop self-test and the contract tests of the
+# keychain row (the keychain's and the drive letters') are marked #[ignore] as well; this keeps
+# them out by name. The filter is built from
 # CI_EXCLUDED_BINARIES in xtask/src/trace.rs, and `cargo xtask workflows` refuses any other: the
 # trace requires every test of those binaries to be #[ignore]d, since the other profiles run only
 # ignored tests.
-default-filter = "not ((package(firecraft-testkit) & binary(emulators)) | (package(firecraft-testkit) & binary(web)) | (package(firecraft) & binary(self_test)) | (package(firecraft-platform-native) & binary(keychain)))"
+default-filter = "not ((package(firecraft-testkit) & binary(emulators)) | (package(firecraft-testkit) & binary(web)) | (package(firecraft) & binary(self_test)) | (package(firecraft-platform-native) & binary(keychain)) | (package(firecraft-platform-native) & binary(drives)))"
 
 [profile.ci.junit]
 path = "junit.xml"
@@ -83,17 +85,19 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [profile.desktop.junit]
 path = "junit.xml"
 
-# The contract tests of the desktop vault against the operating system's real keychain
-# (crates/platform-native/tests/keychain.rs) are marked #[ignore] and run only through the
-# `keychain` row of `cargo xtask ci`, under --strict or as `cargo xtask keychain`, never on a
-# developer's machine by accident:
+# The contract tests that change the machine they run on are marked #[ignore] and run only
+# through the `keychain` row of `cargo xtask ci`, under --strict or as `cargo xtask keychain`,
+# never on a developer's machine by accident: those of the desktop vault against the operating
+# system's real keychain (crates/platform-native/tests/keychain.rs), and on Windows the one that
+# maps drive letters with `subst` and `net use` (crates/platform-native/tests/drives.rs, compiled
+# on Windows only):
 #   cargo nextest run --locked --package firecraft-platform-native --features keychain-test --profile keychain --run-ignored only --no-capture
 # One test at a time, as `--no-capture` runs them, so that what each system answered is printed
-# in order and no two tests use the keychain at once.
+# in order and no two tests use the keychain, or map a letter, at once.
 [profile.keychain]
 fail-fast = false
 retries = 0
-default-filter = "package(firecraft-platform-native) & binary(keychain)"
+default-filter = "package(firecraft-platform-native) & (binary(keychain) | binary(drives))"
 test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 3 }
 

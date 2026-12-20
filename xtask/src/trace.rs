@@ -2,12 +2,14 @@
 //!
 //! - The `covers!` markers come from the workspace's Rust sources (see `markers.rs`); each is
 //!   attributed to its test by full name. A marker outside a test, or naming a requirement that
-//!   does not exist, is an error.
+//!   does not exist, is an error. The markers of a binary compiled on one system only
+//!   ([`SYSTEM_BINARIES`]) count on that system alone.
 //! - Test results come from the JUnit reports of nextest's profiles in [`PROFILES`], at
 //!   `target/nextest/<profile>/junit.xml`: `ci` for the ordinary tests, `web` for the web smoke
 //!   tests (W), `bench` for benchmarks with a budget (B), `e2e` for the tests against the
 //!   emulators (C), `desktop` for the desktop app's self-test (E) and `keychain` for the contract
-//!   tests against the real keychain (C). A report that does not exist is not an error by itself:
+//!   tests that change the machine they run on (C): against the real keychain, and on Windows
+//!   the drive letters'. A report that does not exist is not an error by itself:
 //!   the requirements that need its tests stay unverified. `cargo xtask trace` reads the reports the last runs
 //!   left and refuses one older than the newest Rust source; `cargo xtask trace --run` runs the
 //!   `ci` tests first. `cargo xtask ci` removes every report, runs the tests once and then reads
@@ -33,7 +35,8 @@
 //! requirement with that kind but has no result in the reports read, so the absent report could
 //! still prove it. The contract tests (C) are bound tighter, by the binary each is in
 //! ([`profile_of`]): most run in the `ci` profile everywhere, those against the emulators in
-//! `e2e` and those against the real keychain in `keychain`. A C kind is not judged only when
+//! `e2e` and those that change the machine (the real keychain, and on Windows the drive letters)
+//! in `keychain`. A C kind is not judged only when
 //! every C test of it without a result belongs to an `e2e` or `keychain` report that is absent,
 //! so that a test missing from a report that was read is never excused by another one's
 //! absence; and a C test whose binary another profile runs counts for nothing and is a problem. A requirement whose every unproven kind is not judged has the status "not
@@ -61,7 +64,7 @@ use crate::ci::Ran;
 use crate::date::Date;
 use crate::evidence::{self, Record};
 use crate::junit::{self, Outcome, Results};
-use crate::markers::{self, Marker, Target};
+use crate::markers::{self, Marker, SystemBinary, Target};
 use crate::{process, repo};
 
 pub const OUTPUT_DIR: &str = "target/trace";
@@ -69,7 +72,8 @@ pub const OUTPUT_DIR: &str = "target/trace";
 /// The nextest profiles whose JUnit reports hold test results (`.config/nextest.toml`): `ci` for
 /// the ordinary tests, `web` for web smoke tests (W), `bench` for benchmarks with a budget (B),
 /// `e2e` for the tests against the emulators (C), `desktop` for the desktop app's self-test (E),
-/// `keychain` for the contract tests against the operating system's keychain (C, LOC-017).
+/// `keychain` for the contract tests that change the machine they run on (C): against the
+/// operating system's keychain (LOC-017), and on Windows the drive letters' (SEC-126, KC-398).
 /// A new profile is one more name here.
 pub const PROFILES: [&str; 6] = ["ci", "web", "bench", "e2e", "desktop", "keychain"];
 
@@ -167,8 +171,8 @@ impl PlatformBound {
 pub const CI_PROFILE: &str = "ci";
 
 /// The test binaries the `ci` profile leaves out, as (package, binary): the emulator tests, the
-/// web smoke tests, the desktop self-test and the keychain contract tests, each run by a row of
-/// its own with
+/// web smoke tests, the desktop self-test, and the contract tests that change the machine they
+/// run on (the keychain's, and on Windows the drive letters'), each run by a row of its own with
 /// `--run-ignored only`. Every test in them must therefore be `#[ignore]`d, or no row would run
 /// it; the trace checks that ([`markers::not_ignored`]), and `cargo xtask workflows` checks that
 /// the profile's filter is [`ci_default_filter`].
@@ -177,7 +181,34 @@ pub const CI_EXCLUDED_BINARIES: &[(&str, &str)] = &[
     ("firecraft-testkit", "web"),
     ("firecraft", "self_test"),
     ("firecraft-platform-native", "keychain"),
+    ("firecraft-platform-native", "drives"),
 ];
+
+/// The test binaries compiled on one system only: the root file of each begins with
+/// `#![cfg(…)]`, which the scan of the markers otherwise refuses (a test that may not compile
+/// where the tests run cannot prove a requirement). Their markers count only on that system;
+/// elsewhere the binary is empty and its markers are left out of the matrix, so they neither
+/// prove nor ask for anything there.
+pub const SYSTEM_BINARIES: &[SystemBinary] = &[SystemBinary {
+    binary: "firecraft-platform-native::drives",
+    condition: "#[cfg(windows)]",
+    os: "windows",
+}];
+
+/// The markers that count on `os`: every marker of a test compiled everywhere, and those of the
+/// [`SYSTEM_BINARIES`] compiled for `os`.
+pub fn markers_here(scan: &markers::Scan, os: &str) -> Vec<Marker> {
+    scan.markers
+        .iter()
+        .cloned()
+        .chain(
+            scan.system_markers
+                .iter()
+                .filter(|(_, system)| *system == os)
+                .map(|(marker, _)| marker.clone()),
+        )
+        .collect()
+}
 
 /// The `default-filter` of the `ci` profile: everything but [`CI_EXCLUDED_BINARIES`].
 pub fn ci_default_filter() -> String {
@@ -198,7 +229,8 @@ pub fn ci_excluded_binary_ids() -> Vec<String> {
 
 /// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
 /// may lack what those tests need: E (the emulators, the desktop app) from `ci`, `e2e` or
-/// `desktop`, C (the emulators, the operating system's keychain) from `e2e` or `keychain`, each
+/// `desktop`, C (the emulators, the operating system's keychain and drive letters) from `e2e` or
+/// `keychain`, each
 /// test by its binary ([`profile_of`]), W from `web`, B from `bench`. The other test kinds run
 /// everywhere, in the `ci` profile, as the C tests of every other binary do, so a gap in them is
 /// never excused by a missing report.
@@ -220,7 +252,7 @@ pub fn profile_of(binary: &str) -> &'static str {
         "firecraft-testkit::emulators" => "e2e",
         "firecraft-testkit::web" => "web",
         "firecraft::self_test" => "desktop",
-        "firecraft-platform-native::keychain" => "keychain",
+        "firecraft-platform-native::keychain" | "firecraft-platform-native::drives" => "keychain",
         _ => CI_PROFILE,
     }
 }
@@ -1125,6 +1157,7 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
     let completed = repo::completed()?;
     let scan = markers::scan(
         &targets()?,
+        SYSTEM_BINARIES,
         &|path| std::fs::read_to_string(path).ok(),
         &|path| repo::relative(path).unwrap_or_else(|| path.to_string_lossy().into_owned()),
     );
@@ -1137,10 +1170,11 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         .filter(|profile| !read.contains(&junit_path(profile)))
         .collect();
     let bound = bound_here(PLATFORM_BOUND, std::env::consts::OS, &completed);
+    let markers = markers_here(&scan, std::env::consts::OS);
     let matrix = build(&Input {
         catalog: &catalog,
         completed: &completed,
-        markers: &scan.markers,
+        markers: &markers,
         results,
         absent: &absent,
         evidence: &evidence,
@@ -1267,8 +1301,8 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 mod tests {
     use super::{
         CI_EXCLUDED_BINARIES, CI_PROFILE, Input, Matrix, PLATFORM_BOUND, PROFILES, PlatformBound,
-        Status, bound_here, build, markdown, not_judged_reason, profile_of, stale_bounds, to_json,
-        totals,
+        SYSTEM_BINARIES, Status, bound_here, build, markdown, markers_here, not_judged_reason,
+        profile_of, stale_bounds, to_json, totals,
     };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
@@ -2161,13 +2195,61 @@ mod tests {
         assert_eq!(profile_of("firecraft::self_test"), "desktop");
         assert_eq!(profile_of("firecraft-platform-native"), CI_PROFILE);
         assert_eq!(profile_of("firecraft-platform-native::store"), CI_PROFILE);
-        // Every binary the ci profile leaves out has a report of its own, and no two share one.
+        // The drive-letter test changes the machine as the keychain's do, and runs in their row.
+        assert_eq!(profile_of("firecraft-platform-native::drives"), "keychain");
+        // Every binary the ci profile leaves out has a report of its own; only the keychain
+        // row's two binaries share one.
         let mut seen = BTreeSet::new();
         for (package, binary) in CI_EXCLUDED_BINARIES {
             let profile = profile_of(&format!("{package}::{binary}"));
             assert_ne!(profile, CI_PROFILE, "{package}::{binary}");
             assert!(PROFILES.contains(&profile), "{profile}");
-            assert!(seen.insert(profile), "{profile}");
+            assert!(
+                seen.insert(profile) || (*binary == "drives" && profile == "keychain"),
+                "{profile}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_markers_of_a_binary_compiled_on_one_system_count_only_there() {
+        // The drive-letter test is compiled on Windows only: elsewhere its binary is empty, so
+        // its markers would wait for a result that is never written.
+        covers!("QA-030", "QA-093");
+        let marker = |test: &str| crate::markers::Marker {
+            test: test.to_owned(),
+            kind: Verify::C,
+            ids: vec![String::from("SEC-126")],
+            path: String::from("tests/x.rs"),
+            line: 1,
+        };
+        let scan = crate::markers::Scan {
+            markers: vec![marker("pkg::store a")],
+            system_markers: vec![(marker("firecraft-platform-native::drives b"), "windows")],
+            ..crate::markers::Scan::default()
+        };
+        let tests = |os: &str| -> Vec<String> {
+            markers_here(&scan, os)
+                .into_iter()
+                .map(|marker| marker.test)
+                .collect()
+        };
+        assert_eq!(
+            tests("windows"),
+            ["pkg::store a", "firecraft-platform-native::drives b"]
+        );
+        assert_eq!(tests("macos"), ["pkg::store a"]);
+        assert_eq!(tests("linux"), ["pkg::store a"]);
+        // Each binary of the table is left out of the ci profile, so that its every test must be
+        // ignored, and is read from the keychain report.
+        for system in SYSTEM_BINARIES {
+            assert!(
+                crate::trace::ci_excluded_binary_ids().contains(&system.binary.to_owned()),
+                "{}",
+                system.binary
+            );
+            assert_eq!(profile_of(system.binary), "keychain");
+            assert_eq!(system.condition, format!("#[cfg({})]", system.os));
         }
     }
 

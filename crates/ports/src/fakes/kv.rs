@@ -58,7 +58,7 @@ impl FakeKvStore {
     pub const MAKE_BACKUP: &'static str = "make_backup";
     /// The operation name of `has_backup`, for [`FakeKvStore::interject_at`].
     pub const HAS_BACKUP: &'static str = "has_backup";
-    /// The operation name of `remove_backup`, for [`FakeKvStore::interject_at`].
+    /// The operation name of `remove_backup`, for [`FakeKvStore::interject_at`] and for a fault.
     pub const REMOVE_BACKUP: &'static str = "remove_backup";
 
     /// An empty store.
@@ -306,10 +306,16 @@ impl KvStore for FakeKvStore {
     }
 
     fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        let mut state = lock(&self.state);
-        Self::land(&mut state, Self::REMOVE_BACKUP);
-        state.backup = None;
-        Box::pin(async move { Ok(()) })
+        let result = match self.faults.take(Self::REMOVE_BACKUP) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                Self::land(&mut state, Self::REMOVE_BACKUP);
+                state.backup = None;
+                Ok(())
+            }
+        };
+        Box::pin(async move { result })
     }
 }
 

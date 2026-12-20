@@ -53,6 +53,12 @@ fn join(system: HostSystem, folder: &str) -> String {
 /// that host. A candidate whose path the rules of [`check_location`] refuse for any other reason
 /// is skipped too. A skipped entry never hides a later one.
 ///
+/// On Windows a drive letter is taken by its text: an entry on a mapped network drive (`Z:\…`)
+/// is still *asked* whether it holds `gcloud.cmd`, which reaches the share. The drive type is not
+/// detected before asking, since that needs a call into the system that safe Rust does not have.
+/// A location found there is refused when it is examined: its real path is the share's
+/// (`\\?\UNC\…`), which is not on a local drive (SEC-126).
+///
 /// Every candidate is a [`ProgramLocation`], the only form in which the `Process` port takes a
 /// path, so the adapter is never asked about a path that has not passed the rules. The search
 /// itself ([`super::run::find`]) takes the first candidate that is a file. That candidate is then

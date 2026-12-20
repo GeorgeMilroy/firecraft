@@ -22,7 +22,8 @@ use firecraft_testkit::covers;
 use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 
-use super::{Child, NativeProcess, Start, Starter, host_system};
+use super::{Child, Event, NativeProcess, Start, Starter, Stream, host_system, read_stream};
+use firecraft_ports::system::process::windows_real_path;
 
 struct Unpark(Thread);
 
@@ -556,8 +557,9 @@ fn a_file_is_looked_at_by_its_metadata_and_fingerprinted() {
     let changed = wait(process.inspect(&location)).unwrap();
     assert_ne!(changed.fingerprint, facts.fingerprint);
     if cfg!(windows) {
-        // Nothing but the file itself is examined on Windows (SEC-126).
-        assert_eq!(facts.real_path, location);
+        // Nothing but the file and its real path is examined on Windows (SEC-126): the real
+        // path is the system's final path, on its drive.
+        assert_eq!(facts.real_path.as_str(), final_path(&file));
         assert!(facts.ownership.is_none());
     } else {
         let (file_facts, folders) = facts.ownership.unwrap();
@@ -643,4 +645,168 @@ fn real_path_and_write_bits() {
     assert!(file.writable_by_group && !file.writable_by_everyone);
     assert!(folders[0].writable_by_everyone);
     set(&real_folder, 0o755);
+}
+
+thread_local! {
+    /// What each output buffer dropped on this thread held after it erased itself: its length,
+    /// and whether every byte was zero.
+    static DROPPED: std::cell::RefCell<Vec<(usize, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Called by every output buffer as it is dropped, after it erased itself.
+pub(super) fn note_dropped(buffer: &[u8]) {
+    DROPPED.with(|dropped| {
+        dropped
+            .borrow_mut()
+            .push((buffer.len(), buffer.iter().all(|byte| *byte == 0)));
+    });
+}
+
+/// A stream that says a token-like text, then fails, or sets the run's abandon flag, as asked.
+struct Saying {
+    said: bool,
+    then_fails: bool,
+    abandon: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl Read for Saying {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.said {
+            if self.then_fails {
+                return Err(io::Error::other("the pipe broke"));
+            }
+            return Ok(0);
+        }
+        self.said = true;
+        if let Some(abandon) = &self.abandon {
+            abandon.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let text = b"token-made-in-the-test";
+        let count = text.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&text[..count]);
+        Ok(count)
+    }
+}
+
+/// Every way out of reading a stream other than handing the bytes over drops a buffer that has
+/// erased its whole allocation: over the limit, a failed read, and a run abandoned (SEC-005,
+/// SEC-121).
+#[test]
+fn output_that_is_not_handed_over_is_erased() {
+    covers!("SEC-005", "SEC-121");
+    let limit = 64;
+    let cases = [
+        ("over the limit", 8, false, false),
+        ("a failed read", limit, true, false),
+        ("abandoned", limit, false, true),
+    ];
+    for (what, limit, then_fails, abandons) in cases {
+        let abandon = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stream = Saying {
+            said: false,
+            then_fails,
+            abandon: abandons.then(|| Arc::clone(&abandon)),
+        };
+        let (sender, events) = std::sync::mpsc::channel();
+        DROPPED.with(|dropped| dropped.borrow_mut().clear());
+        read_stream(Box::new(stream), Stream::Out, limit, &abandon, &sender);
+        let dropped = DROPPED.with(|dropped| dropped.borrow().clone());
+        assert_eq!(dropped, [(limit + 1, true)], "{what}");
+        match events.try_recv() {
+            Ok(Event::Over) => assert_eq!(what, "over the limit"),
+            Ok(Event::ReadFailed) => assert_eq!(what, "a failed read"),
+            Err(_) => assert_eq!(what, "abandoned"),
+            Ok(_) => panic!("{what}: another event"),
+        }
+    }
+    // Handed over, the bytes leave without a copy, and the buffer left behind is empty.
+    let abandon = std::sync::atomic::AtomicBool::new(false);
+    let (sender, events) = std::sync::mpsc::channel();
+    DROPPED.with(|dropped| dropped.borrow_mut().clear());
+    let stream = Saying {
+        said: false,
+        then_fails: false,
+        abandon: None,
+    };
+    read_stream(Box::new(stream), Stream::Out, limit, &abandon, &sender);
+    assert_eq!(
+        DROPPED.with(|dropped| dropped.borrow().clone()),
+        [(0, true)]
+    );
+    let Ok(Event::Finished(Stream::Out, bytes)) = events.try_recv() else {
+        panic!("the stream finished");
+    };
+    assert_eq!(bytes.expose(), b"token-made-in-the-test");
+}
+
+/// The real path of `file` as the adapter must find it: on Windows the system's final path on its
+/// drive, elsewhere the resolved path.
+fn final_path(file: &std::path::Path) -> String {
+    let resolved = std::fs::canonicalize(file).unwrap();
+    let text = resolved.to_str().unwrap();
+    if cfg!(windows) {
+        windows_real_path(text).unwrap().to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Makes the folder `link` lead to the folder `target`: a junction on Windows, which this user
+/// may make without any privilege, a symbolic link elsewhere.
+fn link_folder(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// A location reached through a link is examined at its real path, on every system: the facts
+/// name the folder the file is really in, which is what is started (SEC-126, CON-125). A real
+/// path the rules refuse refuses the location: here a file name that is not `gcloud`'s.
+#[test]
+fn a_location_through_a_link_is_examined_at_its_real_path() {
+    covers!("SEC-126", "CON-125");
+    let directory = firecraft_testkit::TempDir::new("process-real-path").unwrap();
+    let target = directory.path().join("sdk").join("bin");
+    std::fs::create_dir_all(&target).unwrap();
+    let name = if cfg!(windows) {
+        "gcloud.cmd"
+    } else {
+        "gcloud"
+    };
+    std::fs::write(target.join(name), b"0123456789").unwrap();
+    let link = directory.path().join("tools");
+    link_folder(&target, &link);
+    let file = link.join(name);
+    let location = ProgramLocation::new(host_system(), file.to_str().unwrap()).unwrap();
+    let process = NativeProcess::new();
+    let facts = wait(process.inspect(&location)).unwrap();
+    assert_ne!(facts.real_path, location);
+    assert_eq!(facts.real_path.as_str(), final_path(&target.join(name)));
+    assert_eq!(facts.fingerprint.size, 10);
+    // A link to a file of another name: the real path's file name is refused, though the
+    // location's passes. Only Unix lets this user link a file.
+    #[cfg(unix)]
+    {
+        let other = directory.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("gcloud-other"), b"x").unwrap();
+        let renamed = directory.path().join("renamed");
+        std::fs::create_dir_all(&renamed).unwrap();
+        std::os::unix::fs::symlink(other.join("gcloud-other"), renamed.join(name)).unwrap();
+        let location =
+            ProgramLocation::new(host_system(), renamed.join(name).to_str().unwrap()).unwrap();
+        let error = wait(process.inspect(&location)).unwrap_err();
+        assert_eq!(error.code().as_str(), "auth.gcloud.location_file_name");
+    }
 }

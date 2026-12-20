@@ -2,8 +2,8 @@
 //! copy (LOC-022), from a stored fixture written at version 1 of the test-only family.
 
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::KeyId;
 use firecraft_ports::fakes::FakeKvStore;
+use firecraft_ports::{KeyId, KvStore};
 use firecraft_testkit::covers;
 
 use super::{Note, NoteV1, Notes, NotesV1, OLD_FAMILIES, Rig, Tags, note_key, run};
@@ -563,4 +563,83 @@ fn a_build_that_refuses_a_migrated_family_keeps_the_copy() {
     );
     assert!(store.next("test_notes").is_none());
     assert_eq!(rig.kv.backup_entries(RECORDS), copy);
+}
+
+/// A copy left by a migration that finished (its removal at the next start failed or never ran)
+/// is stale: the next migration removes it and keeps the state just before itself (LOC-022).
+#[test]
+fn a_stale_copy_is_replaced_by_the_state_just_before_the_migration() {
+    covers!("LOC-022");
+    let rig = fixture();
+    // A copy of an earlier state, whose migration finished: no family has a `next` record.
+    run(rig.kv.make_backup()).unwrap();
+    let stale = rig.kv.backup_entries(RECORDS);
+    let mut store = rig.open().unwrap();
+    assert_eq!(
+        rig.kv.backup_entries(RECORDS),
+        stale,
+        "kept while notes need migrating"
+    );
+    // Writes since that copy.
+    run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), String::from("later"))).unwrap();
+    let before = rig.entries();
+    assert_ne!(Some(before.clone()), stale);
+    run(store.migrate::<Notes>()).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(before));
+}
+
+/// A stale copy that cannot be removed stops the migration before anything of it is written.
+#[test]
+fn a_stale_copy_that_cannot_be_removed_stops_the_migration() {
+    covers!("LOC-022");
+    let rig = fixture();
+    run(rig.kv.make_backup()).unwrap();
+    let stale = rig.kv.backup_entries(RECORDS);
+    let mut store = rig.open().unwrap();
+    run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), String::from("later"))).unwrap();
+    let before = rig.entries();
+    rig.kv.faults().fail_next(
+        FakeKvStore::REMOVE_BACKUP,
+        Error::new(Category::Internal, error_code!("test.locked")),
+    );
+    let error = run(store.migrate::<Notes>()).unwrap_err();
+    assert_eq!(error.code().as_str(), "test.locked");
+    assert_eq!(rig.entries(), before, "nothing of the migration is written");
+    assert_eq!(rig.kv.backup_entries(RECORDS), stale);
+    assert_eq!(
+        store.status("test_notes"),
+        FamilyStatus::NeedsMigration { from: 1, to: 2 }
+    );
+}
+
+/// The copy of a migration that never finished (a family has a `next` record) is the one worth
+/// keeping: resuming the migration keeps it, even after writes to other families.
+#[test]
+fn the_copy_of_an_unfinished_migration_is_kept_when_it_resumes() {
+    covers!("LOC-022");
+    let rig = fixture();
+    let original = rig.entries();
+    let mut store = rig.open().unwrap();
+    rig.kv.cut_after(2);
+    assert!(run(store.migrate::<Notes>()).is_err());
+    rig.kv.restore();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), String::from("later"))).unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
+}
+
+/// A copy this instance made for a migration that finished is kept for the next one in the same
+/// run: the migrated store has not been opened since (LOC-022).
+#[test]
+fn a_copy_made_in_this_run_is_kept_for_the_next_migration() {
+    covers!("LOC-022");
+    let rig = fixture();
+    let original = rig.entries();
+    let mut store = rig.open().unwrap();
+    run(store.migrate::<Notes>()).unwrap();
+    assert_eq!(store.next("test_notes"), None, "the migration finished");
+    run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), String::from("later"))).unwrap();
+    run(store.drop_stale_backup()).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
 }

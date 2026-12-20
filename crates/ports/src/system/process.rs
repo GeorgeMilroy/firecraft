@@ -76,6 +76,33 @@ pub fn is_local_absolute(system: HostSystem, path: &str) -> bool {
     }
 }
 
+/// The prefix of a Windows path in its final, verbatim form (`\\?\`), as the system gives the
+/// final path of an open file and the standard library's `canonicalize` returns it.
+pub const WINDOWS_VERBATIM: &str = r"\\?\";
+
+/// The real path of a Windows location, from the text of its final path (SEC-126, CON-125).
+///
+/// The system's final path follows links and junctions, gives a mapped network drive as
+/// `\\?\UNC\server\share\…` and a `subst` drive as the drive it stands for. Only a final path on
+/// a drive, `\\?\<letter>:\…`, is local: it becomes `<letter>:\…`, which passes
+/// [`is_local_absolute`]. Every other form (`\\?\UNC\…`, a volume GUID, a device, or text not in
+/// the verbatim form) is refused as not on a local drive. The real path must then pass every
+/// rule a location passes ([`ProgramLocation::new`]); this function judges the form alone.
+///
+/// # Errors
+///
+/// [`LocationRefusal::NotLocalAbsolute`] for any form but a verbatim drive path.
+pub fn windows_real_path(final_path: &str) -> Result<&str, LocationRefusal> {
+    let rest = final_path
+        .strip_prefix(WINDOWS_VERBATIM)
+        .ok_or(LocationRefusal::NotLocalAbsolute)?;
+    let mut chars = rest.chars();
+    match (chars.next(), chars.next(), chars.next()) {
+        (Some(letter), Some(':'), Some('\\')) if letter.is_ascii_alphabetic() => Ok(rest),
+        _ => Err(LocationRefusal::NotLocalAbsolute),
+    }
+}
+
 /// Why a location is refused by its text alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LocationRefusal {
@@ -267,8 +294,9 @@ pub struct Fingerprint {
 /// What the adapter found at a location (SEC-126). Nothing of the file's contents is read.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct LocationFacts {
-    /// On macOS and Linux the real path the location resolves to, which passed the same rules;
-    /// on Windows the location itself, which is not resolved.
+    /// The real path the location resolves to, links and junctions followed, which passed the
+    /// same rules as a location: what is started (SEC-126). On Windows it is on a local drive
+    /// ([`windows_real_path`]): a location whose final path is on a share is refused.
     pub real_path: ProgramLocation,
     /// On macOS and Linux the file, then every folder above it, the one that holds it first and
     /// the root last, read without following a link. `None` on Windows, where FireCraft does not
@@ -293,7 +321,9 @@ pub struct SearchInputs {
 /// One run of a program (SEC-011, SEC-061, SEC-119).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
-    /// Where the program is: started by this absolute path, in the folder that holds it.
+    /// What is started: by this absolute path, in the folder that holds it. The caller gives the
+    /// real path of [`LocationFacts::real_path`] that it judged, never the location the user
+    /// knows, so that what was examined is what is started (SEC-126).
     pub location: ProgramLocation,
     /// One of [`ALLOWED_ARGUMENTS`].
     pub args: &'static [&'static str],
@@ -329,9 +359,10 @@ pub mod codes {
     pub const FAILED: ErrorCode = error_code!("process.failed");
 }
 
-/// Checks a run before anything is started: the location was made under `system`'s rules, and
-/// the arguments are one of [`ALLOWED_ARGUMENTS`], none holding a line break, which the standard
-/// library refuses for a batch file (KC-354) and which would end a command line.
+/// Checks a run before anything is started: the path to start, the real path the caller judged
+/// ([`Run::location`]), was made under `system`'s rules, and the arguments are one of
+/// [`ALLOWED_ARGUMENTS`], none holding a line break, which the standard library refuses for a
+/// batch file (KC-354) and which would end a command line.
 ///
 /// # Errors
 ///

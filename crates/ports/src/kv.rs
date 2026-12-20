@@ -227,7 +227,8 @@ pub trait KvStore: MaybeSend + MaybeSync {
     /// Makes sure a copy of the whole store exists, for the migration of LOC-022: on desktop the
     /// directory `premigration/` inside the store directory, on the web the IndexedDB database
     /// `firecraft-premigration`. A copy that already exists is kept as it is: it holds the store
-    /// as it was before the migration that made it, which is the state worth keeping. It fails,
+    /// as it was before the migration that made it, which is the state worth keeping. The store
+    /// removes a copy whose migration finished before it asks for a new one (LOC-022). It fails,
     /// and the store starts no migration, when the copy cannot be written.
     fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>>;
 

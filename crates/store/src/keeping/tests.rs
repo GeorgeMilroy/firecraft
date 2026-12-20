@@ -10,12 +10,13 @@
 use firecraft_testkit::covers;
 
 use super::{
-    CREDENTIAL_MISMATCH, CredentialHome, Keeper, NO_SUCH_CONNECTION, Removal,
+    CREDENTIAL_MISMATCH, CredentialHome, Keeper, NO_SUCH_CONNECTION, REPLACE_NEEDS_VAULT, Removal,
     SESSION_STORE_HOLDS_CREDENTIALS, families_for,
 };
-use crate::errors::{FAMILY_UNKNOWN, SAME_FAMILY};
+use crate::errors::{FAMILY_UNKNOWN, RECORD_CHANGED, SAME_FAMILY};
+use crate::layout::RECORDS;
 use crate::records::tests::{connection, google_sign_in, id, oauth_client, service_account_key};
-use crate::records::{Credentials, Method, RecordId};
+use crate::records::{CredentialRecord, Credentials, Method, RecordId};
 use crate::store::{Change, Fencing, Store};
 use crate::tests::{Rig, run};
 
@@ -302,4 +303,317 @@ fn a_pair_of_writes_names_two_families() {
     assert_eq!(error.code(), SAME_FAMILY);
     assert_eq!(rig.kv.committed(), before);
     assert!(credential_keys(&rig).is_empty());
+}
+
+fn saved_with_key(rig: &Rig, connection_seed: u64, credential_seed: u64) -> (Store, Keeper) {
+    let (mut store, keeper) = open(rig, CredentialHome::Vault);
+    let credential_id = id(credential_seed);
+    run(keeper.save(
+        &mut store,
+        &id(connection_seed),
+        connection(Some(credential_id.clone())),
+        Some((credential_id, service_account_key())),
+    ))
+    .unwrap();
+    (store, keeper)
+}
+
+/// Replacing a connection's key (CON-101) removes the last use of the old one, so the old key is
+/// deleted in the same batch that saves the new one, and removing the connection later leaves no
+/// key behind (SEC-007, CON-054).
+#[test]
+fn a_replaced_key_is_deleted_with_the_write_that_replaces_it() {
+    covers!("SEC-007", "CON-054", "CON-101");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    let (old, new) = (id(2), id(3));
+    let before = rig.kv.committed();
+    run(keeper.save(
+        &mut store,
+        &id(1),
+        connection(Some(new.clone())),
+        Some((new.clone(), service_account_key())),
+    ))
+    .unwrap();
+    assert_eq!(rig.kv.committed(), before + 1, "one batch");
+    assert!(run(keeper.credential(&store, &old)).unwrap().is_none());
+    assert!(run(keeper.credential(&store, &new)).unwrap().is_some());
+    assert_eq!(credential_keys(&rig).len(), 1);
+    assert_eq!(
+        run(keeper.remove(&mut store, &id(1))).unwrap(),
+        Removal::WithCredential
+    );
+    assert!(
+        credential_keys(&rig).is_empty(),
+        "no key outlives every connection"
+    );
+}
+
+#[test]
+fn a_connection_saved_without_its_key_deletes_the_key_it_named() {
+    covers!("SEC-007", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    run(keeper.save(&mut store, &id(1), connection(None), None)).unwrap();
+    assert!(run(keeper.credential(&store, &id(2))).unwrap().is_none());
+    assert!(credential_keys(&rig).is_empty());
+}
+
+#[test]
+fn a_replaced_key_that_another_connection_uses_is_kept() {
+    covers!("SEC-007", "CON-054", "CON-014");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    run(keeper.save(&mut store, &id(4), connection(Some(id(2))), None)).unwrap();
+    run(keeper.save(
+        &mut store,
+        &id(1),
+        connection(Some(id(3))),
+        Some((id(3), service_account_key())),
+    ))
+    .unwrap();
+    assert!(run(keeper.credential(&store, &id(2))).unwrap().is_some());
+    assert_eq!(credential_keys(&rig).len(), 2);
+}
+
+#[test]
+fn a_replaced_google_sign_in_is_kept_until_it_is_signed_out() {
+    covers!("SEC-007", "CON-132");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let (client, sign_in) = (id(20), id(21));
+    run(keeper.save(&mut store, &id(23), connection(None), None)).unwrap();
+    run(store.put::<Credentials>(client.record_key(), oauth_client())).unwrap();
+    let mut signed_in = connection(Some(sign_in.clone()));
+    signed_in.method = Method::GoogleSignIn;
+    run(keeper.save(
+        &mut store,
+        &id(22),
+        signed_in,
+        Some((sign_in.clone(), google_sign_in(client))),
+    ))
+    .unwrap();
+    run(keeper.save(
+        &mut store,
+        &id(22),
+        connection(Some(id(24))),
+        Some((id(24), service_account_key())),
+    ))
+    .unwrap();
+    assert!(run(keeper.credential(&store, &sign_in)).unwrap().is_some());
+    assert_eq!(credential_keys(&rig).len(), 3);
+}
+
+#[test]
+fn the_same_key_saved_again_deletes_nothing() {
+    covers!("SEC-007", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    run(keeper.save(&mut store, &id(1), connection(Some(id(2))), None)).unwrap();
+    run(keeper.save(
+        &mut store,
+        &id(1),
+        connection(Some(id(2))),
+        Some((id(2), service_account_key())),
+    ))
+    .unwrap();
+    assert!(run(keeper.credential(&store, &id(2))).unwrap().is_some());
+    assert_eq!(credential_keys(&rig).len(), 1);
+}
+
+/// A new connection has no earlier credential: saving it deletes nothing, even a key that no
+/// connection names.
+#[test]
+fn a_new_connection_deletes_nothing() {
+    covers!("SEC-007", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    let before = rig.kv.committed();
+    run(keeper.save(
+        &mut store,
+        &id(5),
+        connection(Some(id(6))),
+        Some((id(6), service_account_key())),
+    ))
+    .unwrap();
+    assert_eq!(rig.kv.committed(), before + 1, "one batch");
+    assert_eq!(credential_keys(&rig).len(), 2);
+}
+
+/// Reading the stored connection fails: the save fails and writes nothing, so a key is never
+/// left behind or deleted on a guess.
+#[test]
+fn a_save_that_cannot_read_the_stored_connection_writes_nothing() {
+    covers!("SEC-007", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    let stored = rig
+        .keys_text()
+        .into_iter()
+        .find(|key| key.starts_with("connections/g"))
+        .unwrap();
+    rig.kv.tamper(
+        RECORDS,
+        stored.clone().into_bytes(),
+        b"not a sealed record".to_vec(),
+    );
+    let before = rig.kv.committed();
+    assert!(
+        run(keeper.save(
+            &mut store,
+            &id(1),
+            connection(Some(id(3))),
+            Some((id(3), service_account_key())),
+        ))
+        .is_err()
+    );
+    assert_eq!(rig.kv.committed(), before);
+    assert_eq!(credential_keys(&rig).len(), 1);
+}
+
+#[test]
+fn in_the_session_a_replaced_key_is_dropped_from_memory() {
+    covers!("SEC-007", "SEC-076", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Session);
+    for credential in [2, 3] {
+        run(keeper.save(
+            &mut store,
+            &id(1),
+            connection(Some(id(credential))),
+            Some((id(credential), service_account_key())),
+        ))
+        .unwrap();
+    }
+    assert!(run(keeper.credential(&store, &id(2))).unwrap().is_none());
+    assert!(run(keeper.credential(&store, &id(3))).unwrap().is_some());
+}
+
+const RENEWED_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
+
+/// A signed-in account kept in the vault, and the keeper.
+fn signed_in(rig: &Rig) -> (Store, Keeper, RecordId) {
+    let (mut store, keeper) = open(rig, CredentialHome::Vault);
+    let sign_in = id(41);
+    let mut connection_record = connection(Some(sign_in.clone()));
+    connection_record.method = Method::GoogleSignIn;
+    run(keeper.save(
+        &mut store,
+        &id(40),
+        connection_record,
+        Some((sign_in.clone(), google_sign_in(id(42)))),
+    ))
+    .unwrap();
+    (store, keeper, sign_in)
+}
+
+fn renewed() -> CredentialRecord {
+    let mut record = google_sign_in(id(42));
+    if let CredentialRecord::GoogleSignIn(sign_in) = &mut record {
+        sign_in.scopes = vec![String::from(RENEWED_SCOPE)];
+    }
+    record
+}
+
+fn scopes_of(keeper: &Keeper, store: &Store, credential: &RecordId) -> Option<Vec<String>> {
+    match run(keeper.credential(store, credential)).unwrap()? {
+        CredentialRecord::GoogleSignIn(sign_in) => Some(sign_in.scopes.clone()),
+        _ => None,
+    }
+}
+
+/// A renewal's step rewrites the credential it read when nothing changed it meanwhile (CON-135).
+#[test]
+fn a_credential_still_as_read_is_replaced_in_one_batch() {
+    covers!("CON-135");
+    let rig = Rig::new();
+    let (mut store, keeper, sign_in) = signed_in(&rig);
+    let read = run(keeper.credential_as_read(&store, &sign_in))
+        .unwrap()
+        .unwrap();
+    let before = rig.kv.committed();
+    run(keeper.replace_credential(&mut store, &sign_in, &read, renewed())).unwrap();
+    assert_eq!(rig.kv.committed(), before + 1, "one batch");
+    assert_eq!(
+        scopes_of(&keeper, &store, &sign_in),
+        Some(vec![String::from(RENEWED_SCOPE)])
+    );
+}
+
+/// The account was signed out (or its connection removed) after the step read the credential:
+/// the step writes nothing and the credential is not written back (CON-054, SEC-007). The removal
+/// lands just before the batch is checked, so the store's own precondition is what refuses it.
+#[test]
+fn a_credential_removed_meanwhile_is_not_written_back() {
+    covers!("CON-135", "CON-054", "SEC-007");
+    let rig = Rig::new();
+    let (mut store, keeper, sign_in) = signed_in(&rig);
+    let read = run(keeper.credential_as_read(&store, &sign_in))
+        .unwrap()
+        .unwrap();
+    let stored = credential_keys(&rig).pop().unwrap();
+    rig.kv.interject_removal(RECORDS, stored.into_bytes());
+    let before = rig.kv.committed();
+    let error = run(keeper.replace_credential(&mut store, &sign_in, &read, renewed())).unwrap_err();
+    assert_eq!(error.code(), RECORD_CHANGED);
+    assert_eq!(rig.kv.committed(), before);
+    assert!(run(keeper.credential(&store, &sign_in)).unwrap().is_none());
+    assert!(credential_keys(&rig).is_empty());
+}
+
+/// The credential was replaced meanwhile (signed in again): the step does not overwrite it.
+#[test]
+fn a_credential_replaced_meanwhile_is_not_overwritten() {
+    covers!("CON-135", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper, sign_in) = signed_in(&rig);
+    let read = run(keeper.credential_as_read(&store, &sign_in))
+        .unwrap()
+        .unwrap();
+    // Saved again through the keeper: another seal of the same record, so other stored bytes.
+    run(keeper.save(
+        &mut store,
+        &id(40),
+        {
+            let mut record = connection(Some(sign_in.clone()));
+            record.method = Method::GoogleSignIn;
+            record
+        },
+        Some((sign_in.clone(), google_sign_in(id(42)))),
+    ))
+    .unwrap();
+    let before = rig.kv.committed();
+    let error = run(keeper.replace_credential(&mut store, &sign_in, &read, renewed())).unwrap_err();
+    assert_eq!(error.code(), RECORD_CHANGED);
+    assert_eq!(rig.kv.committed(), before);
+    assert_eq!(
+        scopes_of(&keeper, &store, &sign_in),
+        Some(vec![String::from(
+            "https://www.googleapis.com/auth/firebase.readonly"
+        )])
+    );
+    // The same, when the replacement lands just before the batch is checked.
+    let read = run(keeper.credential_as_read(&store, &sign_in))
+        .unwrap()
+        .unwrap();
+    let stored = credential_keys(&rig).pop().unwrap();
+    let other = rig.value(&stored).map(|mut bytes| {
+        if let Some(last) = bytes.last_mut() {
+            *last ^= 1;
+        }
+        bytes
+    });
+    rig.kv
+        .interject(RECORDS, stored.into_bytes(), other.unwrap());
+    let error = run(keeper.replace_credential(&mut store, &sign_in, &read, renewed())).unwrap_err();
+    assert_eq!(error.code(), RECORD_CHANGED);
+}
+
+#[test]
+fn in_the_session_no_credential_is_replaced_on_condition() {
+    covers!("CON-135", "SEC-076");
+    let rig = Rig::new();
+    let (store, keeper) = open(&rig, CredentialHome::Session);
+    let error = run(keeper.credential_as_read(&store, &id(1))).unwrap_err();
+    assert_eq!(error.code(), REPLACE_NEEDS_VAULT);
 }

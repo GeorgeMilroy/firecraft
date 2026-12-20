@@ -91,9 +91,29 @@ fn settle<T>(slot: &Mutex<Slot<T>>, answer: Answer<T>) {
     }
 }
 
+/// Starts a named thread running `work`.
+type Spawn = fn(&str, Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+/// Starts a thread of the standard library.
+fn spawn_thread(name: &str, work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(work)
+        .map(drop)
+}
+
 /// Runs `call` on a new thread and answers with its result, or with [`Answer::TimedOut`] once
 /// `limit` has passed. `call` receives the [`Gate`] through which it must make every write.
 pub fn run<T, F>(limit: Duration, call: F) -> OffThread<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&Gate) -> T + Send + 'static,
+{
+    run_with(limit, call, spawn_thread)
+}
+
+/// [`run`], starting its threads with `spawn`, which a test replaces to make a start fail.
+fn run_with<T, F>(limit: Duration, call: F, spawn: Spawn) -> OffThread<T>
 where
     T: Send + 'static,
     F: FnOnce(&Gate) -> T + Send + 'static,
@@ -108,35 +128,41 @@ where
     let gate = Gate::default();
     let (sender, receiver) = mpsc::sync_channel::<T>(1);
     let caller_gate = gate.clone();
-    let started = std::thread::Builder::new()
-        .name(String::from("keychain-call"))
-        .spawn(move || {
+    let started = spawn(
+        "keychain-call",
+        Box::new(move || {
             let result = call(&caller_gate);
             // The watcher may have stopped listening after the time-out; the answer is dropped.
             let _ = sender.send(result);
-        });
+        }),
+    );
     if started.is_err() {
         settle(&slot, Answer::Lost);
         return future;
     }
-    let watcher = std::thread::Builder::new()
-        .name(String::from("keychain-watch"))
-        .spawn({
+    let watcher_gate = gate.clone();
+    let watcher = spawn(
+        "keychain-watch",
+        Box::new({
             let slot = Arc::clone(&slot);
             move || {
                 let answer = match receiver.recv_timeout(limit) {
                     Ok(result) => Answer::Answered(result),
                     Err(mpsc::RecvTimeoutError::Timeout) => {
-                        gate.abandon();
+                        watcher_gate.abandon();
                         Answer::TimedOut
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => Answer::Lost,
                 };
                 settle(&slot, answer);
             }
-        });
+        }),
+    );
     if watcher.is_err() {
-        // Nobody can time the call: abandon it, so that it writes nothing, and report it lost.
+        // Nobody can time the call: it is abandoned, so that a write it has not yet started is
+        // refused, and reported lost. A write already under way when this runs completes, as
+        // after a time-out.
+        gate.abandon();
         settle(&slot, Answer::Lost);
     }
     future
@@ -150,7 +176,7 @@ mod tests {
 
     use firecraft_testkit::covers;
 
-    use super::{Answer, run};
+    use super::{Answer, run, run_with, spawn_thread};
 
     fn wait<T>(future: super::OffThread<T>) -> Answer<T> {
         tokio::runtime::Builder::new_current_thread()
@@ -197,5 +223,41 @@ mod tests {
             panic!("the keychain call failed in a way it should not")
         }));
         assert_eq!(answer, Answer::Lost);
+    }
+
+    /// Starts every thread but the watcher.
+    fn no_watcher(name: &str, work: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+        if name == "keychain-watch" {
+            return Err(std::io::Error::other("no thread for the watcher"));
+        }
+        spawn_thread(name, work)
+    }
+
+    /// A call nobody can time is abandoned at once: it is reported lost, and a write it reaches
+    /// afterwards is refused, so a `create` never writes an item it reported lost (SEC-122,
+    /// LOC-062).
+    #[test]
+    fn a_call_whose_watcher_cannot_start_is_lost_and_cannot_write() {
+        covers!("SEC-122", "LOC-062");
+        let (release, held) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel::<Option<()>>();
+        let wrote = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&wrote);
+        let answer = wait(run_with(
+            Duration::from_secs(10),
+            move |gate| {
+                let _ = held.recv();
+                let written = gate.write(|| flag.store(true, Ordering::SeqCst));
+                let _ = done.send(written);
+            },
+            no_watcher,
+        ));
+        assert_eq!(answer, Answer::Lost);
+        release.send(()).unwrap();
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(10)).unwrap(),
+            None
+        );
+        assert!(!wrote.load(Ordering::SeqCst));
     }
 }

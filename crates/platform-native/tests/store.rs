@@ -619,3 +619,58 @@ fn on_windows_no_entry_of_the_store_directory_admits_everyone_or_all_users() {
         );
     }
 }
+
+/// The copy's file is opened as the store's own file is, wherever the adapter first meets an
+/// existing copy (LOC-007): something there that is not a plain file is refused rather than taken
+/// for a copy. This part runs on every system; the narrowing itself is Unix's (next test).
+#[test]
+fn an_existing_copy_is_opened_as_the_stores_own_files_are() {
+    covers!("LOC-007", "LOC-022");
+    let temp = temp("copy-opened");
+    let dir = temp.path().join("store");
+    let store = open(&dir).unwrap();
+    block_on(store.make_backup()).unwrap();
+    assert!(block_on(store.has_backup()).unwrap());
+    let file = dir.join(BACKUP_DIR).join(STORE_FILE);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    assert!(block_on(store.has_backup()).is_err());
+    assert!(block_on(store.make_backup()).is_err());
+    assert!(block_on(store.remove_backup()).is_err());
+    assert!(file.is_dir(), "nothing was removed or replaced");
+}
+
+/// LOC-007 for the copy and the lock file, on macOS and Linux: a mode found wider is narrowed
+/// where the adapter first meets it, and each narrowing is logged.
+#[test]
+fn on_unix_a_wider_copy_or_lock_file_is_narrowed_and_logged() {
+    covers!("LOC-007");
+    // Windows: see `on_windows_no_entry_of_the_store_directory_admits_everyone_or_all_users`.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = temp("copy-modes");
+        let dir = temp.path().join("store");
+        let (logger, sink) = logger();
+        let store = block_on(RedbStore::open(dir.clone(), logger.clone())).unwrap();
+        block_on(store.make_backup()).unwrap();
+        let lock = FileInstanceLock::new(dir.clone(), logger);
+        drop(block_on(lock.try_acquire()).unwrap());
+        assert!(sink.records().is_empty(), "{:?}", sink.records());
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let copy = dir.join(BACKUP_DIR);
+        fs::set_permissions(&copy, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(copy.join(STORE_FILE), fs::Permissions::from_mode(0o644)).unwrap();
+        fs::set_permissions(dir.join(LOCK_FILE), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(block_on(store.has_backup()).unwrap());
+        assert_eq!(mode(&copy), 0o700);
+        assert_eq!(mode(&copy.join(STORE_FILE)), 0o600);
+        assert_eq!(sink.records().len(), 2, "{:?}", sink.records());
+        let guard = block_on(lock.try_acquire()).unwrap();
+        assert!(guard.is_some());
+        assert_eq!(mode(&dir.join(LOCK_FILE)), 0o600);
+        let records = sink.records();
+        assert_eq!(records.len(), 3, "{records:?}");
+        assert!(records.iter().all(|record| record.level() == Level::Warn));
+    }
+}

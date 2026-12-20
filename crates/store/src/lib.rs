@@ -35,5 +35,5 @@ pub use family::{CONNECTIONS, CREDENTIALS, Family, FamilySpec, Lookup, M1_FAMILI
 pub use layout::Pointer;
 pub use store::{
     Change, FamilyStatus, Fencing, Found, Listed, Listing, Ports, RecordKey, Refusal, Store,
-    UnreadableRecord,
+    UnreadableRecord, Witness,
 };

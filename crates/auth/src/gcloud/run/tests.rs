@@ -386,3 +386,97 @@ fn the_token_goes_to_the_cache_and_gcloud_runs_at_most_once_a_minute() {
         RenewalFailure::Other(_)
     ));
 }
+
+/// What is examined is what is started (SEC-126): a location that resolves to another real path
+/// is confirmed and named by the path the user knows, and every start, the version check and each
+/// token print, is of the real path that was judged, in the folder that holds it. A link swapped
+/// after the check then changes nothing that is started. On each system's rules.
+#[test]
+fn gcloud_is_started_by_the_real_path_that_was_judged() {
+    covers!("SEC-126", "SEC-118", "CON-125");
+    let cases = [
+        (
+            HostSystem::Linux,
+            "/home/someone/bin/gcloud",
+            "/usr/lib/google-cloud-sdk/bin/gcloud",
+        ),
+        (
+            HostSystem::MacOs,
+            "/opt/homebrew/bin/gcloud",
+            "/opt/homebrew/share/google-cloud-sdk/bin/gcloud",
+        ),
+        (
+            HostSystem::Windows,
+            r"C:\tools\gcloud.cmd",
+            r"D:\sdk\google-cloud-sdk\bin\gcloud.cmd",
+        ),
+    ];
+    for (system, link, target) in cases {
+        let process = FakeProcess::new();
+        process.set_inputs(SearchInputs {
+            system,
+            path: None,
+            home: None,
+        });
+        let at = location(system, link);
+        let real = location(system, target);
+        let mut facts = unix_facts(&real, entry(Owner::Root, false, false));
+        if system == HostSystem::Windows {
+            facts.ownership = None;
+        }
+        process.put_file(at.as_str(), facts);
+        let examined = block_on(examine(&process, at.clone())).unwrap().unwrap();
+        assert_eq!(
+            examined.location(),
+            &at,
+            "the confirmation names the location"
+        );
+        assert_eq!(examined.real_path(), &real, "and carries the real path");
+        assert!(examined.resolves_elsewhere());
+        process.script(VERSION_ARGS, Some(0), VERSION, b"");
+        let confirmed = block_on(confirm(&process, &examined, at.as_str()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(confirmed.location, at);
+        assert_eq!(confirmed.real_path, real);
+        process.script(PRINT_TOKEN_ARGS, Some(0), b"test-token-1\n", b"");
+        block_on(print_token(&process, &clock(), &confirmed))
+            .unwrap()
+            .unwrap();
+        let runs = process.runs();
+        assert_eq!(runs.len(), 2, "{system:?}");
+        for run in &runs {
+            assert_eq!(run.location, real, "{system:?}");
+            assert_eq!(run.location.folder(), real.folder());
+        }
+    }
+}
+
+/// On Windows the check before every print compares the real path too: a junction swapped since
+/// the confirmation gives another real path, and nothing is started until the user confirms it
+/// again (SEC-126).
+#[test]
+fn on_windows_a_location_that_now_resolves_elsewhere_is_not_started() {
+    covers!("SEC-126");
+    let process = FakeProcess::new();
+    process.set_inputs(SearchInputs {
+        system: HostSystem::Windows,
+        path: None,
+        home: None,
+    });
+    let at = location(HostSystem::Windows, r"C:\tools\gcloud.cmd");
+    let facts = |real: &str| LocationFacts {
+        real_path: location(HostSystem::Windows, real),
+        ownership: None,
+        fingerprint: fingerprint(10),
+    };
+    process.put_file(at.as_str(), facts(r"C:\sdk\bin\gcloud.cmd"));
+    let confirmed = confirmed(&process, &at);
+    assert_eq!(process.runs().len(), 1);
+    process.put_file(at.as_str(), facts(r"C:\Users\Public\bin\gcloud.cmd"));
+    let failure = block_on(print_token(&process, &clock(), &confirmed))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure, PrintFailure::LocationChanged);
+    assert_eq!(process.runs().len(), 1, "nothing more was started");
+}

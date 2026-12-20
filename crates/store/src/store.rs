@@ -26,11 +26,16 @@ use crate::errors::{
     SAME_FAMILY, STORE_LOST, TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
 };
 use crate::family::{Family, FamilySpec, Lookup};
+
 use crate::layout::{
     COUNT_BOUND, Envelope, META_FAMILY, META_SCHEMA, OwnRecord, Pointer, RECORDS, STORE_FORMAT,
     StoreKey, associated_data, decode_u32, decode_u64, envelope, generation_prefix, hashed_key,
     meta_prefix, ordered_key, parse_envelope, parse_key, parse_sequence, reserve,
 };
+
+mod conditional;
+mod stale_copy;
+pub use conditional::Witness;
 
 /// How many entries one scan asks for.
 const PAGE: usize = 256;
@@ -336,6 +341,9 @@ pub struct Store {
     /// Why this instance must not write, when it opened the store without taking it over: the
     /// store is read, and every change is refused with this error (ARC-045, LOC-023).
     not_held: Option<Error>,
+    /// Whether this instance made the pre-migration copy: the migrated store has then not yet
+    /// been opened, and the copy is kept whatever else it migrates (LOC-022).
+    made_copy: bool,
 }
 
 impl fmt::Debug for Store {
@@ -441,6 +449,7 @@ impl Store {
             families: BTreeMap::new(),
             used: BTreeMap::new(),
             not_held: None,
+            made_copy: false,
         }
     }
 
@@ -1685,8 +1694,12 @@ impl Store {
             self.read_record::<F>(current, key, &stored).await?;
         }
         if schema_version != current.schema_version {
-            // The copy must exist before anything of the migration is written (LOC-022).
+            // The copy must exist before anything of the migration is written (LOC-022), and
+            // must be of the state just before this migration, unless it belongs to one that
+            // never finished.
+            self.drop_stale_backup().await?;
             self.ports.kv.make_backup().await?;
+            self.made_copy = true;
         }
         let new_prefix = generation_prefix(id, target);
         let records = u64::try_from(self.keys_under(&old_prefix).await?.len())

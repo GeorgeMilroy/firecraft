@@ -243,3 +243,12 @@ All notable changes to FireCraft are recorded here. The format follows
 - Each network exchange is logged with its method, the host, the path with its project and
   other identifiers replaced, the status, the duration and the sizes, and nothing else. Proxy
   settings in the environment are shown by a test to have no effect.
+- An independent security review of the vault, the store and the `gcloud` runner, with its
+  findings fixed. `gcloud` is started by the real path that was examined, on every system, so
+  that a link changed after the check starts nothing else; on Windows a program whose real path
+  is not on a drive letter is refused. A key that a save replaces is deleted with the write that
+  replaces it. A renewed credential is written only when the stored one is still the one that
+  was read, and a renewal for a connection that was removed meanwhile is dropped. What a
+  started program printed, and a sealed signing key, are erased in full when they are let go.
+  A copy left by an earlier migration is not taken for the copy of this one, and FireCraft logs
+  each time it narrows the access rights of a file it found.

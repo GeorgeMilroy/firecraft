@@ -91,9 +91,13 @@ pub struct ProcessOutput {
 /// An adapter **must**:
 ///
 /// - look at a location without reading the file's contents ([`Process::is_file`],
-///   [`Process::inspect`]), and on macOS and Linux read the facts of the real path without
-///   following a link;
-/// - start the program by the absolute path of the location, with exactly the arguments given,
+///   [`Process::inspect`]); resolve it, on every system, to its real path, which must pass the
+///   same rules as a location (on Windows the system's final path, refused unless it is on a
+///   drive: [`process::windows_real_path`]); and on macOS and Linux read the facts of the real
+///   path without following a link;
+/// - start the program by the absolute path [`Run::location`] gives, which the caller sets to the
+///   real path it judged and never to a location that may still lead elsewhere, with exactly the
+///   arguments given,
 ///   no shell where the entry point is an executable, and on Windows through the standard
 ///   library's handling of batch files (KC-354), never through a command line it builds itself;
 ///   with standard input connected to the null device, no console window, and the folder that
@@ -119,7 +123,8 @@ pub trait Process: MaybeSend + MaybeSync {
     /// reading its contents. A location that cannot be examined counts as no file.
     fn is_file(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<bool, Error>>;
 
-    /// The facts SEC-126 judges a location by, and its fingerprint. Reads no contents.
+    /// The facts SEC-126 judges a location by: its real path, and on macOS and Linux who owns
+    /// and can write it and the folders above it, and its fingerprint. Reads no contents.
     fn inspect(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<LocationFacts, Error>>;
 
     /// Starts the program `run` names and waits for it to finish, within its limits.

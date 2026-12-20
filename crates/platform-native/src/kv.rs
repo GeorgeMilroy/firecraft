@@ -250,7 +250,7 @@ fn begin_write(db: &Database) -> Result<WriteTransaction, Error> {
 }
 
 /// Logs, as LOC-007 asks, that the mode of a store directory or file was narrowed.
-fn log_narrowed(logger: &Logger, narrowed: Narrowed, what: StaticText) {
+pub(crate) fn log_narrowed(logger: &Logger, narrowed: Narrowed, what: StaticText) {
     if narrowed.0 {
         logger.log(
             Record::new(
@@ -290,6 +290,8 @@ fn is_empty_range(range: &KeyRange) -> bool {
 struct Worker {
     db: Database,
     dir: PathBuf,
+    /// Where a mode narrowed on the copy is logged (LOC-007).
+    logger: Logger,
     /// In unit tests, how many more bytes the copy of `make_backup` may write before it fails as
     /// a full disk would.
     #[cfg(test)]
@@ -305,6 +307,7 @@ impl Worker {
         Ok(Self {
             db: open_database(file)?,
             dir: dir.to_path_buf(),
+            logger: logger.clone(),
             #[cfg(test)]
             copy_budget: None,
         })
@@ -359,16 +362,42 @@ impl Worker {
         }
     }
 
+    /// Whether the copy exists. This is where the adapter first meets an existing copy, whether
+    /// it is then kept, replaced or removed: its directory and file are made private as the
+    /// store's own are, and a mode narrowed is logged (LOC-007); one that cannot be narrowed is
+    /// refused.
     fn backup_exists(&self) -> Result<bool, Error> {
         match fs::symlink_metadata(self.dir.join(BACKUP_DIR)) {
             Ok(metadata) if paths::is_link(&metadata) => Err(location_error(&paths::link_error())),
-            Ok(metadata) if metadata.is_dir() => Ok(true),
+            Ok(metadata) if metadata.is_dir() => {
+                self.make_copy_private()?;
+                Ok(true)
+            }
             // Something other than a directory where the copy belongs is not a copy, and it is
             // not removed either: it is not FireCraft's.
             Ok(_) => Err(error(Category::Internal, STORE_DAMAGED)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
             Err(error) => Err(io_error(&error)),
         }
+    }
+
+    /// Narrows the copy's directory and, when it is there, its file, as the store's own are
+    /// (LOC-007). A file that is missing is not created: a copy without one is not FireCraft's
+    /// whole copy, and is left for the store to judge.
+    fn make_copy_private(&self) -> Result<(), Error> {
+        let copy = self.dir.join(BACKUP_DIR);
+        let narrowed = paths::create_private_dir(&copy).map_err(|error| location_error(&error))?;
+        log_narrowed(&self.logger, narrowed, text!("copy directory"));
+        let file = copy.join(STORE_FILE);
+        match fs::symlink_metadata(&file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(io_error(&error)),
+            Ok(_) => {}
+        }
+        let (_, narrowed) = paths::open_private_file(&file, Access::ReadWrite)
+            .map_err(|error| location_error(&error))?;
+        log_narrowed(&self.logger, narrowed, text!("copy file"));
+        Ok(())
     }
 
     fn make_backup(&mut self) -> Result<(), Error> {

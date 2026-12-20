@@ -712,3 +712,49 @@ fn a_redirect_to_another_origin_carries_no_credential_and_one_outside_the_rules_
     assert_eq!(response.unwrap().status, 204);
     assert!(authorization(http.sent().last().unwrap()).is_none());
 }
+
+/// A renewal that finishes after its connection was removed, or given another source, stores
+/// nothing: the new refresh token is dropped, erased, and never written back after a sign-out or
+/// removal (CON-054, CON-135, SEC-007).
+#[test]
+fn a_renewal_that_finishes_after_its_connection_went_stores_nothing() {
+    covers!("CON-135", "CON-054", "SEC-007");
+    for replaced in [false, true] {
+        let rig = rig();
+        let source = TestSource::new(
+            Renewal::TokenEndpoint,
+            CredentialKind::GoogleSignIn,
+            &rig.clock,
+        );
+        let store = Arc::new(Gate::default());
+        store.open();
+        source.then(Script::TokenKeepingFirst {
+            lifetime: Duration::from_secs(3600),
+            store,
+            fails: false,
+        });
+        source.gate.close();
+        rig.driver
+            .add("signed-in", Arc::clone(&source) as Arc<dyn TokenSource>);
+        let mut waiting = using(&rig, "signed-in");
+        assert!(poll(&mut waiting).is_pending());
+        rig.spawner.run_until_stalled();
+        if replaced {
+            let other = TestSource::new(
+                Renewal::TokenEndpoint,
+                CredentialKind::GoogleSignIn,
+                &rig.clock,
+            );
+            rig.driver.add("signed-in", other as Arc<dyn TokenSource>);
+        } else {
+            rig.driver.remove(&"signed-in");
+        }
+        source.gate.open();
+        rig.spawner.run_until_stalled();
+        assert_eq!(source.events(), ["obtained"], "replaced: {replaced}");
+        let Poll::Ready(Err(error)) = poll(&mut waiting) else {
+            panic!("the waiting request fails");
+        };
+        assert_eq!(error.code().as_str(), "auth.token.renewal_discarded");
+    }
+}

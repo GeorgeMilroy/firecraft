@@ -308,12 +308,20 @@ impl std::fmt::Debug for SealedSigningKey {
     }
 }
 
+impl SealedSigningKey {
+    /// Overwrites the whole allocation, as [`SecretBytes`] does, with writes the compiler cannot
+    /// remove as dead stores before the memory is freed (`firecraft_model::secret::erase`).
+    fn erase(&mut self) {
+        firecraft_model::secret::erase(&mut self.0);
+    }
+}
+
 /// A desktop adapter's sealed form can hold the key material itself, which the store then seals
-/// as a record of the `credentials` family (SEC-005): the bytes are overwritten when the value is
+/// as a record of the `credentials` family (SEC-005): the bytes are erased when the value is
 /// dropped, as best effort, like [`SecretBytes`].
 impl Drop for SealedSigningKey {
     fn drop(&mut self) {
-        self.0.fill(0);
+        self.erase();
     }
 }
 
@@ -339,8 +347,8 @@ pub trait Signer: MaybeSend + MaybeSync {
 mod tests {
     use super::{
         AUTHENTICATION_FAILED, INDEX_LABEL, KEYCHAIN_UNAVAILABLE, KeyFamily, KeyId, KeyUnavailable,
-        NO_SUCH_KEY, authentication_failed, keychain_unavailable, keychain_unavailable_cause,
-        keyed_hash_input, no_such_key,
+        NO_SUCH_KEY, SealedSigningKey, authentication_failed, keychain_unavailable,
+        keychain_unavailable_cause, keyed_hash_input, no_such_key,
     };
     use firecraft_model::{Category, Error};
     use firecraft_testkit::covers;
@@ -432,5 +440,19 @@ mod tests {
             keyed_hash_input(KeyFamily::new("settings"), b""),
             b"\x00\x00\x00\x08settings"
         );
+    }
+
+    /// The bytes of a sealed signing key, the private key itself on desktop, are erased the way
+    /// `SecretBytes` erases its own: the whole allocation, spare capacity included, by writes the
+    /// compiler cannot remove. A plain `fill(0)` leaves the spare capacity as it was.
+    #[test]
+    fn a_sealed_signing_key_erases_its_whole_allocation() {
+        covers!("SEC-005");
+        let mut bytes = Vec::with_capacity(64);
+        bytes.extend_from_slice(b"\x01pkcs8-bytes-made-in-the-test");
+        let mut key = SealedSigningKey::from_bytes(bytes);
+        key.erase();
+        assert_eq!(key.as_bytes().len(), 64);
+        assert!(key.as_bytes().iter().all(|byte| *byte == 0));
     }
 }

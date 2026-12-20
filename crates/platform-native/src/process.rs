@@ -1,7 +1,8 @@
 //! The desktop `Process` adapter (SEC-011, SEC-061, SEC-119, SEC-120, SEC-126, CON-125).
 //!
-//! It looks at a location by its metadata only, and starts the program with the standard
-//! library's `Command`: by the absolute path of the location, with the fixed arguments, standard
+//! It looks at a location by its metadata only, after resolving it to its real path on every
+//! system, and starts the program with the standard library's `Command`: by the absolute path it
+//! is given, which its caller sets to the real path it judged, with the fixed arguments, standard
 //! input from the null device, the folder that holds the file as the working directory, no
 //! console window on Windows, and FireCraft's environment passed on unchanged (SEC-120). On
 //! Windows the location is `gcloud.cmd`, which the standard library starts through the command
@@ -35,6 +36,8 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use firecraft_model::{Category, Error, SecretBytes};
+#[cfg(windows)]
+use firecraft_ports::system::process::windows_real_path;
 use firecraft_ports::system::process::{
     Fingerprint, HostSystem, LocationFacts, ProgramLocation, Run, SearchInputs, check_location,
     check_run, codes,
@@ -196,14 +199,24 @@ fn modified(metadata: &Metadata) -> Option<i128> {
 #[cfg(windows)]
 fn inspect(location: &ProgramLocation) -> Result<LocationFacts, Error> {
     use std::os::windows::fs::MetadataExt as _;
-    // SEC-126 asks nothing on Windows but that the file is there; who may write to its folder is
-    // not examined (a deliberate limit of M1). The fingerprint lets a change be seen.
-    let metadata = std::fs::metadata(location.as_str()).map_err(|e| io_error(&e))?;
+    // The real path first (SEC-126): the system's final path, links and junctions followed, a
+    // mapped network drive given as the share it is and a `subst` drive as the drive it stands
+    // for. Only a final path on a drive is local; the real path then passes the same rules as a
+    // location, and is what is started. Who may write to its folder is not examined on Windows
+    // (a deliberate limit of M1); the fingerprint lets a change be seen.
+    let resolved = std::fs::canonicalize(location.as_str()).map_err(|e| io_error(&e))?;
+    let final_text = resolved
+        .to_str()
+        .ok_or_else(|| error(Category::InvalidInput, codes::UNREADABLE))?;
+    let real_text = windows_real_path(final_text).map_err(|refusal| refusal.to_error())?;
+    let real_path =
+        ProgramLocation::new(location.system(), real_text).map_err(|refusal| refusal.to_error())?;
+    let metadata = std::fs::metadata(real_text).map_err(|e| io_error(&e))?;
     if !metadata.is_file() {
         return Err(error(Category::NotFound, codes::NOT_FOUND));
     }
     Ok(LocationFacts {
-        real_path: location.clone(),
+        real_path,
         ownership: None,
         fingerprint: Fingerprint {
             owner: None,
@@ -289,9 +302,10 @@ pub(crate) struct Start {
     pub(crate) working_directory: PathBuf,
 }
 
-/// Checks a run once more, as the port requires, and says what to start. Nothing is started for
-/// a run that the rules refuse: the location must pass SEC-117 and SEC-126 under this system's
-/// rules, and the arguments must be one of the fixed lists (SEC-011, KC-354).
+/// Checks a run once more, as the port requires, and says what to start: the path the run names,
+/// the real path its caller judged, in the folder that holds it. Nothing is started for a run
+/// that the rules refuse: the path must pass SEC-117 and SEC-126 under this system's rules, and
+/// the arguments must be one of the fixed lists (SEC-011, KC-354).
 fn prepare(run: &Run) -> Result<Start, Error> {
     let system = host_system();
     check_run(system, run)?;
@@ -449,6 +463,27 @@ enum Event {
     Cancel,
 }
 
+/// The bytes a stream said, before they become [`SecretBytes`]: they may hold a token (SEC-121),
+/// so the buffer erases its whole allocation whenever it is dropped (SEC-005), on every way out
+/// of [`read_stream`]: over the limit, a failed read, a run abandoned at the time limit or by
+/// cancellation, and a panic unwinding.
+struct OutputBuffer(Vec<u8>);
+
+impl OutputBuffer {
+    /// Hands the bytes over without a copy; the empty buffer left behind holds nothing.
+    fn into_secret(mut self) -> SecretBytes {
+        SecretBytes::new(std::mem::take(&mut self.0))
+    }
+}
+
+impl Drop for OutputBuffer {
+    fn drop(&mut self) {
+        firecraft_model::secret::erase(&mut self.0);
+        #[cfg(test)]
+        tests::note_dropped(&self.0);
+    }
+}
+
 /// Reads `stream` up to `limit` bytes into a buffer allocated once, so that no copy of what it
 /// says is left behind by a buffer that grew (SEC-005). It stops at the first byte past the limit,
 /// and when `abandon` is set.
@@ -460,33 +495,36 @@ fn read_stream(
     events: &Sender<Event>,
 ) {
     let most = limit.saturating_add(1);
-    let mut buffer: Vec<u8> = Vec::with_capacity(most);
+    let mut buffer = OutputBuffer(Vec::with_capacity(most));
     let event = loop {
         if abandon.load(Ordering::SeqCst) {
+            // The buffer is dropped here, and erases itself.
             return;
         }
-        let filled = buffer.len();
+        let filled = buffer.0.len();
         let want = most.saturating_sub(filled).min(CHUNK);
-        buffer.resize(filled.saturating_add(want), 0);
+        buffer.0.resize(filled.saturating_add(want), 0);
         let read = buffer
+            .0
             .get_mut(filled..)
             .map_or(Ok(0), |space| stream.read(space));
         match read {
             Ok(0) => {
-                buffer.truncate(filled);
-                break Event::Finished(which, SecretBytes::new(buffer));
+                buffer.0.truncate(filled);
+                break Event::Finished(which, buffer.into_secret());
             }
             Ok(count) => {
-                buffer.truncate(filled.saturating_add(count));
-                if buffer.len() > limit {
+                buffer.0.truncate(filled.saturating_add(count));
+                if buffer.0.len() > limit {
                     break Event::Over;
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => buffer.truncate(filled),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => buffer.0.truncate(filled),
             Err(_) => break Event::ReadFailed,
         }
     };
-    // The buffer of a stream that passed its limit is dropped here, and erases itself.
+    // Unless it was handed over, the buffer is dropped here, before the event is sent, and
+    // erases itself.
     let _ = events.send(event);
 }
 

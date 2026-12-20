@@ -39,6 +39,15 @@ pub mod unsettled;
 /// Something a source obtained with a token that must be stored before the token is used, such
 /// as the new refresh token of a Google sign-in's renewal (CON-135): a future that stores it and
 /// says whether the store confirmed it.
+///
+/// The rule every step keeps: it writes only on the condition that the record it replaces is
+/// still the one its source read, as one atomic write of the store
+/// (`firecraft_store::keeping::Keeper::replace_credential`, the batch precondition of the
+/// `KvStore` port). A step that finds another record, or none, writes nothing and fails. The
+/// driver does not run a step whose connection was removed or given another source, but it
+/// cannot hold its lock while the step awaits the store, so a removal or sign-out may still
+/// land in between: only the step's condition keeps the credential from being written back
+/// (CON-054, SEC-007).
 pub struct KeepFirst(BoxFuture<'static, Result<(), Error>>);
 
 impl KeepFirst {

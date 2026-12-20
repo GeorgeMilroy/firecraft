@@ -12,7 +12,8 @@
 //!   nothing else: the renewal goes on for the requests that still wait.
 //! - What a source hands back to be stored first ([`crate::source::KeepFirst`]) is stored before
 //!   the cache takes the token, so no request uses an access token whose refresh token was not
-//!   kept (CON-135). A store that fails is a failed renewal.
+//!   kept (CON-135). A store that fails is a failed renewal. The step is not run when the
+//!   connection was removed or given another source while the renewal ran (CON-054, SEC-007).
 //! - A request rejected as unauthenticated is retried once with a renewed token; a second
 //!   rejection is the cache's `Auth` error (CON-052). How often a rejection may renew, and the
 //!   pause after a failed renewal, are the cache's rules (CON-051), not the driver's.
@@ -177,16 +178,39 @@ fn outcome_of(decision: Option<Decision>) -> Result<(), Error> {
     match decision {
         Some(Decision::Fail(error)) => Err(error),
         Some(_) => Ok(()),
-        None => Err(Error::new(
-            Category::Auth,
-            error_code!("auth.token.renewal_discarded"),
-        )),
+        None => Err(discarded()),
     }
+}
+
+/// The renewal ended unused: its connection was removed or given another source meanwhile.
+fn discarded() -> Error {
+    Error::new(Category::Auth, error_code!("auth.token.renewal_discarded"))
 }
 
 impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
     fn lock(&self) -> MutexGuard<'_, State<C>> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `connection` still has this very `source`, and its slot for `scopes` still waits
+    /// for the renewal of `ticket`: a removal or a new source ends both (CON-054, CON-101).
+    fn still_current(
+        &self,
+        connection: &C,
+        scopes: ScopeSet,
+        ticket: Ticket,
+        source: &Arc<dyn TokenSource>,
+    ) -> bool {
+        let state = self.lock();
+        state
+            .sources
+            .get(connection)
+            .is_some_and(|held| Arc::ptr_eq(held, source))
+            && state
+                .cache
+                .get(connection, scopes)
+                .and_then(|slot| slot.renewing())
+                == Some(ticket)
     }
 
     /// One renewal, as a task of its own: obtain, store what must be stored first, then tell
@@ -204,6 +228,15 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
                 renewed,
                 keep_first,
             }) => match keep_first {
+                // A connection removed or given another source while this renewal ran must not
+                // have its credential written back (CON-054, SEC-007): the step is not run, and
+                // the token is dropped, which erases it. This narrows the window without closing
+                // it, since the lock is not held while the step awaits the store; the step's own
+                // condition closes it (`KeepFirst`).
+                Some(_) if !self.still_current(&connection, scopes, ticket, &source) => {
+                    drop(renewed);
+                    Err(RenewalFailure::Other(discarded()))
+                }
                 // CON-135: the token is handed out only once what came with it is stored. If the
                 // store fails, the token is dropped (and erased) unused.
                 Some(step) => match step.run().await {

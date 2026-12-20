@@ -5,12 +5,19 @@
 //!
 //! 1. [`find`]: the first candidate of CON-125's search that is a file. Nothing is started and no
 //!    file's contents are read; a path the rules refuse is never asked about (CON-126).
-//! 2. [`examine`]: the facts of the location, judged by SEC-126, for the confirmation to show.
+//! 2. [`examine`]: the facts of the location, judged by SEC-126, for the confirmation to show:
+//!    the facts are those of its real path, on every system.
 //! 3. [`confirm`]: the user's confirmation of the full path (SEC-126, SEC-124's `--confirm`),
 //!    then the check that it is the Google Cloud CLI, which runs it for the first time (SEC-118).
 //!    The result, a [`ConfirmedLocation`], is what the connection remembers (CON-125).
 //! 4. [`print_token`]: each later run, which starts only a location whose facts have not changed
 //!    since it was confirmed.
+//!
+//! What is examined is what is started: every start, the version check and each token print, is
+//! of the real path judged in the same call, in the folder that holds it, never of the location
+//! the user knows, which only the confirmation and the messages name (SEC-126). A link swapped
+//! after the check then changes nothing that is started; one swapped before it gives another real
+//! path, which is judged by itself and, for a confirmed location, means "confirm again".
 //!
 //! What `gcloud` writes is read by [`super::outcome`] and then dropped: it is never logged and
 //! never kept, and the buffers it was read into erase themselves ([`firecraft_model::SecretBytes`]).
@@ -77,10 +84,17 @@ impl Examined {
         &self.location
     }
 
-    /// On macOS and Linux the real path the location resolves to, which the facts are of.
+    /// The real path the location resolves to, which the facts are of and which is started
+    /// (SEC-126).
     #[must_use]
     pub const fn real_path(&self) -> &ProgramLocation {
         &self.facts.real_path
+    }
+
+    /// Whether the real path differs from the location, so that the confirmation shows it too.
+    #[must_use]
+    pub fn resolves_elsewhere(&self) -> bool {
+        self.facts.real_path != self.location
     }
 
     /// A group can write to the file or the folder that holds it: the confirmation says so
@@ -129,23 +143,25 @@ pub async fn examine(process: &dyn Process, location: ProgramLocation) -> Result
 /// import never sets it (CON-125).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfirmedLocation {
-    /// The location whose full path the user confirmed; it is started by this path.
+    /// The location whose full path the user confirmed, and which every message names.
     pub location: ProgramLocation,
-    /// The real path it resolved to when it was confirmed.
+    /// The real path it resolved to when it was confirmed. `gcloud` is started by this path,
+    /// in the folder that holds it, and only while the location still resolves to it.
     pub real_path: ProgramLocation,
     /// The file as it was when it was confirmed. A file that no longer matches is not started.
     pub fingerprint: Fingerprint,
 }
 
-/// Runs `args` at `location` within the limits of SEC-061 and SEC-119.
+/// Runs `args` at `real_path`, a real path judged by SEC-126, within the limits of SEC-061 and
+/// SEC-119.
 async fn run(
     process: &dyn Process,
-    location: &ProgramLocation,
+    real_path: &ProgramLocation,
     args: &'static [&'static str],
 ) -> Result<firecraft_ports::ProcessOutput, Error> {
     process
         .run(Run {
-            location: location.clone(),
+            location: real_path.clone(),
             args,
             output_limit: MAX_OUTPUT_BYTES,
             time_limit: TIME_LIMIT,
@@ -175,7 +191,9 @@ pub async fn confirm(
     if now != *examined {
         return Err(Error::new(Category::Conflict, LOCATION_CHANGED));
     }
-    let output = match run(process, &examined.location, VERSION_ARGS).await {
+    // What was judged is what is started: the real path, not the location, so that a link
+    // swapped after the check changes nothing that is started (SEC-126).
+    let output = match run(process, &now.facts.real_path, VERSION_ARGS).await {
         Ok(output) => output,
         Err(error) if error.code() == codes::CANCELLED => return Err(error),
         Err(_) => return Err(Error::new(Category::InvalidInput, NOT_GOOGLE_CLOUD_CLI)),
@@ -283,13 +301,15 @@ pub async fn print_token(
         }
         Err(_) => return Err(PrintFailure::LocationChanged),
     };
+    let judged = facts.real_path.clone();
     let unchanged = facts.real_path == confirmed.real_path
         && facts.fingerprint == confirmed.fingerprint
         && judge(&confirmed.location, facts).is_ok();
     if !unchanged {
         return Err(PrintFailure::LocationChanged);
     }
-    let output = match run(process, &confirmed.location, PRINT_TOKEN_ARGS).await {
+    // The real path judged in this call is started, never the location (SEC-126).
+    let output = match run(process, &judged, PRINT_TOKEN_ARGS).await {
         Ok(output) => output,
         Err(error) if error.code() == codes::CANCELLED => return Err(PrintFailure::Cancelled),
         Err(error) if error.code() == codes::NOT_FOUND => {

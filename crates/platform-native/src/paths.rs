@@ -24,8 +24,11 @@
 //!   a second name (a hard link) is refused on Unix as well.
 //!
 //! A link swapped into a *directory*'s place in the instant between its check and its use is
-//! still followed; that needs someone able to write into the user's own application data
-//! directory, who could change FireCraft's files anyway.
+//! still followed. On macOS and Linux the same holds for a *file*: it is opened without
+//! `O_NOFOLLOW`, and with creation allowed, so a dangling link swapped in after the first check
+//! makes FireCraft create the link's target (mode `0600`) before the comparison refuses it. Both
+//! need someone able to write into the user's own application data directory, who could change
+//! FireCraft's files anyway.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

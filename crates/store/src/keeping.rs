@@ -11,7 +11,8 @@
 //!   no code path of this configuration can write a credential record: the store itself refuses
 //!   to, with `store.family.unknown`.
 //!
-//! A connection is saved with a new credential in one batch, and removing the last connection
+//! A connection is saved with a new credential in one batch, which also deletes a credential the
+//! connection named before and that nothing uses any more; removing the last connection
 //! that uses a credential deletes the credential in the same batch (CON-054, SEC-007), except a
 //! Google sign-in, which stays until the account is signed out (CON-132), and an OAuth client,
 //! which stays until the user removes it.
@@ -23,7 +24,7 @@ use firecraft_model::{Category, Error, error_code};
 
 use crate::family::{CONNECTIONS, CREDENTIALS, FamilySpec, M1_FAMILIES, SETTINGS};
 use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
-use crate::store::{Change, Found, Store};
+use crate::store::{Change, Found, Store, Witness};
 
 /// Where credentials are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +58,19 @@ pub const CREDENTIAL_MISMATCH: firecraft_model::ErrorCode =
 /// No connection has the ID.
 pub const NO_SUCH_CONNECTION: firecraft_model::ErrorCode =
     error_code!("store.keeping.no_such_connection");
+
+/// A credential can be replaced on condition only where it is stored: the session holds its
+/// credentials in memory, and no source of the session renews one (CON-135 is desktop only).
+pub const REPLACE_NEEDS_VAULT: firecraft_model::ErrorCode =
+    error_code!("store.keeping.replace_needs_vault");
+
+/// A credential as it was read, with what the store held for it ([`Keeper::credential_as_read`]).
+#[derive(Debug)]
+pub struct ReadCredential {
+    /// The record: a copy whose secrets erase themselves.
+    pub record: CredentialRecord,
+    witness: Witness,
+}
 
 /// What removing a connection did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,6 +132,10 @@ impl Keeper {
     /// in one batch; in the session only the connection is written, and the credential is held
     /// in memory.
     ///
+    /// When the stored connection named another credential that this save leaves without a use
+    /// and that goes with its last connection (a service account key), that credential is deleted
+    /// in the same batch, or dropped from the session's memory (SEC-007, CON-054, CON-101).
+    ///
     /// # Errors
     ///
     /// [`CREDENTIAL_MISMATCH`] when the connection does not name the credential given, or names
@@ -135,23 +153,82 @@ impl Keeper {
             (Some(named), None) if self.credential(store, named).await?.is_some() => {}
             _ => return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH)),
         }
+        let replaced = self
+            .replaced(store, id, connection.credential.as_ref())
+            .await?;
         let put_connection = vec![Change::Put(id.record_key(), connection)];
-        match (self.home, credential) {
-            (_, None) => store.write::<Connections>(put_connection).await,
-            (CredentialHome::Vault, Some((credential_id, record))) => {
-                store
-                    .write_pair::<Connections, Credentials>(
-                        put_connection,
-                        vec![Change::Put(credential_id.record_key(), record)],
-                    )
-                    .await
+        match self.home {
+            CredentialHome::Vault => {
+                let mut credentials = Vec::new();
+                if let Some((credential_id, record)) = credential {
+                    credentials.push(Change::Put(credential_id.record_key(), record));
+                }
+                if let Some(old) = &replaced {
+                    credentials.push(Change::Delete(old.record_key()));
+                }
+                if credentials.is_empty() {
+                    store.write::<Connections>(put_connection).await
+                } else {
+                    store
+                        .write_pair::<Connections, Credentials>(put_connection, credentials)
+                        .await
+                }
             }
-            (CredentialHome::Session, Some((credential_id, record))) => {
+            CredentialHome::Session => {
                 store.write::<Connections>(put_connection).await?;
-                self.session().insert(credential_id, record);
+                let mut session = self.session();
+                if let Some(old) = &replaced {
+                    session.remove(old);
+                }
+                if let Some((credential_id, record)) = credential {
+                    session.insert(credential_id, record);
+                }
                 Ok(())
             }
         }
+    }
+
+    /// The credential that saving connection `id` naming `named` leaves without a use, and that
+    /// goes with its last connection: the one the stored connection names, when the record being
+    /// saved names another (or none), it is a service account key, and no other connection names
+    /// it (SEC-007, CON-054). A new connection replaces nothing, and a Google sign-in is kept until
+    /// it is signed out (CON-132).
+    ///
+    /// A stored connection that cannot be read gives `None`: the write that follows is refused
+    /// for that record (LOC-015), so nothing is written. A failure to read fails the save before
+    /// anything is written.
+    async fn replaced(
+        &self,
+        store: &Store,
+        id: &RecordId,
+        named: Option<&RecordId>,
+    ) -> Result<Option<RecordId>, Error> {
+        let Some(old) = self
+            .connection(store, id)
+            .await?
+            .and_then(|stored| stored.credential)
+        else {
+            return Ok(None);
+        };
+        if named == Some(&old) {
+            return Ok(None);
+        }
+        let users = store
+            .list::<Connections>()
+            .await?
+            .records
+            .iter()
+            .filter(|listed| listed.record.credential.as_ref() == Some(&old))
+            .count();
+        // The stored connection being saved is one of them.
+        if users > 1 {
+            return Ok(None);
+        }
+        let goes = self
+            .credential(store, &old)
+            .await?
+            .is_some_and(|credential| credential.goes_with_its_last_connection());
+        Ok(goes.then_some(old))
     }
 
     /// The connection `id`, if it is stored and readable.
@@ -186,6 +263,54 @@ impl Keeper {
                 Found::Present(record) => Ok(Some(record)),
                 Found::Missing | Found::Unreadable(_) => Ok(None),
             },
+        }
+    }
+
+    /// The credential `id` as it is kept now, with what the store held for it, for
+    /// [`Keeper::replace_credential`]: what a source reads before it renews, such as a Google
+    /// sign-in's refresh token (CON-135).
+    ///
+    /// # Errors
+    ///
+    /// [`REPLACE_NEEDS_VAULT`] in the session; otherwise the store's error.
+    pub async fn credential_as_read(
+        &self,
+        store: &Store,
+        id: &RecordId,
+    ) -> Result<Option<ReadCredential>, Error> {
+        self.vault_only()?;
+        Ok(store
+            .get_witnessed::<Credentials>(&id.record_key())
+            .await?
+            .map(|(record, witness)| ReadCredential { record, witness }))
+    }
+
+    /// Rewrites the credential record `id` with `record`, only if it is still the record `read`
+    /// saw: one batch of the store whose precondition is that record, with nothing else in it
+    /// (CON-135, CON-054, SEC-007). A credential removed meanwhile (the connection removed, the
+    /// account signed out) is not written back, and one replaced meanwhile is not overwritten.
+    ///
+    /// # Errors
+    ///
+    /// `store.record.changed` when the record is no longer the one read, and nothing was
+    /// written; [`REPLACE_NEEDS_VAULT`] in the session; otherwise the store's error.
+    pub async fn replace_credential(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+        read: &ReadCredential,
+        record: CredentialRecord,
+    ) -> Result<(), Error> {
+        self.vault_only()?;
+        store
+            .put_if_unchanged::<Credentials>(id.record_key(), &read.witness, record)
+            .await
+    }
+
+    fn vault_only(&self) -> Result<(), Error> {
+        match self.home {
+            CredentialHome::Vault => Ok(()),
+            CredentialHome::Session => Err(Error::new(Category::Internal, REPLACE_NEEDS_VAULT)),
         }
     }
 

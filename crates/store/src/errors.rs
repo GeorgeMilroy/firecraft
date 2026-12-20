@@ -52,6 +52,12 @@ pub const STORE_LOST: ErrorCode = error_code!("store.epoch.lost");
 pub const TAKEOVER_FAILED: ErrorCode = error_code!("store.epoch.takeover_failed");
 /// [`crate::Store::write_pair`] was given one family twice.
 pub const SAME_FAMILY: ErrorCode = error_code!("store.write.same_family");
+/// The record a conditional write replaces is no longer the one read before: it was changed or
+/// removed meanwhile, and nothing was written.
+pub const RECORD_CHANGED: ErrorCode = error_code!("store.record.changed");
+/// A conditional write was asked of a store fenced by its epoch, where the batch's one
+/// precondition already guards against another tab (ARC-045).
+pub const CONDITION_UNFENCED: ErrorCode = error_code!("store.write.condition_unfenced");
 /// A count or generation number cannot grow any further.
 pub const EXHAUSTED: ErrorCode = error_code!("store.count.exhausted");
 /// An adapter returned something its port does not allow, such as a sealed value of the wrong

@@ -98,7 +98,8 @@ impl Default for ProcessState {
 
 /// A [`Process`] over a made-up file system: it answers the search from the inputs and files it
 /// was given, returns scripted output, and records every location it was asked about and every
-/// run. Like a real adapter it refuses a run that [`check_run`] refuses, and a stream above the
+/// run. A file put at a location whose facts name another real path stands for a link: it can be
+/// started by either path, and [`FakeProcess::runs`] shows which one was. Like a real adapter it refuses a run that [`check_run`] refuses, and a stream above the
 /// run's limit is an error, not output.
 #[derive(Clone, Default)]
 pub struct FakeProcess {
@@ -224,11 +225,12 @@ impl Process for FakeProcess {
                 let mut state = lock(&self.state);
                 let system = state.inputs.system;
                 check_run(system, &run).and_then(|()| {
-                    if !state
-                        .files
-                        .iter()
-                        .any(|(path, _)| path == run.location.as_str())
-                    {
+                    // A file is reached by its location or by the real path it resolves to, as a
+                    // link is followed.
+                    if !state.files.iter().any(|(path, facts)| {
+                        path == run.location.as_str()
+                            || facts.real_path.as_str() == run.location.as_str()
+                    }) {
                         return Err(Error::new(Category::NotFound, codes::NOT_FOUND));
                     }
                     let position = state.script.iter().position(|(args, _)| *args == run.args);

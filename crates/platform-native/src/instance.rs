@@ -14,10 +14,10 @@
 use std::fs::{File, TryLockError};
 use std::path::PathBuf;
 
-use firecraft_model::{Category, Error, ErrorCode, error_code};
+use firecraft_model::{Category, Error, ErrorCode, error_code, text};
 use firecraft_ports::{BoxFuture, InstanceGuard, InstanceLock, Logger};
 
-use crate::kv::{location_error, prepare_directory};
+use crate::kv::{location_error, log_narrowed, prepare_directory};
 use crate::paths::{self, Access};
 
 /// The lock file in the store directory.
@@ -43,8 +43,8 @@ pub struct FileInstanceLock {
 
 impl FileInstanceLock {
     /// The lock of the store in `dir`. Nothing is created until [`InstanceLock::try_acquire`];
-    /// then the directory is created as the store creates it, and a mode it had to narrow is
-    /// logged through `logger` (LOC-007).
+    /// then the directory and the lock file are created as the store creates its own, and a mode
+    /// narrowed on either is logged through `logger` (LOC-007).
     #[must_use]
     pub const fn new(dir: PathBuf, logger: Logger) -> Self {
         Self { dir, logger }
@@ -52,8 +52,10 @@ impl FileInstanceLock {
 
     fn acquire(&self) -> Result<Option<Box<dyn InstanceGuard>>, Error> {
         prepare_directory(&self.dir, &self.logger)?;
-        let (file, _) = paths::open_private_file(&self.dir.join(LOCK_FILE), Access::ReadWrite)
-            .map_err(|error| location_error(&error))?;
+        let (file, narrowed) =
+            paths::open_private_file(&self.dir.join(LOCK_FILE), Access::ReadWrite)
+                .map_err(|error| location_error(&error))?;
+        log_narrowed(&self.logger, narrowed, text!("lock file"));
         match file.try_lock() {
             Ok(()) => Ok(Some(Box::new(FileGuard(file)))),
             Err(TryLockError::WouldBlock) => Ok(None),

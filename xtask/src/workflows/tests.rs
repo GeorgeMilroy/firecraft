@@ -820,7 +820,7 @@ fn the_shared_checks_run_the_local_checks_on_three_systems() {
 #[test]
 fn every_test_runs_inside_xtask_and_every_report_of_the_gate_is_uploaded() {
     covers!("QA-030", "QA-093");
-    // H2 of the review of the apps: a test step after the gate is never seen by the trace.
+    // A test step after the gate is never seen by the trace.
     let step_after = edit(
         CHECKS,
         "      - if: always()",
@@ -828,17 +828,7 @@ fn every_test_runs_inside_xtask_and_every_report_of_the_gate_is_uploaded() {
     );
     assert_found(
         &workflow("checks.yml", &step_after),
-        "the job `ci` runs `cargo nextest` outside `cargo xtask`",
-        "QA-030",
-    );
-    let cargo_test = edit(
-        CHECKS,
-        "run: cargo xtask ci --strict",
-        "run: |\n          cargo xtask ci --strict\n          cargo test --workspace",
-    );
-    assert_found(
-        &workflow("checks.yml", &cargo_test),
-        "runs `cargo test` outside `cargo xtask`",
+        "this script is not one of CHECKS_SCRIPTS",
         "QA-030",
     );
     for report in [
@@ -861,13 +851,244 @@ fn every_test_runs_inside_xtask_and_every_report_of_the_gate_is_uploaded() {
         "must be uploaded with `if: always()`",
         "QA-030",
     );
-    // `cargo xtask wasm smoke` runs nextest inside xtask, and is allowed.
+    // `cargo xtask wasm smoke` runs nextest inside xtask, and is allowed, in a step of its own.
     let smoke = edit(
         CHECKS,
-        "run: cargo xtask ci --strict",
-        "run: |\n          cargo xtask ci --strict\n          cargo xtask wasm smoke --browser firefox",
+        "      - if: always()",
+        "      - shell: bash\n        run: xvfb-run -a cargo xtask wasm smoke --browser firefox\n      - if: always()",
     );
     assert_eq!(workflow("checks.yml", &smoke), Vec::<String>::new());
+}
+
+/// `CHECKS` with the gate step's script replaced by `script` (a block scalar when it has more
+/// than one line).
+fn gate_script(script: &str) -> String {
+    let run = if script.contains('\n') {
+        let indented: Vec<String> = script
+            .lines()
+            .map(|line| format!("          {line}"))
+            .collect();
+        format!("run: |\n{}", indented.join("\n"))
+    } else {
+        format!("run: {script}")
+    };
+    edit(CHECKS, "run: cargo xtask ci --strict", &run)
+}
+
+#[test]
+fn the_gate_step_cannot_be_neutralised() {
+    covers!("QA-093", "QA-030");
+    // Each of these discarded the gate's exit status, skipped it or
+    // uploaded nothing it wrote, and passed.
+    for script in [
+        "cargo xtask ci --strict || true",
+        "cargo xtask ci --strict --fail-fast; exit 0",
+        "cargo xtask ci --strict & wait",
+        "cargo xtask ci --strict\nexit 0",
+        "true\ncargo xtask ci --strict",
+    ] {
+        let found = workflow("checks.yml", &gate_script(script));
+        assert_found(&found, "no job runs `cargo xtask ci --strict`", "QA-093");
+    }
+    let skipped = edit(
+        CHECKS,
+        "      - shell: bash\n        run: cargo xtask ci --strict",
+        "      - shell: bash\n        if: false\n        run: cargo xtask ci --strict",
+    );
+    assert_found(
+        &workflow("checks.yml", &skipped),
+        "the step that runs `cargo xtask ci --strict` has an `if:`",
+        "QA-093",
+    );
+    let job_skipped = edit(
+        CHECKS,
+        "    timeout-minutes: 60\n",
+        "    timeout-minutes: 60\n    if: false\n",
+    );
+    assert_found(
+        &workflow("checks.yml", &job_skipped),
+        "the job that runs `cargo xtask ci --strict` has an `if:`",
+        "QA-093",
+    );
+    // The upload moved before the gate holds none of its reports.
+    let gate = "      - shell: bash\n        run: cargo xtask ci --strict\n";
+    let upload_first = format!("{}{gate}", edit(CHECKS, gate, ""));
+    let found = workflow("checks.yml", &upload_first);
+    assert_found(
+        &found,
+        "uploaded before `cargo xtask ci --strict` runs",
+        "QA-030",
+    );
+    // An exclusion cancels a listed report.
+    let excluded = edit(
+        CHECKS,
+        "            target/trace/\n",
+        "            target/trace/\n            !target/nextest/**\n",
+    );
+    assert_found(
+        &workflow("checks.yml", &excluded),
+        "has a `!` exclusion",
+        "QA-030",
+    );
+    // No upload at all.
+    let (no_upload, _) = CHECKS.split_once("      - if: always()").unwrap();
+    assert_found(
+        &workflow("checks.yml", no_upload),
+        "uploads no report",
+        "QA-030",
+    );
+}
+
+#[test]
+fn every_script_of_the_checks_is_on_the_allow_list() {
+    covers!("QA-030", "QA-093");
+    // A deny-list let each of these run tests outside xtask.
+    for script in [
+        "cargo  nextest run",
+        "cargo +stable test",
+        "RUST_LOG=1 cargo test",
+        "cd x && cargo test",
+        "bash -c 'cargo test'",
+        "cargo t",
+        "cargo\ttest",
+        "cargo \\\n  test",
+        "cargo-nextest nextest run",
+        "./scripts/t.sh",
+        "cargo xtask e2e",
+        "cargo xtask ci",
+        "cargo xtask wasm smoke --browser firefox",
+        "xvfb-run -a cargo xtask wasm smoke --browser firefox -- --retries 3",
+    ] {
+        let text = edit(
+            CHECKS,
+            "      - if: always()",
+            &format!(
+                "      - shell: bash\n        run: |\n          {}\n      - if: always()",
+                script.replace('\n', "\n          ")
+            ),
+        );
+        assert_found(
+            &workflow("checks.yml", &text),
+            "this script is not one of CHECKS_SCRIPTS",
+            "QA-030",
+        );
+    }
+    // A folded script joins its lines into one, which is not on the list either.
+    let folded = edit(
+        CHECKS,
+        "      - if: always()",
+        "      - shell: bash\n        run: >\n          rustup toolchain install\n          rustc --version\n          cargo --version\n      - if: always()",
+    );
+    assert_found(
+        &workflow("checks.yml", &folded),
+        "this script is not one of CHECKS_SCRIPTS",
+        "QA-030",
+    );
+    // Every script on the list passes, in a step of its own.
+    for script in super::CHECKS_SCRIPTS {
+        let text = edit(
+            CHECKS,
+            "      - if: always()",
+            &format!(
+                "      - shell: bash\n        run: |\n          {}\n      - if: always()",
+                script.replace('\n', "\n          ")
+            ),
+        );
+        assert_eq!(
+            workflow("checks.yml", &text),
+            Vec::<String>::new(),
+            "{script}"
+        );
+    }
+    // Another shell, a default shell or directory, or a working directory, could change what a
+    // listed script runs.
+    let pwsh = edit(CHECKS, "      - shell: bash\n", "      - shell: pwsh\n");
+    assert_found(&workflow("checks.yml", &pwsh), "`shell: bash`", "QA-030");
+    let no_shell = edit(CHECKS, "      - shell: bash\n        run", "      - run");
+    assert_found(
+        &workflow("checks.yml", &no_shell),
+        "`shell: bash`",
+        "QA-030",
+    );
+    let defaults = edit(
+        CHECKS,
+        "permissions: {}\n",
+        "permissions: {}\ndefaults:\n  run:\n    shell: pwsh\n",
+    );
+    assert_found(
+        &workflow("checks.yml", &defaults),
+        "`defaults` is refused",
+        "QA-030",
+    );
+    let moved = edit(
+        CHECKS,
+        "      - shell: bash\n",
+        "      - shell: bash\n        working-directory: other\n",
+    );
+    assert_found(
+        &workflow("checks.yml", &moved),
+        "`working-directory` is refused",
+        "QA-030",
+    );
+    // A variable can turn a listed command into another one.
+    // (where, and the indentation of a key there)
+    for (at, indent) in [
+        ("    timeout-minutes: 60\n", "    "),
+        ("      - shell: bash\n", "        "),
+        ("permissions: {}\n", ""),
+    ] {
+        let text = edit(
+            CHECKS,
+            at,
+            &format!("{at}{indent}env:\n{indent}  CARGO_ALIAS_XTASK: test\n"),
+        );
+        assert_found(
+            &workflow("checks.yml", &text),
+            "the variable `CARGO_ALIAS_XTASK` is not one of CHECKS_ENV",
+            "QA-030",
+        );
+    }
+    let allowed = edit(
+        CHECKS,
+        "    timeout-minutes: 60\n",
+        "    timeout-minutes: 60\n    env:\n      RUST_BACKTRACE: \"1\"\n",
+    );
+    assert_eq!(workflow("checks.yml", &allowed), Vec::<String>::new());
+}
+
+#[test]
+fn an_action_starts_cargo_only_on_a_line_of_its_list() {
+    covers!("QA-030", "SEC-081");
+    let shown = "        for tool in $TOOLS; do\n          case \"$tool\" in\n            nextest) cargo nextest --version ;;\n            deny) cargo deny --version ;;\n          esac\n        done\n";
+    let script_end = "          tar -xzf \"$tool.tar.gz\"\n        done\n";
+    let listed = edit(ACTION, script_end, &format!("{script_end}{shown}"));
+    assert_eq!(action(&listed), Vec::<String>::new());
+    for line in [
+        "cargo nextest run --workspace",
+        "\"$HOME/.cargo/bin/cargo\" test",
+        "cargo.exe test",
+        "\"$bin/cargo-nextest\" nextest run",
+        "x=1; cargo t",
+        "(cargo test)",
+        "c\"ar\"go test",
+        "cargo \\",
+    ] {
+        let text = edit(ACTION, script_end, &format!("{script_end}        {line}\n"));
+        assert_found(
+            &action(&text),
+            "a composite action starts cargo here",
+            "QA-030",
+        );
+    }
+    // The listed lines belong to their own action only, and a comment starts nothing.
+    let elsewhere = edit(
+        EMULATORS,
+        "        version=15.26.0\n",
+        "        version=15.26.0\n        nextest) cargo nextest --version ;;\n        # cargo test is not run here\n",
+    );
+    let found = action_at(EMULATORS_PATH, &elsewhere);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_found(&found, "a composite action starts cargo here", "QA-030");
 }
 
 #[test]
@@ -1093,7 +1314,11 @@ fn the_action_and_the_harness_pin_the_same_cli_version() {
 #[test]
 fn no_nextest_profile_retries() {
     covers!("QA-070");
-    let good = "[profile.ci]\nfail-fast = false\nretries = 0\n\n[profile.ci.junit]\npath = \"junit.xml\"\n";
+    let good = format!(
+        "[profile.ci]\nfail-fast = false\nretries = 0\ndefault-filter = \"{CI_FILTER}\"\n\n\
+         [profile.ci.junit]\npath = \"junit.xml\"\n"
+    );
+    let good = good.as_str();
     assert_eq!(check_nextest("nextest.toml", good), Vec::new());
     let retried = good.replace("retries = 0", "retries = 2");
     let found = check_nextest("nextest.toml", &retried);
@@ -1109,7 +1334,7 @@ fn no_nextest_profile_retries() {
     assert!(
         found[0]
             .to_string()
-            .starts_with("nextest.toml:7: the profile `web` does not state")
+            .starts_with("nextest.toml:8: the profile `web` does not state")
     );
     let table = good.replace(
         "retries = 0",
@@ -1118,6 +1343,43 @@ fn no_nextest_profile_retries() {
     assert_eq!(check_nextest("nextest.toml", &table).len(), 1);
     let overridden = format!("{good}[[profile.ci.overrides]]\nfilter = \"all()\"\nretries = 1\n");
     assert_eq!(check_nextest("nextest.toml", &overridden).len(), 1);
+}
+
+/// The `ci` profile's filter, restated: every binary but the emulator tests, the web smoke tests
+/// and the desktop self-test.
+const CI_FILTER: &str = "not ((package(firecraft-testkit) & binary(emulators)) | \
+                         (package(firecraft-testkit) & binary(web)) | \
+                         (package(firecraft) & binary(self_test)))";
+
+#[test]
+fn the_ci_profile_leaves_out_exactly_the_binaries_whose_tests_must_be_ignored() {
+    covers!("QA-030");
+    assert_eq!(crate::trace::ci_default_filter(), CI_FILTER);
+    let good = format!("[profile.ci]\nretries = 0\ndefault-filter = \"{CI_FILTER}\"\n");
+    assert_eq!(check_nextest("nextest.toml", &good), Vec::new());
+    // A filter that leaves out one binary more, or one fewer, or none at all.
+    for filter in [
+        CI_FILTER.replace(
+            "binary(web))",
+            "binary(web)) | (package(firecraft) & binary(gui))",
+        ),
+        CI_FILTER.replace(" | (package(firecraft) & binary(self_test))", ""),
+        String::from("all()"),
+    ] {
+        let text = format!("[profile.ci]\nretries = 0\ndefault-filter = \"{filter}\"\n");
+        let found: Vec<String> = check_nextest("nextest.toml", &text)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found.len(), 1, "{filter}: {found:?}");
+        assert!(
+            found[0].starts_with("nextest.toml:1: the `ci` profile must have `default-filter")
+                && found[0].ends_with("[QA-030]"),
+            "{found:?}"
+        );
+    }
+    let unfiltered = "[profile.ci]\nretries = 0\n";
+    assert_eq!(check_nextest("nextest.toml", unfiltered).len(), 1);
 }
 
 // The tricks of YAML.

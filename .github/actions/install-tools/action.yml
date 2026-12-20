@@ -40,7 +40,8 @@ runs:
         # Refuses an archive with a member that would land outside the directory it is unpacked
         # into: an absolute path (`/x`, `\x`, `C:x`) or a `..` component, with either separator.
         # The hash already ties each archive to the one reviewed; this keeps a mistake in that
-        # review from writing anywhere else on the runner. The member names come on stdin.
+        # review from writing anywhere else on the runner. The member names come on stdin, and
+        # their number is left in `named` for check_types.
         check_members() {
           local member normal count=0
           while IFS= read -r member; do
@@ -60,6 +61,32 @@ runs:
           done
           if [ "$count" -eq 0 ]; then
             echo "::error::The archive of $1 lists no member."
+            exit 1
+          fi
+          named=$count
+        }
+        # Refuses an archive with a member that is not a plain file or a directory: a symbolic or
+        # hard link's target is not checked by name and could be any file of the runner, and a
+        # device or a pipe has no place in a tool's release. The verbose listing comes on stdin,
+        # one member per line in the form of `ls -l`, whose first character is the member's type,
+        # as GNU tar, bsdtar (macOS, Windows' tar.exe) and zipinfo (`unzip -Z`) all print it.
+        # zipinfo's header and totals lines are passed over. Every member named must be classified
+        # here, so that a line this function did not read cannot hide one.
+        check_types() {
+          local line count=0
+          while IFS= read -r line; do
+            case "$line" in
+              '' | 'Archive:  '* | 'Zip file size: '* | [0-9]*' file'*', '*'bytes uncompressed'*)
+                continue ;;
+              -* | d*)
+                count=$((count + 1)) ;;
+              *)
+                echo "::error::The archive of $1 holds a member that is not a plain file or a directory (a link, a device or a pipe); it is not unpacked."
+                exit 1 ;;
+            esac
+          done
+          if [ "$count" -ne "$named" ]; then
+            echo "::error::The archive of $1 lists $named member(s) by name but $count by type; it is not unpacked."
             exit 1
           fi
         }
@@ -137,24 +164,31 @@ runs:
             exit 1
           fi
           mkdir -p "unpacked-$tool"
-          # The member names are listed and checked first, with the same program that unpacks.
-          # They are read into a variable rather than piped, so that a refusal ends the script.
+          # The member names and types are listed and checked first, with the same program that
+          # unpacks. They are read into a variable rather than piped, so that a refusal ends the
+          # script.
           case "$archive" in
             *.zip)
               if command -v unzip > /dev/null; then
                 members="$(unzip -Z1 "$archive")"
                 check_members "$tool" <<< "$members"
+                types="$(unzip -Z "$archive")"
+                check_types "$tool" <<< "$types"
                 unzip -q "$archive" -d "unpacked-$tool"
               else
                 # Windows' own tar reads zip archives; the one that comes with Git does not.
                 windows_tar="${SYSTEMROOT:-C:/Windows}/System32/tar.exe"
                 members="$("$windows_tar" -tf "$archive")"
                 check_members "$tool" <<< "$members"
+                types="$("$windows_tar" -tvf "$archive")"
+                check_types "$tool" <<< "$types"
                 "$windows_tar" -xf "$archive" -C "unpacked-$tool"
               fi ;;
             *)
               members="$(tar -tzf "$archive")"
               check_members "$tool" <<< "$members"
+              types="$(tar -tvzf "$archive")"
+              check_types "$tool" <<< "$types"
               tar -xzf "$archive" -C "unpacked-$tool" ;;
           esac
           case "$tool" in
@@ -170,20 +204,22 @@ runs:
             # elsewhere through a script that runs the program in its place, so that the library
             # is still found relative to the program's real directory.
             binaryen="$RUNNER_TEMP/cargo-tools/binaryen"
-            if [ ! -d "unpacked-$tool/binaryen-version_131/bin" ]; then
+            if [ ! -d "unpacked-$tool/binaryen-version_131/bin" ] || [ -L "unpacked-$tool/binaryen-version_131" ] || [ -L "unpacked-$tool/binaryen-version_131/bin" ]; then
               echo "::error::The archive of Binaryen does not hold binaryen-version_131/bin."
               exit 1
             fi
             mv "unpacked-$tool/binaryen-version_131" "$binaryen"
             if [ "$RUNNER_OS" = Windows ]; then
-              if [ ! -f "$binaryen/bin/wasm-opt.exe" ]; then
+              # A link would put whatever it points to on PATH as wasm-opt.
+              if [ ! -f "$binaryen/bin/wasm-opt.exe" ] || [ -L "$binaryen/bin/wasm-opt.exe" ]; then
                 echo "::error::The archive of Binaryen does not hold bin/wasm-opt.exe."
                 exit 1
               fi
               cp "$binaryen/bin/wasm-opt.exe" "$bin/"
               find "$binaryen/bin" -maxdepth 1 -type f -name '*.dll' -exec cp {} "$bin/" \;
             else
-              if [ ! -f "$binaryen/bin/wasm-opt" ]; then
+              # A link would put whatever it points to on PATH as wasm-opt.
+              if [ ! -f "$binaryen/bin/wasm-opt" ] || [ -L "$binaryen/bin/wasm-opt" ]; then
                 echo "::error::The archive of Binaryen does not hold bin/wasm-opt."
                 exit 1
               fi
@@ -216,8 +252,11 @@ runs:
         trap 'echo "::error title=install-tools failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
         set -f
         for tool in $TOOLS; do
+          # Each cargo line is written out, as `cargo xtask workflows` allows only those
+          # (ACTION_CARGO_LINES in xtask/src/workflows.rs).
           case "$tool" in
-            nextest | deny) cargo "$tool" --version ;;
+            nextest) cargo nextest --version ;;
+            deny) cargo deny --version ;;
             *) "$tool" --version ;;
           esac
         done

@@ -20,16 +20,23 @@
 //! 8. Every job that runs steps has `timeout-minutes` and runs on a pinned image of
 //!    [`RUNNER_IMAGES`]; `continue-on-error` is refused (QA-070, QA-091).
 //! 9. The workflows contain what the requirements ask for (QA-090, QA-091, QA-093, SEC-080,
-//!    SEC-088, REL-041). In `checks.yml`, no step runs tests with `cargo nextest` or `cargo test`
-//!    outside `cargo xtask`, since their results would never reach the trace matrix, and the job
-//!    that runs `cargo xtask ci --strict` uploads every report it writes and the matrix, whatever
-//!    the outcome (QA-030).
+//!    SEC-088, REL-041). In `checks.yml`, every `run:` script is, line for line, one of
+//!    [`CHECKS_SCRIPTS`] and runs in `bash`, with no `working-directory` or `defaults` that could
+//!    move it, and every environment variable the file sets is one of [`CHECKS_ENV`]: an allow
+//!    list, so that no spelling of a test command can run tests outside `cargo xtask`, where their
+//!    results would never reach the trace matrix. The gate step's script is exactly
+//!    `cargo xtask ci --strict`, alone and with no `if:`, so that nothing discards its exit status
+//!    or skips it; the same job uploads, in a later step with `if: always()`, every report the
+//!    gate writes and the matrix, with no `!` exclusion in the list (QA-030).
 //! 10. A composite action downloads only from the places [`DOWNLOADS`] gives it, over HTTPS even
 //!     after a redirect, at the versions the table expects, with every recorded hash a SHA-256
 //!     that is compared before the file is used; a version that the Rust code also names agrees
-//!     with it ([`VERSION_PINS`]); `sudo` runs only the commands of [`SUDO_COMMANDS`]
-//!     (SEC-081, QA-094).
-//! 11. No nextest profile retries a test (QA-070).
+//!     with it ([`VERSION_PINS`]); `sudo` runs only the commands of [`SUDO_COMMANDS`]; a line that
+//!     starts cargo or cargo-nextest is one of [`ACTION_CARGO_LINES`], so that no action runs
+//!     tests outside `cargo xtask` either (SEC-081, QA-094, QA-030).
+//! 11. No nextest profile retries a test (QA-070), and the `ci` profile leaves out exactly the
+//!     test binaries of [`trace::CI_EXCLUDED_BINARIES`], whose every test the trace requires to be
+//!     `#[ignore]`d, so that the two lists cannot drift apart (QA-030).
 //!
 //! The files are read with [`crate::yaml`], which refuses anchors, aliases, merge keys, tags,
 //! duplicate keys and multi-document files, so that what is checked is what runs.
@@ -293,6 +300,48 @@ pub const SUDO_COMMANDS: &[(&str, &str)] = &[
     ),
 ];
 
+/// The gate: the step of `checks.yml` that runs every required check, exactly as written there.
+pub const GATE_COMMAND: &str = "cargo xtask ci --strict";
+
+/// Every script a `run:` step of `checks.yml` may have, each exactly as written, line for line
+/// (leading and trailing spaces of a line aside). Anything else is refused, whatever it runs, so
+/// that a test can only run inside `cargo xtask`, which writes the reports the trace reads; a new
+/// or changed command is a reviewed change to this list (QA-030, QA-093).
+pub const CHECKS_SCRIPTS: &[&str] = &[
+    "rustup toolchain install\nrustc --version\ncargo --version",
+    "rustup toolchain install",
+    GATE_COMMAND,
+    "cargo xtask wasm",
+    // On the image's virtual display: headless Firefox on Linux offers no WebGL (KC-230).
+    "xvfb-run -a cargo xtask wasm smoke --browser firefox",
+];
+
+/// Every environment variable `checks.yml` may set, at any level. A variable can change what a
+/// command of [`CHECKS_SCRIPTS`] runs (`CARGO_ALIAS_XTASK`, `RUSTC_WRAPPER`, `CARGO_TARGET_DIR`
+/// and many more), so a new one is a reviewed change to this list.
+pub const CHECKS_ENV: &[&str] = &[
+    "CARGO_TERM_COLOR",
+    "CARGO_INCREMENTAL",
+    "RUST_BACKTRACE",
+    "XTASK_SECRETS_SINCE",
+    // Read by the web smoke tests: start the browser with a window, on a display.
+    "FIRECRAFT_WEB_HEADED",
+];
+
+/// The only lines of a composite action's scripts that may start cargo or cargo-nextest:
+/// (action, line, as written once trimmed). The actions install tools and may show their
+/// versions; anything more, such as a test run, belongs in `cargo xtask` (QA-030).
+pub const ACTION_CARGO_LINES: &[(&str, &str)] = &[
+    (
+        ".github/actions/install-tools/action.yml",
+        "nextest) cargo nextest --version ;;",
+    ),
+    (
+        ".github/actions/install-tools/action.yml",
+        "deny) cargo deny --version ;;",
+    ),
+];
+
 /// The shared checks workflow, as the others call it.
 const CHECKS_WORKFLOW: &str = "./.github/workflows/checks.yml";
 /// The jobs of `release.yml` that a job in the `release` environment must wait for (REL-041).
@@ -544,6 +593,7 @@ pub fn check_action(display: &str, text: &str) -> Vec<Finding> {
     }
     walk(&mut context, &root, &mut Vec::new());
     check_downloads(&mut context, &scripts);
+    check_action_cargo(&mut context, &scripts);
     context.findings
 }
 
@@ -1382,19 +1432,31 @@ fn steps(job: &Node) -> &[Node] {
     job.get("steps").map(Node::items).unwrap_or_default()
 }
 
-/// Whether a job has a step whose script has a line that is `command`, alone or with arguments.
+/// Whether a job has a step whose whole script is `command`: one line, with nothing before or
+/// after it, so that nothing in the script (`|| true`, `; exit 0`, a later line) can discard the
+/// command's exit status.
 pub fn runs_command(job: &Node, command: &str) -> bool {
-    steps(job).iter().any(|step| {
-        step.get("run").and_then(Node::text).is_some_and(|script| {
-            script.lines().any(|line| {
-                let line = line.trim();
-                line == command
-                    || line
-                        .strip_prefix(command)
-                        .is_some_and(|rest| rest.starts_with(' '))
-            })
-        })
+    command_step(job, command).is_some()
+}
+
+/// The first step of a job whose whole script is `command` (see [`runs_command`]), with its
+/// position among the job's steps.
+fn command_step<'a>(job: &'a Node, command: &str) -> Option<(usize, &'a Node)> {
+    steps(job).iter().enumerate().find(|(_, step)| {
+        step.get("run")
+            .and_then(Node::text)
+            .is_some_and(|script| script.trim() == command)
     })
+}
+
+/// Whether a script is, line for line, `allowed`. Spaces at either end of a line do not count;
+/// everything else does, blank lines included.
+fn script_is(script: &str, allowed: &str) -> bool {
+    let script = script.strip_suffix('\n').unwrap_or(script);
+    script
+        .lines()
+        .map(str::trim)
+        .eq(allowed.lines().map(str::trim))
 }
 
 /// Whether a job has a step that uses the action `prefix` (`owner/repository[/path]@`).
@@ -1410,19 +1472,20 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
     let jobs_line = root.key("jobs").map_or(1, |key| key.line);
     match context.name {
         "checks.yml" => {
+            check_checks_scripts(context, root);
             let job = jobs(root)
                 .iter()
-                .find(|(_, job)| runs_command(job, "cargo xtask ci --strict"));
+                .find(|(_, job)| runs_command(job, GATE_COMMAND));
             let Some((_, job)) = job else {
                 context.add(
                     jobs_line,
                     "QA-093",
                     "no job runs `cargo xtask ci --strict`, the same checks a contributor runs \
-                     locally",
+                     locally, as the whole script of a step",
                 );
                 return;
             };
-            check_reports(context, root, job);
+            check_reports(context, job);
             let images: Vec<&str> = job
                 .get("strategy")
                 .and_then(|strategy| strategy.get("matrix"))
@@ -1509,32 +1572,149 @@ fn required_uploads() -> Vec<String> {
         .collect()
 }
 
-/// QA-030, in `checks.yml`: every test runs inside `cargo xtask`, which writes the reports the
-/// trace reads, and the job of `cargo xtask ci --strict` (`gate`) uploads them all, even after a
-/// failure.
-fn check_reports(context: &mut Context<'_>, root: &Node, gate: &Node) {
-    for (id, job) in jobs(root) {
-        for command in ["cargo nextest", "cargo test"] {
-            if runs_command(job, command) {
+/// QA-030 and QA-093, in `checks.yml`: every script is one of [`CHECKS_SCRIPTS`], run by `bash`
+/// where it is, and every environment variable is one of [`CHECKS_ENV`]. Tests can then run only
+/// inside `cargo xtask`, which writes the reports the trace reads, however a test command might be
+/// spelled (`cargo  test`, `cargo +stable test`, `X=1 cargo test`, `bash -c '…'`, a script file,
+/// `cargo xtask e2e`).
+fn check_checks_scripts(context: &mut Context<'_>, root: &Node) {
+    for (scope, at) in [("the workflow", root)]
+        .into_iter()
+        .chain(jobs(root).iter().map(|(_, job)| ("a job", job)))
+    {
+        if let Some(key) = at.key("defaults") {
+            context.add(
+                key.line,
+                "QA-030",
+                format!(
+                    "`defaults` is refused for {scope} in checks.yml: a default shell or \
+                     working directory changes what every script of CHECKS_SCRIPTS runs"
+                ),
+            );
+        }
+        check_checks_env(context, at);
+    }
+    for (_, job) in jobs(root) {
+        for step in steps(job) {
+            check_checks_env(context, step);
+            let Some(script) = step.get("run") else {
+                continue;
+            };
+            let Some(text) = script.text() else {
+                // Rule 4 already reports a script that is not text.
+                continue;
+            };
+            if !CHECKS_SCRIPTS
+                .iter()
+                .any(|allowed| script_is(text, allowed))
+            {
                 context.add(
-                    id.line,
+                    script.line,
                     "QA-030",
-                    format!(
-                        "the job `{}` runs `{command}` outside `cargo xtask`, so the trace matrix \
-                         never sees its results; make it a row of `cargo xtask ci`",
-                        printable(&id.text)
-                    ),
+                    "this script is not one of CHECKS_SCRIPTS in xtask/src/workflows.rs: every \
+                     script of checks.yml is one of them, line for line, so that tests run only \
+                     inside `cargo xtask`, whose reports the trace matrix reads",
+                );
+            }
+            if step.get("shell").and_then(Node::plain) != Some("bash") {
+                context.add(
+                    step.get("shell").map_or(script.line, |shell| shell.line),
+                    "QA-030",
+                    "every script of checks.yml states `shell: bash`, the shell CHECKS_SCRIPTS \
+                     are written for",
+                );
+            }
+            if let Some(key) = step.key("working-directory") {
+                context.add(
+                    key.line,
+                    "QA-030",
+                    "`working-directory` is refused in checks.yml: from another directory a \
+                     script of CHECKS_SCRIPTS could run another `cargo xtask`",
                 );
             }
         }
     }
-    let upload = uses_action(gate, "actions/upload-artifact@");
+}
+
+/// The `env:` of a workflow, job or step of `checks.yml` sets only variables of [`CHECKS_ENV`].
+fn check_checks_env(context: &mut Context<'_>, at: &Node) {
+    let Some(env) = at.get("env") else {
+        return;
+    };
+    if !env.is_mapping() {
+        context.add(
+            env.line,
+            "QA-030",
+            "`env` in checks.yml must be a mapping of the variables of CHECKS_ENV",
+        );
+        return;
+    }
+    for (name, _) in env.entries() {
+        if !CHECKS_ENV.contains(&name.text.as_str()) {
+            context.add(
+                name.line,
+                "QA-030",
+                format!(
+                    "the variable `{}` is not one of CHECKS_ENV in xtask/src/workflows.rs: a \
+                     variable can change what the scripts of checks.yml run",
+                    printable(&name.text)
+                ),
+            );
+        }
+    }
+}
+
+/// QA-030, in `checks.yml`: the job of `cargo xtask ci --strict` (`gate`) runs it in a step that
+/// nothing can skip, and uploads every report it writes and the trace matrix in a later step,
+/// even after a failure.
+fn check_reports(context: &mut Context<'_>, gate: &Node) {
+    if let Some(key) = gate.key("if") {
+        context.add(
+            key.line,
+            "QA-093",
+            "the job that runs `cargo xtask ci --strict` has an `if:` that could skip it",
+        );
+    }
+    let gate_step = command_step(gate, GATE_COMMAND);
+    if let Some(key) = gate_step.and_then(|(_, step)| step.key("if")) {
+        context.add(
+            key.line,
+            "QA-093",
+            "the step that runs `cargo xtask ci --strict` has an `if:` that could skip it",
+        );
+    }
+    let upload = steps(gate).iter().enumerate().find(|(_, step)| {
+        step.get("uses")
+            .and_then(Node::text)
+            .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+    });
+    let Some((upload_at, upload)) = upload else {
+        context.add(
+            gate.line,
+            "QA-030",
+            "the job that runs `cargo xtask ci --strict` uploads no report: add an \
+             `actions/upload-artifact` step after it with every report it writes",
+        );
+        return;
+    };
+    if gate_step.is_some_and(|(gate_at, _)| upload_at < gate_at) {
+        context.add(
+            upload.line,
+            "QA-030",
+            "the reports are uploaded before `cargo xtask ci --strict` runs, so the upload holds \
+             none of this run's reports: move the upload after it",
+        );
+    }
     let listed = upload
-        .and_then(|step| step.get("with"))
+        .get("with")
         .and_then(|with| with.get("path"))
         .and_then(Node::text)
         .unwrap_or_default();
-    let listed: BTreeSet<&str> = listed.lines().map(str::trim).collect();
+    let listed: BTreeSet<&str> = listed
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
     for path in required_uploads() {
         if !listed.contains(path.as_str()) {
             context.add(
@@ -1547,11 +1727,19 @@ fn check_reports(context: &mut Context<'_>, root: &Node, gate: &Node) {
             );
         }
     }
+    if listed.iter().any(|path| path.starts_with('!')) {
+        context.add(
+            upload.line,
+            "QA-030",
+            "the upload of the reports has a `!` exclusion, which could take out a report the \
+             gate wrote: list the files to upload only",
+        );
+    }
     let always = upload
-        .and_then(|step| step.get("if"))
+        .get("if")
         .and_then(Node::text)
         .is_some_and(|condition| matches!(condition, "always()" | "${{ always() }}"));
-    if upload.is_some() && !always {
+    if !always {
         context.add(
             gate.line,
             "QA-030",
@@ -1703,6 +1891,52 @@ fn check_sudo(context: &mut Context<'_>, script: &Node, text: &str) {
                 "SEC-083",
                 "`sudo` is refused here: only a command that SUDO_COMMANDS in \
                  xtask/src/workflows.rs lists for this file, exactly as written, may run as root",
+            );
+        }
+    }
+}
+
+/// The programs whose start in an action's script must be listed in [`ACTION_CARGO_LINES`]:
+/// cargo, which can run tests in many spellings, and nextest's own program.
+const CARGO_PROGRAMS: &[&str] = &["cargo", "cargo-nextest"];
+
+/// Whether a line of shell starts one of [`CARGO_PROGRAMS`] somewhere: a word, split at spaces
+/// and shell punctuation and stripped of quotes, whose last path component is one of them, with
+/// or without `.exe`. A comment line starts nothing.
+fn starts_cargo(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return false;
+    }
+    line.split(|c: char| {
+        c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '`' | '<' | '>')
+    })
+    .map(|word| word.replace(['"', '\''], ""))
+    .any(|word| {
+        let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = name.strip_suffix(".exe").unwrap_or(name);
+        CARGO_PROGRAMS.contains(&name)
+    })
+}
+
+/// Rule 10: an action's script starts cargo or cargo-nextest only on a line that
+/// [`ACTION_CARGO_LINES`] lists for it, exactly as written. A composite action installs tools; a
+/// test it ran would never reach the trace matrix (QA-030).
+fn check_action_cargo(context: &mut Context<'_>, scripts: &[&Node]) {
+    for (number, line) in script_lines(scripts) {
+        if !starts_cargo(line) {
+            continue;
+        }
+        let listed = ACTION_CARGO_LINES
+            .iter()
+            .any(|(file, allowed)| *file == context.display && *allowed == line.trim());
+        if !listed {
+            context.add(
+                number,
+                "QA-030",
+                "a composite action starts cargo here: only a line that ACTION_CARGO_LINES in \
+                 xtask/src/workflows.rs lists for this file, exactly as written, may; tests run \
+                 inside `cargo xtask`",
             );
         }
     }
@@ -2122,6 +2356,27 @@ pub fn check_nextest(display: &str, text: &str) -> Vec<Finding> {
                 );
             }
         }
+    }
+    // The binaries the `ci` profile leaves out are the ones whose every test the trace requires
+    // to be ignored (`trace::CI_EXCLUDED_BINARIES`); another filter would let a test that is not
+    // ignored go unrun by every row, or run a whole binary of ignored tests by name.
+    let expected = trace::ci_default_filter();
+    let filter = profiles
+        .get(trace::CI_PROFILE)
+        .and_then(|profile| profile.get("default-filter"))
+        .and_then(toml::Value::as_str);
+    if filter != Some(expected.as_str()) {
+        findings.push(Finding {
+            file: display.to_owned(),
+            line: header_line(text, trace::CI_PROFILE),
+            requirement: "QA-030",
+            message: format!(
+                "the `{}` profile must have `default-filter = \"{expected}\"`, built from \
+                 CI_EXCLUDED_BINARIES in xtask/src/trace.rs, whose tests the trace requires to be \
+                 ignored; change both together",
+                trace::CI_PROFILE
+            ),
+        });
     }
     findings
 }

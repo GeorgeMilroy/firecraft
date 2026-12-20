@@ -8,10 +8,14 @@
 //! `cargo xtask licenses --write` into `assets/rust-libraries.tsv` and embedded here; a line that
 //! cannot be read is left out and counted, never a reason to fail.
 
+use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
 
 use egui::accesskit::Role;
-use egui::{CollapsingHeader, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
+use egui::{
+    CollapsingHeader, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, RichText, Sense, Ui,
+    UiBuilder, Vec2,
+};
 use firecraft_engine::BuildInfo;
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
@@ -66,6 +70,9 @@ pub struct Libraries {
     pub unreadable: usize,
     /// Each entry as About names it: "name version".
     names: Vec<String>,
+    /// A digest of every entry's name and license as shown, so that the list's measure is taken
+    /// again when the list changes, even to one of the same length.
+    fingerprint: u64,
 }
 
 impl Libraries {
@@ -111,11 +118,17 @@ impl Libraries {
                     version = library.version.as_str()
                 )
             })
-            .collect();
+            .collect::<Vec<String>>();
+        let mut hasher = std::hash::DefaultHasher::new();
+        for (name, library) in names.iter().zip(&entries) {
+            name.hash(&mut hasher);
+            library.license.hash(&mut hasher);
+        }
         Self {
             entries,
             unreadable,
             names,
+            fingerprint: hasher.finish(),
         }
     }
 }
@@ -246,11 +259,12 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
 
     heading(ui, tr!("Rust libraries"));
     let libraries = &screens.libraries;
+    // The list covers every app FireCraft ships, on every platform: one app holds part of it.
     body(
         ui,
         tr!(
-            one: "{count} Rust library is compiled into FireCraft, under the license shown with it.",
-            other: "{count} Rust libraries are compiled into FireCraft, each under the license shown with it.",
+            one: "{count} Rust library is compiled into FireCraft's apps across all platforms, under the license shown with it.",
+            other: "{count} Rust libraries are compiled into FireCraft's apps across all platforms, each under the license shown with it.",
             count = libraries.entries.len(),
         ),
     );
@@ -269,19 +283,20 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
         .id_salt(ident!("rust-libraries"))
         .icon(feedback::disclosure_icon)
         .show(ui, |ui| library_list(ui, libraries));
-    // The desktop app is installed with the file. The web app is a page: the file is among each
-    // release's downloads and in its archive, and is not served by the site.
+    // Each app comes with its own file, which holds the licenses of what that app contains. The
+    // desktop app is installed with it. The web app is a page: its file is among each release's
+    // downloads and in its archive, and is not served by the site.
     body(
         ui,
         match screens.platform {
             PlatformKind::Desktop => tr!(
-                "The full text of every license comes with FireCraft, in the file {file} that \
-                 is installed with the app.",
+                "The full texts of the licenses of everything this app contains are in the file \
+                 {file}, installed with the app.",
                 file = LICENSE_BUNDLE
             ),
             PlatformKind::Web => tr!(
-                "The full text of every license is in the file {file}, which comes with every \
-                 FireCraft release.",
+                "The full texts of the licenses of everything this app contains are in the file \
+                 {file}, which comes with it among the downloads of each FireCraft release.",
                 file = LICENSE_BUNDLE
             ),
         },
@@ -299,136 +314,283 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
     }
 }
 
-/// Where each row of the library list lies at one width, measured once for that width and
-/// kept between frames.
+/// Where each row of the library list lies, measured once and kept between frames for as long
+/// as nothing the measure depends on has changed.
 #[derive(Clone, Debug)]
 struct Measured {
-    width: f32,
-    pixels_per_point: f32,
-    count: usize,
+    /// What the rows were measured under: see [`measure_key`].
+    key: u64,
     /// The top of each row from the top of the list, and the list's height last.
     tops: Arc<Vec<f32>>,
+}
+
+/// Everything the rows' heights depend on, as one value: the width (to half a point), the
+/// physical pixels per point (the interface and display scales), the spacing between the lines
+/// of a row (which the density sets), the fonts of the two lines, and the list itself. A change
+/// to any of them measures the rows again.
+fn measure_key(ui: &Ui, width: f32, gap: f32, libraries: &Libraries) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    (width / shape::HALF).round().to_bits().hash(&mut hasher);
+    ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
+    gap.to_bits().hash(&mut hasher);
+    for step in [Type::Small, Type::MonoSmall] {
+        step.style().resolve(ui.style()).hash(&mut hasher);
+        step.font().hash(&mut hasher);
+    }
+    libraries.fingerprint.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// The top of each row of `libraries` from the top of the list, and the list's height last, as
+/// the rows' labels lay them out at `width` with `gap` between their lines. Kept under `id` and
+/// measured again only when [`measure_key`] changes.
+fn measured_tops(ui: &Ui, id: Id, libraries: &Libraries, width: f32, gap: f32) -> Arc<Vec<f32>> {
+    let key = measure_key(ui, width, gap, libraries);
+    if let Some(kept) = ui
+        .data(|data| data.get_temp::<Measured>(id))
+        .filter(|kept| kept.key == key)
+    {
+        return kept.tops;
+    }
+    // Laid out as the rows' labels lay them out, so the measure is theirs.
+    let measure = |text: RichText| {
+        egui::WidgetText::from(text)
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Wrap),
+                width,
+                egui::FontSelection::Default,
+            )
+            .size()
+            .y
+    };
+    let count = libraries.entries.len();
+    let mut tops = Vec::with_capacity(count.saturating_add(1));
+    let mut top = 0.0;
+    for (name, library) in libraries.names.iter().zip(&libraries.entries) {
+        tops.push(top);
+        let name = measure(Type::Small.wrapped(name.as_str()));
+        let license = measure(Type::MonoSmall.wrapped(library.license.as_str()));
+        top += name + gap + license + gap + gap;
+    }
+    tops.push(top);
+    let tops = Arc::new(tops);
+    ui.data_mut(|data| {
+        data.insert_temp(
+            id,
+            Measured {
+                key,
+                tops: Arc::clone(&tops),
+            },
+        );
+    });
+    tops
+}
+
+/// Where the keys of the list move its current row, from `current` among `count` rows whose
+/// tops are `tops`, with a page of `page` points; `None` when no key of the list was pressed.
+fn moved_by_keys(ui: &Ui, current: usize, count: usize, tops: &[f32], page: f32) -> Option<usize> {
+    let last = count.saturating_sub(1);
+    let top_of = |index: usize| tops.get(index).copied().unwrap_or(0.0);
+    let mut row = current;
+    let mut pressed = false;
+    ui.input_mut(|input| {
+        let mut take = |key: Key| {
+            let mut times = 0_usize;
+            while input.consume_key(Modifiers::NONE, key) {
+                times = times.saturating_add(1);
+            }
+            pressed |= times > 0;
+            times
+        };
+        for _ in 0..take(Key::ArrowDown) {
+            row = row.saturating_add(1).min(last);
+        }
+        for _ in 0..take(Key::ArrowUp) {
+            row = row.saturating_sub(1);
+        }
+        // A page: the row a view's height further on, and at least the next row.
+        for _ in 0..take(Key::PageDown) {
+            let target = top_of(row) + page;
+            let rows = tops.get(..count).unwrap_or_default();
+            let at = rows.partition_point(|top| *top <= target).saturating_sub(1);
+            row = at.max(row.saturating_add(1)).min(last);
+        }
+        for _ in 0..take(Key::PageUp) {
+            let target = top_of(row) - page;
+            let rows = tops.get(..count).unwrap_or_default();
+            let at = rows.partition_point(|top| *top < target);
+            row = at.min(row.saturating_sub(1));
+        }
+        if take(Key::Home) > 0 {
+            row = 0;
+        }
+        if take(Key::End) > 0 {
+            row = last;
+        }
+    });
+    pressed.then_some(row)
 }
 
 /// The list of Rust libraries: each row the library's name and version, with its license under
 /// it, wrapped to the width.
 ///
-/// It lays out only the rows in view (UX-166, ARC-040): the list may hold hundreds of rows, and
-/// laying them all out every frame costs more than a frame may take. The rows' heights are
-/// measured once for a width and kept, so the list has its whole height in the page and scrolls
-/// with it. The accessibility tree holds the list, named, and the rows in view, each saying
-/// where it is in the whole list ("12 of 392"); a screen reader reaches the others by
-/// scrolling, as it does in any long list of a native app, and every row has the same text in
-/// the tree as on screen.
+/// It lays out only the rows in view (UX-166, ARC-040): the list may hold thousands of rows,
+/// and laying them all out every frame costs more than a frame may take. The rows' heights are
+/// measured once and kept (see [`measure_key`]), so the list has its whole height in the page
+/// and scrolls with it, by pointer as the page does.
+///
+/// The list is one stop in the keyboard order (UX-121), with one current row: Up and Down move
+/// it by a row, Page Up and Page Down by about a view's height, Home and End to the first and
+/// last row, and each move scrolls the row into view; Tab and Shift+Tab leave the list. A click
+/// on a row makes it current. The current row is always laid out, wherever the page is
+/// scrolled, so that the keyboard and assistive technology always have it. The accessibility
+/// tree holds the list, named, with the current row as its active descendant, which a screen
+/// reader announces as the focus moves; and the rows laid out, each with its bounds, its text
+/// as on screen, and where it is in the whole list ("12 of 392", UX-166). A screen reader thus
+/// reaches every row by moving the current one, as it does in a native list box.
 fn library_list(ui: &mut Ui, libraries: &Libraries) {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let count = libraries.entries.len();
     let width = ui.available_width();
     let gap = ui.spacing().item_spacing.y;
     let id = ui.make_persistent_id(ident!("rust-library-rows"));
-    let pixels_per_point = ui.ctx().pixels_per_point();
-    let kept = ui
-        .data(|data| data.get_temp::<Measured>(id))
-        .filter(|kept| {
-            (kept.width - width).abs() < shape::HALF
-                && (kept.pixels_per_point - pixels_per_point).abs() < f32::EPSILON
-                && kept.count == count
-        });
-    let tops = if let Some(kept) = kept {
-        kept.tops
-    } else {
-        // Laid out as the rows' labels lay them out, so the measure is theirs.
-        let measure = |text: RichText| {
-            egui::WidgetText::from(text)
-                .into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Wrap),
-                    width,
-                    egui::FontSelection::Default,
-                )
-                .size()
-                .y
-        };
-        let mut tops = Vec::with_capacity(count.saturating_add(1));
-        let mut top = 0.0;
-        for (name, library) in libraries.names.iter().zip(&libraries.entries) {
-            tops.push(top);
-            let name = measure(Type::Small.wrapped(name.as_str()));
-            let license = measure(Type::MonoSmall.wrapped(library.license.as_str()));
-            top += name + gap + license + gap + gap;
-        }
-        tops.push(top);
-        let tops = Arc::new(tops);
-        ui.data_mut(|data| {
-            data.insert_temp(
-                id,
-                Measured {
-                    width,
-                    pixels_per_point,
-                    count,
-                    tops: Arc::clone(&tops),
+    let tops = measured_tops(ui, id, libraries, width, gap);
+    let height = tops.last().copied().unwrap_or(0.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let Some(last) = count.checked_sub(1) else {
+        return;
+    };
+    let row_rect = |index: usize| {
+        let top = tops.get(index).copied().unwrap_or(height);
+        let bottom = tops.get(index.saturating_add(1)).copied().unwrap_or(height);
+        Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + top),
+            Pos2::new(rect.left() + width, rect.top() + bottom),
+        )
+    };
+    let row_at = |y: f32| {
+        let from_top = y - rect.top();
+        tops.get(1..)
+            .map_or(0, |bottoms| {
+                bottoms.partition_point(|bottom| *bottom <= from_top)
+            })
+            .min(last)
+    };
+
+    // The current row: kept between frames, moved by the list's keys while it has the focus,
+    // and by a click.
+    let current_id = id.with(ident!("current"));
+    let focus_id = id.with(ident!("focus"));
+    let mut current = ui
+        .data(|data| data.get_temp::<usize>(current_id))
+        .unwrap_or(0)
+        .min(last);
+    let mut moved = false;
+    if ui.memory(|memory| memory.has_focus(focus_id)) {
+        // The arrow keys move the current row, not the focus to another control.
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                focus_id,
+                EventFilter {
+                    vertical_arrows: true,
+                    ..EventFilter::default()
                 },
             );
         });
-        tops
+        let page = ui.clip_rect().height();
+        if let Some(row) = moved_by_keys(ui, current, count, &tops, page) {
+            moved = row != current;
+            current = row;
+        }
+    }
+    let click = ui.interact(rect, id.with(ident!("click")), Sense::CLICK);
+    if click.clicked()
+        && let Some(pointer) = click.interact_pointer_pos()
+    {
+        current = row_at(pointer.y);
+    }
+    ui.data_mut(|data| data.insert_temp(current_id, current));
+
+    // The list's one place in the keyboard order, on the current row, so that the focus ring
+    // is drawn around it.
+    let current_rect = row_rect(current);
+    let focus = ui.interact(current_rect, focus_id, Sense::FOCUSABLE);
+    if moved || focus.gained_focus() {
+        ui.scroll_to_rect(current_rect, None);
+    }
+
+    // The rows in view, and the current row wherever it is.
+    let view = ui.clip_rect().intersect(rect);
+    let in_view = if view.is_positive() {
+        row_at(view.top())..row_at(view.bottom()).saturating_add(1)
+    } else {
+        0..0
     };
-    let height = tops.last().copied().unwrap_or(0.0);
-    ui.scope_builder(
-        UiBuilder::new()
-            .accessibility_role(Role::List)
-            .accessibility_label(tr!("Rust libraries")),
-        |ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-            let view = ui.clip_rect().intersect(rect);
-            if !view.is_positive() {
-                return;
-            }
-            let from = view.top() - rect.top();
-            let to = view.bottom() - rect.top();
-            // The first row that ends below the top of the view, to the first that begins
-            // below its bottom.
-            let first = tops.get(1..).map_or(0, |bottoms| {
-                bottoms.partition_point(|bottom| *bottom <= from)
-            });
-            let end = tops.partition_point(|top| *top < to).min(count);
-            for index in first..end {
-                let (Some(top), Some(bottom), Some(library), Some(name)) = (
-                    tops.get(index),
-                    tops.get(index.saturating_add(1)),
-                    libraries.entries.get(index),
-                    libraries.names.get(index),
-                ) else {
-                    break;
-                };
-                let row = Rect::from_min_max(
-                    Pos2::new(rect.left(), rect.top() + *top),
-                    Pos2::new(rect.left() + width, rect.top() + *bottom),
-                );
-                let mut child = ui.new_child(
-                    UiBuilder::new()
-                        .id_salt(index)
-                        .max_rect(row)
-                        .layout(Layout::top_down(egui::Align::Min))
-                        .accessibility_role(Role::ListItem)
-                        .accessibility_label(name.as_str()),
-                );
-                child.spacing_mut().item_spacing.y = gap;
-                child.add(egui::Label::new(
-                    Type::Small
-                        .wrapped(name.as_str())
-                        .color(LIBRARY.color(&palette)),
-                ));
-                child.add(egui::Label::new(
-                    Type::MonoSmall
-                        .wrapped(library.license.as_str())
-                        .color(LIBRARY_LICENSE.color(&palette)),
-                ));
-                let position = index.saturating_add(1);
-                ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
-                    node.set_position_in_set(position);
-                    node.set_size_of_set(count);
-                });
-            }
-        },
-    );
+    let mut active = None;
+    let rows = in_view
+        .clone()
+        .chain((!in_view.contains(&current)).then_some(current));
+    for index in rows {
+        let (Some(library), Some(name)) =
+            (libraries.entries.get(index), libraries.names.get(index))
+        else {
+            break;
+        };
+        let row = row_rect(index);
+        let mut child = ui.new_child(
+            UiBuilder::new()
+                .id_salt(index)
+                .max_rect(row)
+                .layout(Layout::top_down(egui::Align::Min))
+                .accessibility_parent(focus_id)
+                .accessibility_role(Role::ListItem)
+                .accessibility_label(name.as_str()),
+        );
+        child.spacing_mut().item_spacing.y = gap;
+        // Not selectable: a click on a row makes it current.
+        child.add(
+            egui::Label::new(
+                Type::Small
+                    .wrapped(name.as_str())
+                    .color(LIBRARY.color(&palette)),
+            )
+            .selectable(false),
+        );
+        child.add(
+            egui::Label::new(
+                Type::MonoSmall
+                    .wrapped(library.license.as_str())
+                    .color(LIBRARY_LICENSE.color(&palette)),
+            )
+            .selectable(false),
+        );
+        let position = index.saturating_add(1);
+        ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
+            node.set_position_in_set(position);
+            node.set_size_of_set(count);
+            node.set_bounds(bounds(row));
+        });
+        if index == current {
+            active = Some(child.unique_id());
+        }
+    }
+    ui.ctx().accesskit_node_builder(focus_id, |node| {
+        node.set_role(Role::List);
+        node.set_label(tr!("Rust libraries"));
+        node.set_bounds(bounds(rect));
+        if let Some(active) = active {
+            node.set_active_descendant(active.accesskit_id());
+        }
+    });
+}
+
+/// `rect` as bounds in the accessibility tree.
+fn bounds(rect: Rect) -> egui::accesskit::Rect {
+    egui::accesskit::Rect {
+        x0: rect.min.x.into(),
+        y0: rect.min.y.into(),
+        x1: rect.max.x.into(),
+        y1: rect.max.y.into(),
+    }
 }

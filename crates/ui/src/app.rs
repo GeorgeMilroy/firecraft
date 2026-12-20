@@ -46,6 +46,7 @@ use egui::{CentralPanel, Frame, Margin, Rect, ScrollArea, Ui, UiBuilder, Vec2, V
 use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::{Engine, Event, Invocation};
 use firecraft_i18n::tr;
+use firecraft_model::Category;
 use firecraft_ports::{CapabilityReport, PlatformKind};
 
 use crate::appearance::{Appearance, Motion, Pointer};
@@ -56,18 +57,19 @@ use shell::Shell;
 use view::Load;
 
 /// The smallest window the desktop app allows, in layout points: the narrowest layout width of
-/// UX-042, in both directions. A host gives it to the window builder before the first frame
-/// (at an interface scale of 100%); from then on the app keeps it under the current scale, so
-/// that in screen points it is [`min_window_size`].
-pub const MIN_WINDOW_SIZE: Vec2 = Vec2::splat(breakpoint::NARROWEST);
+/// UX-042 wide, and [`breakpoint::SHORTEST`] tall, the lowest at which the narrowest layout
+/// still shows its bars and a workspace of several rows. A host gives it to the window builder
+/// before the first frame (at an interface scale of 100%); from then on the app keeps it under
+/// the current scale, so that in screen points it is [`min_window_size`].
+pub const MIN_WINDOW_SIZE: Vec2 = Vec2::new(breakpoint::NARROWEST, breakpoint::SHORTEST);
 
 /// The size of a new desktop window, in points: the lower bound of the Expanded class wide, and
 /// as tall as the Medium class begins, so that it fits a small laptop screen.
 pub const DEFAULT_WINDOW_SIZE: Vec2 = Vec2::new(breakpoint::EXPANDED, breakpoint::MEDIUM);
 
-/// The smallest window, in screen points, at the interface `scale`: the narrowest layout width
-/// of UX-042 under that scale. The scale is taken within its range first. This is what the
-/// window's minimum comes to; the app asks for it in layout points ([`MIN_WINDOW_SIZE`]).
+/// The smallest window, in screen points, at the interface `scale`: [`MIN_WINDOW_SIZE`] under
+/// that scale. The scale is taken within its range first. This is what the window's minimum
+/// comes to; the app asks for it in layout points ([`MIN_WINDOW_SIZE`]).
 #[must_use]
 pub fn min_window_size(scale: f32) -> Vec2 {
     let scale = Appearance {
@@ -334,16 +336,21 @@ impl App {
         self.applied = Some(appearance);
     }
 
-    /// Keeps the minimum window size at the narrowest layout width under the current interface
-    /// scale (UX-042), from the first frame on. Only a native window acts on the command; the
-    /// browser ignores it.
+    /// Keeps the minimum window size at [`MIN_WINDOW_SIZE`] under the current interface scale
+    /// (UX-042), from the first frame on. Only a native window acts on the command; the browser
+    /// ignores it.
     ///
     /// The command is in egui's points, which are layout points: the host multiplies it by the
     /// zoom factor (the interface scale) and the display's own scale when the frame has ended
-    /// (`egui-winit`, `process_viewport_command`). So the app asks for the narrowest layout
-    /// width itself, and asks again whenever that product changes. A scale set during a frame
-    /// takes effect at the next one, and the host converts this frame's command with the scale
-    /// still in force; asking only once the new scale is in force keeps the two in step.
+    /// (`egui-winit`, `process_viewport_command`), and the window keeps the result in physical
+    /// pixels. So the app asks for the minimum in layout points itself, and asks again whenever
+    /// that product changes. A scale set during a frame takes effect at the next one, and the
+    /// host converts this frame's command with the scale still in force; asking only once the
+    /// new scale is in force keeps the two in step.
+    ///
+    /// When the display's scale changes (the window moves to another monitor), the window keeps
+    /// enforcing the minimum it had in physical pixels until the app's next frame, which reads
+    /// the new scale and sends the minimum again: for that moment the minimum is the old one.
     fn keep_minimum_size(&mut self, ctx: &egui::Context) {
         let pixels_per_point = ctx.zoom_factor()
             * ctx
@@ -361,9 +368,17 @@ impl App {
     /// Reads what the engine has delivered since the last frame, without waiting (ARC-040).
     fn follow_engine(&mut self) {
         if let Some(invocation) = &mut self.following.app_info
-            && let Some(result) = take_result(invocation, || {
-                tr!("The version and build of FireCraft could not be read.")
-            })
+            && let Some(result) = take_result(
+                invocation,
+                || tr!("The version and build of FireCraft could not be read."),
+                // Opening About again asks again (`retry_app_info`).
+                || {
+                    tr!(
+                        "Open About again to retry. If this happens again, report it with the \
+                         details below."
+                    )
+                },
+            )
         {
             self.screens.info = result;
             self.following.app_info = None;
@@ -372,16 +387,28 @@ impl App {
 }
 
 /// The end of `invocation`, if it has ended: its result, or the error report of why it did not
-/// finish. `what` says what failed, for the report.
+/// finish. `what` says what failed, for the report, and `retry` how the user asks again, the
+/// next step of every failure that asking again may mend: all but one the platform cannot do.
 fn take_result<T>(
     invocation: &mut Invocation<T>,
     what: impl FnOnce() -> String,
+    retry: impl FnOnce() -> String,
 ) -> Option<Load<T>> {
     while let Some(event) = invocation.try_next() {
         match event {
             Event::Finished(value) => return Some(Load::Ready(value)),
-            Event::Failed(error) => return Some(Load::Failed(view::report(&error, &what()))),
-            Event::Cancelled => return Some(Load::Failed(view::cancelled(&what()))),
+            Event::Failed(error) => {
+                let mut report = view::report(&error, &what());
+                if error.category() != Category::Unsupported {
+                    report.next_step = retry();
+                }
+                return Some(Load::Failed(report));
+            }
+            Event::Cancelled => {
+                let mut report = view::cancelled(&what());
+                report.next_step = retry();
+                return Some(Load::Failed(report));
+            }
             Event::Started | Event::Progress(_) | Event::PartialResult(_) => {}
         }
     }

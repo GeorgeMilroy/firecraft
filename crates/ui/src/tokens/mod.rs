@@ -193,6 +193,12 @@ pub mod breakpoint {
     pub const WIDE: f32 = 1440.0;
     /// The narrowest width the interface must work at (UX-042).
     pub const NARROWEST: f32 = 360.0;
+    /// The lowest height the desktop window may be made, in layout points: the top bar, the
+    /// status bar and the Compact class's bottom bar take 132 of it, which leaves the workspace
+    /// or a side page 188 points, room for several rows, scrolling for the rest. 360 would be
+    /// 720 screen points at an interface scale of 200%, more than a 1366 by 768 screen has once
+    /// the title bar and the taskbar are taken off.
+    pub const SHORTEST: f32 = 320.0;
 }
 
 /// The application shell's regions (spec 006, section 3), in points.

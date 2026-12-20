@@ -18,7 +18,7 @@ use common::{Rig, Shell, activate, click, has, resize, shows};
 use egui::accesskit::Role;
 use egui::os::OperatingSystem;
 use egui::{Key, Modifiers, Pos2, Vec2, ViewportCommand, ViewportId};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_ports::PlatformKind;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::{focused, press, press_with, tab_through};
@@ -353,24 +353,48 @@ fn minimum_asked(harness: &Shell) -> Option<Vec2> {
         })
 }
 
+/// The display's scale the harness reports: physical pixels per screen point.
+fn native_scale(harness: &Shell) -> f32 {
+    harness
+        .ctx
+        .input(|input| input.viewport().native_pixels_per_point)
+        .unwrap_or(1.0)
+}
+
 /// Runs `frames` frames one at a time and applies each minimum-size command as a native host
 /// does. egui-winit 0.38.1 (`process_viewport_command`) turns `MinInnerSize(s)` into a minimum
-/// of `s · zoom factor · native pixels per point` physical pixels, with the zoom factor in
-/// force when the frame has ended: a zoom factor set during a frame takes effect only at the
-/// next one. In screen points (physical pixels over the native pixels per point) that is
-/// `s · zoom factor`. `host` keeps the last minimum, as the window does. Returns how many
-/// commands the frames sent. The test harness keeps the output of the last frame of a step
-/// only, so each step here runs one frame: input goes straight into it, never queued.
+/// of `s · zoom factor · native pixels per point` physical pixels, with the zoom factor and
+/// the display's scale in force when the frame has ended: a zoom factor set during a frame
+/// takes effect only at the next one. The window keeps that minimum in physical pixels, and
+/// enforces it as it is when the display's scale changes, until the app sends another (winit
+/// 0.30). `host` keeps it, in physical pixels, as the window does. Returns how many commands
+/// the frames sent. The test harness keeps the output of the last frame of a step only, so
+/// each step here runs one frame: input goes straight into it, never queued.
 fn frames_as_host(harness: &mut Shell, frames: usize, host: &mut Option<Vec2>) -> usize {
     let mut sent = 0;
     for _ in 0..frames {
         harness.step();
         if let Some(size) = minimum_asked(harness) {
-            *host = Some(size * harness.ctx.zoom_factor());
+            *host = Some(size * harness.ctx.zoom_factor() * native_scale(harness));
             sent += 1;
         }
     }
     sent
+}
+
+/// The window's minimum in screen points, at the display's scale the harness now reports.
+fn minimum_on_screen(harness: &Shell, host: Option<Vec2>) -> Vec2 {
+    host.expect("the app asked for a minimum") / native_scale(harness)
+}
+
+/// Asserts that `minimum`, in screen points, is the smallest window of UX-042 at `scale`: 360
+/// by 320 layout points under that scale.
+fn assert_minimum(minimum: Vec2, scale: f32, how: &str) {
+    let want = Vec2::new(360.0, 320.0) * scale;
+    assert!(
+        (minimum.x - want.x).abs() < 0.5 && (minimum.y - want.y).abs() < 0.5,
+        "{how}: the window's minimum is {minimum:?} screen points at {scale}, not {want:?}"
+    );
 }
 
 #[test]
@@ -380,15 +404,10 @@ fn the_shell_keeps_the_window_at_least_360_layout_points_wide_at_any_scale() {
     let mut harness = rig.mount_sized(1280.0, 720.0);
     click(&mut harness, "Settings");
     let mut host = None;
-    // The minimum in screen points is the narrowest layout width under the scale, in both
-    // directions, after every step of the scale up and down and after a jump.
-    let expect = |host: Option<Vec2>, scale: f32, how: &str| {
-        let host = host.expect("the app asked for a minimum");
-        let want = 360.0 * scale;
-        assert!(
-            (host.x - want).abs() < 0.5 && (host.y - want).abs() < 0.5,
-            "{how}: the window's minimum is {host:?} screen points at {scale}, not {want}"
-        );
+    // The minimum in screen points is 360 by 320 layout points under the scale, after every
+    // step of the scale up and down and after a jump.
+    let expect = |harness: &Shell, host: Option<Vec2>, scale: f32, how: &str| {
+        assert_minimum(minimum_on_screen(harness, host), scale, how);
     };
     let mut preferences = harness.state().0.preferences();
     preferences.scale = 1.0;
@@ -401,7 +420,7 @@ fn the_shell_keeps_the_window_at_least_360_layout_points_wide_at_any_scale() {
             .click_accesskit();
         frames_as_host(&mut harness, 4, &mut host);
         scale += 0.1;
-        expect(host, scale, "up one step");
+        expect(&harness, host, scale, "up one step");
     }
     for _ in 0..3 {
         // Pressed and released within one frame, so that no frame's commands go unread.
@@ -416,28 +435,125 @@ fn the_shell_keeps_the_window_at_least_360_layout_points_wide_at_any_scale() {
         }
         frames_as_host(&mut harness, 4, &mut host);
         scale -= 0.1;
-        expect(host, scale, "the zoom-out shortcut");
+        expect(&harness, host, scale, "the zoom-out shortcut");
     }
     let mut preferences = harness.state().0.preferences();
     preferences.scale = 1.0;
     harness.state_mut().0.set_preferences(preferences);
     frames_as_host(&mut harness, 4, &mut host);
-    expect(host, 1.0, "a jump back to 100%");
+    expect(&harness, host, 1.0, "a jump back to 100%");
     preferences.scale = 2.0;
     harness.state_mut().0.set_preferences(preferences);
     frames_as_host(&mut harness, 4, &mut host);
-    expect(host, 2.0, "a jump to 200%");
+    expect(&harness, host, 2.0, "a jump to 200%");
     assert_eq!(
         frames_as_host(&mut harness, 4, &mut host),
         0,
         "asked again without a change"
     );
-    assert_eq!(firecraft_ui::app::min_window_size(2.0), Vec2::splat(720.0));
-    assert_eq!(firecraft_ui::app::min_window_size(9.0), Vec2::splat(720.0));
+    assert_eq!(
+        firecraft_ui::app::min_window_size(2.0),
+        Vec2::new(720.0, 640.0)
+    );
+    assert_eq!(
+        firecraft_ui::app::min_window_size(9.0),
+        Vec2::new(720.0, 640.0)
+    );
     assert_eq!(
         firecraft_ui::app::min_window_size(f32::NAN),
-        Vec2::splat(360.0)
+        Vec2::new(360.0, 320.0)
     );
+}
+
+#[test]
+fn the_window_minimum_follows_the_displays_scale_as_well_as_the_interface_scale() {
+    covers!(UI: "UX-042");
+    let mut harness = Rig::new().mount_sized(1280.0, 720.0);
+    let mut host = None;
+    let set_display = |harness: &mut Shell, scale: f32| {
+        harness
+            .input_mut()
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+    };
+    // The window moves between monitors of 100%, 150% and 200%, at two interface scales: after
+    // each move the minimum is again 360 by 320 layout points under the interface scale, in
+    // screen points of the new monitor.
+    for interface in [1.0, 1.5] {
+        let mut preferences = harness.state().0.preferences();
+        preferences.scale = interface;
+        harness.state_mut().0.set_preferences(preferences);
+        frames_as_host(&mut harness, 4, &mut host);
+        for display in [1.5, 1.0, 2.0, 1.0, 2.0, 1.5] {
+            set_display(&mut harness, display);
+            frames_as_host(&mut harness, 4, &mut host);
+            assert_minimum(
+                minimum_on_screen(&harness, host),
+                interface,
+                &format!("on a {display} display at {interface}"),
+            );
+            let physical = host.unwrap();
+            let want = Vec2::new(360.0, 320.0) * interface * display;
+            assert!(
+                (physical - want).length() < 0.5,
+                "{physical:?} physical pixels, not {want:?}"
+            );
+        }
+    }
+    assert_eq!(
+        frames_as_host(&mut harness, 4, &mut host),
+        0,
+        "asked again without a change"
+    );
+}
+
+#[test]
+fn in_the_smallest_window_the_bars_a_workspace_and_every_control_are_there() {
+    covers!(UI: "UX-042", "UX-121");
+    let minimum = firecraft_ui::app::min_window_size(1.0);
+    for screen in ["Home", "Settings", "Show navigator"] {
+        let mut harness = Rig::new().mount_at(minimum.x, minimum.y);
+        click(&mut harness, screen);
+        harness.remove_cursor();
+        harness.run_ok();
+        let window = harness.ctx.content_rect();
+        // The top bar, the bottom bar and the status bar whole, and the workspace or the page
+        // between them with room for several rows.
+        let middle = if screen == "Show navigator" {
+            Region::Navigator
+        } else {
+            Region::Workspace
+        };
+        for region in [Region::TopBar, Region::Rail, Region::StatusBar, middle] {
+            let rect = region_rect(&harness, region);
+            assert!(window.contains_rect(rect), "{screen}: {region:?} is cut");
+        }
+        let room = region_rect(&harness, middle).height();
+        assert!(room >= 180.0, "{screen}: {room} points for the content");
+        // Tab reaches every control, and each can be scrolled into the window.
+        let walk = tab_through(&mut harness, 200);
+        assert!(walk.wrapped, "{screen}: Tab did not come round");
+        let missed = walk.missed(&harness);
+        assert!(missed.is_empty(), "{screen}: never reached {missed:#?}");
+        for id in &walk.reached {
+            harness
+                .root()
+                .children_recursive()
+                .find(|node| node.accesskit_node().locate().0 == id.accesskit_id())
+                .expect("a reached control is in the tree")
+                .scroll_to_me();
+            harness.run_ok();
+            // The scroll is laid out in the frame after the one that asked for it.
+            harness.step();
+            let rect = harness.ctx.read_response(*id).unwrap().rect;
+            assert!(
+                window.contains_rect(rect),
+                "{screen}: {rect:?} cannot be scrolled into the window"
+            );
+        }
+    }
 }
 
 #[test]
@@ -568,20 +684,6 @@ fn every_way_of_closing_a_drawer_or_a_page_gives_the_focus_back_to_what_opened_i
         assert!(search(&harness), "{close}: the focus did not go back");
     }
 
-    // Opened by its button, the page leaves the focus on the button; closed from inside, it
-    // gives the focus back there.
-    harness
-        .get_by_role_and_label(Role::Button, "Show navigator")
-        .focus();
-    harness.run_ok();
-    press(&mut harness, Key::Enter);
-    assert!(region_shown(&harness, Region::Navigator));
-    assert!(has_focus(&harness, Role::Button, "Hide navigator"));
-    harness.get_by_role_and_label(Role::Button, "Back").focus();
-    harness.run_ok();
-    press(&mut harness, Key::Enter);
-    assert!(has_focus(&harness, Role::Button, "Show navigator"));
-
     // Opened from the app menu, Escape gives the focus to the menu's button.
     let mut harness = Rig::new().mount(800.0);
     click(&mut harness, "Menu");
@@ -590,6 +692,165 @@ fn every_way_of_closing_a_drawer_or_a_page_gives_the_focus_back_to_what_opened_i
     press(&mut harness, Key::Escape);
     assert!(!region_shown(&harness, Region::Inspector));
     assert!(has_focus(&harness, Role::Button, "Menu"));
+}
+
+/// Whether some node of the accessibility tree has the focus.
+fn a_node_has_focus(harness: &Shell) -> bool {
+    harness
+        .root()
+        .children_recursive()
+        .any(|node| node.accesskit_node().is_focused())
+}
+
+#[test]
+fn a_toggle_used_from_the_keyboard_moves_the_focus_into_a_page_or_drawer_not_into_a_panel() {
+    covers!(UI: "UX-121");
+    // The inspector is closed at first in Compact, Medium and Expanded. Opened by Enter or
+    // Space on its toggle, a page or a drawer takes the focus on its first control; a panel
+    // beside the workspace leaves it on the toggle.
+    for (width, first) in [
+        (400.0, Some("Back")),
+        (800.0, Some("Close inspector")),
+        (1280.0, None),
+    ] {
+        for key in [Key::Enter, Key::Space] {
+            let mut harness = Rig::new().mount(width);
+            harness
+                .get_by_role_and_label(Role::Button, "Show inspector")
+                .focus();
+            harness.run_ok();
+            press(&mut harness, key);
+            assert!(region_shown(&harness, Region::Inspector), "{width} {key:?}");
+            match first {
+                Some(first) => {
+                    assert!(
+                        has_focus(&harness, Role::Button, first),
+                        "{width} {key:?}: the focus did not move into it"
+                    );
+                    // Closed from inside, the focus goes back to the toggle.
+                    press(&mut harness, Key::Enter);
+                }
+                None => {
+                    assert!(
+                        has_focus(&harness, Role::Button, "Hide inspector"),
+                        "{width} {key:?}: the focus left the toggle"
+                    );
+                    press(&mut harness, key);
+                }
+            }
+            assert!(
+                !region_shown(&harness, Region::Inspector),
+                "{width} {key:?}"
+            );
+            assert!(
+                has_focus(&harness, Role::Button, "Show inspector"),
+                "{width} {key:?}: the focus did not come back"
+            );
+        }
+        // With the pointer, the toggle and the menu open it and move no focus.
+        let mut harness = Rig::new().mount(width);
+        click(&mut harness, "Show inspector");
+        assert!(region_shown(&harness, Region::Inspector), "{width}");
+        assert_eq!(focused(&harness), None, "{width}: a click moved the focus");
+        let mut harness = Rig::new().mount(width);
+        click(&mut harness, "Menu");
+        harness
+            .get_by_role_and_label(Role::MenuItem, "Show inspector")
+            .click();
+        harness.run_ok();
+        assert!(region_shown(&harness, Region::Inspector), "{width}");
+        assert_eq!(focused(&harness), None, "{width}: a click moved the focus");
+    }
+}
+
+#[test]
+fn a_class_change_never_leaves_the_focus_on_a_control_that_is_not_drawn() {
+    covers!(UI: "UX-040", "UX-121");
+    // The inspector opened from the navigator's page or drawer, whose Back or Close button
+    // is its opener; then a wider class, one, two or three classes on, where neither button
+    // is drawn. The inspector is closed there in Expanded and open in Wide.
+    for (from, to, toggle) in [
+        (800.0, 1280.0, "Show inspector"),
+        (400.0, 1280.0, "Show inspector"),
+        (800.0, 1920.0, "Hide inspector"),
+        (400.0, 1920.0, "Hide inspector"),
+    ] {
+        let mut harness = Rig::new().mount(from);
+        mod_key(&mut harness, Key::B);
+        mod_key(&mut harness, Key::I);
+        let inside = if from < breakpoint::MEDIUM {
+            "Back"
+        } else {
+            "Close inspector"
+        };
+        assert!(has_focus(&harness, Role::Button, inside), "{from}");
+        resize(&mut harness, to, 720.0);
+        for settled in ["at once", "later"] {
+            assert!(
+                has_focus(&harness, Role::Button, toggle),
+                "{from} to {to}, {settled}: the focus is not on {toggle}"
+            );
+            assert!(
+                a_node_has_focus(&harness),
+                "{from} to {to}: no focused node"
+            );
+            harness.run_ok();
+        }
+    }
+    // The other way: the inspector opened beside the workspace from the navigator's edge, then
+    // Compact, two or three classes down, where the navigator is a page (Compact's own state)
+    // without that edge, and the inspector is closed.
+    for from in [1280.0, 1920.0] {
+        let mut harness = Rig::new().mount(400.0);
+        mod_key(&mut harness, Key::B);
+        resize(&mut harness, from, 720.0);
+        harness
+            .get_by_role_and_label(Role::Splitter, "Navigator width")
+            .focus();
+        harness.run_ok();
+        if region_shown(&harness, Region::Inspector) {
+            mod_key(&mut harness, Key::I);
+        }
+        mod_key(&mut harness, Key::I);
+        assert!(region_shown(&harness, Region::Inspector), "{from}");
+        harness
+            .get_by_role_and_label(Role::Splitter, "Inspector width")
+            .focus();
+        harness.run_ok();
+        resize(&mut harness, 400.0, 720.0);
+        assert!(region_shown(&harness, Region::Navigator), "{from}");
+        for settled in ["at once", "later"] {
+            assert!(
+                has_focus(&harness, Role::Button, "Show inspector"),
+                "{from} to 400, {settled}: the focus is not on the inspector's toggle"
+            );
+            assert!(a_node_has_focus(&harness), "{from} to 400: no focused node");
+            harness.run_ok();
+        }
+    }
+}
+
+#[test]
+fn escape_with_a_menu_open_over_a_drawer_closes_the_menu_and_then_the_drawer() {
+    covers!(UI: "UX-121");
+    let mut harness = Rig::new().mount(800.0);
+    mod_key(&mut harness, Key::B);
+    assert!(region_shown(&harness, Region::Navigator));
+    harness.get_by_role_and_label(Role::Button, "Menu").focus();
+    harness.run_ok();
+    press(&mut harness, Key::Enter);
+    assert!(harness.query_by_role(Role::Menu).is_some(), "no menu");
+    press(&mut harness, Key::Escape);
+    assert!(
+        harness.query_by_role(Role::Menu).is_none(),
+        "the menu stayed"
+    );
+    assert!(
+        region_shown(&harness, Region::Navigator),
+        "the first Escape closed the drawer"
+    );
+    press(&mut harness, Key::Escape);
+    assert!(!region_shown(&harness, Region::Navigator));
 }
 
 #[test]

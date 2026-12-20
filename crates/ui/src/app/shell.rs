@@ -165,9 +165,6 @@ impl<T> BySide<T> {
     }
 }
 
-/// A control that opened a side region, and the region it is in.
-type Opener = (Id, Region);
-
 /// The shell's own state.
 #[derive(Debug)]
 pub(crate) struct Shell {
@@ -183,10 +180,13 @@ pub(crate) struct Shell {
     top_right: f32,
     /// The control that opened each side region, which gets the focus back when the region
     /// closes while it holds the focus (UX-121).
-    openers: BySide<Option<Opener>>,
+    openers: BySide<Option<Id>>,
     /// The buttons in the top bar that show and hide each side region, as last drawn: the focus
     /// goes there when a side region that holds it closes and its opener is not shown (UX-040).
     toggles: BySide<Option<Id>>,
+    /// The side region that held the focus at the end of the last frame, until this frame is
+    /// drawn: whether the control that has the focus now is shown is known only then.
+    held: Option<Which>,
     /// The region that held the keyboard focus at the end of the last frame.
     focus_in: Option<Region>,
     /// A page or drawer whose first control takes the focus when it is next drawn.
@@ -212,6 +212,7 @@ impl Default for Shell {
             top_right: 0.0,
             openers: BySide::default(),
             toggles: BySide::default(),
+            held: None,
             focus_in: None,
             focus_into: None,
             layer: None,
@@ -272,7 +273,7 @@ impl Shell {
     /// Opens or closes a side region in the current class, opened by `opener` when it opens.
     /// In Compact and Medium only one side is open at a time, as a page or a drawer over the
     /// workspace. Returns whether it is now open.
-    fn toggle(&mut self, which: Which, opener: Option<Opener>) -> bool {
+    fn toggle(&mut self, which: Which, opener: Option<Id>) -> bool {
         let class = self.class;
         let sides = self.sides.get_mut(class);
         let (side, other) = match which {
@@ -305,8 +306,11 @@ impl Shell {
     pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
         let pressed =
             |shortcut: &KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(shortcut));
-        // What has the focus now opens a side region by shortcut, and gets the focus back.
-        let opener = ctx.memory(|memory| memory.focused()).zip(self.focus_in);
+        // What has the focus in a region now opens a side region by shortcut, and gets the
+        // focus back.
+        let opener = ctx
+            .memory(|memory| memory.focused())
+            .filter(|_| self.focus_in.is_some());
         for (shortcut, which) in [
             (shortcuts::TOGGLE_NAVIGATOR, Which::Navigator),
             (shortcuts::TOGGLE_INSPECTOR, Which::Inspector),
@@ -362,10 +366,21 @@ impl Shell {
     /// close button, its toggle, its shortcut, another destination or a class of its own), or a
     /// page now covers the workspace that held it.
     ///
-    /// A closed side region gives the focus to the control that opened it, or, when that is
-    /// not shown or nothing did, to its toggle in the top bar. A page that covers the focus
-    /// takes it, on its first control: nothing under a page is reachable.
-    fn keep_focus(&mut self, ctx: &egui::Context) {
+    /// A closed side region gives the focus to the control that opened it, or, when nothing
+    /// did, to its toggle in the top bar. A page that covers the focus takes it, on its first
+    /// control: nothing under a page is reachable. `class_changed` says whether this frame has
+    /// another layout class than the last. Whether the control that has the focus then is drawn
+    /// is checked once the frame is drawn, by [`Shell::confirm_focus`].
+    fn keep_focus(&mut self, ctx: &egui::Context, class_changed: bool) {
+        let held = match self.focus_in {
+            Some(Region::Navigator) => Some(Which::Navigator),
+            Some(Region::Inspector) => Some(Which::Inspector),
+            _ => None,
+        };
+        // After a change of class, what a side region holds may be drawn differently, or not
+        // at all: a drawer's or a page's own controls (Back, Close) are not drawn beside the
+        // workspace.
+        self.held = held.filter(|_| class_changed);
         let Some(region) = self.focus_in else {
             return;
         };
@@ -382,14 +397,43 @@ impl Shell {
             Region::TopBar | Region::Rail | Region::StatusBar => return,
         };
         let opener = self.openers.get_mut(closed).take();
-        let target = opener
-            .filter(|(_, held_by)| self.shows(*held_by))
-            .map(|(id, _)| id)
-            .or(*self.toggles.get(closed));
-        if let Some(target) = target {
+        if let Some(target) = opener.or(*self.toggles.get(closed)) {
             ctx.memory_mut(|memory| memory.request_focus(target));
         }
+        self.held = Some(closed);
         self.focus_in = None;
+    }
+
+    /// Once every region is drawn, when the side region that held the focus has closed or the
+    /// class has changed: if no control that takes the focus was drawn in this frame where the
+    /// focus is now, or the focus is on nothing, gives it to that region's toggle, so that it is
+    /// never on a control that is not shown, nor on nothing (UX-040, UX-121).
+    ///
+    /// This is the case when the opener that [`Shell::keep_focus`] gave the focus back to is a
+    /// drawer's or a page's own control (Back, Close) and the class has changed, or when the
+    /// focus was on such a control and the new class shows the same region beside the
+    /// workspace, which has neither. Whether a region is shown does not tell; whether the
+    /// control was drawn does. A control drawn in its place with the same id but that takes no
+    /// focus (a label) makes egui drop the focus, hence the check for nothing. The toggles are
+    /// drawn in every frame, in the top bar, before this runs.
+    fn confirm_focus(&mut self, ctx: &egui::Context) {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        let shown = ctx
+            .memory(|memory| memory.focused())
+            .is_some_and(|focused| {
+                ctx.viewport(|viewport| {
+                    viewport
+                        .this_pass
+                        .widgets
+                        .get(focused)
+                        .is_some_and(|widget| widget.sense.is_focusable())
+                })
+            });
+        if !shown && let Some(toggle) = *self.toggles.get(held) {
+            ctx.memory_mut(|memory| memory.request_focus(toggle));
+        }
     }
 
     /// Notes which region holds the keyboard focus at the end of the frame.
@@ -443,9 +487,10 @@ impl Shell {
         layout_width: f32,
         screens: &mut Screens,
     ) {
+        let previous = self.class;
         self.class = LayoutClass::of_width(layout_width);
         self.layer = Some(ui.layer_id());
-        self.keep_focus(ui.ctx());
+        self.keep_focus(ui.ctx(), self.class != previous);
         let class = self.class;
         let palette = *Palette::of(ui.visuals().dark_mode);
         let painter = ui.painter().clone();
@@ -491,6 +536,7 @@ impl Shell {
         for edge in [Edge::Bottom.of(top), Edge::Top.of(status), rail_edge] {
             painter.line_segment(edge, line);
         }
+        self.confirm_focus(ui.ctx());
         self.note_focus(ui.ctx());
     }
 
@@ -670,6 +716,11 @@ impl Shell {
         // Which side region to show or hide, and the control that asked.
         let mut toggle: Option<(Which, Option<Id>)> = None;
         let mut from_menu = false;
+        // Whether the control that asked was used from the keyboard (or by assistive
+        // technology), not with the pointer.
+        let mut by_keyboard = false;
+        let not_pointer =
+            |response: &egui::Response| !response.clicked_by(egui::PointerButton::Primary);
         let mut go = None;
         let menu = menu_button(ui, &tr!("Menu"), Some(Icon::Menu), |ui| {
             if MenuItem::new(tr!("Home"))
@@ -700,22 +751,22 @@ impl Shell {
                 ui.close();
             }
             ui.separator();
-            if MenuItem::new(navigator_action(sides.navigator.open))
+            let item = MenuItem::new(navigator_action(sides.navigator.open))
                 .shortcut(shortcuts::TOGGLE_NAVIGATOR)
-                .show(ui)
-                .clicked()
-            {
+                .show(ui);
+            if item.clicked() {
                 toggle = Some((Which::Navigator, None));
                 from_menu = true;
+                by_keyboard = not_pointer(&item);
                 ui.close();
             }
-            if MenuItem::new(inspector_action(sides.inspector.open))
+            let item = MenuItem::new(inspector_action(sides.inspector.open))
                 .shortcut(shortcuts::TOGGLE_INSPECTOR)
-                .show(ui)
-                .clicked()
-            {
+                .show(ui);
+            if item.clicked() {
                 toggle = Some((Which::Inspector, None));
                 from_menu = true;
+                by_keyboard = not_pointer(&item);
                 ui.close();
             }
         });
@@ -728,6 +779,7 @@ impl Shell {
         self.toggles.navigator = Some(navigator.id);
         if navigator.clicked() {
             toggle = Some((Which::Navigator, Some(navigator.id)));
+            by_keyboard = not_pointer(&navigator);
         }
         ui.label(
             RichText::new(super::product_name())
@@ -747,6 +799,7 @@ impl Shell {
         self.toggles.inspector = Some(inspector.id);
         if inspector.clicked() {
             toggle = Some((Which::Inspector, Some(inspector.id)));
+            by_keyboard = not_pointer(&inspector);
         }
         let width = ui.min_rect().right() - before;
         if (width - self.top_right).abs() > shape::HALF {
@@ -754,10 +807,11 @@ impl Shell {
             ui.ctx().request_repaint();
         }
         if let Some((which, opener)) = toggle {
-            let opener = opener.map(|id| (id, Region::TopBar));
-            // From the menu, the page or drawer takes the focus, as from the shortcut; the
-            // button keeps it, as a button that shows and hides something does.
-            if self.toggle(which, opener) && from_menu && overlays(self.class) {
+            // Opened from the keyboard, by its toggle or from the menu, a page or drawer takes
+            // the focus, as from the shortcut: it covers the workspace, and the keyboard goes
+            // on inside it. A side region beside the workspace leaves the focus on the toggle,
+            // as a button that shows and hides a panel does. The pointer never moves the focus.
+            if self.toggle(which, opener) && by_keyboard && overlays(self.class) {
                 self.focus_into = Some(which);
             }
         }

@@ -13,11 +13,13 @@ mod common;
 
 use common::{Rig, Shell, activate, activate_label, click, has, shows};
 use egui::accesskit::Role;
+use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_model::error_code;
 use firecraft_ports::capability::reasons;
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 use firecraft_testkit::covers;
+use firecraft_testkit::ui::keyboard::{focused, press, press_with};
 use firecraft_ui::app::capability::{reason_text, why_not};
 use firecraft_ui::app::{
     Libraries, MotionChoice, Preferences, Section, System, build_name, trademark_notice,
@@ -184,8 +186,8 @@ fn about_shows_version_build_licenses_and_the_trademark_notice() {
         shows(
             &harness,
             &format!(
-                "{} Rust libraries are compiled into FireCraft, each under the license shown \
-                 with it.",
+                "{} Rust libraries are compiled into FireCraft's apps across all platforms, each \
+                 under the license shown with it.",
                 libraries.entries.len()
             )
         ),
@@ -219,8 +221,8 @@ fn about_shows_version_build_licenses_and_the_trademark_notice() {
     assert!(shows(&harness, &first.license));
     assert!(shows(
         &harness,
-        "The full text of every license comes with FireCraft, in the file \
-         THIRD-PARTY-LICENSES.txt that is installed with the app."
+        "The full texts of the licenses of everything this app contains are in the file \
+         THIRD-PARTY-LICENSES.txt, installed with the app."
     ));
 }
 
@@ -233,8 +235,9 @@ fn on_the_web_about_says_the_license_file_comes_with_each_release() {
     let harness = settings(&rig, 1280.0);
     assert!(shows(
         &harness,
-        "The full text of every license is in the file THIRD-PARTY-LICENSES.txt, which comes \
-         with every FireCraft release."
+        "The full texts of the licenses of everything this app contains are in the file \
+         THIRD-PARTY-LICENSES.txt, which comes with it among the downloads of each FireCraft \
+         release."
     ));
     assert!(
         harness
@@ -336,7 +339,7 @@ fn a_long_list_of_libraries_lays_out_only_the_rows_in_view() {
     // Scrolled to the end of the list, as assistive technology scrolls to what follows it,
     // the last rows are there to be read, and still only a window of them.
     harness
-        .get_by_label_contains("The full text of every license comes with FireCraft")
+        .get_by_label_contains("The full texts of the licenses of everything this app contains")
         .scroll_to_me();
     harness.run_ok();
     let rows = library_rows(&harness);
@@ -348,6 +351,272 @@ fn a_long_list_of_libraries_lays_out_only_the_rows_in_view() {
     assert!(rows.len() < 60, "{} rows laid out", rows.len());
     let problems = firecraft_testkit::ui::tree::problems(&harness);
     assert!(problems.is_empty(), "{problems:#?}");
+}
+
+/// Settings at `width` by 720 with About's list of `libraries` open and scrolled to.
+fn open_list(rig: &Rig, width: f32, libraries: Libraries) -> Shell {
+    let mut harness = rig.mount_with(width, 720.0, |app| app.with_libraries(libraries));
+    click(&mut harness, "Settings");
+    activate_label(&mut harness, "Show the libraries");
+    harness.get_by_label("Show the libraries").scroll_to_me();
+    harness.run_ok();
+    harness
+}
+
+/// The node of the library list.
+fn list_node(harness: &Shell) -> egui_kittest::Node<'_> {
+    harness.get_by_role_and_label(Role::List, "Rust libraries")
+}
+
+/// The row the accessibility tree reports as focused: its name, position and the size of the
+/// set.
+fn focused_row(harness: &Shell) -> Option<(String, usize, usize)> {
+    harness
+        .query_all_by_role(Role::ListItem)
+        .map(|node| node.accesskit_node())
+        .find(|node| node.is_focused())
+        .map(|node| {
+            (
+                node.label().unwrap_or_default(),
+                node.data().position_in_set().unwrap_or(0),
+                node.data().size_of_set().unwrap_or(0),
+            )
+        })
+}
+
+/// The position of the focused row.
+fn focused_position(harness: &Shell) -> usize {
+    focused_row(harness).expect("a row has the focus").1
+}
+
+/// Asserts that the list and everything in it has bounds, and that fewer than 80 rows are laid
+/// out.
+fn assert_list_laid_out(harness: &Shell, when: &str) {
+    let list = list_node(harness);
+    assert!(
+        list.accesskit_node().bounding_box().is_some(),
+        "{when}: list"
+    );
+    for node in list.children_recursive() {
+        let node = node.accesskit_node();
+        assert!(
+            node.bounding_box().is_some(),
+            "{when}: {:?} {:?} has no bounds",
+            node.role(),
+            node.label()
+        );
+    }
+    let rows = library_rows(harness).len();
+    assert!(rows < 80, "{when}: {rows} rows laid out");
+}
+
+#[test]
+fn the_keyboard_and_a_screen_reader_reach_every_row_of_a_long_list() {
+    covers!(UI: "UX-121", "UX-166", "UX-120", "ARC-040");
+    let rig = Rig::new();
+    let mut harness = open_list(&rig, 1280.0, synthetic_libraries(2000));
+    // One stop in the Tab order: from the header into the list, on its first row.
+    harness.get_by_label("Show the libraries").focus();
+    harness.run_ok();
+    press(&mut harness, Key::Tab);
+    assert_eq!(
+        focused_row(&harness),
+        Some(("synthetic-library-0 1.0.0".to_owned(), 1, 2000))
+    );
+    assert_list_laid_out(&harness, "first row");
+    let window = harness.ctx.content_rect();
+    let in_window = |harness: &Shell| {
+        let row = harness
+            .query_all_by_role(Role::ListItem)
+            .find(|node| node.accesskit_node().is_focused())
+            .unwrap();
+        window.contains_rect(row.rect())
+    };
+
+    // End and Home.
+    press(&mut harness, Key::End);
+    assert_eq!(
+        focused_row(&harness),
+        Some(("synthetic-library-1999 1.1999.0".to_owned(), 2000, 2000))
+    );
+    harness.step();
+    assert!(
+        in_window(&harness),
+        "the last row is not scrolled into view"
+    );
+    assert_list_laid_out(&harness, "End");
+    press(&mut harness, Key::Home);
+    assert_eq!(focused_position(&harness), 1);
+    harness.step();
+    assert!(
+        in_window(&harness),
+        "the first row is not scrolled into view"
+    );
+
+    // A page: about as many rows as the view holds.
+    let workspace = harness
+        .state()
+        .0
+        .region_rect(firecraft_ui::app::Region::Workspace)
+        .unwrap();
+    let in_view = harness
+        .query_all_by_role(Role::ListItem)
+        .filter(|node| workspace.intersects(node.rect()))
+        .count();
+    press(&mut harness, Key::PageDown);
+    let paged = focused_position(&harness) - 1;
+    assert!(
+        (in_view / 2..=in_view + 2).contains(&paged),
+        "PageDown moved {paged} rows; the view holds {in_view}"
+    );
+    harness.step();
+    assert!(
+        in_window(&harness),
+        "the row a page on is not scrolled into view"
+    );
+    press(&mut harness, Key::PageUp);
+    assert_eq!(focused_position(&harness), 1, "PageUp did not come back");
+
+    // Down from the first row visits every row in order, scrolling as it goes.
+    for press_count in 1..2000_usize {
+        harness.key_press(Key::ArrowDown);
+        harness.step();
+        if press_count <= 50 || press_count % 250 == 0 || press_count == 1999 {
+            assert_eq!(
+                focused_position(&harness),
+                press_count + 1,
+                "Down {press_count}"
+            );
+            assert_list_laid_out(&harness, &format!("Down {press_count}"));
+        }
+    }
+    let (name, position, size) = focused_row(&harness).unwrap();
+    assert_eq!((position, size), (2000, 2000));
+    assert!(name.starts_with("synthetic-library-1999 "), "{name}");
+    harness.run_ok();
+    assert!(
+        in_window(&harness),
+        "the last row is not scrolled into view"
+    );
+    // The page scrolled away from the current row, as a pointer scrolls it: the row stays laid
+    // out, focused and in the tree.
+    harness.get_by_label("Show the libraries").scroll_to_me();
+    harness.run_ok();
+    harness.step();
+    assert!(!in_window(&harness), "the page did not scroll away");
+    assert_eq!(
+        focused_position(&harness),
+        2000,
+        "the current row left the tree"
+    );
+    assert_list_laid_out(&harness, "scrolled away");
+    press(&mut harness, Key::ArrowDown);
+    assert_eq!(focused_position(&harness), 2000, "Down went past the end");
+    press(&mut harness, Key::ArrowUp);
+    assert_eq!(focused_position(&harness), 1999);
+
+    // Tab leaves the list, and Shift+Tab comes back to the same row; Shift+Tab from the list
+    // goes back to the header.
+    press(&mut harness, Key::Tab);
+    assert!(focused_row(&harness).is_none(), "Tab stayed in the list");
+    assert!(focused(&harness).is_some(), "Tab left the focus on nothing");
+    press_with(&mut harness, Modifiers::SHIFT, Key::Tab);
+    assert_eq!(
+        focused_position(&harness),
+        1999,
+        "Shift+Tab did not come back"
+    );
+    press_with(&mut harness, Modifiers::SHIFT, Key::Tab);
+    assert!(focused_row(&harness).is_none());
+    assert!(
+        harness.get_by_label("Show the libraries").is_focused(),
+        "Shift+Tab did not go back to the header"
+    );
+    let problems = firecraft_testkit::ui::tree::problems(&harness);
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn a_click_on_a_row_makes_it_current_without_a_focus_ring() {
+    covers!(UI: "UX-121", "UX-166");
+    let rig = Rig::new();
+    let mut harness = open_list(&rig, 1280.0, synthetic_libraries(2000));
+    let row = harness.get_by_role_and_label(Role::ListItem, "synthetic-library-3 1.3.0");
+    let target = row.accesskit_node().locate().0;
+    row.click();
+    harness.run_ok();
+    assert_eq!(focused(&harness), None, "a click left a focus ring");
+    assert_eq!(
+        list_node(&harness)
+            .accesskit_node()
+            .data()
+            .active_descendant(),
+        Some(target),
+        "the clicked row is not current"
+    );
+    // The keyboard goes on from there.
+    harness.get_by_label("Show the libraries").focus();
+    harness.run_ok();
+    press(&mut harness, Key::Tab);
+    assert_eq!(focused_position(&harness), 4);
+}
+
+/// The top of each library row in view, from the top of the first row of `harness`'s list in
+/// view that `other` also shows, by row name.
+fn row_offsets(harness: &Shell, other: &Shell) -> Vec<(String, f32)> {
+    let tops = |harness: &Shell| -> Vec<(String, f32)> {
+        harness
+            .query_all_by_role(Role::ListItem)
+            .map(|node| (node.accesskit_node().label().unwrap(), node.rect().top()))
+            .collect()
+    };
+    let (mine, theirs) = (tops(harness), tops(other));
+    let common: Vec<&(String, f32)> = mine
+        .iter()
+        .filter(|(name, _)| theirs.iter().any(|(other, _)| other == name))
+        .collect();
+    let base = common.first().expect("the two lists share a row").1;
+    common
+        .into_iter()
+        .map(|(name, top)| (name.clone(), top - base))
+        .collect()
+}
+
+/// Asserts that the rows of `changed` lie as those of `fresh`, a list mounted in the state
+/// `changed` was brought to.
+fn assert_same_pitch(changed: &Shell, fresh: &Shell, how: &str) {
+    let (a, b) = (row_offsets(changed, fresh), row_offsets(fresh, changed));
+    assert!(a.len() > 3, "{how}: {} rows in common", a.len());
+    for ((name, top), (_, fresh_top)) in a.iter().zip(&b) {
+        assert!(
+            (top - fresh_top).abs() < 0.5,
+            "{how}: {name} lies at {top}, and at {fresh_top} in a fresh list"
+        );
+    }
+}
+
+#[test]
+fn the_list_measures_its_rows_again_when_the_density_or_the_width_changes() {
+    covers!(UI: "UX-166", "UX-040");
+    // A change of density with the list open.
+    let rig = Rig::new();
+    let mut changed = open_list(&rig, 1280.0, synthetic_libraries(200));
+    activate(&mut changed, Role::RadioButton, "Compact");
+    changed.get_by_label("Show the libraries").scroll_to_me();
+    changed.run_ok();
+    let mut compact = Rig::new();
+    compact.preferences.density = Density::Compact;
+    let fresh = open_list(&compact, 1280.0, synthetic_libraries(200));
+    assert_same_pitch(&changed, &fresh, "Compact");
+
+    // A resize to a width where the long licenses wrap.
+    let rig = Rig::new();
+    let mut changed = open_list(&rig, 1280.0, synthetic_libraries(200));
+    common::resize(&mut changed, 400.0, 720.0);
+    changed.get_by_label("Show the libraries").scroll_to_me();
+    changed.run_ok();
+    let fresh = open_list(&Rig::new(), 400.0, synthetic_libraries(200));
+    assert_same_pitch(&changed, &fresh, "400 wide");
 }
 
 #[test]
@@ -389,6 +658,17 @@ fn when_the_engine_fails_about_shows_the_error_and_says_it_is_partial() {
         &harness,
         "Part of About could not be read: the version and the build are missing."
     ));
+    // Opening About again asks again, and the panel says so.
+    assert!(shows(
+        &harness,
+        "Open About again to retry. If this happens again, report it with the details below."
+    ));
+    assert!(
+        harness
+            .query_all_by_label_contains("Restart FireCraft")
+            .next()
+            .is_none()
+    );
     // The rest of About is there.
     assert!(shows(&harness, "MIT license"));
     assert!(shows(&harness, &trademark_notice()));
@@ -465,7 +745,7 @@ fn every_reason_an_adapter_gives_is_put_into_words() {
         ),
         (
             reasons::REDIRECT_HIDDEN_BY_BROWSER,
-            "the browser hides where a redirect leads, so FireCraft cannot check it first",
+            "the browser follows a redirect before a web page can see its target",
         ),
     ] {
         assert_eq!(reason_text(code), words);

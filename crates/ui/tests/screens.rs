@@ -189,6 +189,60 @@ fn every_screen_and_state_in_both_themes_at_every_width() {
     );
 }
 
+#[test]
+fn settings_where_the_systems_motion_setting_could_not_be_read() {
+    covers!(UI: "UX-125", "UX-164", "QA-065");
+    // The sentence beside the Motion setting, in one theme, at the narrowest width and at one
+    // wider.
+    let mut failures = Vec::new();
+    for width in [360.0, 1280.0] {
+        let mut rig = Rig::new().theme(ThemeChoice::Dark);
+        rig.system.motion = None;
+        let mut harness = rig.mount_at(width, TALL);
+        click(&mut harness, "Settings");
+        harness.remove_cursor();
+        harness.run_ok();
+        failures.extend(take(
+            &harness,
+            "shell-settings-motion-unknown",
+            ThemeChoice::Dark,
+            width,
+        ));
+    }
+    assert!(
+        failures.is_empty(),
+        "snapshots differ:\n{}",
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn the_smallest_window() {
+    covers!(UI: "UX-042", "QA-065");
+    // 360 by 320 points at 100%: the start screen, and the navigator as a page.
+    let minimum = firecraft_ui::app::min_window_size(1.0);
+    let mut failures = Vec::new();
+    for (subject, setup) in [
+        ("shell-smallest-start", (|_| {}) as fn(&mut Shell)),
+        ("shell-smallest-navigator", |harness| {
+            click(harness, "Show navigator");
+        }),
+    ] {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            let mut harness = Rig::new().theme(theme).mount_at(minimum.x, minimum.y);
+            setup(&mut harness);
+            harness.remove_cursor();
+            harness.run_ok();
+            failures.extend(take(&harness, subject, theme, minimum.x));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "snapshots differ:\n{}",
+        failures.join("\n")
+    );
+}
+
 fn take(harness: &Shell, subject: &str, theme: ThemeChoice, width: f32) -> Option<String> {
     let name = snapshot_name(subject, &Mount::new(width).theme(theme));
     snapshot(harness, &name)

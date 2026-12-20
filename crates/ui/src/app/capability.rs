@@ -67,7 +67,7 @@ pub fn reason_text(code: ErrorCode) -> String {
     } else if code == reasons::BROWSER_CANNOT_LISTEN {
         tr!("a web page cannot accept connections from other programs")
     } else if code == reasons::REDIRECT_HIDDEN_BY_BROWSER {
-        tr!("the browser hides where a redirect leads, so FireCraft cannot check it first")
+        tr!("the browser follows a redirect before a web page can see its target")
     } else {
         tr!(
             "this platform does not offer it (reason: {code})",

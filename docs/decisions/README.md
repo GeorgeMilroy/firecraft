@@ -18,6 +18,9 @@ built this way*.
 | [0010](0010-embedded-interpreter-for-user-scripts.md) | An embedded interpreter, written in Rust, for user scripts | Proposed |
 | [0011](0011-translation-macro-with-standard-plural-rules.md) | A small translation macro with standard plural rules | Proposed |
 | [0012](0012-packaging-formats-and-tools.md) | Packaging formats and tools | Proposed |
+| [0013](0013-record-envelope-key-generations-and-store-key-layout.md) | Record envelope, key generations and store key layout | Proposed |
+| [0014](0014-rsa-signing-and-the-keychain-on-desktop.md) | RSA signing and the keychain on desktop | Proposed |
+| [0015](0015-tools-for-fuzzing-the-bill-of-materials-and-coverage.md) | Tools for fuzzing, the bill of materials and coverage | Proposed |
 
 ## Rules
 

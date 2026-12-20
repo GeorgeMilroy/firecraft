@@ -87,7 +87,7 @@ is not proof that it is absent. "Planned" means the site says so.
 | Google sign-in | Yes | — | — | Yes | Yes | M11 |
 | Service account key | Yes | Yes | Yes (only method) | — | Yes | M1 |
 | Existing `gcloud` credentials | — | — | — | — | Yes | M1 |
-| An existing Firebase CLI sign-in | Yes | — | — | — | — | M1, if the CLI offers a documented way (CON-124); otherwise a pointer to `gcloud` |
+| An existing Firebase CLI sign-in | Yes | — | — | — | — | Not used: the CLI documents no way to get a short-lived token (KC-170). **Add connection** offers `gcloud` instead, M1 (CON-124) |
 | Emulator | Yes | — | Yes | — | Yes | M1 |
 | How stored credentials are protected, as documented | Files in the home directory; encryption not mentioned | Not stated | Encrypted, using the OS keychain or data protection | Browser session storage | Encrypted since a recent version | OS keychain-held key encrypts everything ([ADR-0005](../decisions/0005-credential-and-data-protection.md)) |
 | Outbound traffic besides Google, as documented | Update and license checks | Not stated | License check | Usage analytics and cloud-saved settings | Not read | None by default; optional release check |

@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-19 |
+| Last updated | 2026-12-20 |
 
 ## 1. Purpose
 
@@ -26,7 +26,7 @@ justified in [ADR-0007](../decisions/0007-connection-methods.md).
 | --- | --- | --- | --- | --- | --- |
 | **Service account key** | Yes | Yes | M1 | 1 hour, renewed silently | Works everywhere; the key is long-lived and powerful (SEC-013). On the web it is kept for the session unless a passphrase is set (SEC-076, SEC-078) |
 | **`gcloud` sign-in** | Yes | No | M1 | 1 hour, renewed by asking `gcloud` | No secret is stored by FireCraft (SEC-010) |
-| **Firebase CLI sign-in** | Yes | No | M1 | As `gcloud` | Only if KC-170 holds; otherwise a pointer to the `gcloud` method (CON-124) |
+| **Firebase CLI sign-in** | No | No | M1 | Not applicable | Not offered: no command of the CLI prints a short-lived access token (KC-170). **Add connection** says so and offers the `gcloud` method and a service account key (CON-124) |
 | **Temporary access token** | Yes | Yes | M1 | About 1 hour; the user supplies the next one | The user pastes a token they obtained themselves; nothing is stored (CON-026) |
 | **Emulator** | Yes | Loopback | M1 | Not applicable | Always tagged Local |
 | **Google sign-in with your own OAuth client** | Yes | Limited | M11 | Refreshable on desktop; one hour on the web | For teams that register their own client (KC-004, KC-005) |
@@ -38,7 +38,8 @@ justified in [ADR-0007](../decisions/0007-connection-methods.md).
 | CON-002 | Adding a connection MUST end with a **test** that sends the probe listed below for each service and reports, per service, whether it is reachable and, if not, the error category and the missing permission or disabled API when the response names one. All probes exist from M1, before the services' own screens do. | M1 | C, UI |
 | CON-003 | A connection MUST NOT be saved until the user has chosen its environment tag, with no tag preselected for a real project (SEC-051). | M1 | UI |
 | CON-107 | **Add connection** and the user guide MUST state that FireCraft acts with the IAM permissions of the connection's credential, so Security Rules do not apply to anything it reads or writes. | M1 | UI, R |
-| CON-126 | When the user opens **Add connection**, and at first run, FireCraft MUST offer as suggestions the sign-ins it finds already on the device (`gcloud` Application Default Credentials, a Firebase CLI sign-in under CON-124, and a service account key file named by `GOOGLE_APPLICATION_CREDENTIALS`), each with its account. None is used until the user confirms it and chooses its environment tag (CON-003), and a key file found this way is imported under CON-010 and SEC-006. | M1 | U, UI |
+| CON-126 | When the user opens **Add connection**, and at first run, FireCraft MUST offer as suggestions the sign-ins it finds already on the device (`gcloud` Application Default Credentials and a service account key file named by `GOOGLE_APPLICATION_CREDENTIALS`), each with its account. None is used until the user confirms it and chooses its environment tag (CON-003), and a key file found this way is imported under CON-010 and SEC-006. | M1 | U, UI |
+| CON-127 | The connection screens MUST show a state of their own, with the reason and a next step, when: the project listing returns no project; discovery finds no emulator; the switcher holds only connections that need attention (CON-053); and the web app has been reloaded with connections whose credentials were kept for the session only (SEC-076). | M1 | UI |
 
 The connection test sends one small request per service. The answers are used only to report
 whether the service can be reached; they are not shown and not kept.
@@ -48,21 +49,37 @@ whether the service can be reached; they are not shown and not kept.
 | Cloud Firestore | List databases (KC-011) | |
 | Authentication | List users with a page size of one (KC-050) | |
 | Cloud Storage | List the buckets linked to Firebase, one page (KC-013) | |
-| Realtime Database | List instances, one page (KC-012) | Needs the project number (CQ-5) |
-| Emulator connection | One request to each configured emulator address | |
+| Realtime Database | List instances, one page (KC-012) | Needs the project number, read with `projects.get` (KC-293, CON-040) |
+| Emulator connection | One request per emulator of the connection, as listed in the emulator probe table of section 6 | |
 
 ## 4. Service account key
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| CON-010 | The user MUST be able to add a service account key by choosing a file, dropping it on the window, or pasting its text. FireCraft validates that it is a service account key with a project ID, client email and private key before accepting it, and reports precisely what is wrong otherwise. After a pasted key is accepted, FireCraft MUST warn that the key is still in the clipboard and its history, and offer to clear the clipboard (SEC-033). | M1 | U, UI |
+| CON-010 | The user MUST be able to add a service account key by choosing a file, dropping it on the window, or pasting its text. A key file larger than 64 KiB, or JSON nested deeper than 16, MUST be refused (SEC-061). Each refusal names exactly one of: not JSON; `type` is not `service_account`; `project_id`, `client_email` or `private_key` missing or empty; `private_key` is not a PKCS #8 PEM RSA key of 2048 to 8192 bits, the sizes the signer accepts (KC-326, KC-324). A validation error names the field, and the line and column where there is one, and MUST NOT quote the file's content. After a pasted key is accepted, FireCraft MUST warn that the key is still in the clipboard and its history, and offer to clear the clipboard (SEC-033). | M1 | U, UI |
 | CON-011 | Tokens MUST be obtained with the JWT bearer grant at Google's token endpoint (KC-001). The endpoint is a constant in the application. The `token_uri` and any other URL inside the key file MUST be ignored. | M1 | U, C |
 | CON-012 | The private key MUST be handed to the `Signer` port at import and never held by other code afterwards (SEC-003, SEC-005). | M1 | U, R |
-| CON-013 | For a service account, FireCraft MUST request a separate token per service with the narrowest scopes that service needs (SEC-008), and read-only scopes for a read-only connection where the service offers them. | M1 | U, C |
+| CON-013 | For a service account, FireCraft MUST request a separate token per service with the scope listed for it in the table below (SEC-008), and the read-only scope for a read-only connection where the table lists one. | M1 | U, C |
 | CON-014 | A key whose project differs from the project the user wants MUST be usable: the user can add further project IDs that the same service account can reach. | M1 | UI, C |
-| CON-015 | If Google rejects the assertion because the device clock is wrong, FireCraft MUST say that the clock is the cause. | M1 | U |
+| CON-015 | When the token endpoint answers `invalid_grant` (KC-262, KC-269) on desktop and the device clock differs from the `Date` header of that answer (KC-270) by more than 5 minutes, FireCraft MUST say that the clock is the cause and show both times; otherwise the connection needs attention (CON-053). On the web, where a page cannot read that header (KC-299, KC-271), and on desktop when the answer carries none, FireCraft MUST say that the device clock or the key may be the cause, show the device's time, and put the connection in "needs attention". The answer's `error_description` MAY be shown as secondary text and MUST NOT be used to decide (ARC-051). | M1 | U |
 | CON-100 | **Add connection** MUST explain in a few steps how to create a service account key and MUST offer to open the console page where keys are created for the project the user named (KC-184), in the system browser. | M1 | UI |
 | CON-101 | The user MUST be able to replace the credential of an existing connection, for example after rotating a key, keeping its settings, tabs and saved queries. If the new credential's principal differs from the old one, FireCraft MUST name both and ask for confirmation. | M1 | U, UI |
+
+**Scopes.** The scope FireCraft asks for, per service and for the project and resource listings,
+and whether the API offers a read-only scope. Where it offers none, a read-only connection is
+enforced by the engine (SEC-050), not by the scope. With a `gcloud` sign-in or a pasted token
+FireCraft asks for no scope: the token carries those of the user's sign-in, by default including
+`cloud-platform` (KC-285), and read-only is enforced by the engine alone (SEC-008).
+
+| Service or listing | Scope requested | Read-only scope | Source |
+| --- | --- | --- | --- |
+| Firebase projects: listing and `projects.get` | `firebase.readonly` | Yes: `firebase.readonly`, `cloud-platform.read-only` | KC-010, KC-293 |
+| Cloud Firestore: databases and data | `datastore` | None; the engine enforces read-only | KC-011 |
+| Authentication: `accounts:batchGet` and `accounts:query` | `firebase` | None; the engine enforces read-only. `accounts:lookup` does not accept `firebase` and is not used with this scope | KC-294 |
+| Realtime Database: instance listing | `firebase.readonly` | Yes: `firebase.readonly`, `cloud-platform.read-only` | KC-296 |
+| Realtime Database: data | `userinfo.email` and `firebase.database` | None documented; the engine enforces read-only | KC-060, KC-296 |
+| Cloud Storage: buckets linked to Firebase | `firebase` | None listed | KC-013 |
+| Cloud Storage: objects (JSON API) | `devstorage.read_write`; `devstorage.read_only` on a read-only connection | Yes: `devstorage.read_only` | KC-295 |
 
 ## 5. `gcloud` sign-in (desktop)
 
@@ -70,10 +87,10 @@ People who already use the Google Cloud CLI can connect without creating or stor
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| CON-020 | FireCraft MUST detect whether `gcloud` is installed and whether Application Default Credentials exist (KC-007), and show which Google account they belong to before the user confirms. | M1 | U, UI |
-| CON-021 | Tokens MUST be obtained by running `gcloud auth application-default print-access-token` (KC-009) through the `Process` port (SEC-011), held in memory only, and requested again shortly before they expire. | M1 | U, E |
-| CON-022 | If `gcloud` is missing or not signed in, FireCraft MUST show the exact command for the user to run in their own terminal. FireCraft never starts a sign-in on the user's behalf. | M1 | UI |
-| CON-023 | Requests made with user credentials MUST carry the `x-goog-user-project` header (KC-008). It defaults to the connection's project and can be changed per connection. A quota-project failure MUST be explained with the fix. | M1 | U, C |
+| CON-020 | FireCraft MUST detect whether `gcloud` is installed (CON-125) and whether Application Default Credentials exist (KC-007), and show which Google account they belong to before the user confirms. The account is the one Google's token-information endpoint names for a token `gcloud` printed (CON-021); no `gcloud` command prints it (KC-289). | M1 | U, UI |
+| CON-021 | Tokens MUST be obtained by running `gcloud auth application-default print-access-token` (KC-009, KC-281) through the `Process` port (SEC-011), and held in memory only. After `gcloud` prints a token, FireCraft MUST make one `POST` to Google's token-information endpoint, `https://www.googleapis.com/oauth2/v1/tokeninfo`, with the token in the request body, never in the URL (SEC-024), and read the seconds left and the account's e-mail address from the answer (KC-280, KC-287). If that call fails, the token is treated as expiring 45 minutes after it was printed and the account is shown as unknown; an answer without the e-mail address also shows the account as unknown (KC-288). The endpoint's host joins the egress allow list for this one call (SEC-020), and the privacy statement names it (SEC-093). | M1 | U, E |
+| CON-022 | If `gcloud` is not found (CON-125) or prints no token, FireCraft MUST show the exact command for the user to run in their own terminal, chosen by exit status and the patterns recorded in KC-282, never by showing what `gcloud` wrote (SEC-121). FireCraft never starts a sign-in on the user's behalf. | M1 | UI |
+| CON-023 | Requests made with user credentials MUST carry the `x-goog-user-project` header (KC-008). It defaults to the connection's project and can be changed per connection. A refusal on that project is recognised by the `ErrorInfo` reason `USER_PROJECT_DENIED` (KC-273), and the remedy shown names the role Service Usage Consumer (`roles/serviceusage.serviceUsageConsumer`), which grants the permission the header needs (KC-272). | M1 | U, C |
 | CON-024 | With user credentials FireCraft MUST list the Firebase projects the account can reach (KC-010), with search and paging, and let the user add any number of them as connections. | M1 | C, UI |
 | CON-025 | A service account key named by `GOOGLE_APPLICATION_CREDENTIALS` is offered under CON-126. A user Application Default Credentials file (`authorized_user`, KC-007a) MUST NOT be used without running `gcloud` unless the owner decides otherwise (OD-13), because refreshing it uses `gcloud`'s OAuth client, which ADR-0007 rejects; FireCraft runs `gcloud` instead (CON-021). | M11 | U, R |
 
@@ -88,38 +105,55 @@ organization that does not allow such keys.
 | CON-026 | The user MUST be able to connect by pasting an OAuth access token they obtained themselves, for example from `gcloud auth application-default print-access-token` (KC-009), together with the project ID. This MUST work on desktop and on the web. | M1 | U, UI, W |
 | CON-027 | A pasted token MUST be held in memory only (SEC-005). It MUST NOT be written to the store, to logs or to a settings export. The connection's settings are saved; the token is asked for again when it is missing or no longer accepted. | M1 | U, R |
 | CON-028 | FireCraft MUST NOT send a pasted token anywhere to inspect it. It learns that the token is no longer accepted from the service's answer (CON-052), then puts the connection into the "needs attention" state and asks for a new token, keeping the connection's tabs and the checkpoints of its jobs. | M1 | U, E |
-| CON-029 | A pasted token MUST be treated as a user credential: CON-023 applies to it, and its scopes are whatever the user's sign-in granted, so a read-only connection is enforced by the engine alone and says so (SEC-008). | M1 | U, C |
-| CON-125 | When `gcloud` is not found on the search path, the user MUST be able to choose its location by hand; FireCraft checks that it is the Google Cloud CLI before using it and remembers the confirmed location (SEC-011). | M1 | U, UI |
+| CON-029 | A pasted token MUST be treated as a user credential: CON-023 applies to it, and its scopes are whatever the user's sign-in granted, so a read-only connection is enforced by the engine alone and says so (SEC-008). The principal of a pasted-token connection is shown as "Unknown (pasted token)" unless the user types a label for it; CON-101's principal check does not apply to it, and CON-108 groups such connections under "Pasted tokens". In the connection test, a service the token's scope may not cover (Realtime Database data, until KC-095 settles it) is reported as "not known", never as "denied". | M1 | U, C |
+| CON-125 | FireCraft MUST look for `gcloud` by searching `PATH` for `gcloud.cmd` on Windows (KC-088) and for `gcloud` elsewhere. On macOS it MUST also look in the documented Homebrew locations, `/opt/homebrew/bin` and `/opt/homebrew/share/google-cloud-sdk/bin` (KC-347), and in `~/google-cloud-sdk/bin` (KC-348). Otherwise the user MUST be able to choose its location by hand. Detection never depends on a fixed Windows install folder (KC-349) or on message text. A location is confirmed as in SEC-117 and SEC-118 before it is used, and the confirmed location is remembered (SEC-011). | M1 | U, UI |
 
 ## 6. Emulators
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| CON-030 | FireCraft MUST find running emulators by asking the Emulator Hub on the loopback address at its default port (KC-018) and, on desktop, by reading the hub locator files (KC-019). Discovery runs when the user opens **Add connection**, when the user asks for it, and once at start when CON-117 is on; never continuously. | M1 | C, E |
+| CON-030 | FireCraft MUST find running emulators by asking the Emulator Hub on the loopback address at its default port (KC-018) and, on desktop, by reading the hub locator files (KC-019). A locator file is used only when the hub at one of its `origins` answers `GET /` with the file's `pid`, because a file can outlive its hub (KC-309, KC-310). On desktop, discovery runs when the user opens **Add connection**, when the user asks for it, and once at start when CON-117 is on; never continuously. On the web, discovery MUST NOT run at start. It runs only when the user opens **Add connection** or asks for it, and the web app says beforehand that the browser may ask for permission to reach devices on the local network (KC-302, KC-304). Requests to loopback are made with the fetch option `targetAddressSpace: 'loopback'` for the browsers that need it (KC-303). In a browser that cannot reach loopback from an HTTPS page, which the register names Safari (KC-305), the web app says so and offers the desktop app. | M1 | C, E, W |
 | CON-031 | The user MUST be able to add an emulator by hand: a project ID and a host and port per service, prefilled with the default ports (KC-017). | M1 | UI |
-| CON-032 | Requests to an emulator MUST use the emulator's admin token (KC-020) and MUST NOT carry any real credential. | M1 | U, C |
+| CON-032 | Requests to an emulator MUST use the emulator's admin token (KC-020 for the database emulators, KC-315 for Authentication, KC-020a for Storage) and MUST NOT carry any real credential, which the Authentication emulator would write to its log (KC-316). | M1 | U, C |
 | CON-033 | An emulator connection MUST always be tagged Local, MUST NOT be re-taggable, and MUST NOT be able to reach a Google host (SEC-051, SEC-054). | M1 | U |
 | CON-034 | The interface MUST show whether each emulator of a connection is currently running, re-check when the user returns to it, and explain how to start it when it is not. | M1 | UI |
 | CON-035 | An emulator on a host other than loopback MUST be added explicitly, with a warning that the traffic is not encrypted (SEC-022). This is available on desktop only: the web build's security policy is fixed when it is built (SEC-070), and the web app says so. | M1 | UI, W |
 | CON-036 | Where a real project is connected and an emulator for the same project ID is running, FireCraft MUST offer to pair them, enabling "copy to the emulator" (JOB-083). | M3 | UI |
-| CON-117 | A setting **Find emulators at start**, on by default, MUST run emulator discovery (CON-030) once when the app starts, on loopback only, and list what it finds without adding any connection. | M1 | U, E |
+| CON-117 | On desktop, a setting **Find emulators at start**, on by default, MUST run emulator discovery (CON-030) once when the app starts, on loopback only, and list what it finds without adding any connection. The web app has no such setting and never discovers at start (CON-030). | M1 | U, E |
 | CON-118 | The Emulator Hub port and the Emulator UI port used for discovery MUST be settings, defaulting to the ports in KC-017. | M1 | U, UI |
-| CON-119 | When no Emulator Hub answers, discovery MUST probe each service's default port on loopback (KC-017) and offer only the ports whose answer identifies the expected emulator (KC-177). | M1 | C, E |
-| CON-120 | When an emulator is added by host and port, FireCraft MUST read the project ID from the hub or the Emulator UI at that host where one answers (KC-176), and otherwise ask for it. | M1 | C, UI |
+| CON-119 | When no Emulator Hub answers, discovery MUST send each service's probe from the emulator probe table below to that service's default port on loopback (KC-017), and offer only the ports whose answer identifies the expected emulator. | M1 | C, E |
+| CON-120 | When an emulator is added by host and port, FireCraft MUST read the project ID from the Emulator UI's configuration at that host where it answers (KC-176), or, on desktop, from the name of a locator file whose hub answers as CON-030 requires (KC-019), and otherwise ask the user for it. The hub's own answers carry no project ID (KC-310). | M1 | C, UI |
 | CON-121 | An emulator host MUST accept a host name, an IPv4 address or an IPv6 address in brackets, so that emulators on another machine or in a container can be reached (CON-035). | M1 | U |
 | CON-122 | An emulator address MAY use `https`, for an emulator behind a TLS proxy; the certificate MUST then be validated as in SEC-021, with no exception for the emulator. This is desktop only, like CON-035. | M1 | U, UI |
 | CON-123 | Emulators found by discovery but not saved MUST leave the list when a discovery run or a re-check (CON-034) finds them not answering, and return when a later one finds them answering; FireCraft does not poll for them (CON-030). A saved emulator connection MUST stay, be marked stopped (CON-034) and work again without user action once its emulator answers. | M1 | E, UI |
+| CON-128 | FireCraft MUST NOT call these emulator-only endpoints at all (KC-021): on the hub `POST /_admin/export`, `PUT /functions/disableBackgroundTriggers`, `PUT /functions/enableBackgroundTriggers` and `POST /dataconnect/clearData` (KC-317); on the Firestore emulator `DELETE /emulator/v1/projects/{p}/databases/(default)/documents`, `POST /emulator/v1/projects/{p}:export` and `PUT /emulator/v1/projects/{p}:securityRules`; on the Authentication emulator `DELETE /emulator/v1/projects/{p}/accounts`, `DELETE /emulator/v1/projects/{p}/tenants/{t}/accounts`, `PATCH /emulator/v1/projects/{p}/config`, and the `oobCodes` and `verificationCodes` listings, which return codes; on the Storage emulator `POST /internal/reset`, `POST /internal/export` and `PUT /internal/setRules`. Discovery and the connection test MUST, in addition, send only the requests of the emulator probe table below: never `GET /emulator/v1/projects/{p}/config` to the Authentication emulator (KC-314), a request that names a Storage bucket (KC-313), a write to the Realtime Database emulator, `PUT /.settings/rules.json`, `GET /.json?format=export`, or a request with an `ns` the user did not name (KC-319). | M1 | U, C |
+
+**Emulator probes.** Discovery (CON-030, CON-119, CON-120) and the connection test of an emulator
+connection (CON-002) send only the requests below, each to the port that the hub, the user or the
+defaults of KC-017 and CON-118 give. A request MUST change nothing on the emulator. A probe names
+only the connection's own Firestore database or `(default)` (KC-321) and only the connection's
+Realtime Database namespace (KC-319), and never names a Storage bucket, because naming one creates
+it (KC-312, KC-313).
+
+| Target | Request | Answer that identifies it | Changes nothing |
+| --- | --- | --- | --- |
+| Emulator Hub | `GET /emulators`; `GET /` to check a locator file (CON-030) | An object keyed by emulator name, each entry with `name`, `host` and `port` (KC-018, KC-308); for `GET /`, `version`, `origins` and `pid` (KC-310) | Not among the hub's endpoints that change state (KC-021); the Firebase CLI uses `GET /` as its own status check (KC-310) |
+| Emulator UI | `GET /api/config` | `projectId`, and the running emulators by name, each with `name`, `host`, `port` and `listen` (KC-176) | Not recorded in the register |
+| Authentication | `GET /` | `{"authEmulator": {"ready": true, …}}` (KC-311) | Yes (KC-311) |
+| Cloud Storage | `GET /v0`; in the connection test also `GET /b`, which lists buckets | `{"emulator": "storage"}` for `GET /v0`; `{"kind": "storage#buckets", …}` for `GET /b` (KC-312) | Yes (KC-312) |
+| Cloud Firestore | Settled in M1 by KC-177 | Settled in M1 by KC-177 | Settled in M1 by KC-177 |
+| Realtime Database | Settled in M1 by KC-177, with the connection's `ns` only (KC-319) | Settled in M1 by KC-177 | Settled in M1 by KC-177 |
 
 ## 7. Finding what is in a project
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| CON-040 | Each service's resources MUST be discovered the first time the user opens that service for a connection, not when the connection is added: Firestore databases (KC-011), Realtime Database instances (KC-012), Storage buckets (KC-013). The connection records the project *number* as well as the project ID once it is known, because instance listing needs it (KC-012, CQ-5). | M2 | C |
+| CON-040 | Each service's resources MUST be discovered the first time the user opens that service for a connection, not when the connection is added: Firestore databases (KC-011), Realtime Database instances (KC-012), Storage buckets (KC-013). The connection records the project *number* as well as the project ID once it is known, because instance listing needs it (KC-012). The number is read from the Firebase Management `projects.get` answer, with the read-only scope `firebase.readonly` (KC-293). | M2 | C |
 | CON-041 | A failure to discover one service (disabled API, missing permission) MUST be shown in that service's place, with the cause, and MUST NOT affect the others. | M2 | C, UI |
 | CON-042 | Where discovery is impossible or incomplete (an emulator without a listing API, a bucket not linked to Firebase, an instance in another region), the user MUST be able to add the resource by name or URL. Before it joins the connection's resource set (SEC-027), FireCraft MUST name the host or bucket, say that it may belong to another project, and ask for confirmation. | M2 | UI |
 | CON-043 | The user guide MUST list, per feature, the IAM permissions it needs, and suggest a least-privilege custom role for read-only use. | M13 | R |
 | CON-102 | With any credential, the user MUST be able to type a project ID by hand when project listing is refused or the project is not listed, including a Google Cloud project that is not a Firebase project. The connection test (CON-002) then checks it before it is saved. | M1 | UI, C |
-| CON-103 | When a request or the connection test fails for a missing permission or a disabled API (KC-182), FireCraft MUST name the permission or API, the principal, the smallest predefined role that grants it (KC-173), the steps in the console, and a copyable `gcloud` command that would grant the role or enable the API. FireCraft MUST NOT run that command itself. | M1 | U, UI |
+| CON-103 | When a request or the connection test fails for a missing permission or a disabled API, FireCraft MUST branch on the error's `ErrorInfo` reason and metadata (KC-274): for `SERVICE_DISABLED` it names the service from the metadata and offers the enable link that the error carries (KC-182, KC-279); a missing permission is read from `metadata.permission`, which `IAM_PERMISSION_DENIED` carries (KC-275) and Cloud Storage sends under the reason `forbidden` (KC-276). A missing scope (`ACCESS_TOKEN_SCOPE_INSUFFICIENT`) is not reported as a missing role (KC-277), and when the error names no permission FireCraft names the request instead. FireCraft MUST name the permission or API, the principal, the smallest predefined role that grants it (KC-173), the steps in the console, and a copyable `gcloud` command that would grant the role or enable the API. FireCraft MUST NOT run that command itself. | M1 | U, UI |
 | CON-104 | A Firestore database ID, Realtime Database instance or bucket the user added by hand (FS-004, CON-042) MUST be saved with the connection, listed beside discovered ones with a mark saying it was added by hand, and removable. This applies to emulator connections as well. | M2 | U, UI |
 | CON-110 | The user MUST be able to refresh the list of projects that a user credential can reach (CON-024) at any time. Projects that have disappeared are marked on their connections, never removed. | M1 | C, UI |
 | CON-111 | The user MUST be able to refresh a connection's discovered resources (Firestore databases, Realtime Database instances, buckets) and its known collection names at any time. New ones appear at once; ones that have gone are marked, and their open tabs show the `NotFound` state. | M2 | C, UI |
@@ -130,10 +164,10 @@ organization that does not allow such keys.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| CON-050 | Access tokens MUST be cached in memory per connection and scope set, and renewed at least five minutes before they expire. | M1 | U |
+| CON-050 | Access tokens MUST be cached in memory per connection and scope set, and requested again five minutes before they expire, and on the first 401 (CON-052). The expiry of a token that `gcloud` printed is the one CON-021 establishes. | M1 | U |
 | CON-051 | When several requests need a token at once, exactly one renewal MUST be performed and shared. | M1 | U |
 | CON-052 | When a request is rejected as unauthenticated, FireCraft MUST renew the token and retry once. A second rejection is an `Auth` error that tells the user what to reconnect. | M1 | U, C |
-| CON-053 | A credential that stops working (revoked key, deleted service account, signed-out `gcloud`) MUST put its connections into a visible "needs attention" state without losing their settings, saved queries or tabs. | M1 | E, UI |
+| CON-053 | A credential that stops working (revoked key, deleted service account, signed-out `gcloud`) MUST put its connections into a visible "needs attention" state without losing their settings, saved queries or tabs. Every `invalid_grant` and `disabled_client` answer of the token endpoint (KC-263), other than a clock fault (CON-015), puts the connection in that state. | M1 | E, UI |
 | CON-054 | Removing a connection MUST discard its cached tokens at once. Removing the last connection that uses a credential deletes the credential (SEC-007). | M1 | U, E |
 
 ## 9. Connection settings
@@ -151,11 +185,11 @@ organization that does not allow such keys.
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | CON-060 | Every setting above MUST be editable after the connection is created, except the hosts and project of the connection, which are fixed (SEC-054). | M1 | UI |
-| CON-061 | Connections MUST be groupable and reorderable by the user, and searchable by name, project ID and tag. | M1 | UI |
-| CON-062 | Duplicating a connection (for example to keep a read-only twin of a production connection) MUST be one action. | M1 | UI |
+| CON-061 | Connections MUST be groupable and reorderable by the user, and searchable by name, project ID and tag. Groups are one level deep; a connection is in at most one group. | M1 | UI |
+| CON-062 | Duplicating a connection (for example to keep a read-only twin of a production connection) MUST be one action. A duplicate shares the original's credential (CON-054). | M1 | UI |
 | CON-108 | The connection switcher MUST be able to group connections by credential, showing the principal as the group heading, as an alternative to the user's own groups (CON-061). | M1 | UI |
 | CON-109 | The user MUST be able to remove a credential together with every connection that uses it in one confirmed action. The confirmation lists those connections and says the credential is destroyed (SEC-007). | M1 | E, UI |
-| CON-112 | Each connection MUST have an optional colour chosen from a fixed palette that meets the contrast rules of UX-064. The colour is shown in the switcher and on the connection's tabs beside the environment tag and never replaces it (SEC-051). | M1 | UI |
+| CON-112 | Each connection MUST have an optional colour chosen from a fixed palette that meets the contrast rules of UX-064. The colour is shown in the switcher and on the connection's tabs beside the environment tag and never replaces it (SEC-051). The palette has eight colours, each a token of the design system (UX-062). | M1 | UI |
 | CON-113 | The user MUST be able to assign a keyboard shortcut to a connection that opens it, with conflicts detected as in UX-143. | M11 | UI |
 | CON-116 | Once pairing exists (CON-036), changing a tab's connection (UX-309) MUST offer the paired connection of the same project first, such as its paired emulator, keep the open path where it exists there, and announce the switch. | M3 | UI |
 
@@ -178,8 +212,6 @@ organization that does not allow such keys.
 | `connections.remove` | local, confirm required | call | Not undoable: the credential is destroyed (SEC-007). The confirmation says so |
 | `connections.test` | read | call | — |
 | `projects.list` | read | call | — Also the refresh of CON-110 |
-| `connections.detect_firebase_cli` | local | call | — CON-124; runs the Firebase CLI's documented account command (KC-171) |
-| `connections.add_firebase_cli` | local | call | Remove the connection. Only if KC-170 holds (CON-124) |
 | `connections.add_google` | local | call | Remove the connection. Opens the consent page in the system browser and waits on the loopback listener (CON-080, SEC-012) |
 | `connections.grant_scopes` | local | call | — Asks Google for one more service's scope (CON-105) |
 | `connections.remove_credential` | local, confirm required | call | Not undoable: the credential is destroyed and a Google grant revoked (CON-109, CON-106). The confirmation says so |
@@ -213,8 +245,8 @@ run against the test kit's stand-ins for those endpoints (QA-057); the emulators
 6. **Revoked key.** *Given* a connection whose key Google no longer accepts (the token endpoint
    answers `invalid_grant`), *when* a request is made, *then* the connection shows "needs
    attention" with the next step, and its settings and tabs remain. (CON-052, CON-053)
-7. **Web session-only credential.** *Given* the web app and a key added without "save on this
-   device", *when* the tab is reloaded, *then* the connection is listed as needing its credential
+7. **Web session-only credential.** *Given* the web app and a key added with **Save on this
+   device** off, *when* the tab is reloaded, *then* the connection is listed as needing its credential
    and nothing secret is found in IndexedDB. (SEC-076, LOC-014)
 8. **Pasted token.** *Given* the web app, *when* the user adds a connection with a pasted token
    and the service later stops accepting it, *then* the connection asks for a new token, the open
@@ -235,15 +267,15 @@ run against the test kit's stand-ins for those endpoints (QA-057); the emulators
 
 | # | Question | Needed by |
 | --- | --- | --- |
-| CQ-1 | Which scopes exactly does each service need at minimum, and which have read-only forms? A knowledge check per service before CON-013 is implemented. | M1 |
-| CQ-2 | Does `gcloud auth application-default print-access-token` behave the same for a user ADC and a service-account ADC, and what does it print on failure? | M1 |
-| CQ-3 | Does each tier-1 browser let a page served over HTTPS call an emulator on `http://127.0.0.1` (KC-022)? | M1 |
+| CQ-1 | Answered 2026-12-20: the scope of each service and listing, and which have a read-only form, are in the scope table of section 4 (KC-010, KC-011, KC-013, KC-060, KC-293, KC-294, KC-295, KC-296). | M1 |
+| CQ-2 | Does `gcloud auth application-default print-access-token` behave the same for a user ADC and a service-account ADC, and what does it print on failure? Settled in M1 by KC-282 and KC-283; FireCraft does not depend on the first part, because it asks tokeninfo for each printed token (CON-021). | M1 |
+| CQ-3 | Does each tier-1 browser let a page served over HTTPS call an emulator on `http://127.0.0.1`? Partly answered by KC-301 to KC-305; settled in M1 by KC-305, KC-306 and KC-318. | M1 |
 | CQ-4 | OD-2: does the owner want to register and verify a FireCraft OAuth client? | M11 |
-| CQ-5 | Knowledge check needed: which call returns a project's number for a service account connection that did not list projects, and with which scope. The Realtime Database probe of the connection test needs it. | M1 |
-| CQ-6 | Knowledge check needed: which scopes `gcloud auth application-default login` grants by default, and whether the Realtime Database REST API accepts such a token in place of one with `firebase.database` (KC-060, KC-095). | M1 |
+| CQ-5 | Answered 2026-12-20: Firebase Management `projects.get` returns `projectNumber` and accepts `firebase.readonly` (KC-293); CON-040 uses it. | M1 |
+| CQ-6 | Which scopes `gcloud auth application-default login` grants by default is answered (KC-285). Whether the Realtime Database REST API accepts such a token in place of one with `firebase.database` (KC-060) is settled in M1 by KC-095; until then the connection test reports Realtime Database data as "not known" (CON-029). | M1 |
 
-## 14. Firebase CLI sign-in (desktop)
+## 14. Firebase CLI sign-in
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| CON-124 | If the Firebase CLI offers a documented command that prints a short-lived access token for its signed-in account (KC-170), FireCraft MUST offer that sign-in as a desktop connection method that behaves like the `gcloud` method (CON-020 to CON-022, SEC-010); if it does not, FireCraft MUST detect a Firebase CLI sign-in with a documented command (KC-171) and point the user to the `gcloud` method. FireCraft MUST NOT read the Firebase CLI's files or reuse its OAuth client or refresh token (ADR-0007). | M1 | U, UI, R |
+| CON-124 | FireCraft does not use the Firebase CLI's sign-in: no command of the CLI prints a short-lived access token (KC-170), and FireCraft MUST NOT read the CLI's files, run its commands or reuse its OAuth client or refresh token (ADR-0007). **Add connection** says so in one sentence and offers the `gcloud` method and a service account key. | M1 | UI, R |

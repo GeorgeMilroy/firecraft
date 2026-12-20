@@ -145,7 +145,7 @@ what lets the same engine run on desktop, on the web and under test with fakes.
 | `FileSource` / `FileSink` | Streamed reading and writing of user-chosen files | Filesystem | File and File System Access APIs |
 | `FilePicker` | Ask the user to choose files or a save location | Native dialogs | Browser pickers |
 | `Opener` | Open a URL in the system browser | OS shell | New tab |
-| `Process` | Run an allow-listed external program (`gcloud`, and the Firebase CLI under CON-124) and capture its output | Child process | Not available |
+| `Process` | Run an allow-listed external program (`gcloud`, SEC-011) and capture its output | Child process | Not available |
 | `LocalListener` | Accept loopback connections: the OAuth redirect (SEC-012) and the automation server (SCR-124) | Loopback TCP | Not available |
 | `Spawner` | Start a background task; yield so that input and rendering can run | `tokio` | Browser task queue (tasks, not microtasks, which would not let the page render) |
 | `InstanceLock` | Ensure one writer to the store | File lock | Web Locks API |
@@ -158,6 +158,7 @@ what lets the same engine run on desktop, on the web and under test with fakes.
 | ARC-022 | A capability absent on a platform MUST be reported by its adapter as *unsupported* with a reason, never as an empty success. The engine exposes the set of capabilities so the interface can hide or explain features (PRD-003). Every reason and every partly supported operation that an adapter can report is listed in one place in the ports crate, and the interface has words for each in every language, so a report never shows a code. | M0 | U, UI |
 | ARC-023 | Key material MUST be held only inside the `KeyProtector` and `Signer` adapters. The `store` crate passes plaintext and associated data to `KeyProtector` and stores what comes back; it never sees key bytes on any platform (CON-012, LOC-014). | M1 | U, R |
 | ARC-024 | A `KvStore` transaction MUST be a batch of writes and deletes prepared beforehand. No port method may read, wait for other work and then write inside one transaction, because the browser's store ends a transaction as soon as it is idle (KC-089). Sequences that need read-modify-write are serialized by the engine under the instance lock. | M1 | U, W |
+| ARC-093 | A request given to the `HttpClient` port MUST carry the destination class of its connection (SEC-054), and the adapter MUST refuse a request whose host belongs to another class. | M1 | U |
 
 ## 6. The engine: commands, events, jobs
 
@@ -238,7 +239,7 @@ sequenceDiagram
 | ARC-032 | Each command MUST declare its effect as defined above, and the effect computed for an invocation MUST be at least as strong as what that invocation does. Tests MUST fail if a `read` invocation issues a mutating request, a `write` invocation issues a delete or an overwrite, or an `external` invocation reaches a host other than the one shown to the user. | M1 | U, C |
 | ARC-033 | The engine MUST run every invocation whose effect is `write` or `destructive` through the safety policy ([spec 003, section 7](003-security-privacy.md#7-protecting-the-users-data-from-mistakes)) before any request is sent. No caller can bypass it. The gate exists from M1 with the read-only rule (SEC-050), proven with a write command that only test builds register (QA-057); the other rules join it in the milestones spec 003 gives them. | M1 | U, E |
 | ARC-034 | Every action the interface can trigger MUST be a variant of one action enumeration in the `ui` crate. A headless-parity table in the test suite MUST map every variant to either the command that performs it or the mark "interface-only" with the reason. A variant without a row MUST fail the build. | M1 | U |
-| ARC-035 | The CLI MUST be able to list commands with their schemas and invoke any command by ID with JSON parameters, returning JSON results and a non-zero exit code on failure. Parameters come from an argument, a file or standard input, are limited to 16 MiB, and a key given twice is refused. The exit codes are fixed: 0 success, 1 the command failed or was refused, 2 the command line or the parameters cannot be read, 70 the CLI crashed (SEC-043), 74 the output could not be written, 130 the user interrupted it, whether before a command runs, while it runs, or a second time while it is being cancelled. An output that cannot be written is a full disk, a handle that refuses writes, or on Windows a stream the CLI was started without. On macOS and Linux a closed stream cannot be told from output sent to `/dev/null` and is treated the same (KC-227). A pipe whose reader has gone is not a failure. In text taken from the command line, control characters, format characters and line separators are escaped before it is printed. | M0 | E |
+| ARC-035 | The CLI MUST be able to list commands with their schemas and invoke any command by ID with JSON parameters, returning JSON results and a non-zero exit code on failure. Parameters come from an argument, a file or standard input, are limited to 16 MiB, and a key given twice is refused; a parameter that holds a private key, a token or a passphrase is never taken from an argument (PRD-020). The exit codes are fixed: 0 success, 1 the command failed or was refused, 2 the command line or the parameters cannot be read, 70 the CLI crashed (SEC-043), 74 the output could not be written, 130 the user interrupted it, whether before a command runs, while it runs, or a second time while it is being cancelled. An output that cannot be written is a full disk, a handle that refuses writes, or on Windows a stream the CLI was started without. On macOS and Linux a closed stream cannot be told from output sent to `/dev/null` and is treated the same (KC-227). A pipe whose reader has gone is not a failure. In text taken from the command line, control characters, format characters and line separators are escaped before it is printed. | M0 | E |
 | ARC-036 | Commands MUST deliver results as a stream of events (started, progress, partial result, finished, failed, cancelled), read by one consumer. Progress is a level and not a history: only the latest unread value is kept. Partial results are never dropped while the invocation runs and has neither been cancelled nor lost its handle: at most 64 wait unread, and the command waits for room before it adds another. Exactly one of finished, failed or cancelled ends the stream, and nothing follows it. An invocation the engine refuses yields only failed, and a command that panics ends as failed. Cancelling an invocation, or dropping its handle, discards what waits unread, except a started event not yet read, and after that only the end is delivered. A cancelled invocation ends as cancelled when its work stops or reports the cancellation, as finished when the work had completed at the same moment, and as failed when the work fails for a reason of its own. The interface is told when an empty stream gains an event and when it ends, and renders partial results as they arrive. | M0 | U |
 | ARC-037 | Every command that performs network I/O MUST be cancellable, and cancellation MUST stop further requests within one second. | M1 | U |
 | ARC-038 | A command that runs as a job MUST record checkpoints in the store so that it can resume after cancellation, failure or restart, as specified in [Data jobs](011-data-jobs.md). | M3 | E |
@@ -266,7 +267,7 @@ a technical cause.
 | Connect with a service account key | Yes | Yes | |
 | Connect with the `gcloud` sign-in | Yes | No | A browser cannot read local credential files or run programs |
 | Connect with a pasted access token | Yes | Yes | |
-| Connect with the Firebase CLI sign-in (CON-124) | Yes, if KC-170 holds | No | A browser cannot run programs |
+| Connect with the Firebase CLI sign-in (CON-124) | No | No | The Firebase CLI prints no short-lived token (KC-170), and FireCraft never reads its stored one; **Add connection** offers the `gcloud` method |
 | Save credentials on the device | Yes | Only under a passphrase (SEC-078); otherwise for the session | The browser has no secret store bound to the user; keys kept by a page live in the same profile as its data |
 | Connect to emulators | Yes | Loopback only | Browsers restrict calls from a secure page to plain-HTTP hosts other than loopback (KC-022), and the page's security policy is fixed when it is built (SEC-070) |
 | Use the CLI while the app is open | Through the running app (SCR-109) | Not applicable | One instance holds the store (ARC-045), so the CLI passes its commands to the app |
@@ -289,7 +290,7 @@ a technical cause.
 | User scripts and job transforms | Yes | Yes, once KC-135 confirms that the interpreter builds for WebAssembly | Interpreter support (SCR-005) |
 | Script file access | File picker and save dialog | File picker and download | Browser file APIs |
 | A folder granted to a script run | Yes | No | A browser offers no folder grant whose links and relative paths FireCraft can check (SCR-093) |
-| A proxy | The system's or one the user enters, when turned on (SEC-028) | The browser's own | A page cannot choose how its requests are routed |
+| A proxy | None until M2 (SEC-028); from then the system's or one the user enters, when turned on (SEC-123) | The browser's own | A page cannot choose how its requests are routed |
 | Following a redirect | After the egress policy has checked the target (SEC-023) | No | A page cannot read where a redirect leads |
 | HTTPS requests from a script to origins the user approved (SCR-092) | Yes | Not in the reference deployment; a self-hosted build may add origins to its own policy | The page's security policy is fixed when it is built (SEC-070) |
 | Enterprise databases over the MongoDB protocol (FS-269) | Once KC-126 is verified | No | A page cannot open the connection the protocol needs |
@@ -357,11 +358,16 @@ confirmed or revised with measurements at the end of M2.
 
 ## 11. Internationalization
 
+Dates and times are needed from M1, when the connection details show when a credential was added
+and last used (SEC-009). The formatting module therefore starts with them in M1 (ARC-072), and the
+rest of it follows in M2 (ARC-094).
+
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-070 | Every user-facing string MUST be looked up through the translation layer using its English text as the key. A test MUST fail on a hard-coded string in the `ui` crate. | M0 | U |
 | ARC-071 | Messages with variable parts MUST use named placeholders and plural rules, never string concatenation. | M0 | U |
-| ARC-072 | Dates, times and numbers MUST be formatted through one module that honors the user's settings (time zone, 12- or 24-hour clock, digit grouping). Data values are shown exactly; only their presentation is localized. | M2 | U |
+| ARC-072 | Dates and times MUST be formatted through one module that honors the user's settings (time zone, 12- or 24-hour clock), from M1, where SEC-009 shows when a credential was added and last used. Data values are shown exactly; only their presentation is localized. Numbers, sizes and the rest follow in M2 (ARC-094). | M1 | U |
+| ARC-094 | Numbers, sizes and every other localized value that is not a date or a time MUST be formatted through the module of ARC-072, honoring the user's settings (digit grouping). Data values are shown exactly; only their presentation is localized. | M2 | U |
 | ARC-073 | Layout MUST tolerate strings 40% longer than English without clipping. Right-to-left layout is out of scope for 1.0 but MUST NOT be precluded by hard-coded directions in components. | M13 | UI |
 | ARC-074 | The translation mechanism (library, catalog format, plural rules) MUST be chosen by a decision record before the first screen is built (ADR-0011). The test of ARC-070 MUST flag every string literal that non-test code in the `ui` crate passes to an interface text API outside the translation call. | M0 | R, U |
 

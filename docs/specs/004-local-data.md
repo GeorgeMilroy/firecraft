@@ -11,7 +11,9 @@
 "All data stored locally" is a headline promise. This document makes it precise: exactly what
 FireCraft writes to the device, where, how it is encrypted, how long it is kept, and how the user
 sees, moves and erases it. The cryptographic design is justified in
-[ADR-0005](../decisions/0005-credential-and-data-protection.md) and the storage engine in
+[ADR-0005](../decisions/0005-credential-and-data-protection.md), the record envelope and key
+layout in [ADR-0013](../decisions/0013-record-envelope-key-generations-and-store-key-layout.md), and
+the storage engine in
 [ADR-0006](../decisions/0006-local-store.md).
 
 ## 2. What is stored, and what is not
@@ -58,8 +60,8 @@ the user did not change. These live in memory while a view is open and are gone 
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| LOC-001 | FireCraft MUST persist only the record families in the table above. Adding a family, or adding remote data to one, is a specification change that requires a deep security review. | M1 | R, U |
-| LOC-002 | **Settings → Data** MUST show every record family with its item count, size on disk and retention, and offer to clear each one separately. | M1 | UI |
+| LOC-001 | FireCraft MUST persist only the record families in the table above. Adding a family, or adding remote data to one, is a specification change that requires a deep security review. A family whose feature is due in a later stage MUST NOT be created before that stage, and **Settings → Data** lists only the families the running build can write. | M1 | R, U |
+| LOC-002 | **Settings → Data** MUST show every record family with its item count, the total size of its stored values (keys and values as written), and its retention, and offer to clear each one separately. The engines cannot report a size on disk per family. | M1 | UI |
 
 ## 3. Where it is stored
 
@@ -74,7 +76,7 @@ the user did not change. These live in memory while a view is open and are gone 
 | --- | --- | --- | --- |
 | LOC-005 | On desktop, FireCraft MUST write only inside the locations above, the system temporary directory for files it deletes before exit, and paths the user chose in a file dialog. | M1 | U, R |
 | LOC-006 | On Windows the store MUST live under the local, non-roaming application data folder so that it is not copied to other machines by profile roaming. | M1 | U |
-| LOC-007 | Store files and directories MUST be created readable and writable by the current user only, where the platform supports per-user permissions. | M1 | U |
+| LOC-007 | On macOS and Linux the store and log directories MUST be created with mode 0700 and their files with mode 0600, given in the call that creates them, so that none exists for a moment with a wider mode (KC-333); a directory or file found with a wider mode is corrected, and the log says so. On Windows they inherit the access list of the user's local application data directory, and FireCraft adds no entry to it; a test MUST check on the build machine that no entry of the store directory grants access to `Everyone`, `Users` or `Authenticated Users`. An administrator can widen that access list, so saved data is protected by LOC-010 and not by the access list; spec 003 names this among the risks that remain. The Windows part is looked at again when KC-346 is settled. | M1 | U |
 | LOC-008 | On the web FireCraft MUST use only IndexedDB at its own origin. It MUST NOT use cookies, `localStorage` for anything but non-sensitive interface state needed before the store opens, or any storage shared across origins. | M1 | W, R |
 | LOC-050 | On Linux the store MUST live under `$XDG_DATA_HOME/firecraft/store/` (default `~/.local/share/firecraft/store/`) and the logs under `$XDG_STATE_HOME/firecraft/logs/` (default `~/.local/state/firecraft/logs/`); LOC-005 and LOC-007 apply there. | M11 | U |
 
@@ -87,51 +89,58 @@ the `KeyProtector` port sees the difference (ARC-023).
 ```text
 desktop
   device-bound key (256-bit, random, held in the OS keychain)
-     │  HKDF-SHA-256, one label per purpose
-     ├─ one record key per family (AES-256-GCM)
-     └─ index key (HMAC-SHA-256, for keyed hashes of names)
+     │  HKDF-SHA-256, one label per purpose (LOC-019)
+     ├─ one record key per family and generation (AES-256-GCM)
+     ├─ index key (HMAC-SHA-256, for keyed hashes of names)
+     └─ meta key (AES-256-GCM, for the store's own records)
 
 web
   keys generated inside WebCrypto: script can use them, never read them
-     ├─ one record key per family (AES-256-GCM)
-     └─ index key (HMAC-SHA-256)
+     ├─ one record key per family and generation (AES-256-GCM)
+     ├─ index key (HMAC-SHA-256)
+     └─ meta key (AES-256-GCM)
   kept as key objects in IndexedDB; once a passphrase is set, kept only
   wrapped under a key derived from it (SEC-078)
 
-record = nonce ‖ AEAD( value, associated data = family ‖ record key ‖ schema version )
+record          = 0x01 ‖ nonce ‖ ciphertext ‖ tag            (LOC-011, ADR-0013)
+associated data = len ‖ family id ‖ len ‖ store key ‖ len ‖ schema version
+                  (each len a 32-bit unsigned big-endian integer)
 ```
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | LOC-010 | Every stored value MUST be encrypted with AES-256-GCM under the key of its record family. On desktop the family keys are derived from the device-bound key with HKDF-SHA-256 and a distinct, versioned label per family; on the web they are generated by WebCrypto as keys that script cannot read. Nothing is written in plaintext except the logs, which contain no secrets or remote data by construction (SEC-040). | M1 | U, R |
-| LOC-011 | The associated data of each record MUST bind the ciphertext to its record family, its key in the store and its schema version, so that a record moved or swapped on disk fails authentication. | M1 | U |
-| LOC-012 | A nonce MUST never be reused under one key. Nonces are 96 random bits from the `Random` port, and a family key MUST be replaced before it has sealed 2^32 records, counted conservatively. The analysis is written down in ADR-0005. | M1 | R, P |
+| LOC-011 | The associated data of each record MUST bind the ciphertext to its record family, its key in the store and its schema version, so that a record moved or swapped on disk fails authentication. The associated data MUST be the concatenation of the family identifier, the store key and the schema version, each preceded by its length as a 32-bit unsigned big-endian integer; the schema version is itself a 32-bit unsigned big-endian integer. A stored record is `0x01 ‖ nonce ‖ ciphertext ‖ tag`, where the first byte is the envelope version (ADR-0013), sealed with the AES-256-GCM of LOC-010 (ADR-0005). | M1 | U |
+| LOC-012 | A nonce MUST never be reused under one key. Nonces are 96 random bits from the `Random` port. Each family's pointer record MUST hold a count of the records sealed under its generation's key. The count is raised in steps of 65,536 and written durably *before* the seals it covers are made, so that a crash can only make it too high. Before the count reaches 2^31 the family MUST be rewritten into a new generation under that generation's key, as in a migration (LOC-021). The analysis is written down in ADR-0005 and ADR-0013. | M1 | R, P |
 | LOC-013 | Store keys and index entries, which are visible without decryption, MUST NOT reveal project IDs, resource paths, email addresses or data values. Lookups by such attributes use HMAC-SHA-256 under a dedicated index key, derived on desktop and generated on the web like the family keys. | M1 | U, R |
 | LOC-014 | On the web, all encryption, decryption, signing and keyed hashing MUST be performed by WebCrypto with keys that script cannot read, so that application code never holds the bytes of a stored key (SEC-003). Two inputs cannot avoid passing through application code, and are discarded as soon as they have been used: the text of a service account key while it is imported, and the passphrase with the key derived from it while unlocking. | M1 | W, R |
 | LOC-015 | A record that fails authentication MUST be reported to the user and set aside. It MUST NOT crash the app, and MUST NOT be silently replaced. | M1 | U |
 | LOC-016 | If the device-bound key is missing or unusable (a reset keychain, a store copied to another machine), or a passphrase has been forgotten, FireCraft MUST say that the saved data cannot be read, and offer to start fresh. There is, by design, no way to recover saved credentials without the key or the passphrase. | M1 | E, UI |
-| LOC-017 | On desktop the keychain item holding the device-bound key MUST stay on this device: stored with local persistence on Windows, so that it does not roam with the profile, and kept out of cloud keychain synchronization on macOS, wherever the platform lets an application say so (KC-092, KC-093). The desktop app and the CLI MUST both be able to use the item. | M1 | M, R |
+| LOC-017 | On desktop the keychain item holding the device-bound key MUST stay on this device. On Windows the credential MUST be written with local-machine persistence, never the kind that roams with the user's profile (KC-092, KC-327, KC-328); on macOS the item MUST be in the file-based keychain of the user's login, which is never synchronized (KC-330, KC-331, KC-332; ADR-0014). A test reads back the stored item's persistence on Windows and, on macOS, that the item is found through the file-based keychain's interface. Test builds MUST use a keychain service name of their own, so that no test reads, changes or deletes the item of an installed FireCraft (SEC-002), and remove what they wrote. The desktop app and the CLI MUST both be able to use the item; until KC-093 is settled, the system may ask the user once when the CLI first reads it. | M1 | U, R |
 | LOC-018 | Cryptographic primitives MUST come from established, maintained libraries or the platform. FireCraft MUST NOT implement a primitive itself. | M1 | R |
-| LOC-019 | Key labels and store keys MUST follow one layout, recorded in ADR-0005 and changed only with a schema version: HKDF `info` values `firecraft/v1/family/<family>` and `firecraft/v1/index`; store keys of the form `<family id>/<keyed hash of the record's natural key>`, or `<family id>/<ordered suffix>` for families read in order, where the suffix reveals nothing but order. | M1 | U, P |
+| LOC-019 | Key labels and store keys MUST follow one layout, recorded in ADR-0013 and changed only with a schema version. On desktop, keys are derived with HKDF from the device key, with the `info` values `firecraft/v1/family/<family id>/g<generation>`, `firecraft/v1/index` and `firecraft/v1/meta`; on the web each generation's key is generated as LOC-010 says. Store keys are `<family id>/g<generation>/<keyed hash of the natural key>`, or `<family id>/g<generation>/<ordered suffix>` for families read in order, where the suffix reveals nothing but order. A pointer record `<family id>/current` names the live generation. Generations start at 1. | M1 | U, P |
+| LOC-059 | Before the web vault is written, the web key design of ADR-0005, with and without a passphrase, MUST be built as a small prototype against WebCrypto and IndexedDB in Chromium, Firefox and Safari, and its result kept as an evidence record (QA-038): that a non-extractable key kept in IndexedDB still works after a reload and cannot be exported (KC-084), that every request of a transaction is placed as KC-089 allows, that keys are wrapped and unwrapped as KC-091 states, and that a service account key is imported for signing only and signs a JWT that verifies (KC-337). This record is the proof of LQ-4. | M1 | R |
 
 ## 5. Schema and migration
 
+M0 left nothing stored (settings lasted for the session only), so M1 has no migration from M0.
+
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| LOC-020 | Every record family MUST carry a schema version, listed in one append-only registry file in the repository ([QA-022](012-quality-engineering.md)). | M1 | U |
-| LOC-021 | An app version MUST migrate a store written by any earlier released version. A family is migrated by writing its new generation beside the old one and then switching one pointer record, so that an interrupted migration leaves the old generation intact (ARC-024). Tests MUST migrate a saved fixture of every released store version. | M1 | U, E |
-| LOC-022 | Before migrating on desktop, FireCraft MUST keep a copy of the store until the migrated store has been opened successfully once. | M1 | E |
+| LOC-020 | Every record family MUST carry a schema version, listed in one append-only registry file in the repository ([QA-022](012-quality-engineering.md)). Each line of `registries/store-schemas.txt` MUST be `<family id>/v<version>`: the family id is lower-case ASCII letters, digits and underscores, starting with a letter, and the version is a positive decimal integer without a leading zero, starting at 1. | M1 | U |
+| LOC-021 | An app version MUST migrate a store written by any earlier released version. A family is migrated by writing its new generation beside the old one (LOC-019) and then switching its pointer record last, so that an interrupted migration leaves the old generation intact (ARC-024). Tests MUST migrate a saved fixture of every released store version. The first released schema of every family is version 1; M0 stored nothing, so there is no earlier store to migrate. Until a family has a second released version, the migration path MUST be proven with a test-only family that has versions 1 and 2 and a fixture written at version 1. | M1 | U, E |
+| LOC-022 | Before migrating, FireCraft MUST keep a copy of the store until the migrated store has been opened successfully once. The copy MUST be written inside the store directory as `premigration/` (on the web, a second IndexedDB database named `firecraft-premigration`), MUST be erased by **Erase all data**, and if it cannot be written the migration MUST NOT start and the app MUST say why. | M1 | E |
 | LOC-023 | An app that finds a store written by a *newer* version MUST refuse to open it, explain why, and leave it untouched. | M1 | U, UI |
 
 ## 6. Durability and limits
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| LOC-030 | Writes MUST be atomic. A batch of writes commits together or not at all (ARC-024), and a crash or power loss at any point leaves the store in the state before or after the batch, never in between. | M1 | U |
+| LOC-030 | Writes MUST be atomic. A batch of writes commits together or not at all (ARC-024), and a crash or power loss at any point leaves the store in the state before or after the batch, never in between. The IndexedDB adapter MUST open write transactions with durability `strict`, and MUST NOT wait for anything but an IndexedDB request inside a transaction (KC-089, KC-335, KC-336); the desktop engine commits with its immediate durability (KC-334). Because no test can observe a flush to the storage medium, its evidence record (QA-038) cites the guarantees each engine documents for these settings. | M1 | U, R |
 | LOC-031 | The store MUST have at most one writing instance at a time ([ARC-045](002-architecture.md)). | M1 | E, W |
 | LOC-032 | Retention MUST be enforced at start-up and at least daily while running: expired query history, known names, jobs, log entries, undo snapshots, usage history, assistant conversations and the assistant's request log are deleted. | M2 | U |
 | LOC-033 | When the store approaches its size limit (default 1 GiB on desktop; the browser's quota on the web), FireCraft MUST delete the oldest undo snapshots first, then the oldest activity entries, and tell the user what was removed. It MUST NOT delete connections, credentials, settings or saved queries to make room. | M2 | U, UI |
-| LOC-034 | On the web FireCraft MUST request persistent storage and show whether it was granted (SEC-077). Without it, the app warns that the browser may clear saved data and recommends exporting settings. | M1 | W, UI |
+| LOC-034 | The request for persistent storage on the web is held by SEC-077, and MUST be made as that row says. | M1 | W, UI |
 
 ## 7. The user's control
 
@@ -142,7 +151,7 @@ record = nonce ‖ AEAD( value, associated data = family ‖ record key ‖ sche
 | LOC-042 | The user MUST be able to clear each record family separately and to **erase all data** ([SEC-092](003-security-privacy.md)). | M1 | E |
 | LOC-043 | Uninstalling on desktop SHOULD offer to remove the store and the keychain item. The user guide MUST say where both are, for manual removal. | M13 | M |
 | LOC-044 | Every default in this document (retention periods, sizes, whether undo snapshots are kept) MUST be changeable in Settings. | M2 | UI |
-| LOC-045 | The settings file of LOC-040 MUST be JSON with the header fields `"firecraft": "settings"` and `"formatVersion": 1`, and the optional sections `settings` (custom shortcuts included), `connections`, `savedQueries`, `savedJobs`, `bookmarks`, `workspaces`, `dashboards`, `scripts`, `maskingRules` and `assistantEndpoints` (without keys), and an optional `manifest` that lists each item with its SHA-256 digest. A file with a manifest is a FireCraft file (`.firecraft`, UX-340 to UX-342); there is one format, not two. A reader MUST refuse a newer version with a clear message and read every older one. On import the user chooses the sections; for a connection or saved query whose ID already exists the user chooses skip, replace or add as a copy, with no default; imported settings replace the current values. | M1 | U, E |
+| LOC-045 | The settings file of LOC-040 MUST be JSON with the header fields `"firecraft": "settings"` and `"formatVersion": 1`, and the optional sections `settings` (custom shortcuts included), `connections`, `savedQueries`, `savedJobs`, `bookmarks`, `workspaces`, `dashboards`, `scripts`, `maskingRules` and `assistantEndpoints` (without keys). The shape of each section MUST be fixed by a JSON Schema kept at `docs/formats/settings-v1.schema.json` and generated from the code; a test fails when they differ. A file holds only the sections of features the build has. Connection and saved-query identifiers are UUID version 4 strings. Until UX-340 is delivered a reader MUST refuse a file that has a `manifest` member. A reader MUST refuse a newer version with a clear message and read every older one. On import the user chooses the sections; for a connection or saved query whose ID already exists the user chooses skip, replace or add as a copy, with no default; imported settings replace the current values. | M1 | U, E |
 | LOC-046 | The commands below MUST be registered (ARC-030). | M1 | U |
 | LOC-051 | Settings MUST offer to reset all settings, or one section, to their defaults in one confirmed action that leaves connections, credentials, saved queries and other saved data untouched. | M1 | UI |
 
@@ -164,10 +173,10 @@ record = nonce ‖ AEAD( value, associated data = family ‖ record key ‖ sche
 
 | # | Question | Needed by |
 | --- | --- | --- |
-| LQ-1 | Does the Windows keychain backend's size limit matter for a 32-byte key (KC-083)? Expected: no. | M1 |
-| LQ-2 | Which library stores the keychain item with local persistence on Windows and outside cloud synchronization on macOS, and what happens to the item when an unsigned macOS build is updated (KC-092, KC-093)? | M1 |
-| LQ-3 | Should the desktop log be encrypted as well? It would make support harder and it holds no secrets by construction. | M1 |
-| LQ-4 | The web key design, with and without a passphrase (ADR-0005), must be built as a small prototype against WebCrypto and IndexedDB before the web vault is written (KC-084, KC-089, KC-091). | M1 |
+| LQ-1 | Does the Windows keychain backend's size limit matter for a 32-byte key (KC-083)? Closed: no. The limit is 2,560 bytes (KC-083) and the item holds 32 bytes. | M1 |
+| LQ-2 | Which library stores the keychain item with local persistence on Windows and outside cloud synchronization on macOS, and what happens to the item when an unsigned macOS build is updated (KC-092, KC-093)? Closed, except the experiment: on Windows `keyring` writes with Enterprise persistence unless local persistence is asked for through `keyring-core` (KC-092, KC-327, KC-328); on macOS it writes to the file-based keychain, which iCloud Keychain does not synchronize (KC-330, KC-331). Still open, as KC-093: whether an item stays usable without a prompt after an ad-hoc signed build is replaced, whether "Always Allow" sticks, and whether the CLI reads the app's item without a prompt, settled by the experiment on a Mac that KC-093 describes. | M1 |
+| LQ-3 | Should the desktop log be encrypted as well? Closed: no. The log holds no secret by the redaction rules of spec 003 (SEC-040), and a log the user can read with any editor is worth more to them. | M1 |
+| LQ-4 | The web key design, with and without a passphrase (ADR-0005), must be built as a small prototype against WebCrypto and IndexedDB before the web vault is written (KC-084, KC-089, KC-091). Open; it is an exit criterion of M1, proven by the evidence record of LOC-059. | M1 |
 
 ## 9. Settings sync
 

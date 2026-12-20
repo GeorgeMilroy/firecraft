@@ -305,7 +305,7 @@ These journeys run end to end against the Realtime Database emulator (Verify cod
 | RQ-13 | Knowledge check needed: whether the emulator serves `/.settings/rules.json`, and its default database name for `ns`. | M6 |
 | RQ-14 | Knowledge check needed: whether the rules document may contain comments, which decides whether RT-080 parses it or shows text. | M6 |
 | RQ-15 | Knowledge check needed: server-value placeholders, the representation of priorities, the start-after and end-before bounds, and the push-ID format (KC-162). Query bounds and push IDs are needed by M6 (RT-208, RT-214); server values and priorities by M10 (RT-122, RT-123, RT-229). | M6 |
-| RQ-16 | The project number needed by KC-012 is recorded by the connection (CON-040); how it is obtained for a service account connection is CQ-5 in [Connections](005-connections.md). | M6 |
+| RQ-16 | The project number needed by KC-012 is recorded by the connection (CON-040). It is read from the Firebase Management `projects.get` answer (KC-293), as CQ-5 in [Connections](005-connections.md) records. | M6 |
 | RQ-17 | Should the default key cap, page size and live cap be per environment tag (lower on Production)? | M6 |
 | RQ-18 | Knowledge check needed: whether a `gcloud` sign-in or a pasted user token is accepted by the Realtime Database REST API, which documents the scopes `userinfo.email` and `firebase.database` (KC-060, KC-095). If it is not, the connection MUST say so and name a credential that works. See CQ-6 in [Connections](005-connections.md). | M6 |
 | RQ-19 | Knowledge check needed: how the emulator suspends background function triggers, and whether any documented means exists on a real project (KC-166), for RT-237. | M6 |

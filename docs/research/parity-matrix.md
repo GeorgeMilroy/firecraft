@@ -31,8 +31,8 @@ marked "(claimed)". What a tool merely plans is not listed.
 | --- | --- |
 | Capabilities listed | 786 |
 | Same | 639 |
-| Differently | 104 |
-| Decision needed | 25 |
+| Differently | 103 |
+| Decision needed | 26 |
 | Not applicable | 18 |
 
 | Stage | Rows completed in it |
@@ -60,7 +60,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Several Google accounts signed in at once, with their projects grouped by account | Firefoo, Firexport | PRD-012, CON-080, CON-108 | M11 | Same |
 | Ask for access one service at a time, naming the account and requesting the narrowest scope; ask again when a new service needs access or Google revoked a grant | Firexport, Fuego | CON-105, SEC-008, CON-013 | M11 | Same |
 | Revoke the Google grant when the user signs out | Firexport | CON-106 | M11 | Same |
-| Connect at start with the account of an existing Firebase CLI sign-in, and skip it when that sign-in is invalid | Firefoo | CON-124, CON-020, CON-053 | M1 | Differently: the Firebase CLI documents no command that prints a short-lived token (KC-170), and FireCraft never reads its stored token or runs it; **Add connection** says so and offers the gcloud method, which signs in with the same Google account |
+| Connect at start with the account of an existing Firebase CLI sign-in, and skip it when that sign-in is invalid | Firefoo | CON-124, CON-020, CON-053 | M1 | Decision needed: drafted as not offered (OD-15). The Firebase CLI documents no command that prints a short-lived token (KC-170), so taking over its sign-in would mean reading its stored long-lived token and using its OAuth client (KC-291); **Add connection** says so and offers the gcloud method, which signs in with the same Google account |
 | Connect with gcloud Application Default Credentials, with gcloud found automatically or located by hand, storing no token | Fuego | CON-020, CON-021, CON-022, CON-125, SEC-010 | M1 | Same |
 | Use Application Default Credentials without running gcloud | Fuego | CON-025, CON-126 | M11 | Decision needed: refreshing a user's credential file reuses gcloud's OAuth client, which ADR-0007 rejects (OD-13); drafted as a service account key named by the environment variable only, with gcloud run for user credentials |
 | Act as an impersonated service account | Fuego | CON-083 | M11 | Same |

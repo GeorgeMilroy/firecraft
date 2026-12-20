@@ -173,6 +173,7 @@ the code together. Seven values of the first design failed it and were corrected
 | `env-staging` | Staging tag | `warning` | `warning` |
 | `env-development` | Development tag | `info` | `info` |
 | `env-local` | Local tag | `success` | `success` |
+| `connection.1` to `connection.8` | The optional colour of a connection, shown beside its environment tag (CON-112) | Chosen in M1 so that each passes UX-064 | Chosen in M1 so that each passes UX-064 |
 | `shadow` | Shadow of the two elevation levels | black at 43% | black at 18% |
 | `backdrop` | Dimming behind a dialog | black at 55% | black at 55% |
 

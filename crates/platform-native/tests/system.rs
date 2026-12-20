@@ -84,6 +84,8 @@ fn the_capability_report_covers_every_port_and_never_claims_what_is_not_built() 
         PortKind::InstanceLock,
         PortKind::Opener,
         PortKind::LocalListener,
+        PortKind::Files,
+        PortKind::FilePicker,
     ] {
         assert_eq!(report.support(port, None), Some(Support::Supported));
     }

@@ -33,6 +33,16 @@ web-sys = { workspace = true, features = [
   "IdbTransaction",
   "IdbTransactionMode",
   "Navigator",
+  # The files the user chooses (`src/files.rs`): a file input and its files, `Blob` slices, the
+  # download link and its object URL, and the page's transient activation.
+  "Blob",
+  "BlobPropertyBag",
+  "File",
+  "FileList",
+  "HtmlAnchorElement",
+  "HtmlInputElement",
+  "Url",
+  "UserActivation",
   # The page module: the document, its canvas and status paragraph, the frames around it
   # (SEC-075) and the media queries of the user's preferences.
   "Document",

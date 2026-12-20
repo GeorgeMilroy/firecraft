@@ -20,6 +20,9 @@
 //!   over (ARC-045, LOC-031);
 //! - [`copy_before_migration`]: the copy of LOC-022 holds every record, over several pages;
 //! - [`key_order`]: the keys the store writes come back from IndexedDB in byte order (LOC-063);
+//! - [`file_source`]: the `FileSource` over a `File` the page makes and over bytes, read in
+//!   pieces;
+//! - [`download_link`]: the `FileSink` of downloads, its link read and never clicked;
 //! - [`placement`]: whether a request placed from a continuation of a Rust future, which runs as
 //!   a microtask during a request's success event, is still admitted, whether one placed after
 //!   awaiting a WebCrypto call is refused or admitted, which differs by engine (KC-089), and the
@@ -32,10 +35,13 @@ mod probe {
     use firecraft_model::Error;
     use firecraft_platform_web::indexeddb::{KEYS, RECORDS, backup_name};
     use firecraft_platform_web::kv::{object_store_names, write_durability};
-    use firecraft_platform_web::{BrowserRandom, BrowserSpawner, IndexedDbStore, WebInstanceLock};
+    use firecraft_platform_web::{
+        BlobSource, BrowserRandom, BrowserSpawner, DownloadSink, IndexedDbStore, WebInstanceLock,
+    };
     use firecraft_ports::fakes::FakeKeyProtector;
     use firecraft_ports::{
-        BoxFuture, KeyProtector, KeyRange, KvStore, Random, Spawner, Table, WriteBatch,
+        BoxFuture, FileSink, FileSource, KeyProtector, KeyRange, KvStore, Random, Spawner, Table,
+        WriteBatch,
     };
     use firecraft_store::{Family, FamilySpec, Fencing, Found, Lookup, Ports, RecordKey, Store};
     use firecraft_testkit::kv::{CHECKS, Options, run};
@@ -584,6 +590,131 @@ mod probe {
             .iter()
             .any(|answer| line.contains(&format!("after awaiting WebCrypto: {answer}")));
             if whole { Ok(line) } else { Err(line) }
+        })
+    }
+
+    /// Bytes with no short period, so that a piece out of place shows.
+    fn pattern(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| u8::try_from((index.wrapping_mul(7) ^ (index >> 9)) & 0xff).unwrap_or(0))
+            .collect()
+    }
+
+    /// Reads `source` to its end with the piece sizes of `sizes`, in turn, and checks every
+    /// piece against its size.
+    async fn read_in_pieces(
+        source: &mut dyn FileSource,
+        sizes: &[usize],
+    ) -> Result<Vec<u8>, String> {
+        let mut read = Vec::new();
+        let mut turn = 0_usize;
+        loop {
+            let max = sizes
+                .get(turn.checked_rem(sizes.len()).unwrap_or(0))
+                .copied()
+                .unwrap_or(1);
+            turn = turn.wrapping_add(1);
+            match source.read(max).await.map_err(|error| describe(&error))? {
+                Some(piece) if piece.is_empty() || piece.len() > max => {
+                    return Err(format!(
+                        "a piece of {} bytes for a limit of {max}",
+                        piece.len()
+                    ));
+                }
+                Some(piece) => read.extend_from_slice(&piece),
+                None => return Ok(read),
+            }
+        }
+    }
+
+    /// A source over a `File` the page makes, as a file input or a drop hands one over, and one
+    /// over bytes, as a paste: read in pieces, each no longer than asked, together the file.
+    #[wasm_bindgen]
+    pub fn file_source(_prefix: String) -> Promise {
+        report(async move {
+            let bytes = pattern(3 * 1024 * 1024 + 17);
+            let parts = js_sys::Array::of1(&Uint8Array::from(bytes.as_slice()));
+            let file = web_sys::File::new_with_u8_array_sequence(&parts, "probe settings.json")
+                .map_err(|thrown| {
+                    format!("the page could not make a File: {}", name_of(&thrown))
+                })?;
+            let mut source = BlobSource::from_file(file);
+            if source.name() != "probe settings.json" || source.size() != Some(3_145_745) {
+                return Err(format!(
+                    "name {:?}, size {:?}",
+                    source.name(),
+                    source.size()
+                ));
+            }
+            let read = read_in_pieces(&mut source, &[65_536, 1, 1_000_003, 4_096]).await?;
+            if read != bytes {
+                return Err(format!(
+                    "read back {} bytes that differ from the file",
+                    read.len()
+                ));
+            }
+            let pasted = pattern(70_000);
+            let mut source =
+                BlobSource::from_bytes("pasted", &pasted).map_err(|error| describe(&error))?;
+            let read = read_in_pieces(&mut source, &[65_536]).await?;
+            if read != pasted {
+                return Err(String::from("the pasted bytes read back differ"));
+            }
+            Ok(String::from(
+                "3 MiB read from a File in pieces of 1 byte to 1 MB, 70 kB from bytes",
+            ))
+        })
+    }
+
+    /// A download sink: its parts joined into the link's `Blob`, the link named safely. The link
+    /// is read, never clicked, so nothing reaches the machine's download folder.
+    #[wasm_bindgen]
+    pub fn download_link(_prefix: String) -> Promise {
+        report(async move {
+            let mut sink = DownloadSink::new("../probe\\settings\u{202e}.json");
+            let bytes = pattern(1_500_000);
+            for part in bytes.chunks(400_000) {
+                sink.write(part.to_vec())
+                    .await
+                    .map_err(|error| describe(&error))?;
+            }
+            let (link, url) = sink.into_link().map_err(|error| describe(&error))?;
+            let outcome = async {
+                let download = link.download();
+                if download != "probesettings.json" {
+                    return Err(format!("the link's download name is {download:?}"));
+                }
+                if link.href() != url || !url.starts_with("blob:") {
+                    return Err(String::from("the link does not point at its object URL"));
+                }
+                let window = web_sys::window().ok_or("no window")?;
+                let response: web_sys::Response = JsFuture::from(window.fetch_with_str(&url))
+                    .await
+                    .map_err(|thrown| format!("fetching the object URL: {}", name_of(&thrown)))?
+                    .unchecked_into();
+                let buffer = JsFuture::from(
+                    response
+                        .array_buffer()
+                        .map_err(|thrown| format!("reading it: {}", name_of(&thrown)))?,
+                )
+                .await
+                .map_err(|thrown| format!("reading it: {}", name_of(&thrown)))?;
+                let read = Uint8Array::new(&buffer).to_vec();
+                if read == bytes {
+                    Ok(format!(
+                        "name {download:?}, {} bytes behind a blob: URL",
+                        read.len()
+                    ))
+                } else {
+                    Err(format!(
+                        "the link's Blob holds {} bytes that differ",
+                        read.len()
+                    ))
+                }
+            }
+            .await;
+            let _ = web_sys::Url::revoke_object_url(&url);
+            outcome
         })
     }
 }

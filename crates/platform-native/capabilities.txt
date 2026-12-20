@@ -12,8 +12,8 @@ signer            supported                 supported                 supported
 kv_store          supported                 supported                 supported
 clock             supported                 supported                 supported
 random            supported                 supported                 supported
-files             capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
-file_picker       capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
+files             supported                 supported                 supported
+file_picker       supported                 supported                 supported
 opener            supported                 supported                 supported
 process           supported                 supported                 supported
 local_listener    supported                 supported                 supported

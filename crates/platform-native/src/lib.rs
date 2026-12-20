@@ -10,9 +10,10 @@
 //! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`],
 //! [`NativeProcess`], the rotating log, [`RotatingFileSink`] in the location [`log_directory`]
 //! gives, the vault: [`DesktopKeyProtector`] over the keychain (Windows and macOS) and
-//! [`DesktopSigner`], and the store's adapters in the location [`store_directory`] gives:
-//! [`RedbStore`] for `KvStore` and [`FileInstanceLock`] for `InstanceLock`, and for a Google
-//! sign-in [`NativeLocalListener`] and [`NativeOpener`]. Beside the ports,
+//! [`DesktopSigner`], the store's adapters in the location [`store_directory`] gives:
+//! [`RedbStore`] for `KvStore` and [`FileInstanceLock`] for `InstanceLock`, for a Google
+//! sign-in [`NativeLocalListener`] and [`NativeOpener`], and the files the user chooses:
+//! [`NativeFilePicker`] with [`PathSource`] and [`PathSink`]. Beside the ports,
 //! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
@@ -20,6 +21,8 @@
 //! The adapters are compiled for desktop targets only; for WebAssembly the crate holds just the
 //! capability report, which is plain data.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
@@ -57,6 +60,8 @@ use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 /// The kind of platform these adapters serve, for `app.info` (ARC-083).
 pub const PLATFORM: PlatformKind = PlatformKind::Desktop;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use files::{FilterLabels, NativeFilePicker, PathSink, PathSource};
 #[cfg(not(target_arch = "wasm32"))]
 pub use http::NativeHttpClient;
 #[cfg(not(target_arch = "wasm32"))]
@@ -156,13 +161,14 @@ pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
             | PortKind::KvStore
             | PortKind::InstanceLock
             | PortKind::Opener
-            | PortKind::LocalListener => Support::Supported,
+            | PortKind::LocalListener
+            | PortKind::Files
+            | PortKind::FilePicker => Support::Supported,
             // The keychain stores exist for Windows and macOS; Linux's is KC-178, in M11.
             PortKind::KeyProtector => match system {
                 DesktopSystem::Windows | DesktopSystem::MacOs => Support::Supported,
                 DesktopSystem::Linux => not_built,
             },
-            PortKind::Files | PortKind::FilePicker => not_built,
         };
         report = report.with(port, None, support);
     }

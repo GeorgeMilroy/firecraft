@@ -354,7 +354,7 @@ confirmed or revised with measurements at the end of M2.
 | ARC-063 | With 100,000 documents of 1 KiB loaded, desktop memory use MUST stay under 300 MiB. | M2 | B |
 | ARC-064 | Any user action MUST produce visible feedback within 100 ms. Work that continues shows progress. | M2 | UI, M |
 | ARC-065 | The WebAssembly module MUST be at most 16 MiB uncompressed and 5 MiB with Brotli compression. The build fails beyond 24 MiB uncompressed. | M0 | U |
-| ARC-066 | Imports, exports and transfers MUST use memory that does not grow with the size of the data set: at most 64 MiB above the idle baseline on desktop. | M3 | B |
+| ARC-066 | Imports, exports and transfers MUST use memory that does not grow with the size of the data set: at most 64 MiB above the idle baseline on desktop. | M3 | B, W |
 | ARC-067 | The desktop installer MUST be at most 40 MiB. | M13 | U |
 
 ## 11. Internationalization

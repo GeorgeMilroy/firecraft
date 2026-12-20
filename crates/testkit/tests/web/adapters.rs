@@ -228,3 +228,20 @@ fn the_store_leaves_nothing_outside_indexeddb() {
     covers!(W: "LOC-008");
     nothing_outside_indexeddb().unwrap_or_else(|problem| panic!("{problem}"));
 }
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_file_the_page_holds_is_read_in_pieces_no_longer_than_asked() {
+    // The source over a `File` (from a file input or a drop) and over pasted bytes reads with
+    // `Blob.slice`, so a large file is never in memory whole.
+    covers!(W: "ARC-066");
+    passes("file_source").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_download_holds_every_part_written_under_a_safe_name() {
+    // The link is read, not clicked: nothing reaches the machine's download folder.
+    covers!(W: "ARC-066");
+    passes("download_link").unwrap_or_else(|problem| panic!("{problem}"));
+}

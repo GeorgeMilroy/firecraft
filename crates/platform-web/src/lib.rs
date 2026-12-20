@@ -17,7 +17,9 @@
 //! are not `Send` and the desktop build requires it of every port; and the `page` module, also
 //! WebAssembly only, through which the browser app reaches the document: whether it is framed by
 //! another origin (SEC-075), its canvas, the user's motion and pointer preferences, and the
-//! marks and messages it leaves in the page. The [`capabilities`] report and the reading of
+//! marks and messages it leaves in the page; and the files the user chooses (`WebFilePicker`,
+//! `BlobSource`, `DownloadSink`, in [`files`], whose plain-data rules compile everywhere). The
+//! [`capabilities`] report and the reading of
 //! response headers ([`headers`]) are plain data and compile everywhere, so desktop tests check
 //! them.
 //!
@@ -28,6 +30,7 @@
 
 #[cfg(target_arch = "wasm32")]
 mod browser;
+pub mod files;
 pub mod headers;
 pub mod indexeddb;
 #[cfg(target_arch = "wasm32")]
@@ -39,6 +42,8 @@ pub mod page;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
+#[cfg(target_arch = "wasm32")]
+pub use files::web::{BlobSource, DownloadSink, WebFilePicker};
 #[cfg(target_arch = "wasm32")]
 pub use kv::IndexedDbStore;
 #[cfg(target_arch = "wasm32")]
@@ -69,14 +74,12 @@ pub fn capabilities() -> CapabilityReport {
             | PortKind::Spawner
             | PortKind::LogSink
             | PortKind::KvStore
-            | PortKind::InstanceLock => Support::Supported,
+            | PortKind::InstanceLock
+            | PortKind::Files
+            | PortKind::FilePicker => Support::Supported,
             PortKind::Process => Support::Unsupported(reasons::BROWSER_CANNOT_RUN_PROGRAMS),
             PortKind::LocalListener => Support::Unsupported(reasons::BROWSER_CANNOT_LISTEN),
-            PortKind::KeyProtector
-            | PortKind::Signer
-            | PortKind::Files
-            | PortKind::FilePicker
-            | PortKind::Opener => not_built,
+            PortKind::KeyProtector | PortKind::Signer | PortKind::Opener => not_built,
         };
         report = report.with(port, None, support);
     }

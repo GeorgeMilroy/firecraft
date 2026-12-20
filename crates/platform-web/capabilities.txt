@@ -6,7 +6,9 @@
 # from its port (`port/operation`): the port, then its support in the browser. `supported`, or the
 # reason code of an unsupported port. Web Locks exist only in a secure context (KC-344): a page
 # without them reports the store's lock as supported here and refuses every write at run time
-# with `store.locks_unavailable` (`src/lock.rs`).
+# with `store.locks_unavailable` (`src/lock.rs`). Files are read through a file input and written
+# as downloads (`src/files.rs`): the save location is the browser's, as the matrix of spec 002
+# says.
 #
 # port                          browser
 http_client                     supported
@@ -15,8 +17,8 @@ signer                          capability.not_built_yet
 kv_store                        supported
 clock                           supported
 random                          supported
-files                           capability.not_built_yet
-file_picker                     capability.not_built_yet
+files                           supported
+file_picker                     supported
 opener                          capability.not_built_yet
 process                         platform.browser_cannot_run_programs
 local_listener                  platform.browser_cannot_listen

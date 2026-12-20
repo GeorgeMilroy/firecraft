@@ -168,6 +168,10 @@ All notable changes to FireCraft are recorded here. The format follows
   documented reason, and for a missing permission or a disabled API FireCraft writes the `gcloud`
   command that grants the role or enables the API, for the user to copy; it never runs it. Text
   that Google sends is cleaned and cut before it can be shown.
+- Choosing files: on desktop the system's open and save dialogs, on the web the browser's file
+  picker and a download. A chosen file is read in pieces and never kept open or read again
+  afterwards; a file being saved appears, or replaces the old one, only once it is complete, and
+  nothing is left behind when saving stops part-way.
 
 ### Security
 

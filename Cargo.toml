@@ -165,6 +165,14 @@ saphyr-parser = { version = "0.4.1", default-features = false }
 # also names `indexmap`, and `nix` on Unix); `job-object` and `kill-on-drop` are the two parts
 # every user takes. On Windows it adds the `windows` bindings.
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
+# The desktop file dialogs of the `FilePicker` adapter (`crates/platform-native/src/files.rs`,
+# KC-080). MIT. Pinned exactly because the adapter rests on how this version reports a cancel and
+# where it shows its dialogs, read from its source. Default features are off: `wayland` would only
+# name the parent window to the portal, which the adapter does not give it. `xdg-portal` is the
+# Linux backend that loads `libdbus` when a dialog is shown, so no system library is needed to
+# build; it brings `pollster`. Windows uses the system's common item dialog and macOS its panels,
+# with no feature.
+rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 # xtask, for the web build (SEC-070, SEC-072): SHA-256 names the served files by their bytes and
 # admits the inline loader and style to the content security policy, SHA-384 gives the integrity
 # values. Pure Rust (RustCrypto), MIT OR Apache-2.0. Default features (`alloc`, `oid`) are off:

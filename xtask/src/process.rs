@@ -69,6 +69,11 @@ static COMMANDS_OFF: AtomicBool = AtomicBool::new(false);
 ///
 /// Outside a workflow, or inside a region already open, it does nothing. The region closes when
 /// the value is dropped, so an annotation printed after that is read.
+///
+/// A known limit: a process that a test leaves running after the region has closed can still
+/// write to this program's standard output (on Linux, by opening `/proc/<pid>/fd/1`), and so open
+/// a region of its own that hides the annotations printed after it. That changes what the run's
+/// annotations show, never an exit status: a failed check still fails the run.
 #[derive(Debug)]
 pub struct CommandsOff {
     token: Option<String>,

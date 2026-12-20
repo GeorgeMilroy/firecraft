@@ -10,21 +10,25 @@
 //!    `Contents/Resources/FireCraft.icns` and the notices.
 //! 3. The CLI, then the bundle, are signed ad hoc (`codesign --force --sign -`). Apple silicon
 //!    runs no code without a signature; an ad hoc one names no developer, so Gatekeeper still
-//!    treats the app as unsigned, and the release notes say so (REL-014).
+//!    treats the app as unsigned, and the release notes say so (REL-014). The SHA-256 of every
+//!    file of the signed folder is recorded in the work folder ([`SIGNED_RECORD`]).
 //! 4. `hdiutil create` writes a compressed image (UDZO) of the folder.
 //!
 //! `package verify dmg` mounts the image read-only, checks both architectures with `lipo
-//! -archs`, the signature with `codesign --verify --strict`, the files and the notices, runs the
+//! -archs`, the signature with `codesign --verify --deep --strict`, the files and the notices
+//! against what was built and every file against the record of what was signed, runs the
 //! self-test and the CLI from the mounted volume, searches every file for a path of this machine,
 //! and detaches the image whatever happened. `package verify mac-app` then drives the app's
 //! window, menu bar and shortcuts from the mounted image ([`super::mac_app`]).
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use super::third_party::Scope;
 use super::zip::Entries;
 use super::{CLI_APP, DESKTOP_APP, Names, OUT_DIR, PRODUCT, Tool};
+use crate::ci::Ran;
 use crate::repo;
 
 /// The two targets joined into the universal binaries.
@@ -97,6 +101,109 @@ fn program_paths() -> [String; 2] {
     ]
 }
 
+/// The record of what was signed, beside the image's folder in the work folder: one line per file
+/// of that folder once both signatures are written, `<SHA-256>  <path from the folder>`.
+/// `codesign` changes the programs and writes `Contents/_CodeSignature/`, so those files cannot
+/// be compared with what was built; `package verify dmg` compares them with this record instead,
+/// byte for byte through the hash, which `hdiutil` does not change.
+const SIGNED_RECORD: &str = "macos-signed.sha256";
+
+/// The record's path.
+fn signed_record_path() -> Result<PathBuf, String> {
+    repo::path(&format!("{}/{SIGNED_RECORD}", super::WORK_DIR))
+}
+
+/// The record of `files`, by path, as [`SIGNED_RECORD`] holds it.
+fn render_record(files: &Entries) -> String {
+    files
+        .iter()
+        .map(|(path, bytes)| format!("{}  {path}\n", super::sums::sha256_hex(bytes)))
+        .collect()
+}
+
+/// The SHA-256 of each path of a record written by [`render_record`].
+fn parse_record(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut record = BTreeMap::new();
+    for (index, line) in text.lines().enumerate() {
+        let number = index.saturating_add(1);
+        let (hash, path) = line
+            .split_once("  ")
+            .ok_or_else(|| format!("{SIGNED_RECORD} line {number} is not `<SHA-256>  <path>`"))?;
+        let is_hash = hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        if !is_hash || path.is_empty() {
+            return Err(format!(
+                "{SIGNED_RECORD} line {number} is not `<SHA-256>  <path>`"
+            ));
+        }
+        if record.insert(path.to_owned(), hash.to_owned()).is_some() {
+            return Err(format!("{SIGNED_RECORD} names {path} twice"));
+        }
+    }
+    Ok(record)
+}
+
+/// What differs between the files of the mounted volume, `found`, and the record of what was
+/// signed: every file recorded must be there with the hash recorded, nothing else may be there,
+/// and the record must name both programs, so that an empty or partial record cannot pass.
+fn check_record(record: &BTreeMap<String, String>, found: &Entries) -> Vec<String> {
+    let mut problems = Vec::new();
+    for program in program_paths() {
+        if !record.contains_key(&program) {
+            problems.push(format!("{SIGNED_RECORD} names no {program}"));
+        }
+    }
+    for (path, expected) in record {
+        match found.get(path) {
+            None => problems.push(format!(
+                "{path} was signed into the image's folder but is not on the mounted volume"
+            )),
+            Some(bytes) => {
+                let read = super::sums::sha256_hex(bytes);
+                if &read != expected {
+                    problems.push(format!(
+                        "{path} on the mounted volume has the SHA-256 {read}, but {SIGNED_RECORD} \
+                         recorded {expected} when it was signed"
+                    ));
+                }
+            }
+        }
+    }
+    for path in found.keys() {
+        if !record.contains_key(path) {
+            problems.push(format!(
+                "{path} is on the mounted volume but was not in the folder that was signed"
+            ));
+        }
+    }
+    problems
+}
+
+/// What the system writes at the root of a volume on its own, which `package verify dmg` leaves
+/// out of its comparison and its search: the file-system event log (`.fseventsd`), the trash
+/// (`.Trashes`), the Spotlight index (`.Spotlight-V100`), the folders of temporary files and of
+/// document versions (`.TemporaryItems`, `.DocumentRevisions-V100`), and the journal of an HFS+
+/// volume with its private folder of hard links (`.journal`, `.journal_info_block`,
+/// `.HFS+ Private Directory Data` followed by a carriage return). Any other entry at the root,
+/// a dot-file included, is compared with the image's folder and searched for paths.
+const VOLUME_METADATA: &[&str] = &[
+    ".fseventsd",
+    ".Trashes",
+    ".Spotlight-V100",
+    ".TemporaryItems",
+    ".DocumentRevisions-V100",
+    ".journal",
+    ".journal_info_block",
+    ".HFS+ Private Directory Data\r",
+];
+
+/// Whether `name`, a path from the root of the mounted volume, is in [`VOLUME_METADATA`].
+fn is_volume_metadata(name: &str) -> bool {
+    VOLUME_METADATA.contains(&name)
+}
+
 pub(super) fn only_on_macos(what: &str) -> Result<(), String> {
     if cfg!(target_os = "macos") {
         Ok(())
@@ -113,6 +220,14 @@ fn universal_dir() -> Result<PathBuf, String> {
 /// `package macos`.
 pub fn package(names: &Names) -> Result<(), String> {
     only_on_macos("`cargo xtask package macos`")?;
+    // A record left by an earlier run must not stand for this image if this run fails before
+    // writing its own.
+    let record = signed_record_path()?;
+    if let Err(error) = std::fs::remove_file(&record)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(format!("cannot remove the old {SIGNED_RECORD}: {error}"));
+    }
     let mut built = Vec::new();
     for target in TARGETS {
         built.push(super::build_desktop(
@@ -174,9 +289,17 @@ pub fn package(names: &Names) -> Result<(), String> {
         .arg(&app)
         .run()?;
     Tool::new("disk image: check the signature", "codesign")
-        .args(["--verify", "--strict", "--verbose=2"])
+        .args(["--verify", "--deep", "--strict", "--verbose=2"])
         .arg(&app)
         .run()?;
+    let signed = super::windows::files_under(&root, &|name, kind| {
+        name == "Applications" && kind.is_symlink()
+    })?;
+    super::write(
+        &record,
+        render_record(&signed).as_bytes(),
+        &format!("{}/{SIGNED_RECORD}", super::WORK_DIR),
+    )?;
     let dmg = super::out_dir()?.join(names.dmg());
     Tool::new("disk image: hdiutil create", "hdiutil")
         .arg("create")
@@ -252,20 +375,28 @@ pub(super) fn mount(names: &Names, work: &Path, step: &str) -> Result<Mounted, S
 }
 
 /// `package verify dmg`.
-pub fn verify(names: &Names) -> Result<(), String> {
+pub fn verify(names: &Names) -> Result<Ran, String> {
     only_on_macos("`cargo xtask package verify dmg`")?;
     let dmg = repo::path(OUT_DIR)?.join(names.dmg());
-    super::scan_for_paths([(names.dmg(), super::read(&dmg, &names.dmg())?.as_slice())])?;
+    let image_searched =
+        super::scan_for_paths([(names.dmg(), super::read(&dmg, &names.dmg())?.as_slice())])?;
+    let record_path = signed_record_path()?;
+    let record = parse_record(&String::from_utf8_lossy(&super::read(
+        &record_path,
+        &format!(
+            "{}/{SIGNED_RECORD}, which `cargo xtask package macos` writes",
+            super::WORK_DIR
+        ),
+    )?))?;
     let work = super::fresh_work_dir("dmg-test")?;
     let mounted = mount(names, &work, "verify dmg: hdiutil attach")?;
     let volume = mounted.point.clone();
     let app = volume.join(APP);
 
-    // The link to /Applications is checked below, not followed; what the file system keeps at
-    // the root of a volume (`.fseventsd`, `.Trashes`, a journal) is not part of the image.
+    // The link to /Applications is checked below, not followed; what the system writes at the
+    // root of a volume on its own is not part of the image ([`VOLUME_METADATA`]).
     let found = super::windows::files_under(&volume, &|name, kind| {
-        (name == "Applications" && kind.is_symlink())
-            || (!name.contains('/') && name.starts_with('.'))
+        (name == "Applications" && kind.is_symlink()) || is_volume_metadata(name)
     })?;
     let template = repo::read(PLIST_TEMPLATE)?;
     let icns = super::read(&repo::path(ICNS)?, ICNS)?;
@@ -275,8 +406,9 @@ pub fn verify(names: &Names) -> Result<(), String> {
     for (program, path) in [DESKTOP_APP, CLI_APP].iter().zip(program_paths()) {
         expected.insert(path, super::read(&universal.join(program), program)?);
     }
-    // `codesign` writes the signature into the programs and adds `_CodeSignature`; the
-    // programs are therefore compared by their architectures and signature, not their bytes.
+    // `codesign` writes the signature into the programs and adds `_CodeSignature`, so those are
+    // compared with the record of what was signed rather than with what was built; every other
+    // file is compared both ways.
     let programs = program_paths();
     let problems = super::windows::compare("the disk image", &expected, &found, &|name| {
         name.starts_with(&format!("{APP}/Contents/_CodeSignature/"))
@@ -296,6 +428,7 @@ pub fn verify(names: &Names) -> Result<(), String> {
     if !points_to_applications {
         problems.push(String::from("the disk image has no link to /Applications"));
     }
+    problems.extend(check_record(&record, &found));
     if !problems.is_empty() {
         return Err(format!("verify dmg: {}", problems.join("; ")));
     }
@@ -312,10 +445,10 @@ pub fn verify(names: &Names) -> Result<(), String> {
         }
     }
     Tool::new("verify dmg: codesign --verify", "codesign")
-        .args(["--verify", "--strict", "--verbose=2"])
+        .args(["--verify", "--deep", "--strict", "--verbose=2"])
         .arg(&app)
         .run()?;
-    super::scan_for_paths(
+    let volume_searched = super::scan_for_paths(
         found
             .iter()
             .map(|(name, bytes)| (format!("{}: {name}", names.dmg()), bytes.as_slice())),
@@ -336,22 +469,121 @@ pub fn verify(names: &Names) -> Result<(), String> {
         ));
     }
     drop(mounted);
-    println!(
-        "{}: universal ({}), signed ad hoc, the expected files, no path of this machine; the \
-         self-test passed from the mounted image",
-        names.dmg(),
-        ARCHS.join(" and ")
-    );
-    Ok(())
+    Ok(super::path_search_outcome(
+        image_searched && volume_searched,
+        &names.dmg(),
+        &format!(
+            "{}: universal ({}), signed ad hoc, the files that were signed, no path of this \
+             machine; the self-test passed from the mounted image",
+            names.dmg(),
+            ARCHS.join(" and ")
+        ),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, layout, plist, program_paths,
+        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, check_record, is_volume_metadata,
+        layout, parse_record, plist, program_paths, render_record,
     };
+    use crate::package::zip::Entries;
     use firecraft_testkit::covers;
     use std::collections::BTreeMap;
+
+    /// The signed folder of a test: both programs, a signature file and a notice.
+    fn signed() -> Entries {
+        let [app, cli] = program_paths();
+        Entries::from([
+            (app, b"signed app".to_vec()),
+            (cli, b"signed cli".to_vec()),
+            (
+                format!("{APP}/Contents/_CodeSignature/CodeResources"),
+                b"resources".to_vec(),
+            ),
+            (String::from("NOTICE"), b"notice".to_vec()),
+        ])
+    }
+
+    #[test]
+    fn the_mounted_volume_must_hold_exactly_what_was_signed() {
+        covers!("REL-010");
+        let record = parse_record(&render_record(&signed())).unwrap();
+        assert_eq!(record.len(), 4);
+        assert_eq!(check_record(&record, &signed()), Vec::<String>::new());
+
+        // A program that differs from the one signed is named with what was read and recorded.
+        let [app, cli] = program_paths();
+        let mut changed = signed();
+        changed.insert(cli.clone(), b"another cli".to_vec());
+        let problems = check_record(&record, &changed);
+        assert_eq!(problems.len(), 1);
+        let read = crate::package::sums::sha256_hex(b"another cli");
+        let expected = crate::package::sums::sha256_hex(b"signed cli");
+        assert_eq!(
+            problems[0],
+            format!(
+                "{cli} on the mounted volume has the SHA-256 {read}, but macos-signed.sha256 \
+                 recorded {expected} when it was signed"
+            )
+        );
+
+        // A file that was signed but is missing, and one that was not signed, are both named.
+        let mut missing = signed();
+        missing.remove(&format!("{APP}/Contents/_CodeSignature/CodeResources"));
+        missing.insert(String::from(".hidden"), b"x".to_vec());
+        assert_eq!(
+            check_record(&record, &missing),
+            [
+                format!(
+                    "{APP}/Contents/_CodeSignature/CodeResources was signed into the image's \
+                     folder but is not on the mounted volume"
+                ),
+                String::from(
+                    ".hidden is on the mounted volume but was not in the folder that was signed"
+                ),
+            ]
+        );
+
+        // A record without the programs does not pass, even against a volume without them.
+        let mut partial = signed();
+        partial.remove(&app);
+        let partial_record = parse_record(&render_record(&partial)).unwrap();
+        assert_eq!(
+            check_record(&partial_record, &partial),
+            [format!("macos-signed.sha256 names no {app}")]
+        );
+    }
+
+    #[test]
+    fn a_damaged_record_is_refused() {
+        covers!("REL-010");
+        let hash = "0".repeat(64);
+        assert!(parse_record(&format!("{hash}  a\n")).is_ok());
+        assert!(parse_record(&format!("{hash} a\n")).is_err());
+        assert!(parse_record(&format!("{}  a\n", "0".repeat(63))).is_err());
+        assert!(parse_record(&format!("{}  a\n", "A".repeat(64))).is_err());
+        assert!(parse_record(&format!("{hash}  \n")).is_err());
+        assert!(parse_record(&format!("{hash}  a\n{hash}  a\n")).is_err());
+    }
+
+    #[test]
+    fn only_what_the_system_writes_at_the_root_of_a_volume_is_left_out() {
+        covers!("REL-010", "SEC-089");
+        for name in [".fseventsd", ".Trashes", ".Spotlight-V100", ".journal"] {
+            assert!(is_volume_metadata(name), "{name}");
+        }
+        for name in [
+            ".DS_Store",
+            ".VolumeIcon.icns",
+            ".background",
+            ".hidden",
+            "FireCraft.app/.fseventsd",
+            "NOTICE",
+        ] {
+            assert!(!is_volume_metadata(name), "{name}");
+        }
+    }
 
     #[test]
     fn the_plist_names_the_identifier_the_version_and_the_minimum_system() {

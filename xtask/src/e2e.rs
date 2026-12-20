@@ -277,7 +277,7 @@ fn desktop_row(
 /// testing an older binary at the usual place.
 fn release_desktop() -> Result<PathBuf, String> {
     let machine = paths::Machine::here()?;
-    let flags = OsString::from(paths::rustflags(&machine));
+    let flags = OsString::from(paths::desktop_rustflags(&machine, None));
     println!(
         "Building {DESKTOP_PACKAGE} for release as the `build paths` row did; cargo rebuilds \
          nothing that is up to date"

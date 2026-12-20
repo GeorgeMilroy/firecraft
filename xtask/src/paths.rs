@@ -200,6 +200,39 @@ pub fn rustflags(machine: &Machine) -> String {
         .join("\u{1f}")
 }
 
+/// The flag that links the C runtime into a Windows program, so that it starts on a PC without
+/// the Visual C++ Redistributable (REL-011).
+pub const CRT_STATIC: &str = "-Ctarget-feature=+crt-static";
+
+/// Whether a build for `target` links the C runtime statically: only an MSVC Windows target has
+/// a C runtime that a PC may lack.
+pub fn links_crt_statically(target: &str) -> bool {
+    target.ends_with("-windows-msvc")
+}
+
+/// Whether this machine, the target of a build without `--target`, is an MSVC Windows: xtask is
+/// built for the machine it runs on.
+pub const HOST_IS_WINDOWS_MSVC: bool = cfg!(all(windows, target_env = "msvc"));
+
+/// The value of `CARGO_ENCODED_RUSTFLAGS` for a release build of the desktop app and the CLI for
+/// `target`, or for this machine when there is none: the remappings of [`rustflags`], and on an
+/// MSVC Windows [`CRT_STATIC`], so that the programs import no DLL of the Visual C++
+/// Redistributable ([`crate::pe`] checks it). Rust reads the flags from one place only: an
+/// environment `RUSTFLAGS` or `CARGO_ENCODED_RUSTFLAGS` replaces `rustflags` of
+/// `.cargo/config.toml`, so the flag is joined here with the remappings, not written there. The
+/// browser app's build uses [`rustflags`] alone. Every release build of these programs that
+/// `cargo xtask` starts (`package`, the `build paths` and `desktop` rows) passes this value, so
+/// that cargo finds one row's build up to date in the next.
+pub fn desktop_rustflags(machine: &Machine, target: Option<&str>) -> String {
+    let static_crt = target.map_or(HOST_IS_WINDOWS_MSVC, links_crt_statically);
+    let mut flags = rustflags(machine);
+    if static_crt {
+        flags.push('\u{1f}');
+        flags.push_str(CRT_STATIC);
+    }
+    flags
+}
+
 /// The 8.3 short-name stem Windows gives a long file name: the name without dots, spaces and
 /// characters a short name cannot hold, cut to six characters. `None` when the name is a valid
 /// short name already, and so has no other.
@@ -324,7 +357,14 @@ const SEPARATORS: &[&[u8]] = &[b"%255c", b"%252f", b"%5c", b"%2f", b"/", b"\\"];
 
 /// `text` lower-cased in ASCII, with every run of separators as one `/`.
 fn reading(text: &[u8]) -> Vec<u8> {
+    reading_with_origins(text).0
+}
+
+/// [`reading`] of `text`, and for each byte of it the offset in `text` where it comes from, with
+/// `text.len()` at the end: a run of separators comes from where the run starts.
+fn reading_with_origins(text: &[u8]) -> (Vec<u8>, Vec<usize>) {
     let mut out = Vec::with_capacity(text.len());
+    let mut origins = Vec::with_capacity(text.len().saturating_add(1));
     let mut at = 0_usize;
     while let Some(&byte) = text.get(at) {
         let separator = matches!(byte, b'/' | b'\\' | b'%')
@@ -339,16 +379,139 @@ fn reading(text: &[u8]) -> Vec<u8> {
             Some(separator) => {
                 if out.last() != Some(&b'/') {
                     out.push(b'/');
+                    origins.push(at);
                 }
                 at = at.saturating_add(separator.len());
             }
             None => {
                 out.push(byte.to_ascii_lowercase());
+                origins.push(at);
                 at = at.saturating_add(1);
             }
         }
     }
-    out
+    origins.push(text.len());
+    (out, origins)
+}
+
+/// A path of this machine as [`spans`] finds it: for each named component (see [`needles`]), the
+/// ways it is written in [`reading`]: its long name, and the 8.3 short names of a long one.
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    components: Vec<Vec<String>>,
+}
+
+impl Pattern {
+    /// The pattern of `path`, or `None` when it has no named component.
+    pub fn of(path: &str) -> Option<Self> {
+        let components: Vec<Vec<String>> = components(path)
+            .into_iter()
+            .map(|component| {
+                let mut forms = vec![component.clone()];
+                if let Some(stem) = short_stem(&component) {
+                    forms.extend((1..=4).map(|number| format!("{stem}~{number}")));
+                }
+                forms
+            })
+            .collect();
+        (!components.is_empty()).then_some(Self { components })
+    }
+
+    /// The length in [`reading`] of a match of components `from..` at `at`, the separator before
+    /// each included, if they match there.
+    fn match_at(&self, reading: &[u8], at: usize, from: usize) -> Option<usize> {
+        let Some(forms) = self.components.get(from) else {
+            // After the last component, the match must end with the component: a longer name
+            // (`firecraft2` for `firecraft`) is another path.
+            let next = reading.get(at);
+            return (!next.is_some_and(|byte| byte.is_ascii_alphanumeric())).then_some(0);
+        };
+        if reading.get(at) != Some(&b'/') {
+            return None;
+        }
+        let start = at.saturating_add(1);
+        forms.iter().find_map(|form| {
+            let end = start.saturating_add(form.len());
+            if reading.get(start..end) != Some(form.as_bytes()) {
+                return None;
+            }
+            self.match_at(reading, end, from.saturating_add(1))
+                .map(|rest| rest.saturating_add(end.saturating_sub(at)))
+        })
+    }
+}
+
+/// Where `text` holds a path of `pattern`, as byte ranges of `text`, in the reading [`scan`] makes
+/// of it: in any case, with any separators the reading knows, and with its components in long or
+/// 8.3 short form. A drive in front of the match (`D:`, `D%3A`, the `/d` of Git Bash and MSYS and
+/// the `/mnt/d` of WSL) belongs to it.
+pub fn spans(text: &str, pattern: &Pattern) -> Vec<std::ops::Range<usize>> {
+    let (reading, origins) = reading_with_origins(text.as_bytes());
+    let mut found = Vec::new();
+    let mut at = 0_usize;
+    while at < reading.len() {
+        let Some(length) = pattern.match_at(&reading, at, 0) else {
+            at = at.saturating_add(1);
+            continue;
+        };
+        let end = at.saturating_add(length);
+        if let (Some(&start), Some(&stop)) = (origins.get(at), origins.get(end)) {
+            found.push(with_drive(text, start)..stop);
+        }
+        at = end.max(at.saturating_add(1));
+    }
+    found
+}
+
+/// Where a path that starts at `start` in `text` starts with its drive, if it has one there.
+fn with_drive(text: &str, start: usize) -> usize {
+    let before = text.as_bytes().get(..start).unwrap_or_default();
+    let ends_with = |suffix: &[u8]| {
+        before.len() >= suffix.len()
+            && before
+                .get(before.len().saturating_sub(suffix.len())..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+    };
+    // A letter that starts a word, so that `docs:` in `docs:/x` is not read as a drive.
+    let letter_at = |index: usize| {
+        before.get(index).is_some_and(u8::is_ascii_alphabetic)
+            && index
+                .checked_sub(1)
+                .and_then(|previous| before.get(previous))
+                .is_none_or(|byte| !byte.is_ascii_alphanumeric())
+    };
+    for colon in [&b":"[..], b"%3a"] {
+        if ends_with(colon) {
+            let letter = before.len().saturating_sub(colon.len()).checked_sub(1);
+            if let Some(letter) = letter.filter(|&letter| letter_at(letter)) {
+                return letter;
+            }
+        }
+    }
+    // `/d` before the path, and `/mnt` before that.
+    let Some(letter) = before
+        .len()
+        .checked_sub(1)
+        .filter(|&letter| letter_at(letter))
+    else {
+        return start;
+    };
+    let Some(slash) = letter
+        .checked_sub(1)
+        .filter(|&slash| matches!(before.get(slash), Some(b'/' | b'\\')))
+    else {
+        return start;
+    };
+    let mount = slash.saturating_sub(4);
+    if slash >= 4
+        && before
+            .get(mount..slash)
+            .is_some_and(|word| word.eq_ignore_ascii_case(b"/mnt"))
+    {
+        mount
+    } else {
+        slash
+    }
 }
 
 /// `bytes` read as UTF-16 little-endian from `offset`, as UTF-8; a unit that is no character
@@ -468,7 +631,7 @@ pub fn run() -> Result<Ran, String> {
     }
 
     let web = web::build()?;
-    let flags = rustflags(&machine);
+    let flags = desktop_rustflags(&machine, None);
     println!("Building {DESKTOP_PACKAGE} for release with the build paths remapped (KC-204)");
     let status = process::cargo_command(&[
         "build",
@@ -508,6 +671,11 @@ pub fn run() -> Result<Ran, String> {
     for (name, bytes) in &read {
         println!("{name}: {} bytes, no path of this machine", bytes.len());
     }
+    // The program the `desktop` row then tests must start on any supported Windows, also one
+    // without the Visual C++ Redistributable (REL-011).
+    if HOST_IS_WINDOWS_MSVC && let Some((name, bytes)) = read.first() {
+        crate::pe::check_program(name, bytes)?;
+    }
     Ok(match web {
         Ran::Passed => Ran::Passed,
         Ran::NotRun(reason) => Ran::NotRun(format!(
@@ -527,7 +695,10 @@ fn shown(path: &Path, workspace: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Machine, artifacts, host_from, needles, rustflags, scan, scan_files, short_stem};
+    use super::{
+        Machine, artifacts, desktop_rustflags, host_from, needles, rustflags, scan, scan_files,
+        short_stem,
+    };
     use firecraft_testkit::covers;
     use std::path::{Path, PathBuf};
 
@@ -562,6 +733,33 @@ mod tests {
                 r"--remap-path-prefix=D:\work\firecraft=/firecraft",
             ]
         );
+    }
+
+    #[test]
+    fn the_windows_programs_link_the_c_runtime_in_and_nothing_else_does() {
+        covers!("REL-011");
+        let machine = windows_machine();
+        let remaps = rustflags(&machine);
+        let windows = desktop_rustflags(&machine, Some("x86_64-pc-windows-msvc"));
+        assert_eq!(
+            windows,
+            format!("{remaps}\u{1f}-Ctarget-feature=+crt-static")
+        );
+        assert_eq!(
+            desktop_rustflags(&machine, Some("aarch64-pc-windows-msvc")),
+            windows
+        );
+        for other in [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-pc-windows-gnu",
+        ] {
+            assert_eq!(desktop_rustflags(&machine, Some(other)), remaps, "{other}");
+        }
+        // Without a target, the build is for this machine.
+        let host = desktop_rustflags(&machine, None);
+        assert_eq!(host == windows, cfg!(all(windows, target_env = "msvc")));
     }
 
     #[test]

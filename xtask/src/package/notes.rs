@@ -4,8 +4,13 @@
 //! on, then how to check a download against `SHA256SUMS`.
 //!
 //! The wording of the system warnings follows Microsoft's and Apple's own pages, checked on
-//! 2026-12-20: "SmartScreen reputation for Windows app developers" (Microsoft Learn) and "Safely
-//! open apps on your Mac" (Apple Support, 102445). The keychain paragraph states what is known:
+//! 2026-12-20: "SmartScreen reputation for Windows app developers" (Microsoft Learn), "Smart App
+//! Control: frequently asked questions" (Microsoft Support), "Safely open apps on your Mac"
+//! (Apple Support, 102445) and "Open a Mac app from an unknown developer" (macOS User Guide,
+//! mh40616). Smart App Control first asks Microsoft's cloud service and runs an app it believes
+//! safe; it blocks an unsigned app only when the service cannot tell, and no single app can be
+//! allowed. Apple's guide offers Open Anyway for about an hour after the attempt to open the app.
+//! The keychain paragraph states what is known:
 //! FireCraft saves nothing in the keychain yet, and how macOS treats an item after an update of
 //! an unsigned build is still to be settled (KC-093).
 
@@ -20,7 +25,8 @@ pub const UNSIGNED: &str = "\
 FireCraft's Windows and macOS builds are not yet signed with a code-signing certificate, so \
 Windows and macOS cannot tell who made them and warn you before the first start. The builds are \
 made only by this project's release workflow from the tagged commit; check your download against \
-`SHA256SUMS` as described below before you open it. Signing is planned for a later version; \
+`SHA256SUMS` as described below before you open it, which shows that it is complete and is the \
+file this release lists (but is not a signature). Signing is planned for a later version; \
 until then, the notes of every release say so here.
 
 ### Windows
@@ -30,9 +36,11 @@ Defender SmartScreen may show **Windows protected your PC**. Check that the file
 downloaded from this page; the dialog then lets you choose **Run anyway**. Each new version \
 starts again without a reputation, so the warning can come back after an update.
 
-On Windows 11 with **Smart App Control** turned on, an unsigned app is blocked and there is no \
-way to run it anyway. Use the web app instead, or run FireCraft on a computer where Smart App \
-Control is off. Your organization's policy can also prevent running an unrecognized app.
+On Windows 11 with **Smart App Control** turned on, Windows first asks Microsoft's cloud service \
+whether the app is known to be safe, and runs it if the service believes so. When the service \
+cannot tell, Smart App Control blocks an unsigned app, and there is no way to allow a single app \
+anyway. If it blocks FireCraft, use the web app instead, or run FireCraft on a computer where \
+Smart App Control is off. Your organization's policy can also prevent running an unrecognized app.
 
 The installer installs for your user account only and does not ask for administrator rights.
 
@@ -46,7 +54,8 @@ does not open it. To open it anyway, on macOS 15 and later:
 1. Try to open FireCraft once, and close the warning (choose **Done**, not **Move to Trash**).
 2. Open **System Settings**, go to **Privacy & Security**, and scroll down to **Security**.
 3. Next to the message about FireCraft, click **Open Anyway**, and confirm with your password if \
-asked.
+asked. The button is offered for about an hour after you tried to open the app; if it is gone, \
+start again at step 1.
 4. When the warning appears again, click **Open**.
 
 macOS remembers this choice for this copy of the app. A new version needs it again.
@@ -69,6 +78,10 @@ is present.
 
 If the checksums differ, do not open the file: download it again, and report the difference if \
 it persists.
+
+A matching checksum shows that your download is complete and is the file this release lists. It \
+is not a signature: `SHA256SUMS` comes from the same release as the files, so someone who could \
+replace the files of this release could replace the list too.
 ";
 
 /// The changelog's section for `version` (`X.Y.Z`), or for Unreleased with `None`: the lines
@@ -170,9 +183,21 @@ mod tests {
             "Get-FileHash",
             "shasum -a 256",
             "sha256sum --check",
+            // Smart App Control asks the cloud first and blocks only when it cannot tell.
+            "first asks Microsoft's cloud service",
+            "When the service cannot tell, Smart App Control blocks an unsigned app",
+            "no way to allow a single app",
+            // How long macOS offers the button.
+            "about an hour",
+            // What the checksums prove, and what they do not.
+            "is complete and is the file this release lists",
+            "is not a signature",
+            "could replace the list too",
         ] {
             assert!(notes.contains(needed), "the notes lack {needed}");
         }
+        // An unsigned app is not said to be blocked in every case.
+        assert!(!notes.contains("an unsigned app is blocked"));
         assert!(
             render(CHANGELOG, None)
                 .unwrap()

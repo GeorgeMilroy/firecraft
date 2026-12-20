@@ -11,12 +11,20 @@
 # - a ruleset on tags `v*` that lets only the owner create them and lets nobody move or delete them;
 # - the environment `release` with the owner as required reviewer, limited to tags `v*.*.*`, and
 #   holding every release secret (there are none yet, and none may ever be a repository secret).
-# The first job refuses to continue when that environment is missing or has no required reviewer.
+# The first job refuses to continue when that environment is missing, has no required reviewer, or
+# lets anything but tags `v*.*.*` deploy to it.
 #
 # After the checks, `package` builds and checks the artifacts (package.yml), `attest` writes
 # SHA256SUMS over them and the release notes, and `publish`, once the owner approves, creates a
 # draft GitHub release with all of it. The owner publishes the draft by hand. No job is given more
 # than it needs: only `publish` can write, and it runs no code of the repository.
+#
+# What is published is what `package` built and checked (SEC-084): each packaging job records the
+# SHA-256 of every file it uploads as an output of the job, which no other job can write. `attest`
+# and `publish` download each artifact by its exact name and compare every file with those outputs
+# before anything else uses it: `attest` with `cargo xtask package verify digests`, which also
+# requires exactly the release's set of file names, before it writes SHA256SUMS; `publish` again
+# with `sha256sum`, before it creates the draft.
 #
 # Security (SEC-083): actions pinned by commit hash; no cache, so nothing an earlier run wrote can
 # reach a release; no secrets (the draft release is created with the job's own token); no manual
@@ -50,9 +58,14 @@ jobs:
       # Passed through the environment and validated before use, never written into a script.
       TAG: ${{ github.ref_name }}
     steps:
-      - name: Check that the release environment requires approval
+      - name: Check that the release environment requires approval and admits only version tags
         # A workflow that names an environment that does not exist gets one created without any
-        # rule, and the approval this workflow relies on would silently not happen.
+        # rule, and the approval this workflow relies on would silently not happen. An environment
+        # that any branch may deploy to lets a branch's own workflow ask for its approval and, once
+        # it holds secrets, read them. The fields read are those of GitHub's REST API "Get an
+        # environment" (`deployment_branch_policy`) and "List deployment branch policies"
+        # (`total_count`, `branch_policies[].name` and `.type`), which anyone with read access to
+        # the repository may call.
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,6 +78,19 @@ jobs:
           fi
           if [ "$reviewers" != 1 ]; then
             echo "::error::The environment 'release' must have exactly one required-reviewers rule (REL-041)."
+            exit 1
+          fi
+          # Exactly "selected branches and tags", not "protected branches" and not "no restriction".
+          selection="$(gh api "repos/$GITHUB_REPOSITORY/environments/release" \
+            --jq '"\(.deployment_branch_policy.protected_branches) \(.deployment_branch_policy.custom_branch_policies)"')"
+          if [ "$selection" != "false true" ]; then
+            echo "::error::The environment 'release' must limit deployments to selected branches and tags, with the one tag rule v*.*.* (Settings, Environments, release, Deployment branches and tags) (REL-041)."
+            exit 1
+          fi
+          policies="$(gh api "repos/$GITHUB_REPOSITORY/environments/release/deployment-branch-policies" \
+            --jq '"\(.total_count) " + ([.branch_policies[] | "\(.type):\(.name)"] | join(","))')"
+          if [ "$policies" != "1 tag:v*.*.*" ]; then
+            echo "::error::The environment 'release' must admit exactly one rule, the tag pattern v*.*.*, and no branch (Settings, Environments, release, Deployment branches and tags) (REL-041)."
             exit 1
           fi
 
@@ -170,12 +196,34 @@ jobs:
         shell: bash
         run: rustup toolchain install
 
-      - name: Download the artifacts
+      # Each artifact by its exact name, never by a pattern: a name is the job that built it.
+      - name: Download the web artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: package-*
-          merge-multiple: true
+          name: package-web
           path: target/package/out
+
+      - name: Download the Windows artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-windows
+          path: target/package/out
+
+      - name: Download the macOS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: target/package/out
+
+      - name: Check the artifacts against the digests of the jobs that built them
+        # Exactly the release's files, each with the SHA-256 its packaging job recorded as an
+        # output, which no other job of this run can write (SEC-084).
+        shell: bash
+        env:
+          PACKAGE_WEB_SHA256: ${{ needs.package.outputs.web-sha256 }}
+          PACKAGE_WINDOWS_SHA256: ${{ needs.package.outputs.windows-sha256 }}
+          PACKAGE_MACOS_SHA256: ${{ needs.package.outputs.macos-sha256 }}
+        run: cargo xtask package verify digests
 
       - name: Write SHA256SUMS
         shell: bash
@@ -185,7 +233,8 @@ jobs:
         shell: bash
         run: cargo xtask package verify sums
 
-      - name: Search the artifacts for paths of the runners
+      - name: Search the artifacts for paths of this attest runner
+        # The packaging jobs searched each artifact for the paths of the runner that built it.
         shell: bash
         run: cargo xtask package verify paths
 
@@ -217,7 +266,9 @@ jobs:
     # REL-014: then creates the draft release of the tag with the artifacts, SHA256SUMS and the
     # notes, which say that the builds are unsigned and what the systems will show. The owner
     # reads the draft and publishes it by hand. This job runs no code of the repository: it
-    # downloads what the jobs before it checked, checks the sums again and runs `gh`.
+    # downloads what the jobs before it checked, compares it again with the digests of the
+    # packaging jobs and with SHA256SUMS, and runs `gh`. `cargo xtask workflows` refuses a
+    # checkout, cargo, any other `gh` line and anything that publishes the draft here.
     name: publish (owner approval)
     needs: [verify-tag, checks, package, attest]
     runs-on: ubuntu-24.04
@@ -242,11 +293,29 @@ jobs:
             exit 1
           fi
 
-      - name: Download the artifacts and SHA256SUMS
+      # Each artifact by its exact name, never by a pattern: a name is the job that built it.
+      - name: Download the web artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: "{package-*,checksums}"
-          merge-multiple: true
+          name: package-web
+          path: release
+
+      - name: Download the Windows artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-windows
+          path: release
+
+      - name: Download the macOS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: release
+
+      - name: Download SHA256SUMS
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: checksums
           path: release
 
       - name: Download the release notes
@@ -255,19 +324,33 @@ jobs:
           name: release-notes
           path: notes
 
-      - name: Check every file against SHA256SUMS
+      - name: Check every file against the digests of the packaging jobs and SHA256SUMS
+        # With plain tools, as this job runs no code of the repository: the files are exactly
+        # those the packaging jobs recorded as their outputs, each with the SHA-256 recorded there
+        # (SEC-084), and SHA256SUMS lists exactly the same files with the same content.
         shell: bash
+        env:
+          PACKAGE_WEB_SHA256: ${{ needs.package.outputs.web-sha256 }}
+          PACKAGE_WINDOWS_SHA256: ${{ needs.package.outputs.windows-sha256 }}
+          PACKAGE_MACOS_SHA256: ${{ needs.package.outputs.macos-sha256 }}
         run: |
           set -Eeuo pipefail
           trap 'echo "::error title=publish failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+          built="$RUNNER_TEMP/built.sha256"
+          printf '%s\n' "$PACKAGE_WEB_SHA256" "$PACKAGE_WINDOWS_SHA256" "$PACKAGE_MACOS_SHA256" > "$built"
           cd release
-          # Every file is listed, and every listed file is there and unchanged.
+          recorded="$(cut -d ' ' -f 3- "$built" | sort)"
           listed="$(cut -d ' ' -f 3- SHA256SUMS | sort)"
           present="$(find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort)"
+          if [ "$recorded" != "$present" ]; then
+            echo "::error::The downloaded files are not exactly the ones the packaging jobs recorded."
+            exit 1
+          fi
           if [ "$listed" != "$present" ]; then
             echo "::error::The downloaded files are not exactly the ones SHA256SUMS lists."
             exit 1
           fi
+          sha256sum --check --strict "$built"
           sha256sum --check --strict SHA256SUMS
 
       - name: Create the draft release
@@ -277,6 +360,14 @@ jobs:
         run: |
           set -Eeuo pipefail
           trap 'echo "::error title=publish failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+          # A release of the tag, draft or published, is never created twice: a re-run of this
+          # job must not add a second draft beside the first. The list holds drafts for a token
+          # that can push, as this job's can (GitHub's REST API, "List releases").
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
+          if printf '%s\n' "$existing" | grep -Fxq -- "$TAG"; then
+            echo "::error::A release of $TAG already exists, as a draft or published. Delete it before running this job again, or release a new version."
+            exit 1
+          fi
           version="${TAG#v}"
           files=(release/*)
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \

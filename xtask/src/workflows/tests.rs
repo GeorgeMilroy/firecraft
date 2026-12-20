@@ -2,8 +2,8 @@
 //! the tricks that could hide something from the check.
 
 use super::{
-    VERSION_PINS, check_action, check_nextest, check_version_pin, check_workflow, context_paths,
-    expressions,
+    Pin, SCRIPTS, VERSION_PINS, check_action, check_nextest, check_version_pin, check_workflow,
+    context_paths, exact, expressions,
 };
 use firecraft_testkit::covers;
 
@@ -1648,5 +1648,583 @@ fn the_release_is_created_as_a_draft_of_the_tag_after_approval_only() {
         &workflow("release.yml", &unpackaged),
         "does not need `package`",
         "REL-041",
+    );
+}
+
+// Rule 13, on the real files: the changes that rules 1 to 12 let through, each now refused.
+
+const REAL_CHECKS: &str = include_str!("../../../.github/workflows/checks.yml");
+const REAL_PR: &str = include_str!("../../../.github/workflows/pr.yml");
+const REAL_MAIN: &str = include_str!("../../../.github/workflows/main.yml");
+const REAL_NIGHTLY: &str = include_str!("../../../.github/workflows/nightly.yml");
+const REAL_PACKAGE: &str = include_str!("../../../.github/workflows/package.yml");
+const REAL_RELEASE: &str = include_str!("../../../.github/workflows/release.yml");
+const REAL_TOOLS: &str = include_str!("../../../.github/actions/install-tools/action.yml");
+const REAL_EMULATORS: &str = include_str!("../../../.github/actions/install-emulators/action.yml");
+const REAL_NEXTEST: &str = include_str!("../../../.config/nextest.toml");
+
+/// Every finding of every rule for a workflow, as `cargo xtask workflows` reports them.
+fn every(name: &str, text: &str) -> Vec<String> {
+    check_workflow(name, text)
+        .into_iter()
+        .chain(exact::check_workflow(name, text))
+        .map(|found| found.to_string())
+        .collect()
+}
+
+/// Every finding of every rule for an action.
+fn every_action(path: &str, text: &str) -> Vec<String> {
+    check_action(path, text)
+        .into_iter()
+        .chain(exact::check_action(path, text))
+        .map(|found| found.to_string())
+        .collect()
+}
+
+/// Every finding of every rule for the nextest configuration.
+fn every_nextest(text: &str) -> Vec<String> {
+    check_nextest("nextest.toml", text)
+        .into_iter()
+        .chain(exact::check_nextest("nextest.toml", text))
+        .map(|found| found.to_string())
+        .collect()
+}
+
+#[test]
+fn the_real_files_follow_every_rule() {
+    covers!("SEC-083", "SEC-084", "QA-094");
+    for (name, text) in [
+        ("checks.yml", REAL_CHECKS),
+        ("pr.yml", REAL_PR),
+        ("main.yml", REAL_MAIN),
+        ("nightly.yml", REAL_NIGHTLY),
+        ("package.yml", REAL_PACKAGE),
+        ("release.yml", REAL_RELEASE),
+    ] {
+        assert_eq!(every(name, text), Vec::<String>::new(), "{name}");
+    }
+    assert_eq!(every_action(ACTION_PATH, REAL_TOOLS), Vec::<String>::new());
+    assert_eq!(
+        every_action(EMULATORS_PATH, REAL_EMULATORS),
+        Vec::<String>::new()
+    );
+    assert_eq!(every_nextest(REAL_NEXTEST), Vec::<String>::new());
+}
+
+/// A change to one of the real files, and a finding it must now yield.
+struct Bypass {
+    number: u32,
+    file: &'static str,
+    from: &'static str,
+    to: &'static str,
+    finding: &'static str,
+}
+
+const SHOW_VERSIONS: &str = "            nextest) cargo nextest --version ;;\n";
+
+/// The changes that once passed every rule, numbered as they were found, each with what now
+/// refuses it.
+const BYPASSES: &[Bypass] = &[
+    // checks.yml.
+    Bypass {
+        number: 1,
+        file: "checks.yml",
+        from: "      - name: Run the required checks\n",
+        to: "      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea\n        with:\n          script: require('child_process').execSync('cargo test')\n\n      - name: Run the required checks\n",
+        finding: "`uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea` is not on USES",
+    },
+    Bypass {
+        number: 2,
+        file: "checks.yml",
+        from: "    name: web (firefox, ubuntu-24.04)\n",
+        to: "    name: web (firefox, ubuntu-24.04)\n    container: evil/cargo:latest\n",
+        finding: "the job `web` may not have `container`",
+    },
+    Bypass {
+        number: 3,
+        file: "checks.yml",
+        from: "        os: [windows-2025, macos-15, ubuntu-24.04]\n",
+        to: "        os: [windows-2025, macos-15, ubuntu-24.04]\n        exclude:\n          - os: windows-2025\n          - os: macos-15\n",
+        finding: "the strategy of `ci` must be exactly",
+    },
+    Bypass {
+        number: 4,
+        file: "checks.yml",
+        from: "    runs-on: ${{ matrix.os }}\n",
+        to: "    needs: skip\n    runs-on: ${{ matrix.os }}\n",
+        finding: "the job `ci` may not have `needs`",
+    },
+    Bypass {
+        number: 5,
+        file: "checks.yml",
+        from: "    runs-on: ${{ matrix.os }}\n",
+        to: "    runs-on: ${{ matrix.os }}\n    services:\n      db:\n        image: postgres:latest\n",
+        finding: "the job `ci` may not have `services`",
+    },
+    // pr.yml.
+    Bypass {
+        number: 6,
+        file: "pr.yml",
+        from: "          set -euo pipefail\n          echo \"checks:",
+        to: "          set -euo pipefail\n          exit 0\n          echo \"checks:",
+        finding: "the script of the step `Fail unless every job passed` is not the one SCRIPTS",
+    },
+    // A composite action runs tests in spellings that do not read as cargo.
+    Bypass {
+        number: 7,
+        file: ACTION_PATH,
+        from: SHOW_VERSIONS,
+        to: "            nextest) cargo nextest --version ;;\n            test) ca\\rgo test --workspace ;;\n",
+        finding: "the script of the step `Show the installed versions` is not the one SCRIPTS",
+    },
+    Bypass {
+        number: 8,
+        file: ACTION_PATH,
+        from: SHOW_VERSIONS,
+        to: "            nextest) cargo nextest --version ;;\n            test) ${CARGO:-cargo} test ;;\n",
+        finding: "the script of the step `Show the installed versions` is not the one SCRIPTS",
+    },
+    Bypass {
+        number: 9,
+        file: ACTION_PATH,
+        from: SHOW_VERSIONS,
+        to: "            nextest) cargo nextest --version ;;\n            test) c=car; ${c}go test ;;\n",
+        finding: "the script of the step `Show the installed versions` is not the one SCRIPTS",
+    },
+    Bypass {
+        number: 10,
+        file: ACTION_PATH,
+        from: SHOW_VERSIONS,
+        to: "            nextest) cargo nextest --version ;;\n            test) ./scripts/run-tests.sh ;;\n",
+        finding: "the script of the step `Show the installed versions` is not the one SCRIPTS",
+    },
+    Bypass {
+        number: 11,
+        file: ACTION_PATH,
+        from: SHOW_VERSIONS,
+        to: "            nextest) cargo nextest --version ;;\n            test) rustup run stable carg\\o nextest run ;;\n",
+        finding: "the script of the step `Show the installed versions` is not the one SCRIPTS",
+    },
+    // checks.yml uses another local composite action.
+    Bypass {
+        number: 12,
+        file: "checks.yml",
+        from: "      - name: Run the required checks\n",
+        to: "      - uses: ./.github/actions/run-tests\n\n      - name: Run the required checks\n",
+        finding: "`uses: ./.github/actions/run-tests` is not on USES",
+    },
+    // package.yml.
+    Bypass {
+        number: 13,
+        file: "package.yml",
+        from: "      - name: Install, run and uninstall\n        shell: bash\n        run: cargo xtask package verify installer\n\n",
+        to: "",
+        finding: "the job `windows` does not run `cargo xtask package verify installer` before it uploads",
+    },
+    Bypass {
+        number: 14,
+        file: "package.yml",
+        from: "      - name: Search the artifacts for paths of this runner\n        shell: bash\n",
+        to: "      - name: Search the artifacts for paths of this runner\n        if: false\n        shell: bash\n",
+        finding: "`cargo xtask package verify paths` may not have an `if:`",
+    },
+    Bypass {
+        number: 15,
+        file: "package.yml",
+        from: "        run: cargo xtask package digests macos\n",
+        to: "        run: cargo xtask package digests macos\n\n      - name: Add a file\n        shell: bash\n        run: touch target/package/out/FireCraft-x\n",
+        finding: "the step right before the upload must be `cargo xtask package digests macos`",
+    },
+    Bypass {
+        number: 16,
+        file: "package.yml",
+        from: "          name: package-macos\n",
+        to: "          name: package-web\n          overwrite: true\n",
+        finding: "`overwrite` may not be given to `actions/upload-artifact` here",
+    },
+    // release.yml.
+    Bypass {
+        number: 17,
+        file: "release.yml",
+        from: "          name: package-web\n          path: target/package/out\n",
+        to: "          pattern: '*'\n          merge-multiple: true\n          path: target/package/out\n",
+        finding: "`pattern` may not be given to `actions/download-artifact` here",
+    },
+    Bypass {
+        number: 18,
+        file: "release.yml",
+        from: "            --title \"FireCraft $version\" --notes-file notes/release-notes.md \"${files[@]}\"\n",
+        to: "            --title \"FireCraft $version\" --notes-file notes/release-notes.md \"${files[@]}\"\n          gh release edit \"$TAG\" --draft=false\n",
+        finding: "nothing in release.yml may publish the draft",
+    },
+    Bypass {
+        number: 19,
+        file: "release.yml",
+        from: "      - name: Check that the tag still points at the verified commit\n",
+        to: "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          persist-credentials: false\n\n      - name: Check that the tag still points at the verified commit\n",
+        finding: "holds `contents: write` and may not check out the repository",
+    },
+    Bypass {
+        number: 20,
+        file: "release.yml",
+        from: "          if ! git merge-base --is-ancestor \"$commit\" origin/main; then\n",
+        to: "          if false; then\n",
+        finding: "the script of the step `Check that the tag is a signed, annotated version tag on main` is not the one SCRIPTS",
+    },
+    Bypass {
+        number: 21,
+        file: "release.yml",
+        from: "    needs: verify-tag\n",
+        to: "    needs: verify-tag\n    if: false\n",
+        finding: "the job `checks` may not have `if`",
+    },
+    Bypass {
+        number: 22,
+        file: "release.yml",
+        from: "    environment: release\n",
+        to: "    environment: release\n    if: always()\n",
+        finding: "the job `publish` may not have `if`",
+    },
+    // main.yml.
+    Bypass {
+        number: 23,
+        file: "main.yml",
+        from: "    name: package (dry run)\n",
+        to: "    name: package (dry run)\n    if: false\n",
+        finding: "the job `package` may not have `if`",
+    },
+];
+
+/// The real text of a file the bypasses change.
+fn real(file: &str) -> &'static str {
+    match file {
+        "checks.yml" => REAL_CHECKS,
+        "pr.yml" => REAL_PR,
+        "main.yml" => REAL_MAIN,
+        "package.yml" => REAL_PACKAGE,
+        "release.yml" => REAL_RELEASE,
+        ACTION_PATH => REAL_TOOLS,
+        other => panic!("no real text of {other}"),
+    }
+}
+
+#[test]
+fn every_change_that_once_passed_the_rules_is_refused() {
+    covers!(
+        "SEC-083", "SEC-084", "QA-030", "QA-091", "QA-094", "REL-010", "REL-041"
+    );
+    for bypass in BYPASSES {
+        let changed = edit(real(bypass.file), bypass.from, bypass.to);
+        let found = if bypass.file.ends_with("action.yml") {
+            every_action(bypass.file, &changed)
+        } else {
+            every(bypass.file, &changed)
+        };
+        assert!(
+            found.iter().any(|message| message.contains(bypass.finding)),
+            "change {} of {}: expected a finding with {:?}, found {found:#?}",
+            bypass.number,
+            bypass.file,
+            bypass.finding
+        );
+    }
+    // 12, continued: the other action itself, wherever it is, has scripts no table pins.
+    let other = ".github/actions/run-tests/action.yml";
+    let action = "name: Run\ndescription: Runs.\nruns:\n  using: composite\n  steps:\n    - name: Test\n      shell: bash\n      run: cargo test\n";
+    assert!(
+        every_action(other, action)
+            .iter()
+            .any(|message| message.contains("the script of the step `Test` is not on SCRIPTS"))
+    );
+    // 4, continued: the job that would be skipped is no job of the table.
+    let skipped = format!(
+        "{REAL_CHECKS}\n  skip:\n    if: false\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    permissions:\n      contents: read\n    steps:\n      - shell: bash\n        run: rustup toolchain install\n"
+    );
+    let found = every("checks.yml", &skipped);
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("the job `skip` is not on JOBS")),
+        "{found:#?}"
+    );
+    // 15, continued: a step that adds a file before the digests is no pinned script.
+    let added = edit(
+        REAL_PACKAGE,
+        "      - name: Record the SHA-256 of each artifact as an output of this job\n        id: digests\n        shell: bash\n        run: cargo xtask package digests macos\n",
+        "      - name: Add a file\n        shell: bash\n        run: touch target/package/out/FireCraft-x\n\n      - name: Record the SHA-256 of each artifact as an output of this job\n        id: digests\n        shell: bash\n        run: cargo xtask package digests macos\n",
+    );
+    assert!(
+        every("package.yml", &added).iter().any(
+            |message| message.contains("the script of the step `Add a file` is not on SCRIPTS")
+        )
+    );
+    // 16, continued: the name of another job's artifact.
+    let renamed = edit(
+        REAL_PACKAGE,
+        "          name: package-macos\n",
+        "          name: package-web\n",
+    );
+    assert!(
+        every("package.yml", &renamed)
+            .iter()
+            .any(|message| message.contains("uploads under the name `package-macos` only"))
+    );
+    // 19, continued: cargo in the job that can write.
+    let cargo = edit(
+        REAL_RELEASE,
+        "          version=\"${TAG#v}\"\n",
+        "          cargo xtask package sums\n          version=\"${TAG#v}\"\n",
+    );
+    assert!(
+        every("release.yml", &cargo)
+            .iter()
+            .any(|message| message.contains("holds `contents: write` and may not start cargo"))
+    );
+    let gh = edit(
+        REAL_RELEASE,
+        "          version=\"${TAG#v}\"\n",
+        "          gh api -X PATCH \"repos/$GITHUB_REPOSITORY/releases/1\"\n          version=\"${TAG#v}\"\n",
+    );
+    assert!(
+        every("release.yml", &gh)
+            .iter()
+            .any(|message| message.contains("`gh` runs there only on the lines"))
+    );
+}
+
+#[test]
+fn the_nextest_configuration_has_no_setup_script_experiment_or_other_store() {
+    covers!("QA-030", "QA-070");
+    for (number, text, finding) in [
+        (
+            24,
+            format!("{REAL_NEXTEST}\n[store]\ndir = \"target/elsewhere\"\n"),
+            "`store` is not on NEXTEST_TOP_KEYS",
+        ),
+        (
+            25,
+            format!("{REAL_NEXTEST}\n[scripts.setup.prepare]\ncommand = \"sh prepare.sh\"\n"),
+            "`scripts` is not on NEXTEST_TOP_KEYS",
+        ),
+        (
+            26,
+            format!(
+                "{REAL_NEXTEST}\n[[profile.ci.scripts]]\nfilter = \"all()\"\nsetup = \"prepare\"\n"
+            ),
+            "the profile `ci` may not set `scripts`",
+        ),
+        (
+            27,
+            format!("experimental = [\"setup-scripts\"]\n{REAL_NEXTEST}"),
+            "`experimental` is not on NEXTEST_TOP_KEYS",
+        ),
+        (
+            0,
+            format!("{REAL_NEXTEST}\n[[profile.ci.overrides]]\nfilter = \"all()\"\nretries = 0\n"),
+            "the profile `ci` may not set `overrides`",
+        ),
+        (
+            0,
+            REAL_NEXTEST.replace(
+                "path = \"junit.xml\"",
+                "path = \"junit.xml\"\nstore-success-output = true",
+            ),
+            "the `junit` table of the profile `ci` may set `path` only",
+        ),
+    ] {
+        let found = every_nextest(&text);
+        assert!(
+            found.iter().any(|message| message.contains(finding)),
+            "change {number}: expected {finding:?}, found {found:#?}"
+        );
+    }
+}
+
+#[test]
+fn what_is_released_is_checked_against_the_digests_of_the_jobs_that_built_it() {
+    covers!("SEC-084", "REL-010");
+    // A download that nothing compares with the packaging jobs' outputs.
+    let unchecked = edit(
+        REAL_RELEASE,
+        "      - name: Check the artifacts against the digests of the jobs that built them\n",
+        "      - name: Compare later\n",
+    );
+    assert!(
+        every("release.yml", &unchecked)
+            .iter()
+            .any(|message| message.contains("the first script after the downloads must be"))
+    );
+    // The comparison fed with something else than the packaging job's output.
+    let fed = edit(
+        REAL_RELEASE,
+        "          PACKAGE_WEB_SHA256: ${{ needs.package.outputs.web-sha256 }}\n",
+        "          PACKAGE_WEB_SHA256: ${{ needs.checks.outputs.web-sha256 }}\n",
+    );
+    assert!(every("release.yml", &fed).iter().any(|message| {
+        message.contains("must set `PACKAGE_WEB_SHA256: ${{ needs.package.outputs.web-sha256 }}`")
+    }));
+    // One artifact no longer downloaded.
+    let fewer = edit(
+        REAL_RELEASE,
+        "      - name: Download the macOS artifacts\n        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: package-macos\n          path: release\n\n",
+        "",
+    );
+    assert!(
+        every("release.yml", &fewer).iter().any(
+            |message| message.contains("downloads packaging artifacts but not `package-macos`")
+        )
+    );
+    // A download by any name but an exact one of the list.
+    let wildcard = edit(
+        REAL_RELEASE,
+        "          name: checksums\n          path: release\n",
+        "          name: \"*\"\n          path: release\n",
+    );
+    assert!(
+        every("release.yml", &wildcard)
+            .iter()
+            .any(|message| message.contains("names one artifact of RELEASE_DOWNLOADS exactly"))
+    );
+    // The release's own uploads may not take a packaging job's name.
+    let taken = edit(
+        REAL_RELEASE,
+        "          name: checksums\n          path: target/package/out/SHA256SUMS\n",
+        "          name: package-web\n          path: target/package/out/SHA256SUMS\n",
+    );
+    assert!(
+        every("release.yml", &taken)
+            .iter()
+            .any(|message| message.contains("`package-web` is not one"))
+    );
+    // A packaging job without its output, or a workflow output of another value.
+    let unbound = edit(
+        REAL_PACKAGE,
+        "      sha256: ${{ steps.digests.outputs.sha256 }}\n",
+        "      sha256: fixed\n",
+    );
+    assert!(
+        every("package.yml", &unbound)
+            .iter()
+            .any(|message| message.contains("must have exactly the output `sha256:"))
+    );
+    let rerouted = edit(
+        REAL_PACKAGE,
+        "        value: ${{ jobs.web.outputs.sha256 }}\n",
+        "        value: ${{ jobs.macos.outputs.sha256 }}\n",
+    );
+    assert!(
+        every("package.yml", &rerouted)
+            .iter()
+            .any(|message| message.contains("`on.workflow_call.outputs` must be exactly"))
+    );
+    // A workflow-wide variable that could redirect every `cargo xtask` step.
+    let aliased = edit(
+        REAL_PACKAGE,
+        "permissions: {}\n",
+        "permissions: {}\nenv:\n  CARGO_ALIAS_XTASK: run --package other\n",
+    );
+    assert!(
+        every("package.yml", &aliased)
+            .iter()
+            .any(|message| message.contains("the top-level key `env` is not on TOP_KEYS"))
+    );
+    let job_aliased = edit(
+        REAL_PACKAGE,
+        "      CARGO_INCREMENTAL: \"0\"\n",
+        "      CARGO_INCREMENTAL: \"0\"\n      CARGO_ALIAS_XTASK: run --package other\n",
+    );
+    assert!(
+        every("package.yml", &job_aliased)
+            .iter()
+            .any(|message| message.contains("the variable `CARGO_ALIAS_XTASK` is not on ENV"))
+    );
+}
+
+#[test]
+fn every_script_is_pinned_and_the_table_can_be_printed_as_the_files_have_it() {
+    covers!("QA-094");
+    let files: Vec<(String, String)> = [
+        ("checks.yml", REAL_CHECKS),
+        ("pr.yml", REAL_PR),
+        ("main.yml", REAL_MAIN),
+        ("nightly.yml", REAL_NIGHTLY),
+        ("package.yml", REAL_PACKAGE),
+        ("release.yml", REAL_RELEASE),
+        (EMULATORS_PATH, REAL_EMULATORS),
+        (ACTION_PATH, REAL_TOOLS),
+    ]
+    .into_iter()
+    .map(|(name, text)| (name.to_owned(), text.to_owned()))
+    .collect();
+    let table = exact::render_table(&files);
+    for script in SCRIPTS {
+        let pin = match script.pin {
+            Pin::Text(_) => String::from("Pin::Text("),
+            Pin::Sha256(hash) => format!("Pin::Sha256(\"{hash}\")"),
+        };
+        assert!(
+            table.contains(&format!("step: {:?},\n        pin: {pin}", script.step)),
+            "{} {}",
+            script.file,
+            script.step
+        );
+    }
+    // The scripts of checks.yml are on CHECKS_SCRIPTS, not in this table.
+    assert!(!table.contains("\"checks.yml\""));
+    // Spaces at the end of a line and empty lines at the end do not change a script.
+    assert_eq!(exact::digest("a  \nb\n\n"), exact::digest("a\nb"));
+    assert_ne!(exact::digest("a\nb"), exact::digest("a\n b"));
+    // A script removed from a file is missed.
+    let gone = edit(
+        REAL_NIGHTLY,
+        "      - name: cargo deny check advisories\n        shell: bash\n        run: cargo deny --locked check advisories\n",
+        "",
+    );
+    assert!(
+        every("nightly.yml", &gone)
+            .iter()
+            .any(|message| message.contains(
+                "the step `cargo deny check advisories` of the job `advisories` that SCRIPTS"
+            ))
+    );
+}
+
+#[test]
+fn a_condition_stands_only_where_the_table_puts_it() {
+    covers!("QA-094");
+    // The condition of one step moved to another.
+    let moved = edit(
+        REAL_PR,
+        "      - name: Install the toolchain named in rust-toolchain.toml\n        shell: bash\n",
+        "      - name: Install the toolchain named in rust-toolchain.toml\n        if: github.event_name == 'pull_request'\n        shell: bash\n",
+    );
+    assert!(every("pr.yml", &moved).iter().any(|message| {
+        message.contains(
+            "the condition `if: github.event_name == \\'pull_request\\'` is not on CONDITIONS",
+        )
+    }));
+    // Written inside `${{ }}`, the listed condition is the same.
+    let wrapped = edit(REAL_PR, "    if: always()\n", "    if: ${{ always() }}\n");
+    assert_eq!(every("pr.yml", &wrapped), Vec::<String>::new());
+    // An input the action has no business with, and a step setting that moves a script.
+    let input = edit(
+        REAL_CHECKS,
+        "          fetch-depth: 0\n",
+        "          fetch-depth: 0\n          token: x\n",
+    );
+    assert!(
+        every("checks.yml", &input)
+            .iter()
+            .any(|message| message.contains("`token` may not be given to `actions/checkout`"))
+    );
+    let moved_dir = edit(
+        REAL_NIGHTLY,
+        "        run: cargo deny --locked check advisories\n",
+        "        working-directory: elsewhere\n        run: cargo deny --locked check advisories\n",
+    );
+    assert!(
+        every("nightly.yml", &moved_dir)
+            .iter()
+            .any(|message| message.contains("a step may not have `working-directory`"))
     );
 }

@@ -4,6 +4,11 @@
 #
 # The second group is everything that decides what the required checks do. A pull request runs its
 # own copy of these files, so a change to any of them is reviewed before its green check is trusted.
+#
+# The third group decides what a release ships beyond the compiled code: what the installer runs
+# and where it installs, code that runs at build time, the release notes (taken from the
+# changelog), the test kit with its pinned emulators and requirement markers, and the licenses and
+# notices every artifact carries.
 
 /docs/specs/           @GeorgeMilroy
 /docs/decisions/       @GeorgeMilroy
@@ -19,3 +24,11 @@
 /deny.toml             @GeorgeMilroy
 /rustfmt.toml          @GeorgeMilroy
 /rust-toolchain.toml   @GeorgeMilroy
+
+/packaging/            @GeorgeMilroy
+**/build.rs            @GeorgeMilroy
+/apps/firecraft/build/ @GeorgeMilroy
+/crates/testkit/       @GeorgeMilroy
+/CHANGELOG.md          @GeorgeMilroy
+/LICENSE-*             @GeorgeMilroy
+/NOTICE                @GeorgeMilroy

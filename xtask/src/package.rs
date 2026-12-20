@@ -10,6 +10,10 @@
 //! | `package web` | `FireCraft-<version>-web.zip` ([`web`]) |
 //! | `package sums` | `SHA256SUMS` over every other file there ([`sums`]) |
 //!
+//! `package digests <web|windows|macos>` records the SHA-256 of what one job of `package.yml`
+//! uploads as that job's output, and `package verify digests` compares the files a release run
+//! downloaded with those outputs ([`digests`]).
+//!
 //! `package verify <portable|installer|dmg|web|sums|paths>` checks what was written: it unpacks or
 //! installs each artifact, runs the app's self-test and the CLI from it, and searches every file
 //! for a path of the build machine (SEC-089). `package verify mac-app` starts the app from the
@@ -18,14 +22,16 @@
 //! carries the bundle, with `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE`.
 //!
 //! The desktop apps are built for release exactly as the `build paths` row of `cargo xtask ci`
-//! builds them (the release profile, `--locked`, the build paths remapped by
-//! [`crate::paths::rustflags`]), for an explicit target, both apps in one build, so that the
-//! features they are compiled with are the ones `cargo xtask licenses` resolves.
+//! builds them (the release profile, `--locked`, the build paths remapped and, for Windows, the C
+//! runtime linked in, by [`crate::paths::desktop_rustflags`]), for an explicit target, both apps
+//! in one build, so that the features they are compiled with are the ones `cargo xtask licenses`
+//! resolves.
 //!
 //! Every failure names the step, the command and the last lines of its output, with the paths of
 //! this machine replaced by placeholders, because in a workflow that message becomes the public
 //! annotation through which a failure on a runner is diagnosed (see `main.rs`).
 
+pub mod digests;
 mod mac_app;
 mod macos;
 mod notes;
@@ -146,16 +152,19 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         ["macos"] => macos::package(&names()?).map(|()| Ran::Passed),
         ["web", rest @ ..] => web::package(&names()?, rest).map(|()| Ran::Passed),
         ["sums"] => sums::write().map(|()| Ran::Passed),
-        ["verify", "portable"] => windows::verify_portable(&names()?).map(|()| Ran::Passed),
-        ["verify", "installer"] => windows::verify_installer(&names()?).map(|()| Ran::Passed),
-        ["verify", "dmg"] => macos::verify(&names()?).map(|()| Ran::Passed),
+        ["digests", job] => digests::record(&names()?, job).map(|()| Ran::Passed),
+        ["verify", "portable"] => windows::verify_portable(&names()?),
+        ["verify", "installer"] => windows::verify_installer(&names()?),
+        ["verify", "dmg"] => macos::verify(&names()?),
         ["verify", "mac-app"] => mac_app::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "web"] => web::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "sums"] => sums::verify().map(|()| Ran::Passed),
+        ["verify", "digests"] => digests::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "paths"] => verify_paths(),
         _ => Err(String::from(
-            "usage: cargo xtask package <licenses|windows|macos|web [--origin <https://host>]|sums> or cargo xtask package \
-             verify <portable|installer|dmg|mac-app|web|sums|paths>",
+            "usage: cargo xtask package <licenses|windows|macos|web [--origin <https://host>]|sums|digests \
+             <web|windows|macos>> or cargo xtask package verify \
+             <portable|installer|dmg|mac-app|web|digests|sums|paths>",
         )),
     }
 }
@@ -204,7 +213,7 @@ pub fn build_desktop(
     env: &[(&str, &OsStr)],
 ) -> Result<BTreeMap<&'static str, PathBuf>, String> {
     let machine = paths::Machine::here()?;
-    let flags = paths::rustflags(&machine);
+    let flags = paths::desktop_rustflags(&machine, Some(target));
     let mut all_env: Vec<(&str, &OsStr)> = vec![("CARGO_ENCODED_RUSTFLAGS", OsStr::new(&flags))];
     all_env.extend_from_slice(env);
     println!("Building {DESKTOP_APP} and {CLI_APP} for release for {target}, build paths remapped");
@@ -254,49 +263,43 @@ pub fn write(path: &Path, bytes: &[u8], shown: &str) -> Result<(), String> {
 }
 
 /// Replaces the paths of this machine in `text` with placeholders, so that a failure's message,
-/// which becomes a public annotation, does not show them.
+/// which becomes a public annotation, does not show them. A path is found as the build-path
+/// search reads a file ([`paths::spans`]): in any case of its letters, with any separator, escaped
+/// or percent-encoded, with or without its drive (`/d/…` of Git Bash), and with 8.3 short names
+/// for its long components.
 pub fn redact(text: &str, machine: &[(String, &str)]) -> String {
-    let mut out = text.to_owned();
-    // The longest first, so that a path inside another is replaced as part of it.
-    let mut pairs: Vec<(String, &str)> = Vec::new();
+    let mut found: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
     for (path, placeholder) in machine {
         if path.chars().count() < 4 {
             continue;
         }
-        for form in [
-            path.clone(),
-            path.replace('\\', "/"),
-            path.replace('/', "\\"),
-            path.replace('\\', "\\\\"),
-        ] {
-            if !pairs.iter().any(|(existing, _)| *existing == form) {
-                pairs.push((form, placeholder));
-            }
+        let Some(pattern) = paths::Pattern::of(path) else {
+            continue;
+        };
+        found.extend(
+            paths::spans(text, &pattern)
+                .into_iter()
+                .map(|span| (span, *placeholder)),
+        );
+    }
+    // The longest first, so that a path inside another is replaced as part of it.
+    found.sort_by_key(|(span, _)| (std::cmp::Reverse(span.len()), span.start));
+    let mut chosen: Vec<(std::ops::Range<usize>, &str)> = Vec::new();
+    for (span, placeholder) in found {
+        let overlaps = chosen
+            .iter()
+            .any(|(other, _)| span.start < other.end && other.start < span.end);
+        if !overlaps {
+            chosen.push((span, placeholder));
         }
     }
-    pairs.sort_by_key(|(form, _)| std::cmp::Reverse(form.len()));
-    for (form, placeholder) in pairs {
-        out = replace_ignoring_ascii_case(&out, &form, placeholder);
-    }
-    out
-}
-
-/// `text` with every occurrence of `from` replaced by `to`, letters compared without regard to
-/// ASCII case: Windows paths are case-insensitive, and the build-path scan reports them in lower
-/// case.
-fn replace_ignoring_ascii_case(text: &str, from: &str, to: &str) -> String {
-    let lower = text.to_ascii_lowercase();
-    let needle = from.to_ascii_lowercase();
-    if needle.is_empty() {
-        return text.to_owned();
-    }
+    chosen.sort_by_key(|(span, _)| span.start);
     let mut out = String::with_capacity(text.len());
     let mut at = 0_usize;
-    while let Some(found) = lower.get(at..).and_then(|rest| rest.find(&needle)) {
-        let start = at.saturating_add(found);
-        out.push_str(text.get(at..start).unwrap_or_default());
-        out.push_str(to);
-        at = start.saturating_add(needle.len());
+    for (span, placeholder) in chosen {
+        out.push_str(text.get(at..span.start).unwrap_or_default());
+        out.push_str(placeholder);
+        at = span.end;
     }
     out.push_str(text.get(at..).unwrap_or_default());
     out
@@ -471,6 +474,23 @@ pub fn scan_for_paths<'a>(
     }
 }
 
+/// The outcome of a verification whose other checks have passed, given whether
+/// [`scan_for_paths`] had anything to search for. With nothing to search for, the absence of a
+/// path of this machine was not shown, so the verification has not run (SEC-089): the reason
+/// names the artifact and what did pass, and the line `passed`, which claims no such path, is
+/// printed only when the search ran.
+pub fn path_search_outcome(searched: bool, artifact: &str, passed: &str) -> Ran {
+    if searched {
+        println!("{passed}");
+        Ran::Passed
+    } else {
+        Ran::NotRun(format!(
+            "{artifact}: the other checks passed, but there is no path of this machine to search \
+             for"
+        ))
+    }
+}
+
 /// `package verify paths`: every file in the output directory, and every entry of every zip
 /// archive there, holds no path of this machine (SEC-089). The disk image's contents are
 /// searched by `package verify dmg`, which mounts it; the installer's by `package verify
@@ -528,9 +548,26 @@ pub fn artifacts(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Names, failure, redact, tail, version_of};
+    use super::{Names, failure, path_search_outcome, redact, tail, version_of};
+    use crate::ci::Ran;
     use firecraft_testkit::covers;
     use serde_json::json;
+
+    #[test]
+    fn a_verification_with_nothing_to_search_for_has_not_run() {
+        covers!("SEC-089");
+        assert_eq!(
+            path_search_outcome(true, "a.zip", "a.zip: fine"),
+            Ran::Passed
+        );
+        assert_eq!(
+            path_search_outcome(false, "a.zip", "a.zip: fine"),
+            Ran::NotRun(String::from(
+                "a.zip: the other checks passed, but there is no path of this machine to search \
+                 for"
+            ))
+        );
+    }
 
     #[test]
     fn names_every_artifact_by_the_version() {
@@ -601,5 +638,52 @@ mod tests {
             "<workspace>\\src and <workspace>"
         );
         assert_eq!(tail("a\n\nb\n  \nc\n", 2), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_path_is_redacted_in_every_form_the_build_path_search_finds() {
+        covers!("SEC-089");
+        let machine = [
+            (String::from(r"D:\a\firecraft\firecraft"), "<workspace>"),
+            (String::from(r"C:\Users\Builder"), "<home>"),
+        ];
+        for (text, redacted) in [
+            // Git Bash and MSYS, and WSL.
+            ("/d/a/firecraft/firecraft/x", "<workspace>/x"),
+            ("at /mnt/d/a/firecraft/firecraft/x", "at <workspace>/x"),
+            // 8.3 short names.
+            (r"D:\A\FIRECR~1\FIRECR~1\x", r"<workspace>\x"),
+            (r"D:\a\firecr~2\firecraft\x", r"<workspace>\x"),
+            // Percent-encoded, once and twice over.
+            ("D%3A%5Ca%5Cfirecraft%5Cfirecraft%5Cx", "<workspace>%5Cx"),
+            (
+                "file:///D:%255Ca%255Cfirecraft%255Cfirecraft",
+                "file:///<workspace>",
+            ),
+            (r"\\?\D:\a\firecraft\firecraft\x", r"\\?\<workspace>\x"),
+            (
+                r"C:\Users\Builder\.cargo and c:\USERS\builder",
+                "<home>\\.cargo and <home>",
+            ),
+            // Another folder whose name only starts with the workspace's is not the path, and a
+            // word in front of a path is no drive.
+            (
+                r"D:\a\firecraft\firecraft2\x",
+                r"D:\a\firecraft\firecraft2\x",
+            ),
+            ("docs/a/firecraft/firecraft", "docs<workspace>"),
+        ] {
+            assert_eq!(redact(text, &machine), redacted, "{text}");
+        }
+        // The workspace's parent folder is no path of the machine that the search looks for.
+        assert_eq!(
+            redact("D%3A%5Ca%5Cfirecraft", &machine),
+            "D%3A%5Ca%5Cfirecraft"
+        );
+        // Text around a path, also outside ASCII, is kept.
+        assert_eq!(
+            redact("é D:/a/firecraft/firecraft é", &machine),
+            "é <workspace> é"
+        );
     }
 }

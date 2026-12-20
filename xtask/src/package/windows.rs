@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use super::third_party::Scope;
 use super::zip::{self, Entries};
 use super::{CLI_APP, DESKTOP_APP, Names, OUT_DIR, Tool};
+use crate::ci::Ran;
 use crate::repo;
 
 /// The target of the Windows artifacts.
@@ -146,6 +147,19 @@ fn run_apps(step: &str, dir: &Path, names: &Names) -> Result<(), String> {
     Ok(())
 }
 
+/// Fails unless each program in `files` imports only DLLs that every supported Windows has, so
+/// that it starts on a PC without the Visual C++ Redistributable (REL-011).
+fn check_imports(step: &str, artifact: &str, files: &Entries) -> Result<(), String> {
+    for program in programs() {
+        let bytes = files
+            .get(&program)
+            .ok_or_else(|| format!("{step}: {artifact} lacks {program}"))?;
+        crate::pe::check_program(&format!("{artifact}: {program}"), bytes)
+            .map_err(|error| format!("{step}: {error}"))?;
+    }
+    Ok(())
+}
+
 /// The files of `dir` and below, by their path from it, with `/`. Anything that is neither a
 /// file nor a folder (a link) is an error, unless `skip` says to pass over it; `skip` sees each
 /// entry before it is read, by its path and type.
@@ -219,7 +233,7 @@ fn expected(names: &Names) -> Result<Entries, String> {
 }
 
 /// `package verify portable`.
-pub fn verify_portable(names: &Names) -> Result<(), String> {
+pub fn verify_portable(names: &Names) -> Result<Ran, String> {
     only_on_windows("`cargo xtask package verify portable`")?;
     let path = repo::path(OUT_DIR)?.join(names.portable());
     let entries = zip::read(&super::read(&path, &names.portable())?)
@@ -238,7 +252,8 @@ pub fn verify_portable(names: &Names) -> Result<(), String> {
     if !problems.is_empty() {
         return Err(format!("verify portable: {}", problems.join("; ")));
     }
-    super::scan_for_paths(
+    check_imports("verify portable", &names.portable(), &inside)?;
+    let searched = super::scan_for_paths(
         entries
             .iter()
             .map(|(name, bytes)| (format!("{}: {name}", names.portable()), bytes.as_slice())),
@@ -246,11 +261,14 @@ pub fn verify_portable(names: &Names) -> Result<(), String> {
     let dir = super::fresh_work_dir("portable-test")?;
     zip::unpack(&entries, &dir)?;
     run_apps("verify portable", &dir.join(names.portable_root()), names)?;
-    println!(
-        "{}: the expected files, no path of this machine; the self-test passed from it",
-        names.portable()
-    );
-    Ok(())
+    Ok(super::path_search_outcome(
+        searched,
+        &names.portable(),
+        &format!(
+            "{}: the expected files, no path of this machine; the self-test passed from it",
+            names.portable()
+        ),
+    ))
 }
 
 /// The Start menu entry the installer makes for the current user.
@@ -288,16 +306,195 @@ fn log_tail(log: &Path) -> String {
     )
 }
 
+/// The uninstaller and its data files in an installation, which Inno Setup adds at install time:
+/// extras the comparison with the build allows.
+fn is_uninstaller(name: &str) -> bool {
+    name.starts_with("unins000.")
+}
+
+/// The uninstaller's data files, which Inno Setup writes at install time on the user's machine and
+/// which record the installation folder: every `unins000.*` but the uninstaller program, which
+/// comes from the setup.
+fn written_at_install(name: &str) -> bool {
+    name.starts_with("unins000.") && name != "unins000.exe"
+}
+
+/// Why the installer test must not run on this machine, if it must not. It installs under the
+/// real `AppId`, so with FireCraft already installed for this user it would register that
+/// installation anew in its own folder and then uninstall it, with the Start menu entry they
+/// share. So it runs only where neither the uninstall entry nor the Start menu entry exists, and
+/// whatever it then finds to clean up is its own.
+fn refusal(uninstall_entry: bool, start_menu_entry: bool) -> Result<(), String> {
+    let mut found = Vec::new();
+    if uninstall_entry {
+        found.push(format!("the uninstall entry {UNINSTALL_KEY}"));
+    }
+    if start_menu_entry {
+        found.push(format!("the Start menu entry {}.lnk", super::PRODUCT));
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "verify installer: {} exists, so {} is installed for this user (or an earlier test was \
+         stopped before it cleaned up). The test installs under the same application identifier \
+         and would take over and then remove that installation, so it does not run; uninstall {} \
+         first, or run the test where it is not installed",
+        found.join(" and "),
+        super::PRODUCT,
+        super::PRODUCT
+    ))
+}
+
+/// What is left of the test installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Left {
+    uninstaller: bool,
+    uninstall_entry: bool,
+    start_menu_entry: bool,
+    folder: bool,
+}
+
+/// A step of the cleanup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    RunUninstaller,
+    DeleteUninstallEntry,
+    RemoveStartMenuEntry,
+    RemoveFolder,
+}
+
+/// The steps that clean up what is `left`: the uninstaller first, while it is there and has not
+/// run; after it, whatever it did not remove.
+fn cleanup_steps(left: Left, uninstaller_ran: bool) -> Vec<Step> {
+    if left.uninstaller && !uninstaller_ran {
+        return vec![Step::RunUninstaller];
+    }
+    [
+        (left.uninstall_entry, Step::DeleteUninstallEntry),
+        (left.start_menu_entry, Step::RemoveStartMenuEntry),
+        (left.folder, Step::RemoveFolder),
+    ]
+    .into_iter()
+    .filter_map(|(is_left, step)| is_left.then_some(step))
+    .collect()
+}
+
+/// The test installation, which is removed when this is dropped, on every way out of
+/// [`verify_installer`]: an error, a panic or success, when there is nothing left. It is made
+/// only after [`refusal`] found no installation of the user's, so that everything it removes is
+/// the test's own.
+struct TestInstallation {
+    folder: PathBuf,
+    start_menu_entry: Option<PathBuf>,
+}
+
+impl TestInstallation {
+    fn left(&self) -> Left {
+        Left {
+            uninstaller: self.folder.join("unins000.exe").is_file(),
+            // When `reg` cannot tell, the entry is taken to be there, and `reg delete` of an
+            // entry that is not there does no harm.
+            uninstall_entry: uninstall_entry_exists().unwrap_or(true),
+            start_menu_entry: self.start_menu_entry.as_deref().is_some_and(Path::exists),
+            folder: self.folder.exists(),
+        }
+    }
+
+    /// Waits until the uninstaller, which hands over to a copy of itself, has removed what it
+    /// removes, or [`UNINSTALL_WAIT`] has passed.
+    fn wait_for_uninstaller(&self) {
+        let started = Instant::now();
+        while started.elapsed() < UNINSTALL_WAIT {
+            let left = self.left();
+            if !left.folder && !left.uninstall_entry && !left.start_menu_entry {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    fn perform(&self, step: Step) -> std::io::Result<()> {
+        match step {
+            Step::RunUninstaller => {
+                std::process::Command::new(self.folder.join("unins000.exe"))
+                    .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+                    .stdin(std::process::Stdio::null())
+                    .status()?;
+                self.wait_for_uninstaller();
+                Ok(())
+            }
+            Step::DeleteUninstallEntry => std::process::Command::new("reg")
+                .args(["delete", UNINSTALL_KEY, "/f"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map(|_| ()),
+            Step::RemoveStartMenuEntry => self
+                .start_menu_entry
+                .as_deref()
+                .map_or(Ok(()), std::fs::remove_file),
+            Step::RemoveFolder => std::fs::remove_dir_all(&self.folder),
+        }
+    }
+
+    /// Uninstalls what is installed, then removes what the uninstaller left; each step is tried
+    /// once, and what is still there is reported.
+    fn clean_up(&self) {
+        let mut uninstaller_ran = false;
+        let mut steps = cleanup_steps(self.left(), uninstaller_ran);
+        if steps.is_empty() {
+            return;
+        }
+        if steps == [Step::RunUninstaller] {
+            if let Err(error) = self.perform(Step::RunUninstaller) {
+                println!("verify installer: cleaning up, the uninstaller failed: {error}");
+            }
+            uninstaller_ran = true;
+            steps = cleanup_steps(self.left(), uninstaller_ran);
+        }
+        for step in steps {
+            if let Err(error) = self.perform(step) {
+                println!("verify installer: cleaning up, {step:?} failed: {error}");
+            }
+        }
+        let left = self.left();
+        if cleanup_steps(left, uninstaller_ran).is_empty() {
+            println!("verify installer: the test installation was removed");
+        } else {
+            println!("verify installer: after cleaning up, this is left: {left:?}");
+        }
+    }
+}
+
+impl Drop for TestInstallation {
+    fn drop(&mut self) {
+        self.clean_up();
+    }
+}
+
 /// `package verify installer`: installs silently into a folder of the work directory, checks the
 /// installed files, the Start menu entry and the uninstall entry, runs the self-test and the CLI
-/// from the installation, uninstalls silently and checks that nothing is left.
-pub fn verify_installer(names: &Names) -> Result<(), String> {
+/// from the installation, uninstalls silently and checks that nothing is left. It refuses to run
+/// where FireCraft is installed for the user ([`refusal`]), and removes its installation on every
+/// way out ([`TestInstallation`]).
+pub fn verify_installer(names: &Names) -> Result<Ran, String> {
     only_on_windows("`cargo xtask package verify installer`")?;
+    let entry = start_menu_entry();
+    refusal(
+        uninstall_entry_exists()?,
+        entry.as_deref().is_some_and(Path::exists),
+    )?;
     let setup = repo::path(OUT_DIR)?.join(names.setup());
     let setup_bytes = super::read(&setup, &names.setup())?;
-    super::scan_for_paths([(names.setup(), setup_bytes.as_slice())])?;
+    let setup_searched = super::scan_for_paths([(names.setup(), setup_bytes.as_slice())])?;
     let work = super::fresh_work_dir("installer-test")?;
     let dir = work.join(super::PRODUCT);
+    let _installation = TestInstallation {
+        folder: dir.clone(),
+        start_menu_entry: entry.clone(),
+    };
     let install_log = work.join("install.log");
     let mut dir_arg = OsString::from("/DIR=");
     dir_arg.push(dir.as_os_str());
@@ -316,13 +513,15 @@ pub fn verify_installer(names: &Names) -> Result<(), String> {
     }
 
     let installed = files_under(&dir, &|_, _| false)?;
-    let mut problems = compare("the installation", &expected(names)?, &installed, &|name| {
-        name.starts_with("unins000.")
-    });
+    let mut problems = compare(
+        "the installation",
+        &expected(names)?,
+        &installed,
+        &is_uninstaller,
+    );
     if !installed.contains_key("unins000.exe") {
         problems.push(String::from("the installation has no uninstaller"));
     }
-    let entry = start_menu_entry();
     if !entry.as_deref().is_some_and(Path::is_file) {
         problems.push(String::from(
             "the Start menu entry FireCraft.lnk is missing",
@@ -334,16 +533,17 @@ pub fn verify_installer(names: &Names) -> Result<(), String> {
     if !problems.is_empty() {
         return Err(format!("verify installer: {}", problems.join("; ")));
     }
-    // The uninstaller's data files (`unins000.dat`, `unins000.msg`) are written when the app is
-    // installed, on the user's machine, and record the folder it was installed into: they are
-    // no build artifact, and here that folder is inside the workspace. The uninstaller program
-    // itself comes out of the setup and is searched like every other installed file.
-    super::scan_for_paths(
+    // The uninstaller's data files (`unins000.dat`, `unins000.msg`) are left out: Inno Setup
+    // writes them at install time, on the user's machine, and its log records the installation
+    // folder there, which here lies in the workspace. They are no build artifact. The uninstaller
+    // program itself comes from the setup and is searched, as is every file that was built.
+    let installation_searched = super::scan_for_paths(
         installed
             .iter()
-            .filter(|(name, _)| !name.starts_with("unins000.") || name.as_str() == "unins000.exe")
+            .filter(|(name, _)| !written_at_install(name))
             .map(|(name, bytes)| (format!("installed {name}"), bytes.as_slice())),
     )?;
+    check_imports("verify installer", "the installation", &installed)?;
     run_apps("verify installer", &dir, names)?;
 
     let uninstall_log = work.join("uninstall.log");
@@ -385,17 +585,24 @@ pub fn verify_installer(names: &Names) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    println!(
-        "{}: installed and uninstalled silently for the current user; the self-test passed from \
-         the installation, and nothing was left",
-        names.setup()
-    );
-    Ok(())
+    Ok(super::path_search_outcome(
+        setup_searched && installation_searched,
+        &names.setup(),
+        &format!(
+            "{}: no path of this machine in it or in what it installed; installed and \
+             uninstalled silently for the current user; the self-test passed from the \
+             installation, and nothing was left",
+            names.setup()
+        ),
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ICON, SCRIPT, compare, define, files_under};
+    use super::{
+        ICON, Left, SCRIPT, Step, cleanup_steps, compare, define, files_under, is_uninstaller,
+        refusal, written_at_install,
+    };
     use crate::package::zip::Entries;
     use firecraft_testkit::covers;
 
@@ -435,13 +642,164 @@ mod tests {
         );
     }
 
+    /// The preprocessor directives the script may use: none that includes or defines anything.
+    const DIRECTIVES: &[&str] = &["#if", "#ifndef", "#error", "#endif"];
+
+    /// The keys of `[Setup]` the script may set, each once: Inno Setup takes the last value of a
+    /// key, so a second `PrivilegesRequired` would override the first.
+    const SETUP_KEYS: &[&str] = &[
+        "AppId",
+        "AppName",
+        "AppVersion",
+        "AppVerName",
+        "AppPublisher",
+        "AppPublisherURL",
+        "AppSupportURL",
+        "AppUpdatesURL",
+        "AppCopyright",
+        "VersionInfoVersion",
+        "VersionInfoProductName",
+        "VersionInfoProductVersion",
+        "VersionInfoDescription",
+        "PrivilegesRequired",
+        "DefaultDirName",
+        "DisableProgramGroupPage",
+        "DisableWelcomePage",
+        "ArchitecturesAllowed",
+        "ArchitecturesInstallIn64BitMode",
+        "MinVersion",
+        "SourceDir",
+        "OutputDir",
+        "OutputBaseFilename",
+        "SetupIconFile",
+        "UninstallDisplayIcon",
+        "UninstallDisplayName",
+        "Compression",
+        "SolidCompression",
+        "WizardStyle",
+        "CloseApplications",
+        "RestartApplications",
+    ];
+
+    /// The entries of every other section the script may have, exactly: no `[Code]`, no
+    /// `[Registry]`, `[UninstallRun]` or other section, and no entry that runs or installs more.
+    const ENTRIES: &[(&str, &[&str])] = &[
+        (
+            "Languages",
+            &[r#"Name: "english"; MessagesFile: "compiler:Default.isl""#],
+        ),
+        (
+            "Tasks",
+            &[
+                r#"Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked"#,
+            ],
+        ),
+        (
+            "Files",
+            &[
+                r#"Source: "firecraft.exe"; DestDir: "{app}"; Flags: ignoreversion"#,
+                r#"Source: "firecraft-cli.exe"; DestDir: "{app}"; Flags: ignoreversion"#,
+                r#"Source: "LICENSE-MIT"; DestDir: "{app}"; Flags: ignoreversion"#,
+                r#"Source: "LICENSE-APACHE"; DestDir: "{app}"; Flags: ignoreversion"#,
+                r#"Source: "NOTICE"; DestDir: "{app}"; Flags: ignoreversion"#,
+                r#"Source: "THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion"#,
+            ],
+        ),
+        (
+            "Icons",
+            &[
+                r#"Name: "{autoprograms}\FireCraft"; Filename: "{app}\firecraft.exe""#,
+                r#"Name: "{autodesktop}\FireCraft"; Filename: "{app}\firecraft.exe"; Tasks: desktopicon"#,
+            ],
+        ),
+        (
+            "Run",
+            &[
+                r#"Filename: "{app}\firecraft.exe"; Description: "{cm:LaunchProgram,FireCraft}"; Flags: nowait postinstall skipifsilent"#,
+            ],
+        ),
+    ];
+
+    /// What in `script` is outside the lists above: a preprocessor directive, a section, a key
+    /// of `[Setup]` (or one set twice) or an entry. Inno Setup reads section and key names
+    /// without regard to case, and so are they compared here.
+    fn script_problems(script: &str) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut section: Option<String> = None;
+        let mut seen_sections: Vec<String> = Vec::new();
+        let mut seen_keys: Vec<String> = Vec::new();
+        for line in script.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with(';') {
+                continue;
+            }
+            if line.starts_with('#') {
+                let word = line.split_whitespace().next().unwrap_or_default();
+                if !DIRECTIVES.contains(&word.to_ascii_lowercase().as_str()) {
+                    problems.push(format!("the directive `{line}`"));
+                }
+                continue;
+            }
+            if let Some(name) = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                let name = name.trim().to_ascii_lowercase();
+                let known = name == "setup"
+                    || ENTRIES
+                        .iter()
+                        .any(|(known, _)| known.eq_ignore_ascii_case(&name));
+                if !known {
+                    problems.push(format!("the section [{name}]"));
+                } else if seen_sections.contains(&name) {
+                    problems.push(format!("a second section [{name}]"));
+                }
+                seen_sections.push(name.clone());
+                section = Some(name);
+                continue;
+            }
+            match section.as_deref() {
+                None => problems.push(format!("`{line}` outside a section")),
+                Some("setup") => {
+                    let key = line
+                        .split_once('=')
+                        .map(|(key, _)| key.trim().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    if !SETUP_KEYS
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(&key))
+                    {
+                        problems.push(format!("the [Setup] line `{line}`"));
+                    } else if seen_keys.contains(&key) {
+                        problems.push(format!("a second `{key}` in [Setup]"));
+                    }
+                    seen_keys.push(key);
+                }
+                Some(name) => {
+                    let allowed = ENTRIES
+                        .iter()
+                        .find(|(known, _)| known.eq_ignore_ascii_case(name))
+                        .map(|(_, entries)| *entries)
+                        .unwrap_or_default();
+                    if !allowed.contains(&line) {
+                        problems.push(format!("the [{name}] entry `{line}`"));
+                    }
+                }
+            }
+        }
+        problems
+    }
+
     /// What the installer must do, read from its script: per user without administrator rights
     /// (REL-012), the identifier as `AppId`, a Start menu entry, an optional desktop shortcut,
-    /// every file of the artifact, and only the pinned compiler.
+    /// every file of the artifact, and only the pinned compiler; and nothing more: no section,
+    /// directive or entry outside the lists above, so that no code, registry entry or program
+    /// run is added without this test being changed with it.
     #[test]
     fn the_installer_script_installs_per_user_under_the_application_identifier() {
         covers!("REL-010");
         let script = crate::repo::read(SCRIPT).unwrap();
+        let problems = script_problems(&script);
+        assert!(problems.is_empty(), "{SCRIPT} has {problems:?}");
         for line in [
             "AppId=io.github.georgemilroy.firecraft",
             "PrivilegesRequired=lowest",
@@ -476,6 +834,119 @@ mod tests {
         assert!(!script.contains("PrivilegesRequiredOverridesAllowed"));
         assert!(crate::repo::path(ICON).unwrap().is_file());
         assert_eq!(define("AppVersion", "0.0.1"), "/DAppVersion=0.0.1");
+    }
+
+    #[test]
+    fn a_section_directive_or_entry_added_to_the_installer_script_is_refused() {
+        covers!("REL-010");
+        let script = crate::repo::read(SCRIPT).unwrap();
+        let in_section =
+            |section: &str, line: &str| script.replacen(section, &format!("{section}\n{line}"), 1);
+        for (mutated, expected) in [
+            (
+                format!("{script}\n[Code]\nprocedure X; begin end;\n"),
+                "[code]",
+            ),
+            (format!("{script}\n[code]\n"), "[code]"),
+            (
+                in_section("[Setup]", "PrivilegesRequired=admin"),
+                "second `privilegesrequired`",
+            ),
+            (
+                format!("{script}\n[Setup]\nprivilegesrequired = admin\n"),
+                "second `privilegesrequired`",
+            ),
+            (
+                in_section("[Setup]", "PrivilegesRequiredOverridesAllowed=dialog"),
+                "[Setup] line",
+            ),
+            (
+                in_section("[Run]", r#"Filename: "cmd.exe"; Parameters: "/c x""#),
+                "[run] entry",
+            ),
+            (
+                format!("{script}\n[UninstallRun]\nFilename: \"x.exe\"\n"),
+                "[uninstallrun]",
+            ),
+            (format!("{script}\n[Registry]\n"), "[registry]"),
+            (format!("#include \"other.iss\"\n{script}"), "directive"),
+            (format!("#define AppId \"x\"\n{script}"), "directive"),
+            (format!("Stray=1\n{script}"), "outside a section"),
+        ] {
+            let problems = script_problems(&mutated);
+            assert!(
+                problems.iter().any(|problem| problem.contains(expected)),
+                "{expected}: {problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_installer_test_refuses_to_run_over_an_installation_of_the_user() {
+        covers!("REL-010");
+        assert!(refusal(false, false).is_ok());
+        for (key, entry) in [(true, false), (false, true), (true, true)] {
+            let message = refusal(key, entry).unwrap_err();
+            assert!(message.contains("does not run"), "{message}");
+            assert!(message.contains("uninstall FireCraft first"), "{message}");
+            assert_eq!(message.contains("_is1"), key, "{message}");
+            assert_eq!(message.contains("FireCraft.lnk"), entry, "{message}");
+        }
+    }
+
+    #[test]
+    fn the_test_installation_is_cleaned_up_whatever_is_left() {
+        covers!("REL-010");
+        let nothing = Left {
+            uninstaller: false,
+            uninstall_entry: false,
+            start_menu_entry: false,
+            folder: false,
+        };
+        assert!(cleanup_steps(nothing, false).is_empty());
+        let installed = Left {
+            uninstaller: true,
+            uninstall_entry: true,
+            start_menu_entry: true,
+            folder: true,
+        };
+        // The uninstaller first, while it is there.
+        assert_eq!(cleanup_steps(installed, false), [Step::RunUninstaller]);
+        // What it left, it removes after it; also when it did not run.
+        assert_eq!(
+            cleanup_steps(installed, true),
+            [
+                Step::DeleteUninstallEntry,
+                Step::RemoveStartMenuEntry,
+                Step::RemoveFolder
+            ]
+        );
+        let partly = Left {
+            uninstall_entry: true,
+            folder: true,
+            ..nothing
+        };
+        assert_eq!(
+            cleanup_steps(partly, false),
+            [Step::DeleteUninstallEntry, Step::RemoveFolder]
+        );
+        assert_eq!(
+            cleanup_steps(
+                Left {
+                    start_menu_entry: true,
+                    ..nothing
+                },
+                true
+            ),
+            [Step::RemoveStartMenuEntry]
+        );
+        assert!(written_at_install("unins000.dat"));
+        assert!(written_at_install("unins000.msg"));
+        assert!(!written_at_install("unins000.exe"));
+        assert!(!written_at_install("firecraft.exe"));
+        assert!(is_uninstaller("unins000.dat"));
+        assert!(is_uninstaller("unins000.exe"));
+        assert!(!is_uninstaller("firecraft.exe"));
     }
 
     #[test]

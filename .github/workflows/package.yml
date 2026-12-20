@@ -17,8 +17,22 @@
 #   System Events, and what a Mac user sees is repeated as a public notice.
 #
 # Each job runs the app's self-test from what it built, scans every file of every artifact for a
-# path of the runner (SEC-089), and uploads `target/package/out/` only when `upload` is true. The
-# checksums over all of them are written by the caller, once the three are together.
+# path of the runner (SEC-089), records the SHA-256 of each file it uploads as an output of the job
+# (`cargo xtask package digests <job>`, the step just before the upload), and uploads
+# `target/package/out/` only when `upload` is true. The checksums over all of them are written by
+# the caller, once the three are together, after it has compared every file it downloaded with
+# these outputs.
+#
+# Why the checks run in the job that built, and what binds a release to them (SEC-084):
+# - Code that runs while an artifact is built is the code that is shipped, so a build that is not
+#   honest cannot be caught by a later step of any job, here or in a job of its own: the verify
+#   steps are functional checks of the artifact (does it unpack, install, start and run its
+#   self-test), not a defence against its own build.
+# - What must hold is that no job other than the one that built an artifact can change it. A job's
+#   outputs can be written only by that job's steps, so the digests it records bind what it
+#   uploaded; a file another job of the run uploaded under the same artifact name fails the
+#   comparison in `release.yml`. `cargo xtask workflows` (rule 12) holds every job to its verify
+#   steps, without `if:`, before the digests and the upload.
 #
 # Security (SEC-083): actions pinned by commit hash, a read-only token not kept in the checkout, no
 # secrets, no cache.
@@ -36,6 +50,18 @@ on:
         description: Whether to keep the artifacts as workflow artifacts (true for a release).
         type: boolean
         required: true
+    outputs:
+      # Each job's `sha256` output: the SHA-256 of each file it uploads, in the form `sha256sum`
+      # writes. The release compares what it downloads with these, not with what it finds.
+      web-sha256:
+        description: The SHA-256 of each file the web job uploads.
+        value: ${{ jobs.web.outputs.sha256 }}
+      windows-sha256:
+        description: The SHA-256 of each file the Windows job uploads.
+        value: ${{ jobs.windows.outputs.sha256 }}
+      macos-sha256:
+        description: The SHA-256 of each file the macOS job uploads.
+        value: ${{ jobs.macos.outputs.sha256 }}
 
 permissions: {}
 
@@ -46,6 +72,8 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.digests.outputs.sha256 }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -90,6 +118,11 @@ jobs:
         shell: bash
         run: cargo xtask package verify paths
 
+      - name: Record the SHA-256 of each artifact as an output of this job
+        id: digests
+        shell: bash
+        run: cargo xtask package digests web
+
       - name: Upload the artifacts
         if: inputs.upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -105,6 +138,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.digests.outputs.sha256 }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -140,6 +175,11 @@ jobs:
         shell: bash
         run: cargo xtask package verify paths
 
+      - name: Record the SHA-256 of each artifact as an output of this job
+        id: digests
+        shell: bash
+        run: cargo xtask package digests windows
+
       - name: Upload the artifacts
         if: inputs.upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -155,6 +195,8 @@ jobs:
     timeout-minutes: 75
     permissions:
       contents: read
+    outputs:
+      sha256: ${{ steps.digests.outputs.sha256 }}
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -188,6 +230,11 @@ jobs:
       - name: Search the artifacts for paths of this runner
         shell: bash
         run: cargo xtask package verify paths
+
+      - name: Record the SHA-256 of each artifact as an output of this job
+        id: digests
+        shell: bash
+        run: cargo xtask package digests macos
 
       - name: Upload the artifacts
         if: inputs.upload

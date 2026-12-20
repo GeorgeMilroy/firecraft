@@ -38,6 +38,7 @@ mod markers;
 mod package;
 mod parity;
 mod paths;
+mod pe;
 mod process;
 mod registries;
 mod repo;
@@ -128,9 +129,13 @@ Commands:
                 --run-ignored only`, in the browser named, or in the first whose WebDriver is
                 installed (CHROMEWEBDRIVER, EDGEWEBDRIVER, GECKOWEBDRIVER or PATH); none is
                 downloaded, and without one the tests do not run (exit code 3)
-  workflows     Check the workflow files, the composite actions and the nextest configuration
+  workflows [--print-digests]
+                Check the workflow files, the composite actions and the nextest configuration
                 (SEC-083, SEC-081, QA-070, QA-090): pinned actions, least permissions, the
-                triggers of each workflow, no expression in a script, no secret, no cache
+                triggers of each workflow, no expression in a script, no secret, no cache, and
+                every script, action and condition on the lists of xtask/src/workflows.rs. With
+                --print-digests, print the table of scripts as the files have them now, to paste
+                into that file
   title         Check that the pull request title in the environment variable XTASK_PR_TITLE
                 is a Conventional Commits title (QA-102). Not part of `ci`, which has no title;
                 the `pr` workflow runs it in a job of its own with `permissions: {}`, passing
@@ -153,9 +158,14 @@ Commands:
                                  the web archive from apps/firecraft-web/dist (run `wasm`
                                  first), with header samples for that origin
                   sums           SHA256SUMS over every artifact there
-                  verify portable|installer|dmg|web|sums|paths
+                  digests web|windows|macos
+                                 the SHA-256 of exactly the files that job of package.yml
+                                 uploads, written to the job's output in a workflow (SEC-084)
+                  verify portable|installer|dmg|web|digests|sums|paths
                                  unpack, install or mount an artifact and check its files, run
-                                 the self-test from it (SEC-084); check SHA256SUMS; scan every
+                                 the self-test from it (SEC-084); compare the downloaded
+                                 artifacts with the digests their jobs recorded, in the
+                                 variables PACKAGE_<JOB>_SHA256; check SHA256SUMS; scan every
                                  artifact for paths of this machine (SEC-089)
                   verify mac-app start the app from the disk image and drive its window, menu
                                  bar and shortcuts through System Events (UX-007; macOS)
@@ -208,6 +218,7 @@ fn main() -> ExitCode {
         ["wasm", "paths"] => paths::run(),
         ["wasm", "smoke", extra @ ..] => web::smoke(extra),
         ["workflows"] => workflows::run().map(|()| Ran::Passed),
+        ["workflows", "--print-digests"] => workflows::print_digests().map(|()| Ran::Passed),
         ["package", rest @ ..] => package::run(rest),
         ["release-notes", rest @ ..] => package::release_notes(rest).map(|()| Ran::Passed),
         ["icon"] => icon::run(false).map(|()| Ran::Passed),

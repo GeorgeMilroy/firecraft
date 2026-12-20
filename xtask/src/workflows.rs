@@ -32,8 +32,9 @@
 //!     after a redirect, at the versions the table expects, with every recorded hash a SHA-256
 //!     that is compared before the file is used; a version that the Rust code also names agrees
 //!     with it ([`VERSION_PINS`]); `sudo` runs only the commands of [`SUDO_COMMANDS`]; a line that
-//!     starts cargo or cargo-nextest is one of [`ACTION_CARGO_LINES`], so that no action runs
-//!     tests outside `cargo xtask` either (SEC-081, QA-094, QA-030).
+//!     reads as starting cargo or cargo-nextest is one of [`ACTION_CARGO_LINES`] (SEC-081, QA-094,
+//!     QA-030). That last rule reads words, so a test run spelled otherwise (`ca\rgo`, a variable,
+//!     a script file) passes it: what holds an action's scripts is rule 13.
 //! 11. No nextest profile retries a test (QA-070), and the `ci` profile leaves out exactly the
 //!     test binaries of [`trace::CI_EXCLUDED_BINARIES`], whose every test the trace requires to be
 //!     `#[ignore]`d, so that the two lists cannot drift apart (QA-030).
@@ -42,17 +43,54 @@
 //!     `main.yml` builds and checks them without keeping them (SEC-084), `release.yml` keeps
 //!     them. In `package.yml`, `upload` is a required boolean, every upload is conditional on it
 //!     and takes files from `target/package/out/` only, and every job that uploads first scans
-//!     what it uploads for paths of the build machine (SEC-089). In `release.yml`, `gh release
-//!     create` runs only in the `release` environment and creates a draft of a tag that exists
-//!     (REL-010, REL-041).
+//!     what it uploads for paths of the build machine (SEC-089). Each job of [`PACKAGE_JOBS`]
+//!     runs every verify step listed for it, none with an `if:`, before its one upload, which
+//!     uses the job's own artifact name; the step right before the upload records the SHA-256 of
+//!     each file uploaded as the job's output (`cargo xtask package digests <job>`), and the
+//!     workflow passes those outputs on. In `release.yml`, an artifact is downloaded by its exact
+//!     name ([`RELEASE_DOWNLOADS`]; no `pattern`, no `merge-multiple`), a job that downloads the
+//!     packaging artifacts downloads all three and compares them, in the first script after the
+//!     downloads ([`RELEASE_DIGEST_CHECKS`]), with the packaging jobs' outputs; `release.yml`
+//!     uploads only under [`RELEASE_UPLOADS`] and never with `overwrite`; a job that holds
+//!     `contents: write` checks nothing out, runs no local action, starts no cargo and runs `gh`
+//!     only on the lines of [`CONTENTS_WRITE_GH_LINES`]; nothing publishes the draft
+//!     (`--draft=false`, `gh release edit`); `gh release create` runs only in the `release`
+//!     environment and creates a draft of a tag that exists (SEC-084, REL-010, REL-041). The
+//!     verify steps stay in the job that built the artifact, on purpose: code that runs while an
+//!     artifact is built is the code that is shipped, so no later step of any job could catch a
+//!     build that is not honest, and the verify steps are functional checks of the artifact, not
+//!     a defence against its own build. What must hold is that no job other than the one that
+//!     built an artifact can change it, which the job's outputs give.
+//! 13. Every file holds exactly what the tables list today, and nothing else: the top-level keys
+//!     ([`TOP_KEYS`], [`ACTION_KEYS`]); every job and its keys ([`JOBS`]: no `container`,
+//!     `services`, `defaults` or `continue-on-error`, and `if` or `needs` only where listed); the
+//!     keys of a step ([`STEP_KEYS`]: no `working-directory`, and `timeout-minutes` only where
+//!     [`STEP_EXTRA_KEYS`] lists it); every `if:` with its place
+//!     ([`CONDITIONS`]: `if: always()` on the required-checks job and on the uploads of the
+//!     gate's reports, `if: inputs.upload` on the uploads of `package.yml`, and the three listed
+//!     step conditions); every action each file uses and the inputs it is given ([`USES`]); the
+//!     environment variables each file sets ([`ENV`]); the exact matrix of `checks.yml`
+//!     ([`CHECKS_MATRIX`], no `include` or `exclude`); every script outside `checks.yml`, the
+//!     composite actions' included, by its text or its SHA-256 ([`SCRIPTS`]; `cargo xtask
+//!     workflows --print-digests` prints the table as the files have it), every one of them
+//!     present and run by `bash`; and the keys of `.config/nextest.toml` ([`NEXTEST_TOP_KEYS`],
+//!     [`NEXTEST_PROFILE_KEYS`]: no `scripts`, `experimental`, `store` or `overrides`)
+//!     (QA-094, SEC-083).
 //!
 //! The files are read with [`crate::yaml`], which refuses anchors, aliases, merge keys, tags,
 //! duplicate keys and multi-document files, so that what is checked is what runs.
 //!
+//! What these rules are for: they catch a weakening made by mistake, and they make every change
+//! of a script, a condition, an action or a job visible in review, because it must change a table
+//! here in the same commit. They are no defence against a deliberate change: a pull request runs
+//! its own copy of these files and of this check (KC-214), so a pull request that changes both
+//! passes its own check. The control for a deliberate change is the owner's review of these files
+//! and of this one, which CODEOWNERS requires (SEC-101, QA-094).
+//!
 //! What the files cannot show is out of reach here: the repository settings (branch protection,
-//! tag rules, the `release` environment and its reviewers), and what a pull request's own copy of
-//! these files and of this check says (KC-214). A pull request that changes either is read by a
-//! reviewer before its green result is trusted (QA-094).
+//! tag rules, and the `release` environment, which the release workflow reads when it runs),
+//! what a step does when it runs (a script pinned here still runs whatever the
+//! repository's code makes of it), and how GitHub treats `needs` on a skipped job.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -121,7 +159,8 @@ pub const GRANTS: &[Grant] = &[
         level: "read",
     },
     // Creating the draft release and uploading its files (REL-010), after the owner's approval.
-    // The job runs no code of the repository: it downloads the artifacts and runs `gh`.
+    // The job runs no code of the repository: it downloads the artifacts and runs `gh`, which
+    // rule 12 holds it to.
     Grant {
         file: "release.yml",
         job: "publish",
@@ -212,7 +251,8 @@ pub const TRIGGERS: &[(&str, &[Trigger])] = &[
             event: "workflow_call",
             branches: None,
             tags: None,
-            keys: &["inputs"],
+            // The digests of what each job uploads (rule 12).
+            keys: &["inputs", "outputs"],
         }],
     ),
 ];
@@ -370,6 +410,680 @@ pub const ACTION_CARGO_LINES: &[(&str, &str)] = &[
     ),
 ];
 
+// Rule 13: what the files are, exactly. Each table lists what is there today; anything else is
+// refused until the table changes in the same commit.
+
+/// The keys a workflow may have at the top level. No workflow-wide `env` or `defaults`.
+pub const TOP_KEYS: &[&str] = &["name", "on", "permissions", "concurrency", "jobs"];
+
+/// The keys an action file may have at the top level.
+pub const ACTION_KEYS: &[&str] = &["name", "description", "inputs", "runs"];
+
+/// Every job of every workflow, with the keys it may have: (file, job, keys). No `container`,
+/// `services`, `defaults` or `continue-on-error` anywhere; `if` and `needs` only where listed.
+pub const JOBS: &[(&str, &str, &[&str])] = &[
+    ("pr.yml", "checks", &["name", "permissions", "uses"]),
+    ("pr.yml", "codeql", STEP_JOB),
+    ("pr.yml", "title", STEP_JOB),
+    (
+        "pr.yml",
+        "required",
+        &[
+            "name",
+            "if",
+            "needs",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "steps",
+        ],
+    ),
+    ("main.yml", "checks", CALL_JOB),
+    ("main.yml", "codeql", STEP_JOB),
+    ("main.yml", "package", CALL_JOB),
+    (
+        "nightly.yml",
+        "advisories",
+        &[
+            "name",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+    (
+        "checks.yml",
+        "ci",
+        &[
+            "name",
+            "strategy",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+    (
+        "checks.yml",
+        "web",
+        &[
+            "name",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+    ("package.yml", "web", PACKAGE_JOB),
+    ("package.yml", "windows", PACKAGE_JOB),
+    ("package.yml", "macos", PACKAGE_JOB),
+    (
+        "release.yml",
+        "verify-tag",
+        &[
+            "name",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "outputs",
+            "env",
+            "steps",
+        ],
+    ),
+    (
+        "release.yml",
+        "checks",
+        &["name", "needs", "permissions", "uses", "with"],
+    ),
+    (
+        "release.yml",
+        "package",
+        &["name", "needs", "permissions", "uses", "with"],
+    ),
+    (
+        "release.yml",
+        "attest",
+        &[
+            "name",
+            "needs",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+    (
+        "release.yml",
+        "publish",
+        &[
+            "name",
+            "needs",
+            "runs-on",
+            "timeout-minutes",
+            "environment",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+];
+
+/// A job that runs steps, with nothing else.
+const STEP_JOB: &[&str] = &["name", "runs-on", "timeout-minutes", "permissions", "steps"];
+/// A job that calls a reusable workflow with inputs.
+const CALL_JOB: &[&str] = &["name", "permissions", "uses", "with"];
+/// A job of `package.yml`.
+const PACKAGE_JOB: &[&str] = &[
+    "name",
+    "runs-on",
+    "timeout-minutes",
+    "permissions",
+    "outputs",
+    "env",
+    "steps",
+];
+
+/// The keys a step may have. No `working-directory`, `continue-on-error` or `timeout-minutes`,
+/// except where [`STEP_EXTRA_KEYS`] lists one.
+pub const STEP_KEYS: &[&str] = &["name", "id", "if", "uses", "with", "shell", "env", "run"];
+
+/// A key beyond [`STEP_KEYS`] that one step may have: (file, job, step, key).
+pub const STEP_EXTRA_KEYS: &[(&str, &str, &str, &str)] = &[
+    // The app is driven through System Events, which can wait on a dialog; a time limit of its
+    // own ends that step, and so fails the job, well before the job's.
+    (
+        "package.yml",
+        "macos",
+        "Drive the app's window, menu bar and shortcuts from the disk image",
+        "timeout-minutes",
+    ),
+];
+
+/// Where a condition of [`CONDITIONS`] stands.
+pub enum Condition {
+    /// On the job itself.
+    Job,
+    /// On the job's `actions/upload-artifact` steps.
+    Upload,
+    /// On the step of that name.
+    Step(&'static str),
+}
+
+/// Every `if:` the files may have, each for a reason: (file, job, place, condition), the job empty
+/// in an action. Written as here, or inside `${{ }}`. Nothing else is conditional: a condition can
+/// skip a check, or let a step run where it must not.
+pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
+    // The reports of the gate matter most when a check failed (QA-030).
+    ("checks.yml", "ci", Condition::Upload, "always()"),
+    ("checks.yml", "web", Condition::Upload, "always()"),
+    // A skipped required check would count as passed (QA-090).
+    ("pr.yml", "required", Condition::Job, "always()"),
+    // A merge-queue run has no pull request title.
+    (
+        "pr.yml",
+        "title",
+        Condition::Step("Check the title"),
+        "github.event_name == 'pull_request'",
+    ),
+    (
+        "nightly.yml",
+        "advisories",
+        Condition::Step("Refuse any branch but main"),
+        "github.ref != 'refs/heads/main'",
+    ),
+    // A dry run keeps nothing (SEC-084).
+    ("package.yml", "web", Condition::Upload, "inputs.upload"),
+    ("package.yml", "windows", Condition::Upload, "inputs.upload"),
+    ("package.yml", "macos", Condition::Upload, "inputs.upload"),
+    // The x86-64 Firebase CLI needs Rosetta 2 on Apple silicon only.
+    (
+        ".github/actions/install-emulators/action.yml",
+        "",
+        Condition::Step("Install Rosetta 2 for the x86-64 CLI"),
+        "runner.os == 'macOS' && runner.arch == 'ARM64'",
+    ),
+];
+
+/// The actions each file may use, without their pinned reference, and the inputs each may be
+/// given there: (file, action, inputs). Rule 1 requires the pin.
+pub const USES: &[(&str, &str, &[&str])] = &[
+    ("checks.yml", "actions/checkout", CHECKOUT_INPUTS),
+    ("checks.yml", "actions/upload-artifact", UPLOAD_INPUTS),
+    ("checks.yml", "./.github/actions/install-tools", &["tools"]),
+    ("checks.yml", "./.github/actions/install-emulators", &[]),
+    ("pr.yml", "./.github/workflows/checks.yml", &[]),
+    ("pr.yml", "actions/checkout", CHECKOUT_INPUTS),
+    ("pr.yml", "github/codeql-action/init", CODEQL_INPUTS),
+    ("pr.yml", "github/codeql-action/analyze", &["category"]),
+    (
+        "main.yml",
+        "./.github/workflows/checks.yml",
+        &["secrets-since"],
+    ),
+    ("main.yml", "actions/checkout", CHECKOUT_INPUTS),
+    ("main.yml", "github/codeql-action/init", CODEQL_INPUTS),
+    ("main.yml", "github/codeql-action/analyze", &["category"]),
+    (
+        "main.yml",
+        "./.github/workflows/package.yml",
+        &["ref", "upload"],
+    ),
+    ("nightly.yml", "actions/checkout", CHECKOUT_INPUTS),
+    ("nightly.yml", "./.github/actions/install-tools", &["tools"]),
+    ("package.yml", "actions/checkout", CHECKOUT_INPUTS),
+    ("package.yml", "./.github/actions/install-tools", &["tools"]),
+    ("package.yml", "actions/upload-artifact", UPLOAD_INPUTS),
+    ("release.yml", "actions/checkout", CHECKOUT_INPUTS),
+    ("release.yml", "./.github/workflows/checks.yml", &["ref"]),
+    (
+        "release.yml",
+        "./.github/workflows/package.yml",
+        &["ref", "upload"],
+    ),
+    // By exact name and into a path: no `pattern`, no `merge-multiple`.
+    (
+        "release.yml",
+        "actions/download-artifact",
+        &["name", "path"],
+    ),
+    ("release.yml", "actions/upload-artifact", UPLOAD_INPUTS),
+];
+
+const CHECKOUT_INPUTS: &[&str] = &["ref", "fetch-depth", "persist-credentials"];
+/// No `overwrite`: it deletes an artifact of the same name, whichever job uploaded it.
+const UPLOAD_INPUTS: &[&str] = &["name", "path", "if-no-files-found", "retention-days"];
+const CODEQL_INPUTS: &[&str] = &["languages", "build-mode"];
+
+/// The environment variables each file may set, at any level; `checks.yml` has [`CHECKS_ENV`].
+pub const ENV: &[(&str, &[&str])] = &[
+    ("pr.yml", &["XTASK_PR_TITLE", "CHECKS", "CODEQL", "TITLE"]),
+    ("main.yml", &[]),
+    ("nightly.yml", &["CARGO_TERM_COLOR"]),
+    ("package.yml", &["CARGO_TERM_COLOR", "CARGO_INCREMENTAL"]),
+    (
+        "release.yml",
+        &[
+            "TAG",
+            "COMMIT",
+            "GH_TOKEN",
+            "PACKAGE_WEB_SHA256",
+            "PACKAGE_WINDOWS_SHA256",
+            "PACKAGE_MACOS_SHA256",
+        ],
+    ),
+    (".github/actions/install-tools/action.yml", &["TOOLS"]),
+    (".github/actions/install-emulators/action.yml", &[]),
+];
+
+/// The images of the gate's matrix in `checks.yml`, exactly (QA-091).
+pub const CHECKS_MATRIX: &[&str] = &["windows-2025", "macos-15", "ubuntu-24.04"];
+
+/// The jobs of `package.yml` and the verify steps each runs, with no `if:`, before it records its
+/// digests and uploads (SEC-084, SEC-089).
+pub const PACKAGE_JOBS: &[(&str, &[&str])] = &[
+    (
+        "web",
+        &[
+            "cargo xtask package verify web",
+            "cargo xtask package verify paths",
+        ],
+    ),
+    (
+        "windows",
+        &[
+            "cargo xtask package verify portable",
+            "cargo xtask package verify installer",
+            "cargo xtask package verify paths",
+        ],
+    ),
+    (
+        "macos",
+        &[
+            "cargo xtask package verify dmg",
+            "cargo xtask package verify mac-app",
+            "cargo xtask package verify paths",
+        ],
+    ),
+];
+
+/// The artifacts `release.yml` may download, each by its exact name.
+pub const RELEASE_DOWNLOADS: &[&str] = &[
+    "package-web",
+    "package-windows",
+    "package-macos",
+    "checksums",
+    "release-notes",
+];
+
+/// The artifacts `release.yml` itself may upload.
+pub const RELEASE_UPLOADS: &[&str] = &["checksums", "release-notes"];
+
+/// The step of each job of `release.yml` that downloads the packaging artifacts which compares
+/// them with the packaging jobs' digests: the first script after the downloads.
+pub const RELEASE_DIGEST_CHECKS: &[(&str, &str)] = &[
+    (
+        "attest",
+        "Check the artifacts against the digests of the jobs that built them",
+    ),
+    (
+        "publish",
+        "Check every file against the digests of the packaging jobs and SHA256SUMS",
+    ),
+];
+
+/// The only lines on which a job of `release.yml` that holds `contents: write` may run `gh`, as
+/// written once trimmed: whether a release of the tag exists, and the draft's creation.
+pub const CONTENTS_WRITE_GH_LINES: &[&str] = &[
+    r#"existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')""#,
+    r#"gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \"#,
+];
+
+/// The top-level keys of `.config/nextest.toml`: no `scripts`, `experimental` or `store`.
+pub const NEXTEST_TOP_KEYS: &[&str] = &["profile"];
+
+/// What a nextest profile may set. No `scripts`, no `overrides`.
+pub const NEXTEST_PROFILE_KEYS: &[&str] = &[
+    "fail-fast",
+    "retries",
+    "slow-timeout",
+    "default-filter",
+    "test-threads",
+    "junit",
+];
+
+/// How a script is pinned.
+pub enum Pin {
+    /// Its text, line for line (spaces at the end of a line and empty lines at the end aside).
+    Text(&'static str),
+    /// The SHA-256 of that text, for a script longer than [`exact::TEXT_LINES`] lines.
+    Sha256(&'static str),
+}
+
+/// A script of a step, pinned.
+pub struct Script {
+    /// The file as the other tables name it.
+    pub file: &'static str,
+    /// The job; empty in an action.
+    pub job: &'static str,
+    /// The step's name.
+    pub step: &'static str,
+    pub pin: Pin,
+}
+
+/// Every script outside `checks.yml` (whose scripts are [`CHECKS_SCRIPTS`]), exactly. Changing a
+/// script changes this table in the same commit, so that the change is seen in review; `cargo
+/// xtask workflows --print-digests` prints the table as the files have it.
+pub const SCRIPTS: &[Script] = &[
+    Script {
+        file: "nightly.yml",
+        job: "advisories",
+        step: "Refuse any branch but main",
+        pin: Pin::Text(
+            r#"echo "::error::The nightly checks audit main; start them on main."
+exit 1"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "advisories",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(
+            r"rustup toolchain install
+cargo --version",
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "advisories",
+        step: "cargo deny check advisories",
+        pin: Pin::Text(r"cargo deny --locked check advisories"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Fetch the sources of every package, for every target",
+        pin: Pin::Text(r"cargo fetch --locked"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Write the third-party license bundle",
+        pin: Pin::Text(r"cargo xtask package licenses"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Build and check the browser app",
+        pin: Pin::Text(r"cargo xtask wasm"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Write the web archive",
+        pin: Pin::Text(r"cargo xtask package web"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Check the web archive",
+        pin: Pin::Text(r"cargo xtask package verify web"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Search the artifacts for paths of this runner",
+        pin: Pin::Text(r"cargo xtask package verify paths"),
+    },
+    Script {
+        file: "package.yml",
+        job: "web",
+        step: "Record the SHA-256 of each artifact as an output of this job",
+        pin: Pin::Text(r"cargo xtask package digests web"),
+    },
+    Script {
+        file: "package.yml",
+        job: "windows",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "package.yml",
+        job: "windows",
+        step: "Build the portable archive and the installer",
+        pin: Pin::Text(r"cargo xtask package windows"),
+    },
+    Script {
+        file: "package.yml",
+        job: "windows",
+        step: "Unpack the portable archive and run it",
+        pin: Pin::Text(r"cargo xtask package verify portable"),
+    },
+    Script {
+        file: "package.yml",
+        job: "windows",
+        step: "Install, run and uninstall",
+        pin: Pin::Text(r"cargo xtask package verify installer"),
+    },
+    Script {
+        file: "package.yml",
+        job: "windows",
+        step: "Search the artifacts for paths of this runner",
+        pin: Pin::Text(r"cargo xtask package verify paths"),
+    },
+    Script {
+        file: "package.yml",
+        job: "windows",
+        step: "Record the SHA-256 of each artifact as an output of this job",
+        pin: Pin::Text(r"cargo xtask package digests windows"),
+    },
+    Script {
+        file: "package.yml",
+        job: "macos",
+        step: "Install the toolchain named in rust-toolchain.toml, with both macOS targets",
+        pin: Pin::Text(
+            r"rustup toolchain install
+rustup target add x86_64-apple-darwin aarch64-apple-darwin",
+        ),
+    },
+    Script {
+        file: "package.yml",
+        job: "macos",
+        step: "Build the universal app and its disk image",
+        pin: Pin::Text(r"cargo xtask package macos"),
+    },
+    Script {
+        file: "package.yml",
+        job: "macos",
+        step: "Mount the disk image and run the app from it",
+        pin: Pin::Text(r"cargo xtask package verify dmg"),
+    },
+    Script {
+        file: "package.yml",
+        job: "macos",
+        step: "Drive the app's window, menu bar and shortcuts from the disk image",
+        pin: Pin::Text(r"cargo xtask package verify mac-app"),
+    },
+    Script {
+        file: "package.yml",
+        job: "macos",
+        step: "Search the artifacts for paths of this runner",
+        pin: Pin::Text(r"cargo xtask package verify paths"),
+    },
+    Script {
+        file: "package.yml",
+        job: "macos",
+        step: "Record the SHA-256 of each artifact as an output of this job",
+        pin: Pin::Text(r"cargo xtask package digests macos"),
+    },
+    Script {
+        file: "pr.yml",
+        job: "title",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "pr.yml",
+        job: "title",
+        step: "Check the title",
+        pin: Pin::Text(r"cargo xtask title"),
+    },
+    Script {
+        file: "pr.yml",
+        job: "required",
+        step: "Fail unless every job passed",
+        pin: Pin::Text(
+            r#"set -euo pipefail
+echo "checks: '$CHECKS'  codeql: '$CODEQL'  title: '$TITLE'"
+for result in "$CHECKS" "$CODEQL" "$TITLE"; do
+  if [ "$result" != success ]; then
+    echo "::error::A required job did not succeed."
+    exit 1
+  fi
+done"#,
+        ),
+    },
+    Script {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "Check that the release environment requires approval and admits only version tags",
+        pin: Pin::Sha256("51aa82668d5517e6325be4e27f76c9913e097529765b95c163c6a9ac771ff1c1"),
+    },
+    Script {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "Check that the tag is a signed, annotated version tag on main",
+        pin: Pin::Sha256("8d100d05535ba507a9100fa69d2ff6e1eab541dc8ea7d2b5bce1f3e0c7ec17d8"),
+    },
+    Script {
+        file: "release.yml",
+        job: "attest",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "release.yml",
+        job: "attest",
+        step: "Check the artifacts against the digests of the jobs that built them",
+        pin: Pin::Text(r"cargo xtask package verify digests"),
+    },
+    Script {
+        file: "release.yml",
+        job: "attest",
+        step: "Write SHA256SUMS",
+        pin: Pin::Text(r"cargo xtask package sums"),
+    },
+    Script {
+        file: "release.yml",
+        job: "attest",
+        step: "Check SHA256SUMS",
+        pin: Pin::Text(r"cargo xtask package verify sums"),
+    },
+    Script {
+        file: "release.yml",
+        job: "attest",
+        step: "Search the artifacts for paths of this attest runner",
+        pin: Pin::Text(r"cargo xtask package verify paths"),
+    },
+    Script {
+        file: "release.yml",
+        job: "attest",
+        step: "Write the release notes",
+        pin: Pin::Text(
+            r#"set -euo pipefail
+mkdir -p target/package/notes
+cargo xtask release-notes "$TAG" > target/package/notes/release-notes.md"#,
+        ),
+    },
+    Script {
+        file: "release.yml",
+        job: "publish",
+        step: "Check that the tag still points at the verified commit",
+        pin: Pin::Text(
+            r#"set -euo pipefail
+now="$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/tags/$TAG^{}" | cut -f1)"
+if [ "$now" != "$COMMIT" ]; then
+  echo "::error::$TAG no longer points at the commit that was verified."
+  exit 1
+fi"#,
+        ),
+    },
+    Script {
+        file: "release.yml",
+        job: "publish",
+        step: "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        pin: Pin::Sha256("0a566c043c091fb0f115f99f18d72e9a1de601d290e208ebe15e9f77b4e99f9a"),
+    },
+    Script {
+        file: "release.yml",
+        job: "publish",
+        step: "Create the draft release",
+        pin: Pin::Sha256("5a81a7dd09a45418d456b7850d3f3c609cecdbda7959d72496a82ecb8af65497"),
+    },
+    Script {
+        file: ".github/actions/install-emulators/action.yml",
+        job: "",
+        step: "Download, verify and install",
+        pin: Pin::Sha256("53e11cf7457cddb86317ef5065bebcd5dc0d44e009aa4c4004d637aa5613abe0"),
+    },
+    Script {
+        file: ".github/actions/install-emulators/action.yml",
+        job: "",
+        step: "Install Rosetta 2 for the x86-64 CLI",
+        pin: Pin::Text(
+            r#"set -Eeuo pipefail
+# Names the command that failed where the run's annotations show it: the log itself
+# can be read only by someone signed in.
+trap 'echo "::error title=install-emulators failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+if ! arch -x86_64 /usr/bin/true 2> /dev/null; then
+  sudo softwareupdate --install-rosetta --agree-to-license
+fi"#,
+        ),
+    },
+    Script {
+        file: ".github/actions/install-emulators/action.yml",
+        job: "",
+        step: "Show what is installed",
+        pin: Pin::Text(
+            r#"set -Eeuo pipefail
+# Names the command that failed where the run's annotations show it: the log itself
+# can be read only by someone signed in.
+trap 'echo "::error title=install-emulators failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+echo "Firebase CLI: $FIRECRAFT_FIREBASE_CLI"
+echo "Emulator JARs: $FIREBASE_EMULATORS_PATH"
+java -version"#,
+        ),
+    },
+    Script {
+        file: ".github/actions/install-tools/action.yml",
+        job: "",
+        step: "Download, verify and install",
+        pin: Pin::Sha256("801055a3c1ef5faec05586075b0e8dcb702b12f118efd524d443200a12935c4c"),
+    },
+    Script {
+        file: ".github/actions/install-tools/action.yml",
+        job: "",
+        step: "Show the installed versions",
+        pin: Pin::Sha256("75ca6e59a5860204b0857bb24fd56ae074657d59bf4c75cc8c0eb9c603c54955"),
+    },
+];
+
 /// The shared checks workflow, as the others call it.
 const CHECKS_WORKFLOW: &str = "./.github/workflows/checks.yml";
 /// The packaging workflow, as the others call it (rule 12).
@@ -415,6 +1129,7 @@ pub fn run() -> Result<(), String> {
         }
         let text = read_text(&path, &display)?;
         findings.extend(check_workflow(name, &text));
+        findings.extend(exact::check_workflow(name, &text));
         read = read.saturating_add(1);
     }
     for (name, _) in TRIGGERS {
@@ -435,6 +1150,7 @@ pub fn run() -> Result<(), String> {
     for (path, display) in &actions {
         let text = read_text(path, display)?;
         findings.extend(check_action(display, &text));
+        findings.extend(exact::check_action(display, &text));
         texts.insert(display, text);
         read = read.saturating_add(1);
     }
@@ -459,7 +1175,20 @@ pub fn run() -> Result<(), String> {
     let nextest = root.join(NEXTEST_CONFIG);
     let text = read_text(&nextest, NEXTEST_CONFIG)?;
     findings.extend(check_nextest(NEXTEST_CONFIG, &text));
+    findings.extend(exact::check_nextest(NEXTEST_CONFIG, &text));
     read = read.saturating_add(1);
+    for script in SCRIPTS {
+        let read_it =
+            names.iter().any(|name| name == script.file) || texts.contains_key(script.file);
+        if !read_it {
+            findings.push(finding(
+                script.file,
+                1,
+                "QA-094",
+                "this file is missing; SCRIPTS in xtask/src/workflows.rs pins a script of it",
+            ));
+        }
+    }
 
     if findings.is_empty() {
         println!("workflows: {read} files follow SEC-083, QA-070 and the workflow tables");
@@ -473,6 +1202,34 @@ pub fn run() -> Result<(), String> {
             findings.len()
         ))
     }
+}
+
+/// `cargo xtask workflows --print-digests`: the entries of [`SCRIPTS`] as the files have them
+/// now, to paste into this file when a script has changed on purpose.
+pub fn print_digests() -> Result<(), String> {
+    let root = process::workspace_root()?;
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let entries = std::fs::read_dir(root.join(WORKFLOWS_DIR))
+        .map_err(|error| format!("cannot read {WORKFLOWS_DIR}: {error}"))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("cannot read {WORKFLOWS_DIR}: {error}"))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    names.sort();
+    for name in names {
+        let display = format!("{WORKFLOWS_DIR}/{name}");
+        files.push((name.clone(), read_text(&root.join(&display), &display)?));
+    }
+    let mut actions = Vec::new();
+    collect_actions(&root.join(ACTIONS_DIR), ACTIONS_DIR, &mut actions)?;
+    actions.sort();
+    for (path, display) in actions {
+        let text = read_text(&path, &display)?;
+        files.push((display, text));
+    }
+    print!("{}", exact::render_table(&files));
+    Ok(())
 }
 
 fn read_text(path: &Path, display: &str) -> Result<String, String> {
@@ -2645,6 +3402,8 @@ fn retries_line(text: &str, from: usize) -> usize {
         .find(|(_, line)| line.trim_start().starts_with("retries"))
         .map_or(from, |(index, _)| index.saturating_add(1))
 }
+
+mod exact;
 
 #[cfg(test)]
 mod tests;

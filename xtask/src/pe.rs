@@ -41,7 +41,19 @@
 ///   interface;
 /// - `opengl32.dll`, `dxgi.dll` and `setupapi.dll`: the OpenGL loader, DirectX Graphics
 ///   Infrastructure and the device setup API, through which wgpu finds and drives the graphics
-///   adapter (Direct3D 12 itself is loaded at run time, and so not imported).
+///   adapter (Direct3D 12 itself is loaded at run time, and so not imported);
+/// - `ws2_32.dll`: Windows Sockets 2, part of Windows since Windows NT 4.0, through which the
+///   HTTP adapter's networking (tokio and socket2, under reqwest) opens, uses and closes TCP
+///   connections and looks names up (`WSAStartup`, `WSASocketW`, `WSAIoctl`, `WSASend`,
+///   `WSAGetLastError`, `connect`, `bind`, `send`, `recv`, `shutdown`, `closesocket`,
+///   `getaddrinfo`, `freeaddrinfo`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`,
+///   `ioctlsocket`);
+/// - `crypt32.dll`: the CryptoAPI of Windows, part of Windows since Windows 2000, through which
+///   the platform verifier of the HTTP adapter checks a server's certificate chain against the
+///   trust store of Windows (`CertOpenStore`, `CertCloseStore`, `CertAddEncodedCertificateToStore`,
+///   `CertSetCertificateContextProperty`, `CertCreateCertificateChainEngine`,
+///   `CertFreeCertificateChainEngine`, `CertGetCertificateChain`, `CertFreeCertificateChain`,
+///   `CertVerifyCertificateChainPolicy`, `CertFreeCertificateContext`).
 ///
 /// A DLL a new dependency brings in is added here only with the reason it is part of Windows.
 pub const SYSTEM_DLLS: &[&str] = &[
@@ -50,6 +62,7 @@ pub const SYSTEM_DLLS: &[&str] = &[
     "api-ms-win-core-winrt-l1-1-0.dll",
     "bcryptprimitives.dll",
     "combase.dll",
+    "crypt32.dll",
     "dwmapi.dll",
     "dxgi.dll",
     "gdi32.dll",
@@ -64,6 +77,7 @@ pub const SYSTEM_DLLS: &[&str] = &[
     "uiautomationcore.dll",
     "user32.dll",
     "uxtheme.dll",
+    "ws2_32.dll",
 ];
 
 /// The beginnings of the names of the DLLs of the C and C++ runtime linked dynamically: those of

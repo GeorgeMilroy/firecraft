@@ -23,18 +23,19 @@ use serde_json::{Value, json};
 
 use crate::commands;
 use crate::{
-    About, BuildInfo, CONFIRMATION_REQUIRED, Caller, Changes, ConnectionMarks, Engine, Event,
-    Options, Ports, STORE_UNAVAILABLE, StoreNeed, StorePorts, StoreSource, StoreState,
+    About, BuildInfo, CONFIRMATION_REQUIRED, Caller, Changes, ConnectionMarks, CredentialHome,
+    Engine, Event, Options, Ports, STORE_UNAVAILABLE, StoreNeed, StorePorts, StoreSource,
+    StoreState,
 };
 
 /// The store's adapters, counting what was made.
 #[derive(Clone)]
-struct Source {
-    kv: FakeKvStore,
-    keys: FakeKeyProtector,
-    lock: FakeInstanceLock,
-    kv_opened: Arc<AtomicUsize>,
-    keys_made: Arc<AtomicUsize>,
+pub(crate) struct Source {
+    pub(crate) kv: FakeKvStore,
+    pub(crate) keys: FakeKeyProtector,
+    pub(crate) lock: FakeInstanceLock,
+    pub(crate) kv_opened: Arc<AtomicUsize>,
+    pub(crate) keys_made: Arc<AtomicUsize>,
 }
 
 impl StoreSource for Source {
@@ -61,7 +62,7 @@ struct Rig {
     notified: Arc<AtomicUsize>,
 }
 
-fn about() -> About {
+pub(crate) fn about() -> About {
     About {
         build: BuildInfo {
             version: "1.2.3",
@@ -73,7 +74,7 @@ fn about() -> About {
     }
 }
 
-fn new_source() -> Source {
+pub(crate) fn new_source() -> Source {
     Source {
         kv: FakeKvStore::new(),
         keys: FakeKeyProtector::new().deriving(),
@@ -96,6 +97,7 @@ fn rig_on(source: &Source) -> Rig {
         source: Arc::new(source.clone()),
         random: Arc::new(FakeRandom::with_seed(7)),
         fencing: Fencing::Exclusive,
+        credentials: CredentialHome::Vault,
     };
     let notified = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&notified);
@@ -919,7 +921,7 @@ fn each_command_says_what_it_needs_of_the_store() {
     for spec in rig.engine.registry().specs() {
         let meta = spec.meta();
         let expected = match meta.id.as_str() {
-            "app.info" | "testkit.probes.write" => StoreNeed::None,
+            "app.info" | "testkit.probes.write" | "store.open" => StoreNeed::None,
             "data.erase_all" => StoreNeed::Ports,
             _ => StoreNeed::Open,
         };

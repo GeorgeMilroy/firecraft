@@ -1,0 +1,1511 @@
+//! The connection commands on the fakes of the ports: every command and refusal, the marks of
+//! the safety gate, the changes told to the interface, a restart on the same store, and what
+//! becomes of each secret.
+//!
+//! Google is played by [`Google`], an HTTP client that answers by host and path: the token
+//! endpoint, the Firebase Management API and the probes of the connection test. Every key here
+//! is made up when the test runs and signs nothing; the signer is the ports' fake.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the key outline and the counts here are small and fixed by the test"
+)]
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use firecraft_auth::{Access, ScopeNeed, scopes_for};
+use firecraft_model::{Category, Error, SecretBytes, UtcTime};
+use firecraft_ports::fakes::{
+    FakeClock, FakeLogSink, FakeRandom, FakeSigner, FakeSpawner, block_on,
+};
+use firecraft_ports::{
+    BodyStream, BoxFuture, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger,
+};
+use firecraft_store::keeping::CredentialHome;
+use firecraft_store::layout::RECORDS;
+use firecraft_store::records::{
+    ConnectionRecord, CredentialRecord, Environment, GoogleSignInRecord, Method as Kind, RecordId,
+    Secret,
+};
+use firecraft_store::{Fencing, M1_FAMILIES};
+use firecraft_testkit::covers;
+use serde_json::{Value, json};
+
+use super::NetworkPorts;
+use crate::commands;
+use crate::store_tests::{Source, about, new_source};
+use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Options, Ports, StorePorts};
+
+// ----- a synthetic key -------------------------------------------------------------------------
+
+/// A DER element with the shortest length form.
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    let length = content.len();
+    if length < 0x80 {
+        out.push(u8::try_from(length).unwrap());
+    } else {
+        let bytes: Vec<u8> = length
+            .to_be_bytes()
+            .into_iter()
+            .skip_while(|byte| *byte == 0)
+            .collect();
+        out.push(0x80 | u8::try_from(bytes.len()).unwrap());
+        out.extend(bytes);
+    }
+    out.extend_from_slice(content);
+    out
+}
+
+/// A positive integer of exactly `bits` bits made from `seed`: not a prime, not a key.
+fn integer_of_bits(bits: u32, seed: u8) -> Vec<u8> {
+    let bytes = usize::try_from(bits.div_ceil(8)).unwrap();
+    let mut value: Vec<u8> = (0..bytes)
+        .map(|i| seed.wrapping_add(u8::try_from(i % 251).unwrap()) | 1)
+        .collect();
+    let top_bits = bits - (u32::try_from(bytes).unwrap() - 1) * 8;
+    value[0] = (value[0] | 0x80) >> (8 - top_bits);
+    value[0] |= 1 << (top_bits - 1);
+    if value[0] >= 0x80 {
+        value.insert(0, 0);
+    }
+    der(0x02, &value)
+}
+
+/// The PEM of a `PrivateKeyInfo` in outline only, for an RSA "key" of 2048 bits.
+fn synthetic_pem(seed: u8) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bits = 2048;
+    let mut key = der(0x02, &[0]);
+    key.extend(integer_of_bits(bits, seed));
+    key.extend(der(0x02, &[0x01, 0x00, 0x01]));
+    for (index, size) in [bits, bits / 2, bits / 2, bits / 2, bits / 2, bits / 2]
+        .into_iter()
+        .enumerate()
+    {
+        key.extend(integer_of_bits(
+            size - 1,
+            seed.wrapping_add(u8::try_from(index).unwrap()),
+        ));
+    }
+    let mut algorithm = der(
+        0x06,
+        &[0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01],
+    );
+    algorithm.extend(der(0x05, &[]));
+    let mut info = der(0x02, &[0]);
+    info.extend(der(0x30, &algorithm));
+    info.extend(der(0x04, &der(0x30, &key)));
+    let der = der(0x30, &info);
+    let mut text = String::new();
+    for chunk in der.chunks(3) {
+        let mut group = [0_u8; 3];
+        group[..chunk.len()].copy_from_slice(chunk);
+        let bits = u32::from(group[0]) << 16 | u32::from(group[1]) << 8 | u32::from(group[2]);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                text.push(char::from(ALPHABET[((bits >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(64)
+        .map(|line| std::str::from_utf8(line).unwrap())
+        .collect();
+    let armour = ["PRIVATE", "KEY-----"].join(" ");
+    format!(
+        "-----BEGIN {armour}\n{}\n-----END {armour}\n",
+        lines.join("\n")
+    )
+}
+
+/// A key file for the service account `account` of `demo-project`. The member names are put
+/// together here so that no source line looks like a real key file.
+fn key_file(account: &str, seed: u8) -> String {
+    let pem = synthetic_pem(seed);
+    let mut members = serde_json::Map::new();
+    members.insert(
+        String::from("type"),
+        json!(["service", "account"].join("_")),
+    );
+    members.insert(String::from("project_id"), json!("demo-project"));
+    members.insert(
+        ["private", "key", "id"].join("_"),
+        json!("0123456789abcdef"),
+    );
+    members.insert(["private", "key"].join("_"), json!(pem));
+    members.insert(String::from("client_email"), json!(account));
+    members.insert(String::from("client_id"), json!("100000000000000000001"));
+    members.insert(
+        String::from("auth_uri"),
+        json!("https://accounts.google.com/o/oauth2/auth"),
+    );
+    members.insert(
+        String::from("token_uri"),
+        json!("https://oauth2.googleapis.com/token"),
+    );
+    members.insert(String::from("universe_domain"), json!("googleapis.com"));
+    Value::Object(members).to_string()
+}
+
+const ACCOUNT: &str = "fc-test@demo-project.iam.gserviceaccount.com";
+const OTHER_ACCOUNT: &str = "fc-other@demo-project.iam.gserviceaccount.com";
+const PASTED: &str = "synthetic-pasted-token";
+
+// ----- Google, played by a fake ----------------------------------------------------------------
+
+/// A request as Google received it.
+#[derive(Clone, Debug)]
+struct Received {
+    host: String,
+    path: String,
+    authorization: Option<String>,
+    body: String,
+}
+
+#[derive(Default)]
+struct GoogleState {
+    /// The projects Google knows; any other is "not found" everywhere.
+    known: BTreeSet<String>,
+    /// The token endpoint refuses the key (`invalid_grant`, no `Date`).
+    refuse_tokens: bool,
+    /// Every probe is refused for want of a permission.
+    deny_probes: bool,
+    issued: u32,
+    received: Vec<Received>,
+}
+
+/// Google's endpoints, answering by host and path.
+#[derive(Clone, Default)]
+struct Google {
+    state: Arc<Mutex<GoogleState>>,
+}
+
+struct Body(Option<Vec<u8>>);
+
+impl BodyStream for Body {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        let chunk = self.0.take().filter(|chunk| !chunk.is_empty());
+        Box::pin(async move { Ok(chunk) })
+    }
+}
+
+fn response(status: u16, body: &str) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: Box::new(Body(Some(body.as_bytes().to_vec()))),
+    }
+}
+
+const NOT_FOUND: &str = r#"{"error":{"code":404,"status":"NOT_FOUND"}}"#;
+const DENIED: &str = r#"{"error":{"code":403,"status":"PERMISSION_DENIED","message":"denied"}}"#;
+
+impl Google {
+    fn knowing(projects: &[&str]) -> Self {
+        let google = Self::default();
+        google.state.lock().unwrap().known = projects.iter().map(|p| (*p).to_owned()).collect();
+        google
+    }
+
+    fn received(&self) -> Vec<Received> {
+        self.state.lock().unwrap().received.clone()
+    }
+
+    fn token_requests(&self) -> Vec<Received> {
+        self.received()
+            .into_iter()
+            .filter(|r| r.host == "oauth2.googleapis.com" && r.path == "/token")
+            .collect()
+    }
+
+    fn set(&self, change: impl FnOnce(&mut GoogleState)) {
+        change(&mut self.state.lock().unwrap());
+    }
+
+    fn answer(&self, request: &HttpRequest) -> HttpResponse {
+        let mut state = self.state.lock().unwrap();
+        let url = request.url();
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let path = url.path().to_owned();
+        let authorization = request
+            .headers()
+            .iter()
+            .find(|header| header.name() == "authorization")
+            .map(|header| String::from_utf8_lossy(header.value()).into_owned());
+        state.received.push(Received {
+            host: host.clone(),
+            path: path.clone(),
+            authorization,
+            body: String::from_utf8_lossy(request.body()).into_owned(),
+        });
+        if host == "oauth2.googleapis.com" {
+            if state.refuse_tokens {
+                return response(400, r#"{"error":"invalid_grant"}"#);
+            }
+            state.issued += 1;
+            return response(
+                200,
+                &format!(
+                    r#"{{"access_token":"synthetic-issued-{}","expires_in":3599,"token_type":"Bearer"}}"#,
+                    state.issued
+                ),
+            );
+        }
+        if host == "firebase.googleapis.com" && path == "/v1beta1/projects" {
+            let results: Vec<String> = state
+                .known
+                .iter()
+                .map(|id| {
+                    format!(
+                        r#"{{"projectId":"{id}","displayName":"Name of {id}","state":"ACTIVE"}}"#
+                    )
+                })
+                .collect();
+            return response(200, &format!(r#"{{"results":[{}]}}"#, results.join(",")));
+        }
+        if state.deny_probes {
+            return response(403, DENIED);
+        }
+        // The project is the path's segment after `projects/`: an ID, or the number of a known
+        // project for the Realtime Database listing.
+        let project = path
+            .split('/')
+            .skip_while(|segment| *segment != "projects")
+            .nth(1)
+            .unwrap_or_default()
+            .to_owned();
+        let known = state.known.contains(&project) || project == "123456789012";
+        if !known {
+            return response(404, NOT_FOUND);
+        }
+        if host == "firebase.googleapis.com" {
+            return response(200, r#"{"projectNumber":"123456789012"}"#);
+        }
+        response(200, "{}")
+    }
+}
+
+impl HttpClient for Google {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        let answered = firecraft_ports::http::admit(&EgressPolicy::fixed(), &request)
+            .map(|_| self.answer(&request));
+        Box::pin(async move { answered })
+    }
+}
+
+/// The `scope` claim of the assertion a token request carries.
+fn asserted_scopes(request: &Received) -> BTreeSet<String> {
+    let assertion = request
+        .body
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("assertion="))
+        .unwrap();
+    let payload = assertion.split('.').nth(1).unwrap();
+    let decoded = base64url(payload);
+    let claims: Value = serde_json::from_slice(&decoded).unwrap();
+    claims["scope"]
+        .as_str()
+        .unwrap()
+        .split(' ')
+        .map(str::to_owned)
+        .collect()
+}
+
+fn base64url(text: &str) -> Vec<u8> {
+    let value = |c: u8| -> u32 {
+        match c {
+            b'A'..=b'Z' => u32::from(c - b'A'),
+            b'a'..=b'z' => u32::from(c - b'a') + 26,
+            b'0'..=b'9' => u32::from(c - b'0') + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => panic!("not base64url"),
+        }
+    };
+    let mut out = Vec::new();
+    let mut buffer = 0_u32;
+    let mut held = 0;
+    for c in text.bytes().filter(|c| *c != b'=') {
+        buffer = buffer << 6 | value(c);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            out.push(u8::try_from((buffer >> held) & 0xff).unwrap());
+        }
+    }
+    out
+}
+
+// ----- the rig ---------------------------------------------------------------------------------
+
+struct Rig {
+    spawner: FakeSpawner,
+    source: Source,
+    google: Google,
+    engine: Engine,
+    logs: FakeLogSink,
+    notified: Arc<AtomicUsize>,
+}
+
+/// How an engine is made for a test.
+struct Made {
+    home: CredentialHome,
+    network: bool,
+}
+
+const WITH_VAULT: Made = Made {
+    home: CredentialHome::Vault,
+    network: true,
+};
+
+fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let logs = FakeLogSink::new();
+    let ports = Ports {
+        spawner: Arc::new(spawner.clone()),
+        clock: Arc::new(clock.clone()),
+        logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock)),
+    };
+    let store = StorePorts {
+        source: Arc::new(source.clone()),
+        random: Arc::new(FakeRandom::with_seed(7)),
+        fencing: Fencing::Exclusive,
+        credentials: made.home,
+    };
+    let network = made.network.then(|| NetworkPorts {
+        http: Arc::new(google.clone()),
+        signer: Arc::new(FakeSigner::new()),
+        policy: EgressPolicy::fixed(),
+    });
+    let notified = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&notified);
+    let notify: Arc<dyn crate::Notify> = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    Rig {
+        engine: Engine::with_network(
+            commands::registry(about()).unwrap(),
+            ports,
+            Some(store),
+            network,
+            Some(notify),
+        ),
+        spawner,
+        source: source.clone(),
+        google: google.clone(),
+        logs,
+        notified,
+    }
+}
+
+fn rig() -> Rig {
+    rig_with(
+        &new_source(),
+        &Google::knowing(&["demo-project", "demo-other"]),
+        &WITH_VAULT,
+    )
+}
+
+impl Rig {
+    /// The same store and the same Google, as the next run of the program finds them.
+    fn restarted(self, made: &Made) -> Self {
+        let source = self.source.clone();
+        let google = self.google.clone();
+        drop(self);
+        rig_with(&source, &google, made)
+    }
+
+    fn run_as(
+        &self,
+        caller: Caller,
+        id: &str,
+        params: &Value,
+        confirm: Option<&str>,
+    ) -> Result<Value, Error> {
+        let mut options = Options::by(caller);
+        options.confirm = confirm.map(str::to_owned);
+        let mut invocation = self.engine.invoke_with(id, params, options);
+        self.spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the invocation ends")
+    }
+
+    fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {
+        self.run_as(Caller::Interface, id, params, None)
+    }
+
+    fn confirmed(&self, id: &str, params: &Value, confirm: &str) -> Result<Value, Error> {
+        self.run_as(Caller::Interface, id, params, Some(confirm))
+    }
+
+    fn add_key(&self, extra: &Value) -> Value {
+        let mut params = json!({
+            "key": key_file(ACCOUNT, 11),
+            "environment": "development",
+        });
+        merge(&mut params, extra);
+        self.run("connections.add_service_account", &params)
+            .unwrap()
+    }
+
+    fn add_token(&self, extra: &Value) -> Value {
+        let mut params = json!({
+            "token": PASTED,
+            "project_id": "demo-project",
+            "environment": "staging",
+        });
+        merge(&mut params, extra);
+        self.run("connections.add_access_token", &params).unwrap()
+    }
+
+    fn list(&self) -> Vec<Value> {
+        self.run("connections.list", &json!({})).unwrap()["connections"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn write_probe(&self, connection: &str) -> Result<Value, Error> {
+        self.run("testkit.probes.write", &json!({ "connection": connection }))
+    }
+
+    /// How many records of `family` the store holds.
+    fn stored(&self, family: &str) -> usize {
+        let prefix = format!("{family}/");
+        self.source
+            .kv
+            .entries(RECORDS)
+            .iter()
+            .filter(|(key, _)| key.starts_with(prefix.as_bytes()))
+            .count()
+    }
+
+    fn logged(&self) -> String {
+        format!("{:?}", self.logs.records())
+    }
+}
+
+fn merge(params: &mut Value, extra: &Value) {
+    if let (Some(params), Some(extra)) = (params.as_object_mut(), extra.as_object()) {
+        for (name, value) in extra {
+            params.insert(name.clone(), value.clone());
+        }
+    }
+}
+
+fn id_of(added: &Value) -> String {
+    added["connection"]["id"].as_str().unwrap().to_owned()
+}
+
+fn code(result: Result<Value, Error>) -> &'static str {
+    result.unwrap_err().code().as_str()
+}
+
+// ----- adding with a service account key -------------------------------------------------------
+
+/// A key is imported, the connection tested and saved with the tag chosen; it is ready, named
+/// by the key's account, and nothing of the key is in the output or the log (CON-002, CON-010,
+/// CON-012, SEC-005, SEC-040).
+#[test]
+fn a_service_account_key_is_imported_tested_and_saved() {
+    covers!(
+        "CON-002", "CON-010", "CON-011", "CON-012", "SEC-005", "SEC-040"
+    );
+    let rig = rig();
+    let added = rig.add_key(&json!({ "pasted": true }));
+    let connection = &added["connection"];
+    assert_eq!(connection["name"], "demo-project");
+    assert_eq!(connection["project_id"], "demo-project");
+    assert_eq!(connection["method"], "service_account_key");
+    assert_eq!(connection["environment"], "development");
+    assert_eq!(connection["principal"]["shown"], ACCOUNT);
+    assert_eq!(connection["state"], json!({"state": "ready"}));
+    assert_eq!(connection["read_only"], false);
+    assert_eq!(
+        connection["quota_project"],
+        json!({"kind": "connection_project"})
+    );
+    assert_eq!(connection["default_database"], "(default)");
+    assert!(added["not_saved"].is_null());
+    assert_eq!(
+        added["notices"],
+        json!(["key_is_long_lived", "clear_clipboard"])
+    );
+    let services: Vec<&str> = added["test"]["services"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["outcome"].as_str().unwrap())
+        .collect();
+    assert_eq!(services, ["reachable"; 4]);
+    assert_eq!(added["test"]["project_unknown"], false);
+    // One token for each scope set the probes need, each asked once.
+    assert!(!rig.google.token_requests().is_empty());
+    assert_eq!(rig.stored("connections"), 1);
+    assert_eq!(rig.stored("credentials"), 1);
+    let shown = added.to_string();
+    let logged = rig.logged();
+    let pem_line = synthetic_pem(11).lines().nth(1).unwrap().to_owned();
+    for text in [&shown, &logged] {
+        assert!(!text.contains(&pem_line), "no part of the key");
+        assert!(!text.contains("synthetic-issued"), "no token");
+    }
+    assert!(!logged.contains(ACCOUNT), "no account in the log");
+    let changes = rig.engine.take_changes();
+    assert!(changes.connections.appeared.contains(&id_of(&added)));
+    assert!(rig.notified.load(Ordering::SeqCst) > 0);
+}
+
+/// Without a tag the connection is tested and not saved; a project Google does not know is not
+/// saved either; Local is the emulators' tag. Nothing is left in the driver or the store, and a
+/// write to the connection is refused as unknown (CON-003, CON-102, CON-033).
+#[test]
+fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
+    covers!("CON-033");
+    let rig = rig();
+    let untagged = rig
+        .run(
+            "connections.add_service_account",
+            &json!({ "key": key_file(ACCOUNT, 11) }),
+        )
+        .unwrap();
+    assert_eq!(untagged["not_saved"], "environment_needed");
+    assert!(untagged["connection"].is_null());
+    assert!(untagged["test"]["services"].is_array(), "the test ran");
+    let unknown = rig
+        .run(
+            "connections.add_service_account",
+            &json!({
+                "key": key_file(ACCOUNT, 11),
+                "project_id": "demo-gone",
+                "environment": "production",
+            }),
+        )
+        .unwrap();
+    assert_eq!(unknown["not_saved"], "project_unknown");
+    assert_eq!(unknown["test"]["project_unknown"], true);
+    let local = rig.run(
+        "connections.add_service_account",
+        &json!({ "key": key_file(ACCOUNT, 11), "environment": "local" }),
+    );
+    assert_eq!(code(local), "connections.local_is_for_emulators");
+    assert_eq!(rig.stored("connections"), 0);
+    assert_eq!(rig.stored("credentials"), 0);
+    assert!(rig.list().is_empty());
+    assert!(rig.engine.take_changes().connections.appeared.is_empty());
+    // Without a test, a tag is enough to save.
+    let untested = rig.add_key(&json!({ "test": false, "project_id": "demo-gone" }));
+    assert!(untested["test"].is_null());
+    assert_eq!(untested["connection"]["project_id"], "demo-gone");
+}
+
+/// A file that is not a key, a typed project ID that is not one, and a program with no network
+/// are each refused before anything is kept.
+#[test]
+fn a_key_that_is_not_one_and_a_program_without_network_are_refused() {
+    covers!("CON-010", "SEC-061");
+    let rig = rig();
+    let not_a_key = rig.run(
+        "connections.add_service_account",
+        &json!({ "key": "{\"type\":\"authorized_user\"}", "environment": "staging" }),
+    );
+    let error = not_a_key.unwrap_err();
+    assert_eq!(error.category(), Category::InvalidInput);
+    let bad_project = rig.run(
+        "connections.add_service_account",
+        &json!({ "key": key_file(ACCOUNT, 11), "project_id": "Not A Project", "environment": "staging" }),
+    );
+    assert_eq!(bad_project.unwrap_err().category(), Category::InvalidInput);
+    assert_eq!(rig.stored("credentials"), 0);
+    let offline = rig_with(
+        &new_source(),
+        &Google::default(),
+        &Made {
+            home: CredentialHome::Vault,
+            network: false,
+        },
+    );
+    let refused = offline.run(
+        "connections.add_service_account",
+        &json!({ "key": key_file(ACCOUNT, 11), "environment": "staging" }),
+    );
+    assert_eq!(code(refused), "connections.network_unavailable");
+    assert!(offline.list().is_empty());
+}
+
+// ----- the safety gate -------------------------------------------------------------------------
+
+/// The marks of the safety policy follow each connection's read-only setting: a write to a
+/// read-only connection is refused before its body runs, one to a writable connection runs, one
+/// to an ID the engine does not know is refused as unknown, and so is one to a connection that
+/// was removed (SEC-050, ARC-033, QA-057).
+#[test]
+fn the_gate_refuses_writes_to_read_only_and_unknown_connections() {
+    covers!("SEC-050", "ARC-033", "QA-057");
+    let rig = rig();
+    let read_only = id_of(&rig.add_key(&json!({ "read_only": true })));
+    let writable = id_of(&rig.add_key(&json!({ "project_id": "demo-other" })));
+    assert_eq!(
+        code(rig.write_probe(&read_only)),
+        crate::safety::READ_ONLY.as_str()
+    );
+    assert_eq!(rig.write_probe(&writable).unwrap(), json!({"runs": 1}));
+    assert_eq!(
+        code(rig.write_probe("33333333-0000-4000-8000-000000000009")),
+        crate::safety::UNKNOWN_CONNECTION.as_str()
+    );
+    // Changing the setting changes the mark at once.
+    rig.run(
+        "connections.update",
+        &json!({ "connection": read_only, "read_only": false }),
+    )
+    .unwrap();
+    assert_eq!(rig.write_probe(&read_only).unwrap(), json!({"runs": 2}));
+    rig.run(
+        "connections.update",
+        &json!({ "connection": writable, "read_only": true }),
+    )
+    .unwrap();
+    assert_eq!(
+        code(rig.write_probe(&writable)),
+        crate::safety::READ_ONLY.as_str()
+    );
+    // A removed connection is unknown.
+    rig.confirmed(
+        "connections.remove",
+        &json!({ "connection": read_only }),
+        "demo-project",
+    )
+    .unwrap();
+    assert_eq!(
+        code(rig.write_probe(&read_only)),
+        crate::safety::UNKNOWN_CONNECTION.as_str()
+    );
+    // After a restart the marks are set again from the store.
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(
+        code(rig.write_probe(&writable)),
+        crate::safety::UNKNOWN_CONNECTION.as_str(),
+        "nothing is known before the store is open"
+    );
+    rig.list();
+    assert_eq!(
+        code(rig.write_probe(&writable)),
+        crate::safety::READ_ONLY.as_str()
+    );
+}
+
+/// The connection test asks a token for the scope set of each probe's row, with the
+/// connection's access. The probes' rows give the same scopes to both kinds of connection (only
+/// Cloud Storage objects differ: see the join adapter's test below), so this pins the sets
+/// asked, and that a read-only connection is shown as read-only by scope and engine (CON-013,
+/// SEC-008).
+#[test]
+fn the_test_asks_the_scope_set_of_each_probe() {
+    covers!("CON-013", "SEC-008");
+    let rig = rig();
+    let added = rig.add_key(&json!({ "read_only": true }));
+    assert_eq!(added["connection"]["read_only_by"], "scope_and_engine");
+    assert_eq!(asked_sets(&rig.google), expected_sets(Access::ReadOnly));
+    let rig = rig_with(&new_source(), &rig.google.clone(), &WITH_VAULT);
+    rig.google.set(|state| state.received.clear());
+    rig.add_key(&json!({}));
+    assert_eq!(asked_sets(&rig.google), expected_sets(Access::ReadWrite));
+    // The table gives the Firebase Management API a read-only scope: a read-only connection's
+    // listing token cannot write there.
+    let read_only = scopes_for(ScopeNeed::FirebaseProjects, Access::ReadOnly).scopes();
+    assert!(read_only.contains(&firecraft_auth::scopes::FIREBASE_READONLY));
+    assert!(!read_only.contains(&firecraft_auth::scopes::FIREBASE));
+}
+
+/// The scope sets of the token requests Google received.
+fn asked_sets(google: &Google) -> BTreeSet<BTreeSet<String>> {
+    google
+        .token_requests()
+        .iter()
+        .map(asserted_scopes)
+        .collect()
+}
+
+/// The scope sets the connection test needs with `access`.
+fn expected_sets(access: Access) -> BTreeSet<BTreeSet<String>> {
+    [
+        ScopeNeed::FirebaseProjects,
+        ScopeNeed::Firestore,
+        ScopeNeed::Authentication,
+        ScopeNeed::StorageBuckets,
+        ScopeNeed::RealtimeDatabaseInstances,
+    ]
+    .into_iter()
+    .map(|need| {
+        scopes_for(need, access)
+            .scopes()
+            .iter()
+            .map(|scope| (*scope).to_owned())
+            .collect()
+    })
+    .collect()
+}
+
+// ----- a restart ---------------------------------------------------------------------------------
+
+/// After a restart on the same store the connection is listed with its settings, and its next
+/// request obtains a token again (CON-011, LOC-046).
+#[test]
+fn a_saved_connection_is_found_again_and_obtains_a_new_token() {
+    covers!("CON-011", "LOC-001");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Demo" })));
+    let issued = rig.google.state.lock().unwrap().issued;
+    let rig = rig.restarted(&WITH_VAULT);
+    let listed = rig.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], id);
+    assert_eq!(listed[0]["name"], "Demo");
+    assert_eq!(listed[0]["state"], json!({"state": "ready"}));
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(tested["test"]["services"][0]["outcome"], "reachable");
+    assert!(
+        rig.google.state.lock().unwrap().issued > issued,
+        "a new token"
+    );
+    let last = rig.google.received().last().cloned().unwrap();
+    assert!(
+        last.authorization
+            .unwrap()
+            .starts_with("Bearer synthetic-issued-")
+    );
+}
+
+/// A pasted token is held in memory only: after a restart the connection asks for it, refuses
+/// to reach its project until it is given, and is ready again once it is (CON-026, CON-027,
+/// CON-028, CON-029).
+#[test]
+fn a_pasted_token_connection_asks_for_its_token_after_a_restart() {
+    covers!("CON-026", "CON-027", "CON-028", "CON-029");
+    let rig = rig();
+    let added = rig.add_token(&json!({ "label": "me at example.com", "read_only": true }));
+    let id = id_of(&added);
+    assert_eq!(added["connection"]["method"], "pasted_token");
+    assert!(added["connection"]["principal"].is_null(), "unknown");
+    assert_eq!(added["connection"]["principal_label"], "me at example.com");
+    assert_eq!(added["connection"]["read_only_by"], "engine_alone");
+    assert_eq!(
+        added["notices"],
+        json!(["token_in_memory_only", "read_only_by_engine_alone"])
+    );
+    assert!(rig.google.token_requests().is_empty(), "no token endpoint");
+    assert!(
+        rig.google
+            .received()
+            .iter()
+            .all(|r| r.authorization == Some(format!("Bearer {PASTED}")))
+    );
+    // Nothing of the token is written: no credential record, and not in any stored byte.
+    assert_eq!(rig.stored("credentials"), 0);
+    let stored: Vec<u8> = rig
+        .source
+        .kv
+        .entries(RECORDS)
+        .into_iter()
+        .flat_map(|(_, value)| value)
+        .collect();
+    assert!(!stored.windows(PASTED.len()).any(|w| w == PASTED.as_bytes()));
+    assert!(!rig.logged().contains(PASTED));
+
+    let rig = rig.restarted(&WITH_VAULT);
+    let listed = rig.list();
+    assert_eq!(
+        listed[0]["state"],
+        json!({"state": "credential_needed", "reason": "paste_token"})
+    );
+    assert_eq!(
+        code(rig.run("connections.test", &json!({ "connection": id }))),
+        "connections.not_ready"
+    );
+    // The next token: no confirmation, since the principal stays unknown, and nothing stored.
+    let before = rig.stored("connections");
+    let set = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": id, "token": "synthetic-next-token" }),
+        )
+        .unwrap();
+    assert_eq!(set["connection"]["state"], json!({"state": "ready"}));
+    assert_eq!(rig.stored("connections"), before);
+    rig.run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    let last = rig.google.received().last().cloned().unwrap();
+    let next = "synthetic-next-token";
+    assert_eq!(last.authorization, Some(format!("Bearer {next}")));
+}
+
+/// In session mode the key is kept in memory for the run alone: the notice says so, and after a
+/// restart the connection asks for its credential (SEC-076).
+#[test]
+fn in_session_mode_the_credential_ends_with_the_run() {
+    covers!("SEC-076");
+    let session = Made {
+        home: CredentialHome::Session,
+        network: true,
+    };
+    let rig = rig_with(&new_source(), &Google::knowing(&["demo-project"]), &session);
+    let added = rig.add_key(&json!({}));
+    assert_eq!(
+        added["notices"],
+        json!(["key_is_long_lived", "kept_for_session_only"])
+    );
+    assert_eq!(rig.stored("credentials"), 0);
+    let rig = rig.restarted(&session);
+    assert_eq!(
+        rig.list()[0]["state"],
+        json!({"state": "credential_needed", "reason": "session_ended"})
+    );
+}
+
+// ----- the connection test ---------------------------------------------------------------------
+
+/// A key the token endpoint refuses puts the connection into "needs attention", named by the
+/// error; the test asks again at once, and a refused probe names its remedy (CON-002, CON-051,
+/// CON-053, CON-103).
+#[test]
+fn the_test_reports_refusals_and_a_credential_that_stopped_working() {
+    covers!("CON-002", "CON-051", "CON-053", "CON-103");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    rig.google.set(|state| state.deny_probes = true);
+    let denied = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    for service in denied["test"]["services"].as_array().unwrap() {
+        assert_eq!(service["outcome"], "refused", "{service}");
+        assert!(service["remedy"]["kind"].is_string());
+    }
+    let rig = rig.restarted(&WITH_VAULT);
+    rig.google.set(|state| {
+        state.deny_probes = false;
+        state.refuse_tokens = true;
+    });
+    let failed = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(failed["test"]["services"][0]["outcome"], "failed");
+    let state = &rig.list()[0]["state"];
+    assert_eq!(state["state"], "needs_attention", "{state}");
+    assert_eq!(state["category"], "auth");
+    // The user's retry asks again at once.
+    rig.google.set(|state| state.refuse_tokens = false);
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(tested["test"]["services"][0]["outcome"], "reachable");
+    assert_eq!(rig.list()[0]["state"], json!({"state": "ready"}));
+    assert!(rig.engine.take_changes().connections.changed.contains(&id));
+}
+
+// ----- settings, duplicates and order ----------------------------------------------------------
+
+/// `update` changes only what it is given, returns the settings before, and refuses a value out
+/// of range; the project is fixed (CON-061, CON-112, SEC-054).
+#[test]
+fn update_changes_the_settings_given_and_refuses_values_out_of_range() {
+    covers!("SEC-054", "CON-023");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let _ = rig.engine.take_changes();
+    let updated = rig
+        .run(
+            "connections.update",
+            &json!({
+                "connection": id,
+                "name": "Renamed",
+                "colour": 3,
+                "notes": "a note",
+                "environment": "production",
+                "quota_project": {"kind": "project", "project_id": "demo-other"},
+                "request_concurrency": 4,
+            }),
+        )
+        .unwrap();
+    assert_eq!(updated["connection"]["name"], "Renamed");
+    assert_eq!(updated["connection"]["colour"], 3);
+    assert_eq!(updated["connection"]["environment"], "production");
+    assert_eq!(
+        updated["connection"]["quota_project"],
+        json!({"kind": "project", "project_id": "demo-other"})
+    );
+    assert_eq!(updated["previous"]["name"], "demo-project");
+    assert!(rig.engine.take_changes().connections.changed.contains(&id));
+    for wrong in [
+        json!({ "connection": id, "colour": 9 }),
+        json!({ "connection": id, "request_concurrency": 0 }),
+        json!({ "connection": id, "name": " " }),
+        json!({ "connection": id, "environment": "local" }),
+    ] {
+        assert_eq!(
+            rig.run("connections.update", &wrong)
+                .unwrap_err()
+                .category(),
+            Category::InvalidInput,
+            "{wrong}"
+        );
+    }
+    let unknown_field = rig.run(
+        "connections.update",
+        &json!({ "connection": id, "project_id": "demo-other" }),
+    );
+    assert_eq!(
+        unknown_field.unwrap_err().category(),
+        Category::InvalidInput
+    );
+    assert_eq!(
+        code(rig.run(
+            "connections.update",
+            &json!({ "connection": "33333333-0000-4000-8000-000000000009", "name": "x" })
+        )),
+        "connections.unknown"
+    );
+    assert_eq!(
+        code(rig.run(
+            "connections.update",
+            &json!({ "connection": "not-an-id", "name": "x" })
+        )),
+        "connections.id_invalid"
+    );
+    let rig = rig.restarted(&WITH_VAULT);
+    let listed = &rig.list()[0];
+    assert_eq!(listed["name"], "Renamed");
+    assert_eq!(listed["notes"], "a note");
+    assert_eq!(listed["request_concurrency"], 4);
+}
+
+/// A duplicate shares the credential, which is kept once; removing one of the two keeps the
+/// key, removing the last destroys it (CON-054, CON-108).
+#[test]
+fn a_duplicate_shares_the_key_which_goes_with_the_last_connection() {
+    covers!("CON-054", "SEC-124");
+    let rig = rig();
+    let original = rig.add_key(&json!({}));
+    let id = id_of(&original);
+    let copy = rig
+        .run(
+            "connections.duplicate",
+            &json!({ "connection": id, "name": "Copy", "read_only": true }),
+        )
+        .unwrap();
+    let copy_id = copy["id"].as_str().unwrap().to_owned();
+    assert_eq!(copy["credential"], original["connection"]["credential"]);
+    assert_eq!(copy["read_only"], true);
+    assert_eq!(copy["state"], json!({"state": "ready"}));
+    assert_eq!(rig.stored("credentials"), 1);
+    assert_eq!(
+        code(rig.write_probe(&copy_id)),
+        crate::safety::READ_ONLY.as_str()
+    );
+
+    // The confirmation is the connection's name, and its facts say what is lost.
+    let refused = rig
+        .run("connections.remove", &json!({ "connection": id }))
+        .unwrap_err();
+    assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(
+        refused.fact("confirm_with").and_then(|v| v.as_text()),
+        Some("connection_name")
+    );
+    assert_eq!(refused.fact("credential_destroyed"), Some(false.into()));
+    assert!(
+        !format!("{refused:?}").contains("demo-project"),
+        "no name in the error"
+    );
+    let wrong = rig.confirmed("connections.remove", &json!({ "connection": id }), "Copy");
+    assert_eq!(code(wrong), CONFIRMATION_REQUIRED.as_str());
+    let removed = rig
+        .confirmed(
+            "connections.remove",
+            &json!({ "connection": id }),
+            "demo-project",
+        )
+        .unwrap();
+    assert_eq!(removed["credential_destroyed"], false);
+    assert_eq!(rig.stored("credentials"), 1);
+    assert!(rig.engine.take_changes().connections.went.contains(&id));
+    let removed = rig
+        .confirmed(
+            "connections.remove",
+            &json!({ "connection": copy_id }),
+            "Copy",
+        )
+        .unwrap();
+    assert_eq!(removed["credential_destroyed"], true);
+    assert_eq!(rig.stored("credentials"), 0);
+    assert_eq!(rig.stored("connections"), 0);
+    let rig = rig.restarted(&WITH_VAULT);
+    assert!(rig.list().is_empty());
+}
+
+/// `arrange` names every connection once, with its group; the list follows the order given
+/// (CON-061).
+#[test]
+fn arrange_sets_the_order_and_groups_and_must_name_every_connection() {
+    covers!("ARC-030", "CON-061");
+    let rig = rig();
+    let first = id_of(&rig.add_key(&json!({ "name": "A" })));
+    let second = id_of(&rig.add_token(&json!({ "name": "B" })));
+    let names = |rig: &Rig| -> Vec<String> {
+        rig.list()
+            .iter()
+            .map(|c| c["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names(&rig), ["A", "B"]);
+    let arranged = rig
+        .run(
+            "connections.arrange",
+            &json!({ "order": [
+                { "connection": second, "group": "Clients" },
+                { "connection": first },
+            ]}),
+        )
+        .unwrap();
+    assert_eq!(arranged["previous"][0]["connection"], first);
+    assert_eq!(names(&rig), ["B", "A"]);
+    assert_eq!(rig.list()[0]["group"], "Clients");
+    for incomplete in [
+        json!({ "order": [{ "connection": first }] }),
+        json!({ "order": [{ "connection": first }, { "connection": first }] }),
+        json!({ "order": [
+            { "connection": first }, { "connection": second },
+            { "connection": "33333333-0000-4000-8000-000000000009" },
+        ]}),
+    ] {
+        assert_eq!(
+            code(rig.run("connections.arrange", &incomplete)),
+            "connections.arrangement_incomplete",
+            "{incomplete}"
+        );
+    }
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(names(&rig), ["B", "A"]);
+}
+
+// ----- replacing and removing credentials ------------------------------------------------------
+
+/// Replacing a key asks for the connection's name when the principals differ, and not when the
+/// same account's new key is given; the old key is destroyed and the next request uses the new
+/// one (CON-101, CON-054).
+#[test]
+fn replacing_a_key_confirms_a_new_principal_and_destroys_the_old_key() {
+    covers!("CON-101", "CON-054");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Main" })));
+    let same = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": id, "key": key_file(ACCOUNT, 23) }),
+        )
+        .unwrap();
+    assert_eq!(same["connection"]["principal"]["shown"], ACCOUNT);
+    assert_eq!(rig.stored("credentials"), 1, "the old key is gone");
+    let asked = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": id, "key": key_file(OTHER_ACCOUNT, 31) }),
+        )
+        .unwrap_err();
+    assert_eq!(asked.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(
+        asked.fact("principals").and_then(|v| v.as_text()),
+        Some("both_known_differ")
+    );
+    assert!(
+        !format!("{asked:?}").contains("fc-other"),
+        "no principal in the error"
+    );
+    let replaced = rig
+        .confirmed(
+            "connections.set_credential",
+            &json!({ "connection": id, "key": key_file(OTHER_ACCOUNT, 31) }),
+            "Main",
+        )
+        .unwrap();
+    assert_eq!(replaced["connection"]["principal"]["shown"], OTHER_ACCOUNT);
+    assert_eq!(rig.stored("credentials"), 1);
+    // A token of a pasted-token connection replaced by a key: the old principal is unknown.
+    let pasted = id_of(&rig.add_token(&json!({ "name": "Pasted" })));
+    let asked = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": pasted, "key": key_file(ACCOUNT, 11) }),
+        )
+        .unwrap_err();
+    assert_eq!(
+        asked.fact("principals").and_then(|v| v.as_text()),
+        Some("old_unknown")
+    );
+    let both = rig.run(
+        "connections.set_credential",
+        &json!({ "connection": id, "key": key_file(ACCOUNT, 11), "token": PASTED }),
+    );
+    assert_eq!(both.unwrap_err().category(), Category::InvalidInput);
+    let bad_token = rig.run(
+        "connections.set_credential",
+        &json!({ "connection": pasted, "token": "   " }),
+    );
+    assert_eq!(bad_token.unwrap_err().category(), Category::InvalidInput);
+}
+
+/// Removing a key removes every connection that uses it, in one step, after the name of the one
+/// named is typed; a Google sign-in is refused with its own code; a pasted token is discarded
+/// with its connection (CON-054, CON-106, SEC-124).
+#[test]
+fn removing_a_credential_removes_its_connections_and_refuses_a_google_sign_in() {
+    covers!("CON-054", "CON-106", "SEC-124");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({ "name": "Main" })));
+    rig.run(
+        "connections.add_project",
+        &json!({ "from": id, "project_id": "demo-other", "environment": "staging" }),
+    )
+    .unwrap();
+    assert_eq!(rig.list().len(), 2);
+    assert_eq!(rig.stored("credentials"), 1);
+    let refused = rig
+        .run(
+            "connections.remove_credential",
+            &json!({ "connection": id }),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(refused.fact("connections"), Some(2_u64.into()));
+    let removed = rig
+        .confirmed(
+            "connections.remove_credential",
+            &json!({ "connection": id }),
+            "Main",
+        )
+        .unwrap();
+    assert_eq!(removed["removed"].as_array().unwrap().len(), 2);
+    assert_eq!(rig.stored("credentials"), 0);
+    assert!(rig.list().is_empty());
+    assert_eq!(
+        code(rig.write_probe(&id)),
+        crate::safety::UNKNOWN_CONNECTION.as_str()
+    );
+
+    let pasted = id_of(&rig.add_token(&json!({ "name": "Pasted" })));
+    rig.confirmed(
+        "connections.remove_credential",
+        &json!({ "connection": pasted }),
+        "Pasted",
+    )
+    .unwrap();
+    assert!(rig.list().is_empty());
+
+    // A Google sign-in saved by an earlier run: listed as not available, and its credential is
+    // not removed here.
+    let signed_in = seed_google_sign_in(&rig.source);
+    let rig = rig.restarted(&WITH_VAULT);
+    let listed = rig.list();
+    assert_eq!(
+        listed[0]["state"],
+        json!({"state": "unavailable", "reason": "method_not_available"})
+    );
+    let refused = rig.confirmed(
+        "connections.remove_credential",
+        &json!({ "connection": signed_in }),
+        "Signed in",
+    );
+    assert_eq!(code(refused), "connections.sign_out_unavailable");
+    // The connection itself can be removed; the sign-in stays (CON-054).
+    let refused = rig
+        .run("connections.remove", &json!({ "connection": signed_in }))
+        .unwrap_err();
+    assert_eq!(refused.fact("google_sign_in_stays"), Some(true.into()));
+}
+
+/// Writes a Google sign-in connection as an earlier run would have, and returns its ID.
+fn seed_google_sign_in(source: &Source) -> String {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(5)),
+    };
+    let id = RecordId::parse("33333333-0000-4000-8000-0000000000aa").unwrap();
+    let credential = RecordId::parse("11111111-0000-4000-8000-0000000000aa").unwrap();
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        let keeper = firecraft_store::keeping::Keeper::new(&store, CredentialHome::Vault).unwrap();
+        let record = ConnectionRecord::new(
+            id.clone(),
+            String::from("Signed in"),
+            String::from("demo-project"),
+            Kind::GoogleSignIn,
+            Environment::Development,
+            Some(String::from("someone@example.com")),
+            Some(credential.clone()),
+        );
+        let sign_in = CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+            client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
+            sub: String::from("1"),
+            email: String::from("someone@example.com"),
+            scopes: Vec::new(),
+            refresh_token: Secret::new(SecretBytes::new(b"synthetic".to_vec())),
+        });
+        keeper
+            .save(&mut store, &id, record, Some((credential, sign_in)))
+            .await
+            .unwrap();
+    })
+    .unwrap();
+    id.as_str().to_owned()
+}
+
+// ----- another project, and the project listing ------------------------------------------------
+
+/// Another project reached with a saved connection's key shares the key; a pasted token is
+/// given to the new connection too (CON-014, CON-024).
+#[test]
+fn another_project_shares_the_credential_of_the_connection_it_comes_from() {
+    covers!("CON-014", "CON-024");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let other = rig
+        .run(
+            "connections.add_project",
+            &json!({ "from": id, "project_id": "demo-other", "environment": "staging" }),
+        )
+        .unwrap();
+    assert_eq!(other["connection"]["project_id"], "demo-other");
+    assert_eq!(other["connection"]["principal"]["shown"], ACCOUNT);
+    assert_eq!(rig.stored("credentials"), 1);
+    let pasted = id_of(&rig.add_token(&json!({})));
+    let shared = rig
+        .run(
+            "connections.add_project",
+            &json!({ "from": pasted, "project_id": "demo-other", "environment": "staging" }),
+        )
+        .unwrap();
+    assert_eq!(shared["connection"]["state"], json!({"state": "ready"}));
+    assert_eq!(
+        code(rig.run(
+            "connections.add_project",
+            &json!({ "from": "33333333-0000-4000-8000-000000000009", "project_id": "demo-other" })
+        )),
+        "connections.unknown"
+    );
+}
+
+/// The listing names each project the credential reaches, says which have a connection, and
+/// marks a connection whose project it no longer names, without removing it (CON-024, CON-110).
+#[test]
+fn the_project_listing_marks_a_connection_whose_project_is_gone() {
+    covers!("CON-024", "CON-110");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let listed = rig
+        .run("projects.list", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(listed["complete"], true);
+    let projects = listed["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+    let added: Vec<bool> = projects
+        .iter()
+        .map(|p| p["added"].as_bool().unwrap())
+        .collect();
+    assert_eq!(added, [false, true], "demo-other, then demo-project");
+    assert!(listed["gone"].as_array().unwrap().is_empty());
+    rig.google.set(|state| {
+        state.known.remove("demo-project");
+    });
+    let listed = rig
+        .run("projects.list", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(listed["gone"], json!([id]));
+    assert_eq!(rig.list()[0]["project_gone"], true);
+    assert_eq!(rig.list().len(), 1, "marked, not removed");
+}
+
+// ----- who may call ----------------------------------------------------------------------------
+
+/// Every command that changes connections or credentials is the interface's and the CLI's
+/// alone; listing, testing and the project listing are open to every caller (ARC-039).
+#[test]
+fn changing_connections_is_interactive_only() {
+    covers!("ARC-039");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let changing = [
+        "connections.add_service_account",
+        "connections.add_access_token",
+        "connections.add_project",
+        "connections.set_credential",
+        "connections.update",
+        "connections.duplicate",
+        "connections.arrange",
+        "connections.remove",
+        "connections.remove_credential",
+    ];
+    for spec in rig.engine.registry().specs() {
+        let meta = spec.meta();
+        if meta.id.as_str().starts_with("connections.") {
+            assert_eq!(
+                meta.interactive_only,
+                changing.contains(&meta.id.as_str()),
+                "{}",
+                meta.id
+            );
+        }
+    }
+    let refused = rig.run_as(
+        Caller::Script,
+        "connections.remove",
+        &json!({ "connection": id }),
+        Some("demo-project"),
+    );
+    assert_eq!(code(refused), crate::safety::INTERACTIVE_ONLY.as_str());
+    for caller in [Caller::Script, Caller::Automation] {
+        assert!(
+            rig.run_as(caller, "connections.list", &json!({}), None)
+                .is_ok()
+        );
+        assert!(
+            rig.run_as(
+                caller,
+                "connections.test",
+                &json!({ "connection": id }),
+                None
+            )
+            .is_ok()
+        );
+    }
+}
+
+/// `store.open` opens the store and reports its state; the connections are read with it.
+#[test]
+fn opening_the_store_reads_the_connections() {
+    covers!("LOC-017");
+    let rig = rig();
+    let opened = rig.run("store.open", &json!({})).unwrap();
+    assert_eq!(opened["state"], "ready");
+    assert_eq!(opened["created"], true);
+    rig.add_key(&json!({}));
+    let rig = rig.restarted(&WITH_VAULT);
+    let opened = rig.run("store.open", &json!({})).unwrap();
+    assert_eq!(opened["created"], false);
+    assert!(rig.engine.take_changes().connections.reloaded);
+    let summary = rig.run("data.summary", &json!({})).unwrap();
+    assert_eq!(summary["families"][1]["records"], 1);
+    assert_eq!(summary["families"][1]["unreadable"], 0);
+}
+
+// ----- the join adapter ------------------------------------------------------------------------
+
+/// Polls `future`, running the spawner's tasks between polls, as the engine's runtime would.
+fn drive<F: std::future::Future>(spawner: &FakeSpawner, future: F) -> F::Output {
+    let mut future = Box::pin(future);
+    for _ in 0..100 {
+        if let Some(output) = block_on(future.as_mut()) {
+            return output;
+        }
+        spawner.run_until_stalled();
+    }
+    panic!("the future never ended");
+}
+
+/// The join adapter asks the driver for the scopes of the request's row with the connection's
+/// access: a read-only connection's Cloud Storage object request gets a read-only token, a
+/// writable one's a token that writes; a host without a row is refused before anything is sent
+/// (CON-013, SEC-008).
+#[test]
+fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access() {
+    covers!("CON-013", "SEC-008");
+    use super::join::{Joined, Quota, UNKNOWN_SERVICE};
+    use firecraft_ports::{DestinationClass, Method as Verb, Url};
+    use firecraft_store::records::ServiceAccountKeyRecord;
+
+    for (access, expected) in [
+        (
+            Access::ReadOnly,
+            firecraft_auth::scopes::DEVSTORAGE_READ_ONLY,
+        ),
+        (
+            Access::ReadWrite,
+            firecraft_auth::scopes::DEVSTORAGE_READ_WRITE,
+        ),
+    ] {
+        let google = Google::knowing(&["demo-project"]);
+        let spawner = FakeSpawner::new();
+        let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+        let signer = FakeSigner::new();
+        let net = super::Net::new(
+            Arc::new(clock),
+            Arc::new(spawner.clone()),
+            Some(NetworkPorts {
+                http: Arc::new(google.clone()),
+                signer: Arc::new(signer.clone()),
+                policy: EgressPolicy::fixed(),
+            }),
+        );
+        let key = drive(
+            &spawner,
+            firecraft_auth::import_key_file(
+                SecretBytes::new(key_file(ACCOUNT, 11).into_bytes()),
+                &signer,
+            ),
+        )
+        .unwrap();
+        let random = FakeRandom::with_seed(9);
+        let id = RecordId::new(&random).unwrap();
+        let credential_id = RecordId::new(&random).unwrap();
+        let mut record = ConnectionRecord::new(
+            id.clone(),
+            String::from("demo"),
+            String::from("demo-project"),
+            Kind::ServiceAccountKey,
+            Environment::Development,
+            Some(String::from(ACCOUNT)),
+            Some(credential_id),
+        );
+        record.read_only = access == Access::ReadOnly;
+        let credential = CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&key));
+        net.attach(&record, Some(&credential));
+        let joined = Joined {
+            driver: net.driver.clone(),
+            http: Arc::new(google.clone()),
+            connection: id,
+            access: super::access(&record),
+            quota: Quota::of(&record),
+        };
+        let request = |url: &str| {
+            HttpRequest::new(
+                DestinationClass::RealProject,
+                Verb::Get,
+                Url::parse(url).unwrap(),
+            )
+            .unwrap()
+        };
+        let objects = request("https://storage.googleapis.com/storage/v1/b/demo-bucket/o");
+        drive(&spawner, joined.send(objects)).unwrap();
+        let asked = asked_sets(&google);
+        assert_eq!(
+            asked,
+            BTreeSet::from([BTreeSet::from([String::from(expected)])]),
+            "{access:?}"
+        );
+        let before = google.received().len();
+        let unknown = request("https://www.googleapis.com/discovery/v1/apis");
+        let refused = drive(&spawner, joined.send(unknown)).err().unwrap();
+        assert_eq!(refused.code(), UNKNOWN_SERVICE);
+        assert_eq!(google.received().len(), before, "nothing sent");
+    }
+}

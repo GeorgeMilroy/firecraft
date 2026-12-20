@@ -292,6 +292,9 @@ impl fmt::Debug for EmulatorHost {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ConnectionRecord {
+    /// Its own ID, the record's natural key: the store finds a record by a keyed hash of its
+    /// key (LOC-063), so a listing gives the ID only from here.
+    pub id: RecordId,
     /// The name the user gave it.
     pub name: String,
     /// The project ID.
@@ -310,12 +313,71 @@ pub struct ConnectionRecord {
     pub user_project: UserProject,
     /// The emulators of an emulator connection; empty for any other.
     pub emulators: Vec<EmulatorHost>,
+    /// The label the user typed for the principal of a pasted-token connection (CON-029). It
+    /// names nothing Google confirmed: the principal stays unknown whatever it says (CON-101).
+    pub principal_label: Option<String>,
+    /// The user's group, one level deep (CON-061); `None` outside every group.
+    pub group: Option<String>,
+    /// The place in the user's order (CON-061): connections are listed by it, then by name.
+    pub position: u32,
+    /// The colour, one of the palette's eight tokens `connection.1` to `connection.8`
+    /// (CON-112), by its number; `None` for none.
+    pub colour: Option<u8>,
+    /// The user's notes (spec 005 section 9).
+    pub notes: String,
+    /// The Firestore database opened first (spec 005 section 9).
+    pub default_database: String,
+    /// How many requests may run at once (ARC-044, spec 005 section 9).
+    pub request_concurrency: u8,
+}
+
+/// The default database of a new connection (spec 005 section 9).
+pub const DEFAULT_DATABASE: &str = "(default)";
+
+/// The request concurrency of a new connection (ARC-044, spec 005 section 9).
+pub const DEFAULT_REQUEST_CONCURRENCY: u8 = 8;
+
+impl ConnectionRecord {
+    /// A connection with the settings of spec 005 section 9 at their defaults: not read-only,
+    /// the connection's own project as quota project, no group, colour or notes, the default
+    /// database and concurrency, and no emulator.
+    #[must_use]
+    pub fn new(
+        id: RecordId,
+        name: String,
+        project_id: String,
+        method: Method,
+        environment: Environment,
+        principal: Option<String>,
+        credential: Option<RecordId>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            project_id,
+            method,
+            environment,
+            read_only: false,
+            principal,
+            credential,
+            user_project: UserProject::ConnectionProject,
+            emulators: Vec::new(),
+            principal_label: None,
+            group: None,
+            position: 0,
+            colour: None,
+            notes: String::new(),
+            default_database: String::from(DEFAULT_DATABASE),
+            request_concurrency: DEFAULT_REQUEST_CONCURRENCY,
+        }
+    }
 }
 
 impl fmt::Debug for ConnectionRecord {
     // A name, a project ID and an address are identifiers, kept out of `Debug` (SEC-041).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConnectionRecord")
+            .field("id", &self.id)
             .field("name", &"<name>")
             .field("project_id", &"<identifier>")
             .field("method", &self.method)
@@ -328,6 +390,16 @@ impl fmt::Debug for ConnectionRecord {
             .field("credential", &self.credential)
             .field("user_project", &self.user_project)
             .field("emulators", &self.emulators)
+            .field(
+                "principal_label",
+                &self.principal_label.as_ref().map(|_| "<label>"),
+            )
+            .field("group", &self.group.as_ref().map(|_| "<name>"))
+            .field("position", &self.position)
+            .field("colour", &self.colour)
+            .field("notes", &"<notes>")
+            .field("default_database", &"<identifier>")
+            .field("request_concurrency", &self.request_concurrency)
             .finish()
     }
 }

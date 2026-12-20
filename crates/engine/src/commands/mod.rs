@@ -5,10 +5,13 @@
 //! is listed in [`WITHDRAWN`] instead.
 
 mod app_info;
+pub mod connections;
 pub mod data;
 #[cfg(any(test, feature = "testkit"))]
 pub mod probe;
+pub mod projects;
 pub mod settings;
+pub mod store;
 
 pub use app_info::{AppInfo, AppInfoOutput, AppInfoParams, CapabilityInfo};
 
@@ -49,6 +52,19 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(data::Summary)?;
     registry.register(data::Clear)?;
     registry.register(data::EraseAll)?;
+    registry.register(store::Open)?;
+    registry.register(connections::List)?;
+    registry.register(connections::AddServiceAccount)?;
+    registry.register(connections::AddAccessToken)?;
+    registry.register(connections::AddProject)?;
+    registry.register(connections::SetCredential)?;
+    registry.register(connections::Update)?;
+    registry.register(connections::Duplicate)?;
+    registry.register(connections::Arrange)?;
+    registry.register(connections::Remove)?;
+    registry.register(connections::RemoveCredential)?;
+    registry.register(connections::Test)?;
+    registry.register(projects::List)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

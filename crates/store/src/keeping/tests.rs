@@ -617,3 +617,157 @@ fn in_the_session_no_credential_is_replaced_on_condition() {
     let error = run(keeper.credential_as_read(&store, &id(1))).unwrap_err();
     assert_eq!(error.code(), REPLACE_NEEDS_VAULT);
 }
+
+/// A connection saved under its own ID, as the engine saves every connection.
+fn own(
+    connection_seed: u64,
+    credential: Option<RecordId>,
+) -> (RecordId, crate::records::ConnectionRecord) {
+    let connection_id = id(connection_seed);
+    let mut record = connection(credential);
+    record.id = connection_id.clone();
+    (connection_id, record)
+}
+
+/// Settings and order are written for several connections in one batch; a connection that is not
+/// stored, or one whose credential would change, writes nothing (CON-061).
+#[test]
+fn connections_are_rewritten_in_one_batch_only_as_they_are_stored() {
+    covers!("SEC-007");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let credential_id = id(2);
+    let (first, first_record) = own(10, Some(credential_id.clone()));
+    let (second, second_record) = own(11, None);
+    run(keeper.save(
+        &mut store,
+        &first,
+        first_record.clone(),
+        Some((credential_id.clone(), service_account_key())),
+    ))
+    .unwrap();
+    run(keeper.save(&mut store, &second, second_record.clone(), None)).unwrap();
+    let mut renamed = first_record.clone();
+    renamed.name = String::from("renamed");
+    renamed.position = 1;
+    let mut moved = second_record.clone();
+    moved.position = 0;
+    let before = rig.kv.committed();
+    run(keeper.save_connections(
+        &mut store,
+        vec![
+            (first.clone(), renamed.clone()),
+            (second.clone(), moved.clone()),
+        ],
+    ))
+    .unwrap();
+    assert_eq!(rig.kv.committed(), before + 1, "one batch");
+    assert_eq!(
+        run(keeper.connection(&store, &first)).unwrap(),
+        Some(renamed.clone())
+    );
+    assert_eq!(
+        run(keeper.connection(&store, &second)).unwrap(),
+        Some(moved)
+    );
+    let before = rig.kv.committed();
+    let mut other_key = renamed.clone();
+    other_key.credential = Some(id(3));
+    let error =
+        run(keeper.save_connections(&mut store, vec![(first.clone(), other_key)])).unwrap_err();
+    assert_eq!(error.code(), CREDENTIAL_MISMATCH);
+    let (unknown, unknown_record) = own(12, None);
+    let error = run(keeper.save_connections(
+        &mut store,
+        vec![(first.clone(), renamed.clone()), (unknown, unknown_record)],
+    ))
+    .unwrap_err();
+    assert_eq!(error.code(), NO_SUCH_CONNECTION);
+    assert_eq!(rig.kv.committed(), before, "nothing written");
+    assert_eq!(
+        run(keeper.connection(&store, &first)).unwrap(),
+        Some(renamed)
+    );
+}
+
+/// Removing a key removes every connection that uses it in the same batch, and leaves the
+/// others; a Google sign-in is not removed this way (CON-054, CON-106, SEC-007).
+#[test]
+fn removing_a_key_removes_its_connections_in_one_batch() {
+    covers!("CON-054", "CON-106", "SEC-007");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let credential_id = id(2);
+    let (first, first_record) = own(10, Some(credential_id.clone()));
+    let (second, second_record) = own(11, Some(credential_id.clone()));
+    let (other, other_record) = own(12, None);
+    run(keeper.save(
+        &mut store,
+        &first,
+        first_record,
+        Some((credential_id.clone(), service_account_key())),
+    ))
+    .unwrap();
+    run(keeper.save(&mut store, &second, second_record, None)).unwrap();
+    run(keeper.save(&mut store, &other, other_record, None)).unwrap();
+    // A removal that does not commit leaves everything.
+    rig.kv.cut_after(0);
+    assert!(run(keeper.remove_credential(&mut store, &credential_id)).is_err());
+    rig.kv.restore();
+    assert_eq!(credential_keys(&rig).len(), 1);
+    assert_eq!(connection_keys(&rig), 3);
+    let before = rig.kv.committed();
+    let mut removed = run(keeper.remove_credential(&mut store, &credential_id)).unwrap();
+    removed.sort();
+    let mut expected = vec![first, second];
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert_eq!(rig.kv.committed(), before + 1, "one batch");
+    assert!(credential_keys(&rig).is_empty());
+    assert_eq!(connection_keys(&rig), 1);
+    assert!(run(keeper.connection(&store, &other)).unwrap().is_some());
+    // Gone, or a Google sign-in: refused, nothing written.
+    let error = run(keeper.remove_credential(&mut store, &credential_id)).unwrap_err();
+    assert_eq!(error.code(), CREDENTIAL_MISMATCH);
+    let signed_in = id(20);
+    let (user, mut user_record) = own(21, Some(signed_in.clone()));
+    user_record.method = Method::GoogleSignIn;
+    run(keeper.save(
+        &mut store,
+        &user,
+        user_record,
+        Some((signed_in.clone(), google_sign_in(id(22)))),
+    ))
+    .unwrap();
+    let before = rig.kv.committed();
+    let error = run(keeper.remove_credential(&mut store, &signed_in)).unwrap_err();
+    assert_eq!(error.code(), CREDENTIAL_MISMATCH);
+    assert_eq!(rig.kv.committed(), before);
+}
+
+/// In the session, removing a key drops it from memory with its connections.
+#[test]
+fn in_the_session_removing_a_key_drops_it_with_its_connections() {
+    covers!("SEC-076", "CON-054");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Session);
+    let credential_id = id(2);
+    let (first, first_record) = own(10, Some(credential_id.clone()));
+    run(keeper.save(
+        &mut store,
+        &first,
+        first_record,
+        Some((credential_id.clone(), service_account_key())),
+    ))
+    .unwrap();
+    assert_eq!(
+        run(keeper.remove_credential(&mut store, &credential_id)).unwrap(),
+        vec![first]
+    );
+    assert!(
+        run(keeper.credential(&store, &credential_id))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(connection_keys(&rig), 0);
+}

@@ -45,6 +45,9 @@
 //!   only when the caller gives exactly the text it names (SEC-124, [`Options`]).
 //! - [`settings`]: the typed settings, their table, and the settings file (LOC-040, LOC-045).
 //! - [`Changes`]: what the interface must read again ([`Engine::take_changes`]).
+//! - [`connections`]: the saved connections, the token driver that holds a source for each,
+//!   and the join that hands the clients an `HttpClient` for a connection; the connection
+//!   commands and `projects.list` ([`commands::connections`], [`commands::projects`]).
 //!
 //! The engine uses no runtime directly: tasks go to the `Spawner` port, time comes from the
 //! `Clock` port, so the same code runs on desktop, in the browser and under the fakes.
@@ -52,6 +55,7 @@
 mod about;
 mod command;
 pub mod commands;
+pub mod connections;
 mod dispatch;
 mod engine;
 mod invocation;
@@ -59,15 +63,19 @@ mod local;
 pub mod params;
 mod registry;
 pub mod safety;
+pub mod secret;
 pub mod settings;
 mod spec;
 
 pub use about::{About, BuildInfo};
-pub use command::{Command, Confirmation, Context, Ports};
+pub use command::{Command, ConfirmText, Confirmation, Context, Ports};
+pub use connections::{ConnectionChanges, NetworkPorts};
 pub use dispatch::{CONFIRMATION_REQUIRED, Options};
 pub use engine::{Engine, NOT_FOUND};
 /// How the store keeps a second instance from writing, for [`StorePorts`].
 pub use firecraft_store::Fencing;
+/// Where credentials are kept, for [`StorePorts`].
+pub use firecraft_store::keeping::CredentialHome;
 pub use invocation::{
     CANCELLED, Canceller, Event, Invocation, Next, Notify, PANICKED, PARTIAL_RESULTS_CAPACITY,
     PartialResult, Progress,
@@ -75,6 +83,7 @@ pub use invocation::{
 pub use local::{Changes, STORE_UNAVAILABLE, StorePorts, StoreSource, StoreState};
 pub use registry::Registry;
 pub use safety::{Caller, ConnectionMarks};
+pub use secret::SecretText;
 pub use spec::{CommandMeta, CommandSpec, StoreNeed};
 
 #[cfg(test)]

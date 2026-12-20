@@ -233,6 +233,8 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
     }
 
     let store = store_ports(mode, &logger);
+    // Like the store, the network is the window's only: the self-test sends no request.
+    let network = store.as_ref().and_then(|_| store::network(&logger));
     let creator_logger = logger.clone();
     let mut system_motion = SystemMotion::new(logger.clone());
     let result = eframe::run_native(
@@ -257,7 +259,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 logger: creator_logger,
             };
             let opens_store = store.is_some();
-            let engine = Engine::with_store(registry, ports, store, Some(notify));
+            let engine = Engine::with_network(registry, ports, store, network, Some(notify));
             if opens_store {
                 // Opened on an engine task, never on the interface thread (ARC-040); the
                 // interface reads the state it ends in from the engine.

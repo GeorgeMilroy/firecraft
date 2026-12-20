@@ -49,11 +49,13 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
         None
     }
 
-    /// What the caller must confirm before the command runs, for a command whose
-    /// [`CommandMeta::confirm`] is `required`; the engine compares it with what the caller gave
-    /// and refuses the invocation unless they are equal (SEC-124). It runs on the command's task
-    /// before its body, and may read the store to say what would be lost. The default asks for
-    /// nothing, and the engine refuses a command that requires a confirmation and names none.
+    /// What the caller must confirm before the command runs; the engine compares it with what
+    /// the caller gave and refuses the invocation unless they are equal (SEC-124). It runs on the
+    /// command's task before its body, and may read the store to say what would be lost. A
+    /// command whose [`CommandMeta::confirm`] is `required` always names one, and the engine
+    /// refuses it when it names none; any other command may name one when its parameters call
+    /// for it, as replacing a credential of another principal does (CON-101). The default asks
+    /// for nothing.
     fn confirmation<'a>(
         &'a self,
         _params: &'a Self::Params,
@@ -69,9 +71,42 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Confirmation {
     /// The text the caller must give: `--confirm <text>` in the CLI, typed in the interface.
-    pub text: StaticText,
+    pub text: ConfirmText,
     /// What the statement says, as facts of the refusal.
     pub facts: Vec<(StaticText, FactValue)>,
+}
+
+/// The text that confirms an invocation (SEC-124).
+#[derive(Clone, PartialEq, Eq)]
+pub enum ConfirmText {
+    /// A word fixed in the source, such as `erase` or a record family's name: the refusal names
+    /// it in its fact `confirm`.
+    Fixed(StaticText),
+    /// The name of the connection the command acts on. An error holds no text met at run time,
+    /// so the refusal says only `confirm_with: connection_name`; the interface and the CLI show
+    /// the name from `connections.list`.
+    ConnectionName(String),
+}
+
+impl ConfirmText {
+    /// Whether `given` is this text, exactly.
+    #[must_use]
+    pub fn is(&self, given: &str) -> bool {
+        match self {
+            Self::Fixed(text) => text.as_str() == given,
+            Self::ConnectionName(name) => name == given,
+        }
+    }
+}
+
+/// A connection's name is the user's text: not shown in a `Debug` form (SEC-041).
+impl std::fmt::Debug for ConfirmText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fixed(text) => write!(f, "Fixed({text:?})"),
+            Self::ConnectionName(_) => f.write_str("ConnectionName(<name>)"),
+        }
+    }
 }
 
 /// The ports that commands may use. More are added as the commands that need them arrive.

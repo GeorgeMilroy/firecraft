@@ -314,6 +314,88 @@ impl Keeper {
         }
     }
 
+    /// Saves the settings of several stored connections in one batch, as rearranging them does
+    /// (CON-061): each must be stored and readable, and keep the credential it names, so that no
+    /// credential is added, replaced or left without a use here.
+    ///
+    /// # Errors
+    ///
+    /// [`NO_SUCH_CONNECTION`] when one is not stored or cannot be read; [`CREDENTIAL_MISMATCH`]
+    /// when one names another credential than the stored record; otherwise the store's error.
+    /// Nothing is written then.
+    pub async fn save_connections(
+        &self,
+        store: &mut Store,
+        connections: Vec<(RecordId, ConnectionRecord)>,
+    ) -> Result<(), Error> {
+        let mut puts = Vec::with_capacity(connections.len());
+        for (id, record) in connections {
+            let Some(stored) = self.connection(store, &id).await? else {
+                return Err(Error::new(Category::NotFound, NO_SUCH_CONNECTION));
+            };
+            if stored.credential != record.credential {
+                return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
+            }
+            puts.push(Change::Put(id.record_key(), record));
+        }
+        if puts.is_empty() {
+            return Ok(());
+        }
+        store.write::<Connections>(puts).await
+    }
+
+    /// Removes the credential `id` and every connection that names it, in one batch (CON-109,
+    /// SEC-007); in the session the credential is dropped from memory, which erases it. Returns
+    /// the connections removed. A Google sign-in is not removed here: signing it out revokes it
+    /// first (CON-106), which its own command does.
+    ///
+    /// The caller discards the connections' tokens at once (CON-054).
+    ///
+    /// # Errors
+    ///
+    /// [`CREDENTIAL_MISMATCH`] for a Google sign-in or an OAuth client, or a credential that is
+    /// not kept; otherwise the store's error. Nothing is written then.
+    pub async fn remove_credential(
+        &self,
+        store: &mut Store,
+        id: &RecordId,
+    ) -> Result<Vec<RecordId>, Error> {
+        let removable = self
+            .credential(store, id)
+            .await?
+            .is_some_and(|credential| credential.goes_with_its_last_connection());
+        if !removable {
+            return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
+        }
+        let users: Vec<RecordId> = store
+            .list::<Connections>()
+            .await?
+            .records
+            .into_iter()
+            .filter(|listed| listed.record.credential.as_ref() == Some(id))
+            .map(|listed| listed.record.id)
+            .collect();
+        let deletes = users
+            .iter()
+            .map(|user| Change::Delete(user.record_key()))
+            .collect();
+        match self.home {
+            CredentialHome::Vault => {
+                store
+                    .write_pair::<Connections, Credentials>(
+                        deletes,
+                        vec![Change::Delete(id.record_key())],
+                    )
+                    .await?;
+            }
+            CredentialHome::Session => {
+                store.write::<Connections>(deletes).await?;
+                self.session().remove(id);
+            }
+        }
+        Ok(users)
+    }
+
     /// Removes the connection `id`. When it was the last connection to use its credential and
     /// that credential goes with its last connection (a service account key), the credential is
     /// deleted in the same batch (CON-054, SEC-007); in the session it is dropped from memory,

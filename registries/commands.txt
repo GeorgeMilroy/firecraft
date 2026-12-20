@@ -18,3 +18,16 @@ data.summary
 data.clear
 data.erase_all
 testkit.probes.write
+store.open
+connections.list
+connections.add_service_account
+connections.add_access_token
+connections.add_project
+connections.set_credential
+connections.update
+connections.duplicate
+connections.arrange
+connections.remove
+connections.remove_credential
+connections.test
+projects.list

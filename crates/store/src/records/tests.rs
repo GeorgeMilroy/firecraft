@@ -23,6 +23,8 @@ pub fn id(seed: u64) -> RecordId {
 
 pub fn connection(credential: Option<RecordId>) -> ConnectionRecord {
     ConnectionRecord {
+        // The ID the keeper's tests save it under is their own: the keeper does not compare it.
+        id: RecordId::parse("33333333-0000-4000-8000-000000000001").unwrap(),
         name: String::from("Demo development"),
         project_id: String::from("demo-project"),
         method: Method::ServiceAccountKey,
@@ -32,6 +34,13 @@ pub fn connection(credential: Option<RecordId>) -> ConnectionRecord {
         credential,
         user_project: UserProject::ConnectionProject,
         emulators: Vec::new(),
+        principal_label: None,
+        group: None,
+        position: 0,
+        colour: None,
+        notes: String::new(),
+        default_database: String::from("(default)"),
+        request_concurrency: 8,
     }
 }
 

@@ -103,9 +103,12 @@ workspace = true
 # The stand-ins' tests (QA-057) drive each stand-in through the same adapter with its test-only
 # `testkit` feature, which routes the Google hosts to them; `rcgen` generates the RSA key of the
 # signature test; the ports' fakes give the log sink and clock of the logging test (SEC-042).
+# The engine's connection commands are driven the same way, with the engine's test-only write
+# command proving the safety gate.
 [dev-dependencies]
 firecraft-auth.workspace = true
 firecraft-clients.workspace = true
+firecraft-engine = { workspace = true, features = ["testkit"] }
 firecraft-store.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }
 firecraft-ports = { workspace = true, features = ["fakes"] }
@@ -173,4 +176,10 @@ required-features = ["standins"]
 # CON-024.
 [[test]]
 name = "clients"
+required-features = ["standins"]
+
+# The engine's connection commands as the apps run them: the desktop signer and the routed
+# desktop adapter against the token endpoint and API stand-ins, the store on the in-memory fake.
+[[test]]
+name = "connections"
 required-features = ["standins"]

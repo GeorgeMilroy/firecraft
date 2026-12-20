@@ -189,11 +189,14 @@ pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
         clock,
         logger: logger.clone(),
     };
-    // The store is opened by the engine only for a command that needs it (LOC-017).
-    Ok(Engine::with_store(
+    // The store is opened by the engine only for a command that needs it (LOC-017); no request
+    // is sent until a command asks for one.
+    let network = store::network(&logger);
+    Ok(Engine::with_network(
         registry,
         ports,
         Some(store::ports(logger)),
+        network,
         None,
     ))
 }

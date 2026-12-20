@@ -234,8 +234,9 @@ async fn desktop_store(kv: &FakeKvStore) -> Store {
     .unwrap()
 }
 
-fn connection(credential: RecordId) -> ConnectionRecord {
+fn connection(id: &RecordId, credential: RecordId) -> ConnectionRecord {
     ConnectionRecord {
+        id: id.clone(),
         name: String::from("Demo development"),
         project_id: String::from("demo-project"),
         method: SignIn::ServiceAccountKey,
@@ -245,6 +246,13 @@ fn connection(credential: RecordId) -> ConnectionRecord {
         credential: Some(credential),
         user_project: UserProject::ConnectionProject,
         emulators: Vec::new(),
+        principal_label: None,
+        group: None,
+        position: 0,
+        colour: None,
+        notes: String::new(),
+        default_database: String::from("(default)"),
+        request_concurrency: 8,
     }
 }
 
@@ -270,7 +278,7 @@ async fn a_key_file_is_imported_kept_and_signs_in() {
         .save(
             &mut store,
             &connection_id,
-            connection(credential_id.clone()),
+            connection(&connection_id, credential_id.clone()),
             Some((
                 credential_id.clone(),
                 CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&imported)),
@@ -464,7 +472,7 @@ async fn a_refused_key_needs_attention_and_its_record_stays() {
         .save(
             &mut store,
             &connection_id,
-            connection(credential_id.clone()),
+            connection(&connection_id, credential_id.clone()),
             Some((
                 credential_id.clone(),
                 CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&imported)),

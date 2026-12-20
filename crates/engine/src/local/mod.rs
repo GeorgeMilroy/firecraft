@@ -23,9 +23,11 @@ use firecraft_store::errors::{
     FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG, META_DAMAGED,
     TWO_META_GENERATIONS,
 };
+use firecraft_store::keeping::{CredentialHome, Keeper, families_for};
 use firecraft_store::layout::RECORDS;
-use firecraft_store::{Fencing, M1_FAMILIES, Store};
+use firecraft_store::{Fencing, Store};
 
+use crate::connections::{self, Book, ConnectionChanges, Net};
 use crate::invocation::Notify;
 use crate::spec::StoreNeed;
 
@@ -59,12 +61,18 @@ pub struct StorePorts {
     pub random: Arc<dyn Random>,
     /// How a second instance is kept from writing: exclusive on desktop, the epoch on the web.
     pub fencing: Fencing,
+    /// Where credentials are kept, decided once from what the platform can do: sealed in the
+    /// store where it has a vault (desktop, SEC-001), in memory for the session otherwise (the
+    /// web until SEC-078, SEC-076). The store of the session is opened without the credentials
+    /// family, so that no credential can be written there.
+    pub credentials: CredentialHome,
 }
 
 impl std::fmt::Debug for StorePorts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StorePorts")
             .field("fencing", &self.fencing)
+            .field("credentials", &self.credentials)
             .finish_non_exhaustive()
     }
 }
@@ -174,6 +182,8 @@ pub struct Changes {
     pub cleared: BTreeSet<&'static str>,
     /// All data was erased.
     pub erased: bool,
+    /// The connections that appeared, changed or went.
+    pub connections: ConnectionChanges,
 }
 
 impl Changes {
@@ -194,6 +204,11 @@ pub(crate) struct Slot {
     guard: Option<Box<dyn InstanceGuard>>,
     kv: Option<Arc<dyn KvStore>>,
     keys: Option<Arc<dyn KeyProtector>>,
+    /// Saves and reads connections and credentials, once the store is open; in the session it
+    /// holds the session's credentials (SEC-076).
+    keeper: Option<Keeper>,
+    /// The saved connections, once read.
+    pub(crate) book: Option<Book>,
 }
 
 impl Slot {
@@ -212,12 +227,23 @@ impl Slot {
     pub(crate) fn keys(&self) -> Result<Arc<dyn KeyProtector>, Error> {
         self.keys.clone().ok_or_else(|| self.state.unavailable())
     }
+
+    /// The opened store, its keeper and the saved connections, once read
+    /// ([`Local::read_connections`]).
+    pub(crate) fn connections(&mut self) -> Result<(&mut Store, &Keeper, &mut Book), Error> {
+        let unavailable = self.state.unavailable();
+        match (&mut self.store, &self.keeper, &mut self.book) {
+            (Some(store), Some(keeper), Some(book)) => Ok((store, keeper, book)),
+            _ => Err(unavailable),
+        }
+    }
 }
 
 /// The engine's part of the store: its ports, the slot, the state the interface reads, and the
 /// changes not yet read.
 pub(crate) struct Local {
     ports: Option<StorePorts>,
+    net: Net,
     slot: Arc<AsyncLock<Slot>>,
     shown: Mutex<StoreState>,
     changes: Mutex<Changes>,
@@ -225,7 +251,11 @@ pub(crate) struct Local {
 }
 
 impl Local {
-    pub(crate) fn new(ports: Option<StorePorts>, notify: Option<Arc<dyn Notify>>) -> Self {
+    pub(crate) fn new(
+        ports: Option<StorePorts>,
+        net: Net,
+        notify: Option<Arc<dyn Notify>>,
+    ) -> Self {
         let initial = if ports.is_some() {
             StoreState::Closed
         } else {
@@ -237,6 +267,7 @@ impl Local {
         };
         Self {
             ports,
+            net,
             slot: shared(AsyncLock::new(slot)),
             shown: Mutex::new(initial),
             changes: Mutex::new(Changes::default()),
@@ -247,6 +278,57 @@ impl Local {
     /// How the store keeps a second instance out, when the program has a store.
     pub(crate) fn fencing(&self) -> Option<Fencing> {
         self.ports.as_ref().map(|ports| ports.fencing)
+    }
+
+    /// The token driver, the safety policy's marks and the network ports.
+    pub(crate) const fn net(&self) -> &Net {
+        &self.net
+    }
+
+    /// Where credentials are kept: the session when the program has no store.
+    pub(crate) fn home(&self) -> CredentialHome {
+        self.ports
+            .as_ref()
+            .map_or(CredentialHome::Session, |ports| ports.credentials)
+    }
+
+    /// The `Random` port of the store, for new record IDs.
+    pub(crate) fn random(&self) -> Result<Arc<dyn Random>, Error> {
+        self.ports
+            .as_ref()
+            .map(|ports| Arc::clone(&ports.random))
+            .ok_or_else(|| StoreState::Absent.unavailable())
+    }
+
+    /// Reads the saved connections into `slot` if they are not read yet, and attaches each to
+    /// the driver and the safety policy.
+    ///
+    /// # Errors
+    ///
+    /// [`STORE_UNAVAILABLE`] while the store is not open; the store's error.
+    pub(crate) async fn read_connections(&self, slot: &mut Slot) -> Result<(), Error> {
+        if slot.book.is_some() {
+            return Ok(());
+        }
+        let unavailable = slot.state.unavailable();
+        let (Some(store), Some(keeper)) = (&slot.store, &slot.keeper) else {
+            return Err(unavailable);
+        };
+        let book = connections::load(store, keeper, &self.net).await?;
+        slot.book = Some(book);
+        self.changed(|changes| changes.connections.reloaded = true);
+        Ok(())
+    }
+
+    /// Forgets the saved connections: their tokens are discarded, and the safety policy no
+    /// longer knows them, until they are read again from the store.
+    pub(crate) fn forget_connections(&self, slot: &mut Slot) {
+        if let Some(book) = slot.book.take() {
+            for id in book.entries.keys() {
+                self.net.detach(id);
+            }
+            self.changed(|changes| changes.connections.reloaded = true);
+        }
     }
 
     pub(crate) fn state(&self) -> StoreState {
@@ -363,22 +445,29 @@ impl Local {
                 keys,
                 random: Arc::clone(&ports.random),
             },
-            &M1_FAMILIES,
+            families_for(ports.credentials),
             ports.fencing,
         )
         .await?;
+        let keeper = Keeper::new(&store, ports.credentials)?;
         let state = match store.write_refusal() {
             Some(reason) => StoreState::ReadOnly { reason },
             None => StoreState::Ready { created },
         };
         slot.store = Some(store);
+        slot.keeper = Some(keeper);
+        // The connections are read as the store opens; a failure leaves them to the first
+        // command that needs them, which reports it.
+        let _ = self.read_connections(slot).await;
         Ok(state)
     }
 
     /// Forgets the opened store, after its data was cleared or erased behind its back: it is
     /// opened again when next needed.
     pub(crate) fn close(&self, slot: &mut Slot) {
+        self.forget_connections(slot);
         slot.store = None;
+        slot.keeper = None;
         self.set_state(slot, StoreState::Closed);
     }
 }

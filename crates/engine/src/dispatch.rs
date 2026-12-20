@@ -9,7 +9,7 @@ use std::sync::Arc;
 use firecraft_model::{Category, Confirm, Error, ErrorCode, error_code, text};
 use firecraft_ports::BoxFuture;
 
-use crate::command::{Command, Context};
+use crate::command::{Command, ConfirmText, Context};
 use crate::safety::{self, Caller, Check, Marks};
 
 /// The code of an invocation refused because the confirmation its command requires was not
@@ -67,28 +67,34 @@ pub(crate) fn admit<C: Command>(
     }))
 }
 
-/// Refuses the invocation unless the confirmation its command requires was given exactly.
+/// Refuses the invocation unless the confirmation its command asks for was given exactly: always
+/// for a command that requires one, and for another command when its parameters call for one.
 async fn confirmed<C: Command>(
     command: &C,
     params: &C::Params,
     context: &Context,
     given: Option<&str>,
 ) -> Result<(), Error> {
-    if C::META.confirm != Confirm::Required {
-        return Ok(());
-    }
     let Some(wanted) = command.confirmation(params, context).await? else {
-        return Err(Error::new(
-            Category::Internal,
-            error_code!("command.confirmation_undeclared"),
-        ));
+        if C::META.confirm == Confirm::Required {
+            return Err(Error::new(
+                Category::Internal,
+                error_code!("command.confirmation_undeclared"),
+            ));
+        }
+        return Ok(());
     };
-    if given == Some(wanted.text.as_str()) {
+    if given.is_some_and(|given| wanted.text.is(given)) {
         return Ok(());
     }
-    let mut refusal = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED)
-        .with_fact(text!("confirm"), wanted.text)
-        .with_fact(text!("given"), given.is_some());
+    let refusal = Error::new(Category::InvalidInput, CONFIRMATION_REQUIRED);
+    let mut refusal = match &wanted.text {
+        ConfirmText::Fixed(text) => refusal.with_fact(text!("confirm"), *text),
+        ConfirmText::ConnectionName(_) => {
+            refusal.with_fact(text!("confirm_with"), text!("connection_name"))
+        }
+    }
+    .with_fact(text!("given"), given.is_some());
     for (name, value) in wanted.facts {
         refusal = refusal.with_fact(name, value);
     }

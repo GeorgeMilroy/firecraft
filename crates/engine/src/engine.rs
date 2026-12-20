@@ -8,11 +8,12 @@ use firecraft_ports::{BoxFuture, MaybeSend, shared};
 use serde_json::Value;
 
 use crate::command::{Command, Context, Ports};
+use crate::connections::{Net, NetworkPorts};
 use crate::dispatch::{self, Options};
 use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
 use crate::local::{Changes, Local, StorePorts, StoreState};
 use crate::registry::{Entry, Registry};
-use crate::safety::{Caller, ConnectionMarks, Marks};
+use crate::safety::{Caller, ConnectionMarks};
 use crate::spec::CommandMeta;
 
 /// The code of the error for a command ID that is not registered.
@@ -29,7 +30,6 @@ struct Inner {
     ports: Ports,
     notify: Option<Arc<dyn Notify>>,
     local: Arc<Local>,
-    marks: Marks,
 }
 
 impl Engine {
@@ -55,14 +55,33 @@ impl Engine {
         store: Option<StorePorts>,
         notify: Option<Arc<dyn Notify>>,
     ) -> Self {
-        let local = shared(Local::new(store, notify.clone()));
+        Self::with_network(registry, ports, store, None, notify)
+    }
+
+    /// An engine as [`Engine::with_store`] makes it, whose connections reach their projects
+    /// through `network` when it is given. Without it the saved connections are listed and
+    /// changed, and every command that would send a request fails with
+    /// [`NETWORK_UNAVAILABLE`](crate::connections::view::NETWORK_UNAVAILABLE).
+    #[must_use]
+    pub fn with_network(
+        registry: Registry,
+        ports: Ports,
+        store: Option<StorePorts>,
+        network: Option<NetworkPorts>,
+        notify: Option<Arc<dyn Notify>>,
+    ) -> Self {
+        let net = Net::new(
+            Arc::clone(&ports.clock),
+            Arc::clone(&ports.spawner),
+            network,
+        );
+        let local = shared(Local::new(store, net, notify.clone()));
         Self {
             inner: shared(Inner {
                 registry,
                 ports,
                 notify,
                 local,
-                marks: Marks::default(),
             }),
         }
     }
@@ -92,7 +111,7 @@ impl Engine {
     /// Records what the safety policy knows of the connection `id`, or forgets it with `None`.
     /// The connection commands keep this current; tests set it directly.
     pub fn set_connection_marks(&self, id: &str, marks: Option<ConnectionMarks>) {
-        self.inner.marks.set(id, marks);
+        self.inner.local.net().marks.set(id, marks);
     }
 
     /// The registered commands.
@@ -136,7 +155,7 @@ impl Engine {
         };
         let meta = *entry.meta();
         let context = self.context(&channel);
-        match entry.start_json(params, context, options, &self.inner.marks) {
+        match entry.start_json(params, context, options, &self.inner.local.net().marks) {
             Ok(work) => self.spawn(&channel, work, &meta),
             Err(error) => self.refuse(&channel, Some(&meta), error),
         }
@@ -171,7 +190,13 @@ impl Engine {
             return Invocation::new(channel);
         };
         let context = self.context(&channel);
-        match dispatch::admit(command, params, context, options, &self.inner.marks) {
+        match dispatch::admit(
+            command,
+            params,
+            context,
+            options,
+            &self.inner.local.net().marks,
+        ) {
             Ok(work) => self.spawn(&channel, work, &C::META),
             Err(error) => self.refuse(&channel, Some(&C::META), error),
         }

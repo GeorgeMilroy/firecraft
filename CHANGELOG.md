@@ -189,6 +189,14 @@ All notable changes to FireCraft are recorded here. The format follows
   end and then gets its token, instead of failing with "try again later"; cancelling the request
   ends the wait. A Google sign-in's five-minute wait and a revocation's ten seconds are timed the
   same way.
+- Connections in the engine: add one with a service account key, a pasted access token or
+  another project of a credential already held; test it service by service, with what to do about
+  each refusal; list, rename, recolour, duplicate, arrange and group connections; replace or
+  remove a credential; and list the projects a credential reaches, marking a connection whose
+  project is gone. A connection is saved only with the environment tag the user chose, and not
+  when Google does not know its project. A pasted token is kept in memory only and asked for
+  again after a restart. Removing a connection or a credential runs only when `--confirm` repeats
+  the connection's name, and a key goes with the last connection that uses it.
 
 ### Security
 
@@ -279,3 +287,7 @@ All notable changes to FireCraft are recorded here. The format follows
   started program printed, and a sealed signing key, are erased in full when they are let go.
   A copy left by an earlier migration is not taken for the copy of this one, and FireCraft logs
   each time it narrows the access rights of a file it found.
+- The safety gate learns each connection's read-only setting from the saved connection and
+  forgets a removed connection at once, so that a write to it is refused as unknown; a removed
+  connection's tokens are discarded with it. A key or token given to a command is erased once
+  used and never appears in an error, the log or a command's output.

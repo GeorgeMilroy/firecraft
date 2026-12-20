@@ -1,0 +1,312 @@
+//! The connections of a running engine: the one place where a connection exists (spec 005).
+//!
+//! - The saved connections, as read from the store ([`Book`]), are held beside the store in the
+//!   engine's slot, so that one command at a time changes them, and each change is written to
+//!   the store through the [`Keeper`] before it is visible.
+//! - The [`TokenDriver`] holds a token source for each connection that has one
+//!   ([`Net::attach`]); a pasted token lives in the driver alone and is never written anywhere
+//!   (CON-026, CON-027).
+//! - The safety policy's [`ConnectionMarks`] are set from each connection's read-only setting
+//!   whenever the set changes (SEC-050).
+//! - A change is recorded in [`ConnectionChanges`], which the interface reads with
+//!   [`Engine::take_changes`](crate::Engine::take_changes).
+//!
+//! The clients reach a connection's project through [`join::Joined`], the one adapter that asks
+//! the driver for a token of the scopes a request needs and sends.
+//!
+//! How a later package adds a connection of another kind: the record's [`Method`] already names
+//! it; [`Net::source_for`] gains an arm that builds its [`TokenSource`] (from the ports it needs,
+//! added to [`NetworkPorts`]), and a connection without a credential (an emulator) gets an arm
+//! that attaches no source, with its own requests made through its own adapter rather than
+//! [`join::Joined`].
+
+pub(crate) mod join;
+pub mod view;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use firecraft_auth::driver::TokenDriver;
+use firecraft_auth::source::{PastedSource, ServiceAccountSource, TokenSource};
+use firecraft_auth::{Access, ScopeNeed, ScopeSet, scopes_for};
+use firecraft_model::{Error, StaticText, text};
+use firecraft_ports::{Clock, EgressPolicy, HttpClient, Signer, Spawner, shared};
+use firecraft_store::Store;
+use firecraft_store::keeping::Keeper;
+use firecraft_store::records::{ConnectionRecord, Connections, CredentialRecord, Method, RecordId};
+
+use crate::safety::{ConnectionMarks, Marks};
+
+/// The ports a connection's requests need, as the composition root gives them to the engine. A
+/// program given none (the desktop app's self-test, a test of something else) keeps its saved
+/// connections and refuses to reach a project, with
+/// [`NETWORK_UNAVAILABLE`](view::NETWORK_UNAVAILABLE).
+#[derive(Clone)]
+pub struct NetworkPorts {
+    /// Sends the requests, under the egress policy it enforces.
+    pub http: Arc<dyn HttpClient>,
+    /// Imports and signs with service account keys (CON-012).
+    pub signer: Arc<dyn Signer>,
+    /// The policy the HTTP adapter enforces, which judges the redirects the driver follows
+    /// (SEC-023).
+    pub policy: EgressPolicy,
+}
+
+impl std::fmt::Debug for NetworkPorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NetworkPorts")
+            .field("policy", &self.policy)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What changed among the connections since the interface last asked. Each part is a set of
+/// connection IDs, a level and not a history.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConnectionChanges {
+    /// Connections saved for the first time.
+    pub appeared: BTreeSet<String>,
+    /// Connections whose settings, credential or state changed.
+    pub changed: BTreeSet<String>,
+    /// Connections removed.
+    pub went: BTreeSet<String>,
+    /// The whole set was read again from the store, or forgotten with it: read the list again.
+    pub reloaded: bool,
+}
+
+impl ConnectionChanges {
+    /// Whether nothing changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// How a saved connection holds its credential in this run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// Its source is in the driver.
+    Source,
+    /// A pasted-token connection; `supplied` once a token was given in this run (CON-028).
+    Pasted {
+        /// Whether a token was given.
+        supplied: bool,
+    },
+    /// The record names a credential that is not kept: the session ended (SEC-076), the record
+    /// cannot be read, or it was never there (LOC-041).
+    Missing,
+    /// This build cannot use it yet, for the reason given.
+    Unavailable(StaticText),
+}
+
+/// A saved connection as the engine holds it.
+#[derive(Clone, Debug)]
+pub(crate) struct Held {
+    /// The record, as stored.
+    pub(crate) record: ConnectionRecord,
+    /// Its credential in this run.
+    pub(crate) holding: Holding,
+    /// The last project listing of its credential no longer named its project (CON-110).
+    pub(crate) project_gone: bool,
+}
+
+/// The saved connections, as read from the store.
+#[derive(Debug, Default)]
+pub(crate) struct Book {
+    pub(crate) entries: BTreeMap<RecordId, Held>,
+    /// How many connection records cannot be read (LOC-015).
+    pub(crate) unreadable: u64,
+}
+
+impl Book {
+    /// The connection `id`, if it is saved.
+    pub(crate) fn get(&self, id: &RecordId) -> Option<&Held> {
+        self.entries.get(id)
+    }
+
+    /// The next place at the end of the user's order (CON-061).
+    pub(crate) fn next_position(&self) -> u32 {
+        self.entries
+            .values()
+            .map(|held| held.record.position)
+            .max()
+            .map_or(0, |last| last.saturating_add(1))
+    }
+
+    /// The other connections that use the credential `credential`.
+    pub(crate) fn users_of(&self, credential: &RecordId) -> Vec<RecordId> {
+        self.entries
+            .iter()
+            .filter(|(_, held)| held.record.credential.as_ref() == Some(credential))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+}
+
+/// The engine's part of connections that lives outside the slot: the token driver, the safety
+/// policy's marks and the network ports.
+pub(crate) struct Net {
+    pub(crate) driver: TokenDriver<RecordId>,
+    pub(crate) marks: Arc<Marks>,
+    pub(crate) network: Option<NetworkPorts>,
+    pub(crate) clock: Arc<dyn Clock>,
+}
+
+/// Why a connection cannot be used by this build.
+pub(crate) const NO_NETWORK: StaticText = text!("no_network");
+/// A kind of connection this build does not use yet: `gcloud`, a Google sign-in or an emulator
+/// arrive with their own packages.
+pub(crate) const METHOD_NOT_AVAILABLE: StaticText = text!("method_not_available");
+/// A credential of another kind than the connection's method.
+pub(crate) const CREDENTIAL_OF_ANOTHER_KIND: StaticText = text!("credential_of_another_kind");
+
+impl Net {
+    pub(crate) fn new(
+        clock: Arc<dyn Clock>,
+        spawner: Arc<dyn Spawner>,
+        network: Option<NetworkPorts>,
+    ) -> Self {
+        let policy = network
+            .as_ref()
+            .map_or_else(EgressPolicy::fixed, |network| network.policy.clone());
+        Self {
+            driver: TokenDriver::new(Arc::clone(&clock), spawner, policy),
+            marks: Arc::new(Marks::default()),
+            network,
+            clock,
+        }
+    }
+
+    /// The token source of a connection with `record` and its credential, or why it has none.
+    /// The one place that knows which kind of source goes with which method.
+    pub(crate) fn source_for(
+        &self,
+        record: &ConnectionRecord,
+        credential: Option<&CredentialRecord>,
+    ) -> Result<Arc<dyn TokenSource>, Holding> {
+        match record.method {
+            Method::ServiceAccountKey => {
+                let Some(network) = &self.network else {
+                    return Err(Holding::Unavailable(NO_NETWORK));
+                };
+                match credential {
+                    Some(CredentialRecord::ServiceAccountKey(key)) => {
+                        // `shared`, not `Arc::new`: in the browser a source is neither `Send`
+                        // nor `Sync`, and the ports' one helper says so for every such value.
+                        Ok(shared(ServiceAccountSource::new(
+                            key.key(),
+                            Arc::clone(&network.signer),
+                            Arc::clone(&self.clock),
+                            Arc::clone(&network.http),
+                        )))
+                    }
+                    Some(_) => Err(Holding::Unavailable(CREDENTIAL_OF_ANOTHER_KIND)),
+                    None => Err(Holding::Missing),
+                }
+            }
+            Method::PastedToken => Ok(Arc::new(PastedSource)),
+            Method::Gcloud | Method::GoogleSignIn | Method::Emulator => {
+                Err(Holding::Unavailable(METHOD_NOT_AVAILABLE))
+            }
+        }
+    }
+
+    /// Gives the connection `record` its source in the driver and its marks in the safety
+    /// policy, and says how it holds its credential. A connection that had a source gets the new
+    /// one with an empty cache (CON-101).
+    pub(crate) fn attach(
+        &self,
+        record: &ConnectionRecord,
+        credential: Option<&CredentialRecord>,
+    ) -> Holding {
+        self.mark(record);
+        match self.source_for(record, credential) {
+            Ok(source) => {
+                let pasted = record.method == Method::PastedToken;
+                self.driver.add(record.id.clone(), source);
+                if pasted {
+                    Holding::Pasted { supplied: false }
+                } else {
+                    Holding::Source
+                }
+            }
+            Err(holding) => {
+                self.driver.remove(&record.id);
+                holding
+            }
+        }
+    }
+
+    /// Sets the safety policy's marks from the record (SEC-050).
+    pub(crate) fn mark(&self, record: &ConnectionRecord) {
+        self.marks.set(
+            record.id.as_str(),
+            Some(ConnectionMarks {
+                read_only: record.read_only,
+            }),
+        );
+    }
+
+    /// Forgets the connection `id`: its tokens are discarded at once (CON-054), and the safety
+    /// policy no longer knows it, so that a write to it is refused as unknown.
+    pub(crate) fn detach(&self, id: &RecordId) {
+        self.driver.remove(id);
+        self.marks.set(id.as_str(), None);
+    }
+
+    /// The error that put the connection's tokens into "needs attention", for any scope set its
+    /// requests use (CON-053).
+    pub(crate) fn needs_attention(&self, id: &RecordId, access: Access) -> Option<Error> {
+        let sets: BTreeSet<ScopeSet> = ScopeNeed::ALL
+            .iter()
+            .map(|need| scopes_for(*need, access))
+            .chain([ScopeSet::NONE])
+            .collect();
+        sets.into_iter()
+            .find_map(|scopes| self.driver.needs_attention(id, scopes))
+    }
+}
+
+/// The access of a connection's tokens (CON-013, SEC-008).
+pub(crate) const fn access(record: &ConnectionRecord) -> Access {
+    if record.read_only {
+        Access::ReadOnly
+    } else {
+        Access::ReadWrite
+    }
+}
+
+/// Reads every saved connection and its credential, and attaches each to `net`.
+///
+/// # Errors
+///
+/// The store's error.
+pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Book, Error> {
+    let listing = store.list::<Connections>().await?;
+    let mut entries = BTreeMap::new();
+    for listed in listing.records {
+        let record = listed.record;
+        let credential = match &record.credential {
+            Some(id) => keeper.credential(store, id).await?,
+            None => None,
+        };
+        // A credential the session held is gone with it (SEC-076): the connection is then
+        // `Missing`, as one whose credential record cannot be read.
+        let holding = net.attach(&record, credential.as_ref());
+        entries.insert(
+            record.id.clone(),
+            Held {
+                record,
+                holding,
+                project_gone: false,
+            },
+        );
+    }
+    Ok(Book {
+        entries,
+        unreadable: u64::try_from(listing.unreadable.len()).unwrap_or(u64::MAX),
+    })
+}
+
+#[cfg(test)]
+mod tests;

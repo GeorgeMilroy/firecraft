@@ -1329,6 +1329,8 @@ dependencies = [
 name = "firecraft-engine"
 version = "0.0.1"
 dependencies = [
+ "firecraft-auth",
+ "firecraft-clients",
  "firecraft-i18n",
  "firecraft-model",
  "firecraft-ports",
@@ -1432,6 +1434,7 @@ dependencies = [
  "egui_kittest",
  "firecraft-auth",
  "firecraft-clients",
+ "firecraft-engine",
  "firecraft-model",
  "firecraft-platform-native",
  "firecraft-ports",

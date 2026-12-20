@@ -8,15 +8,14 @@ use firecraft_model::{
 };
 use firecraft_ports::{BoxFuture, KeyRange, KvStore, WriteBatch};
 use firecraft_store::layout::RECORDS;
-use firecraft_store::records::{CredentialRecord, Credentials};
+use firecraft_store::records::{Connections, CredentialRecord, Credentials};
 use firecraft_store::{
-    CONNECTIONS, CREDENTIALS, Family, FamilySpec, FamilyStatus, Fencing, Refusal, SETTINGS, Store,
+    CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, Fencing, Refusal, SETTINGS, Store,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::command::{Command, Confirmation, Context};
+use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::local::StoreState;
 use crate::settings::SettingsFamily;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -74,15 +73,6 @@ impl DataFamily {
             Self::Credentials => "until_signed_out_or_unused",
         }
     }
-}
-
-/// The connections family read as JSON values, to count what cannot be read: the connection
-/// packages own the record type.
-struct AnyConnection;
-
-impl Family for AnyConnection {
-    const SPEC: FamilySpec = CONNECTIONS;
-    type Record = Value;
 }
 
 /// How many Google sign-ins the store holds, or `None` when the credentials cannot all be read.
@@ -205,7 +195,7 @@ const fn refusal_name(refusal: Refusal) -> &'static str {
 async fn unreadable(store: &Store, family: DataFamily) -> u64 {
     let found = match family {
         DataFamily::Settings => store.unreadable::<SettingsFamily>().await,
-        DataFamily::Connections => store.unreadable::<AnyConnection>().await,
+        DataFamily::Connections => store.unreadable::<Connections>().await,
         DataFamily::Credentials => store.unreadable::<Credentials>().await,
     };
     found.map_or(0, |records| {
@@ -247,6 +237,11 @@ impl Command for Summary {
             let mut families = Vec::new();
             for family in DataFamily::ALL {
                 let id = family.spec().id();
+                // The session's store has no credentials family (SEC-076): it lists the
+                // families it can write (LOC-001).
+                if !store.knows(id) {
+                    continue;
+                }
                 let (status_name, refusal) = status(store.status(id));
                 let all = keys_in(&*kv, &KeyRange::prefix(format!("{id}/").as_bytes())).await?;
                 let mut bytes = 0_u64;
@@ -342,7 +337,7 @@ impl Command for Clear {
                 Vec::new()
             };
             Ok(Some(Confirmation {
-                text: params.family.id(),
+                text: ConfirmText::Fixed(params.family.id()),
                 facts,
             }))
         })
@@ -375,6 +370,11 @@ impl Command for Clear {
                 .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
             if !batch.is_empty() {
                 kv.write(batch).await?;
+            }
+            // The connections are read again from what is left, so that a cleared connection
+            // keeps no token and no mark of the safety policy.
+            if params.family != DataFamily::Settings {
+                context.local().forget_connections(&mut slot);
             }
             drop(slot);
             context
@@ -443,7 +443,7 @@ impl Command for EraseAll {
             let mut slot = context.hold(StoreNeed::None).await?;
             let count = google_sign_ins(slot.store().ok().map(|store| &*store)).await;
             Ok(Some(Confirmation {
-                text: text!("erase"),
+                text: ConfirmText::Fixed(text!("erase")),
                 facts: sign_in_facts(count),
             }))
         })

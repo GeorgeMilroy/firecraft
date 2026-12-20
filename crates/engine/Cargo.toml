@@ -10,6 +10,12 @@ publish.workspace = true
 build = "build.rs"
 
 [dependencies]
+# Signing in (layer L2): the key file reader, the token sources and the token driver, which the
+# engine holds for its connections (CON-010, CON-050 to CON-054).
+firecraft-auth.workspace = true
+# The REST clients (layer L2): the project listing and the connection test's probes (CON-002,
+# CON-024), which the engine joins to the token driver.
+firecraft-clients.workspace = true
 # For the `Key` type only: a command's title and summary are translation keys that the interface
 # and the CLI translate (ARC-070). The engine itself translates nothing.
 firecraft-i18n.workspace = true

@@ -288,14 +288,27 @@ fn the_registry_lists_specs_in_order_with_schemas() {
         ids,
         [
             "app.info",
+            "connections.add_access_token",
+            "connections.add_project",
+            "connections.add_service_account",
+            "connections.arrange",
+            "connections.duplicate",
+            "connections.list",
+            "connections.remove",
+            "connections.remove_credential",
+            "connections.set_credential",
+            "connections.test",
+            "connections.update",
             "data.clear",
             "data.erase_all",
             "data.summary",
+            "projects.list",
             "settings.export",
             "settings.get",
             "settings.import",
             "settings.reset",
             "settings.set",
+            "store.open",
             "test.numbers.count",
             "test.things.fail",
             "test.things.slow",
@@ -323,7 +336,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 13);
+    assert_eq!(h.engine.registry().len(), 26);
     assert!(!h.engine.registry().is_empty());
 }
 

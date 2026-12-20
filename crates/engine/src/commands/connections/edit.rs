@@ -1,0 +1,631 @@
+//! `connections.set_credential`, `connections.update`, `connections.duplicate` and
+//! `connections.arrange` (CON-028, CON-054, CON-060 to CON-062, CON-101, CON-112, SEC-050,
+//! SEC-054, LOC-041).
+
+use firecraft_auth::import_key_file;
+use firecraft_auth::key_file::read_key_file;
+use firecraft_auth::pasted::{
+    CredentialPrincipal, ReplacementConfirmation, read_pasted_token, replacement_confirmation,
+};
+use firecraft_auth::token_info::Principal as AccountPrincipal;
+use firecraft_clients::ProjectId;
+use firecraft_i18n::key;
+use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
+use firecraft_ports::BoxFuture;
+use firecraft_store::records::{
+    ConnectionRecord, CredentialRecord, Method, RecordId, ServiceAccountKeyRecord, UserProject,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::add::attach_shared;
+use super::{open, real_project_tag, saved, shown};
+use crate::command::{Command, ConfirmText, Confirmation, Context};
+use crate::connections::Held;
+use crate::connections::view::{
+    ARRANGEMENT_INCOMPLETE, ConnectionView, QuotaProject, SETTING_INVALID, Tag, WRONG_KIND,
+    parse_id,
+};
+use crate::secret::SecretText;
+use crate::spec::{CommandMeta, StoreNeed};
+
+fn invalid() -> Error {
+    Error::new(Category::InvalidInput, SETTING_INVALID)
+}
+
+fn wrong_kind() -> Error {
+    Error::new(Category::InvalidInput, WRONG_KIND)
+}
+
+/// Records that the connection `id` changed.
+fn changed(context: &Context, id: &RecordId) {
+    context.local().changed(|changes| {
+        changes.connections.changed.insert(id.as_str().to_owned());
+    });
+}
+
+// ----- connections.set_credential --------------------------------------------------------------
+
+/// `connections.set_credential`: exactly one of `key` and `token`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetCredentialParams {
+    /// The connection.
+    pub connection: String,
+    /// A service account key file's text, to replace the credential (CON-101) or supply a
+    /// missing one (LOC-041).
+    #[serde(default)]
+    pub key: Option<SecretText>,
+    /// An access token: the next token of a pasted-token connection (CON-028), or a pasted token
+    /// in place of its credential.
+    #[serde(default)]
+    pub token: Option<SecretText>,
+}
+
+/// What `connections.set_credential` returns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct SetCredentialOutput {
+    /// The connection, with its new credential.
+    pub connection: ConnectionView,
+}
+
+/// `connections.set_credential` (CON-028, CON-101, CON-054, LOC-041): supplies a missing
+/// credential, the next pasted token, or a replacement, keeping the connection's settings. When
+/// the principals differ, or one of them is not known, the caller must confirm with the
+/// connection's name; the refusal's fact `principals` says which case it is, and the interface
+/// names the principals it holds (an error holds no address).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SetCredential;
+
+/// What the connection's credential is, for the comparison of CON-101.
+fn old_principal(record: &ConnectionRecord) -> CredentialPrincipal {
+    match (record.method, &record.principal) {
+        (Method::ServiceAccountKey, Some(address)) => {
+            CredentialPrincipal::ServiceAccount(address.clone())
+        }
+        (Method::PastedToken, _) => CredentialPrincipal::Pasted {
+            label: record.principal_label.clone(),
+        },
+        (_, Some(address)) => CredentialPrincipal::Gcloud(AccountPrincipal::Known(address.clone())),
+        (_, None) => CredentialPrincipal::Gcloud(AccountPrincipal::Unknown),
+    }
+}
+
+const fn principals_fact(asked: &ReplacementConfirmation) -> firecraft_model::StaticText {
+    match asked {
+        ReplacementConfirmation::NotNeeded => text!("same"),
+        ReplacementConfirmation::BothNamed { .. } => text!("both_known_differ"),
+        ReplacementConfirmation::OldNamedNewUnknown { .. } => text!("new_unknown"),
+        ReplacementConfirmation::NewNamedOldUnknown { .. } => text!("old_unknown"),
+        ReplacementConfirmation::NeitherKnown => text!("neither_known"),
+    }
+}
+
+impl Command for SetCredential {
+    type Params = SetCredentialParams;
+    type Output = SetCredentialOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.set_credential"),
+        title: key!("Set a connection's credential"),
+        summary: key!(
+            "Supplies a missing credential, the next pasted token, or a replacement, keeping the \
+             connection's settings."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        // Asked only when the principals differ or one is unknown (CON-101).
+        confirm: Confirm::None,
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn connection(params: &SetCredentialParams) -> Option<&str> {
+        Some(&params.connection)
+    }
+
+    fn confirmation<'a>(
+        &'a self,
+        params: &'a SetCredentialParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async move {
+            let id = parse_id(&params.connection)?;
+            let held = {
+                let mut slot = open(context).await?;
+                saved(&mut slot, &id)?
+            };
+            let new = match (&params.key, &params.token) {
+                (Some(key), None) => match read_key_file(&key.duplicate()) {
+                    Ok(contents) => CredentialPrincipal::ServiceAccount(contents.client_email),
+                    // The run refuses the file, naming the problem.
+                    Err(_) => return Ok(None),
+                },
+                (None, Some(_)) => CredentialPrincipal::Pasted { label: None },
+                _ => return Ok(None),
+            };
+            let asked = replacement_confirmation(&old_principal(&held.record), &new);
+            if !asked.asks() {
+                return Ok(None);
+            }
+            Ok(Some(Confirmation {
+                text: ConfirmText::ConnectionName(held.record.name.clone()),
+                facts: vec![(text!("principals"), principals_fact(&asked).into())],
+            }))
+        })
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: SetCredentialParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<SetCredentialOutput, Error>> {
+        Box::pin(async move {
+            let mut params = params;
+            let id = parse_id(&params.connection)?;
+            let net = context.local().net();
+            let network = super::network(net)?;
+            let held = {
+                let mut slot = open(&context).await?;
+                saved(&mut slot, &id)?
+            };
+            if held.record.method == Method::Emulator {
+                return Err(wrong_kind());
+            }
+            let mut record = held.record.clone();
+            let (credential, pasted) = match (params.key.as_mut(), params.token.as_mut()) {
+                (Some(key), None) => {
+                    let key = import_key_file(key.take(), &*network.signer).await?;
+                    let random = context.local().random()?;
+                    let credential_id = RecordId::new(&*random)?;
+                    record.method = Method::ServiceAccountKey;
+                    record.principal = Some(key.client_email().to_owned());
+                    record.principal_label = None;
+                    record.credential = Some(credential_id.clone());
+                    let credential =
+                        CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&key));
+                    (Some((credential_id, credential)), None)
+                }
+                (None, Some(token)) => {
+                    let token = token.take();
+                    // Checked before anything is written; the copy is erased at once.
+                    read_pasted_token(token.duplicate()).map_err(|refusal| refusal.to_error())?;
+                    if record.method != Method::PastedToken {
+                        record.method = Method::PastedToken;
+                        record.principal = None;
+                        record.credential = None;
+                        record.user_project = UserProject::ConnectionProject;
+                    }
+                    (None, Some(token))
+                }
+                _ => return Err(invalid()),
+            };
+            let mut slot = open(&context).await?;
+            let (store, keeper, book) = slot.connections()?;
+            // The next token of a pasted-token connection changes nothing stored (CON-028).
+            if record != held.record {
+                // One batch: the new credential, and the old key when nothing else uses it
+                // (CON-054, CON-101).
+                let credential_for_save = credential
+                    .as_ref()
+                    .map(|(credential_id, record)| (credential_id.clone(), record.duplicate()));
+                keeper
+                    .save(store, &id, record.clone(), credential_for_save)
+                    .await?;
+            }
+            // A new source starts with an empty cache: no token of the old credential is used
+            // again (CON-101).
+            let holding = if pasted.is_some() && held.record.method == Method::PastedToken {
+                held.holding
+            } else {
+                net.attach(&record, credential.as_ref().map(|(_, record)| record))
+            };
+            let holding = match pasted {
+                Some(token) => {
+                    net.driver.supply_pasted(&id, token)?;
+                    crate::connections::Holding::Pasted { supplied: true }
+                }
+                None => holding,
+            };
+            let held = Held {
+                record,
+                holding,
+                project_gone: held.project_gone,
+            };
+            let view = shown(&context, &held);
+            book.entries.insert(id.clone(), held);
+            drop(slot);
+            changed(&context, &id);
+            Ok(SetCredentialOutput { connection: view })
+        })
+    }
+}
+
+// ----- connections.update ----------------------------------------------------------------------
+
+/// `connections.update`: the settings to change; the others stay. The project and the hosts are
+/// fixed (SEC-054), so there is no parameter for them.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateParams {
+    /// The connection.
+    pub connection: String,
+    /// A new name.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// A new environment tag (SEC-051). An emulator connection stays Local (CON-033).
+    #[serde(default)]
+    pub environment: Option<Tag>,
+    /// Read-only on or off (SEC-050).
+    #[serde(default)]
+    pub read_only: Option<bool>,
+    /// The quota project (CON-023): `none` is for a Google sign-in connection only.
+    #[serde(default)]
+    pub quota_project: Option<QuotaProject>,
+    /// The colour, 1 to 8 (CON-112); 0 removes it.
+    #[serde(default)]
+    pub colour: Option<u8>,
+    /// The notes.
+    #[serde(default)]
+    pub notes: Option<String>,
+    /// The Firestore database opened first.
+    #[serde(default)]
+    pub default_database: Option<String>,
+    /// The request concurrency, 1 to 64 (ARC-044).
+    #[serde(default)]
+    pub request_concurrency: Option<u8>,
+    /// The label of a pasted-token connection's principal (CON-029); empty removes it.
+    #[serde(default)]
+    pub principal_label: Option<String>,
+}
+
+/// What `connections.update` returns: the connection before and after, so that the change can
+/// be undone by restoring the previous settings.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct UpdateOutput {
+    /// The connection now.
+    pub connection: ConnectionView,
+    /// The connection before.
+    pub previous: ConnectionView,
+}
+
+/// The most requests a connection may run at once.
+const MAX_CONCURRENCY: u8 = 64;
+
+/// `record` with the settings of `params`.
+fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<ConnectionRecord, Error> {
+    if let Some(name) = params.name {
+        if name.trim().is_empty() {
+            return Err(invalid());
+        }
+        record.name = name;
+    }
+    if let Some(tag) = params.environment {
+        if record.method == Method::Emulator {
+            if tag != Tag::Local {
+                return Err(wrong_kind());
+            }
+        } else {
+            record.environment = real_project_tag(tag)?.into();
+        }
+    }
+    if let Some(read_only) = params.read_only {
+        record.read_only = read_only;
+    }
+    if let Some(quota) = params.quota_project {
+        record.user_project = match quota {
+            QuotaProject::ConnectionProject => UserProject::ConnectionProject,
+            QuotaProject::Project { project_id } => {
+                ProjectId::parse(&project_id)?;
+                UserProject::Project(project_id)
+            }
+            QuotaProject::None if record.method == Method::GoogleSignIn => UserProject::NoHeader,
+            QuotaProject::None => return Err(invalid()),
+        };
+    }
+    if let Some(colour) = params.colour {
+        record.colour = match colour {
+            0 => None,
+            1..=8 => Some(colour),
+            _ => return Err(invalid()),
+        };
+    }
+    if let Some(notes) = params.notes {
+        record.notes = notes;
+    }
+    if let Some(database) = params.default_database {
+        if database.is_empty() {
+            return Err(invalid());
+        }
+        record.default_database = database;
+    }
+    if let Some(concurrency) = params.request_concurrency {
+        if concurrency == 0 || concurrency > MAX_CONCURRENCY {
+            return Err(invalid());
+        }
+        record.request_concurrency = concurrency;
+    }
+    if let Some(label) = params.principal_label {
+        if record.method != Method::PastedToken {
+            return Err(wrong_kind());
+        }
+        record.principal_label = (!label.is_empty()).then_some(label);
+    }
+    Ok(record)
+}
+
+/// `connections.update` (CON-060, CON-112, SEC-050, SEC-051, SEC-054).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Update;
+
+impl Command for Update {
+    type Params = UpdateParams;
+    type Output = UpdateOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.update"),
+        title: key!("Change a connection's settings"),
+        summary: key!("Changes a connection's name, tag, read-only mark and other settings."),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::Inverse,
+        confirm: Confirm::None,
+        // It changes a read-only mark and an environment tag (ARC-039).
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn connection(params: &UpdateParams) -> Option<&str> {
+        Some(&params.connection)
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: UpdateParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<UpdateOutput, Error>> {
+        Box::pin(async move {
+            let id = parse_id(&params.connection)?;
+            let mut slot = open(&context).await?;
+            let held = saved(&mut slot, &id)?;
+            let record = updated(held.record.clone(), params)?;
+            let (store, keeper, book) = slot.connections()?;
+            keeper
+                .save_connections(store, vec![(id.clone(), record.clone())])
+                .await?;
+            // The safety policy reads the new mark from now on (SEC-050).
+            context.local().net().mark(&record);
+            let previous = shown(&context, &held);
+            let now = Held { record, ..held };
+            let view = shown(&context, &now);
+            book.entries.insert(id.clone(), now);
+            drop(slot);
+            changed(&context, &id);
+            Ok(UpdateOutput {
+                connection: view,
+                previous,
+            })
+        })
+    }
+}
+
+// ----- connections.duplicate -------------------------------------------------------------------
+
+/// `connections.duplicate`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DuplicateParams {
+    /// The connection to copy.
+    pub connection: String,
+    /// The copy's name; the original's when not given.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Whether the copy is read-only; the original's setting when not given.
+    #[serde(default)]
+    pub read_only: Option<bool>,
+    /// The copy's tag; the original's when not given.
+    #[serde(default)]
+    pub environment: Option<Tag>,
+}
+
+/// `connections.duplicate` (CON-062): one action, and the copy shares the original's
+/// credential (CON-054). It returns the copy.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Duplicate;
+
+impl Command for Duplicate {
+    type Params = DuplicateParams;
+    type Output = ConnectionView;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.duplicate"),
+        title: key!("Duplicate a connection"),
+        summary: key!("Saves a copy of a connection that shares its credential."),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::Inverse,
+        confirm: Confirm::None,
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn run<'a>(
+        &'a self,
+        params: DuplicateParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<ConnectionView, Error>> {
+        Box::pin(async move {
+            let id = parse_id(&params.connection)?;
+            let from = {
+                let mut slot = open(&context).await?;
+                saved(&mut slot, &id)?
+            };
+            let random = context.local().random()?;
+            let mut record = from.record.clone();
+            record.id = RecordId::new(&*random)?;
+            if let Some(name) = params.name {
+                if name.trim().is_empty() {
+                    return Err(invalid());
+                }
+                record.name = name;
+            }
+            if let Some(read_only) = params.read_only {
+                record.read_only = read_only;
+            }
+            if let Some(tag) = params.environment {
+                record.environment = real_project_tag(tag)?.into();
+            }
+            let holding = attach_shared(&context, &from, &record).await?;
+            let net = context.local().net();
+            let saved_copy = async {
+                let mut slot = open(&context).await?;
+                let (store, keeper, book) = slot.connections()?;
+                record.position = book.next_position();
+                keeper.save(store, &record.id, record.clone(), None).await?;
+                net.mark(&record);
+                let held = Held {
+                    record: record.clone(),
+                    holding,
+                    project_gone: false,
+                };
+                let view = shown(&context, &held);
+                book.entries.insert(record.id.clone(), held);
+                Ok::<_, Error>(view)
+            }
+            .await;
+            match saved_copy {
+                Ok(view) => {
+                    context.local().changed(|changes| {
+                        changes.connections.appeared.insert(view.id.clone());
+                    });
+                    Ok(view)
+                }
+                Err(error) => {
+                    net.detach(&record.id);
+                    Err(error)
+                }
+            }
+        })
+    }
+}
+
+// ----- connections.arrange ---------------------------------------------------------------------
+
+/// One connection's place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// The connection.
+    pub connection: String,
+    /// Its group, one level deep; `None` for none (CON-061).
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+/// `connections.arrange`: every saved connection, once each, in the new order.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArrangeParams {
+    /// The order, with each connection's group.
+    pub order: Vec<Placement>,
+}
+
+/// What `connections.arrange` returns: the order before, to restore it (CON-061).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ArrangeOutput {
+    /// The order before, with each connection's group.
+    pub previous: Vec<Placement>,
+}
+
+/// `connections.arrange` (CON-061): the user's order and groups, saved in one batch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Arrange;
+
+impl Command for Arrange {
+    type Params = ArrangeParams;
+    type Output = ArrangeOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.arrange"),
+        title: key!("Arrange connections"),
+        summary: key!("Sets the order of the connections and the group of each."),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::Inverse,
+        confirm: Confirm::None,
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn run<'a>(
+        &'a self,
+        params: ArrangeParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<ArrangeOutput, Error>> {
+        Box::pin(async move {
+            let mut slot = open(&context).await?;
+            let (store, keeper, book) = slot.connections()?;
+            let mut previous: Vec<&Held> = book.entries.values().collect();
+            previous.sort_by(|a, b| {
+                (a.record.position, &a.record.name, &a.record.id).cmp(&(
+                    b.record.position,
+                    &b.record.name,
+                    &b.record.id,
+                ))
+            });
+            let previous: Vec<Placement> = previous
+                .into_iter()
+                .map(|held| Placement {
+                    connection: held.record.id.as_str().to_owned(),
+                    group: held.record.group.clone(),
+                })
+                .collect();
+            let mut changes = Vec::new();
+            let mut seen = std::collections::BTreeSet::new();
+            for (position, placement) in params.order.iter().enumerate() {
+                let id = parse_id(&placement.connection)?;
+                let Some(held) = book.get(&id) else {
+                    return Err(Error::new(Category::InvalidInput, ARRANGEMENT_INCOMPLETE));
+                };
+                if !seen.insert(id.clone()) {
+                    return Err(Error::new(Category::InvalidInput, ARRANGEMENT_INCOMPLETE));
+                }
+                if placement
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| group.trim().is_empty())
+                {
+                    return Err(invalid());
+                }
+                let mut record = held.record.clone();
+                record.position = u32::try_from(position).map_err(|_| invalid())?;
+                record.group.clone_from(&placement.group);
+                if record != held.record {
+                    changes.push((id, record));
+                }
+            }
+            if seen.len() != book.entries.len() {
+                return Err(Error::new(Category::InvalidInput, ARRANGEMENT_INCOMPLETE));
+            }
+            keeper.save_connections(store, changes.clone()).await?;
+            for (id, record) in changes {
+                if let Some(held) = book.entries.get_mut(&id) {
+                    held.record = record;
+                }
+                context.local().changed(|changes| {
+                    changes.connections.changed.insert(id.as_str().to_owned());
+                });
+            }
+            Ok(ArrangeOutput { previous })
+        })
+    }
+}

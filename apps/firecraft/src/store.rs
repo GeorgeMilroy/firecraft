@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
-use firecraft_engine::{Fencing, StorePorts, StoreSource};
+use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
 use firecraft_model::Error;
-use firecraft_platform_native::{OsRandom, StoreSetup};
-use firecraft_ports::{BoxFuture, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger};
+use firecraft_platform_native::{DesktopSigner, NativeHttpClient, OsRandom, StoreSetup};
+use firecraft_ports::{
+    BoxFuture, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger,
+};
 
 /// The desktop store as the engine opens it.
 struct DesktopStore {
@@ -39,5 +41,22 @@ pub fn ports(logger: Logger) -> StorePorts {
         }),
         random: Arc::new(OsRandom),
         fencing: Fencing::Exclusive,
+        // The desktop has a vault: credentials are sealed in the store (SEC-001).
+        credentials: CredentialHome::Vault,
     }
+}
+
+/// The ports a connection's requests need: the HTTP adapter under the fixed egress policy,
+/// logging each exchange (SEC-042), and the signer of service account keys (CON-012). `None`
+/// when the HTTP adapter cannot be set up, which leaves the saved connections listed and every
+/// request refused.
+pub fn network(logger: &Logger) -> Option<NetworkPorts> {
+    let http = NativeHttpClient::new(EgressPolicy::fixed())
+        .ok()?
+        .with_logger(logger.clone());
+    Some(NetworkPorts {
+        http: Arc::new(http),
+        signer: Arc::new(DesktopSigner::new()),
+        policy: EgressPolicy::fixed(),
+    })
 }

@@ -13,7 +13,12 @@
 //! unpacking program that reads the local headers one after another finds the same files as one
 //! that reads the directory. Encryption, data descriptors, extra fields and comments, which this
 //! writer never writes, are refused, and so is a name that would leave the folder it is unpacked
-//! into; every entry's CRC-32 and size are checked against its unpacked bytes.
+//! into; every entry's CRC-32 and size are checked against its unpacked bytes. Names that would
+//! land on one path where case is ignored, or that end in `.` or a space, are refused by both.
+//! Last, the files read are written again, and the archive must be, byte for byte, what the
+//! writer makes of them: the reader accepts exactly the writer's output, so no field it does not
+//! compare one by one (attributes, versions, time stamps, bytes after a deflated stream) can
+//! carry anything.
 
 use std::collections::BTreeMap;
 
@@ -73,19 +78,53 @@ fn is_program(name: &str) -> bool {
 }
 
 /// A name the reader and every unpacking program agree on: relative, with `/`, no empty, `.` or
-/// `..` component.
+/// `..` component, and no component that ends in `.` or a space, which Windows drops when it
+/// creates the file, so that two names could land on one file.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('\\')
         && !name.contains(':')
         && !name.starts_with('/')
-        && name
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.ends_with('.')
+                && !part.ends_with(' ')
+        })
+}
+
+/// Refuses names that land on one path where the file system ignores case (Windows and macOS by
+/// default), and a file that is also a folder of another entry: unpacked there, one would
+/// replace or hide the other.
+pub fn distinct_names<'a>(names: impl IntoIterator<Item = &'a String>) -> Result<(), String> {
+    // Every path an entry needs, the folders above it and itself, by its case-folded form.
+    let mut paths: BTreeMap<String, (String, bool)> = BTreeMap::new();
+    for name in names {
+        let parts: Vec<&str> = name.split('/').collect();
+        for end in 1..=parts.len() {
+            let path = parts.get(..end).unwrap_or_default().join("/");
+            let is_file = end == parts.len();
+            match paths.get(&path.to_lowercase()) {
+                Some((seen, seen_file)) if *seen != path || (*seen_file || is_file) => {
+                    return Err(format!(
+                        "`{seen}` and `{path}` would be one path where the file system ignores \
+                         case, or a file and a folder at once"
+                    ));
+                }
+                Some(_) => {}
+                None => {
+                    paths.insert(path.to_lowercase(), (path, is_file));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The archive of `entries`.
 pub fn write(entries: &Entries) -> Result<Vec<u8>, String> {
+    distinct_names(entries.keys())?;
     let mut out = Vec::new();
     let mut central = Vec::new();
     for (name, bytes) in entries {
@@ -362,6 +401,17 @@ pub fn read(bytes: &[u8]) -> Result<Entries, String> {
             "the central directory holds more than its entries",
         ));
     }
+    distinct_names(entries.keys())?;
+    // The writer gives one archive for one set of files, so the reader accepts exactly that
+    // archive: whatever the checks above do not compare (the attributes, such as a symbolic link
+    // in the mode, the versions, the time stamps, or bytes hidden after a deflated stream inside
+    // its packed size) differs from it.
+    if write(&entries)? != bytes {
+        return Err(String::from(
+            "the archive is not the one this program writes for the files it holds: a field the \
+             writer sets (attributes, versions, time stamps) or the compressed data differs",
+        ));
+    }
     Ok(entries)
 }
 
@@ -589,10 +639,82 @@ mod tests {
         damaged[at] = b'N';
         assert!(read(&damaged).unwrap_err().contains("CRC-32"));
         assert!(read(b"not a zip archive at all, not at all").is_err());
-        for name in ["../x", "/x", "a//b", "a/./b", "C:x", "a\\b", ""] {
+        for name in [
+            "../x", "/x", "a//b", "a/./b", "C:x", "a\\b", "", "a/b.", "a/b ", "a./b", "a /b",
+        ] {
             assert!(!valid_name(name), "{name}");
             assert!(write(&Entries::from([(name.to_owned(), Vec::new())])).is_err());
         }
         assert!(valid_name("FireCraft-0.0.1-web/site/index.html"));
+    }
+
+    /// `archive` with the four bytes at each of `places` set to `value`.
+    fn with32(archive: &[u8], places: &[usize], value: usize) -> Vec<u8> {
+        let mut out = archive.to_vec();
+        for at in places {
+            put32(&mut out, *at, value);
+        }
+        out
+    }
+
+    #[test]
+    fn the_reader_accepts_exactly_what_the_writer_makes() {
+        covers!("REL-010");
+        let archive = write(&entries()).unwrap();
+        let (locals, records, directory) = layout(&archive);
+        // An entry marked as a Unix symbolic link: the mode in its external attributes.
+        let link = with32(&archive, &[records[1] + 38], 0o120_777 << 16);
+        let problem = read(&link).unwrap_err();
+        assert!(
+            problem.contains("not the one this program writes"),
+            "{problem}"
+        );
+        // Another time stamp, internal attribute or version, each in the directory alone.
+        for (at, bytes) in [
+            (records[0] + 12, [0x21_u8, 0x00]),
+            (records[0] + 36, [1, 0]),
+            (records[0] + 4, [20, 0]),
+        ] {
+            let mut changed = archive.clone();
+            changed[at..at + 2].copy_from_slice(&bytes);
+            assert_ne!(changed, archive);
+            assert!(read(&changed).is_err(), "at {at}");
+        }
+        // A deflated stream followed, inside its packed size, by bytes nobody reads: the
+        // program is the last entry, so its data ends where the directory starts.
+        let hidden = b"hidden";
+        let mut padded = with_inserted(&archive, directory, hidden);
+        let packed =
+            u32::from_le_bytes(archive[locals[2] + 18..locals[2] + 22].try_into().unwrap());
+        let packed = usize::try_from(packed).unwrap() + hidden.len();
+        let (_, moved_records, _) = layout(&padded);
+        put32(&mut padded, locals[2] + 18, packed);
+        put32(&mut padded, moved_records[2] + 20, packed);
+        let problem = read(&padded).unwrap_err();
+        assert!(
+            problem.contains("not the one this program writes"),
+            "{problem}"
+        );
+        // Two entries whose names differ only in case: written as two names, then one renamed
+        // in its local header and its directory entry alike.
+        let pair = Entries::from([
+            (String::from("FireCraft/Notice"), b"one".to_vec()),
+            (String::from("FireCraft/xotice"), b"two".to_vec()),
+        ]);
+        let mut cased = write(&pair).unwrap();
+        let (cased_locals, cased_records, _) = layout(&cased);
+        cased[cased_locals[1] + 30 + 10] = b'n';
+        cased[cased_records[1] + 46 + 10] = b'n';
+        let problem = read(&cased).unwrap_err();
+        assert!(problem.contains("ignores case"), "{problem}");
+        // The writer refuses such names too, and a file that is also a folder.
+        for names in [["a/README", "a/readme"], ["A/x", "a/y"], ["a", "a/b"]] {
+            let entries: Entries = names
+                .iter()
+                .map(|name| ((*name).to_owned(), Vec::new()))
+                .collect();
+            let problem = write(&entries).unwrap_err();
+            assert!(problem.contains("ignores case"), "{names:?}: {problem}");
+        }
     }
 }

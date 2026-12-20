@@ -61,8 +61,23 @@ All notable changes to FireCraft are recorded here. The format follows
   reason and the stage that ends it: the desktop self-test on Linux until Linux is a desktop
   platform.
 
+### Changed
+
+- The Settings search also matches the names of a setting's choices, whatever the case. Where
+  the system's reduced-motion setting cannot be read, as in the desktop app, Settings says that
+  following the system means full motion.
+- About draws only the visible rows of its library list, names the file that holds the full
+  license texts, and puts every platform limit into words.
+
 ### Fixed
 
+- The minimum window size is 360 layout points at every interface scale; above 100% it was
+  scaled twice.
+- Closing a drawer or a page returns the focus to what opened it, a layout change that hides
+  the focused region moves the focus to that region's toggle, and nothing under a page that
+  covers the workspace can be reached or read.
+- About reads the version again when it is opened again after a failure, and the app menu
+  leaves no focus ring after it was used with the pointer.
 - The log file starts a new line after a line that a crash or a full disk left incomplete, so
   every entry stays one whole line. The log is used even when its file can be appended to but
   not read, and the line break it adds counts towards the file's size limit.

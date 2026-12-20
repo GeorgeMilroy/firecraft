@@ -95,6 +95,8 @@ impl Command for Count {
         runs_as: RunsAs::Job,
         undo: Undo::None,
         confirm: Confirm::None,
+        interactive_only: false,
+        store: crate::StoreNeed::None,
     };
 
     fn run<'a>(
@@ -134,6 +136,8 @@ impl Command for Fail {
         runs_as: RunsAs::Call,
         undo: Undo::Inverse,
         confirm: Confirm::None,
+        interactive_only: false,
+        store: crate::StoreNeed::None,
     };
 
     fn run<'a>(&'a self, (): (), _context: Context) -> BoxFuture<'a, Result<(), Error>> {
@@ -166,6 +170,8 @@ impl Command for Slow {
         runs_as: RunsAs::Call,
         undo: Undo::None,
         confirm: Confirm::None,
+        interactive_only: false,
+        store: crate::StoreNeed::None,
     };
 
     fn run<'a>(&'a self, (): (), context: Context) -> BoxFuture<'a, Result<usize, Error>> {
@@ -282,9 +288,18 @@ fn the_registry_lists_specs_in_order_with_schemas() {
         ids,
         [
             "app.info",
+            "data.clear",
+            "data.erase_all",
+            "data.summary",
+            "settings.export",
+            "settings.get",
+            "settings.import",
+            "settings.reset",
+            "settings.set",
             "test.numbers.count",
             "test.things.fail",
-            "test.things.slow"
+            "test.things.slow",
+            "testkit.probes.write"
         ]
     );
     let spec = h.engine.registry().spec("test.numbers.count").unwrap();
@@ -297,6 +312,8 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["runs_as"], "job");
     assert_eq!(json["undo"], "none");
     assert_eq!(json["confirm"], "none");
+    assert_eq!(json["interactive_only"], false);
+    assert_eq!(json["store"], "none");
     assert_eq!(json["params"]["type"], "object");
     assert_eq!(json["params"]["properties"]["to"]["type"], "integer");
     // The schema states the range of a `u32`, as the deserializer enforces it.
@@ -306,7 +323,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 4);
+    assert_eq!(h.engine.registry().len(), 13);
     assert!(!h.engine.registry().is_empty());
 }
 

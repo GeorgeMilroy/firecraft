@@ -10,7 +10,9 @@ use schemars::{JsonSchema, SchemaGenerator};
 use serde_json::Value;
 
 use crate::command::{Command, Context};
+use crate::dispatch::{self, Options};
 use crate::params;
+use crate::safety::Marks;
 use crate::spec::{CommandMeta, CommandSpec};
 
 /// A registered command with its types erased, so that commands of different types share one
@@ -20,12 +22,15 @@ pub(crate) trait Registered: MaybeSend + MaybeSync {
 
     fn meta(&self) -> &CommandMeta;
 
-    /// Checks `params` and returns the command's work, which produces its result as JSON. The
-    /// parameters are checked here, before anything is spawned, so that a refusal costs nothing.
+    /// Checks `params`, admits the invocation (the caller, the safety policy) and returns the
+    /// command's work, which produces its result as JSON. All of it happens here, before
+    /// anything is spawned, so that a refusal costs nothing and sends nothing.
     fn start_json(
         &self,
         params: &Value,
         context: Context,
+        options: Options,
+        marks: &Marks,
     ) -> Result<BoxFuture<'static, Result<Value, Error>>, Error>;
 
     /// The concrete entry, for typed calls.
@@ -50,11 +55,13 @@ impl<C: Command> Registered for Entry<C> {
         &self,
         params: &Value,
         context: Context,
+        options: Options,
+        marks: &Marks,
     ) -> Result<BoxFuture<'static, Result<Value, Error>>, Error> {
         let params: C::Params = params::from_value(params)?;
-        let command = Arc::clone(&self.command);
+        let work = dispatch::admit(Arc::clone(&self.command), params, context, options, marks)?;
         Ok(Box::pin(async move {
-            let output = command.run(params, context).await?;
+            let output = work.await?;
             serde_json::to_value(output).map_err(|_| {
                 Error::new(
                     Category::Internal,

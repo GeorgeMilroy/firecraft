@@ -46,6 +46,8 @@ pub mod process;
 #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
 mod routing;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod store_setup;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod system;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod vault;
@@ -80,6 +82,8 @@ pub use opener::NativeOpener;
 pub use paths::store_directory_for;
 #[cfg(not(target_arch = "wasm32"))]
 pub use process::NativeProcess;
+#[cfg(not(target_arch = "wasm32"))]
+pub use store_setup::StoreSetup;
 #[cfg(not(target_arch = "wasm32"))]
 pub use system::{OsRandom, SystemClock, TokioSpawner};
 #[cfg(not(target_arch = "wasm32"))]

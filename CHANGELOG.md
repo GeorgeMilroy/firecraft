@@ -172,6 +172,18 @@ All notable changes to FireCraft are recorded here. The format follows
   picker and a download. A chosen file is read in pieces and never kept open or read again
   afterwards; a file being saved appears, or replaces the old one, only once it is complete, and
   nothing is left behind when saving stops part-way.
+- Settings and the data on this device from the command line: `settings.get`, `settings.set`,
+  `settings.reset`, `settings.export` and `settings.import`, and `data.summary`, `data.clear` and
+  `data.erase_all`. Settings this version does not know are kept. A settings file is checked for
+  its kind, version, size and depth before anything in it is used. Clearing a family of data or
+  erasing everything runs only when `--confirm` repeats the word the command asks for; erasing
+  removes the device's key first, so an erasure that is cut short leaves nothing readable.
+  Deleting a Google sign-in says that it was not revoked at Google and where to revoke it.
+- The engine opens the store and reports one outcome: opened, created, read-only, held by
+  another copy, key unreadable, or refused as newer or damaged; while it is not open, every
+  command that needs it fails with one error. Commands that change a setting or the data run
+  only for the user, and every command that writes passes one safety gate before it runs, whose
+  first rule refuses writes to a read-only connection.
 
 ### Security
 

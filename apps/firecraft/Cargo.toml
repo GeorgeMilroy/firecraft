@@ -25,6 +25,12 @@ firecraft-ui.workspace = true
 # thread (`rt-multi-thread`), so that no command ever runs on the interface thread (ARC-040).
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 
+[features]
+# Test-only (ARC-091): the store and its device key in the folder that FIRECRAFT_TEST_DATA_DIR
+# names, never in the user's data folder or the system keychain (LOC-017). Only test builds turn
+# it on (`--all-features`); no release build does, which `cargo xtask layers` proves.
+testkit = ["firecraft-platform-native/testkit"]
+
 [dev-dependencies]
 firecraft-testkit.workspace = true
 

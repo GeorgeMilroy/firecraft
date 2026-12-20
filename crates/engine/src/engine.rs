@@ -8,8 +8,11 @@ use firecraft_ports::{BoxFuture, MaybeSend, shared};
 use serde_json::Value;
 
 use crate::command::{Command, Context, Ports};
+use crate::dispatch::{self, Options};
 use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
+use crate::local::{Changes, Local, StorePorts, StoreState};
 use crate::registry::{Entry, Registry};
+use crate::safety::{Caller, ConnectionMarks, Marks};
 use crate::spec::CommandMeta;
 
 /// The code of the error for a command ID that is not registered.
@@ -25,6 +28,8 @@ struct Inner {
     registry: Registry,
     ports: Ports,
     notify: Option<Arc<dyn Notify>>,
+    local: Arc<Local>,
+    marks: Marks,
 }
 
 impl Engine {
@@ -32,15 +37,62 @@ impl Engine {
     /// called when an invocation has events to read after having none, and when it ends, so that
     /// the interface repaints on demand and never while idle (ARC-043); see [`Notify`] for when
     /// it runs and what it may do.
+    ///
+    /// The engine has no local store: every command that needs one fails with
+    /// [`STORE_UNAVAILABLE`](crate::STORE_UNAVAILABLE). [`Engine::with_store`] gives it one.
     #[must_use]
     pub fn new(registry: Registry, ports: Ports, notify: Option<Arc<dyn Notify>>) -> Self {
+        Self::with_store(registry, ports, None, notify)
+    }
+
+    /// An engine as [`Engine::new`] makes it, with the ports of the local store when `store`
+    /// gives them. Nothing is opened here: the store is opened by [`Engine::open_store`] or by
+    /// the first command that needs it (LOC-017).
+    #[must_use]
+    pub fn with_store(
+        registry: Registry,
+        ports: Ports,
+        store: Option<StorePorts>,
+        notify: Option<Arc<dyn Notify>>,
+    ) -> Self {
+        let local = shared(Local::new(store, notify.clone()));
         Self {
             inner: shared(Inner {
                 registry,
                 ports,
                 notify,
+                local,
+                marks: Marks::default(),
             }),
         }
+    }
+
+    /// The state of the local store, as the interface shows it.
+    #[must_use]
+    pub fn store_state(&self) -> StoreState {
+        self.inner.local.state()
+    }
+
+    /// Opens the local store, or tries again after it could not be opened (LOC-016: the user
+    /// may retry). An open store is left as it is. The desktop app runs this on a task when its
+    /// window starts; the CLI never does, so that only a command that needs the store opens it.
+    /// The interface is told when the state changes ([`Engine::take_changes`]).
+    pub fn open_store(&self) -> BoxFuture<'static, StoreState> {
+        let local = Arc::clone(&self.inner.local);
+        Box::pin(async move { local.open().await })
+    }
+
+    /// What changed since the last call: settings, the store's state, cleared families, an
+    /// erasure. The engine's [`Notify`] is called when something is recorded here.
+    #[must_use]
+    pub fn take_changes(&self) -> Changes {
+        self.inner.local.take_changes()
+    }
+
+    /// Records what the safety policy knows of the connection `id`, or forgets it with `None`.
+    /// The connection commands keep this current; tests set it directly.
+    pub fn set_connection_marks(&self, id: &str, marks: Option<ConnectionMarks>) {
+        self.inner.marks.set(id, marks);
     }
 
     /// The registered commands.
@@ -60,8 +112,23 @@ impl Engine {
     /// The engine's [`Notify`] may run before this returns: a refusal queues its event, and
     /// notifies, on the caller's thread inside this call. The events of a running command notify
     /// from the spawner's thread. See [`Notify`] for what the callback may do.
+    ///
+    /// The caller is the interface; [`Engine::invoke_with`] names another, and gives a
+    /// confirmation.
     #[must_use]
     pub fn invoke(&self, id: &str, params: &Value) -> Invocation<Value> {
+        self.invoke_with(id, params, Options::by(Caller::Interface))
+    }
+
+    /// Invokes the command `id` as [`Engine::invoke`] does, for the caller and with the
+    /// confirmation of `options`. Besides the refusals of `invoke`, the handle's only event is
+    /// [`Event::Failed`] when the command is interactive-only and the caller is not interactive
+    /// (`command.interactive_only`, ARC-039), or when the safety policy refuses it (ARC-033);
+    /// a command whose confirmation was not given exactly fails with
+    /// [`CONFIRMATION_REQUIRED`](crate::CONFIRMATION_REQUIRED) after `Started`, before its body
+    /// runs.
+    #[must_use]
+    pub fn invoke_with(&self, id: &str, params: &Value, options: Options) -> Invocation<Value> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let Some(entry) = self.inner.registry.get(id) else {
             self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
@@ -69,7 +136,7 @@ impl Engine {
         };
         let meta = *entry.meta();
         let context = self.context(&channel);
-        match entry.start_json(params, context) {
+        match entry.start_json(params, context, options, &self.inner.marks) {
             Ok(work) => self.spawn(&channel, work, &meta),
             Err(error) => self.refuse(&channel, Some(&meta), error),
         }
@@ -81,6 +148,17 @@ impl Engine {
     /// [`Notify`] before it returns.
     #[must_use]
     pub fn call<C: Command>(&self, params: C::Params) -> Invocation<C::Output> {
+        self.call_with::<C>(params, Options::by(Caller::Interface))
+    }
+
+    /// Invokes the command `C` as [`Engine::call`] does, for the caller and with the
+    /// confirmation of `options`, refusing as [`Engine::invoke_with`] does.
+    #[must_use]
+    pub fn call_with<C: Command>(
+        &self,
+        params: C::Params,
+        options: Options,
+    ) -> Invocation<C::Output> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let command = self
             .inner
@@ -93,15 +171,20 @@ impl Engine {
             return Invocation::new(channel);
         };
         let context = self.context(&channel);
-        let work: BoxFuture<'static, Result<C::Output, Error>> =
-            Box::pin(async move { command.run(params, context).await });
-        self.spawn(&channel, work, &C::META);
+        match dispatch::admit(command, params, context, options, &self.inner.marks) {
+            Ok(work) => self.spawn(&channel, work, &C::META),
+            Err(error) => self.refuse(&channel, Some(&C::META), error),
+        }
         Invocation::new(channel)
     }
 
     fn context<T: MaybeSend + 'static>(&self, channel: &Arc<Channel<T>>) -> Context {
         let events: Arc<dyn Emitter> = channel.clone();
-        Context::new(self.inner.ports.clone(), events)
+        Context::new(
+            self.inner.ports.clone(),
+            events,
+            Arc::clone(&self.inner.local),
+        )
     }
 
     fn spawn<T: MaybeSend + 'static>(

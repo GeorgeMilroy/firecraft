@@ -29,12 +29,25 @@ tokio = { workspace = true, features = ["rt", "signal", "net"] }
 # it, the variable FIRECRAFT_CLI_CRASH_TEST makes the CLI panic. Off by default; only the test
 # build turns it on (`--all-features`), and no release build does (ARC-091).
 crash-test = []
+# Test-only (ARC-091): the store and its device key in the folder that FIRECRAFT_TEST_DATA_DIR
+# names, never in the user's data folder or the system keychain (LOC-017), and the test-only
+# write command of QA-057. Only the test build turns it on (`--all-features`); no release build
+# does, which `cargo xtask layers` proves.
+testkit = ["firecraft-engine/testkit", "firecraft-platform-native/testkit"]
 
 [dev-dependencies]
-# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
-firecraft-testkit = { workspace = true, features = ["property"] }
+# `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`);
+# `kv`: its `block_on`, with which the store tests put records the CLI cannot write yet.
+firecraft-testkit = { workspace = true, features = ["property", "kv"] }
+# The store, opened by the store tests in the test's own folder to seed and inspect it.
+firecraft-store.workspace = true
 # The generated pseudo-language, to show that the CLI's words go through the translation layer.
 firecraft-i18n = { workspace = true, features = ["pseudo"] }
+
+# The end-to-end tests of the store run only on a build whose store is the test's own folder.
+[[test]]
+name = "data"
+required-features = ["testkit"]
 
 [lints]
 workspace = true

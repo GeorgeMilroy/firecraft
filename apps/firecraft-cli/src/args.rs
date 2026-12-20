@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! firecraft-cli commands list [--json]
-//! firecraft-cli run <command id> [--params <json> | --params-file <path or ->]
+//! firecraft-cli run <command id> [--params <json> | --params-file <path or ->] [--confirm <text>]
 //! firecraft-cli --version
 //! ```
 //!
@@ -35,6 +35,9 @@ pub enum Request {
         id: String,
         /// Where its parameters come from.
         params: ParamsSource,
+        /// The confirmation a command that deletes saved data requires (SEC-124): the name of
+        /// the record family for `data.clear`, the word `erase` for `data.erase_all`.
+        confirm: Option<String>,
     },
     /// Print the version facts of `app.info`.
     Version,
@@ -101,7 +104,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, NotARe
             } else {
                 ParamsSource::Empty
             };
-            Ok(Request::Run { id, params })
+            let confirm = run.get_one::<String>("confirm").cloned();
+            Ok(Request::Run {
+                id,
+                params,
+                confirm,
+            })
         }
         _ => Err(NotARequest::Invalid(missing_what_to_do())),
     }
@@ -250,7 +258,8 @@ fn command() -> Command {
         .subcommand(
             Command::new("run")
                 .override_usage(tr!(
-                    "firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>]"
+                    "firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>] \
+                     [--confirm <TEXT>]"
                 ))
                 .about(tr!("Run a command and print its result as JSON"))
                 .help_template(tr!(
@@ -281,7 +290,16 @@ fn command() -> Command {
                             "A file holding the parameters as JSON; - reads standard input"
                         )),
                 )
-                .group(ArgGroup::new("parameters").args(["params", "params-file"])),
+                .group(ArgGroup::new("parameters").args(["params", "params-file"]))
+                .arg(
+                    Arg::new("confirm")
+                        .long("confirm")
+                        .value_name(tr!("TEXT"))
+                        .help(tr!(
+                            "Confirms a command that deletes saved data: the name of the kind \
+                             of data for data.clear, the word erase for data.erase_all"
+                        )),
+                ),
         )
 }
 
@@ -321,28 +339,40 @@ mod tests {
             parse(args(&["run", "app.info"])).unwrap(),
             Request::Run {
                 id: String::from("app.info"),
-                params: ParamsSource::Empty
+                params: ParamsSource::Empty,
+                confirm: None
             }
         );
         assert_eq!(
             parse(args(&["run", "app.info", "--params", "{}"])).unwrap(),
             Request::Run {
                 id: String::from("app.info"),
-                params: ParamsSource::Text(String::from("{}"))
+                params: ParamsSource::Text(String::from("{}")),
+                confirm: None
             }
         );
         assert_eq!(
             parse(args(&["run", "x.y", "--params-file", "p.json"])).unwrap(),
             Request::Run {
                 id: String::from("x.y"),
-                params: ParamsSource::File(PathBuf::from("p.json"))
+                params: ParamsSource::File(PathBuf::from("p.json")),
+                confirm: None
             }
         );
         assert_eq!(
             parse(args(&["run", "x.y", "--params-file", "-"])).unwrap(),
             Request::Run {
                 id: String::from("x.y"),
-                params: ParamsSource::Stdin
+                params: ParamsSource::Stdin,
+                confirm: None
+            }
+        );
+        assert_eq!(
+            parse(args(&["run", "data.erase_all", "--confirm", "erase"])).unwrap(),
+            Request::Run {
+                id: String::from("data.erase_all"),
+                params: ParamsSource::Empty,
+                confirm: Some(String::from("erase"))
             }
         );
         assert_eq!(parse(args(&["--version"])).unwrap(), Request::Version);

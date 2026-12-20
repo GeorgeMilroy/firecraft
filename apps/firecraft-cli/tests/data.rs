@@ -1,0 +1,388 @@
+//! End-to-end tests of the settings and local-data commands through the built CLI binary
+//! (LOC-040, LOC-042, LOC-045, LOC-016, SEC-092, ARC-033, ARC-045, LOC-017).
+//!
+//! These tests run only on a build with the test-only `testkit` feature (see `Cargo.toml`): such
+//! a build keeps the store in the folder that `FIRECRAFT_TEST_DATA_DIR` names and its device key
+//! in a file there, never in the user's data folder or the system keychain. Each test makes its
+//! own temporary folder for that, and points the variables that locate the user's folders at it
+//! as well.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test code; a failed assumption fails the test"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::Arc;
+
+use firecraft_platform_native::store_setup::{FileKeychain, TEST_DATA_VARIABLE, TEST_KEY_FILE};
+use firecraft_platform_native::{
+    DesktopKeyProtector, FileInstanceLock, OsRandom, RedbStore, SystemClock,
+};
+use firecraft_ports::{InstanceLock, KeyRange, KvStore, Logger, RingBufferSink};
+use firecraft_store::{CONNECTIONS, Family, FamilySpec, Fencing, M1_FAMILIES, RecordKey, Store};
+use firecraft_testkit::kv::block_on;
+use firecraft_testkit::{TempDir, covers};
+use serde_json::{Value, json};
+
+/// A data folder of the test's own.
+fn folder() -> TempDir {
+    TempDir::new("firecraft-cli-data").unwrap()
+}
+
+fn cli(home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_firecraft-cli"))
+        .args(args)
+        .env(TEST_DATA_VARIABLE, home)
+        .env("LOCALAPPDATA", home)
+        .env("HOME", home)
+        .env("XDG_STATE_HOME", home)
+        .env("XDG_DATA_HOME", home)
+        .env_remove("FIRECRAFT_CLI_CRASH_TEST")
+        .output()
+        .expect("the CLI runs")
+}
+
+/// Runs `id` with `params`, and `--confirm` when given; the parameters go through a file, as a
+/// settings file's contents would.
+fn run(home: &Path, id: &str, params: &Value, confirm: Option<&str>) -> Output {
+    let file = home.join(format!("params-{id}.json"));
+    std::fs::write(&file, params.to_string()).unwrap();
+    let file = file.to_string_lossy().into_owned();
+    let mut args = vec!["run", id, "--params-file", &file];
+    if let Some(confirm) = confirm {
+        args.extend(["--confirm", confirm]);
+    }
+    let output = cli(home, &args);
+    std::fs::remove_file(&file).unwrap();
+    output
+}
+
+fn ok(output: &Output) -> Value {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn failed(output: &Output) -> Value {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].clone()
+}
+
+fn fact<'a>(error: &'a Value, name: &str) -> Option<&'a Value> {
+    error["facts"]
+        .as_array()?
+        .iter()
+        .find(|fact| fact["name"] == name)
+        .map(|fact| &fact["value"])
+}
+
+fn set(home: &Path, key: &str, value: Value) {
+    ok(&run(
+        home,
+        "settings.set",
+        &json!({"key": key, "value": value}),
+        None,
+    ));
+}
+
+fn get(home: &Path) -> Value {
+    ok(&run(home, "settings.get", &json!({}), None))
+}
+
+/// Every file under `dir`, relative to it.
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push(path.strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn logger() -> Logger {
+    Logger::new(
+        Arc::new(RingBufferSink::default()),
+        Arc::new(SystemClock::new()),
+    )
+}
+
+/// A connection record as JSON: the connection packages own the record type.
+struct AnyConnection;
+
+impl Family for AnyConnection {
+    const SPEC: FamilySpec = CONNECTIONS;
+    type Record = Value;
+}
+
+/// Opens the store of `home` in this process, as the CLI does, to put records that no command
+/// writes yet, or to look at what is stored.
+fn with_store<T>(home: &Path, work: impl AsyncFnOnce(&mut Store, &RedbStore) -> T) -> T {
+    block_on(async {
+        let kv = RedbStore::open(home.join("store"), logger()).await.unwrap();
+        let kv = Arc::new(kv);
+        let keys = DesktopKeyProtector::new(
+            FileKeychain::new(home.join(TEST_KEY_FILE)),
+            Arc::new(OsRandom),
+        );
+        let mut store = Store::open(
+            firecraft_store::Ports {
+                kv: kv.clone(),
+                keys: Arc::new(keys),
+                random: Arc::new(OsRandom),
+            },
+            &M1_FAMILIES,
+            Fencing::Exclusive,
+        )
+        .await
+        .unwrap();
+        let result = work(&mut store, &kv).await;
+        drop(store);
+        kv.close();
+        result
+    })
+}
+
+/// How many entries the store of `home` holds, read without its key.
+fn stored_entries(home: &Path) -> usize {
+    block_on(async {
+        let kv = RedbStore::open(home.join("store"), logger()).await.unwrap();
+        let entries = kv
+            .scan(
+                firecraft_store::layout::RECORDS,
+                KeyRange::all(),
+                usize::MAX,
+            )
+            .await
+            .unwrap()
+            .len();
+        kv.close();
+        entries
+    })
+}
+
+/// What needs no store opens none: the data folder stays empty (LOC-017).
+#[test]
+fn commands_that_need_no_store_open_nothing() {
+    covers!(E: "LOC-017");
+    let home = folder();
+    ok(&cli(home.path(), &["run", "app.info"]));
+    ok(&cli(home.path(), &["commands", "list", "--json"]));
+    assert_eq!(cli(home.path(), &["--version"]).status.code(), Some(0));
+    assert_eq!(cli(home.path(), &["launch"]).status.code(), Some(2));
+    assert_eq!(
+        cli(home.path(), &["run", "settings.get", "--params", "{"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
+    // The first command that needs the store makes it, in the test's folder only.
+    get(home.path());
+    let made = files_under(home.path());
+    assert!(made.contains(&PathBuf::from(TEST_KEY_FILE)), "{made:?}");
+    assert!(
+        made.iter()
+            .all(|file| file == Path::new(TEST_KEY_FILE) || file.starts_with("store"))
+    );
+}
+
+/// Settings exported from one store and imported into an empty one are the same settings
+/// (LOC-040, LOC-045).
+#[test]
+fn settings_exported_and_imported_into_an_empty_store_are_the_same() {
+    covers!(E: "LOC-040", "LOC-045");
+    let first = folder();
+    set(first.path(), "appearance.theme", json!("dark"));
+    set(first.path(), "behavior.emulator_hub_port", json!(9400));
+    let exported = ok(&run(first.path(), "settings.export", &json!({}), None));
+    let contents = exported["contents"].as_str().unwrap();
+    let file: Value = serde_json::from_str(contents).unwrap();
+    assert_eq!(file["firecraft"], "settings");
+    assert_eq!(file["formatVersion"], 1);
+
+    let second = folder();
+    let preview = ok(&run(
+        second.path(),
+        "settings.import",
+        &json!({"contents": contents, "sections": ["settings"]}),
+        None,
+    ));
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(get(second.path())["settings"][0]["value"], "system");
+    ok(&run(
+        second.path(),
+        "settings.import",
+        &json!({"contents": contents, "sections": ["settings"], "apply": true}),
+        None,
+    ));
+    assert_eq!(get(second.path()), get(first.path()));
+
+    // A newer file is refused with its version and changes nothing.
+    let newer = failed(&run(
+        second.path(),
+        "settings.import",
+        &json!({"contents": r#"{"firecraft":"settings","formatVersion":2}"#,
+                "sections": ["settings"], "apply": true}),
+        None,
+    ));
+    assert_eq!(newer["code"], "settings.file.newer");
+    assert_eq!(fact(&newer, "found"), Some(&json!(2)));
+}
+
+/// Clearing one family leaves the others; without the family's name as confirmation nothing is
+/// cleared (LOC-042, SEC-124).
+#[test]
+fn clearing_one_family_leaves_the_others() {
+    covers!(E: "LOC-042");
+    let home = folder();
+    set(home.path(), "appearance.theme", json!("dark"));
+    with_store(home.path(), async |store, _| {
+        store
+            .put::<AnyConnection>(
+                RecordKey::Natural(b"00000000-0000-4000-8000-000000000001".to_vec()),
+                json!({"name": "demo-project"}),
+            )
+            .await
+            .unwrap();
+    });
+    let refused = failed(&run(
+        home.path(),
+        "data.clear",
+        &json!({"family": "connections"}),
+        None,
+    ));
+    assert_eq!(refused["code"], "command.confirmation_required");
+    assert_eq!(fact(&refused, "confirm"), Some(&json!("connections")));
+    let wrong = failed(&run(
+        home.path(),
+        "data.clear",
+        &json!({"family": "connections"}),
+        Some("settings"),
+    ));
+    assert_eq!(wrong["code"], "command.confirmation_required");
+    let summary = ok(&run(home.path(), "data.summary", &json!({}), None));
+    assert_eq!(summary["families"][1]["records"], 1);
+
+    let cleared = ok(&run(
+        home.path(),
+        "data.clear",
+        &json!({"family": "connections"}),
+        Some("connections"),
+    ));
+    assert_eq!(cleared["removed"], 1);
+    let summary = ok(&run(home.path(), "data.summary", &json!({}), None));
+    assert_eq!(summary["families"][1]["records"], 0);
+    assert_eq!(summary["families"][0]["records"], 1);
+    assert_eq!(get(home.path())["settings"][0]["value"], "dark");
+    let left = with_store(home.path(), async |store, _| {
+        store.list::<AnyConnection>().await.unwrap().records.len()
+    });
+    assert_eq!(left, 0);
+}
+
+/// Erasing everything leaves no record and no key, and only with the word `erase` as
+/// confirmation (SEC-092, LOC-042).
+#[test]
+fn erasing_everything_leaves_no_record_and_no_key() {
+    covers!(E: "SEC-092", "LOC-042");
+    let home = folder();
+    set(home.path(), "appearance.theme", json!("dark"));
+    let key = home.path().join(TEST_KEY_FILE);
+    assert!(key.exists());
+    let before = stored_entries(home.path());
+    let refused = failed(&run(home.path(), "data.erase_all", &json!({}), Some("yes")));
+    assert_eq!(refused["code"], "command.confirmation_required");
+    assert_eq!(fact(&refused, "confirm"), Some(&json!("erase")));
+    assert!(key.exists());
+    assert_eq!(stored_entries(home.path()), before);
+
+    let erased = ok(&run(
+        home.path(),
+        "data.erase_all",
+        &json!({}),
+        Some("erase"),
+    ));
+    assert_eq!(erased["removed"], json!(before));
+    assert!(!key.exists(), "the device key is gone");
+    assert_eq!(stored_entries(home.path()), 0, "no record is left");
+    // The next start is a first start.
+    assert_eq!(get(home.path())["settings"][0]["value"], "system");
+}
+
+/// A store whose key is gone is reported with the cause, left untouched, and can be erased
+/// (LOC-016, SEC-092).
+#[test]
+fn a_store_whose_key_is_gone_is_reported_and_erased_on_request() {
+    covers!(E: "LOC-016");
+    let home = folder();
+    set(home.path(), "appearance.theme", json!("dark"));
+    std::fs::remove_file(home.path().join(TEST_KEY_FILE)).unwrap();
+    let before = stored_entries(home.path());
+    let error = failed(&run(home.path(), "settings.get", &json!({}), None));
+    assert_eq!(error["code"], "store.unavailable");
+    assert_eq!(fact(&error, "state"), Some(&json!("key_unreadable")));
+    assert_eq!(fact(&error, "cause"), Some(&json!("store.key.not_found")));
+    assert_eq!(stored_entries(home.path()), before, "nothing was changed");
+    assert!(!home.path().join(TEST_KEY_FILE).exists(), "no key was made");
+    ok(&run(
+        home.path(),
+        "data.erase_all",
+        &json!({}),
+        Some("erase"),
+    ));
+    assert_eq!(get(home.path())["settings"][0]["value"], "system");
+}
+
+/// While another instance holds the store, a command that needs it fails at once and says so
+/// (ARC-045).
+#[test]
+fn a_command_fails_at_once_while_another_instance_holds_the_store() {
+    covers!(E: "ARC-045");
+    let home = folder();
+    get(home.path());
+    let lock = FileInstanceLock::new(home.path().join("store"), logger());
+    let guard = block_on(lock.try_acquire())
+        .unwrap()
+        .expect("the lock is free");
+    let error = failed(&run(home.path(), "settings.get", &json!({}), None));
+    assert_eq!(error["code"], "store.unavailable");
+    assert_eq!(fact(&error, "state"), Some(&json!("held_elsewhere")));
+    drop(guard);
+    get(home.path());
+}
+
+/// The test-only write command is refused by the safety policy before its body runs (ARC-033,
+/// QA-057): the connection it names is not known, so whether it is read-only cannot be told.
+#[test]
+fn the_safety_policy_refuses_the_test_write_command_in_the_binary() {
+    covers!(E: "ARC-033");
+    let home = folder();
+    let error = failed(&run(
+        home.path(),
+        "testkit.probes.write",
+        &json!({"connection": "demo"}),
+        None,
+    ));
+    assert_eq!(error["code"], "safety.unknown_connection");
+    assert_eq!(fact(&error, "rule"), Some(&json!("read_only")));
+    assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
+}

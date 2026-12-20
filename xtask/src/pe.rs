@@ -22,6 +22,9 @@
 /// or earlier, and of no redistributable:
 ///
 /// - `kernel32.dll` and `ntdll.dll`: the base of the Win32 API and the native API under it;
+/// - `advapi32.dll`: the security part of the Win32 API, from which the keychain adapter takes
+///   the Credential Manager (`CredReadW`, `CredWriteW`, `CredDeleteW`, `CredFree`), where the
+///   key of the local store is kept (LOC-017);
 /// - `bcryptprimitives.dll`: the cryptographic primitives of Windows, from which Rust's standard
 ///   library takes random numbers (`ProcessPrng`);
 /// - `api-ms-win-core-synch-l1-2-0.dll`: the API set through which Rust's standard library calls
@@ -42,6 +45,7 @@
 ///
 /// A DLL a new dependency brings in is added here only with the reason it is part of Windows.
 pub const SYSTEM_DLLS: &[&str] = &[
+    "advapi32.dll",
     "api-ms-win-core-synch-l1-2-0.dll",
     "api-ms-win-core-winrt-l1-1-0.dll",
     "bcryptprimitives.dll",

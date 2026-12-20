@@ -1,0 +1,307 @@
+//! Tests of the typed settings and the settings file, without a store.
+
+use std::collections::BTreeMap;
+
+use firecraft_model::Category;
+use firecraft_testkit::covers;
+use serde_json::{Value, json};
+
+use super::{
+    ClockFormat, FILE_INVALID_SECTION, FILE_MANIFEST, FILE_NEWER, FILE_NO_VERSION, FILE_NOT_JSON,
+    FILE_OTHER_KIND, FILE_TOO_DEEP, FILE_TOO_LARGE, INVALID_VALUE, MAX_FILE_BYTES, MAX_FILE_DEPTH,
+    Section, Setting, Settings, TABLE, Theme, UNKNOWN_SETTING, export, plan, read_file,
+    unconfirmed,
+};
+
+fn map(value: Value) -> BTreeMap<String, Value> {
+    match value {
+        Value::Object(members) => members.into_iter().collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+/// Every setting has a stable key, a section and a default, and its value can be read and
+/// set back by that key.
+#[test]
+fn every_setting_is_named_by_a_stable_key_with_a_default() {
+    covers!("LOC-046");
+    let defaults = Settings::default();
+    let mut keys: Vec<&str> = TABLE.iter().map(|setting| setting.key).collect();
+    keys.dedup();
+    assert_eq!(keys.len(), TABLE.len(), "keys are unique");
+    for setting in TABLE {
+        let section = match setting.section {
+            Section::Appearance => "appearance.",
+            Section::Behavior => "behavior.",
+        };
+        assert!(setting.key.starts_with(section), "{}", setting.key);
+        let value = defaults.get(setting.key).unwrap();
+        let mut copy = defaults.clone();
+        copy.set(setting.key, &value).unwrap();
+        assert_eq!(copy, defaults, "{}", setting.key);
+        // No setting of M1 weakens a protection (SEC-065 names none before M2).
+        assert!(setting.weakens.is_none(), "{}", setting.key);
+    }
+    assert_eq!(defaults.get("appearance.theme").unwrap(), json!("system"));
+    assert_eq!(defaults.get("appearance.clock").unwrap(), json!("system"));
+    assert_eq!(
+        defaults.get("behavior.emulator_hub_port").unwrap(),
+        json!(4400)
+    );
+    assert_eq!(
+        defaults.get("behavior.emulator_ui_port").unwrap(),
+        json!(4000)
+    );
+    assert_eq!(
+        defaults.get("behavior.find_emulators_at_start").unwrap(),
+        json!(true)
+    );
+    assert_eq!(
+        defaults.get("appearance.nothing").unwrap_err().code(),
+        UNKNOWN_SETTING
+    );
+}
+
+/// A value that does not fit its setting is refused with the setting named, and nothing
+/// changes.
+#[test]
+fn a_value_that_does_not_fit_is_refused_and_changes_nothing() {
+    covers!("LOC-046");
+    let mut settings = Settings::default();
+    for (key, value) in [
+        ("appearance.theme", json!("purple")),
+        ("appearance.theme", json!(1)),
+        ("appearance.scale_percent", json!(79)),
+        ("appearance.scale_percent", json!(201)),
+        ("appearance.clock", json!("13h")),
+        ("behavior.emulator_hub_port", json!(0)),
+        ("behavior.emulator_hub_port", json!(70_000)),
+        ("behavior.find_emulators_at_start", json!("yes")),
+    ] {
+        let error = settings.set(key, &value).unwrap_err();
+        assert_eq!(error.code(), INVALID_VALUE, "{key} {value}");
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(
+            error.fact("setting").and_then(|fact| fact.as_text()),
+            Some(key)
+        );
+    }
+    assert_eq!(settings, Settings::default());
+    settings.set("appearance.clock", &json!("24h")).unwrap();
+    assert_eq!(settings.clock, ClockFormat::TwentyFourHour);
+    settings
+        .set("appearance.scale_percent", &json!(200))
+        .unwrap();
+    assert_eq!(settings.scale_percent, 200);
+}
+
+/// A setting this build does not know survives a round trip through the stored values, and a
+/// stored value that does not fit leaves the default without losing the others.
+#[test]
+fn unknown_settings_are_kept_and_a_bad_value_does_not_spoil_the_rest() {
+    covers!("LOC-045");
+    let stored = map(json!({
+        "appearance.theme": "dark",
+        "appearance.density": "enormous",
+        "later.feature": {"on": true},
+    }));
+    let settings = Settings::from_values(&stored);
+    assert_eq!(settings.theme, Theme::Dark);
+    assert_eq!(settings.density, super::Density::Comfortable);
+    assert_eq!(settings.unknown(), 1);
+    let again = settings.to_values();
+    assert_eq!(again["later.feature"], json!({"on": true}));
+    assert_eq!(again["appearance.theme"], json!("dark"));
+    assert_eq!(again["appearance.density"], json!("comfortable"));
+}
+
+/// Resetting one section leaves the other, and unknown settings stay (LOC-051).
+#[test]
+fn reset_sets_one_section_or_every_setting_to_its_default() {
+    covers!("LOC-046");
+    let mut settings = Settings::from_values(&map(json!({
+        "appearance.theme": "dark",
+        "behavior.find_emulators_at_start": false,
+        "later.feature": 1,
+    })));
+    settings.reset(Some(Section::Appearance));
+    assert_eq!(settings.theme, Theme::System);
+    assert!(!settings.find_emulators_at_start);
+    settings.reset(None);
+    assert!(settings.find_emulators_at_start);
+    assert_eq!(settings.unknown(), 1);
+}
+
+/// The file has its header and the settings section, and reads back as the same settings.
+#[test]
+fn an_exported_file_has_its_header_and_reads_back_as_the_same_settings() {
+    covers!("LOC-045");
+    let mut settings = Settings::default();
+    settings.set("appearance.theme", &json!("light")).unwrap();
+    settings
+        .set("behavior.emulator_ui_port", &json!(4001))
+        .unwrap();
+    let text = export(&settings);
+    let file: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(file["firecraft"], "settings");
+    assert_eq!(file["formatVersion"], 1);
+    let members: Vec<&String> = file.as_object().unwrap().keys().collect();
+    assert_eq!(members, ["firecraft", "formatVersion", "settings"]);
+    let read = read_file(&text).unwrap();
+    assert!(read.skipped.is_empty());
+    assert_eq!(read.unknown_sections, 0);
+    let after = plan(&Settings::default(), &read.settings.unwrap(), TABLE)
+        .unwrap()
+        .after;
+    assert_eq!(after, settings);
+}
+
+/// Every refusal of SEC-061 and LOC-045, none of which quotes the file.
+#[test]
+fn a_file_that_is_too_large_too_deep_of_another_kind_or_newer_is_refused() {
+    covers!("SEC-061", "LOC-045");
+    let secret = "do-not-quote-me";
+    let deep = format!(
+        r#"{{"firecraft":"settings","formatVersion":1,"x":{}{}}}"#,
+        "[".repeat(MAX_FILE_DEPTH),
+        "]".repeat(MAX_FILE_DEPTH)
+    );
+    let shallow = format!(
+        r#"{{"firecraft":"settings","formatVersion":1,"x":{}{}}}"#,
+        "[".repeat(MAX_FILE_DEPTH - 1),
+        "]".repeat(MAX_FILE_DEPTH - 1)
+    );
+    assert!(read_file(&shallow).is_ok());
+    let large = format!(
+        r#"{{"firecraft":"settings","formatVersion":1,"x":"{}"}}"#,
+        "a".repeat(MAX_FILE_BYTES)
+    );
+    let cases: Vec<(String, firecraft_model::ErrorCode)> = vec![
+        (large, FILE_TOO_LARGE),
+        (deep, FILE_TOO_DEEP),
+        (format!("{{\"{secret}\""), FILE_NOT_JSON),
+        (
+            format!(r#"{{"firecraft":"settings","formatVersion":1,"{secret}":1,"{secret}":2}}"#),
+            FILE_NOT_JSON,
+        ),
+        (format!(r#"["{secret}"]"#), FILE_OTHER_KIND),
+        (
+            format!(r#"{{"firecraft":"{secret}","formatVersion":1}}"#),
+            FILE_OTHER_KIND,
+        ),
+        (r#"{"formatVersion":1}"#.to_owned(), FILE_OTHER_KIND),
+        (r#"{"firecraft":"settings"}"#.to_owned(), FILE_NO_VERSION),
+        (
+            r#"{"firecraft":"settings","formatVersion":"1"}"#.to_owned(),
+            FILE_NO_VERSION,
+        ),
+        (
+            r#"{"firecraft":"settings","formatVersion":0}"#.to_owned(),
+            FILE_NO_VERSION,
+        ),
+        (
+            r#"{"firecraft":"settings","formatVersion":2}"#.to_owned(),
+            FILE_NEWER,
+        ),
+        (
+            r#"{"firecraft":"settings","formatVersion":1,"manifest":{}}"#.to_owned(),
+            FILE_MANIFEST,
+        ),
+        (
+            r#"{"firecraft":"settings","formatVersion":1,"settings":[1]}"#.to_owned(),
+            FILE_INVALID_SECTION,
+        ),
+    ];
+    for (text, code) in cases {
+        let error = read_file(&text).unwrap_err();
+        assert_eq!(
+            error.code(),
+            code,
+            "{}",
+            text.chars().take(80).collect::<String>()
+        );
+        assert!(!error.to_string().contains(secret), "{error}");
+    }
+    let newer = read_file(r#"{"firecraft":"settings","formatVersion":7}"#).unwrap_err();
+    assert_eq!(newer.category(), Category::Unsupported);
+    assert_eq!(
+        newer.fact("found"),
+        Some(firecraft_model::FactValue::Unsigned(7))
+    );
+}
+
+/// Sections of LOC-045 that this build does not read are named as skipped; other members are
+/// counted, never quoted.
+#[test]
+fn sections_this_build_does_not_read_are_named_and_others_counted() {
+    covers!("LOC-045");
+    let read = read_file(
+        r#"{"firecraft":"settings","formatVersion":1,"settings":{},"connections":[],
+            "bookmarks":[],"fromTheFuture":{}}"#,
+    )
+    .unwrap();
+    assert_eq!(read.skipped, ["bookmarks", "connections"]);
+    assert_eq!(read.unknown_sections, 1);
+    assert_eq!(read.settings, Some(BTreeMap::new()));
+}
+
+/// An import lists the settings it changes; a setting that weakens a protection must be
+/// confirmed on its own, and a change in the other direction need not be (SEC-065).
+#[test]
+fn a_weakening_change_is_listed_and_counted_until_confirmed_on_its_own() {
+    covers!("SEC-065");
+    // The table of M1 has no weakening setting; this one stands for those of later stages.
+    let table: Vec<Setting> = TABLE
+        .iter()
+        .map(|setting| Setting {
+            weakens: (setting.key == "behavior.find_emulators_at_start")
+                .then_some((|_from: &Value, to: &Value| to == &json!(true)) as super::Weakens),
+            ..*setting
+        })
+        .collect();
+    let mut current = Settings::default();
+    current
+        .set("behavior.find_emulators_at_start", &json!(false))
+        .unwrap();
+    let incoming = map(json!({
+        "behavior.find_emulators_at_start": true,
+        "appearance.theme": "dark",
+        "appearance.density": "comfortable",
+    }));
+    let planned = plan(&current, &incoming, &table).unwrap();
+    let changed: Vec<(&str, bool)> = planned
+        .changes
+        .iter()
+        .map(|change| (change.key, change.weakens))
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            ("appearance.theme", false),
+            ("behavior.find_emulators_at_start", true)
+        ]
+    );
+    assert_eq!(unconfirmed(&planned.changes, &[]), 1);
+    assert_eq!(
+        unconfirmed(&planned.changes, &["appearance.theme".to_owned()]),
+        1
+    );
+    assert_eq!(
+        unconfirmed(
+            &planned.changes,
+            &["behavior.find_emulators_at_start".to_owned()]
+        ),
+        0
+    );
+    // Back to the safer value: nothing to confirm.
+    let safer = plan(
+        &planned.after,
+        &map(json!({"behavior.find_emulators_at_start": false})),
+        &table,
+    )
+    .unwrap();
+    assert_eq!(unconfirmed(&safer.changes, &[]), 0);
+    // A value that does not fit refuses the whole file.
+    let bad = plan(&current, &map(json!({"appearance.theme": 3})), &table).unwrap_err();
+    assert_eq!(bad.code(), INVALID_VALUE);
+}

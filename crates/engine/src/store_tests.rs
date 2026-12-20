@@ -1,0 +1,928 @@
+//! Tests of the store in the engine, the settings and data commands, the confirmation, the
+//! caller rule and the safety gate, on the fakes of `firecraft-ports` (QA-060).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use firecraft_model::{Category, Confirm, Effect, Error, FactValue, SecretBytes, UtcTime};
+use firecraft_ports::fakes::{
+    FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
+    FakeSpawner, block_on,
+};
+use firecraft_ports::{
+    BoxFuture, CapabilityReport, InstanceGuard, InstanceLock, KeyProtector, KeyUnavailable,
+    KvStore, Logger, PlatformKind,
+};
+use firecraft_store::layout::RECORDS;
+use firecraft_store::records::{
+    CredentialRecord, GoogleSignInRecord, OAuthClientRecord, RecordId, Secret,
+};
+use firecraft_store::{CONNECTIONS, CREDENTIALS, Family, FamilySpec, Fencing, M1_FAMILIES};
+use firecraft_testkit::covers;
+use serde_json::{Value, json};
+
+use crate::commands;
+use crate::{
+    About, BuildInfo, CONFIRMATION_REQUIRED, Caller, Changes, ConnectionMarks, Engine, Event,
+    Options, Ports, STORE_UNAVAILABLE, StoreNeed, StorePorts, StoreSource, StoreState,
+};
+
+/// The store's adapters, counting what was made.
+#[derive(Clone)]
+struct Source {
+    kv: FakeKvStore,
+    keys: FakeKeyProtector,
+    lock: FakeInstanceLock,
+    kv_opened: Arc<AtomicUsize>,
+    keys_made: Arc<AtomicUsize>,
+}
+
+impl StoreSource for Source {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.lock.try_acquire()
+    }
+
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        self.kv_opened.fetch_add(1, Ordering::SeqCst);
+        let kv: Arc<dyn KvStore> = Arc::new(self.kv.clone());
+        Box::pin(async move { Ok(kv) })
+    }
+
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        self.keys_made.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(self.keys.clone()))
+    }
+}
+
+struct Rig {
+    spawner: FakeSpawner,
+    source: Source,
+    engine: Engine,
+    notified: Arc<AtomicUsize>,
+}
+
+fn about() -> About {
+    About {
+        build: BuildInfo {
+            version: "1.2.3",
+            commit: "unknown",
+            date: "unknown",
+        },
+        platform: PlatformKind::Desktop,
+        capabilities: CapabilityReport::new(),
+    }
+}
+
+fn new_source() -> Source {
+    Source {
+        kv: FakeKvStore::new(),
+        keys: FakeKeyProtector::new().deriving(),
+        lock: FakeInstanceLock::new(),
+        kv_opened: Arc::new(AtomicUsize::new(0)),
+        keys_made: Arc::new(AtomicUsize::new(0)),
+    }
+}
+
+/// An engine over `source`, as a new process would make it.
+fn rig_on(source: &Source) -> Rig {
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let ports = Ports {
+        spawner: Arc::new(spawner.clone()),
+        clock: Arc::new(clock.clone()),
+        logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+    };
+    let store = StorePorts {
+        source: Arc::new(source.clone()),
+        random: Arc::new(FakeRandom::with_seed(7)),
+        fencing: Fencing::Exclusive,
+    };
+    let notified = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&notified);
+    let notify: Arc<dyn crate::Notify> = Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+    });
+    Rig {
+        engine: Engine::with_store(
+            commands::registry(about()).unwrap(),
+            ports,
+            Some(store),
+            Some(notify),
+        ),
+        spawner,
+        source: source.clone(),
+        notified,
+    }
+}
+
+fn rig() -> Rig {
+    rig_on(&new_source())
+}
+
+impl Rig {
+    /// Runs the command `id` as the CLI would, with `confirm`, to its end.
+    fn run_as(
+        &self,
+        caller: Caller,
+        id: &str,
+        params: &Value,
+        confirm: Option<&str>,
+    ) -> Result<Value, Error> {
+        let mut options = Options::by(caller);
+        options.confirm = confirm.map(str::to_owned);
+        let mut invocation = self.engine.invoke_with(id, params, options);
+        self.spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the invocation ends")
+    }
+
+    fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {
+        self.run_as(Caller::Cli, id, params, None)
+    }
+
+    fn confirmed(&self, id: &str, params: &Value, confirm: &str) -> Result<Value, Error> {
+        self.run_as(Caller::Cli, id, params, Some(confirm))
+    }
+
+    fn setting(&self, key: &str) -> Value {
+        let shown = self.run("settings.get", &json!({ "key": key })).unwrap();
+        shown["settings"][0]["value"].clone()
+    }
+
+    fn entries(&self) -> usize {
+        self.source.kv.len(RECORDS)
+    }
+}
+
+fn fact(error: &Error, name: &str) -> Option<FactValue> {
+    error.fact(name)
+}
+
+fn text_fact(error: &Error, name: &str) -> Option<&'static str> {
+    error.fact(name).and_then(|value| value.as_text())
+}
+
+/// A connection record, as JSON: the connection packages own the record type.
+struct AnyConnection;
+
+impl Family for AnyConnection {
+    const SPEC: FamilySpec = CONNECTIONS;
+    type Record = Value;
+}
+
+/// A credentials record, as JSON.
+struct AnyCredential;
+
+impl Family for AnyCredential {
+    const SPEC: FamilySpec = CREDENTIALS;
+    type Record = Value;
+}
+
+/// A credentials record that is not a Google sign-in, as the store writes it: an OAuth client
+/// with made-up values.
+fn other_credential() -> Value {
+    serde_json::to_value(CredentialRecord::OAuthClient(OAuthClientRecord {
+        name: String::from("demo"),
+        client_id: String::from("demo-client"),
+        client_secret: Secret::new(SecretBytes::new(b"synthetic".to_vec())),
+    }))
+    .unwrap()
+}
+
+/// A Google sign-in as the store writes it, with made-up values.
+fn google_sign_in() -> Value {
+    serde_json::to_value(CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+        client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
+        sub: String::from("1"),
+        email: String::from("someone@example.com"),
+        scopes: Vec::new(),
+        refresh_token: Secret::new(SecretBytes::new(b"synthetic".to_vec())),
+    }))
+    .unwrap()
+}
+
+/// Stores records of the connections and credentials families in `source`'s store, as an
+/// earlier run of the program would have.
+fn seed(source: &Source, connections: usize, credentials: &[Value]) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(3)),
+    };
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        for index in 0..connections {
+            let key = format!("00000000-0000-4000-8000-{index:012}");
+            store
+                .put::<AnyConnection>(
+                    firecraft_store::RecordKey::Natural(key.into_bytes()),
+                    json!({"name": "demo-project"}),
+                )
+                .await
+                .unwrap();
+        }
+        for (index, record) in credentials.iter().enumerate() {
+            let key = format!("11111111-0000-4000-8000-{index:012}");
+            store
+                .put::<AnyCredential>(
+                    firecraft_store::RecordKey::Natural(key.into_bytes()),
+                    record.clone(),
+                )
+                .await
+                .unwrap();
+        }
+    })
+    .unwrap();
+}
+
+// ----- opening -------------------------------------------------------------------------------
+
+/// `app.info` and the command list open nothing: no data folder, no keychain (LOC-017).
+#[test]
+fn nothing_is_opened_until_a_command_needs_the_store() {
+    covers!("LOC-017");
+    let rig = rig();
+    rig.run("app.info", &json!({})).unwrap();
+    assert_eq!(rig.engine.store_state(), StoreState::Closed);
+    assert_eq!(rig.source.kv_opened.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.source.keys_made.load(Ordering::SeqCst), 0);
+    assert!(!rig.source.lock.is_held());
+    assert_eq!(rig.source.keys.created(), 0);
+
+    rig.run("settings.get", &json!({})).unwrap();
+    assert_eq!(
+        rig.engine.store_state(),
+        StoreState::Ready { created: true }
+    );
+    assert_eq!(rig.source.kv_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(rig.source.keys_made.load(Ordering::SeqCst), 1);
+    assert!(rig.source.lock.is_held());
+    // A second command uses the store as it is.
+    rig.run("data.summary", &json!({})).unwrap();
+    assert_eq!(rig.source.kv_opened.load(Ordering::SeqCst), 1);
+    let again = rig_on(&rig.source);
+    drop(rig);
+    block_on(again.engine.open_store()).unwrap();
+    assert_eq!(
+        again.engine.store_state(),
+        StoreState::Ready { created: false }
+    );
+}
+
+/// A program without a store runs the commands that need none and refuses the others with
+/// one error that names the state.
+#[test]
+fn without_store_ports_the_store_commands_fail_with_one_error() {
+    covers!("LOC-017");
+    let rig = rig();
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(0));
+    let engine = Engine::new(
+        commands::registry(about()).unwrap(),
+        Ports {
+            spawner: Arc::new(spawner.clone()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+        },
+        None,
+    );
+    assert_eq!(engine.store_state(), StoreState::Absent);
+    assert_eq!(block_on(engine.open_store()), Some(StoreState::Absent));
+    for (id, params) in [
+        ("settings.get", json!({})),
+        ("data.summary", json!({})),
+        ("data.erase_all", json!({})),
+    ] {
+        let mut invocation =
+            engine.invoke_with(id, &params, Options::by(Caller::Cli).confirmed("erase"));
+        spawner.run_until_stalled();
+        let error = block_on(invocation.outcome()).unwrap().unwrap_err();
+        assert_eq!(error.code(), STORE_UNAVAILABLE, "{id}");
+        assert_eq!(text_fact(&error, "state"), Some("absent"), "{id}");
+    }
+    let mut info = engine.invoke("app.info", &json!({}));
+    spawner.run_until_stalled();
+    assert!(block_on(info.outcome()).unwrap().is_ok());
+    drop(rig);
+}
+
+/// While another instance holds the store, nothing is opened and the state says so (ARC-045).
+#[test]
+fn a_store_held_by_another_instance_is_not_opened() {
+    covers!("ARC-045");
+    let rig = rig();
+    let other = block_on(rig.source.lock.try_acquire()).unwrap().unwrap();
+    let error = rig.run("settings.get", &json!({})).unwrap_err();
+    assert_eq!(error.code(), STORE_UNAVAILABLE);
+    assert_eq!(text_fact(&error, "state"), Some("held_elsewhere"));
+    assert_eq!(rig.engine.store_state(), StoreState::HeldElsewhere);
+    assert_eq!(rig.source.kv_opened.load(Ordering::SeqCst), 0);
+    assert_eq!(rig.source.keys_made.load(Ordering::SeqCst), 0);
+    // Erasing is refused too: it would remove what the other instance writes.
+    let erase = rig.confirmed("data.erase_all", &json!({}), "erase");
+    assert_eq!(erase.unwrap_err().code(), STORE_UNAVAILABLE);
+    drop(other);
+    // Once it lets go, trying again opens the store.
+    assert_eq!(
+        block_on(rig.engine.open_store()),
+        Some(StoreState::Ready { created: true })
+    );
+}
+
+/// A store whose key is gone is reported with the cause and left untouched; erasing still runs,
+/// and afterwards a new store is made (LOC-016, SEC-092).
+#[test]
+fn a_store_whose_key_is_gone_is_reported_and_can_still_be_erased() {
+    covers!("LOC-016", "SEC-092");
+    let first = rig();
+    first
+        .run(
+            "settings.set",
+            &json!({"key": "appearance.theme", "value": "dark"}),
+        )
+        .unwrap();
+    let mut source = first.source.clone();
+    drop(first);
+    source.keys = FakeKeyProtector::new().deriving();
+    source.lock = FakeInstanceLock::new();
+    let rig = rig_on(&source);
+    let before = source.kv.entries(RECORDS);
+    let state = block_on(rig.engine.open_store()).unwrap();
+    let StoreState::KeyUnreadable { error } = &state else {
+        panic!("{state:?}");
+    };
+    assert_eq!(error.code(), firecraft_store::errors::KEY_NOT_FOUND);
+    assert_eq!(text_fact(error, "cause"), Some("not_found"));
+    assert_eq!(source.kv.entries(RECORDS), before, "nothing changed");
+    assert_eq!(source.keys.created(), 0, "no key made in its place");
+    let refused = rig.run("settings.get", &json!({})).unwrap_err();
+    assert_eq!(text_fact(&refused, "state"), Some("key_unreadable"));
+    assert_eq!(
+        text_fact(&refused, "cause"),
+        Some(firecraft_store::errors::KEY_NOT_FOUND.as_str())
+    );
+    // Retrying is offered and changes nothing.
+    assert_eq!(block_on(rig.engine.open_store()), Some(state.clone()));
+    assert_eq!(source.kv.entries(RECORDS), before);
+
+    let erased = rig
+        .confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(erased["removed"], json!(before.len()));
+    assert_eq!(rig.entries(), 0);
+    assert_eq!(rig.engine.store_state(), StoreState::Closed);
+    // The first-run state, without a restart.
+    assert_eq!(rig.setting("appearance.theme"), json!("system"));
+    assert_eq!(
+        rig.engine.store_state(),
+        StoreState::Ready { created: true }
+    );
+}
+
+/// A keychain that refuses or does not answer is named by its cause (LOC-016, SEC-122).
+#[test]
+fn a_keychain_that_refuses_is_named_by_its_cause() {
+    covers!("LOC-016");
+    for (cause, name) in [
+        (KeyUnavailable::Denied, "denied"),
+        (KeyUnavailable::Locked, "locked"),
+        (KeyUnavailable::Failed, "failed"),
+        (KeyUnavailable::TimedOut, "timed_out"),
+    ] {
+        let rig = rig();
+        rig.source.keys.set_unavailable(Some(cause));
+        let state = block_on(rig.engine.open_store()).unwrap();
+        let StoreState::KeyUnreadable { error } = &state else {
+            panic!("{state:?}");
+        };
+        assert_eq!(text_fact(error, "cause"), Some(name));
+        assert_eq!(rig.entries(), 0, "nothing was created");
+    }
+}
+
+/// A store that holds records but no format record is refused and left as it is (LOC-023).
+#[test]
+fn a_damaged_store_is_refused_and_left_untouched() {
+    covers!("LOC-023");
+    // A device whose key exists, so that the store itself is what is refused.
+    let mut source = new_source();
+    source.keys = FakeKeyProtector::with_device_key(1).deriving();
+    let rig = rig_on(&source);
+    rig.source
+        .kv
+        .tamper(RECORDS, b"settings/g1/00".to_vec(), vec![1, 2, 3]);
+    let before = rig.source.kv.entries(RECORDS);
+    let state = block_on(rig.engine.open_store()).unwrap();
+    assert!(matches!(state, StoreState::Refused { .. }), "{state:?}");
+    assert_eq!(rig.source.kv.entries(RECORDS), before);
+    let error = rig.run("data.summary", &json!({})).unwrap_err();
+    assert_eq!(text_fact(&error, "state"), Some("refused"));
+}
+
+// ----- settings ------------------------------------------------------------------------------
+
+/// The settings commands read, change and reset settings, which last across runs.
+#[test]
+fn settings_are_read_changed_and_reset_and_last_across_runs() {
+    covers!("LOC-046");
+    let rig = rig();
+    let all = rig.run("settings.get", &json!({})).unwrap();
+    assert_eq!(
+        all["settings"].as_array().unwrap().len(),
+        crate::settings::TABLE.len()
+    );
+    assert_eq!(all["unreadable"], false);
+    let set = rig
+        .run(
+            "settings.set",
+            &json!({"key": "behavior.emulator_hub_port", "value": 9400}),
+        )
+        .unwrap();
+    assert_eq!(set["value"], 9400);
+    assert_eq!(set["default"], 4400);
+    assert_eq!(set["section"], "behavior");
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    )
+    .unwrap();
+    let source = rig.source.clone();
+    drop(rig);
+    let rig = rig_on(&source);
+    assert_eq!(rig.setting("behavior.emulator_hub_port"), json!(9400));
+    rig.run("settings.reset", &json!({"section": "behavior"}))
+        .unwrap();
+    assert_eq!(rig.setting("behavior.emulator_hub_port"), json!(4400));
+    assert_eq!(rig.setting("appearance.theme"), json!("dark"));
+    rig.run("settings.reset", &json!({})).unwrap();
+    assert_eq!(rig.setting("appearance.theme"), json!("system"));
+
+    let unknown = rig
+        .run("settings.set", &json!({"key": "nope", "value": 1}))
+        .unwrap_err();
+    assert_eq!(unknown.code(), crate::settings::UNKNOWN_SETTING);
+    let invalid = rig
+        .run(
+            "settings.set",
+            &json!({"key": "appearance.theme", "value": "neon"}),
+        )
+        .unwrap_err();
+    assert_eq!(invalid.code(), crate::settings::INVALID_VALUE);
+    assert_eq!(rig.setting("appearance.theme"), json!("system"));
+}
+
+/// A settings record that cannot be read is reported, not used and not replaced (LOC-015).
+#[test]
+fn an_unreadable_settings_record_is_reported_and_kept() {
+    covers!("LOC-015");
+    let rig = rig();
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    )
+    .unwrap();
+    let (key, mut value) = rig
+        .source
+        .kv
+        .entries(RECORDS)
+        .into_iter()
+        .find(|(key, _)| key.starts_with(b"settings/g"))
+        .unwrap();
+    if let Some(last) = value.last_mut() {
+        *last ^= 0xff;
+    }
+    rig.source.kv.tamper(RECORDS, key.clone(), value.clone());
+    let shown = rig.run("settings.get", &json!({})).unwrap();
+    assert_eq!(shown["unreadable"], true);
+    assert_eq!(shown["settings"][0]["value"], "system");
+    let refused = rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "light"}),
+    );
+    assert!(refused.is_err());
+    let summary = rig.run("data.summary", &json!({})).unwrap();
+    assert_eq!(summary["families"][0]["family"], "settings");
+    assert_eq!(summary["families"][0]["unreadable"], 1);
+    let kept = rig.source.kv.entries(RECORDS);
+    assert!(kept.contains(&(key, value)));
+}
+
+/// Export, then import into an empty store, gives the same settings; a preview changes
+/// nothing; settings this build does not know are kept and exported again (LOC-045).
+#[test]
+fn an_export_imported_into_an_empty_store_gives_the_same_settings() {
+    covers!("LOC-045");
+    let rig = rig();
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    )
+    .unwrap();
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.clock", "value": "12h"}),
+    )
+    .unwrap();
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    let contents = exported["contents"].as_str().unwrap().to_owned();
+    assert!(contents.contains("\"formatVersion\": 1"));
+
+    let empty = rig_on(&new_source());
+    let preview = empty
+        .run(
+            "settings.import",
+            &json!({"contents": contents, "sections": ["settings"]}),
+        )
+        .unwrap();
+    assert_eq!(preview["applied"], false);
+    let changed: Vec<&str> = preview["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(changed, ["appearance.theme", "appearance.clock"]);
+    assert_eq!(empty.setting("appearance.theme"), json!("system"));
+    let applied = empty
+        .run(
+            "settings.import",
+            &json!({"contents": contents, "sections": ["settings"], "apply": true}),
+        )
+        .unwrap();
+    assert_eq!(applied["applied"], true);
+    assert_eq!(
+        empty.run("settings.get", &json!({})).unwrap(),
+        rig.run("settings.get", &json!({})).unwrap()
+    );
+
+    // A newer version's setting and a section this build does not read.
+    let newer = r#"{"firecraft":"settings","formatVersion":1,
+        "settings":{"later.setting":{"x":1},"appearance.density":"compact"},
+        "connections":[],"fromTheFuture":1}"#;
+    let imported = empty
+        .run(
+            "settings.import",
+            &json!({"contents": newer, "sections": ["settings"], "apply": true}),
+        )
+        .unwrap();
+    assert_eq!(imported["unknown_settings"], 1);
+    assert_eq!(imported["skipped_sections"], json!(["connections"]));
+    assert_eq!(imported["unknown_sections"], 1);
+    let again = empty.run("settings.export", &json!({})).unwrap();
+    let file: Value = serde_json::from_str(again["contents"].as_str().unwrap()).unwrap();
+    assert_eq!(file["settings"]["later.setting"], json!({"x": 1}));
+    assert_eq!(file["settings"]["appearance.density"], "compact");
+
+    // A section that was not chosen is skipped and changes nothing.
+    let skipped = empty
+        .run(
+            "settings.import",
+            &json!({"contents": contents, "sections": [], "apply": true}),
+        )
+        .unwrap();
+    assert_eq!(skipped["skipped_sections"], json!(["settings"]));
+    assert!(skipped["changes"].as_array().unwrap().is_empty());
+}
+
+/// An import of a file that is refused changes nothing (SEC-061).
+#[test]
+fn a_refused_import_changes_nothing() {
+    covers!("SEC-061");
+    let rig = rig();
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    )
+    .unwrap();
+    let before = rig.source.kv.entries(RECORDS);
+    for contents in [
+        r#"{"firecraft":"settings","formatVersion":2,"settings":{}}"#,
+        r#"{"firecraft":"other","formatVersion":1}"#,
+        r#"{"firecraft":"settings","formatVersion":1,"settings":{"appearance.theme":7}}"#,
+    ] {
+        let error = rig
+            .run(
+                "settings.import",
+                &json!({"contents": contents, "sections": ["settings"], "apply": true}),
+            )
+            .unwrap_err();
+        assert_ne!(error.category(), Category::Internal);
+    }
+    assert_eq!(rig.source.kv.entries(RECORDS), before);
+}
+
+// ----- data ----------------------------------------------------------------------------------
+
+/// The summary lists only the families this build writes, with counts and sizes (LOC-001).
+#[test]
+fn the_summary_lists_each_family_with_its_records_and_size() {
+    covers!("LOC-001");
+    let source = new_source();
+    seed(&source, 3, &[other_credential()]);
+    let rig = rig_on(&source);
+    let summary = rig.run("data.summary", &json!({})).unwrap();
+    let families = summary["families"].as_array().unwrap();
+    let names: Vec<&str> = families
+        .iter()
+        .map(|family| family["family"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["settings", "connections", "credentials"]);
+    assert_eq!(families[0]["records"], 0);
+    assert_eq!(families[0]["status"], "empty");
+    assert_eq!(families[1]["records"], 3);
+    assert_eq!(families[2]["records"], 1);
+    assert_eq!(families[1]["status"], "ready");
+    let written: usize = source
+        .kv
+        .entries(RECORDS)
+        .iter()
+        .filter(|(key, _)| key.starts_with(b"connections/"))
+        .map(|(key, value)| key.len().saturating_add(value.len()))
+        .sum();
+    assert_eq!(families[1]["bytes"], json!(written));
+    assert_eq!(families[1]["retention"], "until_removed");
+    assert_eq!(summary["store"], "ready");
+}
+
+/// A command that requires a confirmation does not run without exactly that text, whoever
+/// calls it, and its statement says what would be lost (SEC-124).
+#[test]
+fn clearing_runs_only_with_the_family_name_as_confirmation() {
+    covers!("SEC-124");
+    let source = new_source();
+    seed(&source, 2, &[other_credential()]);
+    let rig = rig_on(&source);
+    let before = rig.entries();
+    for confirm in [None, Some("Connections"), Some("settings"), Some("")] {
+        let error = rig
+            .run_as(
+                Caller::Cli,
+                "data.clear",
+                &json!({"family": "connections"}),
+                confirm,
+            )
+            .unwrap_err();
+        assert_eq!(error.code(), CONFIRMATION_REQUIRED, "{confirm:?}");
+        assert_eq!(text_fact(&error, "confirm"), Some("connections"));
+        assert_eq!(rig.entries(), before, "nothing was deleted");
+    }
+    // The typed call is refused the same way.
+    let mut typed = rig
+        .engine
+        .call::<commands::data::Clear>(commands::data::ClearParams {
+            family: commands::data::DataFamily::Connections,
+        });
+    rig.spawner.run_until_stalled();
+    let refused = block_on(typed.outcome()).unwrap().unwrap_err();
+    assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+    assert_eq!(rig.entries(), before);
+
+    let cleared = rig
+        .confirmed(
+            "data.clear",
+            &json!({"family": "connections"}),
+            "connections",
+        )
+        .unwrap();
+    assert_eq!(cleared["removed"], 2);
+    let summary = rig.run("data.summary", &json!({})).unwrap();
+    assert_eq!(summary["families"][1]["records"], 0);
+    assert_eq!(summary["families"][2]["records"], 1, "the others are left");
+    let changes = rig.engine.take_changes();
+    assert!(changes.cleared.contains("connections"), "{changes:?}");
+}
+
+/// Clearing the credentials, or erasing everything, while a Google sign-in is stored says that
+/// it is not revoked at Google and names the page where the user removes the access (LOC-002,
+/// SEC-092, KC-387).
+#[test]
+fn deleting_a_google_sign_in_says_it_is_not_revoked_and_where_to_revoke_it() {
+    covers!("SEC-092");
+    let source = new_source();
+    seed(&source, 0, &[google_sign_in(), other_credential()]);
+    let rig = rig_on(&source);
+    block_on(rig.engine.open_store()).unwrap();
+    for (id, params) in [
+        ("data.clear", json!({"family": "credentials"})),
+        ("data.erase_all", json!({})),
+    ] {
+        let error = rig.run(id, &params).unwrap_err();
+        assert_eq!(error.code(), CONFIRMATION_REQUIRED);
+        assert_eq!(
+            fact(&error, "google_sign_ins"),
+            Some(FactValue::Unsigned(1))
+        );
+        assert_eq!(
+            text_fact(&error, "revoke_at"),
+            Some("https://myaccount.google.com/permissions")
+        );
+        assert_eq!(
+            fact(&error, "revoked_at_google"),
+            Some(FactValue::Flag(false))
+        );
+    }
+    // Without a Google sign-in, the statement names none and no page.
+    let plain = rig_on(&new_source());
+    let error = plain
+        .run("data.clear", &json!({"family": "credentials"}))
+        .unwrap_err();
+    assert_eq!(
+        fact(&error, "google_sign_ins"),
+        Some(FactValue::Unsigned(0))
+    );
+    assert_eq!(fact(&error, "revoke_at"), None);
+    // While the store is not open, nobody can tell: the page is named.
+    let closed = rig_on(&source);
+    let error = closed.run("data.erase_all", &json!({})).unwrap_err();
+    assert_eq!(
+        fact(&error, "google_sign_ins_unknown"),
+        Some(FactValue::Flag(true))
+    );
+    assert!(text_fact(&error, "revoke_at").is_some());
+}
+
+/// Erasing removes the keys first and the store after them: interrupted after any batch, what
+/// is left cannot be read, the next start says so, and erasing again finishes (SEC-092).
+#[test]
+fn an_erasure_interrupted_after_any_step_leaves_nothing_readable_and_can_be_finished() {
+    covers!("SEC-092");
+    // More records than one batch deletes, so that the store goes in several steps.
+    let connections = 300;
+    // Two batches delete the store: cut before the first and before the second.
+    for cut in 0..2 {
+        let source = new_source();
+        seed(&source, connections, &[other_credential()]);
+        assert_eq!(source.kv.len(RECORDS).div_ceil(256), 2);
+        let rig = rig_on(&source);
+        block_on(rig.engine.open_store()).unwrap();
+        let created = source.keys.created();
+        source.kv.cut_after(cut);
+        let error = rig.confirmed("data.erase_all", &json!({}), "erase");
+        assert!(error.is_err(), "cut after {cut} batches");
+        assert!(
+            !block_on(source.keys.state())
+                .unwrap()
+                .unwrap()
+                .eq(&firecraft_ports::DeviceKeyState::Ready)
+        );
+        assert_eq!(source.keys.created(), created, "no key made");
+        source.kv.restore();
+        drop(rig);
+        // The next start: the saved data cannot be read, and nothing was changed by opening.
+        let next = rig_on(&source);
+        let left = source.kv.entries(RECORDS);
+        assert!(!left.is_empty());
+        let state = block_on(next.engine.open_store()).unwrap();
+        assert!(
+            matches!(state, StoreState::KeyUnreadable { .. }),
+            "{state:?}"
+        );
+        assert_eq!(source.kv.entries(RECORDS), left);
+        next.confirmed("data.erase_all", &json!({}), "erase")
+            .unwrap();
+        assert_eq!(next.entries(), 0);
+        assert!(!block_on(source.kv.has_backup()).unwrap().unwrap());
+    }
+}
+
+// ----- callers and the safety gate -----------------------------------------------------------
+
+/// Commands that change settings or require a confirmation are interactive-only, and a script,
+/// an automation client or the assistant is refused them (ARC-039).
+#[test]
+fn interactive_only_commands_are_refused_to_other_callers() {
+    covers!("ARC-039");
+    let rig = rig();
+    let registry = rig.engine.registry();
+    let changes_settings = ["settings.set", "settings.reset", "settings.import"];
+    for spec in registry.specs() {
+        let meta = spec.meta();
+        if meta.confirm == Confirm::Required && meta.effect == Effect::Local {
+            assert!(meta.interactive_only, "{} requires a confirmation", meta.id);
+        }
+        if changes_settings.contains(&meta.id.as_str()) {
+            assert!(meta.interactive_only, "{} changes settings", meta.id);
+        }
+    }
+    for caller in [Caller::Script, Caller::Automation, Caller::Assistant] {
+        let mut invocation = rig.engine.invoke_with(
+            "settings.set",
+            &json!({"key": "appearance.theme", "value": "dark"}),
+            Options::by(caller),
+        );
+        // Refused before anything is spawned: the refusal is the only event.
+        assert_eq!(rig.spawner.pending(), 0);
+        let Some(Event::Failed(error)) = invocation.try_next() else {
+            panic!("refused at once");
+        };
+        assert_eq!(error.code(), crate::safety::INTERACTIVE_ONLY);
+        assert!(invocation.try_next().is_none());
+        // Reading is open to every caller.
+        assert!(rig.run_as(caller, "settings.get", &json!({}), None).is_ok());
+    }
+    assert_eq!(rig.setting("appearance.theme"), json!("system"));
+    for caller in [Caller::Interface, Caller::Cli] {
+        rig.run_as(
+            caller,
+            "settings.set",
+            &json!({"key": "appearance.theme", "value": "dark"}),
+            None,
+        )
+        .unwrap();
+    }
+}
+
+/// The test-only write command proves the gate: on a read-only connection its body never runs
+/// and nothing is spawned; on a connection the engine does not know it is refused as well; on a
+/// writable one it runs (ARC-033, SEC-050, QA-057).
+#[test]
+fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs() {
+    covers!("ARC-033", "SEC-050", "QA-057");
+    let rig = rig();
+    let probe = |caller| {
+        let mut invocation = rig.engine.invoke_with(
+            "testkit.probes.write",
+            &json!({"connection": "demo"}),
+            Options::by(caller),
+        );
+        let spawned = rig.spawner.pending();
+        rig.spawner.run_until_stalled();
+        (spawned, block_on(invocation.outcome()).unwrap())
+    };
+    let (spawned, unknown) = probe(Caller::Cli);
+    assert_eq!(spawned, 0, "refused before anything is spawned");
+    assert_eq!(
+        unknown.unwrap_err().code(),
+        crate::safety::UNKNOWN_CONNECTION
+    );
+    rig.engine
+        .set_connection_marks("demo", Some(ConnectionMarks { read_only: true }));
+    for caller in [Caller::Interface, Caller::Cli, Caller::Script] {
+        let (spawned, refused) = probe(caller);
+        assert_eq!(spawned, 0);
+        let refused = refused.unwrap_err();
+        assert_eq!(refused.code(), crate::safety::READ_ONLY);
+        assert_eq!(refused.category(), Category::Permission);
+        assert_eq!(text_fact(&refused, "rule"), Some("read_only"));
+    }
+    // The typed call passes the same gate.
+    let mut typed =
+        rig.engine
+            .call::<commands::probe::WriteProbe>(commands::probe::WriteProbeParams {
+                connection: String::from("demo"),
+            });
+    assert_eq!(rig.spawner.pending(), 0);
+    assert_eq!(
+        block_on(typed.outcome()).unwrap().unwrap_err().code(),
+        crate::safety::READ_ONLY
+    );
+    rig.engine
+        .set_connection_marks("demo", Some(ConnectionMarks { read_only: false }));
+    let (_, ran) = probe(Caller::Cli);
+    // The first run of its body: none of the refused ones reached it.
+    assert_eq!(ran.unwrap(), json!({"runs": 1}));
+    // Local commands are outside the policy (spec 002, section 6).
+    rig.engine
+        .set_connection_marks("demo", Some(ConnectionMarks { read_only: true }));
+    assert!(rig.run("settings.get", &json!({})).is_ok());
+}
+
+/// The interface is told what changed: a setting, the store's state, a cleared family.
+#[test]
+fn changes_are_recorded_for_the_interface_and_notify_it() {
+    covers!("LOC-046");
+    let rig = rig();
+    assert!(rig.engine.take_changes().is_empty());
+    let before = rig.notified.load(Ordering::SeqCst);
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    )
+    .unwrap();
+    let changes = rig.engine.take_changes();
+    assert!(changes.settings && changes.store, "{changes:?}");
+    assert!(rig.notified.load(Ordering::SeqCst) > before);
+    assert_eq!(rig.engine.take_changes(), Changes::default());
+    rig.confirmed("data.clear", &json!({"family": "settings"}), "settings")
+        .unwrap();
+    let changes = rig.engine.take_changes();
+    assert!(changes.settings && changes.cleared.contains("settings"));
+    assert_eq!(rig.setting("appearance.theme"), json!("system"));
+}
+
+/// Every new command needs the store as it says, so the CLI opens it only for those.
+#[test]
+fn each_command_says_what_it_needs_of_the_store() {
+    covers!("LOC-017");
+    let rig = rig();
+    for spec in rig.engine.registry().specs() {
+        let meta = spec.meta();
+        let expected = match meta.id.as_str() {
+            "app.info" | "testkit.probes.write" => StoreNeed::None,
+            "data.erase_all" => StoreNeed::Ports,
+            _ => StoreNeed::Open,
+        };
+        assert_eq!(meta.store, expected, "{}", meta.id);
+    }
+}

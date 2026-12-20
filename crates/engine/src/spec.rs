@@ -10,8 +10,7 @@ use serde_json::{Map, Value};
 /// [`CommandSpec`].
 ///
 /// The fields are public and every command fills in each of them, so that a field added later
-/// (`interactive_only` arrives in M1 with ARC-039) makes each command decide its value instead of
-/// inheriting a default. The `estimate` of spec 002 is not a field: it depends on the parameters,
+/// makes each command decide its value instead of inheriting a default. The `estimate` of spec 002 is not a field: it depends on the parameters,
 /// so it will be a method of [`Command`](crate::Command) with a default that predicts nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CommandMeta {
@@ -34,8 +33,42 @@ pub struct CommandMeta {
     pub runs_as: RunsAs,
     /// How the activity log can reverse it.
     pub undo: Undo,
-    /// Whether a `local` command asks before it deletes saved data.
+    /// Whether a `local` command asks before it deletes saved data. A command that requires a
+    /// confirmation states what must be confirmed in
+    /// [`Command::confirmation`](crate::Command::confirmation), and the engine runs it only when
+    /// the caller gives exactly that (SEC-124).
     pub confirm: Confirm,
+    /// Whether only the interface and the CLI may invoke it: a command that changes what
+    /// protects the user, hands out a credential, or is a `local` command that requires a
+    /// confirmation (ARC-039). The engine refuses it to every other caller.
+    pub interactive_only: bool,
+    /// What it needs of the local store. The engine opens the store only for a command that
+    /// needs it open (LOC-017).
+    pub store: StoreNeed,
+}
+
+/// What a command needs of the local store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StoreNeed {
+    /// Nothing: it runs whatever the store's state, and never opens it.
+    None,
+    /// The store opened: it fails with one error while the store cannot be opened.
+    Open,
+    /// The store's ports but not the opened store: it runs also when the saved data cannot be
+    /// read, as **Erase all data** does (LOC-016).
+    Ports,
+}
+
+impl StoreNeed {
+    /// The name used in a command's description.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Open => "open",
+            Self::Ports => "ports",
+        }
+    }
 }
 
 /// A registered command's full description: its [`CommandMeta`], its checked ID, and the JSON
@@ -103,6 +136,11 @@ impl CommandSpec {
         object.insert(String::from("runs_as"), Value::from(meta.runs_as.as_str()));
         object.insert(String::from("undo"), Value::from(meta.undo.as_str()));
         object.insert(String::from("confirm"), Value::from(meta.confirm.as_str()));
+        object.insert(
+            String::from("interactive_only"),
+            Value::from(meta.interactive_only),
+        );
+        object.insert(String::from("store"), Value::from(meta.store.as_str()));
         object.insert(String::from("params"), self.params_schema.clone());
         object.insert(String::from("result"), self.result_schema.clone());
         Value::Object(object)

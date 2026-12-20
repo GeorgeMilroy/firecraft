@@ -233,7 +233,7 @@ proptest! {
         // What each request must have been asked with, read from the arguments themselves.
         let position = |word: &str| args.iter().position(|arg| arg == word);
         match parse(line) {
-            Ok(Request::Run { id, params }) => {
+            Ok(Request::Run { id, params, .. }) => {
                 let run = position("run");
                 prop_assert!(run.is_some(), "{args:?}");
                 // The ID is the user's own argument after `run`, unchanged.

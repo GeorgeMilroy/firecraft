@@ -20,6 +20,14 @@
 //! The JSON form of an error is `{"error": {"category", "code", "facts": [{"name", "value"}]}}`
 //! (see `output::error_json`).
 //!
+//! ## The store
+//!
+//! The CLI opens the encrypted store, in the app's data folder and with the device key in the
+//! system keychain, only for a command that needs it: `commands list`, `--version`, `app.info`
+//! and a refused command line open nothing (LOC-017). A command that deletes saved data runs
+//! only with `--confirm <text>` (SEC-124). While the app holds the store, such a command fails
+//! at once with `store.unavailable`, state `held_elsewhere` (ARC-045).
+//!
 //! ## No log file
 //!
 //! The CLI writes no log file: a command run from a script leaves nothing in the user's profile.
@@ -30,6 +38,7 @@ mod args;
 mod interrupt;
 mod output;
 mod params;
+mod store;
 
 #[cfg(test)]
 mod properties;
@@ -37,7 +46,7 @@ mod properties;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use firecraft_engine::{About, BuildInfo, Engine, Ports, Registry, commands};
+use firecraft_engine::{About, BuildInfo, Caller, Engine, Options, Ports, Registry, commands};
 use firecraft_i18n::{tr, translate};
 use firecraft_model::{Category, Error, error_code, package_version};
 use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
@@ -149,7 +158,15 @@ async fn run(request: Request, sink: Arc<RingBufferSink>, watcher: &interrupt::W
             }
             0
         }
-        Request::Run { id, params } => run_command(&engine, &id, &params, watcher).await,
+        Request::Run {
+            id,
+            params,
+            confirm,
+        } => {
+            let mut options = Options::by(Caller::Cli);
+            options.confirm = confirm;
+            run_command(&engine, &id, &params, options, watcher).await
+        }
         Request::Version => version(&engine).await,
     }
 }
@@ -161,12 +178,19 @@ pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
         platform: PLATFORM,
         capabilities: capabilities(),
     })?;
+    let logger = Logger::new(sink, clock.clone());
     let ports = Ports {
         spawner: Arc::new(TokioSpawner::current()?),
-        clock: clock.clone(),
-        logger: Logger::new(sink, clock),
+        clock,
+        logger: logger.clone(),
     };
-    Ok(Engine::new(registry, ports, None))
+    // The store is opened by the engine only for a command that needs it (LOC-017).
+    Ok(Engine::with_store(
+        registry,
+        ports,
+        Some(store::ports(logger)),
+        None,
+    ))
 }
 
 fn list_json(engine: &Engine) -> u8 {
@@ -226,6 +250,7 @@ async fn run_command(
     engine: &Engine,
     id: &str,
     source: &args::ParamsSource,
+    options: Options,
     watcher: &interrupt::Watcher,
 ) -> u8 {
     let params = match params::read(source) {
@@ -235,7 +260,7 @@ async fn run_command(
             return exit::USAGE;
         }
     };
-    let mut invocation = engine.invoke(id, &params);
+    let mut invocation = engine.invoke_with(id, &params, options);
     // From now on the first Ctrl+C cancels the command, which then ends with `Cancelled`; the
     // second ends the process at once, from the watcher's own thread.
     watcher.watch(invocation.canceller());

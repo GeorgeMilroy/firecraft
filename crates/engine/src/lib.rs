@@ -30,9 +30,21 @@
 //! - Each invocation's start and outcome are logged through the [`Logger`](firecraft_ports::Logger)
 //!   of the ports: the command ID, its effect, the duration, and on failure the error's category
 //!   and code; never parameters or results (ARC-081).
-//! - [`commands::registry`] builds the registry of the built-in commands: so far `app.info`
+//! - [`commands::registry`] builds the registry of the built-in commands: `app.info`
 //!   ([`commands::AppInfo`]), which reports the [`BuildInfo`] and the platform's capabilities
-//!   that the composition root passes in an [`About`].
+//!   that the composition root passes in an [`About`], and the settings and local-data commands
+//!   of M1 (`settings.*`, `data.*`).
+//!
+//! ## Added in M1
+//!
+//! - The local store ([`StorePorts`], [`StoreState`]): opened when first needed, or by
+//!   [`Engine::open_store`]; one command holds it at a time.
+//! - The safety policy ([`safety`]): every `write` or `destructive` invocation passes one gate
+//!   before its body can run (ARC-033), and an interactive-only command is refused to scripts,
+//!   automation clients and the assistant (ARC-039). A command that requires a confirmation runs
+//!   only when the caller gives exactly the text it names (SEC-124, [`Options`]).
+//! - [`settings`]: the typed settings, their table, and the settings file (LOC-040, LOC-045).
+//! - [`Changes`]: what the interface must read again ([`Engine::take_changes`]).
 //!
 //! The engine uses no runtime directly: tasks go to the `Spawner` port, time comes from the
 //! `Clock` port, so the same code runs on desktop, in the browser and under the fakes.
@@ -40,24 +52,36 @@
 mod about;
 mod command;
 pub mod commands;
+mod dispatch;
 mod engine;
 mod invocation;
+mod local;
 pub mod params;
 mod registry;
+pub mod safety;
+pub mod settings;
 mod spec;
 
 pub use about::{About, BuildInfo};
-pub use command::{Command, Context, Ports};
+pub use command::{Command, Confirmation, Context, Ports};
+pub use dispatch::{CONFIRMATION_REQUIRED, Options};
 pub use engine::{Engine, NOT_FOUND};
+/// How the store keeps a second instance from writing, for [`StorePorts`].
+pub use firecraft_store::Fencing;
 pub use invocation::{
     CANCELLED, Canceller, Event, Invocation, Next, Notify, PANICKED, PARTIAL_RESULTS_CAPACITY,
     PartialResult, Progress,
 };
+pub use local::{Changes, STORE_UNAVAILABLE, StorePorts, StoreSource, StoreState};
 pub use registry::Registry;
-pub use spec::{CommandMeta, CommandSpec};
+pub use safety::{Caller, ConnectionMarks};
+pub use spec::{CommandMeta, CommandSpec, StoreNeed};
 
 #[cfg(test)]
 mod properties;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod store_tests;

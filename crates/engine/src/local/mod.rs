@@ -1,0 +1,403 @@
+//! The local store in the engine: where its ports come from, the states opening can end in, the
+//! one place it is held, and the changes the interface is told about.
+//!
+//! Nothing is opened until it is needed: the store is opened by [`Engine::open_store`] (the
+//! desktop app at start) or by the first command that needs it ([`StoreNeed::Open`]), so that a
+//! program that runs no such command reads no keychain item and creates no store (LOC-017). A
+//! program given no [`StorePorts`] has no store at all: every command that needs one fails with
+//! [`STORE_UNAVAILABLE`], and the others run.
+//!
+//! [`Engine::open_store`]: crate::Engine::open_store
+//! [`StoreNeed::Open`]: crate::StoreNeed::Open
+
+mod lock;
+
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
+use firecraft_ports::{
+    BoxFuture, InstanceGuard, KeyProtector, KeyRange, KvStore, MaybeSend, MaybeSync, Random, shared,
+};
+use firecraft_store::errors::{
+    FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG, META_DAMAGED,
+    TWO_META_GENERATIONS,
+};
+use firecraft_store::layout::RECORDS;
+use firecraft_store::{Fencing, M1_FAMILIES, Store};
+
+use crate::invocation::Notify;
+use crate::spec::StoreNeed;
+
+pub(crate) use lock::{AsyncLock, Held};
+
+/// The code of the error of a command that needs the store while it is not open; the fact
+/// `state` names the store's state, and `cause` the code of what kept it closed, when known.
+pub const STORE_UNAVAILABLE: ErrorCode = error_code!("store.unavailable");
+
+/// Where the store's adapters come from. Each is made only when first needed, so that a program
+/// that never needs the store touches neither the data folder nor the keychain (LOC-017).
+pub trait StoreSource: MaybeSend + MaybeSync {
+    /// Tries to take the instance lock (ARC-045): `None` when another instance holds it.
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>>;
+    /// Opens the key-value store.
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>>;
+    /// The key protector.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be made, such as a keychain the system does not offer.
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error>;
+}
+
+/// The store's ports, as the composition root gives them to the engine.
+#[derive(Clone)]
+pub struct StorePorts {
+    /// The adapters.
+    pub source: Arc<dyn StoreSource>,
+    /// Nonces (LOC-012).
+    pub random: Arc<dyn Random>,
+    /// How a second instance is kept from writing: exclusive on desktop, the epoch on the web.
+    pub fencing: Fencing,
+}
+
+impl std::fmt::Debug for StorePorts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorePorts")
+            .field("fencing", &self.fencing)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The state of the local store, as the interface shows it and acts on it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum StoreState {
+    /// The program has no store: the web app until its adapters exist, the desktop app's
+    /// self-test, a test build given no data folder.
+    Absent,
+    /// Not opened yet, or erased: it is opened when first needed.
+    #[default]
+    Closed,
+    /// Being opened.
+    Opening,
+    /// Open, and this instance writes to it.
+    Ready {
+        /// The store did not exist and was created now.
+        created: bool,
+    },
+    /// Open to be read: every change is refused, for the reason given (ARC-045, LOC-023).
+    ReadOnly {
+        /// Why.
+        reason: Error,
+    },
+    /// Another instance holds the store (ARC-045): nothing was opened.
+    HeldElsewhere,
+    /// The saved data cannot be read: the device key is missing, cannot be read, or does not
+    /// open the store (LOC-016). The error names the cause. Nothing was changed. **Erase all
+    /// data** is offered as a separate action, and opening can be retried.
+    KeyUnreadable {
+        /// The store's error, with its `cause` fact.
+        error: Error,
+    },
+    /// The store is refused and left untouched: newer, or damaged (LOC-023).
+    Refused {
+        /// The store's error.
+        error: Error,
+    },
+    /// Opening failed for another reason, such as a data folder that cannot be written.
+    Failed {
+        /// The error.
+        error: Error,
+    },
+}
+
+impl StoreState {
+    /// The state's name, as the fact `state` of [`STORE_UNAVAILABLE`] and `data.summary` give it.
+    #[must_use]
+    pub const fn name(&self) -> StaticText {
+        match self {
+            Self::Absent => text!("absent"),
+            Self::Closed => text!("closed"),
+            Self::Opening => text!("opening"),
+            Self::Ready { .. } => text!("ready"),
+            Self::ReadOnly { .. } => text!("read_only"),
+            Self::HeldElsewhere => text!("held_elsewhere"),
+            Self::KeyUnreadable { .. } => text!("key_unreadable"),
+            Self::Refused { .. } => text!("refused"),
+            Self::Failed { .. } => text!("failed"),
+        }
+    }
+
+    /// The error behind the state, if it has one.
+    #[must_use]
+    pub const fn error(&self) -> Option<&Error> {
+        match self {
+            Self::ReadOnly { reason: error }
+            | Self::KeyUnreadable { error }
+            | Self::Refused { error }
+            | Self::Failed { error } => Some(error),
+            Self::Absent
+            | Self::Closed
+            | Self::Opening
+            | Self::Ready { .. }
+            | Self::HeldElsewhere => None,
+        }
+    }
+
+    /// Whether the store is open, to be written or only read.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        matches!(self, Self::Ready { .. } | Self::ReadOnly { .. })
+    }
+
+    /// The error of a command that needs the store in this state.
+    #[must_use]
+    pub fn unavailable(&self) -> Error {
+        let error = Error::new(Category::Unsupported, STORE_UNAVAILABLE)
+            .with_fact(text!("state"), self.name());
+        match self.error() {
+            Some(cause) => error.with_fact(text!("cause"), cause.code().text()),
+            None => error,
+        }
+    }
+}
+
+/// What changed since the interface last asked, so that it can stay current. Each part is a
+/// level, not a history, so the record never grows beyond the families there are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// A setting changed: by `settings.set`, `settings.reset` or `settings.import`.
+    pub settings: bool,
+    /// The store's state changed: read it with [`Engine::store_state`](crate::Engine::store_state).
+    pub store: bool,
+    /// These record families were cleared.
+    pub cleared: BTreeSet<&'static str>,
+    /// All data was erased.
+    pub erased: bool,
+}
+
+impl Changes {
+    /// Whether nothing changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The store as one command at a time holds it.
+#[derive(Default)]
+pub(crate) struct Slot {
+    pub(crate) state: StoreState,
+    pub(crate) store: Option<Store>,
+    /// The instance lock, held from the first time the store or its ports were needed until the
+    /// program ends (ARC-045).
+    guard: Option<Box<dyn InstanceGuard>>,
+    kv: Option<Arc<dyn KvStore>>,
+    keys: Option<Arc<dyn KeyProtector>>,
+}
+
+impl Slot {
+    /// The opened store, or the error that says why there is none.
+    pub(crate) fn store(&mut self) -> Result<&mut Store, Error> {
+        let state = self.state.clone();
+        self.store.as_mut().ok_or_else(|| state.unavailable())
+    }
+
+    /// The key-value store, once the ports are held.
+    pub(crate) fn kv(&self) -> Result<Arc<dyn KvStore>, Error> {
+        self.kv.clone().ok_or_else(|| self.state.unavailable())
+    }
+
+    /// The key protector, once the ports are held.
+    pub(crate) fn keys(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        self.keys.clone().ok_or_else(|| self.state.unavailable())
+    }
+}
+
+/// The engine's part of the store: its ports, the slot, the state the interface reads, and the
+/// changes not yet read.
+pub(crate) struct Local {
+    ports: Option<StorePorts>,
+    slot: Arc<AsyncLock<Slot>>,
+    shown: Mutex<StoreState>,
+    changes: Mutex<Changes>,
+    notify: Option<Arc<dyn Notify>>,
+}
+
+impl Local {
+    pub(crate) fn new(ports: Option<StorePorts>, notify: Option<Arc<dyn Notify>>) -> Self {
+        let initial = if ports.is_some() {
+            StoreState::Closed
+        } else {
+            StoreState::Absent
+        };
+        let slot = Slot {
+            state: initial.clone(),
+            ..Slot::default()
+        };
+        Self {
+            ports,
+            slot: shared(AsyncLock::new(slot)),
+            shown: Mutex::new(initial),
+            changes: Mutex::new(Changes::default()),
+            notify,
+        }
+    }
+
+    /// How the store keeps a second instance out, when the program has a store.
+    pub(crate) fn fencing(&self) -> Option<Fencing> {
+        self.ports.as_ref().map(|ports| ports.fencing)
+    }
+
+    pub(crate) fn state(&self) -> StoreState {
+        self.shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(crate) fn take_changes(&self) -> Changes {
+        std::mem::take(&mut *self.changes.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Records a change and tells the interface.
+    pub(crate) fn changed(&self, record: impl FnOnce(&mut Changes)) {
+        record(&mut self.changes.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(notify) = &self.notify {
+            notify.notify();
+        }
+    }
+
+    /// Sets the state of `slot`, and the one the interface reads, and tells the interface.
+    pub(crate) fn set_state(&self, slot: &mut Slot, state: StoreState) {
+        slot.state = state.clone();
+        *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = state;
+        self.changed(|changes| changes.store = true);
+    }
+
+    /// Opens the store, or tries again after it could not be opened; an open store is left as
+    /// it is. Returns the state it ends in.
+    pub(crate) async fn open(&self) -> StoreState {
+        let mut slot = self.slot.lock().await;
+        if slot.state.is_open() || slot.state == StoreState::Absent {
+            return slot.state.clone();
+        }
+        self.open_held(&mut slot).await
+    }
+
+    /// The slot, once what `need` asks for is there.
+    ///
+    /// # Errors
+    ///
+    /// [`STORE_UNAVAILABLE`] when the program has no store, or `need` is
+    /// [`StoreNeed::Open`] and the store cannot be opened; for [`StoreNeed::Ports`], the error of
+    /// a port that cannot be had, or [`STORE_UNAVAILABLE`] while another instance holds the
+    /// store.
+    pub(crate) async fn hold(&self, need: StoreNeed) -> Result<Held<Slot>, Error> {
+        let mut slot = self.slot.lock().await;
+        match need {
+            StoreNeed::None => {}
+            StoreNeed::Open => {
+                if slot.state == StoreState::Closed {
+                    self.open_held(&mut slot).await;
+                }
+                if !slot.state.is_open() {
+                    return Err(slot.state.unavailable());
+                }
+            }
+            StoreNeed::Ports => {
+                let Some(ports) = &self.ports else {
+                    return Err(slot.state.unavailable());
+                };
+                if !self.take_ports(&mut slot, ports).await? {
+                    let state = StoreState::HeldElsewhere;
+                    self.set_state(&mut slot, state.clone());
+                    return Err(state.unavailable());
+                }
+            }
+        }
+        Ok(slot)
+    }
+
+    /// Takes the instance lock and makes the adapters, if not done yet. `false` when another
+    /// instance holds the store.
+    async fn take_ports(&self, slot: &mut Slot, ports: &StorePorts) -> Result<bool, Error> {
+        if slot.guard.is_none() {
+            match ports.source.lock().await? {
+                Some(guard) => slot.guard = Some(guard),
+                None => return Ok(false),
+            }
+        }
+        if slot.kv.is_none() {
+            slot.kv = Some(ports.source.open_kv().await?);
+        }
+        if slot.keys.is_none() {
+            slot.keys = Some(ports.source.key_protector()?);
+        }
+        Ok(true)
+    }
+
+    async fn open_held(&self, slot: &mut Slot) -> StoreState {
+        let Some(ports) = self.ports.clone() else {
+            return slot.state.clone();
+        };
+        self.set_state(slot, StoreState::Opening);
+        let state = match self.try_open(slot, &ports).await {
+            Ok(state) => state,
+            Err(error) => classify(error),
+        };
+        self.set_state(slot, state.clone());
+        state
+    }
+
+    async fn try_open(&self, slot: &mut Slot, ports: &StorePorts) -> Result<StoreState, Error> {
+        if !self.take_ports(slot, ports).await? {
+            return Ok(StoreState::HeldElsewhere);
+        }
+        let kv = slot.kv()?;
+        let keys = slot.keys()?;
+        let created = kv.scan(RECORDS, KeyRange::all(), 1).await?.is_empty();
+        let store = Store::open(
+            firecraft_store::Ports {
+                kv,
+                keys,
+                random: Arc::clone(&ports.random),
+            },
+            &M1_FAMILIES,
+            ports.fencing,
+        )
+        .await?;
+        let state = match store.write_refusal() {
+            Some(reason) => StoreState::ReadOnly { reason },
+            None => StoreState::Ready { created },
+        };
+        slot.store = Some(store);
+        Ok(state)
+    }
+
+    /// Forgets the opened store, after its data was cleared or erased behind its back: it is
+    /// opened again when next needed.
+    pub(crate) fn close(&self, slot: &mut Slot) {
+        slot.store = None;
+        self.set_state(slot, StoreState::Closed);
+    }
+}
+
+/// The state an error of opening leaves the store in.
+fn classify(error: Error) -> StoreState {
+    let code = error.code();
+    if [KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG].contains(&code) {
+        StoreState::KeyUnreadable { error }
+    } else if [
+        FORMAT_NEWER,
+        FORMAT_UNREADABLE,
+        TWO_META_GENERATIONS,
+        META_DAMAGED,
+    ]
+    .contains(&code)
+    {
+        StoreState::Refused { error }
+    } else {
+        StoreState::Failed { error }
+    }
+}

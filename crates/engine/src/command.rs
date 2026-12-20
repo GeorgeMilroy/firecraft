@@ -2,14 +2,15 @@
 
 use std::sync::Arc;
 
-use firecraft_model::{Category, Error, error_code};
+use firecraft_model::{Category, Error, FactValue, StaticText, error_code};
 use firecraft_ports::{BoxFuture, Clock, Logger, MaybeSend, MaybeSync, Spawner};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::invocation::{Emitter, PartialResult, Progress};
-use crate::spec::CommandMeta;
+use crate::local::{Held, Local, Slot};
+use crate::spec::{CommandMeta, StoreNeed};
 
 /// A command: a type with typed parameters and output and an asynchronous `run`.
 ///
@@ -27,7 +28,7 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
     /// The parameters. Usually a struct with `#[serde(deny_unknown_fields)]`, so that a
     /// misspelt parameter is refused instead of ignored. Without `#[serde(alias)]`, which the
     /// generated schema would not show.
-    type Params: DeserializeOwned + JsonSchema + MaybeSend + 'static;
+    type Params: DeserializeOwned + JsonSchema + MaybeSend + MaybeSync + 'static;
     /// The result.
     type Output: Serialize + JsonSchema + MaybeSend + 'static;
 
@@ -40,6 +41,37 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
         params: Self::Params,
         context: Context,
     ) -> BoxFuture<'a, Result<Self::Output, Error>>;
+
+    /// The connection the invocation acts on, as its parameters name it, for the safety policy
+    /// (ARC-033). A command of scope `connection` or `resource` names it; the default names
+    /// none.
+    fn connection(_params: &Self::Params) -> Option<&str> {
+        None
+    }
+
+    /// What the caller must confirm before the command runs, for a command whose
+    /// [`CommandMeta::confirm`] is `required`; the engine compares it with what the caller gave
+    /// and refuses the invocation unless they are equal (SEC-124). It runs on the command's task
+    /// before its body, and may read the store to say what would be lost. The default asks for
+    /// nothing, and the engine refuses a command that requires a confirmation and names none.
+    fn confirmation<'a>(
+        &'a self,
+        _params: &'a Self::Params,
+        _context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// What a caller must confirm: the exact text to give, and facts that the statement shown to
+/// the user is built from, such as how many Google sign-ins would be deleted without being
+/// revoked (LOC-002, SEC-092).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Confirmation {
+    /// The text the caller must give: `--confirm <text>` in the CLI, typed in the interface.
+    pub text: StaticText,
+    /// What the statement says, as facts of the refusal.
+    pub facts: Vec<(StaticText, FactValue)>,
 }
 
 /// The ports that commands may use. More are added as the commands that need them arrive.
@@ -61,16 +93,32 @@ impl std::fmt::Debug for Ports {
     }
 }
 
-/// What a running command receives: the ports, a way to report, and the cancellation signal.
+/// What a running command receives: the ports, the local store, a way to report, and the
+/// cancellation signal. Only the engine makes one, so a command's body runs only when the engine
+/// dispatches it, after the safety policy (ARC-033).
 #[derive(Clone)]
 pub struct Context {
     ports: Ports,
     events: Arc<dyn Emitter>,
+    local: Arc<Local>,
 }
 
 impl Context {
-    pub(crate) fn new(ports: Ports, events: Arc<dyn Emitter>) -> Self {
-        Self { ports, events }
+    pub(crate) fn new(ports: Ports, events: Arc<dyn Emitter>, local: Arc<Local>) -> Self {
+        Self {
+            ports,
+            events,
+            local,
+        }
+    }
+
+    /// The local store, held by this command alone until the guard is dropped.
+    pub(crate) async fn hold(&self, need: StoreNeed) -> Result<Held<Slot>, Error> {
+        self.local.hold(need).await
+    }
+
+    pub(crate) fn local(&self) -> &Local {
+        &self.local
     }
 
     /// The ports.

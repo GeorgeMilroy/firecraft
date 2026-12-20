@@ -5,6 +5,10 @@
 //! is listed in [`WITHDRAWN`] instead.
 
 mod app_info;
+pub mod data;
+#[cfg(any(test, feature = "testkit"))]
+pub mod probe;
+pub mod settings;
 
 pub use app_info::{AppInfo, AppInfoOutput, AppInfoParams, CapabilityInfo};
 
@@ -26,6 +30,9 @@ pub struct Withdrawn {
     pub release: &'static str,
 }
 
+/// The commands that only test builds register (QA-057). Their IDs are allocated like any other.
+pub const TEST_ONLY: &[&str] = &["testkit.probes.write"];
+
 /// A registry holding every built-in command.
 ///
 /// # Errors
@@ -34,5 +41,16 @@ pub struct Withdrawn {
 pub fn registry(about: About) -> Result<Registry, Error> {
     let mut registry = Registry::new();
     registry.register(AppInfo::new(about))?;
+    registry.register(settings::Get)?;
+    registry.register(settings::Set)?;
+    registry.register(settings::Reset)?;
+    registry.register(settings::Export)?;
+    registry.register(settings::Import)?;
+    registry.register(data::Summary)?;
+    registry.register(data::Clear)?;
+    registry.register(data::EraseAll)?;
+    // Only test builds register the probe of the safety policy (QA-057).
+    #[cfg(any(test, feature = "testkit"))]
+    registry.register(probe::WriteProbe::default())?;
     Ok(registry)
 }

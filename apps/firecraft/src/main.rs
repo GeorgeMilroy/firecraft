@@ -65,7 +65,15 @@
 //! renderer, reads one back from the graphics adapter and checks both a marker painted into it
 //! and the app's own drawing (see `self_test.rs` for what that proves), and exits with the code
 //! of its verdict. It is what QA-054 grows from at M1 (the store, the keychain and a loopback
-//! request join it then).
+//! request join it then). It opens no store and builds no key protector: it runs against the
+//! release build, whose store and keychain item are the user's (LOC-017).
+//!
+//! ## The store
+//!
+//! In the window, the engine opens the encrypted store on one of its tasks as the app starts,
+//! in the data folder of spec 004 with the device key in the system keychain. A build with the
+//! test-only `testkit` feature uses the folder `FIRECRAFT_TEST_DATA_DIR` names instead, and no
+//! store without it (see `firecraft_platform_native::store_setup`).
 
 // The app has no console on Windows, in debug builds as in release, so that what is tested is
 // what users run; only the unit tests' own harness keeps one. The app prints nothing: its
@@ -74,19 +82,20 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod self_test;
+mod store;
 
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use eframe::egui;
-use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
+use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, StorePorts, commands};
 use firecraft_model::{Level, MonotonicTime, Record, text};
 use firecraft_platform_native::{
     PLATFORM, RotatingFileSink, RotationPolicy, SystemClock, SystemMotion, TokioSpawner,
     capabilities, log_directory,
 };
-use firecraft_ports::{Clock, LogSink, Logger, RingBufferSink, install_crash_hook};
+use firecraft_ports::{Clock, LogSink, Logger, RingBufferSink, Spawner, install_crash_hook};
 use firecraft_ui::app::{self as ui_app, App, Host, System};
 use firecraft_ui::appearance::Motion;
 
@@ -227,6 +236,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
         test.watch_deadline(Box::new(move || watchdog_log.close()));
     }
 
+    let store = store_ports(mode, &logger);
     let creator_logger = logger.clone();
     let mut system_motion = SystemMotion::new(logger.clone());
     let result = eframe::run_native(
@@ -246,14 +256,24 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 capabilities: capabilities(),
             })?;
             let ports = Ports {
-                spawner: Arc::new(spawner),
+                spawner: Arc::new(spawner.clone()),
                 clock,
                 logger: creator_logger,
             };
+            let opens_store = store.is_some();
+            let engine = Engine::with_store(registry, ports, store, Some(notify));
+            if opens_store {
+                // Opened on an engine task, never on the interface thread (ARC-040); the
+                // interface reads the state it ends in from the engine.
+                let open = engine.open_store();
+                let _ = spawner.spawn(Box::pin(async move {
+                    let _ = open.await;
+                }));
+            }
             let mut app = App::new(Host {
                 platform: PLATFORM,
                 capabilities: capabilities(),
-                engine: Engine::new(registry, ports, Some(notify)),
+                engine,
             });
             app.start(&cc.egui_ctx);
             Ok(Box::new(Desktop {
@@ -281,6 +301,16 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
         }
         (Ok(()), None) => 0,
         (Ok(()), Some(verdict)) => self_test_code(verdict.get().copied()),
+    }
+}
+
+/// The store's ports for `mode`. The self-test opens no store and builds no key protector: it
+/// runs against release builds, whose store and keychain item are the user's (LOC-017). In the
+/// window, nothing is opened here either: the engine opens the store on a task.
+fn store_ports(mode: Mode, logger: &Logger) -> Option<StorePorts> {
+    match mode {
+        Mode::Window => Some(store::ports(logger.clone())),
+        Mode::SelfTest => None,
     }
 }
 
@@ -634,7 +664,7 @@ mod tests {
     use super::{
         FIRST_READING_WAIT, FirstReading, FollowedMotion, MINIMIZE_GRACE, MOTION_READ_INTERVAL,
         Minimized, Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, follow_minimized,
-        read_first_off_thread, self_test_code,
+        read_first_off_thread, self_test_code, store_ports,
     };
     use firecraft_model::MonotonicTime;
     use firecraft_testkit::covers;
@@ -647,6 +677,20 @@ mod tests {
 
     fn mode(args: &[&str]) -> Result<Mode, Usage> {
         Mode::from_args(args.iter().map(OsString::from))
+    }
+
+    /// The self-test, which runs against release builds, gets no store and so opens none and
+    /// builds no key protector; the window gets the store's ports, and making them opens
+    /// nothing (LOC-017).
+    #[test]
+    fn the_self_test_has_no_store_and_the_window_opens_none_until_the_engine_does() {
+        covers!("LOC-017");
+        let logger = firecraft_ports::Logger::new(
+            Arc::new(firecraft_ports::RingBufferSink::default()),
+            Arc::new(firecraft_platform_native::SystemClock::new()),
+        );
+        assert!(store_ports(Mode::SelfTest, &logger).is_none());
+        assert!(store_ports(Mode::Window, &logger).is_some());
     }
 
     #[test]

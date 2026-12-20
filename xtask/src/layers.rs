@@ -304,6 +304,9 @@ pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft-i18n", "pseudo"),
     ("firecraft-i18n", "test-catalogs"),
     ("firecraft-cli", "crash-test"),
+    ("firecraft-cli", "testkit"),
+    ("firecraft", "testkit"),
+    ("firecraft-engine", "testkit"),
 ];
 
 /// The apps that ship, and the target whose build is proven for each (`all` for every target,

@@ -1,0 +1,618 @@
+//! The user's settings: the typed record, the table that names each setting by a stable key, and
+//! the settings file (ARC-090, LOC-040, LOC-045, LOC-051, SEC-065).
+//!
+//! Only the settings that rows of M0 and M1 name exist: the appearance of UX-060, UX-063,
+//! UX-068 and UX-125, the date and time presentation of ARC-072, and emulator discovery of
+//! CON-117 and CON-118. Each is named by a stable key (`appearance.theme`) for `settings.get`,
+//! `settings.set` and the settings file.
+//!
+//! A setting this build does not know, written by a newer version or found in an imported file,
+//! is kept as it was: it is stored, exported again and never lost by this build (LOC-045).
+
+use std::collections::BTreeMap;
+
+use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
+use firecraft_store::{Family, FamilySpec, SETTINGS};
+use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::params;
+
+/// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
+/// screen says of the others that they have none yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    /// How the interface looks, and how dates and times are shown.
+    Appearance,
+    /// What the app does by itself.
+    Behavior,
+}
+
+impl Section {
+    /// Every section that holds a setting.
+    pub const ALL: [Self; 2] = [Self::Appearance, Self::Behavior];
+}
+
+/// Light, Dark, or follow the system (UX-060).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    /// Follow the operating system or browser.
+    #[default]
+    System,
+    /// Light.
+    Light,
+    /// Dark.
+    Dark,
+}
+
+/// Row and control heights (UX-063).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    /// Comfortable.
+    #[default]
+    Comfortable,
+    /// Compact.
+    Compact,
+}
+
+/// Whether transitions run (UX-125).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Motion {
+    /// As the system asks.
+    #[default]
+    System,
+    /// Always.
+    Full,
+    /// Never.
+    Reduced,
+}
+
+/// The time zone dates and times are shown in (ARC-072).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeZone {
+    /// The system's.
+    #[default]
+    System,
+    /// Coordinated Universal Time.
+    Utc,
+}
+
+/// The clock dates and times are shown with (ARC-072).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum ClockFormat {
+    /// As the system shows it.
+    #[default]
+    #[serde(rename = "system")]
+    System,
+    /// 12-hour.
+    #[serde(rename = "12h")]
+    TwelveHour,
+    /// 24-hour.
+    #[serde(rename = "24h")]
+    TwentyFourHour,
+}
+
+/// The interface scale in percent, from 80 to 200 (UX-068).
+pub const SCALE_PERCENT: std::ops::RangeInclusive<u16> = 80..=200;
+
+/// The Emulator Hub port of KC-017.
+pub const DEFAULT_HUB_PORT: u16 = 4400;
+/// The Emulator UI port of KC-017.
+pub const DEFAULT_UI_PORT: u16 = 4000;
+
+/// Every setting of this build, with its value. [`Default`] gives each setting's default.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Settings {
+    /// `appearance.theme` (UX-060).
+    pub theme: Theme,
+    /// `appearance.density` (UX-063).
+    pub density: Density,
+    /// `appearance.scale_percent` (UX-068).
+    pub scale_percent: u16,
+    /// `appearance.motion` (UX-125).
+    pub motion: Motion,
+    /// `appearance.time_zone` (ARC-072).
+    pub time_zone: TimeZone,
+    /// `appearance.clock` (ARC-072).
+    pub clock: ClockFormat,
+    /// `behavior.find_emulators_at_start` (CON-117).
+    pub find_emulators_at_start: bool,
+    /// `behavior.emulator_hub_port` (CON-118).
+    pub emulator_hub_port: u16,
+    /// `behavior.emulator_ui_port` (CON-118).
+    pub emulator_ui_port: u16,
+    /// Settings this build does not know, as they were stored or imported, by key.
+    other: BTreeMap<String, Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::default(),
+            density: Density::default(),
+            scale_percent: 100,
+            motion: Motion::default(),
+            time_zone: TimeZone::default(),
+            clock: ClockFormat::default(),
+            find_emulators_at_start: true,
+            emulator_hub_port: DEFAULT_HUB_PORT,
+            emulator_ui_port: DEFAULT_UI_PORT,
+            other: BTreeMap::new(),
+        }
+    }
+}
+
+/// Whether changing a setting from one value to another makes FireCraft less safe or less
+/// private (SEC-065): such a change in an imported file is confirmed on its own.
+pub type Weakens = fn(from: &Value, to: &Value) -> bool;
+
+/// One row of the table of settings.
+#[derive(Clone, Copy, Debug)]
+pub struct Setting {
+    /// The stable key.
+    pub key: &'static str,
+    /// The section it is shown in.
+    pub section: Section,
+    /// Set when a change can weaken a protection (SEC-065); none of the settings of M1 can.
+    pub weakens: Option<Weakens>,
+}
+
+/// Every setting, in the order of the screen. A setting that weakens a protection when changed
+/// says so in its `weakens` column; SEC-065 names the thresholds of PRD-015, SEC-052 and
+/// SEC-053, the skip of SEC-113, the release check of SEC-025 and retention periods, none of
+/// which exists before M2.
+pub const TABLE: &[Setting] = &[
+    setting("appearance.theme", Section::Appearance),
+    setting("appearance.density", Section::Appearance),
+    setting("appearance.scale_percent", Section::Appearance),
+    setting("appearance.motion", Section::Appearance),
+    setting("appearance.time_zone", Section::Appearance),
+    setting("appearance.clock", Section::Appearance),
+    setting("behavior.find_emulators_at_start", Section::Behavior),
+    setting("behavior.emulator_hub_port", Section::Behavior),
+    setting("behavior.emulator_ui_port", Section::Behavior),
+];
+
+const fn setting(key: &'static str, section: Section) -> Setting {
+    Setting {
+        key,
+        section,
+        weakens: None,
+    }
+}
+
+/// The code of a setting key this build does not know.
+pub const UNKNOWN_SETTING: ErrorCode = error_code!("settings.unknown_key");
+/// The code of a value that does not fit its setting; the fact `setting` names it.
+pub const INVALID_VALUE: ErrorCode = error_code!("settings.invalid_value");
+
+/// The row of `key`, if this build has that setting.
+#[must_use]
+pub fn find(key: &str) -> Option<&'static Setting> {
+    TABLE.iter().find(|setting| setting.key == key)
+}
+
+fn read<T: DeserializeOwned>(key: &'static str, value: &Value) -> Result<T, Error> {
+    params::from_value(value).map_err(|_| invalid(key))
+}
+
+fn invalid(key: &'static str) -> Error {
+    Error::new(Category::InvalidInput, INVALID_VALUE).with_fact(text!("setting"), key_text(key))
+}
+
+fn to_value<T: Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+/// The key as static text, for the fact of an error: the key of a row of [`TABLE`].
+fn key_text(key: &'static str) -> StaticText {
+    match key {
+        "appearance.theme" => text!("appearance.theme"),
+        "appearance.density" => text!("appearance.density"),
+        "appearance.scale_percent" => text!("appearance.scale_percent"),
+        "appearance.motion" => text!("appearance.motion"),
+        "appearance.time_zone" => text!("appearance.time_zone"),
+        "appearance.clock" => text!("appearance.clock"),
+        "behavior.find_emulators_at_start" => text!("behavior.find_emulators_at_start"),
+        "behavior.emulator_hub_port" => text!("behavior.emulator_hub_port"),
+        "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
+        _ => text!("unknown"),
+    }
+}
+
+/// A port a discovery probe can use: not 0.
+fn port(key: &'static str, value: &Value) -> Result<u16, Error> {
+    let port: u16 = read(key, value)?;
+    if port == 0 {
+        Err(invalid(key))
+    } else {
+        Ok(port)
+    }
+}
+
+impl Settings {
+    /// The value of the setting `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`UNKNOWN_SETTING`] for a key this build does not have.
+    pub fn get(&self, key: &str) -> Result<Value, Error> {
+        let value = match key {
+            "appearance.theme" => to_value(&self.theme),
+            "appearance.density" => to_value(&self.density),
+            "appearance.scale_percent" => Value::from(self.scale_percent),
+            "appearance.motion" => to_value(&self.motion),
+            "appearance.time_zone" => to_value(&self.time_zone),
+            "appearance.clock" => to_value(&self.clock),
+            "behavior.find_emulators_at_start" => Value::from(self.find_emulators_at_start),
+            "behavior.emulator_hub_port" => Value::from(self.emulator_hub_port),
+            "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
+            _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
+        };
+        Ok(value)
+    }
+
+    /// Sets the setting `key` to `value`.
+    ///
+    /// # Errors
+    ///
+    /// [`UNKNOWN_SETTING`] for a key this build does not have, [`INVALID_VALUE`] for a value
+    /// that does not fit it; nothing is changed then.
+    pub fn set(&mut self, key: &str, value: &Value) -> Result<(), Error> {
+        match key {
+            "appearance.theme" => self.theme = read("appearance.theme", value)?,
+            "appearance.density" => self.density = read("appearance.density", value)?,
+            "appearance.scale_percent" => {
+                let percent: u16 = read("appearance.scale_percent", value)?;
+                if !SCALE_PERCENT.contains(&percent) {
+                    return Err(invalid("appearance.scale_percent"));
+                }
+                self.scale_percent = percent;
+            }
+            "appearance.motion" => self.motion = read("appearance.motion", value)?,
+            "appearance.time_zone" => self.time_zone = read("appearance.time_zone", value)?,
+            "appearance.clock" => self.clock = read("appearance.clock", value)?,
+            "behavior.find_emulators_at_start" => {
+                self.find_emulators_at_start = read("behavior.find_emulators_at_start", value)?;
+            }
+            "behavior.emulator_hub_port" => {
+                self.emulator_hub_port = port("behavior.emulator_hub_port", value)?;
+            }
+            "behavior.emulator_ui_port" => {
+                self.emulator_ui_port = port("behavior.emulator_ui_port", value)?;
+            }
+            _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
+        }
+        Ok(())
+    }
+
+    /// Sets every setting of `section`, or every setting when `None`, to its default (LOC-051).
+    /// Settings this build does not know are kept.
+    pub fn reset(&mut self, section: Option<Section>) {
+        let defaults = Self::default();
+        for setting in TABLE {
+            if section.is_none_or(|section| section == setting.section)
+                && let Ok(value) = defaults.get(setting.key)
+            {
+                // A default always fits its own setting.
+                let _ = self.set(setting.key, &value);
+            }
+        }
+    }
+
+    /// Every setting as a map from key to value: those of this build, then those it keeps
+    /// without knowing them.
+    #[must_use]
+    pub fn to_values(&self) -> BTreeMap<String, Value> {
+        let mut values = self.other.clone();
+        for setting in TABLE {
+            if let Ok(value) = self.get(setting.key) {
+                values.insert(setting.key.to_owned(), value);
+            }
+        }
+        values
+    }
+
+    /// The settings that `values` hold over the defaults. A key this build does not know is
+    /// kept; a value that does not fit its setting leaves the default, so that one setting
+    /// stored by another version never makes the others unreadable.
+    #[must_use]
+    pub fn from_values(values: &BTreeMap<String, Value>) -> Self {
+        let mut settings = Self::default();
+        for (key, value) in values {
+            if find(key).is_some() {
+                let _ = settings.set(key, value);
+            } else {
+                settings.other.insert(key.clone(), value.clone());
+            }
+        }
+        settings
+    }
+
+    /// How many settings are kept without being known to this build.
+    #[must_use]
+    pub fn unknown(&self) -> usize {
+        self.other.len()
+    }
+}
+
+/// The stored settings record: one record whose natural key is empty (spec 004, section 2),
+/// holding every setting by its stable key.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsRecord {
+    /// The values, by key.
+    pub values: BTreeMap<String, Value>,
+}
+
+/// The `settings` family as the store reads and writes it.
+#[derive(Clone, Copy, Debug)]
+pub struct SettingsFamily;
+
+impl Family for SettingsFamily {
+    const SPEC: FamilySpec = SETTINGS;
+    type Record = SettingsRecord;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The settings file (LOC-040, LOC-045, SEC-061, SEC-065)
+// ---------------------------------------------------------------------------------------------
+
+/// The value of the header field `firecraft`.
+pub const FILE_KIND: &str = "settings";
+/// The format version this build writes, and the newest it reads.
+pub const FORMAT_VERSION: u64 = 1;
+/// The largest settings file read, in bytes (SEC-061).
+pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+/// The deepest nesting of a settings file read (SEC-061).
+pub const MAX_FILE_DEPTH: usize = 64;
+
+/// The sections of LOC-045, by their name in the file. This build reads and writes `settings`
+/// only; the others are named in the summary of an import as skipped.
+pub const FILE_SECTIONS: &[&str] = &[
+    "settings",
+    "connections",
+    "savedQueries",
+    "savedJobs",
+    "bookmarks",
+    "workspaces",
+    "dashboards",
+    "scripts",
+    "maskingRules",
+    "assistantEndpoints",
+];
+
+/// The header fields of the file.
+const HEADER: &[&str] = &["firecraft", "formatVersion"];
+
+/// The code of a settings file larger than [`MAX_FILE_BYTES`].
+pub const FILE_TOO_LARGE: ErrorCode = error_code!("settings.file.too_large");
+/// The code of a settings file nested deeper than [`MAX_FILE_DEPTH`].
+pub const FILE_TOO_DEEP: ErrorCode = error_code!("settings.file.too_deep");
+/// The code of a file that is not JSON; the facts `line` and `column` locate the problem.
+pub const FILE_NOT_JSON: ErrorCode = error_code!("settings.file.not_json");
+/// The code of a JSON file that is not a FireCraft settings file: not an object, or a
+/// `firecraft` member other than `"settings"`.
+pub const FILE_OTHER_KIND: ErrorCode = error_code!("settings.file.other_kind");
+/// The code of a settings file whose `formatVersion` is missing or not a version.
+pub const FILE_NO_VERSION: ErrorCode = error_code!("settings.file.no_version");
+/// The code of a settings file of a newer format; the fact `found` gives its version.
+pub const FILE_NEWER: ErrorCode = error_code!("settings.file.newer");
+/// The code of a settings file with a `manifest` member, which no reader accepts until UX-340.
+pub const FILE_MANIFEST: ErrorCode = error_code!("settings.file.manifest");
+/// The code of a section of the file that does not have its shape; the fact `section` names it.
+pub const FILE_INVALID_SECTION: ErrorCode = error_code!("settings.file.invalid_section");
+
+/// The settings file of `settings`: the header and the `settings` section. Nothing that is
+/// never exported is in it: no credential, token or key, and no device-local value such as the
+/// confirmed location of `gcloud` (LOC-045), none of which is a setting.
+#[must_use]
+pub fn export(settings: &Settings) -> String {
+    let mut file = Map::new();
+    file.insert(String::from("firecraft"), Value::from(FILE_KIND));
+    file.insert(String::from("formatVersion"), Value::from(FORMAT_VERSION));
+    let values: Map<String, Value> = settings.to_values().into_iter().collect();
+    file.insert(String::from("settings"), Value::Object(values));
+    // Pretty, so that a person can read the file; a map of strings and values always writes.
+    serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default()
+}
+
+/// What a settings file holds, once read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SettingsFile {
+    /// The `settings` section, if the file has one.
+    pub settings: Option<BTreeMap<String, Value>>,
+    /// The sections of LOC-045 that the file holds and this build does not read.
+    pub skipped: Vec<&'static str>,
+    /// How many members the file holds that are neither a header field nor a section of
+    /// LOC-045. They are skipped and counted, never quoted.
+    pub unknown_sections: usize,
+}
+
+/// Reads a settings file (LOC-045, SEC-061). Nothing of the file's content is quoted in an
+/// error (SEC-128).
+///
+/// # Errors
+///
+/// [`FILE_TOO_LARGE`], [`FILE_NOT_JSON`] (also for an object that names a member twice),
+/// [`FILE_TOO_DEEP`], [`FILE_OTHER_KIND`], [`FILE_NO_VERSION`], [`FILE_NEWER`],
+/// [`FILE_MANIFEST`], [`FILE_INVALID_SECTION`]; all `InvalidInput` except `FILE_NEWER`, which is
+/// `Unsupported`.
+pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
+    if contents.len() > MAX_FILE_BYTES {
+        return Err(Error::new(Category::InvalidInput, FILE_TOO_LARGE)
+            .with_fact(text!("limit"), MAX_FILE_BYTES));
+    }
+    let file = params::parse_json(contents).map_err(|error| {
+        let mut refusal = Error::new(Category::InvalidInput, FILE_NOT_JSON);
+        for fact in error.facts() {
+            if fact.name.as_str() == "line" || fact.name.as_str() == "column" {
+                refusal = refusal.with_fact(fact.name, fact.value);
+            }
+        }
+        refusal
+    })?;
+    if depth(&file) > MAX_FILE_DEPTH {
+        return Err(Error::new(Category::InvalidInput, FILE_TOO_DEEP)
+            .with_fact(text!("limit"), MAX_FILE_DEPTH));
+    }
+    let Value::Object(members) = file else {
+        return Err(Error::new(Category::InvalidInput, FILE_OTHER_KIND));
+    };
+    if members.get("firecraft").and_then(Value::as_str) != Some(FILE_KIND) {
+        return Err(Error::new(Category::InvalidInput, FILE_OTHER_KIND));
+    }
+    let version = members
+        .get("formatVersion")
+        .and_then(Value::as_u64)
+        .filter(|version| *version >= 1)
+        .ok_or_else(|| Error::new(Category::InvalidInput, FILE_NO_VERSION))?;
+    if version > FORMAT_VERSION {
+        return Err(Error::new(Category::Unsupported, FILE_NEWER)
+            .with_fact(text!("found"), version)
+            .with_fact(text!("newest"), FORMAT_VERSION));
+    }
+    if members.contains_key("manifest") {
+        return Err(Error::new(Category::InvalidInput, FILE_MANIFEST));
+    }
+    let mut read = SettingsFile {
+        settings: None,
+        skipped: Vec::new(),
+        unknown_sections: 0,
+    };
+    for (name, value) in &members {
+        if HEADER.contains(&name.as_str()) {
+            continue;
+        }
+        match FILE_SECTIONS
+            .iter()
+            .find(|section| **section == name.as_str())
+        {
+            Some(&"settings") => {
+                let Value::Object(values) = value else {
+                    return Err(Error::new(Category::InvalidInput, FILE_INVALID_SECTION)
+                        .with_fact(text!("section"), text!("settings")));
+                };
+                read.settings = Some(values.clone().into_iter().collect());
+            }
+            Some(section) => read.skipped.push(section),
+            None => read.unknown_sections = read.unknown_sections.saturating_add(1),
+        }
+    }
+    Ok(read)
+}
+
+/// How deeply `value` nests: a scalar is 0, `[]` and `{}` are 1. Walked without recursion.
+fn depth(value: &Value) -> usize {
+    let mut deepest = 0;
+    let mut pending = vec![(value, 1_usize)];
+    while let Some((value, level)) = pending.pop() {
+        match value {
+            Value::Array(items) => {
+                deepest = deepest.max(level);
+                pending.extend(items.iter().map(|item| (item, level.saturating_add(1))));
+            }
+            Value::Object(members) => {
+                deepest = deepest.max(level);
+                pending.extend(
+                    members
+                        .values()
+                        .map(|member| (member, level.saturating_add(1))),
+                );
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+    }
+    deepest
+}
+
+/// One setting an import would change.
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct SettingChange {
+    /// The setting's key.
+    pub key: &'static str,
+    /// Its value now.
+    pub from: Value,
+    /// Its value after the import.
+    pub to: Value,
+    /// Whether the change makes FireCraft less safe or less private (SEC-065), so that it is
+    /// applied only when confirmed on its own.
+    pub weakens: bool,
+}
+
+/// What importing a settings section would change.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// The settings after the import.
+    pub after: Settings,
+    /// The settings of this build that change, in the order of [`TABLE`].
+    pub changes: Vec<SettingChange>,
+    /// How many settings the section holds that this build does not know: they are kept.
+    pub unknown: usize,
+}
+
+/// What importing `incoming` over `current` would do, with `table` saying which changes weaken
+/// a protection: imported settings replace the current values; settings the file does not name
+/// keep theirs (LOC-045).
+///
+/// # Errors
+///
+/// [`INVALID_VALUE`] when a setting of this build has a value that does not fit it: the file
+/// is refused, with the setting named, and nothing is imported.
+pub fn plan(
+    current: &Settings,
+    incoming: &BTreeMap<String, Value>,
+    table: &[Setting],
+) -> Result<Plan, Error> {
+    let mut after = current.clone();
+    let mut unknown = 0_usize;
+    for (key, value) in incoming {
+        match table.iter().find(|setting| setting.key == key.as_str()) {
+            Some(setting) => after.set(setting.key, value)?,
+            None => {
+                unknown = unknown.saturating_add(1);
+                after.other.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    let mut changes = Vec::new();
+    for setting in table {
+        let (Ok(from), Ok(to)) = (current.get(setting.key), after.get(setting.key)) else {
+            continue;
+        };
+        if from != to {
+            let weakens = setting.weakens.is_some_and(|weakens| weakens(&from, &to));
+            changes.push(SettingChange {
+                key: setting.key,
+                from,
+                to,
+                weakens,
+            });
+        }
+    }
+    Ok(Plan {
+        after,
+        changes,
+        unknown,
+    })
+}
+
+/// How many of `changes` weaken a protection without their key being among `confirmed`: an
+/// import applies only when there is none (SEC-065).
+#[must_use]
+pub fn unconfirmed(changes: &[SettingChange], confirmed: &[String]) -> usize {
+    changes
+        .iter()
+        .filter(|change| change.weakens && !confirmed.iter().any(|key| key == change.key))
+        .count()
+}
+
+#[cfg(test)]
+mod tests;

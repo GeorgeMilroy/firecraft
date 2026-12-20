@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::about::About;
 use crate::command::{Command, Context};
-use crate::spec::CommandMeta;
+use crate::spec::{CommandMeta, StoreNeed};
 
 /// `app.info` takes no parameters: `{}`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
@@ -100,6 +100,8 @@ impl Command for AppInfo {
         runs_as: RunsAs::Call,
         undo: Undo::None,
         confirm: Confirm::None,
+        interactive_only: false,
+        store: StoreNeed::None,
     };
 
     fn run<'a>(

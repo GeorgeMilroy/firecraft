@@ -15,6 +15,8 @@ build = "build.rs"
 firecraft-i18n.workspace = true
 firecraft-model.workspace = true
 firecraft-ports.workspace = true
+# The encrypted local store (layer L3), which the engine opens and holds (LOC-001).
+firecraft-store.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,6 +30,12 @@ firecraft-model.workspace = true
 firecraft-ports = { workspace = true, features = ["fakes"] }
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
 firecraft-testkit = { workspace = true, features = ["property"] }
+
+[features]
+# The test-only `write` command of QA-057, which proves the safety policy (ARC-033): only test
+# builds register it. Test-only (ARC-091): no release build turns it on, which
+# `cargo xtask layers` proves.
+testkit = []
 
 [lints]
 workspace = true

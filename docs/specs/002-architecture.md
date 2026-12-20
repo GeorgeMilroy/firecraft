@@ -284,7 +284,7 @@ a technical cause.
 | Firestore live updates (FS-250, from M7) | Yes, gRPC (KC-122) | Polling at an interval the user sets | No documented browser transport (KC-032) |
 | Copy a chart as an image (DSH-063, from M8) | Yes | Where the browser allows writing images to the clipboard | Clipboard support for images differs by browser |
 | Realtime Database live updates | Yes | Yes | Server-sent events work with `fetch` |
-| Command-line interface | Yes | No | |
+| Command-line interface | Yes | No | A page is not a program that a terminal can start |
 | Install the CLI from the app | Yes | No | There is no CLI on the web |
 | User scripts and job transforms | Yes | Yes, once KC-135 confirms that the interpreter builds for WebAssembly | Interpreter support (SCR-005) |
 | Script file access | File picker and save dialog | File picker and download | Browser file APIs |
@@ -295,7 +295,7 @@ a technical cause.
 | Enterprise databases over the MongoDB protocol (FS-269) | Once KC-126 is verified | No | A page cannot open the connection the protocol needs |
 | Automation server over standard input and output | Yes | No | It is started from the CLI |
 | Automation server over HTTP | Yes, loopback only | No | A browser page cannot listen for connections |
-| Native menus, file drag-out | Yes | Browser tabs | |
+| Native menus, file drag-out | Yes | Browser tabs | The browser owns the window, its menus and what may be dragged out of a page |
 | Several windows (UX-300, UX-302) | Native windows of one process, sharing state | A second browser tab runs a second instance that cannot write while another holds the store, and offers to take over | One store, one writer (ARC-045) |
 | Open FireCraft links (UX-335, UX-336) | `firecraft://` links | `https` links to the app's origin with the target after `#` | A page cannot register a custom scheme (KC-187) |
 | Always-on-top window (UX-303) | Yes | No | A page cannot set its window's level |

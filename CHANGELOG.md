@@ -105,6 +105,8 @@ All notable changes to FireCraft are recorded here. The format follows
   holds the texts for what that app contains.
 - The desktop window can be as low as 320 layout points, so that it fits a small screen at an
   interface scale of 200%.
+- On macOS, About FireCraft in the menu bar shows the trademark notice as well: the app bundle
+  carries it as its credits, taken from the README.
 - The web archive's header samples send `Cache-Control` for the page and for the files named
   by their hash, and their README explains that the policy fits one origin only.
 

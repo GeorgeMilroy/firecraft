@@ -172,7 +172,7 @@ The web build is a static site with no server-side code. Anyone may host their o
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | PRD-040 | The product MUST be named **FireCraft** (OD-7). Machine names use `firecraft`. The application identifier is `io.github.georgemilroy.firecraft`. | M0 | R |
-| PRD-041 | The name, icon and interface MUST NOT use Google's or Firebase's logos or suggest endorsement. "Firebase" and product names appear only as plain text describing the services supported. Every About screen and the README MUST carry the trademark notice. | M0 | R |
+| PRD-041 | The name, icon and interface MUST NOT use Google's or Firebase's logos or suggest endorsement. "Firebase" and product names appear only as plain text describing the services supported. Every About screen and the README MUST carry the trademark notice. On macOS the application menu's About item opens the system's About panel, which is an About screen as well: the app bundle's credits file carries the notice, taken from the README, so that the panel shows it (KC-259). | M0 | U, UI, R |
 | PRD-042 | Feature names MUST be FireCraft's own plain descriptions. They MUST NOT reuse another product's coined or trademarked feature names. | M0 | R |
 | PRD-043 | FireCraft MUST NOT present itself as part of, or affiliated with, the ArtCraft "Craft" application family. Its icon and visual identity MUST be original. | M0 | R |
 | PRD-060 | From M11 Linux MUST be a supported platform: x64 built, tested and released on every version, and ARM64 built on every version and tested before each minor release, with the minimum distribution baseline stated (KC-179). | M11 | E, M |

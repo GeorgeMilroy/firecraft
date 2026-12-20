@@ -42,6 +42,13 @@ jobs:
           REF: ${{ github.ref_name }}
         run: |
           echo "$REF"
+  package:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ github.sha }}
+      upload: false
 "#;
 
 /// A `checks.yml` that follows every rule.
@@ -156,18 +163,66 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/checks.yml
-  publish:
+  package:
     needs: [verify-tag, checks]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ needs.verify-tag.outputs.commit }}
+      upload: true
+  attest:
+    needs: [verify-tag, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - run: cargo xtask package sums
+  publish:
+    needs: [verify-tag, checks, package, attest]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release
-    permissions: {}
+    permissions:
+      contents: write
     steps:
-      - run: echo publish
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" --draft --verify-tag \
+            --notes-file notes.md release/*
+"#;
+
+/// A `package.yml` that follows every rule.
+const PACKAGE: &str = r#"on:
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+      upload:
+        type: boolean
+        required: true
+permissions: {}
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - run: cargo xtask package web
+      - run: cargo xtask package verify paths
+      - if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: package-web
+          path: target/package/out/FireCraft-*
 "#;
 
 /// The install action, reduced to one archive of each tool. The nextest hash is on line 18 and
-/// the download on line 32.
+/// the download on line 35.
 const ACTION: &str = r#"name: Install
 description: Installs tools.
 inputs:
@@ -198,6 +253,9 @@ runs:
             wasm-opt)
               url=https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz
               sha=b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db ;;
+            inno-setup)
+              url=https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe
+              sha=4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0 ;;
           esac
           curl --proto '=https' --proto-redir '=https' --fail --location \
             --output "$tool.tar.gz" "$url"
@@ -290,6 +348,7 @@ fn the_fixtures_follow_every_rule() {
         ("pr.yml", PR),
         ("nightly.yml", NIGHTLY),
         ("release.yml", RELEASE),
+        ("package.yml", PACKAGE),
     ] {
         assert_eq!(workflow(name, text), Vec::<String>::new(), "{name}");
     }
@@ -1158,7 +1217,11 @@ fn nightly_checks_advisories_and_release_waits_for_approval() {
         "`schedule`",
         "QA-090",
     );
-    let ungated = edit(RELEASE, "needs: [verify-tag, checks]", "needs: [checks]");
+    let ungated = edit(
+        RELEASE,
+        "needs: [verify-tag, checks, package, attest]",
+        "needs: [checks, package, attest]",
+    );
     assert_found(
         &workflow("release.yml", &ungated),
         "does not need `verify-tag`",
@@ -1211,7 +1274,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     let redirect = edit(ACTION, " --proto-redir '=https'", "");
     assert_found(
         &action(&redirect),
-        "action.yml:32: `curl` must pass",
+        "action.yml:35: `curl` must pass",
         "SEC-081",
     );
     let version = ACTION.replace("0.22.3", "0.22.4");
@@ -1231,7 +1294,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     );
     assert_found(
         &action(&early),
-        "action.yml:34: a downloaded file is used before",
+        "action.yml:37: a downloaded file is used before",
         "SEC-081",
     );
     let unlisted = action_at(".github/actions/other/action.yml", ACTION);
@@ -1434,4 +1497,156 @@ fn a_duplicate_key_tag_or_second_document_cannot_hide_a_setting() {
         "persist-credentials: !!bool false",
     );
     assert_found(&workflow("main.yml", &tagged), "a tag", "SEC-083");
+}
+
+// Rule 12.
+
+#[test]
+fn only_main_and_release_package_and_only_a_release_keeps_the_artifacts() {
+    covers!("SEC-084", "REL-010");
+    let call = "  package:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/package.yml\n    with:\n      upload: true\n";
+    let pr = format!("{PR}{call}");
+    assert_found(
+        &workflow("pr.yml", &pr),
+        "the job `package` calls `./.github/workflows/package.yml`, which only the workflows on \
+         PACKAGE_CALLERS",
+        "SEC-084",
+    );
+    let kept = edit(MAIN, "upload: false", "upload: true");
+    assert_found(
+        &workflow("main.yml", &kept),
+        "must call `./.github/workflows/package.yml` with `upload: false`",
+        "SEC-084",
+    );
+    let unpackaged = edit(MAIN, "    uses: ./.github/workflows/package.yml\n", "");
+    assert_found(
+        &workflow("main.yml", &unpackaged),
+        "exactly one job must call",
+        "SEC-084",
+    );
+    let twice = format!("{RELEASE}{}", call.replace("  package:", "  again:"));
+    assert_found(
+        &workflow("release.yml", &twice),
+        "exactly one job must call",
+        "SEC-084",
+    );
+    let dropped = edit(RELEASE, "upload: true", "upload: false");
+    assert_found(
+        &workflow("release.yml", &dropped),
+        "with `upload: true`",
+        "SEC-084",
+    );
+}
+
+#[test]
+fn the_packaging_workflow_uploads_its_checked_output_only_when_asked() {
+    covers!("SEC-084", "SEC-089", "REL-010");
+    let always = edit(
+        PACKAGE,
+        "      - if: inputs.upload\n",
+        "      - if: always()\n",
+    );
+    assert_found(
+        &workflow("package.yml", &always),
+        "package.yml:20: an upload in `package.yml` must have exactly `if: inputs.upload`",
+        "SEC-084",
+    );
+    for path in [
+        "target/release/firecraft",
+        "target/package/out/../../x",
+        "./target/package/out/",
+    ] {
+        let elsewhere = edit(PACKAGE, "target/package/out/FireCraft-*", path);
+        assert_found(
+            &workflow("package.yml", &elsewhere),
+            "takes files from `target/package/out/` only",
+            "SEC-084",
+        );
+    }
+    let unscanned = edit(
+        PACKAGE,
+        "      - run: cargo xtask package verify paths\n",
+        "",
+    );
+    assert_found(
+        &workflow("package.yml", &unscanned),
+        "uploads artifacts without running `cargo xtask package verify paths`",
+        "SEC-089",
+    );
+    let defaulted = edit(
+        PACKAGE,
+        "        type: boolean\n        required: true\n",
+        "        type: boolean\n        required: false\n        default: true\n",
+    );
+    assert_found(
+        &workflow("package.yml", &defaulted),
+        "the input `upload` must be `type: boolean` and `required: true`",
+        "SEC-084",
+    );
+    let text = edit(PACKAGE, "type: boolean", "type: string");
+    assert_found(
+        &workflow("package.yml", &text),
+        "`type: boolean`",
+        "SEC-084",
+    );
+    let nothing = edit(
+        PACKAGE,
+        "      - if: inputs.upload\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: package-web\n          path: target/package/out/FireCraft-*\n",
+        "",
+    );
+    assert_found(
+        &workflow("package.yml", &nothing),
+        "no job of `package.yml` uploads",
+        "REL-010",
+    );
+    let pushed = edit(PACKAGE, "  workflow_call:", "  push:\n  workflow_call:");
+    assert_found(&workflow("package.yml", &pushed), "`push`", "QA-094");
+}
+
+#[test]
+fn the_release_is_created_as_a_draft_of_the_tag_after_approval_only() {
+    covers!("REL-010", "REL-041");
+    let published = edit(RELEASE, " --draft", "");
+    assert_found(
+        &workflow("release.yml", &published),
+        "`gh release create` must pass `--draft`",
+        "REL-010",
+    );
+    // The flag on the continuation line counts; one on a later command does not.
+    let moved = edit(
+        RELEASE,
+        "--draft --verify-tag \\\n            --notes-file notes.md release/*\n",
+        "--draft \\\n            --notes-file notes.md release/*\n          echo --verify-tag\n",
+    );
+    assert_found(
+        &workflow("release.yml", &moved),
+        "`gh release create` must pass `--verify-tag`",
+        "REL-010",
+    );
+    let early = edit(
+        RELEASE,
+        "      - run: cargo xtask package sums\n",
+        "      - run: gh release create \"$TAG\" --draft --verify-tag\n",
+    );
+    assert_found(
+        &workflow("release.yml", &early),
+        "the job `attest` creates a release outside the `release` environment",
+        "REL-041",
+    );
+    let none = edit(RELEASE, "gh release create", "gh release view");
+    assert_found(
+        &workflow("release.yml", &none),
+        "no job of `release.yml` creates the draft release",
+        "REL-010",
+    );
+    let unpackaged = edit(
+        RELEASE,
+        "needs: [verify-tag, checks, package, attest]",
+        "needs: [verify-tag, checks]",
+    );
+    assert_found(
+        &workflow("release.yml", &unpackaged),
+        "does not need `package`",
+        "REL-041",
+    );
 }

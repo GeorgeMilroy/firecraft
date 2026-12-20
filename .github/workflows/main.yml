@@ -45,6 +45,18 @@ jobs:
         with:
           category: /language:rust
 
+  package:
+    # SEC-084, REL-010: every commit of `main` builds, checks and runs the release artifacts
+    # exactly as a release would, and keeps none of them (`upload: false`), so that a packaging
+    # failure shows on the commit that caused it rather than on the day of a release.
+    name: package (dry run)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ github.sha }}
+      upload: false
+
   # TO ADD (QA-069, M1): coverage. Measure line and branch coverage on `main`, report it, and
   # fail when layers L0 to L4 fall below 85% of lines or the safety policy, codecs, `auth` and the
   # encryption envelope below 95% of branches.
@@ -52,5 +64,6 @@ jobs:
   # TO ADD (QA-067, M2): benchmarks for ARC-060 to ARC-067 on a fixed class of runner. Exceeding a
   # budget fails the run; a regression of more than 10% against the recorded baseline warns.
 
-  # TO ADD (QA-054, M1): packaged-artifact smoke tests on Windows and macOS. Unpack the artifacts
-  # that the packaging work builds, start each with `--self-test`, and require status zero.
+  # TO ADD (QA-054, M1): the packaged-artifact smoke tests grow from the `package` job above,
+  # which already unpacks, installs or mounts each desktop artifact and requires `--self-test` to
+  # exit with status zero; M1 adds the store, the keychain and a loopback request to it.

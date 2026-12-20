@@ -1,7 +1,9 @@
 # Installs the tools that the lock file does not cover, at pinned versions, from each project's own
 # release archive, and refuses any archive whose SHA-256 differs from the one recorded here
 # (SEC-081). Nothing is compiled and no other tool is downloaded. The tools are the cargo
-# subcommands nextest and deny, and the web build's Trunk, wasm-bindgen and wasm-opt, whose
+# subcommands nextest and deny, the Inno Setup compiler of the Windows installer (an installer run
+# silently, the one download that is not an archive), and the web build's Trunk, wasm-bindgen and
+# wasm-opt, whose
 # versions must also equal those in apps/firecraft-web/Trunk.toml (`cargo xtask wasm` checks the
 # installed versions against it, and wasm-bindgen against the crate in Cargo.lock).
 #
@@ -13,11 +15,11 @@
 # image or architecture needs a new entry here first; without one the step fails.
 
 name: Install pinned tools
-description: Installs cargo-nextest, cargo-deny, Trunk, wasm-bindgen or wasm-opt at pinned versions with verified SHA-256.
+description: Installs cargo-nextest, cargo-deny, Trunk, wasm-bindgen, wasm-opt or Inno Setup at pinned versions with verified SHA-256.
 
 inputs:
   tools:
-    description: Space-separated list of tools to install, from nextest, deny, trunk, wasm-bindgen and wasm-opt.
+    description: Space-separated list of tools to install, from nextest, deny, trunk, wasm-bindgen, wasm-opt and inno-setup (Windows only).
     required: true
 
 runs:
@@ -142,12 +144,19 @@ runs:
             wasm-opt/Linux/X64)
               url=https://github.com/WebAssembly/binaryen/releases/download/version_131/binaryen-version_131-x86_64-linux.tar.gz
               sha=b5bf1f0eaf17c63ee588ff7a5954dc8f6ce2c26989051c66f24dfe9ece3e46db ;;
+            # Inno Setup 6.7.1, the compiler of the Windows installer (`cargo xtask package
+            # windows`). The runner image has a copy, but its version moves with image updates;
+            # packaging/windows/firecraft.iss refuses any other version. GitHub's asset digest.
+            inno-setup/Windows/X64)
+              url=https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe
+              sha=4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0 ;;
             *)
               echo "::error::No pinned build of this tool for $RUNNER_OS $RUNNER_ARCH; see the table in install-tools."
               exit 1 ;;
           esac
           case "$url" in
             *.zip) archive="$tool.zip" ;;
+            *.exe) archive="$tool.exe" ;;
             *) archive="$tool.tar.gz" ;;
           esac
           curl --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error \
@@ -162,6 +171,22 @@ runs:
           if [ "$actual" != "$sha" ]; then
             echo "::error::The archive of $tool does not have the recorded SHA-256."
             exit 1
+          fi
+          if [ "$tool" = inno-setup ]; then
+            # An installer, not an archive: run silently into a directory of its own, for the
+            # current user, with no restart. `cargo xtask package windows` finds the compiler
+            # through FIRECRAFT_ISCC, not PATH, so the image's own copy is never used by mistake.
+            inno="$RUNNER_TEMP/cargo-tools/innosetup"
+            inno_windows="$(cygpath -w "$inno")"
+            # MSYS_NO_PATHCONV: Git Bash would otherwise rewrite each `/OPTION` as a file path.
+            MSYS_NO_PATHCONV=1 ./"$archive" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER \
+              "/DIR=$inno_windows" "/LOG=$(cygpath -w "$RUNNER_TEMP/cargo-tools/innosetup.log")"
+            if [ ! -f "$inno/ISCC.exe" ]; then
+              echo "::error::The Inno Setup installer did not put ISCC.exe where it was told to."
+              exit 1
+            fi
+            echo "FIRECRAFT_ISCC=$inno_windows\\ISCC.exe" >> "$GITHUB_ENV"
+            continue
           fi
           mkdir -p "unpacked-$tool"
           # The member names and types are listed and checked first, with the same program that
@@ -257,6 +282,9 @@ runs:
           case "$tool" in
             nextest) cargo nextest --version ;;
             deny) cargo deny --version ;;
+            # ISCC has no version option; its banner names the version, and it exits 1 when
+            # given no script.
+            inno-setup) MSYS_NO_PATHCONV=1 "$FIRECRAFT_ISCC" /? | head -n 3 || true ;;
             *) "$tool" --version ;;
           esac
         done

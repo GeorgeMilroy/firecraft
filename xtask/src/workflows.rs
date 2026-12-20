@@ -37,6 +37,14 @@
 //! 11. No nextest profile retries a test (QA-070), and the `ci` profile leaves out exactly the
 //!     test binaries of [`trace::CI_EXCLUDED_BINARIES`], whose every test the trace requires to be
 //!     `#[ignore]`d, so that the two lists cannot drift apart (QA-030).
+//! 12. The release artifacts are built only by `package.yml`, which only `workflow_call` starts,
+//!     and only the callers of [`PACKAGE_CALLERS`] call it, each with its fixed `upload` value:
+//!     `main.yml` builds and checks them without keeping them (SEC-084), `release.yml` keeps
+//!     them. In `package.yml`, `upload` is a required boolean, every upload is conditional on it
+//!     and takes files from `target/package/out/` only, and every job that uploads first scans
+//!     what it uploads for paths of the build machine (SEC-089). In `release.yml`, `gh release
+//!     create` runs only in the `release` environment and creates a draft of a tag that exists
+//!     (REL-010, REL-041).
 //!
 //! The files are read with [`crate::yaml`], which refuses anchors, aliases, merge keys, tags,
 //! duplicate keys and multi-document files, so that what is checked is what runs.
@@ -111,6 +119,14 @@ pub const GRANTS: &[Grant] = &[
         job: "verify-tag",
         scope: "actions",
         level: "read",
+    },
+    // Creating the draft release and uploading its files (REL-010), after the owner's approval.
+    // The job runs no code of the repository: it downloads the artifacts and runs `gh`.
+    Grant {
+        file: "release.yml",
+        job: "publish",
+        scope: "contents",
+        level: "write",
     },
 ];
 
@@ -190,6 +206,15 @@ pub const TRIGGERS: &[(&str, &[Trigger])] = &[
             keys: &["inputs", "outputs"],
         }],
     ),
+    (
+        "package.yml",
+        &[Trigger {
+            event: "workflow_call",
+            branches: None,
+            tags: None,
+            keys: &["inputs"],
+        }],
+    ),
 ];
 
 /// Triggers that run with the base repository's token and secrets on behalf of someone else's
@@ -243,16 +268,19 @@ pub const DOWNLOADS: &[Downloads] = &[
             "https://github.com/trunk-rs/trunk/releases/download/",
             "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/",
             "https://github.com/WebAssembly/binaryen/releases/download/",
+            "https://github.com/jrsoftware/issrc/releases/download/",
         ],
         // Trunk, wasm-bindgen and Binaryen also equal the versions in
         // apps/firecraft-web/Trunk.toml, which `cargo xtask wasm` checks on the installed tools.
-        versions: &["0.9.154", "0.22.3", "0.22.2", "0.2.130"],
+        // Inno Setup also equals the version packaging/windows/firecraft.iss accepts.
+        versions: &["0.9.154", "0.22.3", "0.22.2", "0.2.130", "6.7.1"],
         pinned: &[
             "/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-",
             "/releases/download/0.22.3/cargo-deny-0.22.3-",
             "/releases/download/v0.22.2/trunk-",
             "/releases/download/0.2.130/wasm-bindgen-0.2.130-",
             "/releases/download/version_131/binaryen-version_131-",
+            "/releases/download/is-6_7_1/innosetup-6.7.1.exe",
         ],
     },
     Downloads {
@@ -344,8 +372,17 @@ pub const ACTION_CARGO_LINES: &[(&str, &str)] = &[
 
 /// The shared checks workflow, as the others call it.
 const CHECKS_WORKFLOW: &str = "./.github/workflows/checks.yml";
-/// The jobs of `release.yml` that a job in the `release` environment must wait for (REL-041).
-const RELEASE_GATES: &[&str] = &["verify-tag", "checks"];
+/// The packaging workflow, as the others call it (rule 12).
+const PACKAGE_WORKFLOW: &str = "./.github/workflows/package.yml";
+/// The only workflows that call [`PACKAGE_WORKFLOW`], each once, with the value of its `upload`
+/// input: `main.yml` packages every commit of `main` as a dry run whose artifacts are thrown away
+/// (SEC-084), and `release.yml` keeps them for the release (REL-010).
+pub const PACKAGE_CALLERS: &[(&str, &str)] = &[("main.yml", "false"), ("release.yml", "true")];
+/// Where `package.yml` may upload from: the output directory of `cargo xtask package`.
+const PACKAGE_OUTPUT: &str = "target/package/out/";
+/// The jobs of `release.yml` that a job in the `release` environment must wait for (REL-041):
+/// the tag verification, the checks, and the artifacts with their checksums.
+const RELEASE_GATES: &[&str] = &["verify-tag", "checks", "package", "attest"];
 
 const WORKFLOWS_DIR: &str = ".github/workflows";
 const ACTIONS_DIR: &str = ".github/actions";
@@ -1470,6 +1507,7 @@ pub fn uses_action<'a>(job: &'a Node, prefix: &str) -> Option<&'a Node> {
 
 fn check_contents(context: &mut Context<'_>, root: &Node) {
     let jobs_line = root.key("jobs").map_or(1, |key| key.line);
+    check_package_calls(context, root, jobs_line);
     match context.name {
         "checks.yml" => {
             check_checks_scripts(context, root);
@@ -1557,8 +1595,218 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
                 );
             }
         }
-        "release.yml" => check_release_gate(context, root, jobs_line),
+        "release.yml" => {
+            check_release_gate(context, root, jobs_line);
+            check_release_creation(context, root);
+        }
+        "package.yml" => check_package(context, root, jobs_line),
         _ => {}
+    }
+}
+
+/// Rule 12: who calls `package.yml`, and with which `upload`.
+fn check_package_calls(context: &mut Context<'_>, root: &Node, jobs_line: usize) {
+    let expected = PACKAGE_CALLERS
+        .iter()
+        .find(|(file, _)| *file == context.name)
+        .map(|(_, upload)| *upload);
+    let calls: Vec<&(yaml::Key, Node)> = jobs(root)
+        .iter()
+        .filter(|(_, job)| job.get("uses").and_then(Node::text) == Some(PACKAGE_WORKFLOW))
+        .collect();
+    let Some(expected) = expected else {
+        for (id, _) in calls {
+            context.add(
+                id.line,
+                "SEC-084",
+                format!(
+                    "the job `{}` calls `{PACKAGE_WORKFLOW}`, which only the workflows on \
+                     PACKAGE_CALLERS in xtask/src/workflows.rs may call",
+                    printable(&id.text)
+                ),
+            );
+        }
+        return;
+    };
+    let [(id, job)] = calls.as_slice() else {
+        context.add(
+            jobs_line,
+            "SEC-084",
+            format!(
+                "exactly one job must call `{PACKAGE_WORKFLOW}` (with `upload: {expected}`), so \
+                 that what is released is packaged and checked the same way on every commit"
+            ),
+        );
+        return;
+    };
+    let upload = job
+        .get("with")
+        .and_then(|with| with.get("upload"))
+        .and_then(Node::plain);
+    if upload != Some(expected) {
+        context.add(
+            id.line,
+            "SEC-084",
+            format!(
+                "the job `{}` must call `{PACKAGE_WORKFLOW}` with `upload: {expected}`",
+                printable(&id.text)
+            ),
+        );
+    }
+}
+
+/// Rule 12, in `package.yml`: `upload` is a required boolean that every upload depends on, the
+/// uploads take the packaging output only, and every job that uploads scans it for build paths
+/// first.
+fn check_package(context: &mut Context<'_>, root: &Node, jobs_line: usize) {
+    let input = root
+        .get("on")
+        .and_then(|on| on.get("workflow_call"))
+        .and_then(|call| call.get("inputs"))
+        .and_then(|inputs| inputs.get("upload"));
+    let boolean = input
+        .and_then(|input| input.get("type"))
+        .and_then(Node::plain)
+        == Some("boolean");
+    let required = input
+        .and_then(|input| input.get("required"))
+        .and_then(Node::plain)
+        == Some("true");
+    if !boolean || !required || input.is_some_and(|input| input.get("default").is_some()) {
+        context.add(
+            input.map_or(1, |input| input.line),
+            "SEC-084",
+            "the input `upload` must be `type: boolean` and `required: true`, with no default, so \
+             that every caller says whether the artifacts are kept",
+        );
+    }
+    let mut uploads = 0_usize;
+    for (id, job) in jobs(root) {
+        let job_uploads: Vec<&Node> = steps(job)
+            .iter()
+            .filter(|step| {
+                step.get("uses")
+                    .and_then(Node::text)
+                    .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+            })
+            .collect();
+        if job_uploads.is_empty() {
+            continue;
+        }
+        uploads = uploads.saturating_add(job_uploads.len());
+        if !runs_command(job, "cargo xtask package verify paths") {
+            context.add(
+                id.line,
+                "SEC-089",
+                format!(
+                    "the job `{}` uploads artifacts without running `cargo xtask package verify \
+                     paths` on them",
+                    printable(&id.text)
+                ),
+            );
+        }
+        for step in job_uploads {
+            let condition = step.get("if").and_then(Node::text);
+            if !matches!(condition, Some("inputs.upload" | "${{ inputs.upload }}")) {
+                context.add(
+                    step.line,
+                    "SEC-084",
+                    "an upload in `package.yml` must have exactly `if: inputs.upload`, so that a \
+                     dry run keeps nothing",
+                );
+            }
+            let paths = step
+                .get("with")
+                .and_then(|with| with.get("path"))
+                .and_then(Node::text)
+                .unwrap_or_default();
+            let mut listed = paths.lines().map(str::trim).filter(|line| !line.is_empty());
+            let mut any = false;
+            let outside = listed.any(|path| {
+                any = true;
+                !path.starts_with(PACKAGE_OUTPUT) || path.contains("..") || path.starts_with('!')
+            });
+            if outside || !any {
+                context.add(
+                    step.line,
+                    "SEC-084",
+                    format!(
+                        "an upload in `package.yml` takes files from `{PACKAGE_OUTPUT}` only, \
+                         where `cargo xtask package` writes what it has checked"
+                    ),
+                );
+            }
+        }
+    }
+    if uploads == 0 {
+        context.add(
+            jobs_line,
+            "REL-010",
+            "no job of `package.yml` uploads the artifacts it builds",
+        );
+    }
+}
+
+/// Rule 12, in `release.yml`: the release is created as a draft of the verified tag, in the
+/// `release` environment only.
+fn check_release_creation(context: &mut Context<'_>, root: &Node) {
+    let mut created = false;
+    for (id, job) in jobs(root) {
+        for step in steps(job) {
+            let Some(script) = step.get("run").and_then(Node::text) else {
+                continue;
+            };
+            let Some(at) = script.find("gh release create") else {
+                continue;
+            };
+            created = true;
+            let line = step
+                .get("run")
+                .map_or(step.line, |node| content_line(node, script, at));
+            let in_release =
+                context.environments.get(&id.text).map(String::as_str) == Some("release");
+            if !in_release {
+                context.add(
+                    line,
+                    "REL-041",
+                    format!(
+                        "the job `{}` creates a release outside the `release` environment, so \
+                         without the owner's approval",
+                        printable(&id.text)
+                    ),
+                );
+            }
+            // The command, with its continuation lines joined.
+            let command: String = script
+                .get(at..)
+                .unwrap_or_default()
+                .split_inclusive('\n')
+                .scan(true, |going, line| {
+                    let take = *going;
+                    *going = line.trim_end().ends_with('\\');
+                    take.then_some(line)
+                })
+                .collect();
+            for flag in ["--draft", "--verify-tag"] {
+                if !command.split_whitespace().any(|word| word == flag) {
+                    context.add(
+                        line,
+                        "REL-010",
+                        format!(
+                            "`gh release create` must pass `{flag}`: the release is a draft the \
+                             owner publishes, of a tag that already exists"
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    if !created {
+        context.add(
+            1,
+            "REL-010",
+            "no job of `release.yml` creates the draft release (`gh release create`)",
+        );
     }
 }
 

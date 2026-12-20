@@ -1,0 +1,192 @@
+# The `package` workflow (REL-010, SEC-084, SEC-089): builds the release artifacts of one commit,
+# checks each the way a user would meet it, and keeps them only when asked. It has no trigger of
+# its own: `main` calls it on every commit with `upload: false`, as a dry run whose results are
+# thrown away, and `release` calls it with `upload: true` for the commit a verified tag points at.
+# `cargo xtask workflows` holds both callers to those values (rule 12 in xtask/src/workflows.rs).
+#
+# Every step is one `cargo xtask` command, which runs the same way on a developer's machine; a
+# failure ends in one annotation that names the step, the command and the last lines of its
+# output, with the paths of the runner replaced (xtask/src/package.rs).
+#
+# - web: the third-party license bundle, the browser build and its archive with sample server
+#   headers.
+# - windows: the portable zip and the Inno Setup installer, unsigned. The installer is installed
+#   silently, run and uninstalled again.
+# - macos: one universal disk image with FireCraft.app, signed ad hoc (not with a Developer ID),
+#   mounted and run.
+#
+# Each job runs the app's self-test from what it built, scans every file of every artifact for a
+# path of the runner (SEC-089), and uploads `target/package/out/` only when `upload` is true. The
+# checksums over all of them are written by the caller, once the three are together.
+#
+# Security (SEC-083): actions pinned by commit hash, a read-only token not kept in the checkout, no
+# secrets, no cache.
+
+name: package
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: The commit to build.
+        type: string
+        required: true
+      upload:
+        description: Whether to keep the artifacts as workflow artifacts (true for a release).
+        type: boolean
+        required: true
+
+permissions: {}
+
+jobs:
+  web:
+    name: package (web and licenses)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install the web build's tools
+        uses: ./.github/actions/install-tools
+        with:
+          tools: trunk wasm-bindgen wasm-opt
+
+      - name: Fetch the sources of every package, for every target
+        # The license bundle reads each package's license files from its source.
+        shell: bash
+        run: cargo fetch --locked
+
+      - name: Write the third-party license bundle
+        shell: bash
+        run: cargo xtask package licenses
+
+      - name: Build and check the browser app
+        shell: bash
+        run: cargo xtask wasm
+
+      - name: Write the web archive
+        shell: bash
+        run: cargo xtask package web
+
+      - name: Check the web archive
+        shell: bash
+        run: cargo xtask package verify web
+
+      - name: Search the artifacts for paths of this runner
+        shell: bash
+        run: cargo xtask package verify paths
+
+      - name: Upload the artifacts
+        if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-web
+          path: target/package/out/FireCraft-*
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: package (windows-x64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Install the pinned Inno Setup compiler
+        uses: ./.github/actions/install-tools
+        with:
+          tools: inno-setup
+
+      - name: Build the portable archive and the installer
+        shell: bash
+        run: cargo xtask package windows
+
+      - name: Unpack the portable archive and run it
+        shell: bash
+        run: cargo xtask package verify portable
+
+      - name: Install, run and uninstall
+        shell: bash
+        run: cargo xtask package verify installer
+
+      - name: Search the artifacts for paths of this runner
+        shell: bash
+        run: cargo xtask package verify paths
+
+      - name: Upload the artifacts
+        if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-windows
+          path: target/package/out/FireCraft-*
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: package (macos-universal)
+    runs-on: macos-15
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml, with both macOS targets
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+
+      - name: Build the universal app and its disk image
+        shell: bash
+        run: cargo xtask package macos
+
+      - name: Mount the disk image and run the app from it
+        shell: bash
+        run: cargo xtask package verify dmg
+
+      - name: Search the artifacts for paths of this runner
+        shell: bash
+        run: cargo xtask package verify paths
+
+      - name: Upload the artifacts
+        if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos
+          path: target/package/out/FireCraft-*
+          if-no-files-found: error
+          retention-days: 7

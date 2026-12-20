@@ -13,12 +13,14 @@
 #   holding every release secret (there are none yet, and none may ever be a repository secret).
 # The first job refuses to continue when that environment is missing or has no required reviewer.
 #
-# The applications cannot be built or packaged yet, so today the run ends at `publish` with a
-# notice that there is nothing to publish. The places where the packaging work adds its jobs are
-# marked below, each with the permissions it will need. No job may be given more than it needs.
+# After the checks, `package` builds and checks the artifacts (package.yml), `attest` writes
+# SHA256SUMS over them and the release notes, and `publish`, once the owner approves, creates a
+# draft GitHub release with all of it. The owner publishes the draft by hand. No job is given more
+# than it needs: only `publish` can write, and it runs no code of the repository.
 #
 # Security (SEC-083): actions pinned by commit hash; no cache, so nothing an earlier run wrote can
-# reach a release; no secrets yet; no manual trigger, so the only input is the tag name.
+# reach a release; no secrets (the draft release is created with the job's own token); no manual
+# trigger, so the only input is the tag name.
 
 name: release
 
@@ -132,31 +134,97 @@ jobs:
     with:
       ref: ${{ needs.verify-tag.outputs.commit }}
 
-  # TO ADD (REL-010, SEC-084, SEC-089; packaging work package): `build`, needs [verify-tag,
-  # checks], a matrix over the tier-1 platforms of spec 001 section 7, checking out
-  # needs.verify-tag.outputs.commit with no cache. It builds the Windows installer and portable
-  # archive, the macOS universal disk image and the web archive with the third-party license
-  # bundle; runs the build-path check (SEC-089, KC-204) and the web hash check (SEC-072, KC-203)
-  # on the results; and uploads them as workflow artifacts.
-  # Permissions: contents: read.
+  package:
+    # REL-010, SEC-084, SEC-089: the artifacts of the verified commit, each checked by
+    # unpacking, installing or mounting it and running the app's self-test from it, and scanned
+    # for paths of the runner. The same workflow runs as a dry run on every commit of `main`.
+    name: package
+    needs: [verify-tag, checks]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/package.yml
+    with:
+      ref: ${{ needs.verify-tag.outputs.commit }}
+      upload: true
 
-  # TO ADD (SEC-084, M0 for checksums, M1 for the rest): `attest`, needs [build]. Writes
-  # `SHA256SUMS` over every artifact, the software bill of materials, and a build provenance
-  # attestation for each artifact.
-  # Permissions: contents: read, id-token: write, attestations: write.
+  attest:
+    # SEC-084: the checksums over every artifact, and the release notes (REL-014).
+    # TO ADD (SEC-084, M1): the software bill of materials and a build provenance attestation
+    # for each artifact. Permissions then: contents: read, id-token: write, attestations: write.
+    name: checksums and release notes
+    needs: [verify-tag, package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.verify-tag.outputs.tag }}
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify-tag.outputs.commit }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Download the artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: target/package/out
+
+      - name: Write SHA256SUMS
+        shell: bash
+        run: cargo xtask package sums
+
+      - name: Check SHA256SUMS
+        shell: bash
+        run: cargo xtask package verify sums
+
+      - name: Search the artifacts for paths of the runners
+        shell: bash
+        run: cargo xtask package verify paths
+
+      - name: Write the release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/package/notes
+          cargo xtask release-notes "$TAG" > target/package/notes/release-notes.md
+
+      - name: Upload SHA256SUMS
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: checksums
+          path: target/package/out/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: target/package/notes/release-notes.md
+          if-no-files-found: error
+          retention-days: 7
 
   publish:
-    # REL-041: waits for the owner's approval in the `release` environment.
+    # REL-041: waits for the owner's approval in the `release` environment. REL-010, REL-013,
+    # REL-014: then creates the draft release of the tag with the artifacts, SHA256SUMS and the
+    # notes, which say that the builds are unsigned and what the systems will show. The owner
+    # reads the draft and publishes it by hand. This job runs no code of the repository: it
+    # downloads what the jobs before it checked, checks the sums again and runs `gh`.
     name: publish (owner approval)
-    needs: [verify-tag, checks]
+    needs: [verify-tag, checks, package, attest]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     environment: release
-    # TO ADD (REL-013, REL-014, REL-053; packaging work package): this job then creates the draft
-    # GitHub release for needs.verify-tag.outputs.tag with the artifacts, `SHA256SUMS` and the
-    # notes, which must say that the artifacts are unsigned. It will need contents: write, and
-    # will need `needs: [verify-tag, checks, build, attest]`.
-    permissions: {}
+    permissions:
+      contents: write
     env:
       TAG: ${{ needs.verify-tag.outputs.tag }}
       COMMIT: ${{ needs.verify-tag.outputs.commit }}
@@ -174,10 +242,46 @@ jobs:
             exit 1
           fi
 
-      - name: Nothing to publish yet
+      - name: Download the artifacts and SHA256SUMS
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{package-*,checksums}"
+          merge-multiple: true
+          path: release
+
+      - name: Download the release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+
+      - name: Check every file against SHA256SUMS
         shell: bash
         run: |
-          echo "::notice title=Nothing published::$TAG ($COMMIT) passed the tag checks and every required check, but no build or packaging step exists yet, so nothing was built and nothing was published (REL-010)."
+          set -Eeuo pipefail
+          trap 'echo "::error title=publish failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+          cd release
+          # Every file is listed, and every listed file is there and unchanged.
+          listed="$(cut -d ' ' -f 3- SHA256SUMS | sort)"
+          present="$(find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort)"
+          if [ "$listed" != "$present" ]; then
+            echo "::error::The downloaded files are not exactly the ones SHA256SUMS lists."
+            exit 1
+          fi
+          sha256sum --check --strict SHA256SUMS
+
+      - name: Create the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          trap 'echo "::error title=publish failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+          version="${TAG#v}"
+          files=(release/*)
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "FireCraft $version" --notes-file notes/release-notes.md "${files[@]}"
+          echo "::notice title=Draft release created::$TAG ($COMMIT) has a draft release with ${#files[@]} files. Read it, then publish it by hand."
 
   # TO ADD (REL-030, REL-035, REL-041; M1): `deploy-web`, needs [publish], in an environment of its
   # own that requires the owner's approval, so that deploying the web build is a second explicit

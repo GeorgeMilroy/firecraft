@@ -12,14 +12,14 @@
     reason = "test code: sizes near a 16 MiB limit"
 )]
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
-use std::path::PathBuf;
 
 use firecraft_model::must_escape;
-use firecraft_testkit::covers;
 use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_testkit::property::{config, hostile_text, json_value};
+use firecraft_testkit::{TempDir, covers};
+use serde_json::Value;
 
 use crate::args::{NotARequest, ParamsSource, Request, parse};
 use crate::output::printable;
@@ -64,6 +64,58 @@ fn argument() -> impl Strategy<Value = OsString> {
     ]
 }
 
+/// A command line the grammar admits, or nearly so: `commands list` with or without `--json`,
+/// `--version`, or `run` with an ID and one way of giving parameters, each value any text. Lines
+/// of random arguments seldom form a request, so these make sure every request is checked.
+fn built_line() -> impl Strategy<Value = Vec<OsString>> {
+    let value = || {
+        prop_oneof![
+            2 => prop::sample::select(&["{}", "[1]", "params.json", "-", ""][..]).prop_map(String::from),
+            1 => hostile_text(8),
+        ]
+    };
+    let params = prop_oneof![
+        Just(vec![]),
+        value().prop_map(|text| vec![String::from("--params"), text]),
+        value().prop_map(|text| vec![format!("--params={text}")]),
+        value().prop_map(|path| vec![String::from("--params-file"), path]),
+        value().prop_map(|path| vec![format!("--params-file={path}")]),
+        Just(vec![String::from("--params-file"), String::from("-")]),
+    ];
+    let id = prop_oneof![
+        3 => Just(String::from("app.info")),
+        1 => hostile_text(8),
+    ];
+    let line = prop_oneof![
+        any::<bool>().prop_map(|json| {
+            let mut line = vec![String::from("commands"), String::from("list")];
+            if json {
+                line.push(String::from("--json"));
+            }
+            line
+        }),
+        prop::sample::select(&["--version", "-V"][..]).prop_map(|flag| vec![String::from(flag)]),
+        (id, params, any::<bool>()).prop_map(|(id, params, early)| {
+            // Options may come before the ID as well as after it.
+            let mut line = vec![String::from("run")];
+            if early {
+                line.extend(params);
+                line.push(id);
+            } else {
+                line.push(id);
+                line.extend(params);
+            }
+            line
+        }),
+    ];
+    line.prop_map(|line| line.into_iter().map(OsString::from).collect())
+}
+
+/// Any command line: random arguments, or one built by the grammar.
+fn command_line() -> impl Strategy<Value = Vec<OsString>> {
+    prop_oneof![prop::collection::vec(argument(), 0..7), built_line(),]
+}
+
 /// A reader of `length` bytes of `fill`, handed out in pieces of at most `piece` bytes, that is
 /// interrupted now and then and may fail at the end.
 struct Stream {
@@ -98,25 +150,39 @@ impl Read for Stream {
     }
 }
 
-/// A directory of this test process, removed when dropped.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "firecraft-cli-properties-{}-{name}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
+/// A new directory of this test's own, removed when dropped.
+fn temp_dir() -> TempDir {
+    TempDir::new("firecraft-cli-properties").unwrap()
 }
 
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// Whether `args` give the option `name` with the value `value`, as `name value` or
+/// `name=value`, before any `--`.
+fn gives(args: &[OsString], name: &str, value: &OsStr) -> bool {
+    let options = options(args);
+    let joined = value
+        .to_str()
+        .map(|value| OsString::from(format!("{name}={value}")));
+    options
+        .windows(2)
+        .any(|pair| pair[0] == name && pair[1] == value)
+        || options.iter().any(|arg| Some(arg) == joined.as_ref())
+}
+
+/// The arguments before the first `--`, which alone can be options.
+fn options(args: &[OsString]) -> &[OsString] {
+    let end = args
+        .iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len());
+    &args[..end]
+}
+
+/// Whether some option names `name`, alone or with `=` and a value.
+fn names(args: &[OsString], name: &str) -> bool {
+    options(args).iter().any(|arg| {
+        arg.to_str()
+            .is_some_and(|arg| arg == name || arg.starts_with(&format!("{name}=")))
+    })
 }
 
 proptest! {
@@ -158,22 +224,61 @@ proptest! {
     /// other character that must be escaped.
     #[test]
     fn any_command_line_is_a_request_help_or_a_safe_description(
-        args in prop::collection::vec(argument(), 0..7),
+        args in command_line(),
     ) {
         covers!(P: "ARC-004");
         let line: Vec<OsString> = std::iter::once(OsString::from("firecraft-cli"))
             .chain(args.iter().cloned())
             .collect();
+        // What each request must have been asked with, read from the arguments themselves.
+        let position = |word: &str| args.iter().position(|arg| arg == word);
         match parse(line) {
             Ok(Request::Run { id, params }) => {
-                        // The ID and the parameters text are the user's own arguments, unchanged.
-                prop_assert!(args.iter().any(|arg| arg.to_str() == Some(id.as_str())), "{id:?}");
-                if let ParamsSource::Text(text) = params {
-                    prop_assert!(args.iter().any(|arg| arg.to_str()
-                        .is_some_and(|arg| arg.ends_with(&*text))), "{text:?}");
+                let run = position("run");
+                prop_assert!(run.is_some(), "{args:?}");
+                // The ID is the user's own argument after `run`, unchanged.
+                prop_assert!(
+                    args[run.unwrap() + 1..].iter().any(|arg| arg.to_str() == Some(id.as_str())),
+                    "{id:?} in {args:?}"
+                );
+                match &params {
+                    ParamsSource::Text(text) => {
+                        prop_assert!(gives(&args, "--params", OsStr::new(text)), "{text:?} in {args:?}");
+                    }
+                    ParamsSource::File(path) => {
+                        prop_assert!(path.as_os_str() != "-");
+                        prop_assert!(gives(&args, "--params-file", path.as_os_str()), "{path:?} in {args:?}");
+                    }
+                    ParamsSource::Stdin => {
+                        prop_assert!(gives(&args, "--params-file", OsStr::new("-")), "{args:?}");
+                    }
+                    ParamsSource::Empty => {
+                        prop_assert!(
+                            !names(&args, "--params") && !names(&args, "--params-file"),
+                            "{args:?}"
+                        );
+                    }
                 }
             }
-            Ok(Request::List { .. } | Request::Version) | Err(NotARequest::Help(_)) => {}
+            Ok(Request::List { json }) => {
+                let commands = position("commands");
+                prop_assert!(
+                    commands.is_some_and(|commands| args[commands..].iter().any(|arg| arg == "list")),
+                    "{args:?}"
+                );
+                // `--json` asks for JSON, and nothing else does.
+                prop_assert_eq!(json, options(&args).iter().any(|arg| arg == "--json"), "{:?}", args);
+            }
+            Ok(Request::Version) => {
+                let asked = options(&args).iter().any(|arg| {
+                    arg == "--version"
+                        || arg.to_str().is_some_and(|arg| {
+                            arg.starts_with('-') && !arg.starts_with("--") && arg.contains('V')
+                        })
+                });
+                prop_assert!(asked, "{args:?}");
+            }
+            Err(NotARequest::Help(_)) => {}
             Err(NotARequest::Invalid(text)) => {
                 prop_assert!(
                     !text.chars().any(|c| c != '\n' && must_escape(c)),
@@ -268,21 +373,94 @@ proptest! {
     }
 }
 
+/// The command lines drawn by the property above reach every outcome: each request, each way
+/// of giving parameters, `--json` both given and not, help and mistakes.
+#[test]
+fn the_generated_command_lines_reach_every_outcome() {
+    covers!("ARC-004");
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    for args in firecraft_testkit::property::draw(&command_line(), 2_000) {
+        let line = std::iter::once(OsString::from("firecraft-cli")).chain(args);
+        let outcome = match parse(line) {
+            Ok(Request::Run {
+                params: ParamsSource::Text(_),
+                ..
+            }) => "run, text",
+            Ok(Request::Run {
+                params: ParamsSource::File(_),
+                ..
+            }) => "run, file",
+            Ok(Request::Run {
+                params: ParamsSource::Stdin,
+                ..
+            }) => "run, input",
+            Ok(Request::Run {
+                params: ParamsSource::Empty,
+                ..
+            }) => "run, none",
+            Ok(Request::List { json: true }) => "list as JSON",
+            Ok(Request::List { json: false }) => "list as a table",
+            Ok(Request::Version) => "version",
+            Err(NotARequest::Help(_)) => "help",
+            Err(NotARequest::Invalid(_)) => "mistake",
+        };
+        *counts.entry(outcome).or_default() += 1;
+    }
+    println!("{counts:?}");
+    for outcome in [
+        "run, text",
+        "run, file",
+        "run, input",
+        "run, none",
+        "list as JSON",
+        "list as a table",
+        "version",
+        "help",
+        "mistake",
+    ] {
+        let count = counts.get(outcome).copied().unwrap_or(0);
+        assert!(count >= 20, "{outcome}: {count} of 2000 in {counts:?}");
+    }
+}
+
+/// What the parameters file's content must give, worked out here from the rules of
+/// `crate::params`: one UTF-8 byte-order mark is skipped, the rest must be UTF-8, and then JSON
+/// as serde_json reads it; or the code of the refusal (the reader of `firecraft_engine` may also
+/// refuse JSON that serde_json refuses for a repeated key first).
+fn expected_from(content: &[u8]) -> Result<Value, &'static [&'static str]> {
+    let body = content
+        .strip_prefix(&[0xEF, 0xBB, 0xBF][..])
+        .unwrap_or(content);
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Err(&["cli.params.not_utf8"]);
+    };
+    serde_json::from_str::<Value>(text)
+        .map_err(|_| &["command.params.malformed", "command.params.duplicate_key"][..])
+}
+
 proptest! {
     #![proptest_config(config(64))]
 
-    /// A parameters file of any content, and a path of any text, gives parameters or a refusal:
-    /// the file's JSON as the reader reads it, or the reason it cannot be used.
+    /// A parameters file of any content gives the JSON it holds or the reason it cannot be used,
+    /// as worked out from the content itself; and any other path, a folder, one that does not
+    /// exist or one of any name, is refused as unreadable. The names cannot spell a device of
+    /// Windows (`con`, `nul`, `aux`, `prn`, `com1`, `lpt1`, …, with or without an extension)
+    /// whatever the seed, since every one starts with `x-`.
     #[test]
     fn any_parameters_file_or_path_gives_parameters_or_a_refusal(
         content in prop_oneof![
             prop::collection::vec(any::<u8>(), 0..64),
             json_value(4).prop_map(|value| value.to_string().into_bytes()),
+            json_value(4).prop_map(|value| {
+                let mut bytes = vec![0xEF, 0xBB, 0xBF];
+                bytes.extend_from_slice(value.to_string().as_bytes());
+                bytes
+            }),
         ],
         name in prop_oneof![
             Just(String::from("params.json")),
-            // Relative names only: the test reads what it names, and must not name a device.
-            hostile_text(12).prop_map(|name| name.replace([':', '/', '\\'], "_")),
+            // Relative names only, in the test's own folder.
+            hostile_text(12).prop_map(|name| format!("x-{}", name.replace([':', '/', '\\'], "_"))),
             Just(String::new()),
             Just(String::from(".")),
             Just(String::from("..")),
@@ -290,22 +468,32 @@ proptest! {
         ],
     ) {
         covers!(P: "ARC-004");
-        let dir = TempDir::new("file");
-        let path = dir.0.join("params.json");
+        let dir = temp_dir();
+        let path = dir.path().join("params.json");
         std::fs::write(&path, &content).unwrap();
         let read_back = read(&ParamsSource::File(path));
-        let expected = decode(&content).and_then(|text| firecraft_engine::params::parse_json(&text));
-        prop_assert_eq!(read_back, expected);
-        // Any other path, a folder or one that does not exist included, is read or refused.
-        match read(&ParamsSource::File(dir.0.join(&name))) {
-            Ok(_) => {}
-            Err(error) => prop_assert!(matches!(
-                error.code().as_str(),
-                "cli.params_file.unreadable"
-                    | "cli.params.not_utf8"
-                    | "command.params.malformed"
-                    | "command.params.duplicate_key"
-            ), "{name:?}: {error}"),
+        match (expected_from(&content), &read_back) {
+            (Ok(expected), Ok(value)) => prop_assert_eq!(value, &expected),
+            (Err(codes), Err(error)) => {
+                prop_assert!(codes.contains(&error.code().as_str()), "{error}");
+            }
+            (expected, _) => {
+                return Err(TestCaseError::fail(format!(
+                    "{content:?}: expected {expected:?}, read {read_back:?}"
+                )));
+            }
+        }
+        // The same file by another spelling of its path is the same file; anything else is
+        // refused as unreadable, never read as something else.
+        let other = read(&ParamsSource::File(dir.path().join(&name)));
+        if name == "params.json" {
+            prop_assert_eq!(&other, &read_back);
+        } else {
+            prop_assert_eq!(
+                other.as_ref().map_err(|error| error.code().as_str()),
+                Err("cli.params_file.unreadable"),
+                "{:?}", name
+            );
         }
     }
 }
@@ -314,8 +502,8 @@ proptest! {
 #[test]
 fn a_file_past_the_limit_is_refused_before_it_is_read() {
     covers!("ARC-004");
-    let dir = TempDir::new("large");
-    let path = dir.0.join("params.json");
+    let dir = temp_dir();
+    let path = dir.path().join("params.json");
     let file = std::fs::File::create(&path).unwrap();
     file.set_len(LIMIT + 1).unwrap();
     drop(file);

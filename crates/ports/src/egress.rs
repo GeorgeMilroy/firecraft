@@ -1063,7 +1063,7 @@ mod tests {
         );
     }
 
-    /// The reviewer's attack (M2): a redirect that changes the destination class.
+    /// A redirect that changes the destination class.
     #[test]
     fn a_redirect_never_crosses_between_google_and_loopback() {
         covers!("SEC-023");

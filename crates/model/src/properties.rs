@@ -15,10 +15,22 @@ use std::time::Duration;
 
 use firecraft_testkit::covers;
 use firecraft_testkit::property::proptest::prelude::*;
-use firecraft_testkit::property::{config, hostile_char, hostile_text};
+use firecraft_testkit::property::{config, hostile_char};
 
 use crate::literal::Escaped;
 use crate::{UtcTime, must_escape};
+
+/// Whether `c` must be escaped, as `must_escape`'s documentation defines it and written here
+/// without it: a control character (general category Cc, which `char::is_control` reports), a
+/// format character (Cf, from [`FORMAT_RANGES`]), or the line or paragraph separator.
+fn must_be_escaped(c: char) -> bool {
+    c.is_control()
+        || c == '\u{2028}'
+        || c == '\u{2029}'
+        || FORMAT_RANGES
+            .iter()
+            .any(|(first, last)| (*first..=*last).contains(&u32::from(c)))
+}
 
 /// The escaping as its documentation states it, written independently: `\n`, `\r` and `\t` as
 /// such, every other character that must be escaped as `\u{…}` in lower-case hex, the rest as is.
@@ -29,7 +41,7 @@ fn escaped_by_the_documentation(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if must_escape(c) => {
+            c if must_be_escaped(c) => {
                 let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
             }
             c => out.push(c),
@@ -51,43 +63,56 @@ fn days_from_civil(year: i128, month: i128, day: i128) -> i128 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// Format characters (general category Cf) that hide text, join or split it invisibly, or
-/// reorder it: soft hyphen, Arabic and Syriac marks, zero-width characters, the directional
-/// marks, embeddings, overrides and isolates, the byte-order mark, the interlinear annotation
-/// marks and the tag characters. Restated here rather than taken from the table under test.
-const FORMAT: &[char] = &[
-    '\u{AD}',
-    '\u{600}',
-    '\u{61C}',
-    '\u{6DD}',
-    '\u{70F}',
-    '\u{180E}',
-    '\u{200B}',
-    '\u{200C}',
-    '\u{200D}',
-    '\u{200E}',
-    '\u{200F}',
-    '\u{202A}',
-    '\u{202B}',
-    '\u{202C}',
-    '\u{202D}',
-    '\u{202E}',
-    '\u{2060}',
-    '\u{2064}',
-    '\u{2066}',
-    '\u{2067}',
-    '\u{2068}',
-    '\u{2069}',
-    '\u{206F}',
-    '\u{FEFF}',
-    '\u{FFF9}',
-    '\u{FFFB}',
-    '\u{110BD}',
-    '\u{1D173}',
-    '\u{E0001}',
-    '\u{E0041}',
-    '\u{E007F}',
+/// Every character of general category Cf (format) in Unicode 16.0, the version `must_escape`
+/// documents, by range: the lines with `; Cf` of `extracted/DerivedGeneralCategory.txt` of the
+/// Unicode Character Database 16.0.0, which totals 170 code points. Written here as data, from
+/// that file, rather than taken from the table under test: the soft hyphen, the Arabic, Syriac
+/// and Mongolian marks, the zero-width characters, the directional marks, embeddings, overrides
+/// and isolates, the invisible operators, the byte-order mark, the interlinear annotation marks,
+/// and the Kaithi, Egyptian, shorthand, musical and tag format characters.
+const FORMAT_RANGES: [(u32, u32); 21] = [
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
 ];
+
+/// A character in one of [`FORMAT_RANGES`] or just outside it, where a table kept by hand goes
+/// wrong first.
+fn near_format() -> impl Strategy<Value = char> {
+    (
+        prop::sample::select(&FORMAT_RANGES[..]),
+        any::<prop::sample::Index>(),
+    )
+        .prop_filter_map("a char", |((first, last), at)| {
+            let span = usize::try_from(last - first).ok()? + 3;
+            let offset = u32::try_from(at.index(span)).ok()?;
+            char::from_u32((first - 1) + offset)
+        })
+}
+
+/// Any character, mostly the hostile ones of the kit and the format characters and their
+/// neighbours.
+fn any_char() -> impl Strategy<Value = char> {
+    prop_oneof![2 => hostile_char(), 1 => near_format()]
+}
 
 /// The number of days in a month of the proleptic Gregorian calendar.
 fn days_in_month(year: i64, month: u8) -> u8 {
@@ -107,28 +132,29 @@ proptest! {
     /// argument stays one line and cannot drive a terminal or reorder itself; and the escaping is
     /// exactly the documented one.
     #[test]
-    fn escaped_text_holds_no_character_that_must_be_escaped(text in hostile_text(64)) {
+    fn escaped_text_holds_no_character_that_must_be_escaped(
+        text in prop::collection::vec(any_char(), 0..64)
+            .prop_map(|chars| chars.into_iter().collect::<String>()),
+    ) {
         covers!(P: "ARC-004");
         let shown = Escaped(&text).to_string();
-        prop_assert!(!shown.chars().any(must_escape), "{shown:?}");
+        prop_assert!(!shown.chars().any(must_be_escaped), "{shown:?}");
         prop_assert!(!shown.contains('\n'));
         prop_assert_eq!(&shown, &escaped_by_the_documentation(&text));
-        if !text.chars().any(must_escape) {
+        if !text.chars().any(must_be_escaped) {
             prop_assert_eq!(shown, text);
         }
     }
 
-    /// Every character that the standard library calls a control, the line and paragraph
-    /// separators, and every format character that can hide or reorder text must be escaped.
-    /// The characters are drawn mostly from those ranges, since few of all `char` values are in
-    /// them.
+    /// A character must be escaped exactly when it is a control character (Cc), the line or
+    /// paragraph separator, or a format character (Cf) of Unicode 16.0, as restated above: every
+    /// one that can hide or reorder text is escaped, and nothing else, so no ordinary letter,
+    /// digit or space. The characters are drawn mostly from those ranges and their edges, since
+    /// few of all `char` values are in them.
     #[test]
-    fn every_control_character_must_be_escaped(c in hostile_char()) {
+    fn exactly_the_controls_separators_and_format_characters_must_be_escaped(c in any_char()) {
         covers!(P: "ARC-004");
-        if c.is_control() || c == '\u{2028}' || c == '\u{2029}' || FORMAT.contains(&c) {
-            prop_assert!(must_escape(c), "U+{:04X}", u32::from(c));
-        }
-        // Nothing a person reads as an ordinary letter, digit or space is escaped.
+        prop_assert_eq!(must_escape(c), must_be_escaped(c), "U+{:04X}", u32::from(c));
         if c.is_alphanumeric() || c == ' ' {
             prop_assert!(!must_escape(c), "U+{:04X}", u32::from(c));
         }
@@ -185,4 +211,21 @@ proptest! {
             exact.min(i128::from(i64::MAX))
         );
     }
+}
+
+/// The restated table is the one `DerivedGeneralCategory.txt` 16.0.0 totals: 170 code points in
+/// ranges that are ordered and apart, so a slip in copying it shows here.
+#[test]
+fn the_restated_format_table_has_the_size_unicode_gives_it() {
+    covers!("ARC-004");
+    let total: u32 = FORMAT_RANGES
+        .iter()
+        .map(|(first, last)| last - first + 1)
+        .sum();
+    assert_eq!(total, 170);
+    assert!(
+        FORMAT_RANGES
+            .windows(2)
+            .all(|pair| pair[0].1 + 1 < pair[1].0)
+    );
 }

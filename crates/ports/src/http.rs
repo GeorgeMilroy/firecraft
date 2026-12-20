@@ -588,7 +588,7 @@ mod tests {
         }
     }
 
-    /// The reviewer's finding L1: two `Authorization` headers, and identifying headers.
+    /// Two `Authorization` headers, and identifying headers.
     #[test]
     fn identifying_and_repeated_headers_are_refused() {
         covers!("SEC-026");

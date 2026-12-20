@@ -38,7 +38,10 @@
 //! - the generator and its seed ([`SEED`], ChaCha), instead of a seed from the operating system;
 //! - no failure persistence: proptest writes no `proptest-regressions` files into the source
 //!   tree, and reads none;
-//! - a bound on shrinking, so that a failure is reduced to a minimal input in bounded time.
+//! - a bound on shrinking, in steps ([`MAX_SHRINK_ITERS`]) and in time ([`MAX_SHRINK_TIME_MS`]),
+//!   so that a failure is reduced to a minimal input and printed well before nextest ends a test
+//!   that runs too long (`.config/nextest.toml`: four periods of 60 seconds). A property whose
+//!   cases are slow may print an input that is smaller than the first failure but not minimal.
 //!
 //! A failing property prints the minimal input it found. A defect found that way is fixed together
 //! with a unit test that pins that input (QA-043), so a regression stays caught even after a
@@ -69,6 +72,11 @@ pub const SEED: u64 = 0x00A4_C004;
 /// The most shrinking steps a failure takes before it is reported.
 pub const MAX_SHRINK_ITERS: u32 = 20_000;
 
+/// The longest a failure shrinks, in milliseconds, before it is reported with the smallest input
+/// found so far: 30 seconds, well under the four minutes after which nextest ends a test of the
+/// `ci` profile, so that a failure always prints its input.
+pub const MAX_SHRINK_TIME_MS: u32 = 30_000;
+
 /// The configuration of a property test that runs `cases` cases, as the module documentation
 /// describes.
 #[must_use]
@@ -79,8 +87,33 @@ pub fn config(cases: u32) -> Config {
         rng_algorithm: RngAlgorithm::ChaCha,
         rng_seed: RngSeed::Fixed(SEED),
         max_shrink_iters: MAX_SHRINK_ITERS,
+        max_shrink_time: MAX_SHRINK_TIME_MS,
         ..Config::default()
     }
+}
+
+/// `count` values of `strategy`, drawn with the configuration of [`config`]: the same values on
+/// every run. For the plain tests that show a generator reaches every outcome (see
+/// `CONTRIBUTING.md`), which count what the drawn values lead to.
+///
+/// # Panics
+///
+/// When the strategy cannot produce a value (a filter that rejects everything).
+#[must_use]
+#[expect(
+    clippy::panic,
+    reason = "a strategy that draws nothing is a broken test, reported the way a test fails"
+)]
+pub fn draw<S: Strategy>(strategy: &S, count: usize) -> Vec<S::Value> {
+    let mut runner = proptest::test_runner::TestRunner::new(config(1));
+    (0..count)
+        .map(|_| {
+            strategy
+                .new_tree(&mut runner)
+                .map(|tree| proptest::strategy::ValueTree::current(&tree))
+                .unwrap_or_else(|reason| panic!("the strategy produced no value: {reason}"))
+        })
+        .collect()
 }
 
 /// Characters that break naive text handling, mixed with any character at all:
@@ -546,14 +579,14 @@ mod tests {
     use proptest::strategy::{Strategy, ValueTree};
     use proptest::test_runner::TestRunner;
 
-    use super::{config, hostile_text, json_value, url_text};
+    use super::{MAX_SHRINK_TIME_MS, config, draw, hostile_text, json_value, url_text};
     use crate::covers;
 
     /// The same configuration gives the same cases, run after run: the seed is fixed.
     #[test]
     fn the_configuration_generates_the_same_cases_every_time() {
         covers!("QA-030", "QA-074");
-        let draw = || {
+        let draws = || {
             let mut runner = TestRunner::new(config(1));
             (0..20)
                 .map(|_| {
@@ -564,9 +597,25 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(draw(), draw());
+        assert_eq!(draws(), draws());
         let config = config(7);
         assert_eq!(config.cases, 7);
         assert!(config.failure_persistence.is_none());
+        assert_eq!(draw(&hostile_text(20), 20), draw(&hostile_text(20), 20));
+    }
+
+    /// Shrinking is bounded in time, well under the time after which nextest ends a test of the
+    /// `ci` profile (`slow-timeout = { period = "60s", terminate-after = 4 }`), so that a failure
+    /// prints its input before the test is ended.
+    #[test]
+    fn shrinking_ends_well_before_nextest_ends_the_test() {
+        covers!("QA-074");
+        let config = config(1);
+        assert_eq!(config.max_shrink_time, MAX_SHRINK_TIME_MS);
+        assert!(config.max_shrink_time > 0, "0 means no bound");
+        // Four periods of 60 seconds.
+        let nextest_ends_after_ms: u32 = 240_000;
+        assert!(MAX_SHRINK_TIME_MS.checked_mul(4) <= Some(nextest_ends_after_ms));
+        assert!(config.max_shrink_iters > 0);
     }
 }

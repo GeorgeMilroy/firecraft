@@ -16,32 +16,13 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use firecraft_testkit::covers;
+use firecraft_testkit::{TempDir, covers};
 use serde_json::Value;
 
-/// A directory of the test's own under the system's temporary directory, removed on drop.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "firecraft-cli-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::SeqCst)
-        ));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// A new directory of the test's own under the system's temporary directory, removed on drop.
+fn temp_dir() -> TempDir {
+    TempDir::new("firecraft-cli-test").unwrap()
 }
 
 fn command(home: &Path, args: &[&str]) -> Command {
@@ -122,8 +103,8 @@ fn facts(error: &Value, name: &str) -> Vec<Value> {
 #[test]
 fn commands_list_json_holds_app_info_with_its_schemas() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["commands", "list", "--json"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["commands", "list", "--json"]);
     assert!(output.status.success(), "{output:?}");
     let json = stdout_json(&output);
     let commands = json["commands"].as_array().unwrap();
@@ -158,8 +139,8 @@ fn commands_list_json_holds_app_info_with_its_schemas() {
 #[test]
 fn commands_list_prints_a_table_without_terminal_codes() {
     covers!(E: "ARC-035", "PRD-018");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["commands", "list"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["commands", "list"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
     let mut lines = text.lines();
@@ -176,8 +157,8 @@ fn commands_list_prints_a_table_without_terminal_codes() {
 #[test]
 fn run_app_info_prints_the_version_commit_date_and_platform() {
     covers!(E: "ARC-083", "ARC-035");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["run", "app.info"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["run", "app.info"]);
     assert!(output.status.success(), "{output:?}");
     let json = stdout_json(&output);
     assert_eq!(json["version"], env!("CARGO_PKG_VERSION"));
@@ -191,12 +172,12 @@ fn run_app_info_prints_the_version_commit_date_and_platform() {
             .any(|line| line["port"] == "http_client" && line["supported"] == true)
     );
     // The same with explicit parameters, and from a file.
-    let explicit = cli(&home.0, &["run", "app.info", "--params", "{}"]);
+    let explicit = cli(home.path(), &["run", "app.info", "--params", "{}"]);
     assert_eq!(stdout_json(&explicit), json);
-    let file = home.0.join("params.json");
+    let file = home.path().join("params.json");
     std::fs::write(&file, b"{}").unwrap();
     let from_file = cli(
-        &home.0,
+        home.path(),
         &["run", "app.info", "--params-file", file.to_str().unwrap()],
     );
     assert_eq!(stdout_json(&from_file), json);
@@ -205,11 +186,11 @@ fn run_app_info_prints_the_version_commit_date_and_platform() {
 #[test]
 fn version_prints_the_facts_of_app_info() {
     covers!(E: "ARC-083");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["--version"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["--version"]);
     assert!(output.status.success(), "{output:?}");
     let text = String::from_utf8(output.stdout).unwrap();
-    let info = stdout_json(&cli(&home.0, &["run", "app.info"]));
+    let info = stdout_json(&cli(home.path(), &["run", "app.info"]));
     assert!(text.starts_with(&format!("firecraft-cli {}", env!("CARGO_PKG_VERSION"))));
     assert!(text.contains(info["commit"].as_str().unwrap()), "{text}");
     assert!(
@@ -222,8 +203,8 @@ fn version_prints_the_facts_of_app_info() {
 #[test]
 fn an_unknown_command_fails_with_code_1_and_a_json_error() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["run", "nothing.to.run"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["run", "nothing.to.run"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stdout.is_empty());
     let error = stderr_error(&output);
@@ -234,17 +215,17 @@ fn an_unknown_command_fails_with_code_1_and_a_json_error() {
 #[test]
 fn malformed_json_parameters_fail_with_code_2_and_a_json_error() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["run", "app.info", "--params", "{not json"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["run", "app.info", "--params", "{not json"]);
     assert_eq!(output.status.code(), Some(2));
     let error = stderr_error(&output);
     assert_eq!(error["category"], "invalid_input");
     assert_eq!(error["code"], "command.params.malformed");
     assert_eq!(facts(&error, "line"), [Value::from(1)]);
     // An unreadable parameters file is a usage error too.
-    let missing = home.0.join("missing.json");
+    let missing = home.path().join("missing.json");
     let output = cli(
-        &home.0,
+        home.path(),
         &[
             "run",
             "app.info",
@@ -259,8 +240,11 @@ fn malformed_json_parameters_fail_with_code_2_and_a_json_error() {
 #[test]
 fn a_wrong_parameter_type_fails_with_code_1_and_the_problem() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["run", "app.info", "--params", "[\"secret\"]"]);
+    let home = temp_dir();
+    let output = cli(
+        home.path(),
+        &["run", "app.info", "--params", "[\"secret\"]"],
+    );
     assert_eq!(output.status.code(), Some(1));
     let error = stderr_error(&output);
     assert_eq!(error["category"], "invalid_input");
@@ -269,7 +253,7 @@ fn a_wrong_parameter_type_fails_with_code_1_and_the_problem() {
     assert!(!String::from_utf8_lossy(&output.stderr).contains("secret"));
 
     let unknown = cli(
-        &home.0,
+        home.path(),
         &["run", "app.info", "--params", "{\"verbose\": 1}"],
     );
     assert_eq!(unknown.status.code(), Some(1));
@@ -282,13 +266,13 @@ fn a_wrong_parameter_type_fails_with_code_1_and_the_problem() {
 #[test]
 fn a_command_line_mistake_fails_with_code_2_and_says_what_to_do() {
     covers!(E: "ARC-035", "PRD-018");
-    let home = TempDir::new();
-    let output = cli(&home.0, &["launch"]);
+    let home = temp_dir();
+    let output = cli(home.path(), &["launch"]);
     assert_eq!(output.status.code(), Some(2));
     let text = String::from_utf8(output.stderr).unwrap();
     assert!(text.starts_with("Unknown command launch."), "{text}");
     assert!(text.contains("firecraft-cli --help"), "{text}");
-    let help = cli(&home.0, &["--help"]);
+    let help = cli(home.path(), &["--help"]);
     assert!(help.status.success());
     assert!(
         String::from_utf8(help.stdout)
@@ -300,16 +284,16 @@ fn a_command_line_mistake_fails_with_code_2_and_says_what_to_do() {
 #[test]
 fn running_a_command_leaves_nothing_in_the_users_profile() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
+    let home = temp_dir();
     for args in [
         &["run", "app.info"][..],
         &["run", "no.such.command"],
         &["commands", "list"],
         &["--version"],
     ] {
-        let _ = cli(&home.0, args);
+        let _ = cli(home.path(), args);
     }
-    assert_eq!(files_under(&home.0), Vec::<PathBuf>::new());
+    assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
 }
 
 /// Whether `text` holds a control character other than a line break, or a character that can
@@ -332,7 +316,7 @@ fn has_control(text: &[u8]) -> bool {
 #[test]
 fn nothing_printed_repeats_a_control_character_from_the_arguments() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
+    let home = temp_dir();
     let escape = "\u{1b}[31mRED\u{1b}]0;title\u{7}\nline2\u{1b}[2J\u{9b}\u{202E}RTL\u{2028}NEXT\u{200B}\u{2066}";
     let id = format!("a.b{escape}");
     let flag = format!("--x{escape}");
@@ -348,7 +332,7 @@ fn nothing_printed_repeats_a_control_character_from_the_arguments() {
         vec!["--version", escape],
     ];
     for line in &lines {
-        let output = cli(&home.0, line);
+        let output = cli(home.path(), line);
         assert!(!output.status.success(), "{line:?}");
         assert!(!has_control(&output.stdout), "{line:?}: {output:?}");
         assert!(!has_control(&output.stderr), "{line:?}: {output:?}");
@@ -360,32 +344,32 @@ fn nothing_printed_repeats_a_control_character_from_the_arguments() {
 #[test]
 fn parameters_are_read_from_standard_input_with_a_limit_and_a_byte_order_mark_skipped() {
     covers!(E: "ARC-035", "SEC-061");
-    let home = TempDir::new();
+    let home = temp_dir();
     let args = ["run", "app.info", "--params-file", "-"];
-    let output = cli_with_input(&home.0, &args, b"\xEF\xBB\xBF{}");
+    let output = cli_with_input(home.path(), &args, b"\xEF\xBB\xBF{}");
     assert!(output.status.success(), "{output:?}");
     assert_eq!(stdout_json(&output)["platform"], "desktop");
 
     // 16 MiB and one byte of spaces: refused, with a usage error of its own.
     let too_long = vec![b' '; 16 * 1024 * 1024 + 1];
-    let output = cli_with_input(&home.0, &args, &too_long);
+    let output = cli_with_input(home.path(), &args, &too_long);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert_eq!(stderr_error(&output)["code"], "cli.params.too_large");
 
-    let file = home.0.join("big.json");
+    let file = home.path().join("big.json");
     std::fs::write(&file, &too_long).unwrap();
     let output = cli(
-        &home.0,
+        home.path(),
         &["run", "app.info", "--params-file", file.to_str().unwrap()],
     );
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(stderr_error(&output)["code"], "cli.params.too_large");
 
     // UTF-16, as Windows PowerShell 5.1 writes a file by default.
-    let utf16 = home.0.join("utf16.json");
+    let utf16 = home.path().join("utf16.json");
     std::fs::write(&utf16, b"\xFF\xFE{\x00}\x00").unwrap();
     let output = cli(
-        &home.0,
+        home.path(),
         &["run", "app.info", "--params-file", utf16.to_str().unwrap()],
     );
     assert_eq!(output.status.code(), Some(2));
@@ -395,7 +379,7 @@ fn parameters_are_read_from_standard_input_with_a_limit_and_a_byte_order_mark_sk
 
     // A key given twice is refused, with the path but not the key.
     let output = cli(
-        &home.0,
+        home.path(),
         &[
             "run",
             "app.info",
@@ -416,8 +400,8 @@ fn parameters_are_read_from_standard_input_with_a_limit_and_a_byte_order_mark_sk
 #[test]
 fn a_crash_prints_one_json_error_with_the_note_and_exits_with_the_internal_error_code() {
     covers!(E: "SEC-043");
-    let home = TempDir::new();
-    let output = command(&home.0, &["run", "app.info"])
+    let home = temp_dir();
+    let output = command(home.path(), &["run", "app.info"])
         .env("FIRECRAFT_CLI_CRASH_TEST", "1")
         .output()
         .unwrap();
@@ -450,7 +434,7 @@ fn a_crash_prints_one_json_error_with_the_note_and_exits_with_the_internal_error
         !stderr.contains("secret") && !stderr.contains("crash test"),
         "{stderr}"
     );
-    assert_eq!(files_under(&home.0), Vec::<PathBuf>::new());
+    assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
 }
 
 /// Runs the CLI through `sh` with the redirection `redirect` (such as `>&-`, which closes
@@ -482,12 +466,12 @@ fn through_shell(home: &Path, args: &[&str], redirect: &str) -> Option<Output> {
 #[test]
 fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
-    let read_only = home.0.join("read-only.txt");
+    let home = temp_dir();
+    let read_only = home.path().join("read-only.txt");
     std::fs::write(&read_only, b"keep").unwrap();
     for args in [&["run", "app.info"][..], &["--help"], &["commands", "list"]] {
         let handle = std::fs::File::open(&read_only).unwrap();
-        let output = command(&home.0, args)
+        let output = command(home.path(), args)
             .stdout(Stdio::from(handle))
             .output()
             .unwrap();
@@ -495,7 +479,7 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     }
     // Standard error too, for a failure whose error goes there.
     let handle = std::fs::File::open(&read_only).unwrap();
-    let output = command(&home.0, &["run", "no.such.command"])
+    let output = command(home.path(), &["run", "no.such.command"])
         .stderr(Stdio::from(handle))
         .output()
         .unwrap();
@@ -512,7 +496,7 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
         (&["run", "app.info"][..], ">&-", ">/dev/null"),
         (&["run", "no.such.command"], "2>&-", "2>/dev/null"),
     ] {
-        let Some(output) = through_shell(&home.0, args, closed) else {
+        let Some(output) = through_shell(home.path(), args, closed) else {
             if !cfg!(windows) {
                 panic!("every Unix has sh");
             }
@@ -521,7 +505,7 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
         if cfg!(windows) {
             assert_eq!(output.status.code(), Some(74), "{closed}: {output:?}");
         } else {
-            let Some(same) = through_shell(&home.0, args, discarded) else {
+            let Some(same) = through_shell(home.path(), args, discarded) else {
                 panic!("every Unix has sh");
             };
             assert_ne!(same.status.code(), Some(74), "{discarded}: {same:?}");
@@ -537,7 +521,7 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     // end is closed before the CLI starts, so its first write already finds nobody there.
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
-    let output = command(&home.0, &["commands", "list"])
+    let output = command(home.path(), &["commands", "list"])
         .stdout(Stdio::from(writer))
         .output()
         .unwrap();
@@ -546,7 +530,7 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     // A full disk, through Linux's `/dev/full`; other systems have no such device.
     match std::fs::OpenOptions::new().write(true).open("/dev/full") {
         Ok(full) => {
-            let output = command(&home.0, &["run", "app.info"])
+            let output = command(home.path(), &["run", "app.info"])
                 .stdout(Stdio::from(full))
                 .output()
                 .unwrap();
@@ -558,7 +542,7 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
             }
         }
     }
-    assert_eq!(files_under(&home.0), [PathBuf::from("read-only.txt")]);
+    assert_eq!(files_under(home.path()), [PathBuf::from("read-only.txt")]);
 }
 
 /// Ctrl+C while the CLI waits for its parameters on standard input ends it with 130, not with
@@ -573,16 +557,16 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
 #[test]
 fn an_interrupt_while_the_parameters_are_read_ends_with_the_cancelled_exit_code() {
     covers!(E: "ARC-035");
-    let home = TempDir::new();
+    let home = temp_dir();
     let args = ["run", "app.info", "--params-file", "-"];
     if cfg!(windows) {
-        let output = cli_with_input(&home.0, &args, b"{}");
+        let output = cli_with_input(home.path(), &args, b"{}");
         assert!(output.status.success(), "{output:?}");
         return;
     }
     let mut outcome = None;
     for wait in [200_u64, 800, 3_000, 8_000] {
-        let mut child = command(&home.0, &args)
+        let mut child = command(home.path(), &args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -609,5 +593,5 @@ fn an_interrupt_while_the_parameters_are_read_ends_with_the_cancelled_exit_code(
     let error = stderr_error(&output);
     assert_eq!(error["category"], "cancelled");
     assert_eq!(error["code"], "command.cancelled");
-    assert_eq!(files_under(&home.0), Vec::<PathBuf>::new());
+    assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
 }

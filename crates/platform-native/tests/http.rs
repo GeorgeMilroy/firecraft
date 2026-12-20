@@ -318,7 +318,7 @@ async fn caller_headers_cannot_override_identification_or_routing() {
     }
 }
 
-/// The reviewer's wire capture (L1): two `Authorization` headers, a `Referer` and a `Cookie`
+/// Two `Authorization` headers, a `Referer` and a `Cookie`
 /// reached the server. Now none can be built, and what goes on the wire is exactly what the
 /// caller set plus the adapter's own headers.
 #[tokio::test]
@@ -530,7 +530,7 @@ fn synthetic(kind: &str) -> String {
     format!("synthetic-{kind}-{}", std::process::id())
 }
 
-/// The reviewer's attack (M1): a token request answered with a 307 to another allowed origin.
+/// A token request answered with a 307 to another allowed origin.
 #[tokio::test]
 async fn a_cross_origin_307_never_carries_the_body_or_a_secret_header() {
     covers!("SEC-023");
@@ -627,7 +627,7 @@ async fn a_cross_origin_get_arrives_with_the_harmless_headers_only() {
     );
 }
 
-/// The reviewer's attack (M2), from the local side: an "emulator" on loopback redirects a
+/// An "emulator" on loopback redirects a
 /// request to a Google host.
 #[tokio::test]
 async fn a_loopback_server_cannot_redirect_to_a_google_host() {

@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use firecraft_testkit::covers;
 use firecraft_testkit::property::proptest::prelude::*;
-use firecraft_testkit::property::{config, host_spelling, hostile_text, url_text};
+use firecraft_testkit::property::{config, draw, host_spelling, hostile_text, url_text};
 use url::{Host, Url};
 
 use crate::egress::{Destination, EgressPolicy};
@@ -65,6 +65,79 @@ fn is_spec_loopback(host: &Host<&str>) -> bool {
         Host::Ipv4(address) => *address == Ipv4Addr::new(127, 0, 0, 1),
         Host::Ipv6(address) => *address == Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 1),
     }
+}
+
+/// The destination spec 003 gives a parsed URL under the fixed policy, or `None` where it refuses
+/// the URL: SEC-020 admits `http` and `https` only, no user name or password, the fixed hosts and
+/// the wildcard entries on their default port over HTTPS, and the three loopback spellings. A
+/// loopback URL may use plain HTTP (SEC-022) and any port, since the local emulators listen on
+/// ports of their own.
+fn spec_destination(url: &Url) -> Option<Destination> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host()?;
+    if is_spec_loopback(&host) {
+        return Some(Destination::Loopback);
+    }
+    match host {
+        Host::Domain(name) if spec_allows(name) => {
+            (url.scheme() == "https" && url.port().is_none()).then_some(Destination::AllowListed)
+        }
+        _ => None,
+    }
+}
+
+/// The destination spec 003 gives URL text: refused when it holds a control character, white
+/// space or a backslash, which a URL FireCraft builds never holds and which the URL parser would
+/// read differently from the text (module documentation of `egress`); otherwise as parsed.
+fn spec_parse(text: &str) -> Option<Destination> {
+    let clean = !text
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\\');
+    if !clean {
+        return None;
+    }
+    spec_destination(&Url::parse(text).ok()?)
+}
+
+/// The destination classes of SEC-023, restated from its text: Google hosts; this machine and
+/// the emulators the user added; the release API.
+fn spec_class(destination: Destination) -> &'static str {
+    match destination {
+        Destination::AllowListed => "Google hosts",
+        Destination::Loopback | Destination::UserEmulator => "this machine and its emulators",
+        Destination::ReleaseApi => "the release API",
+    }
+}
+
+/// The form of a URL's host in logs, as SEC-042 states it: a host named exactly on the allow list
+/// as it is; a host admitted by a wildcard entry as that entry's pattern; a loopback address as
+/// `loopback`; any other host as `other`. The release API host, which the list names exactly, is
+/// shown as it is too.
+fn spec_log_form(url: &Url) -> String {
+    let Some(host) = url.host() else {
+        return String::from("other");
+    };
+    if is_spec_loopback(&host) {
+        return String::from("loopback");
+    }
+    let Host::Domain(name) = host else {
+        return String::from("other");
+    };
+    if SPEC_FIXED_HOSTS.contains(&name) || name == "api.github.com" {
+        return String::from(name);
+    }
+    SPEC_WILDCARDS
+        .iter()
+        .find(|suffix| {
+            name.strip_suffix(*suffix)
+                .is_some_and(|head| !head.is_empty() && head.split('.').all(is_label))
+        })
+        .map_or_else(|| String::from("other"), |suffix| format!("*{suffix}"))
 }
 
 /// Checks an admitted URL against spec 003 directly.
@@ -158,12 +231,20 @@ proptest! {
     /// No text, however a URL is spelled (user information, ports, trailing dots, upper case,
     /// IDNA mappings and look-alikes, percent-encoding, IPv4 and IPv6 spellings, backslashes,
     /// another host in the path or fragment), is admitted for a host outside the allow list
-    /// (SEC-020); and what is sent on, the parsed URL's serialization, is judged the same way.
+    /// (SEC-020), and every text the allow list admits is admitted, as the destination the spec
+    /// gives it; what is sent on, the parsed URL's serialization, is judged the same way, and so
+    /// is any URL parsed elsewhere.
     #[test]
-    fn no_spelling_of_a_url_reaches_a_host_outside_the_allow_list(text in url_text()) {
+    fn a_url_is_admitted_exactly_when_the_allow_list_admits_it(text in url_text()) {
         covers!(P: "ARC-004");
         let policy = EgressPolicy::fixed();
-        if let Ok((url, destination)) = policy.parse(&text) {
+        let admitted = policy.parse(&text);
+        prop_assert_eq!(
+            admitted.as_ref().ok().map(|(_, destination)| *destination),
+            spec_parse(&text),
+            "{:?} {:?}", text, admitted
+        );
+        if let Ok((url, destination)) = admitted {
             admitted_as_specified(&url, destination)?;
             let again = Url::parse(url.as_str()).unwrap();
             prop_assert_eq!(again.host(), url.host(), "{:?}", text);
@@ -173,28 +254,34 @@ proptest! {
             }
         }
         // A parsed URL that the policy did not parse itself is judged by the same rules.
-        if let Ok(url) = Url::parse(&text)
-            && let Ok(destination) = policy.check(&url)
-        {
-            admitted_as_specified(&url, destination)?;
+        if let Ok(url) = Url::parse(&text) {
+            prop_assert_eq!(policy.check(&url).ok(), spec_destination(&url), "{}", url);
         }
     }
 
-    /// The resolver's second line of defence looks up no name outside the allow list.
+    /// The resolver's second line of defence looks up exactly the names of the allow list and
+    /// `localhost`, however a name is spelled.
     #[test]
-    fn no_name_outside_the_allow_list_may_be_looked_up(
-        name in prop_oneof![host_spelling(), hostile_text(30)],
+    fn a_name_may_be_looked_up_exactly_when_the_allow_list_names_it(
+        name in prop_oneof![
+            host_spelling(),
+            hostile_text(30),
+            prop::sample::select(&SPEC_FIXED_HOSTS[..]).prop_map(String::from),
+        ],
     ) {
         covers!(P: "ARC-004");
-        if EgressPolicy::fixed().may_resolve(&name) {
-            prop_assert!(name == "localhost" || spec_allows(&name), "{name:?}");
-        }
+        prop_assert_eq!(
+            EgressPolicy::fixed().may_resolve(&name),
+            name == "localhost" || spec_allows(&name),
+            "{:?}", name
+        );
     }
 
-    /// A redirect, whatever its status and `Location`, is followed only to an admitted target,
-    /// never from HTTPS to HTTP and never into another destination class (SEC-023).
+    /// A redirect, whatever its status and `Location`, is followed exactly when SEC-023 allows
+    /// it: a redirect status, a target the allow list admits, not from HTTPS to HTTP, and in the
+    /// destination class of the request (Google hosts; this machine; the release API).
     #[test]
-    fn a_redirect_never_leaves_the_allow_list_or_its_class(
+    fn a_redirect_is_followed_exactly_when_sec_023_allows_it(
         from in prop::sample::select(ORIGINS),
         status in prop_oneof![
             prop::sample::select(&[301_u16, 302, 303, 307, 308][..]),
@@ -205,37 +292,35 @@ proptest! {
         covers!(P: "ARC-004");
         let policy = EgressPolicy::fixed();
         let from = Url::parse(from).unwrap();
-        let from_destination = policy.check(&from).unwrap();
-        if let Ok(redirect) = policy.redirect(&from, status, &location) {
-            prop_assert!(matches!(redirect.status(), 301 | 302 | 303 | 307 | 308));
+        let from_destination = spec_destination(&from).unwrap();
+        let clean = !location.is_empty()
+            && !location
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '\\');
+        let target = from.join(&location).ok();
+        let to = target.as_ref().and_then(spec_destination);
+        let allowed = matches!(status, 301 | 302 | 303 | 307 | 308)
+            && clean
+            && to.is_some_and(|to| spec_class(to) == spec_class(from_destination))
+            && target
+                .as_ref()
+                .is_some_and(|target| !(from.scheme() == "https" && target.scheme() != "https"));
+        let redirect = policy.redirect(&from, status, &location);
+        prop_assert_eq!(redirect.is_ok(), allowed, "{:?} from {} with {}: {:?}", location, from, status, redirect);
+        if let Ok(redirect) = redirect {
             prop_assert_eq!(redirect.status(), status);
-            let target = redirect.target();
-            let to = policy.check(target);
-            prop_assert!(to.is_ok(), "{location:?} from {from}");
-            let to = to.unwrap();
-            admitted_as_specified(target, to)?;
-            prop_assert_eq!(to.class(), from_destination.class(), "{:?} from {}", location, from);
-            prop_assert!(
-                !(from.scheme() == "https" && target.scheme() != "https"),
-                "{location:?} from {from}"
-            );
+            prop_assert_eq!(Some(redirect.target()), target.as_ref());
+            admitted_as_specified(redirect.target(), to.unwrap())?;
         }
     }
 
-    /// The form of a host that logs show is one of the policy's own words, never text from the
-    /// URL, whatever URL it is given (SEC-041).
+    /// The form of a host that logs show is the word SEC-042 gives it, never text from the URL,
+    /// whatever URL it is given (SEC-041).
     #[test]
-    fn a_host_appears_in_logs_only_in_one_of_the_policys_own_words(text in url_text()) {
+    fn a_host_appears_in_logs_in_the_form_sec_042_gives_it(text in url_text()) {
         covers!(P: "ARC-004");
         if let Ok(url) = Url::parse(&text) {
-            let shown = EgressPolicy::host_for_log(&url);
-            let words: Vec<&str> = SPEC_FIXED_HOSTS
-                .iter()
-                .copied()
-                .chain(["*.firebaseio.com", "*.firebasedatabase.app", "api.github.com"])
-                .chain(["loopback", "other"])
-                .collect();
-            prop_assert!(words.contains(&shown), "{text:?} shown as {shown:?}");
+            prop_assert_eq!(EgressPolicy::host_for_log(&url), spec_log_form(&url), "{:?}", text);
         }
     }
 
@@ -367,33 +452,56 @@ proptest! {
     }
 }
 
-/// The generators above are only as strong as the cases they reach: with the fixed seed and the
-/// case counts above, the URLs must be admitted for every destination and refused for every
-/// reason, and the redirects must be followed as well as refused. A change to a generator that
-/// stopped reaching one of them would leave its property passing without proving anything.
+/// Every host of the allow list in spec 003 shows in logs as SEC-042 says, word for word.
+#[test]
+fn every_host_of_the_allow_list_shows_in_logs_as_sec_042_says() {
+    covers!("SEC-042");
+    let shown = |text: &str| EgressPolicy::host_for_log(&Url::parse(text).unwrap());
+    for host in SPEC_FIXED_HOSTS {
+        assert_eq!(shown(&format!("https://{host}/v1")), host);
+    }
+    for (url, word) in [
+        ("https://my-db.firebaseio.com/a.json", "*.firebaseio.com"),
+        ("https://a.b.firebaseio.com/", "*.firebaseio.com"),
+        (
+            "https://my-db.europe-west1.firebasedatabase.app/",
+            "*.firebasedatabase.app",
+        ),
+        ("https://api.github.com/repos", "api.github.com"),
+        ("http://127.0.0.1:8080/", "loopback"),
+        ("http://[::1]:4000/", "loopback"),
+        ("http://localhost:9099/", "loopback"),
+        ("https://firebaseio.com/", "other"),
+        ("https://www.googleapis.com/", "other"),
+        ("http://127.0.0.2/", "other"),
+        ("https://evil.example/", "other"),
+    ] {
+        assert_eq!(shown(url), word, "{url}");
+    }
+}
+
+/// The generators above are only as strong as the cases they reach: with the fixed seed, the
+/// URLs must be admitted for every destination and refused for every reason, and the redirects
+/// must be followed as well as refused for every reason. A change to a generator that stopped
+/// reaching one of them would leave its property passing without proving anything.
 #[test]
 fn the_generated_urls_reach_every_outcome() {
     covers!("ARC-004");
-    use firecraft_testkit::property::proptest::strategy::ValueTree;
-    use firecraft_testkit::property::proptest::test_runner::TestRunner;
     use std::collections::BTreeMap;
 
     let policy = EgressPolicy::fixed();
-    let mut runner = TestRunner::new(config(1));
     let mut outcomes: BTreeMap<String, usize> = BTreeMap::new();
     let mut redirects: BTreeMap<String, usize> = BTreeMap::new();
-    for _ in 0..4_000 {
-        let text = url_text().new_tree(&mut runner).unwrap().current();
+    let cases = draw(
+        &(url_text(), prop::sample::select(ORIGINS), location()),
+        4_000,
+    );
+    for (text, from, target) in cases {
         let outcome = match policy.parse(&text) {
             Ok((_, destination)) => format!("{destination:?}"),
             Err(refusal) => format!("{refusal:?}"),
         };
         *outcomes.entry(outcome).or_default() += 1;
-        let from = prop::sample::select(ORIGINS)
-            .new_tree(&mut runner)
-            .unwrap()
-            .current();
-        let target = location().new_tree(&mut runner).unwrap().current();
         let outcome = match policy.redirect(&Url::parse(from).unwrap(), 307, &target) {
             Ok(_) => String::from("followed"),
             Err(refusal) => format!("{refusal:?}"),

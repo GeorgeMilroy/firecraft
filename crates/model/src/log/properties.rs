@@ -59,26 +59,33 @@ fn machine_prefix() -> impl Strategy<Value = String> {
         })
 }
 
-/// A folder named as a registry names a crate, or almost.
-fn crate_folder() -> impl Strategy<Value = String> {
-    (
-        "[a-z][a-z0-9_-]{0,8}",
-        prop::sample::select(
-            &[
-                "1.0.0",
-                "0.2.15",
-                "10.20.30",
-                "1.0.0-alpha.1",
-                "1.0.0+build.5",
-                "1.0",
-                "1",
-                "1.0.0.",
-                "1.0.x",
-                "",
-            ][..],
-        ),
-    )
-        .prop_map(|(name, version)| format!("{name}-{version}"))
+/// Versions a registry folder may carry: the first five are `<major>.<minor>.<patch>` with an
+/// optional pre-release or build part, as semantic versioning writes them and as SEC-043's
+/// "the crate's name and version" means; the others are not.
+const VERSIONS: [&str; 10] = [
+    "1.0.0",
+    "0.2.15",
+    "10.20.30",
+    "1.0.0-alpha.1",
+    "1.0.0+build.5",
+    "1.0",
+    "1",
+    "1.0.0.",
+    "1.0.x",
+    "",
+];
+
+/// How many of [`VERSIONS`], from the first, are real versions.
+const REAL_VERSIONS: usize = 5;
+
+/// A folder named as a registry names a crate, or almost, and whether it is a real crate folder.
+fn crate_folder() -> impl Strategy<Value = (String, bool)> {
+    ("[a-z][a-z0-9_-]{0,8}", 0..VERSIONS.len()).prop_map(|(name, version)| {
+        (
+            format!("{name}-{}", VERSIONS[version]),
+            version < REAL_VERSIONS,
+        )
+    })
 }
 
 /// The steps inside a crate: never a folder of the machine.
@@ -98,32 +105,57 @@ fn inside() -> impl Strategy<Value = Vec<String>> {
 }
 
 /// What the compiler may record as a file: a machine prefix, then the start of a registry crate,
-/// of the standard library or of neither, then the path inside and a file name.
-fn recorded_path() -> impl Strategy<Value = String> {
+/// of the standard library or of neither, then the path inside and a file name. With it, what
+/// SEC-043 says the note keeps of it: for a real crate folder of a registry, followed by a path
+/// without `.` or `..` steps, the crate's folder and the path inside it.
+fn recorded_path() -> impl Strategy<Value = (String, Option<String>)> {
     (
         machine_prefix(),
         prop_oneof![
-            Just(String::new()),
+            Just((String::new(), None)),
             (
                 matching(&format!("[a-z0-9.-]{{0,8}}{MARKER}[a-z0-9-]{{0,8}}")),
                 crate_folder()
             )
-                .prop_map(|(index, krate)| format!("registry/src/{index}/{krate}/")),
-            (crate_folder()).prop_map(|krate| format!("cargo/registry/src/{MARKER}/{krate}/")),
+                .prop_map(|(index, (krate, real))| {
+                    (
+                        format!("registry/src/{index}/{krate}/"),
+                        real.then_some(krate),
+                    )
+                }),
+            crate_folder().prop_map(|(krate, real)| {
+                (
+                    format!("cargo/registry/src/{MARKER}/{krate}/"),
+                    real.then_some(krate),
+                )
+            }),
         ],
         inside(),
         "[a-z_]{1,8}\\.rs",
         any::<bool>(),
     )
-        .prop_map(|(prefix, middle, inside, file, slashes)| {
+        .prop_map(|(prefix, (middle, krate), inside, file, slashes)| {
             let separator = if slashes { "/" } else { "\\" };
             let mut path = format!("{prefix}{middle}");
-            for step in inside {
-                path.push_str(&step);
+            for step in &inside {
+                path.push_str(step);
                 path.push_str(separator);
             }
             path.push_str(&file);
-            path
+            let plain = inside.iter().all(|step| step != "." && step != "..");
+            let kept = krate.filter(|_| plain).map(|krate| {
+                std::iter::once(krate.as_str())
+                    .chain(
+                        inside
+                            .iter()
+                            .map(String::as_str)
+                            .filter(|step| !step.is_empty()),
+                    )
+                    .chain([file.as_str()])
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+            (path, kept)
         })
 }
 
@@ -169,10 +201,15 @@ proptest! {
     /// standard library folders that are real, almost real or placed after a machine folder.
     #[test]
     fn a_shortened_location_never_names_a_folder_of_the_build_machine(
-        path in prop_oneof![recorded_path(), library_path()],
+        (path, kept) in prop_oneof![recorded_path(), library_path().prop_map(|path| (path, None))],
     ) {
         covers!(P: "ARC-004");
         let short = shorten(&path);
+        // A file of a crate from a registry is named by the crate's folder, `<name>-<version>`,
+        // and the path inside it (SEC-043).
+        if let Some(kept) = kept {
+            prop_assert_eq!(&short, &kept, "{:?}", path);
+        }
         prop_assert!(!short.contains(MARKER), "{path:?} became {short:?}");
         prop_assert!(!short.starts_with('/'), "{path:?} became {short:?}");
         prop_assert!(!short.contains('\\'), "{path:?} became {short:?}");

@@ -412,5 +412,22 @@ mod build_rules;
 #[cfg(feature = "test-catalogs")]
 mod properties;
 
+/// The property tests read the test catalogs, so they compile only with the `test-catalogs`
+/// feature, which the crate's dev-dependency on itself turns on for every test build. Should
+/// that line of `Cargo.toml` go, this test fails and says so, rather than the properties
+/// disappearing from the run without a word.
+#[cfg(all(test, not(feature = "test-catalogs")))]
+mod properties_need_the_test_catalogs {
+    #[test]
+    fn the_property_tests_are_compiled() {
+        firecraft_testkit::covers!("ARC-004");
+        panic!(
+            "the property tests of firecraft-i18n need the `test-catalogs` feature, which the \
+             crate's dev-dependency on itself should turn on (see its Cargo.toml); run \
+             `cargo test -p firecraft-i18n --features test-catalogs`"
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -89,6 +89,12 @@ All notable changes to FireCraft are recorded here. The format follows
   FireCraft could not load. A browser with neither WebGPU nor WebGL 2 is told that it lacks them.
 - The desktop app's log keeps one whole line per entry, also after a crash or a full disk left a
   line incomplete, stays within its size limit, and is closed before the app exits.
+- The Windows app and CLI need no Visual C++ Redistributable: the C runtime is linked in, and
+  packaging refuses a program that imports a DLL that is not part of Windows itself.
+- The third-party license bundle lists the Rust standard library and, for a library offered
+  under a choice of licenses, gives the license FireCraft takes it under, with only that text.
+- The release notes say what a matching checksum shows and that it is not a signature, how
+  Smart App Control decides, and for how long macOS offers Open Anyway.
 
 ### Security
 
@@ -126,3 +132,12 @@ All notable changes to FireCraft are recorded here. The format follows
   redirected by a workflow setting or an environment variable without `cargo xtask workflows`
   failing, and what a tool prints while the checks run cannot issue workflow commands. The
   temporary directories of tests are private to their owner on macOS and Linux.
+- Release artifacts are bound to the jobs that built them: each packaging job records the
+  SHA-256 of what it uploads, and the release compares every file it downloads, by exact name,
+  with those records before it writes `SHA256SUMS` and again before it creates the draft. The
+  macOS disk image must hold exactly the files that were signed.
+- `cargo xtask workflows` holds every workflow, action and script to a table of what is there
+  today (`--print-digests`), so that any change to the pipeline changes that table in the same
+  review.
+- The release refuses an environment that admits anything but `v*.*.*` tags, and a re-run of
+  its publish job cannot create a second draft.

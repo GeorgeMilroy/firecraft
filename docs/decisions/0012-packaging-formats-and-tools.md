@@ -40,6 +40,14 @@ Three things shape the choice of tools:
   every commit as a dry run and keeps nothing; `release` calls it for a verified tag and keeps the
   artifacts. Only the job that creates the draft release may write to the repository, and it runs
   no code of the repository.
+- **Checks run in the job that built:** code that runs while an artifact is built is the code that
+  is shipped, so a later step of any job could not catch a build that is not honest; the verify
+  steps are functional checks of the artifact. What binds a release to them is that each packaging
+  job records the SHA-256 of what it uploads as an output of the job, which no other job can write
+  (KC-252), and the release compares every file it downloads with those outputs.
+- **The Windows programs link the C runtime statically** (`+crt-static`, KC-256), so that they
+  start on a PC without the Visual C++ Redistributable. Packaging reads each program's import
+  table and refuses a DLL that is not part of Windows itself.
 
 ## Consequences
 

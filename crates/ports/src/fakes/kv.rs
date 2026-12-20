@@ -1,22 +1,46 @@
-//! An in-memory key-value store with atomic batches and ordered scans.
+//! An in-memory key-value store with atomic batches, preconditions and ordered scans.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use firecraft_model::Error;
+use firecraft_model::{Category, Error, error_code};
 
 use super::{Faults, lock};
-use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};
+use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp, precondition_failed};
 use crate::maybe_send::BoxFuture;
 
-type Tables = BTreeMap<&'static str, BTreeMap<Vec<u8>, Vec<u8>>>;
+type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
+type Tables = BTreeMap<&'static str, Entries>;
+
+#[derive(Debug, Default)]
+struct State {
+    tables: Tables,
+    /// The copy of `make_backup` (LOC-022), if one exists.
+    backup: Option<Tables>,
+    /// How many more batches may commit before every write fails, as after a crash: `None` for
+    /// no limit.
+    writes_left: Option<usize>,
+    /// How many batches committed since the store was made.
+    committed: usize,
+    /// Changes another writer makes just before the next batch is checked and applied.
+    interjected: Vec<(&'static str, Vec<u8>, Vec<u8>)>,
+}
 
 /// A [`KvStore`] in memory. A batch is applied to a copy that replaces the data only when every
-/// change succeeded, so a failure leaves nothing half-written.
+/// change succeeded and its precondition held, so a failure leaves nothing half-written.
+///
+/// Besides the fault queue it can stand for a process that ends at a chosen point:
+/// [`FakeKvStore::cut_after`] lets a given number of batches commit and fails every later one,
+/// until [`FakeKvStore::restore`]. The data stays as the last committed batch left it, which is
+/// what a store opened again after a crash finds (LOC-030).
 #[derive(Clone, Debug, Default)]
 pub struct FakeKvStore {
-    tables: Arc<Mutex<Tables>>,
+    state: Arc<Mutex<State>>,
     faults: Faults,
+}
+
+fn cut() -> Error {
+    Error::new(Category::Internal, error_code!("fake.kv.cut"))
 }
 
 impl FakeKvStore {
@@ -26,6 +50,8 @@ impl FakeKvStore {
     pub const SCAN: &'static str = "scan";
     /// The operation name of `write`: a queued failure rejects the whole batch.
     pub const WRITE: &'static str = "write";
+    /// The operation name of `make_backup`.
+    pub const MAKE_BACKUP: &'static str = "make_backup";
 
     /// An empty store.
     #[must_use]
@@ -42,17 +68,119 @@ impl FakeKvStore {
     /// The number of entries in `table`.
     #[must_use]
     pub fn len(&self, table: Table) -> usize {
-        lock(&self.tables)
+        lock(&self.state)
+            .tables
             .get(table.name())
             .map_or(0, BTreeMap::len)
     }
+
+    /// Lets `batches` more batches commit, then fails every later one, as a process that ends at
+    /// that point would.
+    pub fn cut_after(&self, batches: usize) {
+        lock(&self.state).writes_left = Some(batches);
+    }
+
+    /// Lifts [`FakeKvStore::cut_after`]: the next process can write again.
+    pub fn restore(&self) {
+        lock(&self.state).writes_left = None;
+    }
+
+    /// How many batches have committed since the store was made.
+    #[must_use]
+    pub fn committed(&self) -> usize {
+        lock(&self.state).committed
+    }
+
+    /// Every entry of `table`, in key order.
+    #[must_use]
+    pub fn entries(&self, table: Table) -> Vec<KvEntry> {
+        lock(&self.state)
+            .tables
+            .get(table.name())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Sets `key` of `table` to `value` outside any batch, as someone editing the store's files
+    /// would.
+    pub fn tamper(&self, table: Table, key: Vec<u8>, value: Vec<u8>) {
+        lock(&self.state)
+            .tables
+            .entry(table.name())
+            .or_default()
+            .insert(key, value);
+    }
+
+    /// Sets `key` of `table` to `value` just before the next batch is checked and applied, as
+    /// another writer whose batch lands first would: how a test races two instances.
+    pub fn interject(&self, table: Table, key: Vec<u8>, value: Vec<u8>) {
+        lock(&self.state)
+            .interjected
+            .push((table.name(), key, value));
+    }
+
+    /// Removes `key` of `table` outside any batch.
+    pub fn tamper_remove(&self, table: Table, key: &[u8]) {
+        if let Some(entries) = lock(&self.state).tables.get_mut(table.name()) {
+            entries.remove(key);
+        }
+    }
+
+    /// Every entry of `table` in the copy of `make_backup`, or `None` without a copy.
+    #[must_use]
+    pub fn backup_entries(&self, table: Table) -> Option<Vec<KvEntry>> {
+        lock(&self.state).backup.as_ref().map(|tables| {
+            tables
+                .get(table.name())
+                .map(|entries| {
+                    entries
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+}
+
+fn apply(tables: &Tables, batch: &WriteBatch) -> Result<Tables, Error> {
+    if let Some(precondition) = batch.precondition() {
+        let found = tables
+            .get(precondition.table.name())
+            .and_then(|entries| entries.get(&precondition.key));
+        if found != precondition.expected.as_ref() {
+            return Err(precondition_failed());
+        }
+    }
+    let mut next = tables.clone();
+    for op in batch.ops() {
+        match op {
+            WriteOp::Put { table, key, value } => {
+                next.entry(table.name())
+                    .or_default()
+                    .insert(key.clone(), value.clone());
+            }
+            WriteOp::Delete { table, key } => {
+                if let Some(entries) = next.get_mut(table.name()) {
+                    entries.remove(key);
+                }
+            }
+        }
+    }
+    Ok(next)
 }
 
 impl KvStore for FakeKvStore {
     fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
         let result = match self.faults.take(Self::GET) {
             Some(error) => Err(error),
-            None => Ok(lock(&self.tables)
+            None => Ok(lock(&self.state)
+                .tables
                 .get(table.name())
                 .and_then(|entries| entries.get(key).cloned())),
         };
@@ -67,7 +195,8 @@ impl KvStore for FakeKvStore {
     ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
         let result = match self.faults.take(Self::SCAN) {
             Some(error) => Err(error),
-            None => Ok(lock(&self.tables)
+            None => Ok(lock(&self.state)
+                .tables
                 .get(table.name())
                 .map(|entries| {
                     entries
@@ -86,27 +215,45 @@ impl KvStore for FakeKvStore {
         let result = match self.faults.take(Self::WRITE) {
             Some(error) => Err(error),
             None => {
-                let mut tables = lock(&self.tables);
-                let mut next = tables.clone();
-                for op in batch.ops() {
-                    match op {
-                        WriteOp::Put { table, key, value } => {
-                            next.entry(table.name())
-                                .or_default()
-                                .insert(key.clone(), value.clone());
-                        }
-                        WriteOp::Delete { table, key } => {
-                            if let Some(entries) = next.get_mut(table.name()) {
-                                entries.remove(key);
-                            }
-                        }
-                    }
+                let mut state = lock(&self.state);
+                for (table, key, value) in std::mem::take(&mut state.interjected) {
+                    state.tables.entry(table).or_default().insert(key, value);
                 }
-                *tables = next;
+                match state.writes_left {
+                    Some(0) => Err(cut()),
+                    left => apply(&state.tables, &batch).map(|next| {
+                        state.tables = next;
+                        state.writes_left = left.map(|left| left.saturating_sub(1));
+                        state.committed = state.committed.saturating_add(1);
+                    }),
+                }
+            }
+        };
+        Box::pin(async move { result })
+    }
+
+    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+        let result = match self.faults.take(Self::MAKE_BACKUP) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                if state.backup.is_none() {
+                    state.backup = Some(state.tables.clone());
+                }
                 Ok(())
             }
         };
         Box::pin(async move { result })
+    }
+
+    fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
+        let result = Ok(lock(&self.state).backup.is_some());
+        Box::pin(async move { result })
+    }
+
+    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+        lock(&self.state).backup = None;
+        Box::pin(async move { Ok(()) })
     }
 }
 
@@ -114,7 +261,7 @@ impl KvStore for FakeKvStore {
 mod tests {
     use super::FakeKvStore;
     use crate::fakes::block_on;
-    use crate::kv::{KeyRange, KvStore, Table, WriteBatch};
+    use crate::kv::{KeyRange, KvStore, PRECONDITION_FAILED, Table, WriteBatch};
     use firecraft_model::{Category, Error, error_code};
     use firecraft_testkit::covers;
 
@@ -166,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_failed_batch_changes_nothing() {
-        covers!("ARC-020", "ARC-024");
+        covers!("ARC-020", "ARC-024", "LOC-030");
         let store = FakeKvStore::new();
         block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"old".to_vec())))
             .unwrap()
@@ -187,5 +334,113 @@ mod tests {
         block_on(store.write(batch)).unwrap().unwrap();
         assert_eq!(block_on(store.get(T, b"k")).unwrap().unwrap(), None);
         assert_eq!(store.len(T), 1);
+    }
+
+    #[test]
+    fn a_precondition_that_does_not_hold_aborts_the_whole_batch() {
+        covers!("ARC-020", "ARC-024");
+        let store = FakeKvStore::new();
+        let fence = |expected: Option<&[u8]>| {
+            WriteBatch::new()
+                .put(T, b"x".to_vec(), b"1".to_vec())
+                .put(U, b"epoch".to_vec(), b"e2".to_vec())
+                .require(U, b"epoch".to_vec(), expected.map(<[u8]>::to_vec))
+        };
+        // Absent is required and found.
+        block_on(store.write(fence(None))).unwrap().unwrap();
+        assert_eq!(store.len(T), 1);
+        // Absent is required but the key now exists.
+        block_on(store.write(WriteBatch::new().delete(T, b"x".to_vec())))
+            .unwrap()
+            .unwrap();
+        let refused = block_on(store.write(fence(None))).unwrap().unwrap_err();
+        assert_eq!(refused.code(), PRECONDITION_FAILED);
+        assert_eq!(refused.category(), Category::Conflict);
+        assert_eq!(store.len(T), 0);
+        // Other bytes are required.
+        let refused = block_on(store.write(fence(Some(b"e1"))))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.code(), PRECONDITION_FAILED);
+        assert_eq!(store.len(T), 0);
+        // The bytes it holds are required.
+        block_on(store.write(fence(Some(b"e2")))).unwrap().unwrap();
+        assert_eq!(store.len(T), 1);
+        // The last precondition given is the one that counts.
+        let batch = WriteBatch::new()
+            .require(U, b"epoch".to_vec(), Some(b"e2".to_vec()))
+            .require(U, b"epoch".to_vec(), None);
+        assert!(block_on(store.write(batch)).unwrap().is_err());
+    }
+
+    #[test]
+    fn an_interjected_change_lands_just_before_the_next_batch_is_checked() {
+        covers!("ARC-020", "ARC-024");
+        // It stands for another tab writing between a read and the batch built on it.
+        let store = FakeKvStore::new();
+        block_on(store.write(WriteBatch::new().put(U, b"epoch".to_vec(), b"e1".to_vec())))
+            .unwrap()
+            .unwrap();
+        store.interject(U, b"epoch".to_vec(), b"e2".to_vec());
+        assert_eq!(
+            block_on(store.get(U, b"epoch")).unwrap().unwrap(),
+            Some(b"e1".to_vec())
+        );
+        let fenced = WriteBatch::new()
+            .put(T, b"x".to_vec(), b"1".to_vec())
+            .require(U, b"epoch".to_vec(), Some(b"e1".to_vec()));
+        let refused = block_on(store.write(fenced)).unwrap().unwrap_err();
+        assert_eq!(refused.code(), PRECONDITION_FAILED);
+        assert_eq!(store.len(T), 0);
+        assert_eq!(
+            block_on(store.get(U, b"epoch")).unwrap().unwrap(),
+            Some(b"e2".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_cut_lets_the_chosen_number_of_batches_commit() {
+        covers!("ARC-020", "LOC-030");
+        let store = FakeKvStore::new();
+        store.cut_after(2);
+        for (index, key) in [b"a", b"b", b"c"].into_iter().enumerate() {
+            let result =
+                block_on(store.write(WriteBatch::new().put(T, key.to_vec(), vec![]))).unwrap();
+            assert_eq!(result.is_ok(), index < 2, "batch {index}");
+        }
+        assert_eq!(store.len(T), 2);
+        assert_eq!(store.committed(), 2);
+        store.restore();
+        block_on(store.write(WriteBatch::new().put(T, b"c".to_vec(), vec![])))
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.len(T), 3);
+    }
+
+    #[test]
+    fn a_backup_keeps_the_first_copy_until_removed() {
+        covers!("ARC-020", "LOC-022");
+        let store = FakeKvStore::new();
+        block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"v1".to_vec())))
+            .unwrap()
+            .unwrap();
+        assert!(!block_on(store.has_backup()).unwrap().unwrap());
+        block_on(store.make_backup()).unwrap().unwrap();
+        block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"v2".to_vec())))
+            .unwrap()
+            .unwrap();
+        block_on(store.make_backup()).unwrap().unwrap();
+        assert_eq!(
+            store.backup_entries(T),
+            Some(vec![(b"k".to_vec(), b"v1".to_vec())])
+        );
+        block_on(store.remove_backup()).unwrap().unwrap();
+        assert!(!block_on(store.has_backup()).unwrap().unwrap());
+        let refused = Error::new(Category::Internal, error_code!("test.disk_full"));
+        store
+            .faults()
+            .fail_next(FakeKvStore::MAKE_BACKUP, refused.clone());
+        assert_eq!(block_on(store.make_backup()).unwrap(), Err(refused));
+        assert_eq!(store.backup_entries(T), None);
     }
 }

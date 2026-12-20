@@ -48,8 +48,10 @@ pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Red
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
 pub use google_error::{ApiError, ApiErrorDetails, map_error_answer};
 pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};
-pub use keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
-pub use kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};
+pub use keys::{
+    DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, SealedSigningKey, Signer,
+};
+pub use kv::{KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp};
 pub use log::{LogEntry, LogSink, Logger, RingBufferSink};
 pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync, shared};
 pub use system::{

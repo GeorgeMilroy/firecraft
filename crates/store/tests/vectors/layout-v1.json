@@ -1,0 +1,37 @@
+{
+  "about": "The fixed test vector of LOC-065 (ADR-0013 decision 10). All byte strings are lower-case hexadecimal; texts are UTF-8. The `layout` values are computed and asserted by the store crate's tests. The `adapter` values are the outputs of HKDF-SHA-256, HMAC-SHA-256 and AES-256-GCM, and the values built from them; the work package of the desktop key adapter fills them, its tests reproduce every one from `device_key`, the web adapter's tests reproduce them from the derived keys, and the store crate's tests then check the ones built by the layout.",
+  "inputs": {
+    "device_key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "family": "connections",
+    "generation": 1,
+    "meta_generation": 1,
+    "natural_key": "4f2b6c1e-8a3d-4e5f-9b7a-1c2d3e4f5a6b",
+    "schema_version": 1,
+    "record_plaintext": "{\"id\":\"4f2b6c1e-8a3d-4e5f-9b7a-1c2d3e4f5a6b\",\"name\":\"Demo\",\"projectId\":\"demo-project\"}",
+    "record_nonce": "000102030405060708090a0b",
+    "pointer_count": 4096,
+    "pointer_nonce": "0c0d0e0f1011121314151617"
+  },
+  "layout": {
+    "family_key_info": "firecraft/v1/family/connections/g1",
+    "index_key_info": "firecraft/v1/index",
+    "meta_key_info": "firecraft/v1/meta/g1",
+    "hmac_input": "0000000b636f6e6e656374696f6e7334663262366331652d386133642d346535662d396237612d316332643365346635613662",
+    "record_store_key_prefix": "connections/g1/",
+    "pointer_store_key": "_meta/g1/current/connections",
+    "pointer_associated_data": "0000000101000000055f6d6574610000001c5f6d6574612f67312f63757272656e742f636f6e6e656374696f6e730000000400000001",
+    "pointer_plaintext": "00000001000000010000000000001000"
+  },
+  "adapter": {
+    "family_key": null,
+    "index_key": null,
+    "meta_key": null,
+    "index_hash": null,
+    "record_store_key": null,
+    "record_associated_data": null,
+    "record_sealed": null,
+    "record_bytes": null,
+    "pointer_sealed": null,
+    "pointer_bytes": null
+  }
+}

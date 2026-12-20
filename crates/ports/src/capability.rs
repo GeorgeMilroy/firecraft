@@ -11,7 +11,9 @@ use url::Url;
 
 use crate::files::{FileFilter, FilePicker, FileSink, FileSource};
 use crate::http::{HttpClient, HttpRequest, HttpResponse};
-use crate::keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
+use crate::keys::{
+    DeviceKeyState, KeyFamily, KeyId, KeyProtector, NONCE_LEN, SealedSigningKey, Signer,
+};
 use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch};
 use crate::maybe_send::BoxFuture;
 use crate::system::{
@@ -279,11 +281,47 @@ impl HttpClient for Unsupported {
 }
 
 impl KeyProtector for Unsupported {
-    fn seal(&self, _: KeyFamily, _: &[u8], _: &[u8]) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+    fn state(&self) -> BoxFuture<'_, Result<DeviceKeyState, Error>> {
         self.fail()
     }
 
-    fn open(&self, _: KeyFamily, _: &[u8], _: &[u8]) -> BoxFuture<'_, Result<SecretBytes, Error>> {
+    fn create(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn prepare(&self, _: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn forget(&self, _: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn retain(&self, _: Option<KeyFamily>, _: Vec<u32>) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn seal(
+        &self,
+        _: KeyId,
+        _: [u8; NONCE_LEN],
+        _: &[u8],
+        _: &[u8],
+    ) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        self.fail()
+    }
+
+    fn open(
+        &self,
+        _: KeyId,
+        _: [u8; NONCE_LEN],
+        _: &[u8],
+        _: &[u8],
+    ) -> BoxFuture<'_, Result<SecretBytes, Error>> {
         self.fail()
     }
 
@@ -312,6 +350,18 @@ impl KvStore for Unsupported {
     }
 
     fn write(&self, _: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
+
+    fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
+        self.fail()
+    }
+
+    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
         self.fail()
     }
 }

@@ -2,7 +2,7 @@
 
 use std::ops::Bound;
 
-use firecraft_model::Error;
+use firecraft_model::{Category, Error, ErrorCode, error_code};
 
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -108,17 +108,69 @@ pub enum WriteOp {
     },
 }
 
-/// Writes and deletes prepared in full before the transaction starts (ARC-024).
+/// The code of the error [`KvStore::write`] returns when the batch's [`Precondition`] does not
+/// hold: nothing of the batch was applied (ARC-024, ARC-045).
+pub const PRECONDITION_FAILED: ErrorCode = error_code!("kv.precondition.failed");
+
+/// The error of [`PRECONDITION_FAILED`].
+#[must_use]
+pub const fn precondition_failed() -> Error {
+    Error::new(Category::Conflict, PRECONDITION_FAILED)
+}
+
+/// What a batch requires of one key before any of its changes is applied (ARC-024): that `key`
+/// of `table` holds exactly `expected`, or is absent when `expected` is `None`. The store uses it
+/// to fence a browser tab that lost the store (ARC-045).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Precondition {
+    /// The table.
+    pub table: Table,
+    /// The key.
+    pub key: Vec<u8>,
+    /// The bytes the key must hold, or `None` if it must be absent.
+    pub expected: Option<Vec<u8>>,
+}
+
+/// Writes and deletes prepared in full before the transaction starts, with at most one
+/// precondition (ARC-024).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WriteBatch {
     ops: Vec<WriteOp>,
+    precondition: Option<Precondition>,
 }
 
 impl WriteBatch {
     /// An empty batch.
     #[must_use]
     pub const fn new() -> Self {
-        Self { ops: Vec::new() }
+        Self {
+            ops: Vec::new(),
+            precondition: None,
+        }
+    }
+
+    /// Makes the batch apply only if `key` of `table` holds `expected` (absent when `None`). A
+    /// batch carries one precondition (ARC-024): a second call replaces the first.
+    #[must_use]
+    pub fn require(mut self, table: Table, key: Vec<u8>, expected: Option<Vec<u8>>) -> Self {
+        self.precondition = Some(Precondition {
+            table,
+            key,
+            expected,
+        });
+        self
+    }
+
+    /// The precondition, if any.
+    #[must_use]
+    pub const fn precondition(&self) -> Option<&Precondition> {
+        self.precondition.as_ref()
+    }
+
+    /// Whether the batch changes nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
     }
 
     /// Adds a put.
@@ -144,10 +196,16 @@ impl WriteBatch {
 
 /// Ordered key-value storage (spec 002 section 5, ADR-0006).
 ///
-/// An adapter **must** apply a [`WriteBatch`] atomically, all of it or none of it, and durably
-/// before the future completes; return scans in ascending byte order of the key; and never hold a
-/// transaction open across an `await` of the caller (ARC-024, KC-089). It **must not** encrypt or
-/// interpret values: the `store` crate does that through `KeyProtector`.
+/// An adapter **must** apply a [`WriteBatch`] atomically, all of it or none of it, so that a
+/// crash or power loss at any point leaves the state before or after the batch (LOC-030), and
+/// durably before the future completes: the desktop engine commits with its immediate durability
+/// (KC-334), IndexedDB opens write transactions with durability `strict` (KC-335). It **must**
+/// check the batch's [`Precondition`] inside the same transaction as the changes, and when it
+/// does not hold fail with [`PRECONDITION_FAILED`] and apply nothing (ARC-024). It **must**
+/// return scans in ascending byte order of the key, and never hold a transaction open across an
+/// `await` of the caller or wait inside one for anything but its own requests (ARC-024, KC-089).
+/// It **must not** encrypt or interpret values: the `store` crate does that through
+/// `KeyProtector`.
 ///
 /// Values are stored already encrypted, so they are plain `Vec<u8>` here.
 pub trait KvStore: MaybeSend + MaybeSync {
@@ -163,8 +221,22 @@ pub trait KvStore: MaybeSend + MaybeSync {
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>>;
 
-    /// Applies `batch` atomically.
+    /// Applies `batch` atomically, if its precondition holds.
     fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Makes sure a copy of the whole store exists, for the migration of LOC-022: on desktop the
+    /// directory `premigration/` inside the store directory, on the web the IndexedDB database
+    /// `firecraft-premigration`. A copy that already exists is kept as it is: it holds the store
+    /// as it was before the migration that made it, which is the state worth keeping. It fails,
+    /// and the store starts no migration, when the copy cannot be written.
+    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Whether the copy of [`KvStore::make_backup`] exists.
+    fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>>;
+
+    /// Removes the copy of [`KvStore::make_backup`], if any: the store calls it once the
+    /// migrated store has been opened successfully (LOC-022).
+    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 #[cfg(test)]

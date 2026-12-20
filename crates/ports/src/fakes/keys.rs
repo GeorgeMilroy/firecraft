@@ -1,28 +1,85 @@
 //! Stand-ins for `KeyProtector` and `Signer` that keep their contracts but protect nothing.
 
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
 use firecraft_model::{Category, Error, SecretBytes, error_code};
 
-use super::{Faults, fnv1a};
-use crate::keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
-use crate::maybe_send::BoxFuture;
+use super::{Faults, fnv1a, lock};
+use crate::keys::{
+    DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
+    Signer, TAG_LEN, authentication_failed, keyed_hash_input,
+};
+use crate::maybe_send::{BoxFuture, MaybeSend};
 
-const SEAL_MAGIC: &[u8; 8] = b"FAKESEAL";
 const SIGNER_MAGIC: &[u8; 8] = b"FAKESIGN";
-/// The fake "encryption": a fixed XOR, so that sealed bytes differ from the plaintext.
-const MASK: u8 = 0xa5;
 
-fn open_failed() -> Error {
-    Error::new(
-        Category::Internal,
-        error_code!("fake.key_protector.open_failed"),
-    )
+fn no_device_key() -> Error {
+    Error::new(Category::NotFound, error_code!("fake.keys.no_device_key"))
 }
 
-/// A [`KeyProtector`] that binds family and associated data like the real one, so that tests of
-/// the store see the same failures, but whose "encryption" anyone can reverse.
-#[derive(Clone, Debug, Default)]
+fn unavailable() -> Error {
+    Error::new(Category::Permission, error_code!("fake.keys.unavailable"))
+}
+
+fn missing_key() -> Error {
+    Error::new(Category::NotFound, error_code!("fake.keys.missing_key"))
+}
+
+fn already_exists() -> Error {
+    Error::new(Category::Conflict, error_code!("fake.keys.already_exists"))
+}
+
+#[derive(Debug)]
+struct State {
+    /// The device key, a number standing for its bytes; `None` while absent.
+    device: Option<u64>,
+    /// Set while the keys exist but cannot be used.
+    unavailable: Option<KeyUnavailable>,
+    /// Whether every generation's key exists while the device key does, as on desktop, where keys
+    /// are derived; otherwise only prepared keys exist, as on the web.
+    derived: bool,
+    /// The keys made by `prepare` and not yet dropped.
+    prepared: BTreeSet<KeyId>,
+    /// The device key the next `create` makes.
+    next_device: u64,
+    /// How many times `create` made a device key.
+    created: usize,
+    /// Every key and nonce sealed with, in order.
+    seals: Vec<(KeyId, [u8; NONCE_LEN])>,
+}
+
+/// A [`KeyProtector`] that binds the key, the nonce and the associated data like the real one, so
+/// that a record moved, altered or opened under another key fails as it would with AES-256-GCM,
+/// but whose "encryption" is a keystream and a tag made with FNV-1a, which anyone can reverse or
+/// forge. Its output has the real layout's lengths: the ciphertext is as long as the plaintext,
+/// followed by a 16-byte tag.
+///
+/// It starts as a device with no key ([`DeviceKeyState::Absent`]) and the web's rule that only
+/// prepared keys exist; [`FakeKeyProtector::with_device_key`] starts with a key and
+/// [`FakeKeyProtector::deriving`] gives the desktop's rule that every generation's key exists. It
+/// records every seal, so a test can check that no nonce was used twice under one key.
+#[derive(Clone, Debug)]
 pub struct FakeKeyProtector {
+    state: Arc<Mutex<State>>,
     faults: Faults,
+}
+
+impl Default for FakeKeyProtector {
+    fn default() -> Self {
+        Self {
+            state: Arc::new(Mutex::new(State {
+                device: None,
+                unavailable: None,
+                derived: false,
+                prepared: BTreeSet::new(),
+                next_device: 1,
+                created: 0,
+                seals: Vec::new(),
+            })),
+            faults: Faults::default(),
+        }
+    }
 }
 
 impl FakeKeyProtector {
@@ -32,11 +89,32 @@ impl FakeKeyProtector {
     pub const OPEN: &'static str = "open";
     /// The operation name of `keyed_hash`.
     pub const KEYED_HASH: &'static str = "keyed_hash";
+    /// The operation name of `create`.
+    pub const CREATE: &'static str = "create";
+    /// The operation name of `prepare`.
+    pub const PREPARE: &'static str = "prepare";
 
-    /// A protector with no queued failures.
+    /// A device with no key, on which only prepared keys exist.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A device whose key is `device_key`, a number standing for its bytes: two protectors with
+    /// the same number open each other's records, with different numbers they do not.
+    #[must_use]
+    pub fn with_device_key(device_key: u64) -> Self {
+        let keys = Self::default();
+        lock(&keys.state).device = Some(device_key);
+        keys
+    }
+
+    /// The same device, on which every generation's key exists while the device key does, as when
+    /// keys are derived on desktop.
+    #[must_use]
+    pub fn deriving(self) -> Self {
+        lock(&self.state).derived = true;
+        self
     }
 
     /// The fault queue.
@@ -45,63 +123,265 @@ impl FakeKeyProtector {
         &self.faults
     }
 
-    fn header(family: KeyFamily, associated_data: &[u8]) -> Vec<u8> {
-        let mut header = SEAL_MAGIC.to_vec();
-        header.extend_from_slice(&fnv1a(&[family.name().as_bytes()]).to_le_bytes());
-        header.extend_from_slice(&fnv1a(&[associated_data]).to_le_bytes());
-        header
+    /// Makes the keys unusable for `cause`, or usable again with `None`.
+    pub fn set_unavailable(&self, cause: Option<KeyUnavailable>) {
+        lock(&self.state).unavailable = cause;
+    }
+
+    /// How many times `create` made a device key.
+    #[must_use]
+    pub fn created(&self) -> usize {
+        lock(&self.state).created
+    }
+
+    /// The keys that `prepare` made and that have not been dropped, in order.
+    #[must_use]
+    pub fn prepared(&self) -> Vec<KeyId> {
+        lock(&self.state).prepared.iter().copied().collect()
+    }
+
+    /// How many seals were made under `key`.
+    #[must_use]
+    pub fn seals_under(&self, key: KeyId) -> usize {
+        lock(&self.state)
+            .seals
+            .iter()
+            .filter(|(sealed, _)| *sealed == key)
+            .count()
+    }
+
+    /// Whether any nonce was used twice under one key (LOC-012).
+    #[must_use]
+    pub fn nonce_reused(&self) -> bool {
+        let state = lock(&self.state);
+        let mut seen = BTreeSet::new();
+        !state.seals.iter().all(|seal| seen.insert(*seal))
+    }
+
+    /// The device key, if the keys can be used now.
+    fn usable(state: &State) -> Result<u64, Error> {
+        if state.unavailable.is_some() {
+            return Err(unavailable());
+        }
+        state.device.ok_or_else(no_device_key)
+    }
+
+    /// The device key, if `key` exists and can be used now.
+    fn key(state: &State, key: KeyId) -> Result<u64, Error> {
+        let device = Self::usable(state)?;
+        if state.derived || state.prepared.contains(&key) {
+            Ok(device)
+        } else {
+            Err(missing_key())
+        }
+    }
+
+    fn keystream(device: u64, key: KeyId, nonce: &[u8; NONCE_LEN], length: usize) -> Vec<u8> {
+        let label = key.label();
+        let mut stream = Vec::with_capacity(length.saturating_add(8));
+        let mut block = 0_u64;
+        while stream.len() < length {
+            stream.extend_from_slice(
+                &fnv1a(&[
+                    b"stream",
+                    &device.to_le_bytes(),
+                    label.as_bytes(),
+                    nonce,
+                    &block.to_le_bytes(),
+                ])
+                .to_le_bytes(),
+            );
+            block = block.wrapping_add(1);
+        }
+        stream.truncate(length);
+        stream
+    }
+
+    fn tag(
+        device: u64,
+        key: KeyId,
+        nonce: &[u8; NONCE_LEN],
+        associated_data: &[u8],
+        ciphertext: &[u8],
+    ) -> [u8; TAG_LEN] {
+        let label = key.label();
+        let mut tag = [0_u8; TAG_LEN];
+        for (half, chunk) in (0_u8..).zip(tag.chunks_mut(8)) {
+            let part = fnv1a(&[
+                b"tag",
+                &[half],
+                &device.to_le_bytes(),
+                label.as_bytes(),
+                nonce,
+                associated_data,
+                ciphertext,
+            ]);
+            for (byte, source) in chunk.iter_mut().zip(part.to_le_bytes()) {
+                *byte = source;
+            }
+        }
+        tag
     }
 }
 
+fn ready<T: 'static + MaybeSend>(result: T) -> BoxFuture<'static, T> {
+    Box::pin(async move { result })
+}
+
 impl KeyProtector for FakeKeyProtector {
+    fn state(&self) -> BoxFuture<'_, Result<DeviceKeyState, Error>> {
+        let state = lock(&self.state);
+        let result = match (state.unavailable, state.device) {
+            (Some(cause), _) => DeviceKeyState::Unavailable(cause),
+            (None, None) => DeviceKeyState::Absent,
+            (None, Some(_)) => DeviceKeyState::Ready,
+        };
+        ready(Ok(result))
+    }
+
+    fn create(&self) -> BoxFuture<'_, Result<(), Error>> {
+        let result = match self.faults.take(Self::CREATE) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                if state.unavailable.is_some() {
+                    Err(unavailable())
+                } else if state.device.is_some() {
+                    Err(already_exists())
+                } else {
+                    state.device = Some(state.next_device);
+                    state.next_device = state.next_device.wrapping_add(1);
+                    state.created = state.created.saturating_add(1);
+                    Ok(())
+                }
+            }
+        };
+        ready(result)
+    }
+
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        let mut state = lock(&self.state);
+        state.device = None;
+        state.prepared.clear();
+        ready(Ok(()))
+    }
+
+    fn prepare(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+        let result = match self.faults.take(Self::PREPARE) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                Self::usable(&state).map(|_| {
+                    state.prepared.insert(key);
+                })
+            }
+        };
+        ready(result)
+    }
+
+    fn forget(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+        lock(&self.state).prepared.remove(&key);
+        ready(Ok(()))
+    }
+
+    fn retain(
+        &self,
+        family: Option<KeyFamily>,
+        live: Vec<u32>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        lock(&self.state).prepared.retain(|key| {
+            let in_scope = match (family, key) {
+                (Some(wanted), KeyId::Family { family, .. }) => wanted == *family,
+                (None, KeyId::Meta { .. }) => true,
+                _ => false,
+            };
+            !in_scope || live.contains(&key.generation())
+        });
+        ready(Ok(()))
+    }
+
     fn seal(
         &self,
-        family: KeyFamily,
+        key: KeyId,
+        nonce: [u8; NONCE_LEN],
         plaintext: &[u8],
         associated_data: &[u8],
     ) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         let result = match self.faults.take(Self::SEAL) {
             Some(error) => Err(error),
             None => {
-                let mut sealed = Self::header(family, associated_data);
-                sealed.extend(plaintext.iter().map(|byte| byte ^ MASK));
-                Ok(sealed)
+                let mut state = lock(&self.state);
+                Self::key(&state, key).map(|device| {
+                    state.seals.push((key, nonce));
+                    let stream = Self::keystream(device, key, &nonce, plaintext.len());
+                    let mut sealed: Vec<u8> = plaintext
+                        .iter()
+                        .zip(stream)
+                        .map(|(byte, mask)| byte ^ mask)
+                        .collect();
+                    let tag = Self::tag(device, key, &nonce, associated_data, &sealed);
+                    sealed.extend_from_slice(&tag);
+                    sealed
+                })
             }
         };
-        Box::pin(async move { result })
+        ready(result)
     }
 
     fn open(
         &self,
-        family: KeyFamily,
+        key: KeyId,
+        nonce: [u8; NONCE_LEN],
         sealed: &[u8],
         associated_data: &[u8],
     ) -> BoxFuture<'_, Result<SecretBytes, Error>> {
         let result = match self.faults.take(Self::OPEN) {
             Some(error) => Err(error),
-            None => sealed
-                .strip_prefix(Self::header(family, associated_data).as_slice())
-                .map(|body| SecretBytes::new(body.iter().map(|byte| byte ^ MASK).collect()))
-                .ok_or_else(open_failed),
+            None => {
+                let state = lock(&self.state);
+                Self::key(&state, key).and_then(|device| {
+                    let split = sealed
+                        .len()
+                        .checked_sub(TAG_LEN)
+                        .ok_or_else(authentication_failed)?;
+                    let (ciphertext, tag) = sealed.split_at(split);
+                    if Self::tag(device, key, &nonce, associated_data, ciphertext) != tag {
+                        return Err(authentication_failed());
+                    }
+                    let stream = Self::keystream(device, key, &nonce, ciphertext.len());
+                    Ok(SecretBytes::new(
+                        ciphertext
+                            .iter()
+                            .zip(stream)
+                            .map(|(byte, mask)| byte ^ mask)
+                            .collect(),
+                    ))
+                })
+            }
         };
-        Box::pin(async move { result })
+        ready(result)
     }
 
-    fn keyed_hash(&self, family: KeyFamily, data: &[u8]) -> BoxFuture<'_, Result<[u8; 32], Error>> {
+    fn keyed_hash(
+        &self,
+        family: KeyFamily,
+        natural_key: &[u8],
+    ) -> BoxFuture<'_, Result<[u8; 32], Error>> {
         let result = match self.faults.take(Self::KEYED_HASH) {
             Some(error) => Err(error),
-            None => {
+            None => Self::usable(&lock(&self.state)).map(|device| {
+                let input = keyed_hash_input(family, natural_key);
                 let mut hash = [0_u8; 32];
                 for (round, chunk) in (0_u8..).zip(hash.chunks_mut(8)) {
-                    let part = fnv1a(&[&[round], family.name().as_bytes(), data]).to_le_bytes();
-                    for (byte, source) in chunk.iter_mut().zip(part) {
+                    let part = fnv1a(&[b"index", &[round], &device.to_le_bytes(), &input]);
+                    for (byte, source) in chunk.iter_mut().zip(part.to_le_bytes()) {
                         *byte = source;
                     }
                 }
-                Ok(hash)
-            }
+                hash
+            }),
         };
-        Box::pin(async move { result })
+        ready(result)
     }
 }
 
@@ -172,37 +452,154 @@ impl Signer for FakeSigner {
 mod tests {
     use super::{FakeKeyProtector, FakeSigner};
     use crate::fakes::block_on;
-    use crate::keys::{KeyFamily, KeyProtector, SealedSigningKey, Signer};
+    use crate::keys::{
+        AUTHENTICATION_FAILED, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable,
+        SealedSigningKey, Signer, TAG_LEN,
+    };
     use firecraft_model::{Category, Error, SecretBytes, error_code};
     use firecraft_testkit::covers;
 
     const A: KeyFamily = KeyFamily::new("credentials");
     const B: KeyFamily = KeyFamily::new("settings");
+    const A1: KeyId = KeyId::Family {
+        family: A,
+        generation: 1,
+    };
+    const A2: KeyId = KeyId::Family {
+        family: A,
+        generation: 2,
+    };
+    const M1: KeyId = KeyId::Meta { generation: 1 };
+    const N1: [u8; 12] = [1; 12];
+    const N2: [u8; 12] = [2; 12];
+
+    fn seal(keys: &FakeKeyProtector, key: KeyId, nonce: [u8; 12], ad: &[u8]) -> Vec<u8> {
+        block_on(keys.seal(key, nonce, b"secret", ad))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn open_code(
+        keys: &FakeKeyProtector,
+        key: KeyId,
+        nonce: [u8; 12],
+        sealed: &[u8],
+        ad: &[u8],
+    ) -> Result<Vec<u8>, &'static str> {
+        block_on(keys.open(key, nonce, sealed, ad))
+            .unwrap()
+            .map(|plain| plain.expose().to_vec())
+            .map_err(|error| error.code().as_str())
+    }
 
     #[test]
-    fn sealing_binds_family_and_associated_data() {
+    fn sealing_binds_key_nonce_and_associated_data() {
         covers!("ARC-020", "ARC-023");
-        let keys = FakeKeyProtector::new();
-        let sealed = block_on(keys.seal(A, b"secret", b"row-1"))
-            .unwrap()
-            .unwrap();
+        let keys = FakeKeyProtector::with_device_key(7).deriving();
+        let sealed = seal(&keys, A1, N1, b"row-1");
+        assert_eq!(sealed.len(), 6 + TAG_LEN);
         assert!(!sealed.windows(6).any(|w| w == b"secret"));
-        let opened = block_on(keys.open(A, &sealed, b"row-1")).unwrap().unwrap();
-        assert_eq!(opened.expose(), b"secret");
-        assert!(block_on(keys.open(B, &sealed, b"row-1")).unwrap().is_err());
-        assert!(block_on(keys.open(A, &sealed, b"row-2")).unwrap().is_err());
-        assert!(
-            block_on(keys.open(A, b"garbage", b"row-1"))
-                .unwrap()
-                .is_err()
+        assert_eq!(
+            open_code(&keys, A1, N1, &sealed, b"row-1"),
+            Ok(b"secret".to_vec())
         );
+        let failed = Err(AUTHENTICATION_FAILED.as_str());
+        assert_eq!(open_code(&keys, A2, N1, &sealed, b"row-1"), failed);
+        assert_eq!(open_code(&keys, M1, N1, &sealed, b"row-1"), failed);
+        assert_eq!(open_code(&keys, A1, N2, &sealed, b"row-1"), failed);
+        assert_eq!(open_code(&keys, A1, N1, &sealed, b"row-2"), failed);
+        assert_eq!(open_code(&keys, A1, N1, b"short", b"row-1"), failed);
+        let mut altered = sealed.clone();
+        altered[0] ^= 1;
+        assert_eq!(open_code(&keys, A1, N1, &altered, b"row-1"), failed);
+        // Another device does not open it.
+        let other = FakeKeyProtector::with_device_key(8).deriving();
+        assert_eq!(open_code(&other, A1, N1, &sealed, b"row-1"), failed);
         let h1 = block_on(keys.keyed_hash(A, b"x")).unwrap().unwrap();
         assert_eq!(h1, block_on(keys.keyed_hash(A, b"x")).unwrap().unwrap());
         assert_ne!(h1, block_on(keys.keyed_hash(B, b"x")).unwrap().unwrap());
+        assert_ne!(h1, block_on(other.keyed_hash(A, b"x")).unwrap().unwrap());
         let error = Error::new(Category::Internal, error_code!("test.locked"));
         keys.faults()
             .fail_next(FakeKeyProtector::SEAL, error.clone());
-        assert_eq!(block_on(keys.seal(A, b"", b"")).unwrap(), Err(error));
+        assert_eq!(block_on(keys.seal(A1, N1, b"", b"")).unwrap(), Err(error));
+    }
+
+    #[test]
+    fn keys_exist_only_once_prepared_unless_derived() {
+        covers!("ARC-020", "LOC-067");
+        let keys = FakeKeyProtector::with_device_key(1);
+        assert_eq!(
+            block_on(keys.seal(A1, N1, b"x", b""))
+                .unwrap()
+                .unwrap_err()
+                .code()
+                .as_str(),
+            "fake.keys.missing_key"
+        );
+        block_on(keys.prepare(A1)).unwrap().unwrap();
+        block_on(keys.prepare(A2)).unwrap().unwrap();
+        block_on(keys.prepare(M1)).unwrap().unwrap();
+        let sealed = seal(&keys, A1, N1, b"");
+        block_on(keys.retain(Some(A), vec![2])).unwrap().unwrap();
+        assert_eq!(keys.prepared(), [A2, M1]);
+        assert!(open_code(&keys, A1, N1, &sealed, b"").is_err());
+        block_on(keys.retain(None, vec![2])).unwrap().unwrap();
+        assert_eq!(keys.prepared(), [A2]);
+        block_on(keys.forget(A2)).unwrap().unwrap();
+        assert!(keys.prepared().is_empty());
+        // Derived keys need no preparing.
+        let derived = FakeKeyProtector::with_device_key(1).deriving();
+        assert_eq!(
+            open_code(&derived, A1, N1, &sealed, b""),
+            Ok(b"secret".to_vec())
+        );
+    }
+
+    #[test]
+    fn the_device_key_is_reported_created_and_erased() {
+        covers!("ARC-020", "LOC-062");
+        let keys = FakeKeyProtector::new();
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Absent
+        );
+        assert!(block_on(keys.keyed_hash(A, b"")).unwrap().is_err());
+        block_on(keys.create()).unwrap().unwrap();
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Ready
+        );
+        // A key that exists is never written again.
+        assert!(block_on(keys.create()).unwrap().is_err());
+        assert_eq!(keys.created(), 1);
+        keys.set_unavailable(Some(KeyUnavailable::Locked));
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Unavailable(KeyUnavailable::Locked)
+        );
+        assert!(block_on(keys.keyed_hash(A, b"")).unwrap().is_err());
+        keys.set_unavailable(None);
+        block_on(keys.prepare(M1)).unwrap().unwrap();
+        block_on(keys.erase()).unwrap().unwrap();
+        assert_eq!(
+            block_on(keys.state()).unwrap().unwrap(),
+            DeviceKeyState::Absent
+        );
+        assert!(keys.prepared().is_empty());
+    }
+
+    #[test]
+    fn a_nonce_used_twice_under_one_key_is_seen() {
+        covers!("ARC-020", "LOC-012");
+        let keys = FakeKeyProtector::with_device_key(1).deriving();
+        seal(&keys, A1, N1, b"");
+        seal(&keys, A2, N1, b"");
+        seal(&keys, A1, N2, b"");
+        assert!(!keys.nonce_reused());
+        assert_eq!(keys.seals_under(A1), 2);
+        seal(&keys, A1, N1, b"");
+        assert!(keys.nonce_reused());
     }
 
     #[test]

@@ -1,0 +1,349 @@
+//! Reading and writing records: store keys, associated data, records set aside.
+
+use firecraft_ports::{KeyFamily, KeyId, KeyProtector};
+use firecraft_testkit::covers;
+
+use super::{Events, Notes, Rig, Tags, note, note_key, run};
+use crate::errors::{RECORD_READABLE, RECORD_UNREADABLE, WRONG_RECORD_KEY};
+use crate::family::Family;
+use crate::layout::{RECORDS, hashed_key, ordered_key};
+use crate::store::{Change, Found, RecordKey};
+
+fn present<R>(found: Found<R>) -> Option<R> {
+    match found {
+        Found::Present(record) => Some(record),
+        _ => None,
+    }
+}
+
+#[test]
+fn records_are_written_read_replaced_and_deleted() {
+    covers!("LOC-010", "LOC-063");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    assert!(matches!(
+        run(store.get::<Notes>(&note_key(1))).unwrap(),
+        Found::Missing
+    ));
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    run(store.put::<Notes>(note_key(2), note(2))).unwrap();
+    assert_eq!(
+        present(run(store.get::<Notes>(&note_key(1))).unwrap()),
+        Some(note(1))
+    );
+    run(store.put::<Notes>(note_key(1), note(3))).unwrap();
+    assert_eq!(
+        present(run(store.get::<Notes>(&note_key(1))).unwrap()),
+        Some(note(3))
+    );
+    run(store.delete::<Notes>(note_key(2))).unwrap();
+    assert!(matches!(
+        run(store.get::<Notes>(&note_key(2))).unwrap(),
+        Found::Missing
+    ));
+    let listing = run(store.list::<Notes>()).unwrap();
+    assert_eq!(listing.records.len(), 1);
+    assert!(listing.unreadable.is_empty());
+    // Every value in the store is a sealed record: nothing is in plaintext.
+    for (_, value) in rig.entries() {
+        assert_eq!(value[0], 1);
+        assert!(!value.windows(4).any(|window| window == b"Note"));
+    }
+    // Opened again, the same records are there.
+    drop(store);
+    let store = rig.open().unwrap();
+    assert_eq!(
+        present(run(store.get::<Notes>(&note_key(1))).unwrap()),
+        Some(note(3))
+    );
+}
+
+#[test]
+fn store_keys_are_the_keyed_hash_and_reveal_no_natural_key() {
+    covers!("LOC-063", "LOC-013");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    let natural = b"demo-project".to_vec();
+    run(store.put::<Notes>(RecordKey::Natural(natural.clone()), note(1))).unwrap();
+    run(store.put::<Tags>(RecordKey::Natural(natural.clone()), "x".into())).unwrap();
+    let notes_hash = run(rig.keys.keyed_hash(KeyFamily::new("test_notes"), &natural)).unwrap();
+    let tags_hash = run(rig.keys.keyed_hash(KeyFamily::new("test_tags"), &natural)).unwrap();
+    let keys = rig.keys_text();
+    assert!(keys.contains(&hashed_key("test_notes", 1, &notes_hash)));
+    assert!(keys.contains(&hashed_key("test_tags", 1, &tags_hash)));
+    // The same natural key in two families gives unrelated suffixes.
+    assert_ne!(notes_hash, tags_hash);
+    for (key, value) in rig.entries() {
+        assert!(!key.windows(4).any(|window| window == b"demo"));
+        assert!(!value.windows(4).any(|window| window == b"demo"));
+    }
+}
+
+#[test]
+fn a_family_read_in_order_takes_one_more_than_the_highest_sequence() {
+    covers!("LOC-063");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    for text in ["a", "b", "c"] {
+        let sequence = run(store.next_sequence::<Events>()).unwrap();
+        run(store.put::<Events>(RecordKey::Sequence(sequence), text.into())).unwrap();
+    }
+    assert_eq!(
+        rig.keys_text()
+            .into_iter()
+            .filter(|key| key.starts_with("test_events/"))
+            .collect::<Vec<_>>(),
+        [1, 2, 3].map(|sequence| ordered_key("test_events", 1, sequence))
+    );
+    let listing = run(store.list::<Events>()).unwrap();
+    let listed: Vec<(Option<u64>, String)> = listing
+        .records
+        .into_iter()
+        .map(|listed| (listed.sequence, listed.record))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (Some(1), "a".into()),
+            (Some(2), "b".into()),
+            (Some(3), "c".into())
+        ]
+    );
+    run(store.delete::<Events>(RecordKey::Sequence(3))).unwrap();
+    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 3);
+    // The key must fit how the family is found.
+    for (wrong, code) in [
+        (RecordKey::Sequence(0), WRONG_RECORD_KEY),
+        (RecordKey::Natural(b"x".to_vec()), WRONG_RECORD_KEY),
+    ] {
+        assert_eq!(
+            run(store.put::<Events>(wrong, "x".into()))
+                .unwrap_err()
+                .code(),
+            code
+        );
+    }
+    assert_eq!(
+        run(store.put::<Notes>(RecordKey::Sequence(1), note(1)))
+            .unwrap_err()
+            .code(),
+        WRONG_RECORD_KEY
+    );
+    assert!(run(store.next_sequence::<Notes>()).is_err());
+}
+
+/// The two stored keys of notes 1 and 2.
+fn two_notes(rig: &Rig) -> (Vec<u8>, Vec<u8>) {
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    run(store.put::<Notes>(note_key(2), note(2))).unwrap();
+    let keys: Vec<Vec<u8>> = rig
+        .entries()
+        .into_iter()
+        .map(|(key, _)| key)
+        .filter(|key| key.starts_with(b"test_notes/"))
+        .collect();
+    (keys[0].clone(), keys[1].clone())
+}
+
+#[test]
+fn swapped_records_fail_authentication_and_are_set_aside() {
+    covers!("LOC-011", "LOC-015");
+    let rig = Rig::new();
+    let (a, b) = two_notes(&rig);
+    let value_a = rig.value(std::str::from_utf8(&a).unwrap()).unwrap();
+    let value_b = rig.value(std::str::from_utf8(&b).unwrap()).unwrap();
+    rig.kv.tamper(RECORDS, a.clone(), value_b);
+    rig.kv.tamper(RECORDS, b.clone(), value_a);
+    let before = rig.entries();
+    let mut store = rig.open().unwrap();
+    for key in [1, 2] {
+        assert!(matches!(
+            run(store.get::<Notes>(&note_key(key))).unwrap(),
+            Found::Unreadable(_)
+        ));
+    }
+    let listing = run(store.list::<Notes>()).unwrap();
+    assert!(listing.records.is_empty());
+    assert_eq!(listing.unreadable.len(), 2);
+    // Neither replaced nor deleted by an ordinary change.
+    for result in [
+        run(store.put::<Notes>(note_key(1), note(9))),
+        run(store.delete::<Notes>(note_key(2))),
+    ] {
+        assert_eq!(result.unwrap_err().code(), RECORD_UNREADABLE);
+    }
+    assert_eq!(rig.entries(), before);
+    // Other records of the family are written as usual.
+    run(store.put::<Notes>(note_key(3), note(3))).unwrap();
+    // The user deletes them.
+    for unreadable in &listing.unreadable {
+        assert_eq!(unreadable.family(), "test_notes");
+        run(store.delete_unreadable::<Notes>(unreadable)).unwrap();
+    }
+    assert!(rig.value(std::str::from_utf8(&a).unwrap()).is_none());
+    assert!(run(store.list::<Notes>()).unwrap().unreadable.is_empty());
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+}
+
+#[test]
+fn a_readable_record_is_not_deleted_as_unreadable() {
+    covers!("LOC-015");
+    let rig = Rig::new();
+    let (a, _) = two_notes(&rig);
+    let value = rig.value(std::str::from_utf8(&a).unwrap()).unwrap();
+    let mut altered = value.clone();
+    altered[20] ^= 0x01;
+    rig.kv.tamper(RECORDS, a.clone(), altered);
+    let mut store = rig.open().unwrap();
+    let unreadable = run(store.list::<Notes>()).unwrap().unreadable;
+    assert_eq!(unreadable.len(), 1);
+    // Restored before the user acts: it is readable again, and stays.
+    rig.kv.tamper(RECORDS, a.clone(), value);
+    assert_eq!(
+        run(store.delete_unreadable::<Notes>(&unreadable[0]))
+            .unwrap_err()
+            .code(),
+        RECORD_READABLE
+    );
+    assert!(rig.value(std::str::from_utf8(&a).unwrap()).is_some());
+}
+
+#[test]
+fn a_record_moved_to_another_family_or_schema_version_does_not_open() {
+    covers!("LOC-011");
+    let rig = Rig::new();
+    let (a, _) = two_notes(&rig);
+    let value = rig.value(std::str::from_utf8(&a).unwrap()).unwrap();
+    let suffix = &a[b"test_notes/g1/".len()..];
+    // The tags family is started first, so its pointer exists and its records are read.
+    run(rig
+        .open()
+        .unwrap()
+        .put::<Tags>(RecordKey::Natural(b"other".to_vec()), "x".into()))
+    .unwrap();
+    // Under the same key but read as another family.
+    let mut tags_key = b"test_tags/g1/".to_vec();
+    tags_key.extend_from_slice(suffix);
+    rig.kv.tamper(RECORDS, tags_key.clone(), value.clone());
+    let store = rig.open().unwrap();
+    assert_eq!(run(store.list::<Tags>()).unwrap().unreadable.len(), 1);
+    // Under the same key and family, with another schema version named by the pointer: the
+    // version is in the associated data, so it fails even though the key opens it.
+    let data = crate::layout::associated_data("test_notes", std::str::from_utf8(&a).unwrap(), 1);
+    let crate::layout::Envelope::V1 { nonce, sealed } = crate::layout::parse_envelope(&value)
+    else {
+        panic!("a version 1 record");
+    };
+    let key = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    assert!(run(rig.keys.open(key, nonce, sealed, &data)).is_err());
+}
+
+#[test]
+fn a_plaintext_that_is_not_valid_for_its_schema_version_is_set_aside() {
+    covers!("LOC-068", "LOC-015");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let key = KeyId::Family {
+        family: Notes::SPEC.key_family(),
+        generation: 1,
+    };
+    let natural = b"note-2";
+    let hash = run(rig.keys.keyed_hash(Notes::SPEC.key_family(), natural)).unwrap();
+    let store_key = hashed_key("test_notes", 1, &hash);
+    for plaintext in [
+        &br#"{"title":"x","pinned":true,"extra":1}"#[..],
+        br#"{"title":"x"}"#,
+        b"not json",
+        b"\xff\xfe",
+    ] {
+        rig.plant(key, "test_notes", &store_key, 2, plaintext);
+        assert!(matches!(
+            run(store.get::<Notes>(&RecordKey::Natural(natural.to_vec()))).unwrap(),
+            Found::Unreadable(_)
+        ));
+    }
+    // Valid JSON in any order and spacing is read.
+    rig.plant(
+        key,
+        "test_notes",
+        &store_key,
+        2,
+        br#" { "pinned" : false , "title" : "y" } "#,
+    );
+    assert_eq!(
+        present(run(store.get::<Notes>(&RecordKey::Natural(natural.to_vec()))).unwrap()),
+        Some(super::Note {
+            title: "y".into(),
+            pinned: false
+        })
+    );
+}
+
+#[test]
+fn a_family_must_be_declared_when_the_store_is_opened() {
+    covers!("LOC-001");
+    let rig = Rig::new();
+    let mut store = rig
+        .open_with(&[Tags::SPEC], crate::store::Fencing::Exclusive)
+        .unwrap();
+    assert_eq!(
+        run(store.put::<Notes>(note_key(1), note(1)))
+            .unwrap_err()
+            .code(),
+        crate::errors::FAMILY_UNKNOWN
+    );
+    // Two declarations of one family are refused.
+    assert!(
+        rig.open_with(&[Tags::SPEC, Tags::SPEC], crate::store::Fencing::Exclusive)
+            .is_err()
+    );
+}
+
+#[test]
+fn errors_and_debug_forms_show_no_natural_key_or_plaintext() {
+    covers!("SEC-040", "ARC-023");
+    let natural = RecordKey::Natural(b"demo-project".to_vec());
+    assert_eq!(format!("{natural:?}"), "Natural(<12 bytes>)");
+    let rig = Rig::new();
+    let (a, _) = two_notes(&rig);
+    let mut value = rig.value(std::str::from_utf8(&a).unwrap()).unwrap();
+    value[20] ^= 1;
+    rig.kv.tamper(RECORDS, a, value);
+    let mut store = rig.open().unwrap();
+    // The altered record is whichever of the two sorts first by its hashed key, so one of the
+    // two writes is refused.
+    let error = [1, 2]
+        .into_iter()
+        .find_map(|n| run(store.put::<Notes>(note_key(n), note(n))).err())
+        .unwrap();
+    assert_eq!(error.code(), RECORD_UNREADABLE);
+    let shown = format!("{error} {error:?}");
+    assert!(!shown.contains("note-"));
+    assert!(!shown.contains("Note "));
+    let unreadable = run(store.list::<Notes>()).unwrap().unreadable;
+    let shown = format!("{:?}", unreadable);
+    assert!(!shown.contains("note-"));
+}
+
+#[test]
+fn a_batch_changes_several_records_together() {
+    covers!("LOC-030", "LOC-012");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    let before = rig.kv.committed();
+    run(store.write::<Notes>(vec![
+        Change::Put(note_key(2), note(2)),
+        Change::Put(note_key(3), note(3)),
+        Change::Delete(note_key(1)),
+    ]))
+    .unwrap();
+    assert_eq!(rig.kv.committed(), before + 1);
+    let listing = run(store.list::<Notes>()).unwrap();
+    assert_eq!(listing.records.len(), 2);
+}

@@ -20,8 +20,7 @@ use crate::{process, repo};
 pub enum Form {
     /// A command ID (ARC-031).
     Command,
-    /// A store schema version. Its form is fixed by the work package that introduces the store
-    /// (spec 004); until then any identifier without spaces is accepted.
+    /// A store schema version, `<family id>/v<version>` (LOC-020).
     StoreSchema,
 }
 
@@ -64,7 +63,7 @@ pub fn check_form(path: &str, text: &str, form: Form) -> Vec<Problem> {
         let id = entry.id.trim();
         let well_formed = match form {
             Form::Command => is_command_id(id),
-            Form::StoreSchema => !id.chars().any(char::is_whitespace),
+            Form::StoreSchema => is_store_schema(id),
         };
         if !well_formed {
             problems.push(Problem::new(
@@ -76,7 +75,11 @@ pub fn check_form(path: &str, text: &str, form: Form) -> Vec<Problem> {
                          a lower-case letter followed by lower-case letters, digits and single \
                          underscores between words (ARC-031)"
                     ),
-                    Form::StoreSchema => format!("`{id}` contains a space"),
+                    Form::StoreSchema => format!(
+                        "`{id}` is not `<family id>/v<version>`: a family id of lower-case \
+                         letters, digits and underscores starting with a letter, and a positive \
+                         version without a leading zero (LOC-020)"
+                    ),
                 },
             ));
         }
@@ -106,6 +109,20 @@ pub fn is_command_id(id: &str) -> bool {
                             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
                 })
         })
+}
+
+/// Whether `id` is `<family id>/v<version>` as LOC-020 fixes it.
+pub fn is_store_schema(id: &str) -> bool {
+    let Some((family, version)) = id.split_once("/v") else {
+        return false;
+    };
+    let family_ok = family.starts_with(|c: char| c.is_ascii_lowercase())
+        && family
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    let version_ok = version.starts_with(|c: char| ('1'..='9').contains(&c))
+        && version.chars().all(|c| c.is_ascii_digit());
+    family_ok && version_ok
 }
 
 /// Problems with how the file changed since the merge base: every identifier there must still be
@@ -219,7 +236,7 @@ mod tests {
 
     #[test]
     fn rejects_malformed_and_duplicate_entries() {
-        covers!("QA-022");
+        covers!("QA-022", "LOC-020");
         let text = "# header\n\nauth.users.list\nAuth.Users\n auth.users.get\nauth.users.list\n";
         assert_eq!(
             messages(check_form("r.txt", text, Form::Command)),
@@ -234,10 +251,23 @@ mod tests {
         assert_eq!(
             messages(check_form(
                 "s.txt",
-                "v1\nlocal store 2\n",
+                "settings/v1\nlocal store 2\nsettings/v10\nSettings/v1\n1st/v1\nnotes/v0\nnotes/v01\nnotes/2\nnotes-x/v1\n_meta/v1\nnotes/v1x\n",
                 Form::StoreSchema
-            )),
-            ["s.txt:2: `local store 2` contains a space"]
+            ))
+            .into_iter()
+            .map(|message| message.split('`').nth(1).unwrap_or_default().to_owned())
+            .collect::<Vec<_>>(),
+            [
+                "local store 2",
+                "Settings/v1",
+                "1st/v1",
+                "notes/v0",
+                "notes/v01",
+                "notes/2",
+                "notes-x/v1",
+                "_meta/v1",
+                "notes/v1x",
+            ]
         );
     }
 

@@ -1369,6 +1369,13 @@ dependencies = [
 [[package]]
 name = "firecraft-store"
 version = "0.0.1"
+dependencies = [
+ "firecraft-model",
+ "firecraft-ports",
+ "firecraft-testkit",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "firecraft-testkit"

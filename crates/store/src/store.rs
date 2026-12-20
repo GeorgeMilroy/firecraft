@@ -1,0 +1,1557 @@
+//! The store: opening (LOC-016, LOC-023, LOC-062, LOC-064), reading and writing the records of a
+//! family (LOC-011, LOC-015, LOC-063), seal counts (LOC-012), and the epoch that fences a browser
+//! tab that lost the store (ARC-045).
+//!
+//! A `Store` is used by one task at a time: every method that writes takes `&mut self`, so that a
+//! sequence that reads and then writes is never interleaved with another (ARC-024), and writes to
+//! a family wait while it is migrated (LOC-021). The engine holds it under the instance lock
+//! (ARC-045).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::ops::Bound;
+use std::sync::Arc;
+
+use firecraft_model::{Category, Error, SecretBytes, StaticText, text};
+use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
+use firecraft_ports::kv::PRECONDITION_FAILED;
+use firecraft_ports::{
+    DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Random, WriteBatch,
+};
+
+use crate::errors::{
+    self, FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED, FAMILY_UNKNOWN, FORMAT_NEWER, KEY_NOT_CREATED,
+    KEY_NOT_FOUND, KEY_WRONG, MIGRATION_STOPPED, RECORD_READABLE, STORE_LOST, TAKEOVER_FAILED,
+    TWO_META_GENERATIONS, WRONG_RECORD_KEY,
+};
+use crate::family::{Family, FamilySpec, Lookup};
+use crate::layout::{
+    COUNT_BOUND, Envelope, META_FAMILY, META_SCHEMA, OwnRecord, Pointer, RECORDS, STORE_FORMAT,
+    StoreKey, associated_data, decode_u32, decode_u64, envelope, generation_prefix, hashed_key,
+    meta_prefix, ordered_key, parse_envelope, parse_key, parse_sequence, reserve,
+};
+
+/// How many entries one scan asks for.
+const PAGE: usize = 256;
+
+/// How many records one batch of a migration or rewrite carries.
+const COPY_CHUNK: usize = 64;
+
+/// How many times opening starts again when another browser tab changed the store while this
+/// one took it over (ARC-045).
+const TAKEOVER_ATTEMPTS: u32 = 4;
+
+/// The ports the store works through. It holds no key (ARC-023) and draws every nonce from
+/// `random` (LOC-012).
+#[derive(Clone)]
+pub struct Ports {
+    /// The records.
+    pub kv: Arc<dyn KvStore>,
+    /// The keys.
+    pub keys: Arc<dyn KeyProtector>,
+    /// Nonces.
+    pub random: Arc<dyn Random>,
+}
+
+/// How the store keeps a second instance from writing (ARC-045).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fencing {
+    /// The instance lock is exclusive for the life of the process (desktop): no epoch is kept.
+    Exclusive,
+    /// Opening takes the store over by raising the epoch `_meta/g<m>/epoch`, and every write
+    /// applies only while the epoch is still this instance's (the web).
+    Epoch,
+}
+
+/// The address of a record within its family (LOC-063).
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum RecordKey {
+    /// The natural key of a record of a family found by natural key; for settings it is empty.
+    Natural(Vec<u8>),
+    /// The sequence number of a record of a family read in order, from 1.
+    Sequence(u64),
+}
+
+impl fmt::Debug for RecordKey {
+    // A natural key can be a project ID or a path, which is never shown (LOC-013, SEC-040).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Natural(key) => write!(f, "Natural(<{} bytes>)", key.len()),
+            Self::Sequence(sequence) => write!(f, "Sequence({sequence})"),
+        }
+    }
+}
+
+/// One change of [`Store::write`].
+pub enum Change<R> {
+    /// Stores `R` at the key, replacing a readable record there.
+    Put(RecordKey, R),
+    /// Removes the readable record at the key, if there is one.
+    Delete(RecordKey),
+}
+
+/// A stored record that fails authentication or is not valid for its schema version (LOC-015,
+/// LOC-068): it is left in the store untouched, is not used as data, and is deleted only by
+/// [`Store::delete_unreadable`]. Its store key reveals nothing (LOC-013).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct UnreadableRecord {
+    family: &'static str,
+    key: String,
+}
+
+impl UnreadableRecord {
+    /// The family.
+    #[must_use]
+    pub const fn family(&self) -> &'static str {
+        self.family
+    }
+
+    /// The store key.
+    #[must_use]
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+}
+
+/// What [`Store::get`] found.
+pub enum Found<R> {
+    /// No record has the key.
+    Missing,
+    /// The record.
+    Present(R),
+    /// A record that cannot be read (LOC-015).
+    Unreadable(UnreadableRecord),
+}
+
+/// A record of a [`Listing`].
+pub struct Listed<R> {
+    /// The sequence number, for a family read in order.
+    pub sequence: Option<u64>,
+    /// The record.
+    pub record: R,
+}
+
+/// Every record of a family, in the order of their store keys.
+pub struct Listing<R> {
+    /// The records that could be read.
+    pub records: Vec<Listed<R>>,
+    /// The records that could not (LOC-015).
+    pub unreadable: Vec<UnreadableRecord>,
+}
+
+/// Why a family is refused and left untouched (LOC-023, LOC-066).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// The family identifier is not one this build knows.
+    UnknownFamily,
+    /// Its `current` or `next` names a schema version newer than this build's.
+    NewerSchema {
+        /// The newest schema version found.
+        found: u32,
+    },
+    /// One of its records has an envelope version this build does not know.
+    UnknownEnvelope,
+    /// One of its pointer records cannot be read, or the two disagree.
+    UnreadablePointer,
+    /// It holds records but has no `current` record.
+    MissingPointer,
+}
+
+impl Refusal {
+    fn text(self) -> StaticText {
+        match self {
+            Self::UnknownFamily => text!("unknown_family"),
+            Self::NewerSchema { .. } => text!("newer_schema"),
+            Self::UnknownEnvelope => text!("unknown_envelope"),
+            Self::UnreadablePointer => text!("unreadable_pointer"),
+            Self::MissingPointer => text!("missing_pointer"),
+        }
+    }
+
+    fn error(self) -> Error {
+        let error = Error::new(Category::Unsupported, FAMILY_REFUSED)
+            .with_fact(text!("reason"), self.text());
+        match self {
+            Self::NewerSchema { found } => error.with_fact(text!("found"), found),
+            _ => error,
+        }
+    }
+}
+
+/// The state of a family in the store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FamilyStatus {
+    /// Nothing is stored.
+    Empty,
+    /// Its records can be read and written.
+    Ready {
+        /// The live generation.
+        generation: u32,
+        /// Whether a migration or rewrite was interrupted: [`Store::migrate`] finishes it.
+        interrupted: bool,
+    },
+    /// Its records are at an older schema version: [`Store::migrate`] carries them to this
+    /// build's (LOC-021). Until then the family is not used.
+    NeedsMigration {
+        /// The stored schema version.
+        from: u32,
+        /// This build's.
+        to: u32,
+    },
+    /// The family is left untouched (LOC-023).
+    Refused(Refusal),
+}
+
+/// The pointer records of one family, as opened.
+#[derive(Clone, Copy, Debug, Default)]
+struct FamilyState {
+    current: Option<Pointer>,
+    next: Option<Pointer>,
+    refused: Option<Refusal>,
+}
+
+/// What opening a stored record gave.
+enum Opened {
+    Plain(SecretBytes),
+    /// The tag does not verify (LOC-015).
+    Unauthentic,
+    /// Too short to be a record.
+    Malformed,
+    /// An envelope version this build does not know (LOC-060).
+    UnknownEnvelope,
+}
+
+/// Own records to put and delete in one batch; they are sealed when the batch is committed.
+#[derive(Default)]
+struct OwnChanges {
+    puts: Vec<(OwnRecord, Vec<u8>)>,
+    deletes: Vec<OwnRecord>,
+}
+
+impl OwnChanges {
+    fn put(record: OwnRecord, plaintext: Vec<u8>) -> Self {
+        Self {
+            puts: vec![(record, plaintext)],
+            deletes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct GenerationStats {
+    unknown_envelope: bool,
+}
+
+/// What a scan of the whole store found, before anything is decrypted.
+#[derive(Debug, Default)]
+struct Inventory {
+    empty: bool,
+    /// The own records, by meta generation and the rest of their key.
+    own: BTreeMap<(u32, String), Vec<u8>>,
+    /// Whether a key begins with `_meta/g` without a generation the layout writes.
+    malformed_own: bool,
+    /// The generations each family holds records of.
+    families: BTreeMap<String, BTreeMap<u32, GenerationStats>>,
+}
+
+impl Inventory {
+    async fn read(kv: &dyn KvStore) -> Result<Self, Error> {
+        let mut inventory = Self {
+            empty: true,
+            ..Self::default()
+        };
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let mut range = KeyRange::all();
+            if let Some(after) = after.take() {
+                range.start = Bound::Excluded(after);
+            }
+            let page = kv.scan(RECORDS, range, PAGE).await?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = Some(last.clone());
+            inventory.empty = false;
+            for (key, value) in page {
+                match parse_key(&key) {
+                    StoreKey::Own { meta, record } => {
+                        inventory.own.insert((meta, record.to_owned()), value);
+                    }
+                    StoreKey::MalformedOwn => inventory.malformed_own = true,
+                    StoreKey::Family {
+                        family, generation, ..
+                    } => {
+                        let stats = inventory
+                            .families
+                            .entry(family.to_owned())
+                            .or_default()
+                            .entry(generation)
+                            .or_default();
+                        if parse_envelope(&value) == Envelope::Unknown {
+                            stats.unknown_envelope = true;
+                        }
+                    }
+                    StoreKey::Other => {}
+                }
+            }
+        }
+        Ok(inventory)
+    }
+}
+
+/// The encrypted local store, on top of the `KvStore`, `KeyProtector` and `Random` ports.
+pub struct Store {
+    ports: Ports,
+    known: Vec<FamilySpec>,
+    fencing: Fencing,
+    /// The live meta generation.
+    meta: u32,
+    /// Its reserved seal count.
+    meta_reserved: u64,
+    /// The epoch value, if the record exists.
+    epoch: Option<u64>,
+    /// The epoch record's bytes as last read or written: what this instance holds (ARC-045).
+    epoch_sealed: Option<Vec<u8>>,
+    /// The pointer records of every family that has any.
+    families: BTreeMap<String, FamilyState>,
+    /// The seals counted under each key: every reserved seal of a stored count, and every seal
+    /// this process made since (LOC-012).
+    used: BTreeMap<KeyId, u64>,
+}
+
+impl fmt::Debug for Store {
+    // Generations, counts and family states only: nothing here is a key, a record or a natural
+    // key (SEC-040).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Store")
+            .field("meta", &self.meta)
+            .field("meta_reserved", &self.meta_reserved)
+            .field("fencing", &self.fencing)
+            .field("families", &self.families)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Store {
+    /// Opens the store of `ports`, which may hold records of `families`, creating it when there
+    /// is none.
+    ///
+    /// A new store is made only when the store holds no record at all: then the device's keys
+    /// are created if the keychain reports that they do not exist, and the first batch writes
+    /// `_meta/g1/format` and `_meta/g1/count` (LOC-062, LOC-064). An existing store is opened
+    /// without writing anything until every check has passed (LOC-016, LOC-023); then, with
+    /// [`Fencing::Epoch`], it is taken over (ARC-045), records of generations no pointer names
+    /// are deleted (LOC-066), keys of no generation are dropped (LOC-067), and a pre-migration
+    /// copy is removed once nothing is left to migrate (LOC-022). Every seal reserved before
+    /// counts as made (LOC-012).
+    ///
+    /// # Errors
+    ///
+    /// - [`errors::KEY_NOT_FOUND`], [`errors::KEY_UNAVAILABLE`] (with its cause) or
+    ///   [`errors::KEY_WRONG`]: the saved data cannot be read, and nothing was changed (LOC-016);
+    /// - [`errors::FORMAT_NEWER`], [`errors::FORMAT_UNREADABLE`],
+    ///   [`errors::TWO_META_GENERATIONS`] or [`errors::META_DAMAGED`]: the store is refused
+    ///   and left untouched (LOC-023);
+    /// - an error of a port.
+    pub async fn open(
+        ports: Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+    ) -> Result<Self, Error> {
+        for (index, spec) in families.iter().enumerate() {
+            if families
+                .iter()
+                .take(index)
+                .any(|other| other.id() == spec.id())
+            {
+                return Err(errors::error(Category::InvalidInput, FAMILY_UNKNOWN));
+            }
+        }
+        let mut attempt = 0_u32;
+        loop {
+            match Self::open_once(&ports, families, fencing).await {
+                Err(error) if error.code() == PRECONDITION_FAILED => {
+                    attempt = attempt.saturating_add(1);
+                    if attempt >= TAKEOVER_ATTEMPTS {
+                        return Err(errors::error(Category::Conflict, TAKEOVER_FAILED));
+                    }
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn open_once(
+        ports: &Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+    ) -> Result<Self, Error> {
+        let empty = ports.kv.scan(RECORDS, KeyRange::all(), 1).await?.is_empty();
+        match ports.keys.state().await? {
+            DeviceKeyState::Unavailable(cause) => return Err(errors::key_unavailable(cause)),
+            // The store exists: a new key would make it unreadable for good (LOC-062).
+            DeviceKeyState::Absent if !empty => {
+                return Err(errors::error(Category::NotFound, KEY_NOT_FOUND));
+            }
+            DeviceKeyState::Absent => {
+                ports.keys.create().await?;
+                if ports.keys.state().await? != DeviceKeyState::Ready {
+                    return Err(errors::error(Category::Internal, KEY_NOT_CREATED));
+                }
+                Self::create(ports, families, fencing).await?;
+            }
+            DeviceKeyState::Ready if empty => Self::create(ports, families, fencing).await?,
+            DeviceKeyState::Ready => {}
+        }
+        Self::open_existing(ports, families, fencing).await
+    }
+
+    fn empty(ports: &Ports, families: &[FamilySpec], fencing: Fencing, meta: u32) -> Self {
+        Self {
+            ports: ports.clone(),
+            known: families.to_vec(),
+            fencing,
+            meta,
+            meta_reserved: 0,
+            epoch: None,
+            epoch_sealed: None,
+            families: BTreeMap::new(),
+            used: BTreeMap::new(),
+        }
+    }
+
+    /// The first batch of a new store (LOC-064): the format and a count of one step, which
+    /// covers the batch's own seals. It applies only while no format record exists, so two
+    /// instances cannot both create the store.
+    async fn create(ports: &Ports, families: &[FamilySpec], fencing: Fencing) -> Result<(), Error> {
+        let mut store = Self::empty(ports, families, fencing, 1);
+        ports.keys.prepare(KeyId::Meta { generation: 1 }).await?;
+        let batch = WriteBatch::new().require(RECORDS, OwnRecord::Format.key(1).into_bytes(), None);
+        let format = OwnChanges::put(OwnRecord::Format, STORE_FORMAT.to_be_bytes().to_vec());
+        store.commit(batch, format).await
+    }
+
+    async fn open_existing(
+        ports: &Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+    ) -> Result<Self, Error> {
+        let (mut store, mut inventory) = Self::load(ports, families, fencing).await?;
+        if fencing == Fencing::Epoch {
+            let count = inventory
+                .own
+                .get(&(store.meta, String::from("count")))
+                .cloned();
+            store.take_over(count).await?;
+            let held = store.epoch_sealed.take();
+            // The tab that held the store may have raised a count meanwhile, so everything is
+            // read again before anything is sealed (ARC-045).
+            let (again, inventory_again) = Self::load(ports, families, fencing).await?;
+            if again.epoch_sealed != held {
+                return Err(firecraft_ports::kv::precondition_failed());
+            }
+            store = again;
+            inventory = inventory_again;
+        }
+        store.clean_up(&inventory).await?;
+        store.settle_backup().await?;
+        Ok(store)
+    }
+
+    /// Reads the whole store and opens its own records, writing nothing (LOC-016, LOC-023).
+    async fn load(
+        ports: &Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+    ) -> Result<(Self, Inventory), Error> {
+        let inventory = Inventory::read(&*ports.kv).await?;
+        if inventory.malformed_own {
+            return Err(errors::format_unreadable());
+        }
+        let generations: BTreeSet<u32> = inventory.own.keys().map(|(meta, _)| *meta).collect();
+        let meta = match (generations.first(), generations.len()) {
+            (Some(meta), 1) => *meta,
+            (_, 0) => return Err(errors::format_unreadable()),
+            _ => return Err(errors::error(Category::Internal, TWO_META_GENERATIONS)),
+        };
+        let mut store = Self::empty(ports, families, fencing, meta);
+        let mut format_found = false;
+        let mut count_found = false;
+        // The format record first: whether this device's key opens the store is decided by it
+        // alone (LOC-023), before any other own record is judged.
+        let is_format = |name: &String| name == "format";
+        let ordered = inventory
+            .own
+            .iter()
+            .filter(|((_, name), _)| is_format(name))
+            .chain(
+                inventory
+                    .own
+                    .iter()
+                    .filter(|((_, name), _)| !is_format(name)),
+            );
+        if !inventory.own.keys().any(|(_, name)| is_format(name)) {
+            return Err(errors::format_unreadable());
+        }
+        for ((_, name), stored) in ordered {
+            let record = match name.as_str() {
+                "format" => OwnRecord::Format,
+                "count" => OwnRecord::Count,
+                "epoch" => OwnRecord::Epoch,
+                other => match (other.strip_prefix("current/"), other.strip_prefix("next/")) {
+                    (Some(family), _) => OwnRecord::Current(family.to_owned()),
+                    (_, Some(family)) => OwnRecord::Next(family.to_owned()),
+                    // Format 1 defines no other own record.
+                    _ => return Err(errors::damaged()),
+                },
+            };
+            let opened = store.open_own(&record, stored).await?;
+            match record {
+                OwnRecord::Format => {
+                    format_found = true;
+                    let plain = match opened {
+                        Opened::Plain(plain) => plain,
+                        // The key that was read does not open the store (LOC-016, LOC-023).
+                        Opened::Unauthentic => {
+                            return Err(errors::error(Category::Auth, KEY_WRONG));
+                        }
+                        Opened::Malformed | Opened::UnknownEnvelope => {
+                            return Err(errors::format_unreadable());
+                        }
+                    };
+                    match decode_u32(plain.expose()) {
+                        Some(version) if version > STORE_FORMAT => {
+                            return Err(errors::error(Category::Unsupported, FORMAT_NEWER)
+                                .with_fact(text!("found"), version));
+                        }
+                        Some(STORE_FORMAT) => {}
+                        _ => return Err(errors::format_unreadable()),
+                    }
+                }
+                OwnRecord::Count => {
+                    count_found = true;
+                    store.meta_reserved = plain_u64(opened).ok_or_else(errors::damaged)?;
+                }
+                OwnRecord::Epoch => {
+                    store.epoch = Some(plain_u64(opened).ok_or_else(errors::damaged)?);
+                    store.epoch_sealed = Some(stored.clone());
+                }
+                OwnRecord::Current(family) | OwnRecord::Next(family) => {
+                    let is_next = name.starts_with("next/");
+                    let pointer = match opened {
+                        Opened::Plain(plain) => Pointer::decode(plain.expose()),
+                        _ => None,
+                    };
+                    let state = store.families.entry(family).or_default();
+                    match (pointer, is_next) {
+                        (None, _) => state.refused = Some(Refusal::UnreadablePointer),
+                        (Some(pointer), false) => state.current = Some(pointer),
+                        (Some(pointer), true) => state.next = Some(pointer),
+                    }
+                }
+            }
+        }
+        if !format_found {
+            return Err(errors::format_unreadable());
+        }
+        if !count_found {
+            return Err(errors::damaged());
+        }
+        store
+            .used
+            .insert(KeyId::Meta { generation: meta }, store.meta_reserved);
+        for family in inventory.families.keys() {
+            store.families.entry(family.clone()).or_default();
+        }
+        let ids: Vec<String> = store.families.keys().cloned().collect();
+        for id in ids {
+            store.judge(&id, &inventory);
+        }
+        Ok((store, inventory))
+    }
+
+    /// Decides whether a family is refused (LOC-023), and counts every seal its pointers
+    /// reserved as made (LOC-012).
+    fn judge(&mut self, id: &str, inventory: &Inventory) {
+        let spec = self.known.iter().copied().find(|spec| spec.id() == id);
+        let Some(state) = self.families.get_mut(id) else {
+            return;
+        };
+        if state.refused.is_some() {
+            return;
+        }
+        let Some(spec) = spec else {
+            state.refused = Some(Refusal::UnknownFamily);
+            return;
+        };
+        let Some(current) = state.current else {
+            state.refused = Some(Refusal::MissingPointer);
+            return;
+        };
+        if state
+            .next
+            .is_some_and(|next| next.generation <= current.generation)
+        {
+            state.refused = Some(Refusal::UnreadablePointer);
+            return;
+        }
+        let newest = state.next.map_or(current.schema_version, |next| {
+            next.schema_version.max(current.schema_version)
+        });
+        if newest > spec.schema_version() {
+            state.refused = Some(Refusal::NewerSchema { found: newest });
+            return;
+        }
+        let unknown_envelope = inventory
+            .families
+            .get(id)
+            .is_some_and(|generations| generations.values().any(|stats| stats.unknown_envelope));
+        if unknown_envelope {
+            state.refused = Some(Refusal::UnknownEnvelope);
+            return;
+        }
+        let family = spec.key_family();
+        for pointer in [Some(current), state.next].into_iter().flatten() {
+            self.used.insert(
+                KeyId::Family {
+                    family,
+                    generation: pointer.generation,
+                },
+                pointer.count,
+            );
+        }
+    }
+
+    /// Raises the epoch by one (ARC-045). The batch applies only while the count record holds
+    /// the bytes read at open: every takeover and every raise of the count changes them, so a
+    /// takeover that meets another tab's change starts again instead of writing a count lower
+    /// than that tab's (LOC-012).
+    async fn take_over(&mut self, count: Option<Vec<u8>>) -> Result<(), Error> {
+        let value = self
+            .epoch
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(errors::exhausted)?;
+        // A replacement here moves the count record, so the takeover below finds other bytes
+        // and opening starts again under the new meta generation.
+        self.make_meta_room(1).await?;
+        let batch =
+            WriteBatch::new().require(RECORDS, OwnRecord::Count.key(self.meta).into_bytes(), count);
+        self.commit(
+            batch,
+            OwnChanges::put(OwnRecord::Epoch, value.to_be_bytes().to_vec()),
+        )
+        .await
+    }
+
+    /// Deletes the records of generations that neither `current` nor `next` names, in families
+    /// whose pointers were opened and that are not refused (LOC-066), then drops the keys of
+    /// generations that hold no record (LOC-067).
+    async fn clean_up(&mut self, inventory: &Inventory) -> Result<(), Error> {
+        for (id, generations) in &inventory.families {
+            let Some(state) = self.families.get(id).copied() else {
+                continue;
+            };
+            let Some(current) = state.current else {
+                continue;
+            };
+            if state.refused.is_some() {
+                continue;
+            }
+            for generation in generations.keys() {
+                let named = *generation == current.generation
+                    || state
+                        .next
+                        .is_some_and(|next| next.generation == *generation);
+                if !named {
+                    self.delete_prefix(&generation_prefix(id, *generation))
+                        .await?;
+                }
+            }
+        }
+        for spec in self.known.clone() {
+            let state = self.families.get(spec.id()).copied().unwrap_or_default();
+            if matches!(
+                state.refused,
+                Some(Refusal::UnreadablePointer | Refusal::MissingPointer)
+            ) {
+                // Which generations hold records is not known for sure: keep every key.
+                continue;
+            }
+            let mut live: BTreeSet<u32> = [state.current, state.next]
+                .into_iter()
+                .flatten()
+                .map(|pointer| pointer.generation)
+                .collect();
+            if state.refused.is_some()
+                && let Some(generations) = inventory.families.get(spec.id())
+            {
+                live.extend(generations.keys());
+            }
+            self.ports
+                .keys
+                .retain(Some(spec.key_family()), live.into_iter().collect())
+                .await?;
+        }
+        self.ports.keys.retain(None, vec![self.meta]).await
+    }
+
+    /// Removes the pre-migration copy once the store opened with nothing left to migrate
+    /// (LOC-022).
+    async fn settle_backup(&self) -> Result<(), Error> {
+        let pending = self.known.iter().any(|spec| {
+            matches!(
+                self.status(spec.id()),
+                FamilyStatus::NeedsMigration { .. }
+                    | FamilyStatus::Ready {
+                        interrupted: true,
+                        ..
+                    }
+            )
+        });
+        if !pending && self.ports.kv.has_backup().await? {
+            self.ports.kv.remove_backup().await?;
+        }
+        Ok(())
+    }
+
+    /// The state of the family `id`.
+    #[must_use]
+    pub fn status(&self, id: &str) -> FamilyStatus {
+        let Some(state) = self.families.get(id) else {
+            return FamilyStatus::Empty;
+        };
+        if let Some(refusal) = state.refused {
+            return FamilyStatus::Refused(refusal);
+        }
+        let Some(current) = state.current else {
+            return FamilyStatus::Empty;
+        };
+        let build = self
+            .known
+            .iter()
+            .find(|spec| spec.id() == id)
+            .map_or(current.schema_version, |spec| spec.schema_version());
+        if current.schema_version < build {
+            FamilyStatus::NeedsMigration {
+                from: current.schema_version,
+                to: build,
+            }
+        } else {
+            FamilyStatus::Ready {
+                generation: current.generation,
+                interrupted: state.next.is_some(),
+            }
+        }
+    }
+
+    /// The live meta generation (LOC-064).
+    #[must_use]
+    pub const fn meta_generation(&self) -> u32 {
+        self.meta
+    }
+
+    /// The reserved seal count of the live meta generation (LOC-012).
+    #[must_use]
+    pub const fn meta_count(&self) -> u64 {
+        self.meta_reserved
+    }
+
+    /// The `current` pointer of the family `id`, if it has one: its generation, schema version
+    /// and reserved seal count (LOC-064).
+    #[must_use]
+    pub fn current(&self, id: &str) -> Option<Pointer> {
+        self.families.get(id).and_then(|state| state.current)
+    }
+
+    /// The `next` pointer of the family `id`, while a migration or rewrite is unfinished.
+    #[must_use]
+    pub fn next(&self, id: &str) -> Option<Pointer> {
+        self.families.get(id).and_then(|state| state.next)
+    }
+
+    fn declared<F: Family>(&self) -> Result<FamilySpec, Error> {
+        if self.known.contains(&F::SPEC) {
+            Ok(F::SPEC)
+        } else {
+            Err(errors::error(Category::InvalidInput, FAMILY_UNKNOWN))
+        }
+    }
+
+    fn state(&self, id: &str) -> FamilyState {
+        self.families.get(id).copied().unwrap_or_default()
+    }
+
+    /// The family's state, if it can be used as data now.
+    fn usable(&self, spec: FamilySpec) -> Result<FamilyState, Error> {
+        match self.status(spec.id()) {
+            FamilyStatus::Refused(refusal) => Err(refusal.error()),
+            FamilyStatus::NeedsMigration { .. } => {
+                Err(errors::error(Category::Conflict, FAMILY_NEEDS_MIGRATION))
+            }
+            FamilyStatus::Empty | FamilyStatus::Ready { .. } => Ok(self.state(spec.id())),
+        }
+    }
+
+    /// The family's state, if it is not refused.
+    fn not_refused(&self, spec: FamilySpec) -> Result<FamilyState, Error> {
+        match self.status(spec.id()) {
+            FamilyStatus::Refused(refusal) => Err(refusal.error()),
+            _ => Ok(self.state(spec.id())),
+        }
+    }
+
+    /// The store key of `key` in generation `generation` of `spec` (LOC-063).
+    async fn store_key(
+        &self,
+        spec: FamilySpec,
+        generation: u32,
+        key: &RecordKey,
+    ) -> Result<String, Error> {
+        match (spec.lookup(), key) {
+            (Lookup::NaturalKey, RecordKey::Natural(natural)) => {
+                let hash = self
+                    .ports
+                    .keys
+                    .keyed_hash(spec.key_family(), natural)
+                    .await?;
+                Ok(hashed_key(spec.id(), generation, &hash))
+            }
+            (Lookup::InOrder, RecordKey::Sequence(sequence)) if *sequence >= 1 => {
+                Ok(ordered_key(spec.id(), generation, *sequence))
+            }
+            _ => Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY)),
+        }
+    }
+
+    /// Seals `plaintext` under `key` for the record `store_key` of `family`: a nonce from the
+    /// `Random` port, the associated data of LOC-011, and the envelope of LOC-060. The seal is
+    /// counted before it is made, so a seal whose batch never commits is still counted
+    /// (LOC-012).
+    async fn seal(
+        &mut self,
+        key: KeyId,
+        family: &str,
+        store_key: &str,
+        schema_version: u32,
+        plaintext: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let used = self.used.entry(key).or_insert(0);
+        *used = used.saturating_add(1);
+        let mut nonce = [0_u8; NONCE_LEN];
+        self.ports.random.fill(&mut nonce)?;
+        let data = associated_data(family, store_key, schema_version);
+        let sealed = self.ports.keys.seal(key, nonce, plaintext, &data).await?;
+        if sealed.len() != plaintext.len().saturating_add(TAG_LEN) {
+            return Err(errors::adapter_contract());
+        }
+        Ok(envelope(&nonce, &sealed))
+    }
+
+    async fn open_stored(
+        &self,
+        key: KeyId,
+        family: &str,
+        store_key: &str,
+        schema_version: u32,
+        stored: &[u8],
+    ) -> Result<Opened, Error> {
+        let (nonce, sealed) = match parse_envelope(stored) {
+            Envelope::V1 { nonce, sealed } => (nonce, sealed),
+            Envelope::Unknown => return Ok(Opened::UnknownEnvelope),
+            Envelope::Truncated => return Ok(Opened::Malformed),
+        };
+        let data = associated_data(family, store_key, schema_version);
+        match self.ports.keys.open(key, nonce, sealed, &data).await {
+            Ok(plain) => Ok(Opened::Plain(plain)),
+            Err(error) if error.code() == AUTHENTICATION_FAILED => Ok(Opened::Unauthentic),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn open_own(&self, record: &OwnRecord, stored: &[u8]) -> Result<Opened, Error> {
+        let key = KeyId::Meta {
+            generation: self.meta,
+        };
+        self.open_stored(
+            key,
+            META_FAMILY,
+            &record.key(self.meta),
+            META_SCHEMA,
+            stored,
+        )
+        .await
+    }
+
+    /// Opens and decodes a record of `F` stored at `store_key` in the generation `pointer`
+    /// names, at that generation's schema version (LOC-011, LOC-068).
+    async fn read_record<F: Family>(
+        &self,
+        pointer: Pointer,
+        store_key: String,
+        stored: &[u8],
+    ) -> Result<Found<F::Record>, Error> {
+        let key = KeyId::Family {
+            family: F::SPEC.key_family(),
+            generation: pointer.generation,
+        };
+        let opened = self
+            .open_stored(
+                key,
+                F::SPEC.id(),
+                &store_key,
+                pointer.schema_version,
+                stored,
+            )
+            .await?;
+        let record = match opened {
+            Opened::Plain(plain) => F::decode(pointer.schema_version, plain.expose()),
+            Opened::Unauthentic | Opened::Malformed => None,
+            Opened::UnknownEnvelope => return Err(Refusal::UnknownEnvelope.error()),
+        };
+        Ok(match record {
+            Some(record) => Found::Present(record),
+            None => Found::Unreadable(UnreadableRecord {
+                family: F::SPEC.id(),
+                key: store_key,
+            }),
+        })
+    }
+
+    /// The record of `F` at `key` (LOC-015, LOC-063).
+    ///
+    /// # Errors
+    ///
+    /// When `F` is not a family the store was opened with, the family is refused or needs
+    /// migrating, `key` does not fit how the family is found, or a port fails.
+    pub async fn get<F: Family>(&self, key: &RecordKey) -> Result<Found<F::Record>, Error> {
+        let spec = self.declared::<F>()?;
+        let Some(current) = self.usable(spec)?.current else {
+            return Ok(Found::Missing);
+        };
+        let store_key = self.store_key(spec, current.generation, key).await?;
+        match self.ports.kv.get(RECORDS, store_key.as_bytes()).await? {
+            None => Ok(Found::Missing),
+            Some(stored) => self.read_record::<F>(current, store_key, &stored).await,
+        }
+    }
+
+    /// Every record of `F`, with those that cannot be read listed apart (LOC-015).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::get`].
+    pub async fn list<F: Family>(&self) -> Result<Listing<F::Record>, Error> {
+        let spec = self.declared::<F>()?;
+        let state = self.usable(spec)?;
+        self.list_generation::<F>(state.current).await
+    }
+
+    /// The records of `F` that cannot be read (LOC-015), also while the family needs migrating,
+    /// so that the user can see and delete them (LOC-021).
+    ///
+    /// # Errors
+    ///
+    /// When the family is refused, or as [`Store::get`].
+    pub async fn unreadable<F: Family>(&self) -> Result<Vec<UnreadableRecord>, Error> {
+        let spec = self.declared::<F>()?;
+        let state = self.not_refused(spec)?;
+        Ok(self.list_generation::<F>(state.current).await?.unreadable)
+    }
+
+    async fn list_generation<F: Family>(
+        &self,
+        current: Option<Pointer>,
+    ) -> Result<Listing<F::Record>, Error> {
+        let mut listing = Listing {
+            records: Vec::new(),
+            unreadable: Vec::new(),
+        };
+        let Some(current) = current else {
+            return Ok(listing);
+        };
+        let prefix = generation_prefix(F::SPEC.id(), current.generation);
+        let mut after = None;
+        loop {
+            let page = self.scan_page(&prefix, after.take(), PAGE).await?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = Some(last.clone());
+            for (key, stored) in page {
+                let key = String::from_utf8(key).map_err(|_| errors::damaged())?;
+                let sequence = key.strip_prefix(&prefix).and_then(parse_sequence);
+                match self.read_record::<F>(current, key, &stored).await? {
+                    Found::Present(record) => listing.records.push(Listed {
+                        sequence: sequence.filter(|_| F::SPEC.lookup() == Lookup::InOrder),
+                        record,
+                    }),
+                    Found::Unreadable(unreadable) => listing.unreadable.push(unreadable),
+                    Found::Missing => {}
+                }
+            }
+        }
+        Ok(listing)
+    }
+
+    /// The sequence number a new record of `F`, a family read in order, takes: one more than the
+    /// highest present (LOC-063).
+    ///
+    /// # Errors
+    ///
+    /// When `F` is found by natural key, or as [`Store::get`].
+    pub async fn next_sequence<F: Family>(&self) -> Result<u64, Error> {
+        let spec = self.declared::<F>()?;
+        if spec.lookup() != Lookup::InOrder {
+            return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
+        }
+        let Some(current) = self.usable(spec)?.current else {
+            return Ok(1);
+        };
+        let prefix = generation_prefix(spec.id(), current.generation);
+        let highest = self
+            .keys_under(&prefix)
+            .await?
+            .iter()
+            .filter_map(|key| {
+                std::str::from_utf8(key)
+                    .ok()
+                    .and_then(|key| key.strip_prefix(&prefix))
+                    .and_then(parse_sequence)
+            })
+            .max()
+            .unwrap_or(0);
+        highest.checked_add(1).ok_or_else(errors::exhausted)
+    }
+
+    /// Stores `record` at `key`, as [`Store::write`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::write`].
+    pub async fn put<F: Family>(&mut self, key: RecordKey, record: F::Record) -> Result<(), Error> {
+        self.write::<F>(vec![Change::Put(key, record)]).await
+    }
+
+    /// Removes the record at `key`, as [`Store::write`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::write`].
+    pub async fn delete<F: Family>(&mut self, key: RecordKey) -> Result<(), Error> {
+        self.write::<F>(vec![Change::Delete(key)]).await
+    }
+
+    /// Applies `changes` to the records of `F` in one batch.
+    ///
+    /// The seal count of the family's generation is raised, in steps of 4,096, in the same batch
+    /// as the seals it covers (LOC-012); a family's first batch also writes its first `current`
+    /// record (LOC-064). A change to a key whose stored record cannot be read is refused, so
+    /// that the record is never replaced or deleted silently (LOC-015). A family whose key would
+    /// reach its bound is rewritten into a new generation first (LOC-012), and the meta key is
+    /// replaced the same way (LOC-061).
+    ///
+    /// # Errors
+    ///
+    /// [`errors::RECORD_UNREADABLE`] as above; [`errors::STORE_LOST`] when another tab took the
+    /// store over (ARC-045); or as [`Store::get`].
+    pub async fn write<F: Family>(&mut self, changes: Vec<Change<F::Record>>) -> Result<(), Error> {
+        let spec = self.declared::<F>()?;
+        let state = self.usable(spec)?;
+        let puts = changes
+            .iter()
+            .filter(|change| matches!(change, Change::Put(..)))
+            .count();
+        let puts = u64::try_from(puts).map_err(|_| errors::exhausted())?;
+        if let Some(current) = state.current {
+            let key = family_key(spec, current.generation);
+            if self
+                .raise(key, current.count, puts)?
+                .is_some_and(|raised| raised >= COUNT_BOUND)
+            {
+                self.move_family::<F>().await?;
+            }
+        } else if puts == 0 {
+            // Nothing is stored, so there is nothing to delete.
+            return Ok(());
+        }
+        self.make_meta_room(1).await?;
+        let current = self.state(spec.id()).current;
+        let generation = current.map_or(1, |current| current.generation);
+        let schema_version =
+            current.map_or(spec.schema_version(), |current| current.schema_version);
+        let reserved = current.map_or(0, |current| current.count);
+        let key = family_key(spec, generation);
+        if current.is_none() {
+            self.ports.keys.prepare(key).await?;
+        }
+        let pointer = current.unwrap_or(Pointer {
+            generation,
+            schema_version,
+            count: 0,
+        });
+        let mut addressed = Vec::with_capacity(changes.len());
+        for change in changes {
+            let (record_key, record) = match change {
+                Change::Put(record_key, record) => (record_key, Some(record)),
+                Change::Delete(record_key) => (record_key, None),
+            };
+            let store_key = self.store_key(spec, generation, &record_key).await?;
+            if let Some(stored) = self.ports.kv.get(RECORDS, store_key.as_bytes()).await? {
+                let found = self
+                    .read_record::<F>(pointer, store_key.clone(), &stored)
+                    .await?;
+                if matches!(found, Found::Unreadable(_)) {
+                    return Err(errors::unreadable());
+                }
+            }
+            addressed.push((store_key, record));
+        }
+        let raised = self.raise(key, reserved, puts)?;
+        let mut batch = WriteBatch::new();
+        for (store_key, record) in addressed {
+            match record {
+                Some(record) => {
+                    let plaintext = F::encode(&record)?;
+                    let sealed = self
+                        .seal(key, spec.id(), &store_key, schema_version, &plaintext)
+                        .await?;
+                    batch = batch.put(RECORDS, store_key.into_bytes(), sealed);
+                }
+                None => batch = batch.delete(RECORDS, store_key.into_bytes()),
+            }
+        }
+        let mut own = OwnChanges::default();
+        let new_current = raised.map(|count| Pointer {
+            generation,
+            schema_version,
+            count,
+        });
+        if let Some(pointer) = new_current {
+            own.puts
+                .push((OwnRecord::Current(spec.id().to_owned()), pointer.encode()));
+        }
+        self.commit(batch, own).await?;
+        if let Some(pointer) = new_current {
+            self.families
+                .entry(spec.id().to_owned())
+                .or_default()
+                .current = Some(pointer);
+        }
+        Ok(())
+    }
+
+    /// Deletes a record that cannot be read, at the user's request (LOC-015).
+    ///
+    /// # Errors
+    ///
+    /// [`errors::RECORD_READABLE`] when the record can be read after all; or as [`Store::get`].
+    pub async fn delete_unreadable<F: Family>(
+        &mut self,
+        record: &UnreadableRecord,
+    ) -> Result<(), Error> {
+        let spec = self.declared::<F>()?;
+        let Some(current) = self.not_refused(spec)?.current else {
+            return Ok(());
+        };
+        let in_family = record.family == spec.id()
+            && record
+                .key
+                .starts_with(&generation_prefix(spec.id(), current.generation));
+        if !in_family {
+            return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
+        }
+        let Some(stored) = self.ports.kv.get(RECORDS, record.key.as_bytes()).await? else {
+            return Ok(());
+        };
+        if let Found::Present(_) = self
+            .read_record::<F>(current, record.key.clone(), &stored)
+            .await?
+        {
+            return Err(errors::error(Category::InvalidInput, RECORD_READABLE));
+        }
+        let batch = WriteBatch::new().delete(RECORDS, record.key.clone().into_bytes());
+        self.commit(batch, OwnChanges::default()).await
+    }
+
+    /// The count `key` must be raised to for `needed` more seals, if its reserved count does not
+    /// cover them: the smallest multiple of 4,096 that covers every seal counted so far and
+    /// those, never lower than the reserved count (LOC-012).
+    fn raise(&self, key: KeyId, reserved: u64, needed: u64) -> Result<Option<u64>, Error> {
+        let used = self.used.get(&key).copied().unwrap_or(0);
+        if used.saturating_add(needed) <= reserved {
+            return Ok(None);
+        }
+        let raised = reserve(used, needed).ok_or_else(errors::exhausted)?;
+        Ok(Some(raised.max(reserved)))
+    }
+
+    /// Replaces the meta key first when `own` more own records, with a raised count, would carry
+    /// the meta generation's count to its bound (LOC-061).
+    async fn make_meta_room(&mut self, own: u64) -> Result<(), Error> {
+        let key = KeyId::Meta {
+            generation: self.meta,
+        };
+        if self
+            .raise(key, self.meta_reserved, own.saturating_add(1))?
+            .is_some_and(|raised| raised >= COUNT_BOUND)
+        {
+            self.replace_meta_key().await?;
+        }
+        Ok(())
+    }
+
+    /// Seals `own` under the live meta key, raises the meta count in the same batch when it does
+    /// not cover those seals (LOC-012), and writes the batch.
+    async fn commit(&mut self, batch: WriteBatch, own: OwnChanges) -> Result<(), Error> {
+        let meta_key = KeyId::Meta {
+            generation: self.meta,
+        };
+        let seals = u64::try_from(own.puts.len()).map_err(|_| errors::exhausted())?;
+        let raised = match self.raise(meta_key, self.meta_reserved, seals)? {
+            None => None,
+            // The count record is itself a seal, which its own value covers.
+            Some(_) => self.raise(meta_key, self.meta_reserved, seals.saturating_add(1))?,
+        };
+        if raised.is_some_and(|raised| raised >= COUNT_BOUND) {
+            return Err(errors::exhausted());
+        }
+        let mut puts = own.puts;
+        if let Some(count) = raised {
+            puts.push((OwnRecord::Count, count.to_be_bytes().to_vec()));
+        }
+        let mut batch = batch;
+        let mut epoch = None;
+        for (record, plaintext) in puts {
+            let key = record.key(self.meta);
+            let sealed = self
+                .seal(meta_key, META_FAMILY, &key, META_SCHEMA, &plaintext)
+                .await?;
+            if record == OwnRecord::Epoch {
+                epoch = Some((decode_u64(&plaintext), sealed.clone()));
+            }
+            batch = batch.put(RECORDS, key.into_bytes(), sealed);
+        }
+        for record in own.deletes {
+            batch = batch.delete(RECORDS, record.key(self.meta).into_bytes());
+        }
+        self.write_batch(batch).await?;
+        if let Some(count) = raised {
+            self.meta_reserved = count;
+        }
+        if let Some((value, sealed)) = epoch {
+            self.epoch = value;
+            self.epoch_sealed = Some(sealed);
+        }
+        Ok(())
+    }
+
+    /// Writes `batch`, fenced by the epoch this instance holds when it carries no precondition
+    /// of its own (ARC-045).
+    async fn write_batch(&self, batch: WriteBatch) -> Result<(), Error> {
+        let fenced = self.fencing == Fencing::Epoch && batch.precondition().is_none();
+        let batch = if fenced {
+            batch.require(
+                RECORDS,
+                OwnRecord::Epoch.key(self.meta).into_bytes(),
+                self.epoch_sealed.clone(),
+            )
+        } else {
+            batch
+        };
+        match self.ports.kv.write(batch).await {
+            Err(error) if fenced && error.code() == PRECONDITION_FAILED => {
+                Err(errors::error(Category::Conflict, STORE_LOST))
+            }
+            other => other,
+        }
+    }
+
+    async fn scan_page(
+        &self,
+        prefix: &str,
+        after: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<Vec<KvEntry>, Error> {
+        let mut range = KeyRange::prefix(prefix.as_bytes());
+        if let Some(after) = after {
+            range.start = Bound::Excluded(after);
+        }
+        self.ports.kv.scan(RECORDS, range, limit).await
+    }
+
+    async fn keys_under(&self, prefix: &str) -> Result<Vec<Vec<u8>>, Error> {
+        let mut keys = Vec::new();
+        let mut after = None;
+        loop {
+            let page = self.scan_page(prefix, after.take(), PAGE).await?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = Some(last.clone());
+            keys.extend(page.into_iter().map(|(key, _)| key));
+        }
+        Ok(keys)
+    }
+
+    async fn delete_prefix(&mut self, prefix: &str) -> Result<(), Error> {
+        loop {
+            let page = self.scan_page(prefix, None, PAGE).await?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            let batch = page.into_iter().fold(WriteBatch::new(), |batch, (key, _)| {
+                batch.delete(RECORDS, key)
+            });
+            self.commit(batch, OwnChanges::default()).await?;
+        }
+    }
+
+    /// Carries `F` to this build's schema version (LOC-021), and finishes a migration or rewrite
+    /// that was interrupted. Does nothing when the family is current and nothing is pending.
+    ///
+    /// # Errors
+    ///
+    /// [`errors::MIGRATION_STOPPED`] when a record fails authentication: the old generation
+    /// stays live, and the migration continues once the user has deleted the unreadable records
+    /// (LOC-021); the pre-migration copy cannot be written (LOC-022); or as [`Store::write`].
+    pub async fn migrate<F: Family>(&mut self) -> Result<(), Error> {
+        let spec = self.declared::<F>()?;
+        let state = self.not_refused(spec)?;
+        match state.current {
+            Some(current)
+                if current.schema_version != spec.schema_version() || state.next.is_some() =>
+            {
+                self.move_family::<F>().await
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes every record of `F` again under a new generation and its new key, at this build's
+    /// schema version (LOC-012): the way a family key is replaced before it reaches its bound.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::migrate`].
+    pub async fn rewrite<F: Family>(&mut self) -> Result<(), Error> {
+        self.declared::<F>()?;
+        self.move_family::<F>().await
+    }
+
+    /// Moves `F` to a new generation (LOC-021, LOC-066, ADR-0013 decision 8): `next` first, with
+    /// the records an earlier attempt left under that generation deleted; then every record
+    /// again under the new key; then one batch switches `current` and deletes `next`; then the
+    /// old generation is deleted. Interrupted at any point, it leaves the old generation live
+    /// and intact, or the new one switched in.
+    async fn move_family<F: Family>(&mut self) -> Result<(), Error> {
+        let spec = F::SPEC;
+        let id = spec.id();
+        let state = self.not_refused(spec)?;
+        let Some(current) = state.current else {
+            return Ok(());
+        };
+        let target = match state.next {
+            Some(next) => next.generation,
+            None => current
+                .generation
+                .checked_add(1)
+                .ok_or_else(errors::exhausted)?,
+        };
+        let schema_version = spec.schema_version();
+        if schema_version != current.schema_version {
+            // The copy must exist before anything of the migration is written (LOC-022).
+            self.ports.kv.make_backup().await?;
+        }
+        let old_prefix = generation_prefix(id, current.generation);
+        let new_prefix = generation_prefix(id, target);
+        let records = u64::try_from(self.keys_under(&old_prefix).await?.len())
+            .map_err(|_| errors::exhausted())?;
+        let target_key = family_key(spec, target);
+
+        // 1. `next`, reserving the count of every seal to come, and the deletion of what an
+        // earlier attempt wrote under the same generation (LOC-012).
+        self.make_meta_room(1).await?;
+        let earlier = state.next.map_or(0, |next| next.count);
+        let count = self
+            .raise(target_key, earlier, records.max(1))?
+            .unwrap_or(earlier);
+        if count >= COUNT_BOUND {
+            return Err(errors::exhausted());
+        }
+        let next = Pointer {
+            generation: target,
+            schema_version,
+            count,
+        };
+        let batch = self
+            .keys_under(&new_prefix)
+            .await?
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
+        self.commit(
+            batch,
+            OwnChanges::put(OwnRecord::Next(id.to_owned()), next.encode()),
+        )
+        .await?;
+        self.families.entry(id.to_owned()).or_default().next = Some(next);
+        self.ports.keys.prepare(target_key).await?;
+
+        // 2. Every record again, under the new generation's key and schema version.
+        let mut after = None;
+        loop {
+            let page = self
+                .scan_page(&old_prefix, after.take(), COPY_CHUNK)
+                .await?;
+            let Some((last, _)) = page.last() else {
+                break;
+            };
+            after = Some(last.clone());
+            let next = self.state(id).next.unwrap_or(next);
+            let chunk = u64::try_from(page.len()).map_err(|_| errors::exhausted())?;
+            let raised = self.raise(target_key, next.count, chunk)?;
+            if raised.is_some_and(|raised| raised >= COUNT_BOUND) {
+                return Err(errors::exhausted());
+            }
+            let mut batch = WriteBatch::new();
+            for (key, stored) in page {
+                let key = String::from_utf8(key).map_err(|_| errors::damaged())?;
+                let suffix = key
+                    .strip_prefix(&old_prefix)
+                    .ok_or_else(errors::damaged)?
+                    .to_owned();
+                let record = match self.read_record::<F>(current, key, &stored).await? {
+                    Found::Present(record) => record,
+                    // A record set aside is never dropped by a migration (LOC-015, LOC-021).
+                    Found::Unreadable(_) | Found::Missing => {
+                        return Err(errors::error(Category::Conflict, MIGRATION_STOPPED));
+                    }
+                };
+                let new_key = format!("{new_prefix}{suffix}");
+                let plaintext = F::encode(&record)?;
+                let sealed = self
+                    .seal(target_key, id, &new_key, schema_version, &plaintext)
+                    .await?;
+                batch = batch.put(RECORDS, new_key.into_bytes(), sealed);
+            }
+            let raised = raised.map(|count| Pointer { count, ..next });
+            self.make_meta_room(1).await?;
+            let own = raised.map_or_else(OwnChanges::default, |pointer| {
+                OwnChanges::put(OwnRecord::Next(id.to_owned()), pointer.encode())
+            });
+            self.commit(batch, own).await?;
+            if let Some(pointer) = raised {
+                self.families.entry(id.to_owned()).or_default().next = Some(pointer);
+            }
+        }
+
+        // 3. The switch: `current` names the new generation with the count from `next`.
+        self.make_meta_room(1).await?;
+        let next = self.state(id).next.unwrap_or(next);
+        let own = OwnChanges {
+            puts: vec![(OwnRecord::Current(id.to_owned()), next.encode())],
+            deletes: vec![OwnRecord::Next(id.to_owned())],
+        };
+        self.commit(WriteBatch::new(), own).await?;
+        let state = self.families.entry(id.to_owned()).or_default();
+        state.current = Some(next);
+        state.next = None;
+
+        // 4. The old generation, now named by no pointer (LOC-066), and its key (LOC-067).
+        self.delete_prefix(&old_prefix).await?;
+        self.ports
+            .keys
+            .forget(family_key(spec, current.generation))
+            .await
+    }
+
+    /// Replaces the meta key (LOC-061): in one batch, every own record is written again under
+    /// meta generation *m*+1, with a count of one step that covers those seals, and every key
+    /// under `_meta/g<m>/` is deleted. Interrupted, it leaves generation *m* intact and nothing
+    /// of *m*+1.
+    ///
+    /// # Errors
+    ///
+    /// [`errors::META_REPLACEMENT_BLOCKED`] while a pointer record cannot be read, since
+    /// replacing would delete it (LOC-015); or an error of a port.
+    pub async fn replace_meta_key(&mut self) -> Result<(), Error> {
+        if self
+            .families
+            .values()
+            .any(|state| state.refused == Some(Refusal::UnreadablePointer))
+        {
+            return Err(errors::error(
+                Category::Conflict,
+                errors::META_REPLACEMENT_BLOCKED,
+            ));
+        }
+        let old = self.meta;
+        let new = old.checked_add(1).ok_or_else(errors::exhausted)?;
+        let new_key = KeyId::Meta { generation: new };
+        self.ports.keys.prepare(new_key).await?;
+        let mut own = vec![(OwnRecord::Format, STORE_FORMAT.to_be_bytes().to_vec())];
+        if let Some(epoch) = self.epoch {
+            own.push((OwnRecord::Epoch, epoch.to_be_bytes().to_vec()));
+        }
+        for (id, state) in &self.families {
+            if let Some(current) = state.current {
+                own.push((OwnRecord::Current(id.clone()), current.encode()));
+            }
+            if let Some(next) = state.next {
+                own.push((OwnRecord::Next(id.clone()), next.encode()));
+            }
+        }
+        let seals = u64::try_from(own.len())
+            .map_err(|_| errors::exhausted())?
+            .saturating_add(1);
+        let count = self
+            .raise(new_key, 0, seals)?
+            .ok_or_else(errors::exhausted)?;
+        if count >= COUNT_BOUND {
+            return Err(errors::exhausted());
+        }
+        own.push((OwnRecord::Count, count.to_be_bytes().to_vec()));
+        let mut batch = self
+            .keys_under(&meta_prefix(old))
+            .await?
+            .into_iter()
+            .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
+        let mut epoch_sealed = None;
+        for (record, plaintext) in own {
+            let key = record.key(new);
+            let sealed = self
+                .seal(new_key, META_FAMILY, &key, META_SCHEMA, &plaintext)
+                .await?;
+            if record == OwnRecord::Epoch {
+                epoch_sealed = Some(sealed.clone());
+            }
+            batch = batch.put(RECORDS, key.into_bytes(), sealed);
+        }
+        self.write_batch(batch).await?;
+        self.meta = new;
+        self.meta_reserved = count;
+        if epoch_sealed.is_some() {
+            self.epoch_sealed = epoch_sealed;
+        }
+        self.ports
+            .keys
+            .forget(KeyId::Meta { generation: old })
+            .await
+    }
+}
+
+/// The key of generation `generation` of `spec`.
+const fn family_key(spec: FamilySpec, generation: u32) -> KeyId {
+    KeyId::Family {
+        family: spec.key_family(),
+        generation,
+    }
+}
+
+/// The 64-bit value an opened own record holds, if it opened and holds exactly 8 bytes.
+fn plain_u64(opened: Opened) -> Option<u64> {
+    match opened {
+        Opened::Plain(plain) => decode_u64(plain.expose()),
+        _ => None,
+    }
+}

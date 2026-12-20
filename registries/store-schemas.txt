@@ -8,3 +8,7 @@
 #
 # Lines starting with `#` are comments; blank lines are ignored. Each other line is
 # `<family id>/v<version>`, in the format that LOC-020 fixes (docs/specs/004-local-data.md).
+
+settings/v1
+connections/v1
+credentials/v1

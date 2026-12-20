@@ -1,14 +1,36 @@
 //! The `KeyProtector` and `Signer` ports: the only places key material lives (ARC-023).
+//!
+//! The byte layout of a stored record (envelope, nonce, associated data, store keys) belongs to
+//! the `store` crate. What an adapter needs to derive or name its keys is here, because both
+//! adapters need it and neither may depend on the store: the `info` label of each key (LOC-019)
+//! and the input of the keyed hash (LOC-063).
 
-use firecraft_model::{Error, SecretBytes};
+use firecraft_model::{Category, Error, ErrorCode, SecretBytes, error_code};
 
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
-/// A record family, named by its identifier (LOC-020). Each generation of a family has a key of
-/// its own, derived on desktop with the label `firecraft/v1/family/<identifier>/g<generation>`
-/// (LOC-019, ADR-0013), so that a record sealed for one family cannot be opened as another. The
-/// names are fixed in code. Which generation's key a call uses, and the meta key that seals the
-/// store's own records (LOC-064), are not yet expressed by this port; M1 adds them with the store.
+/// The length of a nonce in bytes: 96 bits (LOC-012, LOC-060).
+pub const NONCE_LEN: usize = 12;
+
+/// The length of an AES-GCM tag in bytes: 128 bits (LOC-060).
+pub const TAG_LEN: usize = 16;
+
+/// The `info` label of the index key, the HMAC-SHA-256 key of the keyed hash (LOC-019).
+pub const INDEX_LABEL: &str = "firecraft/v1/index";
+
+/// The code of the error [`KeyProtector::open`] returns when the tag does not verify: the record
+/// was altered, moved, or sealed under another key (LOC-011, LOC-015). An adapter **must** use
+/// this code for that case and no other, so that the store can tell a record that fails
+/// authentication from a key that cannot be used.
+pub const AUTHENTICATION_FAILED: ErrorCode = error_code!("keys.open.unauthentic");
+
+/// The error of [`AUTHENTICATION_FAILED`].
+#[must_use]
+pub const fn authentication_failed() -> Error {
+    Error::new(Category::Internal, AUTHENTICATION_FAILED)
+}
+
+/// A record family, named by its identifier (LOC-020). The names are fixed in code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyFamily(&'static str);
 
@@ -26,41 +48,171 @@ impl KeyFamily {
     }
 }
 
+/// Which key seals a record (LOC-019, ADR-0013): one generation of a family's key, or one
+/// generation of the meta key that seals the store's own records (LOC-064). Generations are
+/// counted from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum KeyId {
+    /// The AES-256-GCM key of generation `generation` of `family`.
+    Family {
+        /// The family.
+        family: KeyFamily,
+        /// The generation, from 1.
+        generation: u32,
+    },
+    /// The AES-256-GCM key of meta generation `generation`.
+    Meta {
+        /// The generation, from 1.
+        generation: u32,
+    },
+}
+
+impl KeyId {
+    /// The `info` label from which the desktop adapter derives this key with HKDF-SHA-256
+    /// (LOC-019): `firecraft/v1/family/<family id>/g<generation>` or `firecraft/v1/meta/g<m>`,
+    /// the generation in decimal without leading zeros. Its ASCII bytes are the `info` input.
+    #[must_use]
+    pub fn label(self) -> String {
+        match self {
+            Self::Family { family, generation } => {
+                format!("firecraft/v1/family/{}/g{generation}", family.name())
+            }
+            Self::Meta { generation } => format!("firecraft/v1/meta/g{generation}"),
+        }
+    }
+
+    /// The generation.
+    #[must_use]
+    pub const fn generation(self) -> u32 {
+        match self {
+            Self::Family { generation, .. } | Self::Meta { generation } => generation,
+        }
+    }
+}
+
+/// The message of the keyed hash of `natural_key` in `family` (LOC-013, LOC-063): the family
+/// identifier's length in bytes as a 32-bit unsigned big-endian integer, the identifier, then the
+/// natural key. Framing the identifier by its length makes the input injective, so the same
+/// natural key in two families gives unrelated hashes.
+#[must_use]
+pub fn keyed_hash_input(family: KeyFamily, natural_key: &[u8]) -> Vec<u8> {
+    let name = family.name().as_bytes();
+    // A family identifier is a short constant of the build; one longer than 2^32 - 1 bytes
+    // cannot exist, so the saturation never changes a real input.
+    let length = u32::try_from(name.len()).unwrap_or(u32::MAX);
+    let mut input = Vec::with_capacity(
+        4_usize
+            .saturating_add(name.len())
+            .saturating_add(natural_key.len()),
+    );
+    input.extend_from_slice(&length.to_be_bytes());
+    input.extend_from_slice(name);
+    input.extend_from_slice(natural_key);
+    input
+}
+
+/// Why the device's keys cannot be used, as far as the keychain or the browser tells the causes
+/// apart (LOC-016).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum KeyUnavailable {
+    /// The user or the system refused access.
+    Denied,
+    /// The keychain is locked.
+    Locked,
+    /// Any other failure the system reported.
+    Failed,
+}
+
+/// The state of the device's keys, read without creating anything (LOC-016, LOC-062).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceKeyState {
+    /// The keys exist and can be used.
+    Ready,
+    /// The keychain reports that the item does not exist (on the web: no key has been made).
+    Absent,
+    /// The keys exist, or may exist, but cannot be used now.
+    Unavailable(KeyUnavailable),
+}
+
 /// Seals and opens records with the device's keys, and computes keyed hashes, without handing a
 /// key to its caller (spec 002 section 5, ARC-023, SEC-001 to SEC-003).
 ///
-/// An adapter **must** keep every key inside itself (on the web: as WebCrypto keys that script
-/// cannot read), use authenticated encryption that binds `associated_data` and the family, and
-/// fail `open` with an error rather than return unauthenticated bytes. It **must not** log or
-/// return key bytes, plaintext or associated data in an error.
+/// The store builds every byte of the layout: it draws the nonce from the `Random` port, builds
+/// the associated data (LOC-011) and assembles the envelope (LOC-060). An adapter only encrypts,
+/// decrypts and hashes, with AES-256-GCM and HMAC-SHA-256 from an established library or the
+/// platform (LOC-018).
 ///
-/// M1 extends this port with creating and erasing the device-bound key (SEC-002, SEC-007), and
-/// M13 with the passphrase wrapping of SEC-004 and SEC-078; those methods are not guessed here.
+/// An adapter **must** keep every key inside itself (on the web: as WebCrypto keys that script
+/// cannot read), fail [`KeyProtector::open`] with [`AUTHENTICATION_FAILED`] rather than return
+/// unauthenticated bytes, and never log or return key bytes, plaintext or associated data, in an
+/// error or otherwise. On desktop the keys of [`KeyId`] are derived from the device-bound key with
+/// the labels of [`KeyId::label`] (LOC-019); on the web each is a WebCrypto key of its own
+/// (LOC-067).
+///
+/// The passphrase wrapping of SEC-004 and SEC-078 extends this port in a later stage.
 pub trait KeyProtector: MaybeSend + MaybeSync {
-    /// Encrypts `plaintext` for `family`, bound to `associated_data`, which the store builds as
-    /// LOC-011 says.
+    /// Reads the state of the device's keys without creating or changing anything (LOC-016,
+    /// LOC-062). A failure of the keychain is a state, [`DeviceKeyState::Unavailable`]; the error
+    /// is for a port that cannot work at all, such as an unsupported one (ARC-022).
+    fn state(&self) -> BoxFuture<'_, Result<DeviceKeyState, Error>>;
+
+    /// Creates the device's keys: on desktop the device-bound key, written to the keychain and
+    /// read back before this completes; on the web the index key. The store calls it only when
+    /// [`KeyProtector::state`] reported [`DeviceKeyState::Absent`] and the store holds no record
+    /// at all (LOC-062). An adapter **must** fail, and write nothing, when the item already
+    /// exists.
+    fn create(&self) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Erases every key of the device, for **Erase all data** (SEC-092), which removes the keys
+    /// before the store.
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Makes the key of `key` usable before its first seal: on the web it generates the key and
+    /// stores it durably before this completes (LOC-067); on desktop, where every key is derived,
+    /// it does nothing. A key that already exists is kept as it is.
+    fn prepare(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Drops the key of `key` once no record sealed under it remains (LOC-067). On desktop it does
+    /// nothing.
+    fn forget(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Drops every key of `family` (the meta key when `None`) whose generation is not in `live`,
+    /// for the clean-up at start of LOC-067: a key prepared by a process that ended before its
+    /// first record was stored. Keys of families not named are never touched. On desktop it does
+    /// nothing.
+    fn retain(&self, family: Option<KeyFamily>, live: Vec<u32>)
+    -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Encrypts `plaintext` with AES-256-GCM under `key` with `nonce`, bound to
+    /// `associated_data`, and returns the ciphertext followed by the 16-byte tag: exactly
+    /// [`TAG_LEN`] bytes longer than `plaintext`.
     fn seal(
         &self,
-        family: KeyFamily,
+        key: KeyId,
+        nonce: [u8; NONCE_LEN],
         plaintext: &[u8],
         associated_data: &[u8],
     ) -> BoxFuture<'_, Result<Vec<u8>, Error>>;
 
-    /// Decrypts what [`KeyProtector::seal`] returned, if `family` and `associated_data` match.
+    /// Decrypts `sealed` (ciphertext followed by the tag) under `key` with `nonce`, if the tag
+    /// verifies with `associated_data`; otherwise fails with [`AUTHENTICATION_FAILED`].
     fn open(
         &self,
-        family: KeyFamily,
+        key: KeyId,
+        nonce: [u8; NONCE_LEN],
         sealed: &[u8],
         associated_data: &[u8],
     ) -> BoxFuture<'_, Result<SecretBytes, Error>>;
 
-    /// HMAC-SHA-256 under the index key, not under `family`'s key, of `family`'s identifier
-    /// framed in front of `data`: the identifier's length in bytes as a 32-bit unsigned big-endian
-    /// integer, the identifier, then `data`, the record's natural key (LOC-013, LOC-063,
-    /// ADR-0013). Equal inputs give equal outputs on this device, the same `data` in two families
-    /// gives unrelated outputs, and nothing about `data` can be learned without the key. It forms
-    /// the store keys of records that must not reveal their natural key.
-    fn keyed_hash(&self, family: KeyFamily, data: &[u8]) -> BoxFuture<'_, Result<[u8; 32], Error>>;
+    /// HMAC-SHA-256 under the index key of [`keyed_hash_input`]`(family, natural_key)`
+    /// (LOC-013, LOC-063). Equal inputs give equal outputs on this device, the same natural key
+    /// in two families gives unrelated outputs, and nothing about the natural key can be learned
+    /// without the key.
+    fn keyed_hash(
+        &self,
+        family: KeyFamily,
+        natural_key: &[u8],
+    ) -> BoxFuture<'_, Result<[u8; 32], Error>>;
 }
 
 /// A service account private key in the form a `Signer` adapter can load again: encrypted, or a
@@ -105,4 +257,55 @@ pub trait Signer: MaybeSend + MaybeSync {
     /// Signs `message` with the key in `key`.
     fn sign(&self, key: &SealedSigningKey, message: &[u8])
     -> BoxFuture<'_, Result<Vec<u8>, Error>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{INDEX_LABEL, KeyFamily, KeyId, keyed_hash_input};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn labels_follow_the_layout() {
+        covers!("LOC-019");
+        let family = KeyFamily::new("connections");
+        assert_eq!(
+            KeyId::Family {
+                family,
+                generation: 1
+            }
+            .label(),
+            "firecraft/v1/family/connections/g1"
+        );
+        assert_eq!(
+            KeyId::Family {
+                family,
+                generation: 4_294_967_295
+            }
+            .label(),
+            "firecraft/v1/family/connections/g4294967295"
+        );
+        assert_eq!(
+            KeyId::Meta { generation: 10 }.label(),
+            "firecraft/v1/meta/g10"
+        );
+        assert_eq!(INDEX_LABEL, "firecraft/v1/index");
+    }
+
+    #[test]
+    fn the_hash_input_frames_the_family_by_its_length() {
+        covers!("LOC-013", "LOC-063");
+        assert_eq!(
+            keyed_hash_input(KeyFamily::new("ab"), b"c"),
+            b"\x00\x00\x00\x02abc"
+        );
+        // Without the length, `ab` + `c` and `a` + `bc` would hash alike.
+        assert_ne!(
+            keyed_hash_input(KeyFamily::new("ab"), b"c"),
+            keyed_hash_input(KeyFamily::new("a"), b"bc")
+        );
+        assert_eq!(
+            keyed_hash_input(KeyFamily::new("settings"), b""),
+            b"\x00\x00\x00\x08settings"
+        );
+    }
 }

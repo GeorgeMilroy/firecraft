@@ -145,6 +145,30 @@ pub mod reasons {
     /// `fetch` hides where a redirect points.
     pub const REDIRECT_HIDDEN_BY_BROWSER: ErrorCode =
         error_code!("http.redirect_hidden_by_browser");
+
+    /// Every reason above. An adapter reports no other, and the interface puts each into words;
+    /// the tests of both hold them to this list.
+    pub const ALL: [ErrorCode; 4] = [
+        NOT_BUILT_YET,
+        BROWSER_CANNOT_RUN_PROGRAMS,
+        BROWSER_CANNOT_LISTEN,
+        REDIRECT_HIDDEN_BY_BROWSER,
+    ];
+}
+
+/// The operations of a port that an adapter may report apart from the port as a whole
+/// ([`Capability::operation`]), named once so that the interface can name each in words
+/// (PRD-003) and never shows the code.
+pub mod operations {
+    use super::PortKind;
+
+    /// Reading where a redirect of `HttpClient` points before following it. `fetch` with
+    /// `redirect: "manual"` returns an opaque response that hides the target.
+    pub const REDIRECT_TARGET: &str = "redirect_target";
+
+    /// Every operation, with the port it belongs to. An adapter reports no other, and the
+    /// interface names each; the tests of both hold them to this list.
+    pub const ALL: [(PortKind, &str); 1] = [(PortKind::HttpClient, REDIRECT_TARGET)];
 }
 
 /// One line of a [`CapabilityReport`].
@@ -358,6 +382,22 @@ mod tests {
         assert_eq!(error.code(), reason);
         let error = block_on(port.bind()).unwrap().err().unwrap();
         assert_eq!(error.code(), reason);
+    }
+
+    #[test]
+    fn the_lists_of_reasons_and_operations_hold_each_once() {
+        covers!("ARC-022", "PRD-003");
+        let mut reasons: Vec<&str> = super::reasons::ALL
+            .iter()
+            .map(|code| code.as_str())
+            .collect();
+        reasons.sort_unstable();
+        reasons.dedup();
+        assert_eq!(reasons.len(), super::reasons::ALL.len());
+        let mut operations = super::operations::ALL.to_vec();
+        operations.sort_unstable();
+        operations.dedup();
+        assert_eq!(operations.len(), super::operations::ALL.len());
     }
 
     #[test]

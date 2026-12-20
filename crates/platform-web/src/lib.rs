@@ -33,12 +33,12 @@ pub mod page;
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
 
-use firecraft_ports::capability::reasons;
+use firecraft_ports::capability::{operations, reasons};
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 
 /// The operation of `HttpClient` that the browser cannot perform: reading where a redirect
 /// points. `fetch` with `redirect: "manual"` returns an opaque response that hides the target.
-pub const REDIRECT_TARGET: &str = "redirect_target";
+pub const REDIRECT_TARGET: &str = operations::REDIRECT_TARGET;
 
 /// The kind of platform these adapters serve, for `app.info` (ARC-083).
 pub const PLATFORM: PlatformKind = PlatformKind::Web;
@@ -79,6 +79,7 @@ pub fn capabilities() -> CapabilityReport {
 #[cfg(test)]
 mod tests {
     use super::{REDIRECT_TARGET, capabilities};
+    use firecraft_ports::capability::{operations, reasons};
     use firecraft_ports::{PortKind, Support};
     use firecraft_testkit::covers;
 
@@ -104,5 +105,23 @@ mod tests {
             report.support(PortKind::HttpClient, None),
             Some(Support::Supported)
         );
+    }
+
+    #[test]
+    fn the_report_gives_only_reasons_and_operations_the_interface_names() {
+        // The interface puts every reason of `reasons::ALL` and every operation of
+        // `operations::ALL` into words, and its tests hold it to both lists.
+        covers!("ARC-022", "PRD-003");
+        for entry in capabilities().entries() {
+            if let Support::Unsupported(code) = entry.support {
+                assert!(reasons::ALL.contains(&code), "{entry:?}");
+            }
+            if let Some(operation) = entry.operation {
+                assert!(
+                    operations::ALL.contains(&(entry.port, operation)),
+                    "{entry:?}"
+                );
+            }
+        }
     }
 }

@@ -65,3 +65,31 @@ pub fn capabilities() -> CapabilityReport {
     }
     report
 }
+
+#[cfg(test)]
+mod tests {
+    use super::capabilities;
+    use firecraft_ports::Support;
+    use firecraft_ports::capability::{operations, reasons};
+    use firecraft_testkit::covers;
+
+    #[test]
+    fn the_report_covers_every_port_with_only_reasons_and_operations_the_interface_names() {
+        // The interface puts every reason of `reasons::ALL` and every operation of
+        // `operations::ALL` into words, and its tests hold it to both lists.
+        covers!("ARC-022", "PRD-003");
+        let report = capabilities();
+        assert!(report.missing_ports().is_empty());
+        for entry in report.entries() {
+            if let Support::Unsupported(code) = entry.support {
+                assert!(reasons::ALL.contains(&code), "{entry:?}");
+            }
+            if let Some(operation) = entry.operation {
+                assert!(
+                    operations::ALL.contains(&(entry.port, operation)),
+                    "{entry:?}"
+                );
+            }
+        }
+    }
+}

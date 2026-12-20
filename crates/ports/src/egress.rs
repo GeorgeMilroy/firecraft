@@ -695,7 +695,7 @@ mod tests {
             "http://10.0.0.1/",
             "http://192.168.1.1/",
             "http://169.254.169.254/",
-            "https://8.8.8.8/",
+            "https://203.0.113.9/",
         ] {
             assert!(check(refused).is_err(), "{refused}");
         }
@@ -832,29 +832,29 @@ mod tests {
         // module to prove the matching a later stage will rely on.
         covers!("SEC-022", "SEC-025");
         let conditional = ConditionalHosts {
-            emulator_hosts: vec![(Host::Domain(String::from("devbox.lan")), 8080)],
+            emulator_hosts: vec![(Host::Domain(String::from("devbox.test")), 8080)],
             release_check: true,
         };
         let policy = EgressPolicy::with_conditional(conditional);
         let dest = |text: &str| policy.parse(text).map(|(_, d)| d);
         assert_eq!(
-            dest("http://devbox.lan:8080/"),
+            dest("http://devbox.test:8080/"),
             Ok(Destination::UserEmulator)
         );
         assert_eq!(
-            dest("https://devbox.lan:8080/"),
+            dest("https://devbox.test:8080/"),
             Ok(Destination::UserEmulator)
         );
         assert_eq!(
-            dest("http://devbox.lan:8081/"),
+            dest("http://devbox.test:8081/"),
             Err(EgressRefusal::HostNotAllowed)
         );
         assert_eq!(
-            dest("http://devbox.lan/"),
+            dest("http://devbox.test/"),
             Err(EgressRefusal::HostNotAllowed)
         );
         assert_eq!(
-            dest("http://x.devbox.lan:8080/"),
+            dest("http://x.devbox.test:8080/"),
             Err(EgressRefusal::HostNotAllowed)
         );
         assert_eq!(dest("https://api.github.com/"), Ok(Destination::ReleaseApi));
@@ -916,20 +916,20 @@ mod tests {
         assert_eq!(Destination::ReleaseApi.class(), DestinationClass::Release);
         // A user-added emulator and loopback are one class; the release API is apart from both.
         let policy = EgressPolicy::with_conditional(ConditionalHosts {
-            emulator_hosts: vec![(Host::Domain(String::from("devbox.lan")), 8080)],
+            emulator_hosts: vec![(Host::Domain(String::from("devbox.test")), 8080)],
             release_check: true,
         });
         let local = Url::parse("http://127.0.0.1:9099/a").unwrap();
         assert!(
             policy
-                .redirect(&local, 307, "http://devbox.lan:8080/b")
+                .redirect(&local, 307, "http://devbox.test:8080/b")
                 .is_ok()
         );
         assert_eq!(
             policy.redirect(&local, 307, "https://api.github.com/x"),
             Err(EgressRefusal::RedirectCrossesClass)
         );
-        let emulator = Url::parse("http://devbox.lan:8080/a").unwrap();
+        let emulator = Url::parse("http://devbox.test:8080/a").unwrap();
         assert_eq!(
             policy.redirect(&emulator, 307, "https://firestore.googleapis.com/x"),
             Err(EgressRefusal::RedirectCrossesClass)

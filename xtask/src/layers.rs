@@ -233,11 +233,15 @@ pub const TOKIO_NET_ALLOWED: &[&str] = &[NATIVE_ADAPTER, "firecraft-cli"];
 const TOKIO_NET_FEATURES: &[&str] = &["net", "full"];
 
 /// Features that exist for tests only and must never be in a release build (ARC-091): the fake
-/// adapters of `ports`, and the pseudo-language and test catalogs of `i18n`.
+/// adapters of `ports`; the catalog checker of `i18n`, which brings a Rust parser, its
+/// pseudo-language and its test catalogs; and the CLI's deliberate crash, which a variable of the
+/// environment would otherwise set off in a user's hands.
 pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft-ports", "fakes"),
+    ("firecraft-i18n", "checker"),
     ("firecraft-i18n", "pseudo"),
     ("firecraft-i18n", "test-catalogs"),
+    ("firecraft-cli", "crash-test"),
 ];
 
 /// The apps that ship, and the target whose build is proven for each (`all` for every target,
@@ -1913,15 +1917,15 @@ mod tests {
             ),
             Vec::<String>::new()
         );
-        for feature in ["pseudo", "test-catalogs"] {
+        for feature in ["checker", "pseudo", "test-catalogs"] {
             let i18n = json!({ "name": "firecraft-i18n", "kind": null, "features": [feature] });
             let found = with_declaration("firecraft-cli", i18n, json!({}));
             assert_single(&found, "firecraft-cli -> firecraft-i18n:", "ARC-091");
         }
         // A feature that is not test-only is the crate's business.
-        let checker = json!({ "name": "firecraft-i18n", "kind": null, "features": ["checker"] });
+        let other = json!({ "name": "firecraft-i18n", "kind": null, "features": ["plurals"] });
         assert_eq!(
-            with_declaration("firecraft-cli", checker, json!({})),
+            with_declaration("firecraft-cli", other, json!({})),
             Vec::<String>::new()
         );
         // The test kit is refused as a normal dependency by the layering rule.
@@ -1941,6 +1945,14 @@ mod tests {
         );
         assert_single(&found, "firecraft-ports:", "ARC-091");
         assert!(found[0].contains("default features include the test-only feature `fakes`"));
+        // An app's own test-only feature: no dependency turns it on, so only its defaults can.
+        let found = with_declaration(
+            "firecraft-cli",
+            plain.clone(),
+            json!({ "default": ["crash-test"], "crash-test": [] }),
+        );
+        assert_single(&found, "firecraft-cli:", "ARC-091");
+        assert!(found[0].contains("the test-only feature `crash-test`"));
         assert_eq!(
             with_declaration(
                 "firecraft-ports",
@@ -1973,7 +1985,7 @@ mod tests {
         covers!("ARC-091");
         let clean = "firecraft-cli v0.0.1 (/work/apps/firecraft-cli)|\n\
                      firecraft-ports v0.0.1 (/work/crates/ports)|\n\
-                     firecraft-i18n v0.0.1 (/work/crates/i18n)|checker (*)\n\
+                     firecraft-i18n v0.0.1 (/work/crates/i18n)|plurals (*)\n\
                      tokio v1.54.2|default,net,rt\n";
         assert_eq!(release_violations("firecraft-cli", clean), Ok(Vec::new()));
         let fakes = clean.replace("crates/ports)|", "crates/ports)|default,fakes");
@@ -1984,10 +1996,16 @@ mod tests {
             .collect();
         assert_single(&found, "firecraft-cli -> firecraft-ports:", "ARC-091");
         assert!(found[0].contains("test-only feature `fakes` turned on"));
-        let pseudo = clean.replace("|checker (*)", "|pseudo,test-catalogs (*)");
+        let pseudo = clean.replace("|plurals (*)", "|checker,pseudo,test-catalogs (*)");
         assert_eq!(
             release_violations("firecraft-cli", &pseudo).unwrap().len(),
-            2
+            3
+        );
+        // The app's own feature shows on its own line of the tree.
+        let crash = clean.replace("apps/firecraft-cli)|", "apps/firecraft-cli)|crash-test");
+        assert_eq!(
+            release_violations("firecraft-cli", &crash).unwrap().len(),
+            1
         );
         let kit = format!("{clean}firecraft-testkit v0.0.1 (/work/crates/testkit)|\n");
         let found: Vec<String> = release_violations("firecraft", &kit)

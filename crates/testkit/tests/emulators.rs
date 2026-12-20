@@ -555,3 +555,234 @@ fn a_test_that_panics_leaves_no_process_no_port_and_no_directory() {
     let errors = drop_errors();
     assert!(errors.is_empty(), "the drop failed: {errors:?}");
 }
+
+/// One answer of an emulator, read from a bare connection so that every header is seen as it was
+/// sent: the header names in lower case, the body as text.
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// Sends `head`, a whole request, to a loopback port of the suite and reads the answer.
+fn ask(port: u16, head: &str) -> Answer {
+    use std::io::{Read as _, Write as _};
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a bare request to a loopback port of the suite: the test must see the answer's \
+                  headers exactly as the emulator sent them"
+    )]
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    stream.write_all(head.as_bytes()).unwrap();
+    // An emulator may keep the connection open whatever the request asks, so the answer ends
+    // where its `content-length` says, and otherwise where the emulator closes or stops sending.
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        let complete = std::str::from_utf8(&bytes).ok().is_some_and(|text| {
+            text.split_once("\r\n\r\n").is_some_and(|(top, body)| {
+                top.to_ascii_lowercase()
+                    .split("\r\n")
+                    .find_map(|line| line.strip_prefix("content-length:"))
+                    .and_then(|length| length.trim().parse::<usize>().ok())
+                    .is_some_and(|length| body.len() >= length)
+            })
+        });
+        if complete {
+            break;
+        }
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => bytes.extend(buffer.iter().take(read)),
+            Err(error) => {
+                assert!(!bytes.is_empty(), "port {port} sent nothing: {error}");
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let (top, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
+    let mut lines = top.split("\r\n");
+    let status = lines
+        .next()
+        .and_then(|line| line.split(' ').nth(1))
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("no status line in the answer of port {port}: {text:?}"));
+    let headers = lines
+        .filter_map(|line| line.split_once(':'))
+        .map(|(name, value)| (name.trim().to_ascii_lowercase(), value.trim().to_owned()))
+        .collect();
+    Answer {
+        status,
+        headers,
+        body: body.to_owned(),
+    }
+}
+
+/// The origin of a page on another site, as a browser would send it (a reserved name).
+const PAGE: &str = "https://app.example";
+
+fn get(port: u16, path: &str) -> Answer {
+    ask(
+        port,
+        &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+/// The preflight a browser sends before a page on HTTPS reads from loopback with a token, with
+/// or without the request for the private network.
+fn preflight(port: u16, path: &str, private_network: bool) -> Answer {
+    let private = if private_network {
+        "Access-Control-Request-Private-Network: true\r\n"
+    } else {
+        ""
+    };
+    ask(
+        port,
+        &format!(
+            "OPTIONS {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+             Origin: {PAGE}\r\nAccess-Control-Request-Method: GET\r\n\
+             Access-Control-Request-Headers: authorization\r\n{private}\r\n"
+        ),
+    )
+}
+
+/// What each emulator of the pinned CLI answers to a request that changes nothing, and what it
+/// sends to a page of another origin. Discovery recognises an emulator by these answers
+/// (CON-119), and the web app can reach an emulator only as these headers allow (CON-030), so
+/// the knowledge register records them (KC-022, KC-177, KC-310 to KC-312, KC-318, KC-320) and
+/// this test fails when a new CLI changes one.
+#[test]
+#[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
+fn each_emulator_is_recognised_by_an_answer_that_changes_nothing() {
+    firecraft_testkit::covers!(E: "QA-050");
+    let suite = EmulatorSuite::start().unwrap();
+    let project = suite.project_id().to_owned();
+
+    // Firestore: three bytes at the root, and a preflight that grants the private network.
+    let firestore = suite.endpoint(Service::Firestore).port();
+    let root = get(firestore, "/");
+    assert_eq!(
+        (root.status, root.body.trim()),
+        (200, "Ok"),
+        "{:?}",
+        root.body
+    );
+    let documents = format!("/v1/projects/{project}/databases/(default)/documents");
+    let asked = preflight(firestore, &documents, true);
+    assert_eq!(asked.status, 200);
+    assert_eq!(asked.header("access-control-allow-origin"), Some(PAGE));
+    assert_eq!(
+        asked.header("access-control-allow-credentials"),
+        Some("true")
+    );
+    assert_eq!(
+        asked.header("access-control-allow-headers"),
+        Some("authorization")
+    );
+    assert_eq!(
+        asked.header("access-control-allow-private-network"),
+        Some("true")
+    );
+    let plain = preflight(firestore, &documents, false);
+    assert_eq!(plain.header("access-control-allow-private-network"), None);
+
+    // Authentication: a document that names the emulator.
+    let auth = suite.endpoint(Service::Auth).port();
+    let root = get(auth, "/");
+    let named: Value = serde_json::from_str(&root.body).unwrap();
+    assert_eq!(root.status, 200);
+    assert_eq!(named["authEmulator"]["ready"], true, "{named}");
+    let asked = preflight(auth, "/", true);
+    assert_eq!(asked.status, 204);
+    assert_eq!(asked.header("access-control-allow-origin"), Some(PAGE));
+    assert_eq!(
+        asked.header("access-control-allow-private-network"),
+        Some("true")
+    );
+    assert_eq!(asked.header("access-control-allow-credentials"), None);
+
+    // Realtime Database: a refusal at the root that only this emulator words so, and a preflight
+    // that does not grant the private network.
+    let database = suite.endpoint(Service::Database).port();
+    let root = get(database, "/");
+    assert_eq!(root.status, 400);
+    assert_eq!(
+        root.body.trim(),
+        "Append .json to your URL to use the REST API."
+    );
+    assert_eq!(root.header("access-control-allow-origin"), Some("*"));
+    let data = format!("/.json?ns={}", suite.database_namespace());
+    let asked = preflight(database, &data, true);
+    assert_eq!(asked.status, 200);
+    assert_eq!(asked.header("access-control-allow-origin"), Some(PAGE));
+    assert_eq!(
+        asked.header("access-control-allow-headers"),
+        Some("authorization")
+    );
+    assert_eq!(asked.header("access-control-allow-private-network"), None);
+    // The namespace of the suite has the closed rules the harness wrote: no token, no data.
+    assert_eq!(get(database, &data).status, 401);
+    // A namespace nobody configured starts with open rules: it is read without a token (KC-320).
+    let other = format!("/.json?ns={}", generated("other", &suite));
+    let unconfigured = get(database, &other);
+    assert_eq!(
+        (unconfigured.status, unconfigured.body.trim()),
+        (200, "null")
+    );
+    let rules = ask(
+        database,
+        &format!(
+            "GET /.settings/rules.json?ns={} HTTP/1.1\r\nHost: 127.0.0.1:{database}\r\n\
+             Connection: close\r\nAuthorization: Bearer {ADMIN_TOKEN}\r\n\r\n",
+            generated("other", &suite)
+        ),
+    );
+    let rules: Value = serde_json::from_str(&rules.body).unwrap();
+    assert_eq!(rules, json!({ "rules": { ".read": true, ".write": true } }));
+
+    // Storage: a document that names the emulator, and nothing at the root.
+    let storage = suite.endpoint(Service::Storage).port();
+    let named = get(storage, "/v0");
+    assert_eq!(
+        (named.status, named.body.trim()),
+        (200, r#"{"emulator":"storage"}"#)
+    );
+    assert_eq!(get(storage, "/").status, 501);
+    let asked = preflight(storage, "/v0", true);
+    assert_eq!(asked.status, 204);
+    assert_eq!(asked.header("access-control-allow-origin"), Some(PAGE));
+    assert_eq!(
+        asked.header("access-control-allow-private-network"),
+        Some("true")
+    );
+
+    // The hub: its locator at the root, without a project, and a preflight that ends before the
+    // header for the private network is set (KC-022).
+    let hub = suite.hub().port();
+    let root = get(hub, "/");
+    let locator: Value = serde_json::from_str(&root.body).unwrap();
+    assert_eq!(root.status, 200);
+    assert!(locator["origins"].is_array(), "{locator}");
+    assert!(locator["pid"].is_u64(), "{locator}");
+    assert!(!root.body.contains(&project), "{locator}");
+    let asked = preflight(hub, "/emulators", true);
+    assert_eq!(asked.status, 204);
+    assert_eq!(asked.header("access-control-allow-origin"), Some(PAGE));
+    assert_eq!(asked.header("access-control-allow-private-network"), None);
+
+    suite.stop().unwrap();
+}

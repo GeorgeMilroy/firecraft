@@ -141,8 +141,8 @@ it (KC-312, KC-313).
 | Emulator UI | `GET /api/config` | `projectId`, and the running emulators by name, each with `name`, `host`, `port` and `listen` (KC-176) | Not recorded in the register |
 | Authentication | `GET /` | `{"authEmulator": {"ready": true, …}}` (KC-311) | Yes (KC-311) |
 | Cloud Storage | `GET /v0`; in the connection test also `GET /b`, which lists buckets | `{"emulator": "storage"}` for `GET /v0`; `{"kind": "storage#buckets", …}` for `GET /b` (KC-312) | Yes (KC-312) |
-| Cloud Firestore | Settled in M1 by KC-177 | Settled in M1 by KC-177 | Settled in M1 by KC-177 |
-| Realtime Database | Settled in M1 by KC-177, with the connection's `ns` only (KC-319) | Settled in M1 by KC-177 | Settled in M1 by KC-177 |
+| Cloud Firestore | `GET /` | Status 200 with the body `Ok` (KC-177) | Yes: the request names no project and no database (KC-177) |
+| Realtime Database | `GET /`, without an `ns` | Status 400 with the text `Append .json to your URL to use the REST API.` (KC-177) | Yes: the request names no namespace, so it creates none (KC-177, KC-319) |
 
 ## 7. Finding what is in a project
 

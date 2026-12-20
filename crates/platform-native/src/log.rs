@@ -51,7 +51,10 @@
 //! is read through a second handle, opened for reading only after the checks above. When it
 //! cannot be read, as in a file the user may append to but not read, the next entry starts with
 //! a line break all the same: at worst that leaves a blank line, where taking the line as ended
-//! could glue the entry to an incomplete one. Such a file is still appended to.
+//! could glue the entry to an incomplete one. Such a file is still appended to. Once this process
+//! has ended a line in the file, it knows the file ends with a line break as long as the file
+//! keeps the size that line left it at, so reopening the file (after each failed rotation, say)
+//! adds no further blank line.
 //!
 //! [`RotatingFileSink::write`] hands the entry to the writer thread through a bounded queue and
 //! returns at once. When the queue is full, or the disk refuses a write, entries are dropped and
@@ -128,6 +131,10 @@ pub struct RotatingFiles {
     /// The current file ends in an incomplete line (a write cut short by a crash or a full
     /// disk), so the next line starts with a line break of its own.
     unterminated: bool,
+    /// The size of the current file just after this process last appended a whole line to it.
+    /// While the file still has that size, its last byte is that line's break, whether or not
+    /// it can be read back: a reopen after a failed rotation then adds no blank line.
+    ended_at: Option<u64>,
     /// Reads whether the file at a path ends with a line break: [`last_byte_is_line_break`],
     /// or in tests a stand-in that fails as a file the user cannot read does.
     read_last: fn(&Path) -> io::Result<bool>,
@@ -147,7 +154,7 @@ impl RotatingFiles {
 
     /// [`Self::open`], reading whether the current file ends with a line break through
     /// `read_last`.
-    fn open_reading_with(
+    pub(crate) fn open_reading_with(
         dir: &Path,
         policy: RotationPolicy,
         read_last: fn(&Path) -> io::Result<bool>,
@@ -161,6 +168,7 @@ impl RotatingFiles {
             retry_in: 0,
             held_back: 0,
             unterminated: false,
+            ended_at: None,
             read_last,
         };
         files.reopen()?;
@@ -173,7 +181,10 @@ impl RotatingFiles {
         // A file whose last byte cannot be read back, as one the user may append to but not
         // read, gets a line break before the next entry: a blank line is harmless, while an
         // entry glued to an incomplete line breaks every reader of the log. The log stays open.
+        // A file that still ends where this process last ended a line needs no reading: it is
+        // reopened after every failed rotation, and must not gain a blank line each time.
         self.unterminated = self.current_size > 0
+            && self.ended_at != Some(self.current_size)
             && !(self.read_last)(&self.dir.join(CURRENT_FILE)).unwrap_or(false);
         self.current = Some(file);
         Ok(())
@@ -275,6 +286,7 @@ impl RotatingFiles {
             .current_size
             .saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         self.unterminated = false;
+        self.ended_at = Some(self.current_size);
         Ok(())
     }
 
@@ -737,6 +749,46 @@ mod tests {
             // A blank line where the last line was whole: harmless.
             assert_eq!(read(&dir, 0).unwrap(), "a\n\nb\n");
         }
+    }
+
+    /// Every failed rotation reopens the current file, and each reopening took the last byte of a
+    /// file that cannot be read as unknown again, though this process had just ended a line
+    /// there: such a file gained a blank line on every attempt.
+    #[test]
+    fn a_file_that_cannot_be_read_gains_one_blank_line_however_often_rotation_fails() {
+        covers!("ARC-004", "ARC-080");
+        let temp = temp_dir("unreadable-stuck");
+        let policy = RotationPolicy {
+            max_file_bytes: 1_000,
+            max_files: 2,
+        };
+        let cannot_read = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        // A full current file that ends its last line, and an older generation.
+        let mut original = vec![b'o'; 999];
+        original.push(b'\n');
+        fs::write(temp.path().join(super::CURRENT_FILE), &original).unwrap();
+        fs::write(temp.path().join(file_name(1)), b"older\n").unwrap();
+        // A non-empty directory where the oldest generation would be moved aside: every
+        // rotation fails, on every system.
+        let blocker = temp.path().join(super::DOOMED_FILE);
+        fs::create_dir_all(&blocker).unwrap();
+        fs::write(blocker.join("held"), b"x").unwrap();
+        let mut files = RotatingFiles::open_reading_with(temp.path(), policy, cannot_read).unwrap();
+        // 300 lines: rotation is tried, and fails, three times; the file stays under twice
+        // its limit, so every line is written.
+        for _ in 0..300 {
+            files.write_line("a").unwrap();
+        }
+        let content = read(temp.path(), 0).unwrap();
+        let blank_lines = content.matches("\n\n").count();
+        let mut expected = String::from_utf8(original).unwrap();
+        // The one blank line allowed: the last byte was unknown when the file was opened.
+        expected.push('\n');
+        expected.push_str(&"a\n".repeat(300));
+        assert!(
+            content == expected,
+            "{blank_lines} blank lines, only the one at the original end is allowed"
+        );
     }
 
     /// The line break that ends an

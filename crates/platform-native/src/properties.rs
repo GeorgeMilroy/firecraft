@@ -159,6 +159,35 @@ fn filled_exactly_by(initial: &[u8], entries: &[LogEntry], last: usize) -> u64 {
 }
 
 fn disk() -> impl Strategy<Value = Disk> {
+    prop_oneof![7 => any_disk(), 1 => stuck_disk()]
+}
+
+/// A disk on which every rotation fails before the current file moves, while the current file
+/// cannot be read back: every kept generation is present and a folder is where the oldest would
+/// be moved aside. Each failed rotation reopens the current file, which must not gain a blank
+/// line each time. The limit lets an entry or more fit before the first rotation is tried, so
+/// that the file is reopened after the log has written to it.
+fn stuck_disk() -> impl Strategy<Value = Disk> {
+    (
+        content(),
+        2_usize..5,
+        200_u64..600,
+        prop::collection::vec(entry(), 2..12),
+    )
+        .prop_map(|(bytes, max_files, max_file_bytes, entries)| Disk {
+            place: Place::Free,
+            current: Current::WriteOnly(bytes),
+            generations: vec![Found::File(b"older\n".to_vec()); max_files - 1],
+            doomed: Found::Folder,
+            policy: RotationPolicy {
+                max_file_bytes,
+                max_files,
+            },
+            entries,
+        })
+}
+
+fn any_disk() -> impl Strategy<Value = Disk> {
     (
         place(),
         current(),
@@ -331,8 +360,8 @@ fn make_read_only(path: &Path) {
 }
 
 /// On Unix, makes a file writable but not readable by its owner (mode 0200). Other systems have
-/// no such mode in the standard library, so the file stays ordinary there; the unit test
-/// `a_file_that_can_be_appended_to_but_not_read_is_still_the_log` covers them.
+/// no such mode in the standard library, so the file stays ordinary there, and the property has
+/// the log read it through a stand-in that fails as reading such a file does.
 fn make_write_only(path: &Path) {
     #[cfg(unix)]
     {
@@ -439,7 +468,10 @@ proptest! {
                     .open(&current_path)
                     .is_ok(),
             };
-        let readable = fs::File::open(&current_path).is_ok();
+        // Where no mode makes a file write-only, the log reads a write-only current file through
+        // a stand-in that fails as reading such a file does, so that every system checks it.
+        let stand_in = matches!(case.current, Current::WriteOnly(_)) && !cfg!(unix);
+        let readable = !stand_in && fs::File::open(&current_path).is_ok();
         let initial: Vec<u8> = match &case.current {
             Current::Plain(Found::File(bytes)) | Current::ReadOnly(bytes) | Current::WriteOnly(bytes) => {
                 bytes.clone()
@@ -447,7 +479,13 @@ proptest! {
             Current::Plain(_) => Vec::new(),
         };
 
-        let opened = RotatingFiles::open(&dir, case.policy);
+        let opened = if stand_in {
+            let cannot_read =
+                |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+            RotatingFiles::open_reading_with(&dir, case.policy, cannot_read)
+        } else {
+            RotatingFiles::open(&dir, case.policy)
+        };
         prop_assert_eq!(opened.is_ok(), writable, "{:?}", case.place);
         let Ok(mut files) = opened else {
             // Refused: nothing on disk changed.
@@ -751,6 +789,19 @@ fn the_generated_disks_reach_every_shape() {
         {
             hit("a gap among the generations");
         }
+        // Every kept generation present and a folder where the oldest would go: no rotation can
+        // move the current file, which is reopened after each attempt.
+        let kept = case.policy.max_files.saturating_sub(1);
+        if matches!(case.current, Current::WriteOnly(_))
+            && case.policy.max_files > 1
+            && case.doomed == Found::Folder
+            && case.generations.len() >= kept
+            && case.generations[..kept]
+                .iter()
+                .all(|found| matches!(found, Found::File(_)))
+        {
+            hit("a write-only current file that can never rotate");
+        }
         match case.doomed {
             Found::File(_) => hit("a generation waiting for deletion"),
             Found::Folder => hit("a folder waiting for deletion"),
@@ -841,6 +892,7 @@ fn the_generated_disks_reach_every_shape() {
         ("a folder where the current file goes", 2),
         ("a read-only current file", 2),
         ("a write-only current file", 2),
+        ("a write-only current file that can never rotate", 5),
         ("a folder among the generations", 5),
         ("an older generation", 10),
         ("a gap among the generations", 5),

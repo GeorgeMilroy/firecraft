@@ -59,6 +59,11 @@ standins = [
   "dep:rustls",
 ]
 
+# A `Signer` that signs nothing: it records what it was asked to import and to sign and returns
+# a recognisable, deterministic "signature", so that a test of the sign-in logic in `auth` can
+# check the bytes handed to the signer without a real RSA key. Only tests turn it on (ARC-091).
+signer = ["dep:firecraft-model", "dep:firecraft-ports"]
+
 [dependencies]
 firecraft-model = { workspace = true, optional = true }
 firecraft-ports = { workspace = true, optional = true }

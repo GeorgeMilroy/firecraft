@@ -6,3 +6,52 @@
 //! May depend only on `firecraft-model` and `firecraft-ports`. It must not depend on the other L2
 //! crate (`clients`), on any higher layer, on an adapter or on an interface library. Signing and
 //! network access go through ports, so that key material stays inside the adapters (ARC-023).
+//!
+//! What is here today are the decisions of signing in that need no request and no process: each
+//! is a function from bytes and times to an outcome, and a later package sends the requests,
+//! runs `gcloud` and keeps what must be kept.
+//!
+//! - [`key_file`]: reading a service account key file and importing its key (CON-010 to
+//!   CON-012).
+//! - [`scopes`]: the scope table of CON-013.
+//! - [`assertion`]: the signed assertion of the JWT bearer grant (KC-001, KC-261).
+//! - [`token_answer`]: reading the token endpoint's answer (CON-015, CON-053).
+//! - [`token_info`]: reading the token-information answer for a token `gcloud` printed, and what
+//!   it means for the connection's principal (CON-020, CON-021, CON-023).
+//! - [`cache`]: the token cache as a state machine without I/O (CON-050 to CON-054).
+//! - [`gcloud`]: where `gcloud` may be run from and what its outcomes mean (CON-022, CON-125,
+//!   SEC-117, SEC-118, SEC-121, SEC-126).
+//! - [`pasted`]: a token the user pastes (CON-026 to CON-029).
+//!
+//! No type here that holds a key, a token or an assertion can be printed: each has a redacted
+//! `Debug` form, and errors are [`firecraft_model::Error`] values, which hold no run-time text.
+
+pub mod assertion;
+mod base64;
+pub mod cache;
+pub mod gcloud;
+mod http_date;
+mod json;
+pub mod key_file;
+pub mod pasted;
+mod pkcs8;
+pub mod scopes;
+pub mod token;
+pub mod token_answer;
+pub mod token_info;
+
+#[cfg(test)]
+mod test_support;
+
+pub use assertion::{
+    ASSERTION_LIFETIME, FORM_CONTENT_TYPE, JWT_BEARER_GRANT_TYPE, SignedAssertion, TOKEN_ENDPOINT,
+    sign_assertion, signing_input,
+};
+pub use json::Location;
+pub use key_file::{
+    KeyField, KeyFileContents, KeyFileProblem, KeyFileRefusal, MAX_KEY_FILE_BYTES,
+    MAX_KEY_FILE_DEPTH, ServiceAccountKey, import_key_file, read_key_file,
+};
+pub use pkcs8::{MAX_RSA_BITS, MIN_RSA_BITS};
+pub use scopes::{Access, SCOPE_TABLE, ScopeNeed, ScopeRow, ScopeSet, scope_row, scopes_for};
+pub use token::{AccessToken, MAX_TOKEN_BYTES};

@@ -8,5 +8,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+
+[dev-dependencies]
+# `fakes`: the fake clock and `block_on` of ARC-020.
+firecraft-ports = { workspace = true, features = ["fakes"] }
+# `property`: the property tests of ARC-004; `signer`: the recording stand-in for the `Signer`
+# port, which shows the bytes an assertion hands to the signer.
+firecraft-testkit = { workspace = true, features = ["property", "signer"] }
+
 [lints]
 workspace = true

@@ -1273,6 +1273,11 @@ dependencies = [
 [[package]]
 name = "firecraft-auth"
 version = "0.0.1"
+dependencies = [
+ "firecraft-model",
+ "firecraft-ports",
+ "firecraft-testkit",
+]
 
 [[package]]
 name = "firecraft-cli"

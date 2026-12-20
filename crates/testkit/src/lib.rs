@@ -33,6 +33,10 @@ pub mod property;
 #[cfg(feature = "standins")]
 pub mod standins;
 
+/// A recording stand-in for the `Signer` port, behind the `signer` feature.
+#[cfg(feature = "signer")]
+pub mod signer;
+
 mod net;
 mod temp;
 

@@ -1,0 +1,152 @@
+//! Base64 in the two forms sign-in needs (RFC 4648): the URL-safe form without padding that a
+//! JWT is made of (section 5), and the standard form inside a PEM block (section 4).
+//!
+//! Both write into a buffer allocated once at its final size, so that a key or a signature never
+//! leaves a copy behind in a buffer that grew.
+
+use firecraft_model::SecretBytes;
+
+const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// The length of the URL-safe, unpadded encoding of `len` bytes.
+const fn url_safe_len(len: usize) -> usize {
+    let whole = len.saturating_div(3).saturating_mul(4);
+    match len.rem_euclid(3) {
+        0 => whole,
+        1 => whole.saturating_add(2),
+        _ => whole.saturating_add(3),
+    }
+}
+
+fn symbol(index: u32) -> u8 {
+    URL_SAFE
+        .get(usize::try_from(index & 0x3f).unwrap_or_default())
+        .copied()
+        .unwrap_or(b'A')
+}
+
+/// Appends the URL-safe, unpadded encoding of `input` to `out`, reserving its room first.
+pub(crate) fn encode_url_safe(input: &[u8], out: &mut Vec<u8>) {
+    out.reserve_exact(url_safe_len(input.len()));
+    for chunk in input.chunks(3) {
+        let mut group = [0_u8; 3];
+        for (slot, byte) in group.iter_mut().zip(chunk) {
+            *slot = *byte;
+        }
+        let [a, b, c] = group;
+        let bits = u32::from(a).wrapping_shl(16) | u32::from(b).wrapping_shl(8) | u32::from(c);
+        let count = chunk.len().saturating_add(1);
+        for (position, shift) in [18_u32, 12, 6, 0].into_iter().enumerate() {
+            if position < count {
+                out.push(symbol(bits.wrapping_shr(shift)));
+            }
+        }
+    }
+}
+
+/// The value of one symbol of the standard alphabet.
+const fn standard_value(byte: u8) -> Option<u32> {
+    let value = match byte {
+        b'A'..=b'Z' => byte.wrapping_sub(b'A'),
+        b'a'..=b'z' => byte.wrapping_sub(b'a').wrapping_add(26),
+        b'0'..=b'9' => byte.wrapping_sub(b'0').wrapping_add(52),
+        b'+' => 62,
+        b'/' => 63,
+        _ => return None,
+    };
+    Some(value as u32)
+}
+
+/// Decodes standard base64 with padding, ignoring line breaks, spaces and tabs between symbols,
+/// as a PEM body is written. `None` for any other character, padding anywhere but at the end, or
+/// a length that is not a whole number of groups.
+pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
+    let is_space = |byte: &u8| matches!(byte, b'\n' | b'\r' | b' ' | b'\t');
+    let symbols = input.iter().filter(|byte| !is_space(byte)).count();
+    if symbols.rem_euclid(4) != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(symbols.saturating_div(4).saturating_mul(3));
+    let mut group: u32 = 0;
+    let mut in_group: u32 = 0;
+    let mut padding: u32 = 0;
+    for byte in input.iter().filter(|byte| !is_space(byte)) {
+        if *byte == b'=' {
+            padding = padding.saturating_add(1);
+            group = group.wrapping_shl(6);
+        } else {
+            // A symbol after padding is not base64.
+            if padding > 0 {
+                return None;
+            }
+            group = group.wrapping_shl(6) | standard_value(*byte)?;
+        }
+        in_group = in_group.saturating_add(1);
+        if in_group == 4 {
+            let bytes = group.to_be_bytes();
+            let keep = match padding {
+                0 => 3,
+                1 => 2,
+                2 => 1,
+                _ => return None,
+            };
+            out.extend(bytes.iter().skip(1).take(keep));
+            group = 0;
+            in_group = 0;
+        }
+    }
+    Some(SecretBytes::new(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_standard, encode_url_safe};
+    use firecraft_testkit::covers;
+
+    fn url(input: &[u8]) -> String {
+        let mut out = Vec::new();
+        encode_url_safe(input, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn encodes_the_vectors_of_rfc_4648_without_padding() {
+        covers!("CON-011");
+        let cases: &[(&[u8], &str)] = &[
+            (b"", ""),
+            (b"f", "Zg"),
+            (b"fo", "Zm8"),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg"),
+            (b"fooba", "Zm9vYmE"),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xfe], "-__-"),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(url(input), *expected);
+        }
+    }
+
+    #[test]
+    fn decodes_padded_base64_across_line_breaks_and_refuses_anything_else() {
+        covers!("CON-010");
+        let cases: &[(&str, &[u8])] = &[
+            ("", b""),
+            ("Zg==", b"f"),
+            ("Zm8=", b"fo"),
+            ("Zm9v", b"foo"),
+            ("Zm9v\r\nYmFy\n", b"foobar"),
+            ("+/+/", &[0xfb, 0xff, 0xbf]),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(
+                decode_standard(input.as_bytes()).unwrap().expose(),
+                *expected,
+                "{input:?}"
+            );
+        }
+        for input in ["Zg=", "Z===", "Zg==Zg==", "Zm9v-_", "Zm9!", "Zm=v"] {
+            assert!(decode_standard(input.as_bytes()).is_none(), "{input:?}");
+        }
+    }
+}

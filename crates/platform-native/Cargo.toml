@@ -51,6 +51,19 @@ keyring-core.workspace = true
 windows = { workspace = true, features = ["UI_ViewManagement"] }
 # The keychain on Windows: Credential Manager (KC-092, KC-328).
 windows-native-keyring-store.workspace = true
+# The `Process` adapter ends the whole process tree of `gcloud` (SEC-119, KC-224): the command
+# interpreter that runs `gcloud.cmd` is created suspended, assigned to a job object of its own and
+# only then resumed, so every process it starts afterwards is in the job; the job is ended at the
+# time limit, at the output limit and on cancellation, and it is set to end its processes when its
+# handle closes, so the tree also ends when FireCraft exits. The job object API has no safe binding
+# in the standard library, and the workspace forbids `unsafe`. MIT OR Apache-2.0, maintained by
+# the watchexec project; already in the build for the test kit's emulator harness. `std` is its
+# blocking interface (it brings `indexmap`); `job-object` the job (it brings the `windows`
+# bindings of its threading, job and I/O completion parts); `kill-on-drop` the end of the job when
+# the run's handle is dropped and its kill-on-close setting; `creation-flags` keeps the
+# `CREATE_NO_WINDOW` flag when the job asks for the process to be created suspended (it turns on
+# no binding that `job-object` does not already turn on).
+process-wrap = { workspace = true, features = ["creation-flags"] }
 # `NSWorkspace` is the class, and `NSAccessibility` the file of its accessibility display options,
 # the reduced-motion one among them; `std`, which the window library already turns on, so that this
 # crate also builds on its own as it is built in the app.
@@ -58,6 +71,17 @@ windows-native-keyring-store.workspace = true
 objc2-app-kit = { workspace = true, features = ["std", "NSAccessibility", "NSWorkspace"] }
 # The keychain on macOS: the file-based keychain of the user's login (KC-330, KC-331).
 apple-native-keyring-store.workspace = true
+
+# The `Process` adapter on macOS and Linux (SEC-119): `gcloud` is started in a new process group,
+# which is ended as a group (`killpg`) at the time limit, at the output limit and on cancellation,
+# while its leader is not yet reaped, so the group's ID cannot have been reused. The standard
+# library can start a process group but has no safe call to signal one. `std` brings `nix` (its
+# `fs`, `poll`, `process` and `signal` parts, no socket part) and `indexmap`; `process-group` is the
+# group. The workspace entry's `job-object` and `kill-on-drop` are unused here: the first names
+# only Windows bindings, and the second is left out on purpose, because ending the group when the
+# handle drops, after its leader was reaped, could reach a group that reused its ID.
+[target.'cfg(unix)'.dependencies]
+process-wrap = { workspace = true, features = ["process-group"] }
 
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }

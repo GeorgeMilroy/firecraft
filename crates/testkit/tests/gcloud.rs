@@ -323,3 +323,135 @@ async fn the_time_limit_and_cancellation_end_the_standin() {
     assert_eq!(installed.standin.starts().unwrap().len(), before + 1);
     assert!(stops(&installed.standin), "the stand-in kept running");
 }
+
+/// Asks the stand-in's grandchild to exit when the test ends, whatever its outcome, and waits for
+/// it to be gone: a test that fails, because the tree was not ended, still leaves no process
+/// behind. It ends nothing by itself; the grandchild exits when it sees the stop file.
+struct GrandchildGuard<'a>(&'a StandinGcloud);
+
+impl Drop for GrandchildGuard<'_> {
+    fn drop(&mut self) {
+        let gone = self.0.stop_grandchild(Duration::from_secs(20));
+        if !matches!(gone, Ok(true)) && !std::thread::panicking() {
+            panic!("the stand-in's grandchild did not exit when asked: {gone:?}");
+        }
+    }
+}
+
+/// How long the grandchild may take to be gone after the run has returned or been dropped. On
+/// Windows the run waits for the job to be empty; on macOS and Linux the group is killed and the
+/// grandchild, no child of this process, is reaped by another.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
+
+/// The result of a run that must end within its time limit and the time it takes to end the
+/// tree. A run that is still waiting for the tree to empty after that fails the test, rather than
+/// waiting with it.
+async fn bounded(
+    run: firecraft_ports::BoxFuture<
+        '_,
+        Result<firecraft_ports::ProcessOutput, firecraft_model::Error>,
+    >,
+) -> Result<firecraft_ports::ProcessOutput, firecraft_model::Error> {
+    tokio::time::timeout(Duration::from_secs(30) + GONE_WITHIN, run)
+        .await
+        .unwrap_or_else(|_| panic!("the run did not end after its limit"))
+}
+
+fn with_grandchild(scenario: Scenario) -> Scenario {
+    Scenario {
+        grandchild: true,
+        ..scenario
+    }
+}
+
+fn assert_gone(standin: &StandinGcloud, case: &str) {
+    assert!(
+        standin.grandchild_started().unwrap(),
+        "{case}: the grandchild never ran"
+    );
+    let gone = standin.grandchild_gone_within(GONE_WITHIN).unwrap();
+    assert!(
+        gone,
+        "{case}: the stand-in's grandchild (process {}) outlived the run",
+        standin.grandchild_pid().unwrap_or_default()
+    );
+}
+
+#[tokio::test]
+async fn the_time_limit_ends_every_process_the_standin_started() {
+    covers!(C: "SEC-119");
+    let installed = install("gcloud-tree-time");
+    let _guard = GrandchildGuard(&installed.standin);
+    let process = process(installed.folder.to_str().unwrap(), None);
+    // The stand-in exits at once; its grandchild keeps both streams open and writes nothing, so
+    // the run can only end at its time limit.
+    installed
+        .standin
+        .play(&with_grandchild(Scenario::default()))
+        .unwrap();
+    let error = bounded(process.run(Run {
+        location: installed.location.clone(),
+        args: PRINT_TOKEN_ARGS,
+        output_limit: 64 * 1024,
+        time_limit: Duration::from_secs(3),
+    }))
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), codes::TIME_LIMIT);
+    assert_gone(&installed.standin, "time limit");
+}
+
+#[tokio::test]
+async fn the_output_limit_ends_every_process_the_standin_started() {
+    covers!(C: "SEC-119", "SEC-061");
+    let installed = install("gcloud-tree-output");
+    let _guard = GrandchildGuard(&installed.standin);
+    let process = process(installed.folder.to_str().unwrap(), None);
+    installed
+        .standin
+        .play(&with_grandchild(Scenario {
+            flood_stdout: 1024 * 1024,
+            ..Scenario::default()
+        }))
+        .unwrap();
+    let error = bounded(process.run(Run {
+        location: installed.location.clone(),
+        args: PRINT_TOKEN_ARGS,
+        output_limit: 64 * 1024,
+        time_limit: Duration::from_secs(30),
+    }))
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), codes::OUTPUT_LIMIT);
+    assert_gone(&installed.standin, "output limit");
+}
+
+#[tokio::test]
+async fn a_dropped_run_ends_every_process_the_standin_started() {
+    covers!(C: "SEC-119", "ARC-037");
+    let installed = install("gcloud-tree-drop");
+    let _guard = GrandchildGuard(&installed.standin);
+    let process = process(installed.folder.to_str().unwrap(), None);
+    installed
+        .standin
+        .play(&with_grandchild(Scenario {
+            sleep: Duration::from_secs(60),
+            ..Scenario::default()
+        }))
+        .unwrap();
+    let mut run = process.run(Run {
+        location: installed.location.clone(),
+        args: PRINT_TOKEN_ARGS,
+        output_limit: 64 * 1024,
+        time_limit: Duration::from_secs(60),
+    });
+    // The run is polled until the grandchild runs, and then dropped: that is a cancellation.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !installed.standin.grandchild_started().unwrap() {
+        assert!(Instant::now() < deadline, "the grandchild never ran");
+        let polled = tokio::time::timeout(Duration::from_millis(100), &mut run).await;
+        assert!(polled.is_err(), "the run ended before it was dropped");
+    }
+    drop(run);
+    assert_gone(&installed.standin, "dropped run");
+}

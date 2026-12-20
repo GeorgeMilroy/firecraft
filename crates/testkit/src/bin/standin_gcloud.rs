@@ -8,6 +8,14 @@
 //! sleeps if asked (writing a byte to the record of heartbeats, and one to standard output, every
 //! 50 ms, and ending as soon as standard output is closed), and exits with the scenario's status.
 //!
+//! When the scenario asks for a grandchild, it first starts a copy of itself with
+//! [`GRANDCHILD_ARG`], which inherits its standard output and standard error, takes an exclusive
+//! lock on a file beside it, writes its process id and then waits without writing anything,
+//! until the test's guard asks it to exit, its folder is gone, or [`GRANDCHILD_LIFETIME`] has
+//! passed. A process that writes would end by itself once the pipe closed and prove nothing; this
+//! one ends only when the whole tree is ended (SEC-119). The stand-in waits for the process id
+//! before it goes on, so that the run cannot end before the grandchild runs.
+//!
 //! It is a test program: it never runs in a release build (ARC-091), and it reads nothing but
 //! its scenario.
 
@@ -17,7 +25,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use firecraft_testkit::standins::gcloud::{HEARTBEATS, RECORD, SCENARIO, Scenario, StartRecord};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+use firecraft_testkit::standins::gcloud::{
+    GRANDCHILD_ARG, GRANDCHILD_LIFETIME, GRANDCHILD_LOCK, GRANDCHILD_PID, GRANDCHILD_STOP,
+    HEARTBEATS, RECORD, SCENARIO, Scenario, StartRecord,
+};
+
+/// How often the grandchild looks for its stop file, and the stand-in for the grandchild's id.
+const LOOK: Duration = Duration::from_millis(50);
+
+/// How long the stand-in waits for its grandchild to run.
+const GRANDCHILD_START: Duration = Duration::from_secs(20);
 
 fn folder() -> io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
@@ -63,9 +83,57 @@ fn flood(mut stream: impl Write, count: usize) -> io::Result<()> {
     stream.flush()
 }
 
+/// Starts the grandchild, with standard output and standard error inherited, and waits until it
+/// has written its process id.
+fn start_grandchild(folder: &Path) -> io::Result<()> {
+    // The child is not waited for: it is meant to outlive this program.
+    let _child = Command::new(std::env::current_exe()?)
+        .arg(GRANDCHILD_ARG)
+        .stdin(Stdio::null())
+        .spawn()?;
+    let started = Instant::now();
+    while started.elapsed() < GRANDCHILD_START {
+        if std::fs::metadata(folder.join(GRANDCHILD_PID)).is_ok_and(|m| m.len() > 0) {
+            return Ok(());
+        }
+        std::thread::sleep(LOOK);
+    }
+    Err(io::Error::other("the grandchild did not start"))
+}
+
+/// The grandchild: holds its lock, says that it runs, and waits without writing to its streams.
+fn grandchild(folder: &Path) -> io::Result<u8> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(folder.join(GRANDCHILD_LOCK))?;
+    lock.lock()?;
+    // Written whole under another name and then renamed, so that a reader never sees part of it.
+    let partial = folder.join(format!("{GRANDCHILD_PID}.partial"));
+    std::fs::write(&partial, std::process::id().to_string())?;
+    std::fs::rename(&partial, folder.join(GRANDCHILD_PID))?;
+    let started = Instant::now();
+    while started.elapsed() < GRANDCHILD_LIFETIME
+        && folder.is_dir()
+        && !folder.join(GRANDCHILD_STOP).exists()
+    {
+        std::thread::sleep(LOOK);
+    }
+    drop(lock);
+    Ok(0)
+}
+
 fn play(folder: &Path) -> io::Result<u8> {
+    if std::env::args_os().nth(1).as_deref() == Some(GRANDCHILD_ARG.as_ref()) {
+        return grandchild(folder);
+    }
     record(folder)?;
     let scenario = Scenario::from_text(&std::fs::read_to_string(folder.join(SCENARIO))?)?;
+    if scenario.grandchild {
+        start_grandchild(folder)?;
+    }
     let mut stdout = io::stdout().lock();
     stdout.write_all(&scenario.stdout)?;
     stdout.flush()?;

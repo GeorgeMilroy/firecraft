@@ -103,9 +103,11 @@ pub struct ProcessOutput {
 ///   passes it, never reading the whole output and measuring it afterwards (SEC-061);
 /// - end the program when [`Run::time_limit`] is reached, and when the future of
 ///   [`Process::run`] is dropped before it completes, which is how a run is cancelled
-///   (ARC-037). Ending means the program this call started, through the handle the call holds:
-///   never by name, never by an id read from a listing (SEC-119). `run` completes only after the
-///   program it started has been waited for.
+///   (ARC-037). Ending means the program this call started and every process it started in
+///   turn, through what the call holds: on Windows a job object the program was in before it
+///   could start anything, on macOS and Linux the program's new process group; never by name,
+///   never by an id read from a listing (SEC-119, KC-224). `run` completes only after the program
+///   it started has been waited for.
 ///
 /// The browser adapter reports the port as unsupported (ARC-046).
 pub trait Process: MaybeSend + MaybeSync {

@@ -200,6 +200,26 @@ pub const RECORD: &str = "standin-starts.jsonl";
 /// The record of the program's heartbeats while it sleeps, one byte each, beside it.
 pub const HEARTBEATS: &str = "standin-alive.txt";
 
+/// The argument with which the stand-in starts a copy of itself as its own child, the
+/// grandchild of whoever started the stand-in. FireCraft's fixed argument lists never hold it.
+pub const GRANDCHILD_ARG: &str = "--standin-grandchild";
+
+/// The file, beside the stand-in, that its grandchild holds open with an exclusive lock for as
+/// long as it lives. The operating system releases the lock when the process ends, so the lock
+/// says whether that process is gone, without a process table and without a process id.
+pub const GRANDCHILD_LOCK: &str = "standin-grandchild.lock";
+
+/// The file, beside the stand-in, in which the grandchild writes its process id once it holds
+/// its lock: the sign that it runs. The id is only shown in messages; nothing acts on it.
+pub const GRANDCHILD_PID: &str = "standin-grandchild.pid";
+
+/// The file whose appearance beside the stand-in tells the grandchild to exit. Only the test's
+/// guard writes it, after the test has looked, so that a failing test leaves no process behind.
+pub const GRANDCHILD_STOP: &str = "standin-grandchild.stop";
+
+/// How long the grandchild lives at most when nothing ends it: far longer than any test.
+pub const GRANDCHILD_LIFETIME: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// What the stand-in program does when it is started (see `src/bin/standin_gcloud.rs`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scenario {
@@ -215,6 +235,11 @@ pub struct Scenario {
     pub sleep: std::time::Duration,
     /// Its exit status.
     pub exit: u8,
+    /// Whether it first starts a grandchild: a copy of itself that inherits its standard output
+    /// and standard error, writes nothing to them, holds [`GRANDCHILD_LOCK`] and waits, so that
+    /// only an end of the whole process tree ends it. The stand-in goes on with the rest of the
+    /// scenario once the grandchild has written [`GRANDCHILD_PID`].
+    pub grandchild: bool,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -258,13 +283,15 @@ impl Scenario {
     #[must_use]
     pub fn to_text(&self) -> String {
         format!(
-            "stdout {}\nstderr {}\nflood-stdout {}\nflood-stderr {}\nsleep-ms {}\nexit {}\n",
+            "stdout {}\nstderr {}\nflood-stdout {}\nflood-stderr {}\nsleep-ms {}\nexit {}\n\
+             grandchild {}\n",
             hex(&self.stdout),
             hex(&self.stderr),
             self.flood_stdout,
             self.flood_stderr,
             self.sleep.as_millis(),
-            self.exit
+            self.exit,
+            u8::from(self.grandchild),
         )
     }
 
@@ -292,6 +319,7 @@ impl Scenario {
                 "exit" => {
                     scenario.exit = u8::try_from(number(value)?).map_err(|_| invalid("status"))?;
                 }
+                "grandchild" => scenario.grandchild = number(value)? != 0,
                 _ => return Err(invalid("unknown line")),
             }
         }
@@ -432,6 +460,103 @@ impl StandinGcloud {
             .lines()
             .map(StartRecord::from_line)
             .collect()
+    }
+
+    /// Whether the grandchild has started: it has written its process id, which it does only
+    /// once it holds its lock.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error, other than the file's absence.
+    pub fn grandchild_started(&self) -> io::Result<bool> {
+        match fs::metadata(self.folder.join(GRANDCHILD_PID)) {
+            Ok(metadata) => Ok(metadata.len() > 0),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The process id the grandchild wrote, for messages only.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn grandchild_pid(&self) -> io::Result<String> {
+        Ok(fs::read_to_string(self.folder.join(GRANDCHILD_PID))?
+            .trim()
+            .to_owned())
+    }
+
+    /// Whether the grandchild's lock is held: whether the grandchild still runs. Taking the lock
+    /// for a moment is how it is asked; it is let go at once.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn grandchild_alive(&self) -> io::Result<bool> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.folder.join(GRANDCHILD_LOCK))?;
+        match file.try_lock() {
+            Ok(()) => {
+                file.unlock()?;
+                Ok(false)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// Waits up to `timeout` for the grandchild to be gone, and says whether it is.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn grandchild_gone_within(&self, timeout: std::time::Duration) -> io::Result<bool> {
+        let started = std::time::Instant::now();
+        loop {
+            if !self.grandchild_alive()? {
+                return Ok(true);
+            }
+            if started.elapsed() >= timeout {
+                return Ok(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+
+    /// Tells the grandchild to exit, by writing [`GRANDCHILD_STOP`], waits up to `timeout` for it
+    /// to be gone, and then removes the copy of the program, after which the stand-in cannot be
+    /// started again. A test's guard calls it whatever the outcome; it ends nothing itself.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn stop_grandchild(&self, timeout: std::time::Duration) -> io::Result<bool> {
+        fs::write(self.folder.join(GRANDCHILD_STOP), b"")?;
+        let started = std::time::Instant::now();
+        if self.folder.join(GRANDCHILD_LOCK).exists() && !self.grandchild_gone_within(timeout)? {
+            return Ok(false);
+        }
+        // The lock is let go as the process ends, a moment before Windows lets go of its
+        // program file. The copy of the program is removed here, which Windows refuses while
+        // any process runs from it, so that the folder can be removed after the test.
+        let binary = if cfg!(windows) {
+            self.folder.join("gcloud-standin.exe")
+        } else {
+            self.program.clone()
+        };
+        loop {
+            match fs::remove_file(&binary) {
+                Ok(()) => return Ok(true),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+                Err(_) if started.elapsed() < timeout => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// How many heartbeats the program has written while sleeping.

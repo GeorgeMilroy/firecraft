@@ -1362,6 +1362,7 @@ dependencies = [
  "http",
  "keyring-core",
  "objc2-app-kit 0.3.2",
+ "process-wrap",
  "rcgen",
  "redb",
  "reqwest",

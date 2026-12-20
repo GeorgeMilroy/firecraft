@@ -9,17 +9,20 @@
 //!
 //! A run is watched by a thread of its own. Two more threads read standard output and standard
 //! error, each into a buffer sized for the limit, and stop at the limit (SEC-061). The program is
-//! ended, through the handle of the child this call started, when a stream passes its limit, when
+//! ended, together with every process it started (SEC-119), when a stream passes its limit, when
 //! the time limit is reached, and when the future of the run is dropped (ARC-037); the run
-//! completes only once that child has been waited for.
+//! completes only once the program has been waited for.
 //!
-//! What it does not yet do, and why: SEC-119 asks for the whole process tree to be ended, on
-//! Windows through a job object and on macOS and Linux through the program's process group. The
-//! standard library offers neither without `unsafe` code, which the workspace forbids, and no
-//! decision record names a crate that does. The program is started in a process group of its own
-//! on macOS and Linux, but only the child itself is ended; on Windows that child is the command
-//! interpreter, and what `gcloud.cmd` started may outlive it. The reader threads stop as soon as
-//! their next read returns, so a descendant that keeps a stream open is the only thing left.
+//! The tree is held by the operating system, never found in the process table: on Windows the
+//! program is created suspended in a job object of its own and resumed only once it is in the
+//! job, so nothing it starts can escape it, and ending the program terminates the job, which is
+//! also set to end its processes when its handle closes (when the run completes, and when
+//! FireCraft exits while a run is in flight); on macOS and Linux the program leads a new process
+//! group, and ending it kills the group. `process-wrap` makes those calls, since the workspace
+//! forbids `unsafe` code. What remains on macOS and Linux: a descendant that leaves the group
+//! (by starting a session of its own) is not reached, a descendant still running when the
+//! program completes normally is left alone, and nothing ends the group when FireCraft itself is
+//! killed; the standard library offers no safe call for any of these.
 
 use std::fs::Metadata;
 use std::io::{self, Read};
@@ -308,9 +311,9 @@ pub(crate) trait Child: Send {
     fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>>;
     /// `Some(exit code)` once it has exited (the code is `None` when it ended by a signal).
     fn try_wait(&mut self) -> io::Result<Option<Option<i32>>>;
-    /// Ends it, through the handle.
+    /// Ends it and every process it started, through the job or group that holds them.
     fn kill(&mut self) -> io::Result<()>;
-    /// Waits for it to have exited.
+    /// Waits for it to have exited (on Windows, for its job to hold no process).
     fn wait(&mut self) -> io::Result<Option<i32>>;
 }
 
@@ -319,7 +322,7 @@ pub(crate) trait Starter: Send + Sync {
     fn start(&self, start: &Start) -> io::Result<Box<dyn Child>>;
 }
 
-/// Starts programs with the standard library.
+/// Starts programs with the standard library, wrapped so that the whole tree is ended (SEC-119).
 struct SystemStarter;
 
 impl Starter for SystemStarter {
@@ -332,50 +335,97 @@ impl Starter for SystemStarter {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // The environment is passed on unchanged (SEC-120): nothing is set or removed here.
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            /// `CREATE_NO_WINDOW`: no console window opens for the interpreter (SEC-126).
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            command.creation_flags(CREATE_NO_WINDOW);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt as _;
-            // A process group of its own, so that a signal sent to FireCraft's group, such as an
-            // interrupt typed in the terminal that started it, does not reach `gcloud`.
-            command.process_group(0);
-        }
-        Ok(Box::new(SystemChild(command.spawn()?)))
+        let mut wrapped = process_wrap::std::CommandWrap::from(command);
+        tree::contain(&mut wrapped);
+        Ok(Box::new(SystemChild(wrapped.spawn()?)))
     }
 }
 
-struct SystemChild(std::process::Child);
+/// The program and everything it starts, held together on Windows: a job object.
+#[cfg(windows)]
+mod tree {
+    use process_wrap::std::{CommandWrap, CreationFlags, JobObject, KillOnDrop};
+
+    /// `CREATE_NO_WINDOW`: no console window opens for the interpreter (SEC-126).
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// The interpreter is created suspended, assigned to a job of its own and only then resumed,
+    /// so that every process it starts, at any depth, is in the job before it can run (KC-224).
+    /// Ending the child terminates the job. The job is set to end its processes when its last
+    /// handle closes, and only this process holds one (the handle is not inheritable): when the
+    /// run's handle is dropped, or FireCraft exits while a run is in flight, the tree ends too.
+    /// The creation flags are given to the wrapper rather than to the command, which would lose
+    /// them when the job asks for a suspended start.
+    pub(super) fn contain(command: &mut CommandWrap) {
+        command
+            .wrap(CreationFlags(CREATE_NO_WINDOW))
+            .wrap(JobObject)
+            .wrap(KillOnDrop);
+    }
+}
+
+/// The program and everything it starts, held together on macOS and Linux: a process group.
+#[cfg(unix)]
+mod tree {
+    use process_wrap::std::{CommandWrap, ProcessGroup};
+
+    /// A process group of its own, led by the program, so that its descendants are in it unless
+    /// they leave it; ending the child sends `SIGKILL` to the group. It also keeps a signal sent
+    /// to FireCraft's group, such as an interrupt typed in the terminal that started it, from
+    /// reaching `gcloud`. The group is ended only while its leader has not been reaped, so its ID
+    /// cannot have been reused: `watch` ends the child only before it has seen it exit, and the
+    /// group is not ended when the handle drops.
+    pub(super) fn contain(command: &mut CommandWrap) {
+        command.wrap(ProcessGroup::leader());
+    }
+}
+
+/// A started program, with the job or group that holds its tree.
+struct SystemChild(Box<dyn process_wrap::std::ChildWrapper>);
+
+/// The process this call started, at the end of the wrappers: whether the program itself has
+/// exited is asked of it, because the wrappers on Windows answer only once the whole job is empty.
+fn leader(mut node: &mut dyn process_wrap::std::ChildWrapper) -> Option<&mut std::process::Child> {
+    // The chain holds three wrappers at most; the bound only keeps a malformed one from looping.
+    for _ in 0..8 {
+        let any: &dyn std::any::Any = node;
+        if any.is::<std::process::Child>() {
+            let any: &mut dyn std::any::Any = node;
+            return any.downcast_mut::<std::process::Child>();
+        }
+        node = node.inner_mut();
+    }
+    None
+}
 
 impl Child for SystemChild {
     fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
         self.0
-            .stdout
+            .stdout()
             .take()
             .map(|stream| Box::new(stream) as Box<dyn Read + Send>)
     }
 
     fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
         self.0
-            .stderr
+            .stderr()
             .take()
             .map(|stream| Box::new(stream) as Box<dyn Read + Send>)
     }
 
     fn try_wait(&mut self) -> io::Result<Option<Option<i32>>> {
-        Ok(self.0.try_wait()?.map(|status| status.code()))
+        let leader = leader(self.0.as_mut()).ok_or_else(|| io::Error::other("no process"))?;
+        Ok(leader.try_wait()?.map(|status| status.code()))
     }
 
     fn kill(&mut self) -> io::Result<()> {
-        self.0.kill()
+        // The job, or the group: everything the program started, with it.
+        self.0.start_kill()
     }
 
     fn wait(&mut self) -> io::Result<Option<i32>> {
+        // On Windows this returns once the job holds no process; on macOS and Linux once the
+        // program has been reaped.
         Ok(self.0.wait()?.code())
     }
 }
@@ -529,7 +579,8 @@ fn start_run(
     future
 }
 
-/// Ends the child through its handle and waits for it (SEC-119), and tells the readers to stop.
+/// Ends the child and everything it started, through the job or group it holds, waits for it
+/// (SEC-119), and tells the readers to stop. Called only before the child has been seen to exit.
 fn end(child: &mut dyn Child, abandon: &AtomicBool) {
     abandon.store(true, Ordering::SeqCst);
     // It may have exited already; the wait below is what proves it is gone.

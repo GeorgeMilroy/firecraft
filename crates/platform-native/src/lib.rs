@@ -8,7 +8,8 @@
 //! library.
 //!
 //! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`] and the
-//! rotating log, [`RotatingFileSink`] in the location [`log_directory`] gives. The
+//! rotating log, [`RotatingFileSink`] in the location [`log_directory`] gives. Beside the ports,
+//! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
 //!
@@ -19,6 +20,8 @@
 pub mod http;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod log;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod motion;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod system;
 
@@ -36,6 +39,8 @@ pub const PLATFORM: PlatformKind = PlatformKind::Desktop;
 pub use http::NativeHttpClient;
 #[cfg(not(target_arch = "wasm32"))]
 pub use log::{RotatingFileSink, RotationPolicy, log_directory};
+#[cfg(not(target_arch = "wasm32"))]
+pub use motion::SystemMotion;
 #[cfg(not(target_arch = "wasm32"))]
 pub use system::{OsRandom, SystemClock, TokioSpawner};
 

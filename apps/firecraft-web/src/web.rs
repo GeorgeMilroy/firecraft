@@ -84,12 +84,16 @@ struct Browser {
 
 impl eframe::App for Browser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // The browser reports reduced motion through `prefers-reduced-motion`, read here.
+        // The browser reports reduced motion through `prefers-reduced-motion`, read here. A
+        // browser without `matchMedia` cannot say, and Settings then says what following the
+        // system means.
         let system = System {
-            motion: Some(if self.preferences.reduced_motion() {
-                Motion::Reduced
-            } else {
-                Motion::Full
+            motion: self.preferences.reduced_motion().map(|reduced| {
+                if reduced {
+                    Motion::Reduced
+                } else {
+                    Motion::Full
+                }
             }),
             pointer: if self.preferences.coarse_pointer() {
                 Pointer::Coarse

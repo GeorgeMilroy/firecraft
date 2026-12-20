@@ -85,6 +85,16 @@ tokio = { version = "1.54.2", default-features = false }
 # while building `aws-lc-sys`), so no second copy is compiled.
 getrandom = { version = "0.4.4", default-features = false }
 
+# The operating system's reduced-motion setting, read by `platform-native` (UX-125). Each is the
+# version that the window and graphics libraries already compile in for that system, so no second
+# copy and no new crate enters the build; default features are off and the adapter turns on only
+# the parts it calls. Both declare the readings as safe functions.
+# - Windows: the Windows Runtime bindings, for `UISettings.AnimationsEnabled`.
+windows = { version = "0.62.2", default-features = false }
+# - macOS: the AppKit bindings, for `NSWorkspace.accessibilityDisplayShouldReduceMotion` (declared
+#   `unsafe` in 0.2, safe from 0.3).
+objc2-app-kit = { version = "0.3.2", default-features = false }
+
 # Browser bindings for `platform-web` (no handwritten JavaScript, ARC-001). `js-sys` without its
 # default `unsafe-eval` feature, which would only add bindings to `eval` that the page's content
 # security policy forbids anyway (SEC-070).

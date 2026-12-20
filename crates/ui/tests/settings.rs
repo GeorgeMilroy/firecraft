@@ -564,33 +564,85 @@ fn every_line_an_adapter_can_report_is_in_words_in_any_language() {
     assert!(untranslated("[Ñéţŵöŕķ ŕéqûéšţš]").is_none());
 }
 
-#[test]
-fn where_the_system_cannot_say_settings_say_that_following_it_means_full_motion() {
-    covers!(UI: "UX-125", "UX-164", "PRD-003");
-    let notice = "Reading the system's reduced-motion setting is not available: FireCraft cannot \
-                  read it on this platform, so “Follow the system” means full motion.";
-    // The desktop host cannot read the setting: it says so, and "Follow the system" is full
-    // motion.
-    let unknown = || {
-        let mut rig = Rig::new();
-        rig.system = System {
-            motion: None,
-            ..System::default()
-        };
-        rig
+/// What Settings says where the system's reduced-motion setting could not be read.
+const MOTION_UNKNOWN: &str = "Reading the system's reduced-motion setting is not available: \
+                              FireCraft could not read it here, so “Follow the system” means \
+                              full motion.";
+
+/// Settings on a host whose system reports `system`, with the motion choice `choice`: the motion
+/// the interface uses, and whether Settings says the system's setting could not be read.
+fn motion_with(system: Option<Motion>, choice: MotionChoice) -> (Motion, bool) {
+    let mut rig = Rig::new();
+    rig.system = System {
+        motion: system,
+        ..System::default()
     };
-    let harness = settings(&unknown(), 1280.0);
-    assert!(has(&harness, Role::Status, notice), "no notice");
-    assert_eq!(harness.state().0.preferences().motion, MotionChoice::System);
-    assert_eq!(Look::of(&harness.ctx).motion, Motion::Full);
+    rig.preferences.motion = choice;
+    let harness = settings(&rig, 1280.0);
+    assert_eq!(harness.state().0.preferences().motion, choice);
+    (
+        Look::of(&harness.ctx).motion,
+        has(&harness, Role::Status, MOTION_UNKNOWN),
+    )
+}
+
+#[test]
+fn where_the_system_asks_for_reduced_motion_following_it_reduces_motion_and_says_nothing() {
+    covers!(UI: "UX-125");
+    let reduced = Some(Motion::Reduced);
+    assert_eq!(
+        motion_with(reduced, MotionChoice::System),
+        (Motion::Reduced, false)
+    );
+    // The user's own choice wins.
+    assert_eq!(
+        motion_with(reduced, MotionChoice::Full),
+        (Motion::Full, false)
+    );
+    assert_eq!(
+        motion_with(reduced, MotionChoice::Reduced),
+        (Motion::Reduced, false)
+    );
+}
+
+#[test]
+fn where_the_system_asks_for_full_motion_following_it_is_full_motion_and_says_nothing() {
+    covers!(UI: "UX-125");
+    let full = Some(Motion::Full);
+    assert_eq!(
+        motion_with(full, MotionChoice::System),
+        (Motion::Full, false)
+    );
+    // The user's own choice wins.
+    assert_eq!(
+        motion_with(full, MotionChoice::Reduced),
+        (Motion::Reduced, false)
+    );
+    assert_eq!(motion_with(full, MotionChoice::Full), (Motion::Full, false));
+}
+
+#[test]
+fn where_the_system_setting_could_not_be_read_following_it_is_full_motion_and_settings_say_so() {
+    covers!(UI: "UX-125", "UX-164", "PRD-003");
+    assert_eq!(
+        motion_with(None, MotionChoice::System),
+        (Motion::Full, true)
+    );
+    // The user's own choice wins; the sentence still says what following the system would mean.
+    assert_eq!(
+        motion_with(None, MotionChoice::Reduced),
+        (Motion::Reduced, true)
+    );
+    assert_eq!(motion_with(None, MotionChoice::Full), (Motion::Full, true));
     // The search finds it with the Motion setting.
-    let mut harness = settings(&unknown(), 1280.0);
+    let mut rig = Rig::new();
+    rig.system = System {
+        motion: None,
+        ..System::default()
+    };
+    let mut harness = settings(&rig, 1280.0);
     search(&mut harness, "motion");
-    assert!(shows(&harness, notice));
-    // A platform that reads it says nothing of the kind.
-    let harness = settings(&Rig::new(), 1280.0);
-    assert!(!shows(&harness, notice));
-    assert_eq!(Look::of(&harness.ctx).motion, Motion::Reduced);
+    assert!(shows(&harness, MOTION_UNKNOWN));
 }
 
 #[test]

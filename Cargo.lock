@@ -1335,11 +1335,13 @@ dependencies = [
  "firecraft-testkit",
  "getrandom 0.4.4",
  "http",
+ "objc2-app-kit 0.3.2",
  "rcgen",
  "reqwest",
  "rustls",
  "rustls-platform-verifier",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

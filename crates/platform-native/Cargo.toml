@@ -24,6 +24,17 @@ rustls-platform-verifier.workspace = true
 # adapter's resolver.
 tokio = { workspace = true, features = ["rt", "net"] }
 
+# The reduced-motion reading of each system (`src/motion.rs`, UX-125), declared for that system only.
+# `UI_ViewManagement` holds `UISettings` (it turns on `UI` and `Foundation`, the namespaces its
+# types come from); nothing else of the bindings is compiled for it.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { workspace = true, features = ["UI_ViewManagement"] }
+# `NSWorkspace` is the class, and `NSAccessibility` the file of its accessibility display options,
+# the reduced-motion one among them; `std`, which the window library already turns on, so that this
+# crate also builds on its own as it is built in the app.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = ["std", "NSAccessibility", "NSWorkspace"] }
+
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).

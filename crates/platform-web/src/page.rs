@@ -219,12 +219,11 @@ impl Preferences {
         }
     }
 
-    /// Whether the user asks for reduced motion.
+    /// Whether the user asks for reduced motion, or `None` when the browser offers no
+    /// `matchMedia` to ask it with.
     #[must_use]
-    pub fn reduced_motion(&self) -> bool {
-        self.reduced_motion
-            .as_ref()
-            .is_some_and(MediaQueryList::matches)
+    pub fn reduced_motion(&self) -> Option<bool> {
+        self.reduced_motion.as_ref().map(MediaQueryList::matches)
     }
 
     /// Whether the primary pointer is coarse, such as a finger on a touch screen.

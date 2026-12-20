@@ -1,4 +1,5 @@
-//! The desktop `Clock`, `Random` and `Spawner`, and the capability report.
+//! The desktop `Clock`, `Random` and `Spawner`, the capability report, and the reading of the
+//! system's reduced-motion setting.
 
 #![allow(
     clippy::unwrap_used,
@@ -8,8 +9,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use firecraft_platform_native::{OsRandom, SystemClock, TokioSpawner, capabilities};
-use firecraft_ports::{Clock, PortKind, Random, Spawner, Support};
+use firecraft_platform_native::{OsRandom, SystemClock, SystemMotion, TokioSpawner, capabilities};
+use firecraft_ports::fakes::FakeLogSink;
+use firecraft_ports::{Clock, Logger, PortKind, Random, Spawner, Support};
 use firecraft_testkit::covers;
 
 #[test]
@@ -85,4 +87,23 @@ fn the_capability_report_covers_every_port_and_never_claims_what_is_not_built() 
             Some(Support::Unsupported(_))
         ));
     }
+}
+
+#[test]
+fn windows_and_macos_report_their_reduced_motion_setting_and_other_systems_none() {
+    // Which way the setting is turned cannot be checked without changing it, which a test must
+    // not do; this proves that the call succeeds where the system offers the setting, and logs
+    // nothing.
+    covers!("UX-125");
+    let sink = Arc::new(FakeLogSink::new());
+    let mut motion = SystemMotion::new(Logger::new(sink.clone(), Arc::new(SystemClock::new())));
+    let first = motion.reduced();
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
+        assert!(first.is_some(), "the setting was not read");
+    } else {
+        assert_eq!(first, None);
+    }
+    // Reading again gives the same answer while the setting is unchanged.
+    assert_eq!(motion.reduced(), first);
+    assert!(sink.records().is_empty(), "{:?}", sink.records());
 }

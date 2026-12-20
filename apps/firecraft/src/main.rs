@@ -23,9 +23,15 @@
 //!   keeps the narrowest layout width of UX-042, and rendering through `wgpu` (ADR-0001), which
 //!   chooses Direct3D 12 or Vulkan on Windows and Metal on macOS.
 //! - The theme follows the system live (UX-060): `eframe` passes the window system's theme to
-//!   egui with every frame. The toolkit offers neither the system's reduced-motion setting nor the
-//!   kind of pointer, so the app passes the defaults (full motion, fine pointer); the user's own
-//!   settings for both arrive with the settings screen.
+//!   egui with every frame.
+//! - Reduced motion follows the system (UX-125): `platform-native` reads the setting when the
+//!   window opens and again, while frames are drawn, once at least two seconds have passed since
+//!   the last reading, by the app's monotonic clock. The app does not repaint to read it: a
+//!   change made while the window is idle shows with the first frame drawn after it (when the
+//!   pointer moves over the window or the window regains focus, say), and while frames are drawn
+//!   within two seconds. Where the setting cannot be read (Linux at this stage, or a failed call)
+//!   the reading is unknown, and Settings says what following the system means then. The
+//!   toolkit does not report the kind of pointer, so the app passes the default (fine).
 //!
 //! ## Exit codes
 //!
@@ -61,16 +67,18 @@ mod self_test;
 
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use eframe::egui;
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
-use firecraft_model::{Level, Record, text};
+use firecraft_model::{Level, MonotonicTime, Record, text};
 use firecraft_platform_native::{
-    PLATFORM, RotatingFileSink, RotationPolicy, SystemClock, TokioSpawner, capabilities,
-    log_directory,
+    PLATFORM, RotatingFileSink, RotationPolicy, SystemClock, SystemMotion, TokioSpawner,
+    capabilities, log_directory,
 };
-use firecraft_ports::{LogSink, Logger, RingBufferSink, install_crash_hook};
+use firecraft_ports::{Clock, LogSink, Logger, RingBufferSink, install_crash_hook};
 use firecraft_ui::app::{self as ui_app, App, Host, System};
+use firecraft_ui::appearance::Motion;
 
 use crate::self_test::{SelfTest, Verdict};
 
@@ -210,10 +218,14 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
     }
 
     let creator_logger = logger.clone();
+    let mut system_motion = SystemMotion::new(logger.clone());
     let result = eframe::run_native(
         &ui_app::product_name(),
         native_options(mode),
         Box::new(move |cc| {
+            let read: ReadMotion = Box::new(move || system_motion.reduced());
+            let motion = FollowedMotion::new(read, clock.monotonic());
+            let frame_clock = Arc::clone(&clock);
             let ctx = cc.egui_ctx.clone();
             let notify: Arc<dyn Notify> = Arc::new(move || ctx.request_repaint());
             let registry = commands::registry(About {
@@ -232,7 +244,12 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 engine: Engine::new(registry, ports, Some(notify)),
             });
             app.start(&cc.egui_ctx);
-            Ok(Box::new(Desktop { app, self_test }))
+            Ok(Box::new(Desktop {
+                app,
+                self_test,
+                clock: frame_clock,
+                motion,
+            }))
         }),
     );
     // The engine's tasks are abandoned with the window; nothing waits for them.
@@ -346,11 +363,56 @@ fn start_error(error: &eframe::Error) -> firecraft_model::StaticText {
     }
 }
 
-/// The desktop host: hands each frame to the app.
+/// How long a reading of the system's reduced-motion setting is used before it is read again.
+const MOTION_READ_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The system's reduced-motion setting as the frames see it: read when created, and read again by
+/// a frame drawn [`MOTION_READ_INTERVAL`] or more after the last reading. Reading is cheap but is
+/// a call into the operating system, so it is not made on every frame, and it never asks for a
+/// frame itself: an idle window stays idle (ARC-043).
+struct FollowedMotion<R> {
+    read: R,
+    read_at: MonotonicTime,
+    reduced: Option<bool>,
+}
+
+impl<R: FnMut() -> Option<bool>> FollowedMotion<R> {
+    /// Reads the setting through `read` at `now`.
+    fn new(mut read: R, now: MonotonicTime) -> Self {
+        let reduced = read();
+        Self {
+            read,
+            read_at: now,
+            reduced,
+        }
+    }
+
+    /// The setting for a frame drawn at `now`, or `None` when it cannot be read.
+    fn at(&mut self, now: MonotonicTime) -> Option<Motion> {
+        if now.saturating_duration_since(self.read_at) >= MOTION_READ_INTERVAL {
+            self.reduced = (self.read)();
+            self.read_at = now;
+        }
+        self.reduced.map(|reduced| {
+            if reduced {
+                Motion::Reduced
+            } else {
+                Motion::Full
+            }
+        })
+    }
+}
+
+/// The desktop host: hands each frame to the app, with the system's reduced-motion setting.
 struct Desktop {
     app: App,
     self_test: Option<SelfTest>,
+    clock: Arc<SystemClock>,
+    motion: FollowedMotion<ReadMotion>,
 }
+
+/// Reads the system's reduced-motion setting: `platform-native`'s reader in the app.
+type ReadMotion = Box<dyn FnMut() -> Option<bool>>;
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -360,12 +422,12 @@ impl eframe::App for Desktop {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // The toolkit reports neither reduced motion nor the pointer kind on desktop; see the
-        // crate documentation. The motion setting is unknown, and Settings says so.
+        // The pointer kind is not reported on desktop; see the crate documentation.
+        let motion = self.motion.at(self.clock.monotonic());
         self.app.frame(
             ui,
             System {
-                motion: None,
+                motion,
                 ..System::default()
             },
         );
@@ -386,9 +448,16 @@ mod resources;
 )]
 mod tests {
     use super::resources::{Product, read16, read32, resources};
-    use super::{Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, self_test_code};
+    use super::{
+        FollowedMotion, MOTION_READ_INTERVAL, Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE,
+        exit, self_test_code,
+    };
+    use firecraft_model::MonotonicTime;
     use firecraft_testkit::covers;
+    use firecraft_ui::appearance::Motion;
+    use std::cell::Cell;
     use std::ffi::OsString;
+    use std::time::Duration;
 
     fn mode(args: &[&str]) -> Result<Mode, Usage> {
         Mode::from_args(args.iter().map(OsString::from))
@@ -411,6 +480,39 @@ mod tests {
             "ERROR the command line is not valid reason=more_than_one_argument \
              usage=firecraft [--self-test]"
         );
+    }
+
+    #[test]
+    fn the_reduced_motion_setting_is_read_at_start_and_again_after_two_seconds_of_frames() {
+        covers!("UX-125", "ARC-043");
+        let system = Cell::new(Some(true));
+        let reads = Cell::new(0_u32);
+        let read = || {
+            reads.set(reads.get() + 1);
+            system.get()
+        };
+        let at = |millis: u64| {
+            MonotonicTime::from_nanos(0).saturating_add(Duration::from_millis(millis))
+        };
+        let mut motion = FollowedMotion::new(read, at(0));
+        assert_eq!(reads.get(), 1, "read at start");
+        assert_eq!(motion.at(at(0)), Some(Motion::Reduced));
+
+        // A change is not read before two seconds have passed, however many frames are drawn.
+        system.set(Some(false));
+        for millis in [16, 500, 1_999] {
+            assert_eq!(motion.at(at(millis)), Some(Motion::Reduced), "{millis}");
+        }
+        assert_eq!(reads.get(), 1);
+        let interval = u64::try_from(MOTION_READ_INTERVAL.as_millis()).unwrap();
+        assert_eq!(interval, 2_000);
+        assert_eq!(motion.at(at(2_000)), Some(Motion::Full), "read again");
+        assert_eq!(reads.get(), 2);
+        // The next reading waits two seconds from this one, and an unreadable setting is unknown.
+        system.set(None);
+        assert_eq!(motion.at(at(3_999)), Some(Motion::Full));
+        assert_eq!(motion.at(at(4_000)), None);
+        assert_eq!(reads.get(), 3);
     }
 
     #[test]

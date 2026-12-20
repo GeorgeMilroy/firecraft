@@ -582,7 +582,7 @@ proptest! {
     fn a_chain_of_redirects_goes_exactly_as_sec_023_says(
         (method, from, headers, body, hops) in chain(),
     ) {
-        covers!(P: "ARC-004");
+        covers!(P: "ARC-004", "SEC-023");
         let policy = EgressPolicy::fixed();
         let mut request = first_request(method, from, headers, body);
         let origin = request.url().origin();

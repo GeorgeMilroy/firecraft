@@ -140,13 +140,29 @@ pub fn dialog<R>(
     body: impl FnOnce(&mut Ui),
     actions: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
+    // The first focus goes to the first control, as egui gives it on Tab.
+    decision(ctx, id, title, overlay, body, |ui, _| actions(ui))
+}
+
+/// Shows a modal dialog as [`dialog`] does, for a decision whose safe choice takes the focus:
+/// `actions` is told, with `true`, on the first frame of each opening, so that it can give
+/// that choice the focus (UX-162).
+pub fn decision<R>(
+    ctx: &Context,
+    id: Id,
+    title: &str,
+    overlay: &mut Overlay,
+    body: impl FnOnce(&mut Ui),
+    actions: impl FnOnce(&mut Ui, bool) -> R,
+) -> Option<R> {
     let shown = appearance(ctx, id, overlay.is_open());
     if !overlay.is_open() {
         return None;
     }
-    // The first focus goes to the first control, as egui gives it on Tab; a confirmation
-    // overrides this with its safe choice.
-    let _ = overlay.take_initial_focus();
+    // Opened by a pointer, the focus is given once the button is released: egui takes the
+    // focus from every widget when the pointer goes down or up away from it.
+    let pointer_busy = ctx.input(|input| input.pointer.any_down() || input.pointer.any_released());
+    let first = !pointer_busy && overlay.take_initial_focus();
     let palette = *Palette::of(ctx.global_style().visuals.dark_mode);
     let viewport = ctx.content_rect();
     let sheet = viewport.width() < breakpoint::MEDIUM;
@@ -177,7 +193,7 @@ pub fn dialog<R>(
             if sheet {
                 ui.set_min_height(max_height);
             }
-            dialog_frame(ui, title, body, actions)
+            dialog_frame(ui, title, body, |ui| actions(ui, first))
         });
     if response.should_close() {
         overlay.close(ctx);

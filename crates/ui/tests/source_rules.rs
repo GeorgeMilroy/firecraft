@@ -9,8 +9,11 @@
 //!   `#[cfg(...)]`;
 //! - items marked `#[cfg(test)]` or `#[test]`;
 //! - the arguments of the macros in [`SKIPPED_MACROS`]: `tr!` (the translation call itself),
-//!   `ident!` (identifiers never shown), `data!` (sample data shown as data), `include_bytes!`
-//!   and `include_str!` (file paths), and the bodies of `macro_rules!` definitions.
+//!   `key!` (a translation key, translated where it is shown), `ident!` (identifiers never
+//!   shown), `wire!` (names of the engine's and the ports' interface, such as an error code or
+//!   the name of a fact, which the interface compares and never shows), `data!` (sample data
+//!   shown as data), `include_bytes!` and `include_str!` (file paths), and the bodies of
+//!   `macro_rules!` definitions.
 //!
 //! The two exempt macros are held to their purpose. `ident!` accepts lower-case kebab-case only
 //! (the compiler checks that), and its value is not text: only [`IDENT_TEXT_FILES`] may turn one
@@ -54,7 +57,15 @@ use firecraft_i18n::checker::{find_calls, syn};
 use firecraft_testkit::covers;
 
 /// Macros whose arguments are not scanned.
-const SKIPPED_MACROS: [&str; 5] = ["tr", "ident", "data", "include_bytes", "include_str"];
+const SKIPPED_MACROS: [&str; 7] = [
+    "tr",
+    "key",
+    "ident",
+    "wire",
+    "data",
+    "include_bytes",
+    "include_str",
+];
 
 /// The files that may turn an `ident!` into a `&str`: font family names (`fonts.rs`), debug
 /// names (`focus.rs`), token names (`tokens/`) and snapshot file names (`gallery/`). Nothing in

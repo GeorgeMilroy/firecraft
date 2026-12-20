@@ -268,10 +268,16 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                     let _ = open.await;
                 }));
             }
+            // The picker shows its filters under the interface's words for them.
+            let labels: firecraft_platform_native::FilterLabels = Arc::new(ui_app::filter_label);
             let mut app = App::new(Host {
                 platform: PLATFORM,
                 capabilities: capabilities(),
                 engine,
+                spawner: Arc::new(spawner.clone()),
+                files: Some(Arc::new(firecraft_platform_native::NativeFilePicker::new(
+                    labels,
+                ))),
             });
             app.start(&cc.egui_ctx);
             Ok(Box::new(Desktop {

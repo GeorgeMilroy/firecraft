@@ -55,6 +55,27 @@ fn settings_is_one_screen_with_the_six_sections_and_a_default_and_reset_for_each
         ("Density", "Default: Comfortable", "Reset density"),
         ("Interface scale", "Default: 100%", "Reset interface scale"),
         ("Motion", "Default: Follow the system", "Reset motion"),
+        (
+            "Time zone",
+            "Default: Your system's time zone",
+            "Reset time zone",
+        ),
+        ("Clock", "Default: As your system shows it", "Reset clock"),
+        (
+            "Find emulators at start",
+            "Default: On",
+            "Reset finding emulators at start",
+        ),
+        (
+            "Emulator Hub port",
+            "Default: 4400",
+            "Reset Emulator Hub port",
+        ),
+        (
+            "Emulator UI port",
+            "Default: 4000",
+            "Reset Emulator UI port",
+        ),
     ] {
         assert!(shows(&harness, setting), "no {setting}");
         assert!(shows(&harness, default), "{setting}: no default");
@@ -63,7 +84,7 @@ fn settings_is_one_screen_with_the_six_sections_and_a_default_and_reset_for_each
     // A section without settings says so, with no control in it.
     assert!(shows(
         &harness,
-        "There are no behavior settings in this version yet."
+        "There are no safety settings in this version yet."
     ));
 }
 
@@ -733,18 +754,15 @@ fn the_start_screen_is_an_empty_state_that_leads_to_adding_a_connection() {
 #[test]
 fn settings_say_why_they_last_only_for_the_session() {
     covers!(UI: "ARC-022", "PRD-003");
-    let notice = "Keeping your settings after FireCraft closes is not available: this version of \
-                  FireCraft does not have it yet.";
+    // A program without a store says so once, with the reason.
+    let notice = "Changes to settings last until FireCraft closes, because this copy of FireCraft \
+                  keeps no saved data.";
     let harness = settings(&Rig::new(), 1280.0);
     assert!(has(&harness, Role::Status, notice));
-    // Where the store works, nothing is said.
-    let mut rig = Rig::new();
-    rig.capabilities = rig
-        .capabilities
-        .clone()
-        .with(PortKind::KvStore, None, Support::Supported);
-    let harness = settings(&rig, 1280.0);
-    assert!(!shows(&harness, notice));
+    assert!(shows(
+        &harness,
+        "This copy of FireCraft keeps nothing on this device: your settings last until it closes."
+    ));
 }
 
 #[test]

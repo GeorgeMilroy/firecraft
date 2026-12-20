@@ -8,15 +8,25 @@
     reason = "test helpers: each test file uses some of them, and a failed unwrap is the report"
 )]
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, Registry, commands};
+use firecraft_engine::{
+    About, BuildInfo, CredentialHome, Engine, Fencing, Notify, Ports, Registry, StorePorts,
+    StoreSource, commands,
+};
+use firecraft_model::Error;
 use firecraft_ports::capability::reasons;
-use firecraft_ports::fakes::{FakeClock, FakeLogSink, FakeSpawner};
-use firecraft_ports::{CapabilityReport, Logger, PlatformKind, PortKind, Spawner, Support};
+use firecraft_ports::fakes::{
+    FakeClock, FakeFilePicker, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink,
+    FakeRandom, FakeSpawner,
+};
+use firecraft_ports::{
+    BoxFuture, CapabilityReport, FilePicker, InstanceGuard, InstanceLock as _, KeyProtector,
+    KvStore, Logger, PlatformKind, PortKind, Spawner, Support,
+};
 use firecraft_testkit::ui::Mount;
 use firecraft_ui::app::{App, Host, Libraries, Preferences, System};
 use firecraft_ui::appearance::{Motion, ThemeChoice};
@@ -28,6 +38,111 @@ pub const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// The shell mounted with its app and the system's preferences.
 pub type Shell = Harness<'static, (App, System)>;
+
+/// The saved data of a device, as the store's fake adapters hold it: what an app built over
+/// it opens, and what a second app built over it finds again, as after a restart.
+#[derive(Clone)]
+pub struct Saved {
+    pub kv: FakeKvStore,
+    pub keys: FakeKeyProtector,
+    pub lock: FakeInstanceLock,
+    /// The error the next opening of the key-value store fails with, once.
+    pub open_fails: Arc<Mutex<Option<Error>>>,
+    /// While held, opening the key-value store waits, as a slow disk or keychain prompt does.
+    pub gate: Gate,
+}
+
+/// A wait that a test ends: futures that pass it stay pending while it is held.
+#[derive(Clone, Default)]
+pub struct Gate(Arc<Mutex<(bool, Vec<std::task::Waker>)>>);
+
+impl Gate {
+    /// Holds every future that reaches the gate from now on.
+    pub fn hold(&self) {
+        self.0.lock().unwrap().0 = true;
+    }
+
+    /// Lets every waiting future go on.
+    pub fn release(&self) {
+        let wakers = {
+            let mut state = self.0.lock().unwrap();
+            state.0 = false;
+            std::mem::take(&mut state.1)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+
+    /// Waits until the gate is not held.
+    pub fn pass(&self) -> impl Future<Output = ()> + Send + 'static {
+        let gate = self.clone();
+        std::future::poll_fn(move |context| {
+            let mut state = gate.0.lock().unwrap();
+            if state.0 {
+                state.1.push(context.waker().clone());
+                std::task::Poll::Pending
+            } else {
+                std::task::Poll::Ready(())
+            }
+        })
+    }
+}
+
+impl Saved {
+    /// A device where nothing is saved yet.
+    pub fn new() -> Self {
+        Self {
+            kv: FakeKvStore::new(),
+            keys: FakeKeyProtector::new().deriving(),
+            lock: FakeInstanceLock::new(),
+            open_fails: Arc::new(Mutex::new(None)),
+            gate: Gate::default(),
+        }
+    }
+
+    /// The same saved data, as another process finds it: the lock is its own, since the
+    /// process that held it has ended.
+    pub fn after_restart(&self) -> Self {
+        Self {
+            lock: FakeInstanceLock::new(),
+            ..self.clone()
+        }
+    }
+
+    /// The store's ports over this saved data, as a host gives them to the engine.
+    pub fn ports(&self) -> StorePorts {
+        StorePorts {
+            source: Arc::new(self.clone()),
+            random: Arc::new(FakeRandom::with_seed(11)),
+            fencing: Fencing::Exclusive,
+            credentials: CredentialHome::Vault,
+        }
+    }
+}
+
+impl StoreSource for Saved {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.lock.try_acquire()
+    }
+
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        let failure = self.open_fails.lock().unwrap().take();
+        let kv: Arc<dyn KvStore> = Arc::new(self.kv.clone());
+        let gate = self.gate.pass();
+        Box::pin(async move {
+            gate.await;
+            match failure {
+                Some(error) => Err(error),
+                None => Ok(kv),
+            }
+        })
+    }
+
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        Ok(Arc::new(self.keys.clone()))
+    }
+}
 
 /// How the app under test is built.
 pub struct Rig {
@@ -41,6 +156,11 @@ pub struct Rig {
     pub system: System,
     /// The list of Rust libraries About shows; without one, the list embedded in this build.
     pub libraries: Option<Libraries>,
+    /// The saved data the engine opens; without it, the program has no store and the settings
+    /// last for the session.
+    pub saved: Option<Saved>,
+    /// The file picker; without it, the platform has none.
+    pub files: Option<FakeFilePicker>,
     context: Arc<OnceLock<egui::Context>>,
 }
 
@@ -59,7 +179,18 @@ impl Rig {
                 ..System::default()
             },
             libraries: None,
+            saved: None,
+            files: None,
             context: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// A desktop app whose engine opens `saved`, with a file picker.
+    pub fn with_saved(saved: &Saved) -> Self {
+        Self {
+            saved: Some(saved.clone()),
+            files: Some(FakeFilePicker::new()),
+            ..Self::new()
         }
     }
 
@@ -100,12 +231,21 @@ impl Rig {
                 ctx.request_repaint();
             }
         });
+        let store = self.saved.as_ref().map(Saved::ports);
+        let files = self
+            .files
+            .clone()
+            .map(|picker| Arc::new(picker) as Arc<dyn FilePicker>);
         let mut app = App::new(Host {
             platform: self.platform,
             capabilities: self.capabilities.clone(),
-            engine: Engine::new(registry, ports, Some(notify)),
+            engine: Engine::with_store(registry, ports.clone(), store, Some(notify)),
+            spawner: ports.spawner,
+            files,
         });
-        app.set_preferences(self.preferences);
+        if self.saved.is_none() {
+            app.set_preferences(self.preferences);
+        }
         if let Some(libraries) = &self.libraries {
             app = app.with_libraries(libraries.clone());
         }
@@ -202,6 +342,14 @@ pub fn desktop_like() -> CapabilityReport {
         report = report.with(port, None, support);
     }
     report
+}
+
+/// Runs the engine's tasks and the frames they ask for until neither has more to do.
+pub fn settle(rig: &Rig, harness: &mut Shell) {
+    for _ in 0..8 {
+        rig.spawner.run_until_stalled();
+        harness.run_ok();
+    }
 }
 
 /// Whether a node with `role` and `label` is in the tree.

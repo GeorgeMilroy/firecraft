@@ -587,7 +587,7 @@ fn the_keyboard_reaches_every_control_in_reading_order_with_its_ring_on_screen()
         for screen in ["Home", "Settings"] {
             // Tall enough that nothing scrolls, so the positions read after the walk are
             // those the focus met.
-            let mut harness = Rig::new().mount_at(width, 3000.0);
+            let mut harness = Rig::new().mount_at(width, 5000.0);
             click(&mut harness, screen);
             harness.remove_cursor();
             harness.run_ok();

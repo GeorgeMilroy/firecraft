@@ -4,17 +4,22 @@
 //! Only settings that work appear. A section with none yet says so; there are no placeholder
 //! controls. The search matches, whatever the case, a setting's name, description, default and
 //! the names of its choices, and a section's title, which shows the whole section.
+//!
+//! The settings are kept through the engine ([`super::kept`]). While the local store is not
+//! open for writing, they last for the session, and the screen says so once, with the reason; a
+//! change the engine refused goes back to what is saved, and its row says why.
 
 use egui::{Align, Ui};
+use firecraft_engine::settings::{ClockFormat, TimeZone};
 use firecraft_i18n::tr;
-use firecraft_ports::PortKind;
+use firecraft_ports::PlatformKind;
 
 use super::preferences::{MotionChoice, Preferences};
 use super::screens::Screens;
-use super::{about, capability, view};
+use super::{about, data, stored, view};
 use crate::appearance::{Appearance, Density, ThemeChoice};
 use crate::components::chip::Status;
-use crate::components::choice::segmented;
+use crate::components::choice::{segmented, switch};
 use crate::components::feedback;
 use crate::components::layout::card;
 use crate::components::{Button, IconButton, TextField};
@@ -70,36 +75,69 @@ impl Section {
     fn summary(self) -> String {
         match self {
             Self::Appearance => String::new(),
-            Self::Behavior => tr!("There are no behavior settings in this version yet."),
+            Self::Behavior => String::new(),
             Self::Safety => tr!("There are no safety settings in this version yet."),
             Self::Privacy => tr!(
                 "There are no privacy settings in this version yet. FireCraft sends nothing \
                  anywhere by itself."
             ),
-            Self::Data => tr!("There are no data settings in this version yet."),
+            Self::Data => tr!(
+                "What FireCraft saved on this device, how to clear it, erase all of it, and \
+                 export or import your settings."
+            ),
             Self::About => tr!("Version, build, licenses and the trademark notice."),
         }
     }
 
     const fn settings(self) -> &'static [Setting] {
         match self {
-            Self::Appearance => &Setting::ALL,
-            Self::Behavior | Self::Safety | Self::Privacy | Self::Data | Self::About => &[],
+            Self::Appearance => &APPEARANCE,
+            Self::Behavior => &BEHAVIOR,
+            Self::Safety | Self::Privacy | Self::Data | Self::About => &[],
         }
     }
 }
 
-/// The settings that work in M0.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The settings of Appearance: how the interface looks, and how dates and times are shown
+/// (UX-212, ARC-072).
+const APPEARANCE: [Setting; 6] = [
+    Setting::Theme,
+    Setting::Density,
+    Setting::Scale,
+    Setting::Motion,
+    Setting::TimeZone,
+    Setting::Clock,
+];
+
+/// The settings of Behavior: emulator discovery (CON-117, CON-118).
+const BEHAVIOR: [Setting; 3] = [Setting::FindEmulators, Setting::HubPort, Setting::UiPort];
+
+/// The settings the interface shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Setting {
     Theme,
     Density,
     Scale,
     Motion,
+    TimeZone,
+    Clock,
+    FindEmulators,
+    HubPort,
+    UiPort,
 }
 
 impl Setting {
-    pub const ALL: [Self; 4] = [Self::Theme, Self::Density, Self::Scale, Self::Motion];
+    pub const ALL: [Self; 9] = [
+        Self::Theme,
+        Self::Density,
+        Self::Scale,
+        Self::Motion,
+        Self::TimeZone,
+        Self::Clock,
+        Self::FindEmulators,
+        Self::HubPort,
+        Self::UiPort,
+    ];
 
     #[must_use]
     pub fn label(self) -> String {
@@ -108,7 +146,18 @@ impl Setting {
             Self::Density => tr!("Density"),
             Self::Scale => tr!("Interface scale"),
             Self::Motion => tr!("Motion"),
+            Self::TimeZone => tr!("Time zone"),
+            Self::Clock => tr!("Clock"),
+            Self::FindEmulators => tr!("Find emulators at start"),
+            Self::HubPort => tr!("Emulator Hub port"),
+            Self::UiPort => tr!("Emulator UI port"),
         }
+    }
+
+    /// Whether the setting exists on `platform`: the web app never looks for emulators at
+    /// start (CON-117).
+    const fn applies(self, platform: PlatformKind) -> bool {
+        !matches!((self, platform), (Self::FindEmulators, PlatformKind::Web))
     }
 
     fn description(self) -> String {
@@ -123,6 +172,18 @@ impl Setting {
                 "Whether transitions play. Your system can ask for less motion; a choice here \
                  wins over it."
             ),
+            Self::TimeZone => tr!("The time zone FireCraft shows dates and times in."),
+            Self::Clock => tr!("Whether times are shown with a 12-hour or a 24-hour clock."),
+            Self::FindEmulators => tr!(
+                "When FireCraft starts, look for emulators running on this computer and list \
+                 them. Nothing is added by itself, and nothing but this computer is asked."
+            ),
+            Self::HubPort => {
+                tr!("The port of the Emulator Hub that FireCraft asks when it looks for emulators.")
+            }
+            Self::UiPort => {
+                tr!("The port of the Emulator UI that FireCraft asks when it looks for emulators.")
+            }
         }
     }
 
@@ -132,16 +193,26 @@ impl Setting {
             Self::Density => tr!("Reset density"),
             Self::Scale => tr!("Reset interface scale"),
             Self::Motion => tr!("Reset motion"),
+            Self::TimeZone => tr!("Reset time zone"),
+            Self::Clock => tr!("Reset clock"),
+            Self::FindEmulators => tr!("Reset finding emulators at start"),
+            Self::HubPort => tr!("Reset Emulator Hub port"),
+            Self::UiPort => tr!("Reset Emulator UI port"),
         }
     }
 
     /// The setting's value in `preferences`, in words.
-    fn value_text(self, preferences: &Preferences) -> String {
+    pub(crate) fn value_text(self, preferences: &Preferences) -> String {
         match self {
             Self::Theme => theme_name(preferences.theme),
             Self::Density => density_name(preferences.density),
             Self::Scale => percent(preferences.scale),
             Self::Motion => motion_name(preferences.motion),
+            Self::TimeZone => time_zone_name(preferences.time_zone),
+            Self::Clock => clock_name(preferences.clock),
+            Self::FindEmulators => on_off(preferences.find_emulators_at_start),
+            Self::HubPort => preferences.emulator_hub_port.to_string(),
+            Self::UiPort => preferences.emulator_ui_port.to_string(),
         }
     }
 
@@ -155,6 +226,13 @@ impl Setting {
                     < tokens::scale::STEP * shape_half()
             }
             Self::Motion => preferences.motion == default.motion,
+            Self::TimeZone => preferences.time_zone == default.time_zone,
+            Self::Clock => preferences.clock == default.clock,
+            Self::FindEmulators => {
+                preferences.find_emulators_at_start == default.find_emulators_at_start
+            }
+            Self::HubPort => preferences.emulator_hub_port == default.emulator_hub_port,
+            Self::UiPort => preferences.emulator_ui_port == default.emulator_ui_port,
         }
     }
 
@@ -165,6 +243,13 @@ impl Setting {
             Self::Density => preferences.density = default.density,
             Self::Scale => preferences.scale = default.scale,
             Self::Motion => preferences.motion = default.motion,
+            Self::TimeZone => preferences.time_zone = default.time_zone,
+            Self::Clock => preferences.clock = default.clock,
+            Self::FindEmulators => {
+                preferences.find_emulators_at_start = default.find_emulators_at_start;
+            }
+            Self::HubPort => preferences.emulator_hub_port = default.emulator_hub_port,
+            Self::UiPort => preferences.emulator_ui_port = default.emulator_ui_port,
         }
     }
 
@@ -174,6 +259,10 @@ impl Setting {
             Self::Theme => THEMES.map(theme_name).to_vec(),
             Self::Density => DENSITIES.map(density_name).to_vec(),
             Self::Motion => MOTIONS.map(motion_name).to_vec(),
+            Self::TimeZone => TIME_ZONES.map(time_zone_name).to_vec(),
+            Self::Clock => CLOCKS.map(clock_name).to_vec(),
+            Self::FindEmulators => vec![on_off(true), on_off(false)],
+            Self::HubPort | Self::UiPort => Vec::new(),
             Self::Scale => vec![
                 tr!("Smaller interface"),
                 tr!("Larger interface"),
@@ -203,6 +292,12 @@ const MOTIONS: [MotionChoice; 3] = [
     MotionChoice::System,
     MotionChoice::Full,
     MotionChoice::Reduced,
+];
+const TIME_ZONES: [TimeZone; 2] = [TimeZone::System, TimeZone::Utc];
+const CLOCKS: [ClockFormat; 3] = [
+    ClockFormat::System,
+    ClockFormat::TwelveHour,
+    ClockFormat::TwentyFourHour,
 ];
 
 const fn shape_half() -> f32 {
@@ -249,18 +344,41 @@ fn motion_name(motion: MotionChoice) -> String {
     }
 }
 
-/// What the search shows of a section: all of it, some settings, or nothing.
-fn visible(section: Section, query: &str) -> Option<Vec<Setting>> {
-    let settings = section.settings();
-    if query.is_empty()
-        || section.title().to_lowercase().contains(query)
-        || section.summary().to_lowercase().contains(query)
-    {
-        return Some(settings.to_vec());
+fn time_zone_name(time_zone: TimeZone) -> String {
+    match time_zone {
+        TimeZone::System => tr!("Your system's time zone"),
+        TimeZone::Utc => tr!("UTC"),
     }
-    let found = settings
+}
+
+fn clock_name(clock: ClockFormat) -> String {
+    match clock {
+        ClockFormat::System => tr!(context: "clock", "As your system shows it"),
+        ClockFormat::TwelveHour => tr!("12-hour"),
+        ClockFormat::TwentyFourHour => tr!("24-hour"),
+    }
+}
+
+fn on_off(on: bool) -> String {
+    if on { tr!("On") } else { tr!("Off") }
+}
+
+/// What the search shows of a section: all of it, some settings, or nothing.
+fn visible(section: Section, query: &str, platform: PlatformKind) -> Option<Vec<Setting>> {
+    let settings = section
+        .settings()
         .iter()
         .copied()
+        .filter(|setting| setting.applies(platform))
+        .collect::<Vec<_>>();
+    if query.is_empty()
+        || section.title().to_lowercase().contains(query)
+        || (!section.summary().is_empty() && section.summary().to_lowercase().contains(query))
+    {
+        return Some(settings);
+    }
+    let found = settings
+        .into_iter()
         .filter(|setting| setting.matches(query))
         .collect::<Vec<_>>();
     (!found.is_empty()).then_some(found)
@@ -281,20 +399,18 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
     ui.add_space(space::S);
     let _ = TextField::search(tr!("Search settings"), &mut screens.search).show(ui);
     ui.add_space(space::S);
-    // M0 has no store yet: say that the settings last for this session, and why.
-    if capability::notice(
-        ui,
-        &screens.capabilities,
-        PortKind::KvStore,
-        None,
-        &tr!("Keeping your settings after FireCraft closes"),
-    ) {
+    // While the store is not open for writing, the settings last for this session: say so
+    // once, and why.
+    if !screens.store.keeps()
+        && let Some(sentence) = stored::session_sentence(screens.store.state(), screens.platform)
+    {
+        feedback::banner(ui, Status::Info, &sentence, None);
         ui.add_space(space::S);
     }
     let query = screens.search.trim().to_lowercase();
     let mut shown = 0_usize;
     for section in Section::ALL {
-        let Some(settings) = visible(section, &query) else {
+        let Some(settings) = visible(section, &query, screens.platform) else {
             continue;
         };
         shown = shown.saturating_add(1);
@@ -304,6 +420,8 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
                 ui.set_width(ui.available_width());
                 if section == Section::About {
                     about::show(ui, screens);
+                } else if section == Section::Data {
+                    data::show(ui, screens);
                 } else if settings.is_empty() {
                     ui.label(
                         Type::Body
@@ -344,6 +462,21 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
 fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let mut preferences = screens.preferences;
+    // The row's own id, so that two rows with the same control never share one.
+    ui.push_id(setting, |ui| {
+        row_contents(ui, screens, setting, &mut preferences, &palette)
+    });
+    screens.set_preferences(preferences);
+}
+
+fn row_contents(
+    ui: &mut Ui,
+    screens: &mut Screens,
+    setting: Setting,
+    preferences: &mut Preferences,
+    palette: &Palette,
+) {
+    let palette = *palette;
     ui.label(
         Type::Body
             .wrapped(setting.label())
@@ -406,7 +539,57 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
                 preferences.motion = *choice;
             }
         }
-        Setting::Scale => scale_control(ui, &mut preferences),
+        Setting::TimeZone => {
+            let choices = TIME_ZONES;
+            let names = choices.map(time_zone_name).to_vec();
+            let mut index = choices
+                .iter()
+                .position(|choice| *choice == preferences.time_zone)
+                .unwrap_or_default();
+            let _ = segmented(ui, &setting.label(), &mut index, &names, None);
+            if let Some(choice) = choices.get(index) {
+                preferences.time_zone = *choice;
+            }
+        }
+        Setting::Clock => {
+            let choices = CLOCKS;
+            let names = choices.map(clock_name).to_vec();
+            let mut index = choices
+                .iter()
+                .position(|choice| *choice == preferences.clock)
+                .unwrap_or_default();
+            let _ = segmented(ui, &setting.label(), &mut index, &names, None);
+            if let Some(choice) = choices.get(index) {
+                preferences.clock = *choice;
+            }
+        }
+        Setting::FindEmulators => {
+            let _ = switch(
+                ui,
+                &mut preferences.find_emulators_at_start,
+                &setting.label(),
+                None,
+            );
+        }
+        Setting::HubPort => {
+            port_control(ui, screens, setting, &mut preferences.emulator_hub_port);
+        }
+        Setting::UiPort => {
+            port_control(ui, screens, setting, &mut preferences.emulator_ui_port);
+        }
+        Setting::Scale => scale_control(ui, preferences),
+    }
+    if let Some(error) = screens.store.refusal(setting) {
+        // The engine refused the change: the row shows what is saved, and says why.
+        feedback::banner(
+            ui,
+            Status::Warning,
+            &tr!(
+                "Your change was not saved: {reason} The saved value is shown again.",
+                reason = stored::refusal_reason(error, screens.store.state())
+            ),
+            None,
+        );
     }
     ui.horizontal_wrapped(|ui| {
         ui.label(
@@ -418,14 +601,48 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
                 .color(DESCRIPTION.color(&palette)),
         );
         let mut reset = Button::quiet(setting.reset_label());
-        if setting.is_default(&preferences) {
+        if setting.is_default(preferences) {
             reset = reset.disabled(tr!("It is already the default"));
         }
         if reset.show(ui).clicked() {
-            setting.reset(&mut preferences);
+            setting.reset(preferences);
+            screens.drafts.retain(|(draft, _)| *draft != setting);
         }
     });
-    screens.set_preferences(preferences);
+}
+
+/// A port: a number field, applied when the field is left or Enter is pressed, and only when
+/// it holds a port discovery can use. What the user typed stays in the field, with what is
+/// wrong with it, until it is one.
+fn port_control(ui: &mut Ui, screens: &mut Screens, setting: Setting, port: &mut u16) {
+    let draft = screens
+        .drafts
+        .iter()
+        .find(|(draft, _)| *draft == setting)
+        .map(|(_, text)| text.clone());
+    let mut text = draft.clone().unwrap_or_else(|| port.to_string());
+    let error = draft
+        .as_ref()
+        .filter(|text| parse_port(text).is_none())
+        .map(|_| tr!("Enter a port from 1 to 65535."));
+    let response = TextField::number(setting.label(), &mut text)
+        .error(error)
+        .show(ui);
+    if response.changed() {
+        screens.drafts.retain(|(draft, _)| *draft != setting);
+        screens.drafts.push((setting, text.clone()));
+    }
+    if response.lost_focus()
+        && let Some(value) = parse_port(&text)
+    {
+        *port = value;
+        screens.drafts.retain(|(draft, _)| *draft != setting);
+    }
+}
+
+/// A port discovery can use: from 1 to 65535.
+fn parse_port(text: &str) -> Option<u16> {
+    text.trim().parse::<u16>().ok().filter(|port| *port != 0)
 }
 
 /// The interface scale: smaller and larger by one step, with the current scale between.

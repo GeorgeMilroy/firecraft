@@ -4,9 +4,16 @@
 //! combined with it each frame, and the user's choice wins: a motion setting other than
 //! "follow the system" is used whatever the system says.
 //!
-//! In M0 the settings last for the session: [`SessionStore`] keeps them in memory. The local
-//! store of M1 implements [`PreferenceStore`] and takes its place, without a change to the
-//! screens, which only ever read and write through the store.
+//! The screens only ever read and write through a [`PreferenceStore`]. The app's is the engine
+//! ([`super::kept::EngineStore`]): the settings are read with `settings.get` and written with
+//! `settings.set`, and while the local store is not open they last for the session, as
+//! [`SessionStore`] keeps them.
+//!
+//! [`Preferences::to_settings`] and [`Preferences::from_settings`] turn the settings into the
+//! engine's typed record and back, so that the interface names no setting key itself: each key
+//! is the engine's.
+
+use firecraft_engine::settings::{self, ClockFormat, Settings, TimeZone};
 
 use crate::appearance::{Appearance, Density, Motion, ThemeChoice};
 use crate::tokens;
@@ -39,7 +46,7 @@ impl MotionChoice {
     }
 }
 
-/// Every setting that works in M0, as the user chose it.
+/// Every setting the interface shows, as the user chose it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: ThemeChoice,
@@ -48,15 +55,31 @@ pub struct Preferences {
     /// in range when it is applied.
     pub scale: f32,
     pub motion: MotionChoice,
+    /// The time zone dates and times are shown in (ARC-072, UX-212).
+    pub time_zone: TimeZone,
+    /// The clock dates and times are shown with (ARC-072, UX-212).
+    pub clock: ClockFormat,
+    /// Whether emulator discovery runs once at start, on desktop (CON-117).
+    pub find_emulators_at_start: bool,
+    /// The Emulator Hub port discovery asks (CON-118).
+    pub emulator_hub_port: u16,
+    /// The Emulator UI port discovery asks (CON-118).
+    pub emulator_ui_port: u16,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
+        let engine = Settings::default();
         Self {
             theme: ThemeChoice::default(),
             density: Density::default(),
             scale: tokens::scale::DEFAULT,
             motion: MotionChoice::default(),
+            time_zone: engine.time_zone,
+            clock: engine.clock,
+            find_emulators_at_start: engine.find_emulators_at_start,
+            emulator_hub_port: engine.emulator_hub_port,
+            emulator_ui_port: engine.emulator_ui_port,
         }
     }
 }
@@ -72,6 +95,88 @@ impl Preferences {
             pointer: system.pointer,
             motion: self.motion.resolve(system.motion),
         }
+    }
+}
+
+impl Preferences {
+    /// These preferences written over `kept`, the engine's settings, whose settings this build
+    /// does not know stay as they are.
+    #[must_use]
+    pub fn to_settings(&self, kept: &Settings) -> Settings {
+        let mut engine = kept.clone();
+        engine.theme = match self.theme {
+            ThemeChoice::Light => settings::Theme::Light,
+            ThemeChoice::Dark => settings::Theme::Dark,
+            ThemeChoice::System => settings::Theme::System,
+        };
+        engine.density = match self.density {
+            Density::Comfortable => settings::Density::Comfortable,
+            Density::Compact => settings::Density::Compact,
+        };
+        engine.scale_percent = scale_percent(self.scale);
+        engine.motion = match self.motion {
+            MotionChoice::System => settings::Motion::System,
+            MotionChoice::Full => settings::Motion::Full,
+            MotionChoice::Reduced => settings::Motion::Reduced,
+        };
+        engine.time_zone = self.time_zone;
+        engine.clock = self.clock;
+        engine.find_emulators_at_start = self.find_emulators_at_start;
+        engine.emulator_hub_port = self.emulator_hub_port;
+        engine.emulator_ui_port = self.emulator_ui_port;
+        engine
+    }
+
+    /// The preferences the engine's settings hold.
+    #[must_use]
+    pub fn from_settings(engine: &Settings) -> Self {
+        Self {
+            theme: match engine.theme {
+                settings::Theme::Light => ThemeChoice::Light,
+                settings::Theme::Dark => ThemeChoice::Dark,
+                settings::Theme::System => ThemeChoice::System,
+            },
+            density: match engine.density {
+                settings::Density::Comfortable => Density::Comfortable,
+                settings::Density::Compact => Density::Compact,
+            },
+            scale: f32::from(engine.scale_percent) / tokens::PERCENT,
+            motion: match engine.motion {
+                settings::Motion::System => MotionChoice::System,
+                settings::Motion::Full => MotionChoice::Full,
+                settings::Motion::Reduced => MotionChoice::Reduced,
+            },
+            time_zone: engine.time_zone,
+            clock: engine.clock,
+            find_emulators_at_start: engine.find_emulators_at_start,
+            emulator_hub_port: engine.emulator_hub_port,
+            emulator_ui_port: engine.emulator_ui_port,
+        }
+    }
+}
+
+/// The interface scale in whole percent, within the engine's range (UX-068).
+fn scale_percent(scale: f32) -> u16 {
+    let clamped = Appearance {
+        scale,
+        ..Appearance::default()
+    }
+    .clamped_scale();
+    let percent = (clamped * tokens::PERCENT).round();
+    let (low, high) = (
+        *settings::SCALE_PERCENT.start(),
+        *settings::SCALE_PERCENT.end(),
+    );
+    // The clamped scale is within the range, so no value is lost; the comparisons keep the
+    // conversion total.
+    if percent <= f32::from(low) {
+        low
+    } else if percent >= f32::from(high) {
+        high
+    } else {
+        (low..=high)
+            .find(|candidate| f32::from(*candidate) >= percent)
+            .unwrap_or(high)
     }
 }
 

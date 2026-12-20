@@ -975,9 +975,15 @@ fn workspace(ui: &mut Ui, rect: Rect, destination: Destination, screens: &mut Sc
         .id_salt(ident!("workspace-scroll"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            column(ui, |ui| match destination {
-                Destination::Start => screens.start(ui),
-                Destination::Settings => screens.settings(ui),
+            column(ui, |ui| {
+                // The store's state, above the content of every destination (LOC-016).
+                if screens.notices(ui, destination == Destination::Settings) {
+                    screens.data_asked = true;
+                }
+                match destination {
+                    Destination::Start => screens.start(ui),
+                    Destination::Settings => screens.settings(ui),
+                }
             });
         });
 }

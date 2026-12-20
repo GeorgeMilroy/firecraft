@@ -113,7 +113,7 @@ pub fn cancelled(what: &str) -> ErrorReport {
     }
 }
 
-fn category_name(category: Category) -> String {
+pub(crate) fn category_name(category: Category) -> String {
     match category {
         Category::Auth => tr!("Sign-in problem"),
         Category::Permission => tr!("Permission problem"),

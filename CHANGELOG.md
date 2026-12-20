@@ -189,6 +189,14 @@ All notable changes to FireCraft are recorded here. The format follows
   end and then gets its token, instead of failing with "try again later"; cancelling the request
   ends the wait. A Google sign-in's five-minute wait and a revocation's ten seconds are timed the
   same way.
+- Settings are kept between runs. A change shows at once; if it cannot be saved, the setting goes
+  back and its row says why. Settings has a time zone, a clock, the two emulator ports and "Find
+  emulators at start".
+- Settings → Data lists what is saved on this device. You can clear each kind, erase everything
+  (by typing `erase`), and export or import settings; an import shows each change before anything
+  is applied.
+- When the saved data cannot be opened, one notice above the workspace says why and, where it can
+  help, offers Try again; nothing saved is changed.
 - Connections in the engine: add one with a service account key, a pasted access token or
   another project of a credential already held; test it service by service, with what to do about
   each refusal; list, rename, recolour, duplicate, arrange and group connections; replace or

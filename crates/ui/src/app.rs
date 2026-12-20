@@ -29,14 +29,18 @@
 
 pub(crate) mod about;
 pub mod capability;
+pub(crate) mod data;
+pub(crate) mod kept;
 pub mod layout;
 pub mod preferences;
 pub(crate) mod screens;
 pub(crate) mod settings;
 pub(crate) mod shell;
+pub(crate) mod stored;
 pub mod view;
 
 pub use about::{Libraries, Library, build_name, trademark_notice};
+pub use data::{filter_label, google_permissions_page};
 pub use layout::LayoutClass;
 pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
 pub use settings::{Section, Setting};
@@ -47,7 +51,8 @@ use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::{Engine, Event, Invocation};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
-use firecraft_ports::{CapabilityReport, PlatformKind};
+use firecraft_ports::{CapabilityReport, FilePicker, PlatformKind, Spawner};
+use std::sync::Arc;
 
 use crate::appearance::{Appearance, Motion, Pointer};
 use crate::ident;
@@ -81,7 +86,7 @@ pub fn min_window_size(scale: f32) -> Vec2 {
 }
 
 /// What a host knows when it starts the app, and that does not change while it runs.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Host {
     /// Desktop or web: the web build shows the notice of UX-132.
     pub platform: PlatformKind,
@@ -91,6 +96,23 @@ pub struct Host {
     /// The engine, built with the platform's adapters and a notify that asks the frame for a
     /// repaint, so that an engine event is shown at once and nothing repaints while idle.
     pub engine: Engine,
+    /// The engine's spawner: the interface waits on it for what is not a command, such as the
+    /// file picker and opening the store again, never on its own thread (ARC-040).
+    pub spawner: Arc<dyn Spawner>,
+    /// The platform's file picker, or `None` where there is none: exporting and importing
+    /// settings say so then.
+    pub files: Option<Arc<dyn FilePicker>>,
+}
+
+impl std::fmt::Debug for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.platform)
+            .field(&self.capabilities)
+            .field(&self.engine)
+            .field(&self.files.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the platform reports about the user's preferences, passed with every frame because it
@@ -118,6 +140,8 @@ struct Following {
 /// The application: all interface state, driven by a host one frame at a time.
 pub struct App {
     engine: Engine,
+    /// When, in the frame's seconds, the store began opening, while it is.
+    opening_since: Option<f64>,
     /// The appearance last written into the egui context, if any.
     applied: Option<Appearance>,
     /// The physical pixels per layout point (interface scale times the display's scale) for
@@ -129,26 +153,26 @@ pub struct App {
 }
 
 impl App {
-    /// The app, for the platform and engine of `host`, with settings for the session only. It
-    /// asks the engine for `app.info` at once; the answer arrives as an engine event.
+    /// The app, for the platform and engine of `host`. It asks the engine for `app.info` and
+    /// for the settings at once; the answers arrive as engine events, and until the settings
+    /// arrive the defaults are shown. Where the program has no store, the settings last for the
+    /// session.
     #[must_use]
     pub fn new(host: Host) -> Self {
-        Self::with_store(host, Box::new(SessionStore::default()))
-    }
-
-    /// The app, with its settings kept in `store` and read from it now.
-    #[must_use]
-    pub fn with_store(host: Host, store: Box<dyn PreferenceStore>) -> Self {
         let Host {
             platform,
             capabilities,
             engine,
+            spawner,
+            files,
         } = host;
         let following = Following {
             app_info: Some(engine.call::<AppInfo>(AppInfoParams {})),
         };
+        let store = kept::EngineStore::new(engine.clone());
         Self {
-            engine,
+            engine: engine.clone(),
+            opening_since: None,
             applied: None,
             minimum_for: None,
             following,
@@ -158,8 +182,17 @@ impl App {
                 capabilities,
                 system: System::default(),
                 info: Load::Loading,
-                preferences: store.load(),
+                preferences: Preferences::default(),
                 store,
+                engine,
+                spawner,
+                files,
+                data: data::Data::default(),
+                drafts: Vec::new(),
+                erased: false,
+                opening_shown: false,
+                reopening: None,
+                data_asked: false,
                 libraries: Libraries::embedded(),
                 search: String::new(),
                 about_requested: false,
@@ -265,6 +298,7 @@ impl App {
         let before = self.shell.destination;
         self.shell.handle_keys(&ctx);
         self.follow_engine();
+        self.follow_store(&ctx);
         // The shell owns the whole window, whatever margin the host's `Ui` has.
         let window = ctx.content_rect();
         let mut root = ui.new_child(UiBuilder::new().max_rect(window));
@@ -290,6 +324,14 @@ impl App {
                     });
             });
         let _ = ui.advance_cursor_after_rect(ui.max_rect());
+        data::dialogs(&ctx, &mut self.screens);
+        if core::mem::take(&mut self.screens.erased) {
+            // All data was erased: the app is where a first run starts, without a restart.
+            self.shell.go(Destination::Start);
+        }
+        if core::mem::take(&mut self.screens.data_asked) {
+            self.shell.go(Destination::Settings);
+        }
         // Last, once every screen has had its chance to claim the keys (UX-007).
         shell::handle_window_keys(&ctx, self.screens.platform);
         let about_opened = core::mem::take(&mut self.screens.about_opened);
@@ -363,6 +405,28 @@ impl App {
         if changed {
             self.minimum_for = Some(pixels_per_point);
             ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MIN_WINDOW_SIZE));
+        }
+    }
+
+    /// Takes in the store's state and what changed in the engine since the last frame, and
+    /// says in the status bar that the store is opening once it has been for a moment, so that
+    /// a quick opening shows nothing and a slow one moves nothing when it ends.
+    fn follow_store(&mut self, ctx: &egui::Context) {
+        let state = self.engine.store_state();
+        let changes = self.engine.take_changes();
+        self.screens.follow_store(&state, &changes);
+        let now = ctx.input(|input| input.time);
+        if state == firecraft_engine::StoreState::Opening {
+            let since = *self.opening_since.get_or_insert(now);
+            let delay = f64::from(crate::tokens::motion::PANEL.as_secs_f32());
+            let waited = now - since;
+            self.screens.opening_shown = waited >= delay;
+            if !self.screens.opening_shown {
+                ctx.request_repaint_after(core::time::Duration::from_secs_f64(delay - waited));
+            }
+        } else {
+            self.opening_since = None;
+            self.screens.opening_shown = false;
         }
     }
 

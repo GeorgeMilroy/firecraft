@@ -57,6 +57,8 @@ pub fn start() {
                         platform: PLATFORM,
                         capabilities: capabilities(),
                         engine: Engine::new(registry, ports, Some(notify)),
+                        spawner: Arc::new(BrowserSpawner),
+                        files: Some(Arc::new(firecraft_platform_web::WebFilePicker)),
                     });
                     app.start(&cc.egui_ctx);
                     Ok(Box::new(Browser {

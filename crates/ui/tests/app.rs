@@ -68,6 +68,8 @@ impl Rig {
             platform,
             capabilities: CapabilityReport::new(),
             engine: Engine::new(registry, ports, Some(notify)),
+            spawner: Arc::new(self.spawner.clone()),
+            files: None,
         })
     }
 

@@ -133,6 +133,42 @@ macro_rules! data {
 }
 pub(crate) use data;
 
+/// Whether `text` is a name of the engine's or a port's interface: ASCII lower-case letters and
+/// digits, with words joined by single underscores or dots (`store.key.not_found`, `timed_out`).
+pub(crate) const fn is_wire_name(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut previous_joint = true;
+    while let Some(byte) = first(bytes, index) {
+        let joint = byte == b'_' || byte == b'.';
+        let word = byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        if !(word || (joint && !previous_joint)) {
+            return false;
+        }
+        previous_joint = joint;
+        index = index.saturating_add(1);
+    }
+    index > 0 && !previous_joint
+}
+
+/// A name that the interface compares with what the engine or a port gives it, and never shows:
+/// an error code, the name or textual value of an error's fact, a file extension. Only lower-case
+/// snake case joined by dots compiles (`store.key.not_found`), so a phrase meant for people
+/// cannot pass as one; the source scan allows it like `ident!`.
+macro_rules! wire {
+    ($text:literal) => {{
+        const WIRE: &str = {
+            ::core::assert!(
+                $crate::is_wire_name($text),
+                "wire!: a name of the engine's interface is lower-case snake case joined by dots"
+            );
+            $text
+        };
+        WIRE
+    }};
+}
+pub(crate) use wire;
+
 /// Prepares an egui context for FireCraft: embeds the fonts (UX-065) and registers the focus
 /// ring (UX-121). Call it once, before the first frame. The appearance is applied separately,
 /// by [`appearance::Appearance::apply`].

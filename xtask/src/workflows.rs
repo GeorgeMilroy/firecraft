@@ -1057,7 +1057,8 @@ pub const WITH: &[Values] = &[
             (
                 "path",
                 "target/nextest/ci/junit.xml\ntarget/nextest/e2e/junit.xml\n\
-                 target/nextest/web/junit.xml\ntarget/nextest/desktop/junit.xml\ntarget/trace/\n\
+                 target/nextest/web/junit.xml\ntarget/nextest/desktop/junit.xml\n\
+                 target/nextest/keychain/junit.xml\ntarget/trace/\n\
                  crates/ui/tests/snapshots/**/*.new.png\ncrates/ui/tests/snapshots/**/*.diff.png\n",
             ),
             ("if-no-files-found", "warn"),

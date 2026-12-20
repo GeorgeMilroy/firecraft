@@ -1,0 +1,666 @@
+//! The vault's tests that need no keychain: the primitives against the known answers of their
+//! specifications, the byte-exact vector of LOC-065, and every key state of LOC-016 and LOC-062
+//! driven through a fake keychain. The real keychain is touched only by `tests/keychain.rs`.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::string_slice,
+    reason = "test code: small counts, and slices of hexadecimal ASCII"
+)]
+
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use firecraft_model::{Category, Error, ErrorCode};
+use firecraft_ports::fakes::FakeRandom;
+use firecraft_ports::keys::{AUTHENTICATION_FAILED, NO_SUCH_KEY};
+use firecraft_ports::{DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable};
+use firecraft_testkit::covers;
+use zeroize::Zeroizing;
+
+use super::crypto::{DeviceKey, known_answers};
+use super::keychain::{Fault, Keychain, fault_of};
+use super::{DesktopKeyProtector, KEY_ALREADY_EXISTS, KEYCHAIN_UNAVAILABLE};
+
+fn hex(text: &str) -> Vec<u8> {
+    assert!(text.len().is_multiple_of(2), "{text}");
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn wait<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn code(error: &Error) -> ErrorCode {
+    error.code()
+}
+
+fn cause_of(error: &Error) -> String {
+    format!("{:?}", error.fact("cause"))
+}
+
+// The primitives against their specifications' own vectors.
+
+#[test]
+fn hkdf_without_salt_matches_rfc_5869() {
+    // RFC 5869, appendix A.3 (test case 3): SHA-256, zero-length salt and info. A salt that is
+    // not provided is HashLen zero bytes (section 2.2), which is the salt of LOC-019.
+    covers!("LOC-019", "LOC-018");
+    let okm = known_answers::hkdf_without_salt(&[0x0b; 22], b"", 42);
+    assert_eq!(
+        to_hex(&okm),
+        "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8"
+    );
+}
+
+#[test]
+fn hmac_sha256_matches_rfc_4231() {
+    // RFC 4231, section 4.2 (test case 1) and section 4.3 (test case 2), HMAC-SHA-256.
+    covers!("LOC-013", "LOC-018");
+    assert_eq!(
+        to_hex(&known_answers::hmac_sha256(&[0x0b; 20], b"Hi There")),
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+    );
+    assert_eq!(
+        to_hex(&known_answers::hmac_sha256(
+            b"Jefe",
+            b"what do ya want for nothing?"
+        )),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+}
+
+#[test]
+fn aes_256_gcm_matches_the_gcm_specification() {
+    // McGrew and Viega, "The Galois/Counter Mode of Operation (GCM)", the specification
+    // submitted to NIST, appendix B: test cases 13, 14 and 16 (AES-256, 96-bit IV).
+    covers!("LOC-010", "LOC-060", "LOC-018");
+    let zero = [0_u8; 32];
+    assert_eq!(
+        to_hex(&known_answers::seal(&zero, [0; 12], b"", b"")),
+        "530f8afbc74536b9a963b4f1c4cb738b"
+    );
+    assert_eq!(
+        to_hex(&known_answers::seal(&zero, [0; 12], &[0; 16], b"")),
+        "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
+    );
+    let key = hex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
+    let plaintext = hex(
+        "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72\
+         1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39",
+    );
+    let aad = hex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+    let nonce: [u8; 12] = hex("cafebabefacedbaddecaf888").try_into().unwrap();
+    let sealed = known_answers::seal(&key, nonce, &plaintext, &aad);
+    assert_eq!(
+        to_hex(&sealed),
+        "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa\
+         8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662\
+         76fc6ece0f4e1768cddf8853bb2d551b"
+    );
+    let opened = known_answers::open(&key, nonce, &sealed, &aad).unwrap();
+    assert_eq!(opened.expose(), plaintext.as_slice());
+    // A changed byte of the ciphertext, the tag or the associated data fails authentication.
+    for index in [0, sealed.len() - 1] {
+        let mut altered = sealed.clone();
+        altered[index] ^= 1;
+        assert_eq!(
+            code(&known_answers::open(&key, nonce, &altered, &aad).unwrap_err()),
+            AUTHENTICATION_FAILED
+        );
+    }
+    assert_eq!(
+        code(&known_answers::open(&key, nonce, &sealed, b"other").unwrap_err()),
+        AUTHENTICATION_FAILED
+    );
+    assert_eq!(
+        code(&known_answers::open(&key, nonce, &sealed[..15], &aad).unwrap_err()),
+        AUTHENTICATION_FAILED
+    );
+}
+
+// The byte-exact vector of LOC-065, in the store crate, reproduced from the device-bound key.
+
+const VECTOR: &str = include_str!("../../../store/tests/vectors/layout-v1.json");
+
+fn vector_text(vector: &serde_json::Value, path: &str) -> String {
+    vector
+        .pointer(path)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("{path} is text in the vector"))
+        .to_owned()
+}
+
+#[test]
+fn the_adapter_reproduces_every_value_of_the_vector_from_the_device_key() {
+    // Every adapter output of the vector: the three derived keys (HKDF-SHA-256), the keyed hash
+    // (HMAC-SHA-256) and the store key built from it, and the two sealed records (AES-256-GCM)
+    // with their envelopes. The values were checked once by a second route: HKDF and HMAC from
+    // another language's standard library and AES-256-GCM written out from FIPS 197 and SP
+    // 800-38D, outside the repository.
+    covers!(
+        "LOC-065", "LOC-019", "LOC-010", "LOC-013", "LOC-063", "ARC-023"
+    );
+    let vector: serde_json::Value = serde_json::from_str(VECTOR).unwrap();
+    let text = |path: &str| vector_text(&vector, path);
+    let item = Zeroizing::new(hex(&text("/inputs/device_key")));
+    let device = DeviceKey::from_item(item).unwrap();
+    for (info, derived) in [
+        ("/layout/family_key_info", "/adapter/family_key"),
+        ("/layout/index_key_info", "/adapter/index_key"),
+        ("/layout/meta_key_info", "/adapter/meta_key"),
+    ] {
+        assert_eq!(
+            to_hex(&known_answers::derived_key(&device, &text(info))),
+            text(derived),
+            "{derived}"
+        );
+    }
+    // The labels the adapter derives with are the port's (LOC-019).
+    assert_eq!(
+        KeyId::Family {
+            family: KeyFamily::new("connections"),
+            generation: 1
+        }
+        .label(),
+        text("/layout/family_key_info")
+    );
+
+    let family = KeyFamily::new("connections");
+    assert_eq!(text("/inputs/family"), family.name());
+    let natural_key = text("/inputs/natural_key");
+    let hash = device.keyed_hash(family, natural_key.as_bytes()).unwrap();
+    assert_eq!(to_hex(&hash), text("/adapter/index_hash"));
+    assert_eq!(
+        format!(
+            "{}{}",
+            text("/layout/record_store_key_prefix"),
+            to_hex(&hash)
+        ),
+        text("/adapter/record_store_key")
+    );
+
+    let record_nonce: [u8; 12] = hex(&text("/inputs/record_nonce")).try_into().unwrap();
+    let record_ad = hex(&text("/adapter/record_associated_data"));
+    let plaintext = text("/inputs/record_plaintext");
+    let family_key = KeyId::Family {
+        family,
+        generation: 1,
+    };
+    let sealed = device
+        .seal(family_key, record_nonce, plaintext.as_bytes(), &record_ad)
+        .unwrap();
+    assert_eq!(to_hex(&sealed), text("/adapter/record_sealed"));
+    assert_eq!(
+        format!("01{}{}", text("/inputs/record_nonce"), to_hex(&sealed)),
+        text("/adapter/record_bytes")
+    );
+    let opened = device
+        .open(family_key, record_nonce, &sealed, &record_ad)
+        .unwrap();
+    assert_eq!(opened.expose(), plaintext.as_bytes());
+
+    let meta = KeyId::Meta { generation: 1 };
+    let pointer_nonce: [u8; 12] = hex(&text("/inputs/pointer_nonce")).try_into().unwrap();
+    let pointer = device
+        .seal(
+            meta,
+            pointer_nonce,
+            &hex(&text("/layout/pointer_plaintext")),
+            &hex(&text("/layout/pointer_associated_data")),
+        )
+        .unwrap();
+    assert_eq!(to_hex(&pointer), text("/adapter/pointer_sealed"));
+    assert_eq!(
+        format!("01{}{}", text("/inputs/pointer_nonce"), to_hex(&pointer)),
+        text("/adapter/pointer_bytes")
+    );
+}
+
+#[test]
+fn keys_of_other_labels_and_other_devices_do_not_open_a_record() {
+    // Each family generation and meta generation has a key of its own (LOC-019), and a store
+    // copied to another device yields only ciphertext (LOC-010).
+    covers!("LOC-019", "LOC-010", "LOC-011");
+    let device = DeviceKey::from_item(Zeroizing::new(vec![7; 32])).unwrap();
+    let other = DeviceKey::from_item(Zeroizing::new(vec![8; 32])).unwrap();
+    let family = KeyFamily::new("credentials");
+    let g1 = KeyId::Family {
+        family,
+        generation: 1,
+    };
+    let sealed = device.seal(g1, [1; 12], b"secret", b"place").unwrap();
+    assert_eq!(sealed.len(), 6 + 16);
+    for (keys, key) in [
+        (
+            &device,
+            KeyId::Family {
+                family,
+                generation: 2,
+            },
+        ),
+        (
+            &device,
+            KeyId::Family {
+                family: KeyFamily::new("settings"),
+                generation: 1,
+            },
+        ),
+        (&device, KeyId::Meta { generation: 1 }),
+        (&other, g1),
+    ] {
+        assert_eq!(
+            code(&keys.open(key, [1; 12], &sealed, b"place").unwrap_err()),
+            AUTHENTICATION_FAILED
+        );
+    }
+    assert_ne!(
+        device.keyed_hash(family, b"x").unwrap(),
+        other.keyed_hash(family, b"x").unwrap()
+    );
+    assert_ne!(
+        device.keyed_hash(family, b"x").unwrap(),
+        device.keyed_hash(KeyFamily::new("settings"), b"x").unwrap()
+    );
+    // An item of another length is not a key.
+    assert!(DeviceKey::from_item(Zeroizing::new(vec![7; 31])).is_none());
+    assert!(DeviceKey::from_item(Zeroizing::new(vec![7; 33])).is_none());
+    assert!(device.same_as(&DeviceKey::from_item(Zeroizing::new(vec![7; 32])).unwrap()));
+    assert!(!device.same_as(&other));
+}
+
+// The keychain library's answers, as the adapter reads them.
+
+#[test]
+fn the_library_answers_are_read_as_absent_denied_or_failed() {
+    // `keyring-core` 1.1.0 names a missing item `NoEntry` and storage the platform refuses
+    // `NoStorageAccess`; everything else, a refused prompt and a locked keychain on macOS among
+    // them, is a failure it does not describe further (read from the crate's and the store
+    // crates' sources). If a later version told "locked" apart, this test is where it shows.
+    covers!("LOC-016");
+    let boxed = || -> keyring_core::error::PlatformError {
+        Box::new(std::io::Error::other("a system error"))
+    };
+    assert_eq!(fault_of(&keyring_core::Error::NoEntry), Fault::Absent);
+    assert_eq!(
+        fault_of(&keyring_core::Error::NoStorageAccess(boxed())),
+        Fault::Unavailable(KeyUnavailable::Denied)
+    );
+    for error in [
+        keyring_core::Error::PlatformFailure(boxed()),
+        keyring_core::Error::BadEncoding(vec![1, 2, 3]),
+        keyring_core::Error::TooLong(String::from("secret"), 2_560),
+        keyring_core::Error::NoDefaultStore,
+    ] {
+        assert_eq!(fault_of(&error), Fault::Unavailable(KeyUnavailable::Failed));
+    }
+}
+
+// The key states of LOC-016 and LOC-062, through a fake keychain.
+
+/// Holds the reads of a fake keychain until released.
+#[derive(Default)]
+struct Hold {
+    released: Mutex<bool>,
+    wake: Condvar,
+}
+
+impl Hold {
+    fn wait(&self) {
+        let mut released = self.released.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*released {
+            released = self
+                .wake
+                .wait(released)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.wake.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct Item {
+    bytes: Option<Vec<u8>>,
+    read_fault: Option<Fault>,
+    write_fault: Option<Fault>,
+    hold: Option<Arc<Hold>>,
+    reads: usize,
+    writes: usize,
+    deletes: usize,
+}
+
+/// A keychain with one item in memory, whose answers a test sets.
+#[derive(Clone, Default)]
+struct FakeKeychain(Arc<Mutex<Item>>);
+
+impl FakeKeychain {
+    fn with_item(bytes: &[u8]) -> Self {
+        let keychain = Self::default();
+        keychain.item().bytes = Some(bytes.to_vec());
+        keychain
+    }
+
+    fn item(&self) -> std::sync::MutexGuard<'_, Item> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn hold_reads(&self) -> Arc<Hold> {
+        let hold = Arc::new(Hold::default());
+        self.item().hold = Some(Arc::clone(&hold));
+        hold
+    }
+}
+
+impl Keychain for FakeKeychain {
+    fn read(&self) -> Result<Zeroizing<Vec<u8>>, Fault> {
+        let hold = self.item().hold.clone();
+        if let Some(hold) = hold {
+            hold.wait();
+        }
+        let mut item = self.item();
+        item.reads += 1;
+        if let Some(fault) = item.read_fault {
+            return Err(fault);
+        }
+        item.bytes.clone().map(Zeroizing::new).ok_or(Fault::Absent)
+    }
+
+    fn write(&self, secret: &[u8]) -> Result<(), Fault> {
+        let mut item = self.item();
+        if let Some(fault) = item.write_fault {
+            return Err(fault);
+        }
+        item.writes += 1;
+        item.bytes = Some(secret.to_vec());
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<(), Fault> {
+        let mut item = self.item();
+        if let Some(fault) = item.read_fault {
+            return Err(fault);
+        }
+        item.deletes += 1;
+        item.bytes.take().map(|_| ()).ok_or(Fault::Absent)
+    }
+}
+
+fn protector(keychain: &FakeKeychain) -> DesktopKeyProtector<FakeKeychain> {
+    DesktopKeyProtector::new(keychain.clone(), Arc::new(FakeRandom::with_seed(1)))
+}
+
+const FAMILY: KeyFamily = KeyFamily::new("connections");
+const G1: KeyId = KeyId::Family {
+    family: FAMILY,
+    generation: 1,
+};
+
+#[test]
+fn an_absent_item_is_reported_absent_and_nothing_is_created_by_reading() {
+    covers!("LOC-062", "LOC-016", "SEC-002");
+    let keychain = FakeKeychain::default();
+    let keys = protector(&keychain);
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+    // Using a key reads the item again and finds none: the port's "no such key", and still no
+    // item (LOC-062: only `create` writes one).
+    for error in [
+        wait(keys.seal(G1, [0; 12], b"x", b"")).unwrap_err(),
+        wait(keys.open(G1, [0; 12], &[0; 17], b"")).unwrap_err(),
+        wait(keys.keyed_hash(FAMILY, b"x")).unwrap_err(),
+    ] {
+        assert_eq!(code(&error), NO_SUCH_KEY);
+        assert_eq!(error.category(), Category::NotFound);
+    }
+    assert_eq!(keychain.item().writes, 0);
+    assert!(keychain.item().bytes.is_none());
+    // Preparing, forgetting and retaining do nothing on desktop, where every key is derived.
+    wait(keys.prepare(G1)).unwrap();
+    wait(keys.forget(G1)).unwrap();
+    wait(keys.retain(Some(FAMILY), Vec::new())).unwrap();
+    assert_eq!(keychain.item().writes, 0);
+}
+
+#[test]
+fn a_keychain_that_cannot_be_used_is_a_state_with_its_cause() {
+    covers!("LOC-016", "LOC-062");
+    for cause in [
+        KeyUnavailable::Denied,
+        KeyUnavailable::Locked,
+        KeyUnavailable::Failed,
+    ] {
+        let keychain = FakeKeychain::with_item(&[3; 32]);
+        keychain.item().read_fault = Some(Fault::Unavailable(cause));
+        let keys = protector(&keychain);
+        assert_eq!(
+            wait(keys.state()).unwrap(),
+            DeviceKeyState::Unavailable(cause)
+        );
+        let error = wait(keys.keyed_hash(FAMILY, b"x")).unwrap_err();
+        assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+        assert!(cause_named(&error, cause), "{error:?}");
+        // Nothing is created over an item the keychain would not show (LOC-062).
+        let error = wait(keys.create()).unwrap_err();
+        assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+        assert_eq!(keychain.item().writes, 0);
+        assert_eq!(keychain.item().bytes.as_deref(), Some(&[3_u8; 32][..]));
+    }
+}
+
+fn cause_named(error: &Error, cause: KeyUnavailable) -> bool {
+    let name = match cause {
+        KeyUnavailable::Denied => "denied",
+        KeyUnavailable::Locked => "locked",
+        KeyUnavailable::Failed => "failed",
+    };
+    cause_of(error).contains(name)
+}
+
+#[test]
+fn an_item_of_the_wrong_length_is_never_used_and_never_replaced() {
+    covers!("LOC-016", "LOC-062");
+    for length in [0, 16, 31, 33, 64] {
+        let keychain = FakeKeychain::with_item(&vec![5; length]);
+        let keys = protector(&keychain);
+        assert_eq!(
+            wait(keys.state()).unwrap(),
+            DeviceKeyState::Unavailable(KeyUnavailable::Failed),
+            "{length} bytes"
+        );
+        assert_eq!(
+            code(&wait(keys.seal(G1, [0; 12], b"x", b"")).unwrap_err()),
+            KEYCHAIN_UNAVAILABLE
+        );
+        assert_eq!(code(&wait(keys.create()).unwrap_err()), KEY_ALREADY_EXISTS);
+        assert_eq!(keychain.item().writes, 0);
+    }
+}
+
+#[test]
+fn the_key_is_read_once_and_a_changed_item_is_reported_not_taken_up() {
+    covers!("LOC-016", "LOC-062", "ARC-023");
+    let keychain = FakeKeychain::with_item(&[1; 32]);
+    let keys = protector(&keychain);
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+    let sealed = wait(keys.seal(G1, [9; 12], b"record", b"place")).unwrap();
+    let reads = keychain.item().reads;
+    // Sealing, opening and hashing use the key held since the state was read.
+    wait(keys.keyed_hash(FAMILY, b"x")).unwrap();
+    assert_eq!(keychain.item().reads, reads);
+    // Another program changes the item: the state says so, and the key held stays the one the
+    // records of this process are sealed under.
+    keychain.item().bytes = Some(vec![2; 32]);
+    assert_eq!(
+        wait(keys.state()).unwrap(),
+        DeviceKeyState::Unavailable(KeyUnavailable::Failed)
+    );
+    let opened = wait(keys.open(G1, [9; 12], &sealed, b"place")).unwrap();
+    assert_eq!(opened.expose(), b"record");
+    // The item back as it was: ready again.
+    keychain.item().bytes = Some(vec![1; 32]);
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+    // A new protector, as at the next start, reads the item and opens what the first sealed.
+    let again = protector(&keychain);
+    assert_eq!(
+        wait(again.open(G1, [9; 12], &sealed, b"place"))
+            .unwrap()
+            .expose(),
+        b"record"
+    );
+    // Tampering, another place or another key fails authentication, never with plaintext.
+    let mut altered = sealed.clone();
+    altered[0] ^= 1;
+    for (bytes, place) in [(&altered, &b"place"[..]), (&sealed, &b"other"[..])] {
+        assert_eq!(
+            code(&wait(keys.open(G1, [9; 12], bytes, place)).unwrap_err()),
+            AUTHENTICATION_FAILED
+        );
+    }
+}
+
+#[test]
+fn create_writes_a_random_key_reads_it_back_and_never_overwrites() {
+    covers!("LOC-062", "SEC-002", "LOC-010");
+    let keychain = FakeKeychain::default();
+    let keys = protector(&keychain);
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+    wait(keys.create()).unwrap();
+    let written = keychain.item().bytes.clone().unwrap();
+    assert_eq!(written.len(), 32);
+    assert_ne!(written, vec![0; 32]);
+    assert_eq!(keychain.item().writes, 1);
+    // The state's read, then `create`'s own: the read before the write and the read back
+    // after it, both before `create` completed.
+    assert_eq!(keychain.item().reads, 3);
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+    let hash = wait(keys.keyed_hash(FAMILY, b"x")).unwrap();
+    // A second `create` finds the item and writes nothing.
+    let error = wait(keys.create()).unwrap_err();
+    assert_eq!(code(&error), KEY_ALREADY_EXISTS);
+    assert_eq!(error.category(), Category::Conflict);
+    assert_eq!(keychain.item().writes, 1);
+    assert_eq!(keychain.item().bytes.as_deref(), Some(written.as_slice()));
+    // The next start uses the key written.
+    assert_eq!(
+        wait(protector(&keychain).keyed_hash(FAMILY, b"x")).unwrap(),
+        hash
+    );
+    // Two devices draw different keys.
+    let elsewhere = FakeKeychain::default();
+    let other = DesktopKeyProtector::new(elsewhere.clone(), Arc::new(FakeRandom::with_seed(2)));
+    wait(other.create()).unwrap();
+    assert_ne!(elsewhere.item().bytes, Some(written));
+}
+
+#[test]
+fn a_refused_write_and_a_failed_random_source_create_nothing() {
+    covers!("LOC-062");
+    let keychain = FakeKeychain::default();
+    keychain.item().write_fault = Some(Fault::Unavailable(KeyUnavailable::Denied));
+    let keys = protector(&keychain);
+    let error = wait(keys.create()).unwrap_err();
+    assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+    assert!(cause_named(&error, KeyUnavailable::Denied));
+    assert!(keychain.item().bytes.is_none());
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+
+    let keychain = FakeKeychain::default();
+    let random = FakeRandom::with_seed(1);
+    random.faults().fail_next(
+        FakeRandom::FILL,
+        Error::new(
+            Category::Internal,
+            firecraft_model::error_code!("test.no_randomness"),
+        ),
+    );
+    let keys = DesktopKeyProtector::new(keychain.clone(), Arc::new(random));
+    assert_eq!(
+        wait(keys.create()).unwrap_err().code().as_str(),
+        "test.no_randomness"
+    );
+    assert_eq!(keychain.item().reads, 0);
+    assert!(keychain.item().bytes.is_none());
+}
+
+#[test]
+fn a_keychain_that_hangs_ends_the_call_after_the_limit_and_writes_nothing_afterwards() {
+    // SEC-122 gives 30 seconds; the test gives 50 milliseconds, the same code path.
+    covers!("SEC-122", "LOC-062", "LOC-016");
+    let keychain = FakeKeychain::default();
+    let hold = keychain.hold_reads();
+    let keys = protector(&keychain).with_time_limit(Duration::from_millis(50));
+    let started = Instant::now();
+    let error = wait(keys.state()).unwrap_err();
+    assert_eq!(code(&error), KEYCHAIN_UNAVAILABLE);
+    assert!(cause_of(&error).contains("timed_out"), "{error:?}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    // `create` while the keychain hangs: it times out too.
+    let error = wait(keys.create()).unwrap_err();
+    assert!(cause_of(&error).contains("timed_out"), "{error:?}");
+    // The keychain answers late: "no item". The abandoned `create` must not write one now.
+    hold.release();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while keychain.item().reads < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(keychain.item().reads, 2, "both late reads came back");
+    // Give the abandoned call time to reach its write, had it been allowed one.
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(keychain.item().writes, 0);
+    assert!(keychain.item().bytes.is_none());
+    // Once the keychain answers in time again, the state is read as usual.
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+}
+
+#[test]
+fn erase_removes_the_item_and_the_key_held() {
+    covers!("SEC-092", "SEC-007", "LOC-016");
+    let keychain = FakeKeychain::with_item(&[4; 32]);
+    let keys = protector(&keychain);
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Ready);
+    wait(keys.erase()).unwrap();
+    assert!(keychain.item().bytes.is_none());
+    // The key held is gone with the item: nothing can be opened any more.
+    assert_eq!(wait(keys.state()).unwrap(), DeviceKeyState::Absent);
+    assert_eq!(
+        code(&wait(keys.keyed_hash(FAMILY, b"x")).unwrap_err()),
+        NO_SUCH_KEY
+    );
+    // Erasing again, with no item, succeeds: the outcome is the same.
+    wait(keys.erase()).unwrap();
+    // A keychain that refuses leaves the key in place and says so.
+    let keychain = FakeKeychain::with_item(&[4; 32]);
+    let keys = protector(&keychain);
+    keychain.item().read_fault = Some(Fault::Unavailable(KeyUnavailable::Denied));
+    assert_eq!(code(&wait(keys.erase()).unwrap_err()), KEYCHAIN_UNAVAILABLE);
+    assert!(keychain.item().bytes.is_some());
+}
+
+#[test]
+fn no_error_of_the_vault_carries_a_byte_of_a_key_or_a_plaintext() {
+    // Errors carry a code, a category and static facts only (SEC-040); this checks the facts of
+    // every error the protector made above stay among the named causes.
+    covers!("SEC-005", "ARC-023");
+    let keychain = FakeKeychain::with_item(&[0xab; 32]);
+    keychain.item().read_fault = Some(Fault::Unavailable(KeyUnavailable::Failed));
+    let keys = protector(&keychain);
+    let error = wait(keys.seal(G1, [0; 12], b"plaintext", b"")).unwrap_err();
+    let shown = format!("{error:?}");
+    assert!(!shown.contains("plaintext"), "{shown}");
+    assert!(!shown.contains("171"), "{shown}"); // 0xab as a number
+    assert!(!shown.to_lowercase().contains("ab, ab"), "{shown}");
+    assert_eq!(error.facts().len(), 1);
+}

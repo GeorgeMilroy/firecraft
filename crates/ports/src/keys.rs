@@ -30,6 +30,20 @@ pub const fn authentication_failed() -> Error {
     Error::new(Category::Internal, AUTHENTICATION_FAILED)
 }
 
+/// The code of the error an adapter returns when the key a call needs does not exist: on desktop
+/// the device-bound key, from which every key is derived, is not in the keychain; on the web the
+/// key of a family generation, the index key or a meta key was never prepared or was dropped
+/// (LOC-016, LOC-062). An adapter **must** use this code for a key that does not exist and no
+/// other, so that the store can name a missing key as such, apart from a keychain that cannot be
+/// used now.
+pub const NO_SUCH_KEY: ErrorCode = error_code!("keys.no_such_key");
+
+/// The error of [`NO_SUCH_KEY`].
+#[must_use]
+pub const fn no_such_key() -> Error {
+    Error::new(Category::NotFound, NO_SUCH_KEY)
+}
+
 /// A record family, named by its identifier (LOC-020). The names are fixed in code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyFamily(&'static str);
@@ -241,6 +255,15 @@ impl std::fmt::Debug for SealedSigningKey {
     }
 }
 
+/// A desktop adapter's sealed form can hold the key material itself, which the store then seals
+/// as a record of the `credentials` family (SEC-005): the bytes are overwritten when the value is
+/// dropped, as best effort, like [`SecretBytes`].
+impl Drop for SealedSigningKey {
+    fn drop(&mut self) {
+        self.0.fill(0);
+    }
+}
+
 /// Imports a service account private key and signs assertions with it, without exposing the key
 /// (spec 002 section 5, ARC-023, KC-001).
 ///
@@ -261,8 +284,25 @@ pub trait Signer: MaybeSend + MaybeSync {
 
 #[cfg(test)]
 mod tests {
-    use super::{INDEX_LABEL, KeyFamily, KeyId, keyed_hash_input};
+    use super::{
+        AUTHENTICATION_FAILED, INDEX_LABEL, KeyFamily, KeyId, NO_SUCH_KEY, authentication_failed,
+        keyed_hash_input, no_such_key,
+    };
+    use firecraft_model::Category;
     use firecraft_testkit::covers;
+
+    #[test]
+    fn a_missing_key_has_a_code_of_its_own() {
+        // The store tells a key that does not exist (LOC-062: maybe create one; LOC-016: say
+        // "not found") from a record that fails authentication and from a keychain that cannot
+        // be used now, by the code alone.
+        covers!("LOC-016", "LOC-062");
+        assert_eq!(no_such_key().code(), NO_SUCH_KEY);
+        assert_eq!(no_such_key().category(), Category::NotFound);
+        assert_eq!(NO_SUCH_KEY.as_str(), "keys.no_such_key");
+        assert_ne!(NO_SUCH_KEY, AUTHENTICATION_FAILED);
+        assert_ne!(authentication_failed().category(), Category::NotFound);
+    }
 
     #[test]
     fn labels_follow_the_layout() {

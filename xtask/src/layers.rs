@@ -289,11 +289,13 @@ const TOKIO_NET_FEATURES: &[&str] = &["net", "full"];
 /// pseudo-language and its test catalogs; the CLI's deliberate crash, which a variable of the
 /// environment would otherwise set off in a user's hands; and the test routing of QA-057, in
 /// `ports` and in the desktop adapter, which would let a variable of the environment send a
-/// Google host's requests to another address.
+/// Google host's requests to another address; and the test service names of the desktop vault's
+/// keychain item (LOC-017), with which a build would not find the user's item.
 pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft-ports", "fakes"),
     ("firecraft-ports", "testkit"),
     ("firecraft-platform-native", "testkit"),
+    ("firecraft-platform-native", "keychain-test"),
     ("firecraft-i18n", "checker"),
     ("firecraft-i18n", "pseudo"),
     ("firecraft-i18n", "test-catalogs"),

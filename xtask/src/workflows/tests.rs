@@ -84,6 +84,7 @@ jobs:
             target/nextest/e2e/junit.xml
             target/nextest/web/junit.xml
             target/nextest/desktop/junit.xml
+            target/nextest/keychain/junit.xml
             target/trace/
 "#;
 
@@ -896,6 +897,7 @@ fn every_test_runs_inside_xtask_and_every_report_of_the_gate_is_uploaded() {
         "target/nextest/e2e/junit.xml",
         "target/nextest/web/junit.xml",
         "target/nextest/desktop/junit.xml",
+        "target/nextest/keychain/junit.xml",
         "target/trace/",
     ] {
         let missing = edit(CHECKS, &format!("            {report}\n"), "");
@@ -1411,11 +1413,12 @@ fn no_nextest_profile_retries() {
     assert_eq!(check_nextest("nextest.toml", &overridden).len(), 1);
 }
 
-/// The `ci` profile's filter, restated: every binary but the emulator tests, the web smoke tests
-/// and the desktop self-test.
+/// The `ci` profile's filter, restated: every binary but the emulator tests, the web smoke tests,
+/// the desktop self-test and the keychain contract tests.
 const CI_FILTER: &str = "not ((package(firecraft-testkit) & binary(emulators)) | \
                          (package(firecraft-testkit) & binary(web)) | \
-                         (package(firecraft) & binary(self_test)))";
+                         (package(firecraft) & binary(self_test)) | \
+                         (package(firecraft-platform-native) & binary(keychain)))";
 
 #[test]
 fn the_ci_profile_leaves_out_exactly_the_binaries_whose_tests_must_be_ignored() {

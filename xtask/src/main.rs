@@ -31,6 +31,7 @@ mod evidence;
 mod icon;
 mod junit;
 mod kc;
+mod keychain;
 mod layers;
 mod licenses;
 mod markdown;
@@ -73,8 +74,10 @@ Commands:
                 self-test against its release binary (row `desktop`, nextest profile
                 `desktop`), then the trace, which reads every report. A row whose proof cannot
                 be made on this platform (the desktop self-test on Linux until M11) is not
-                applicable: never passed, never failed. --strict fails a check that could not
-                run for a missing tool, report or Git history, or XTASK_NO_EMULATORS;
+                applicable: never passed, never failed. The contract tests against this
+                machine's keychain (row `keychain`, as `keychain` below) run only with
+                --strict; a plain run reports them as not run. --strict fails a check that could
+                not run for a missing tool, report or Git history, or XTASK_NO_EMULATORS;
                 --fail-fast stops at the first failure; --since is passed to the secret scan
   fmt           Format the workspace
   fmt --check   Check formatting without changing files
@@ -108,7 +111,7 @@ Commands:
                 target/nextest/<profile>/junit.xml for the profiles ci, web, bench, e2e and
                 desktop, each read when it exists. A report older than the newest Rust source
                 is refused. A due requirement that lacks only E, W or B proof whose report is
-                absent (E: ci, e2e or desktop, W: web, B: bench) is not judged: the check does
+                absent (E: ci, e2e, desktop or keychain, W: web, B: bench) is not judged: the check does
                 not run (exit code 3) rather than fail. A proof that cannot be made on this
                 platform (PRD-002's E proof on Linux until M11) is not applicable: not held
                 against the requirement, and never counted as verified
@@ -151,6 +154,11 @@ Commands:
                 run --locked --package firecraft-testkit --features emulators --profile e2e
                 --run-ignored only`, with any further arguments passed on. Needs cargo-nextest,
                 Java 21 and the pinned Firebase CLI. `ci` runs the same command
+  keychain      Run the contract tests of the desktop vault against this machine's keychain
+                (LOC-017): `cargo nextest run --locked --package firecraft-platform-native
+                --features keychain-test --profile keychain --run-ignored only --no-capture`.
+                They create, read and delete items of their own under test-only service names,
+                and print what the system answered (KC-358, KC-327, KC-093)
   package <what>
                 Build and check the release artifacts into target/package/out (REL-010):
                   licenses       the third-party license bundle
@@ -230,6 +238,7 @@ fn main() -> ExitCode {
         ["icon", "--write"] => icon::run(true).map(|()| Ran::Passed),
         ["title"] => title::run().map(|()| Ran::Passed),
         ["e2e", extra @ ..] => e2e(extra).map(|()| Ran::Passed),
+        ["keychain"] => keychain::run(),
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(Ran::Passed)

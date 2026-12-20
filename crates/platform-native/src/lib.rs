@@ -7,8 +7,10 @@
 //! the CLI may depend on it. It must not depend on any other FireCraft crate or on an interface
 //! library.
 //!
-//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`] and the
-//! rotating log, [`RotatingFileSink`] in the location [`log_directory`] gives. Beside the ports,
+//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`], the
+//! rotating log, [`RotatingFileSink`] in the location [`log_directory`] gives, and the vault:
+//! [`DesktopKeyProtector`] over the keychain (Windows and macOS) and [`DesktopSigner`]. Beside the
+//! ports,
 //! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
@@ -28,6 +30,8 @@ pub mod motion;
 mod routing;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod system;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod vault;
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
@@ -47,10 +51,54 @@ pub use log::{RotatingFileSink, RotationPolicy, log_directory};
 pub use motion::SystemMotion;
 #[cfg(not(target_arch = "wasm32"))]
 pub use system::{OsRandom, SystemClock, TokioSpawner};
+#[cfg(not(target_arch = "wasm32"))]
+pub use vault::{DesktopKeyProtector, DesktopSigner, SystemKeychain};
 
-/// What the desktop adapters can do (ARC-022).
+/// The desktop systems, each with the capabilities its adapters report (ARC-046).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DesktopSystem {
+    /// Windows.
+    Windows,
+    /// macOS.
+    MacOs,
+    /// Linux, a tier-1 desktop platform from M11.
+    Linux,
+}
+
+impl DesktopSystem {
+    /// Every desktop system, in the order of the columns of `capabilities.txt`.
+    pub const ALL: [Self; 3] = [Self::Windows, Self::MacOs, Self::Linux];
+
+    /// The system this build runs on; Linux stands for any system that is not Windows or macOS.
+    pub const CURRENT: Self = if cfg!(target_os = "windows") {
+        Self::Windows
+    } else if cfg!(target_os = "macos") {
+        Self::MacOs
+    } else {
+        Self::Linux
+    };
+
+    /// The system's name as `std::env::consts::OS` gives it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::MacOs => "macos",
+            Self::Linux => "linux",
+        }
+    }
+}
+
+/// What the desktop adapters can do on the system this build runs on (ARC-022).
 #[must_use]
 pub fn capabilities() -> CapabilityReport {
+    capabilities_on(DesktopSystem::CURRENT)
+}
+
+/// What the desktop adapters can do on `system` (ARC-022), so that the test of ARC-046 compares
+/// every system's report with the checked-in matrix on any machine.
+#[must_use]
+pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
     let not_built = Support::Unsupported(reasons::NOT_BUILT_YET);
     let mut report = CapabilityReport::new();
     for port in PortKind::ALL {
@@ -59,10 +107,14 @@ pub fn capabilities() -> CapabilityReport {
             | PortKind::Clock
             | PortKind::Random
             | PortKind::Spawner
-            | PortKind::LogSink => Support::Supported,
-            PortKind::KeyProtector
-            | PortKind::Signer
-            | PortKind::KvStore
+            | PortKind::LogSink
+            | PortKind::Signer => Support::Supported,
+            // The keychain stores exist for Windows and macOS; Linux's is KC-178, in M11.
+            PortKind::KeyProtector => match system {
+                DesktopSystem::Windows | DesktopSystem::MacOs => Support::Supported,
+                DesktopSystem::Linux => not_built,
+            },
+            PortKind::KvStore
             | PortKind::Files
             | PortKind::FilePicker
             | PortKind::Opener
@@ -77,9 +129,9 @@ pub fn capabilities() -> CapabilityReport {
 
 #[cfg(test)]
 mod tests {
-    use super::capabilities;
-    use firecraft_ports::Support;
+    use super::{DesktopSystem, capabilities, capabilities_on};
     use firecraft_ports::capability::{operations, reasons};
+    use firecraft_ports::{PortKind, Support};
     use firecraft_testkit::covers;
 
     #[test]
@@ -99,6 +151,55 @@ mod tests {
                     "{entry:?}"
                 );
             }
+        }
+    }
+
+    /// The checked-in copy of the matrix (ARC-046).
+    const MATRIX: &str = include_str!("../capabilities.txt");
+
+    fn cell(support: Support) -> &'static str {
+        match support {
+            Support::Supported => "supported",
+            Support::Unsupported(reason) => reason.as_str(),
+        }
+    }
+
+    #[test]
+    fn every_system_reports_what_the_checked_in_matrix_says() {
+        // A capability cannot appear or disappear without a change to the checked-in copy, which
+        // a reviewer sees. Every system's report is built here, so a machine of one system checks
+        // the others' too.
+        covers!("ARC-046", "ARC-022");
+        let rows: Vec<Vec<&str>> = MATRIX
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        let reported: Vec<Vec<&str>> = PortKind::ALL
+            .iter()
+            .map(|port| {
+                let mut row = vec![port.as_str()];
+                for system in DesktopSystem::ALL {
+                    let support = capabilities_on(system).support(*port, None).unwrap();
+                    row.push(cell(support));
+                }
+                row
+            })
+            .collect();
+        assert_eq!(
+            rows, reported,
+            "capabilities.txt and capabilities_on differ"
+        );
+        // The report of this machine is its own column, and names no operation.
+        assert_eq!(capabilities(), capabilities_on(DesktopSystem::CURRENT));
+        assert_eq!(DesktopSystem::CURRENT.as_str(), std::env::consts::OS);
+        for system in DesktopSystem::ALL {
+            assert!(
+                capabilities_on(system)
+                    .entries()
+                    .iter()
+                    .all(|entry| entry.operation.is_none())
+            );
         }
     }
 }

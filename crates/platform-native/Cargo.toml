@@ -14,6 +14,11 @@ publish.workspace = true
 # process, and a record of every request sent. Test-only (ARC-091): no release build turns it on,
 # which `cargo xtask layers` proves; without it, none of that code is compiled.
 testkit = ["firecraft-ports/testkit"]
+# The keychain service name of test builds (LOC-017, SEC-002): with this feature the vault's
+# keychain item lives under `io.github.georgemilroy.firecraft.test.<random>`, never under the
+# installed app's service, so that no test reads, changes or deletes the app's item. Test-only
+# (ARC-091): only the keychain contract tests turn it on, which `cargo xtask layers` proves.
+keychain-test = []
 
 [dependencies]
 firecraft-model.workspace = true
@@ -30,17 +35,27 @@ rustls-platform-verifier.workspace = true
 # `rt` for spawning and yielding (the `Spawner` adapter); `net` for the name lookups of the HTTP
 # adapter's resolver.
 tokio = { workspace = true, features = ["rt", "net"] }
+# The vault (ADR-0014): cryptography, the PEM reader of the signer, memory erasure and the
+# keychain's entry API; the keychain's store crate is declared per system below.
+aws-lc-rs.workspace = true
+rustls-pki-types.workspace = true
+zeroize.workspace = true
+keyring-core.workspace = true
 
 # The reduced-motion reading of each system (`src/motion.rs`, UX-125), declared for that system only.
 # `UI_ViewManagement` holds `UISettings` (it turns on `UI` and `Foundation`, the namespaces its
 # types come from); nothing else of the bindings is compiled for it.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { workspace = true, features = ["UI_ViewManagement"] }
+# The keychain on Windows: Credential Manager (KC-092, KC-328).
+windows-native-keyring-store.workspace = true
 # `NSWorkspace` is the class, and `NSAccessibility` the file of its accessibility display options,
 # the reduced-motion one among them; `std`, which the window library already turns on, so that this
 # crate also builds on its own as it is built in the app.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = ["std", "NSAccessibility", "NSWorkspace"] }
+# The keychain on macOS: the file-based keychain of the user's login (KC-330, KC-331).
+apple-native-keyring-store.workspace = true
 
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
@@ -49,6 +64,8 @@ firecraft-ports = { workspace = true, features = ["fakes"] }
 firecraft-testkit = { workspace = true, features = ["property", "standins"] }
 http.workspace = true
 rcgen.workspace = true
+# Reads the byte-exact vector of LOC-065, a JSON file of the store crate, in the vault's tests.
+serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "io-util", "macros", "time"] }
 
 [lints]
@@ -62,3 +79,10 @@ required-features = ["testkit"]
 [[test]]
 name = "proxy"
 required-features = ["testkit"]
+
+# The contract tests against the real keychain (LOC-017): each test is `#[ignore]`d, the `ci`
+# profile leaves the binary out, and only the `keychain` row of `cargo xtask ci` runs it (under
+# `--strict`, or as `cargo xtask keychain`), with the test service names of `keychain-test`.
+[[test]]
+name = "keychain"
+required-features = ["keychain-test"]

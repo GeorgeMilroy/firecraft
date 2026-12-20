@@ -11,6 +11,7 @@ adler2	2.0.1	0BSD OR MIT OR Apache-2.0
 ahash	0.8.17	MIT OR Apache-2.0
 allocator-api2	0.2.22	MIT OR Apache-2.0
 anstyle	1.0.15	MIT OR Apache-2.0
+apple-native-keyring-store	1.0.3	MIT OR Apache-2.0
 arrayvec	0.7.9	MIT OR Apache-2.0
 as-raw-xcb-connection	1.0.1	MIT OR Apache-2.0
 ash	0.38.0+1.3.281	MIT OR Apache-2.0
@@ -40,6 +41,7 @@ block2	0.6.2	MIT
 blocking	1.7.0	Apache-2.0 OR MIT
 bytemuck	1.25.2	Zlib OR Apache-2.0 OR MIT
 bytemuck_derive	1.12.1	Zlib OR Apache-2.0 OR MIT
+byteorder	1.5.1	Unlicense OR MIT
 byteorder-lite	0.1.0	Unlicense OR MIT
 bytes	1.12.2	MIT
 calloop	0.13.0	MIT
@@ -138,6 +140,7 @@ ipnet	2.12.3	MIT OR Apache-2.0
 itertools	0.15.0	MIT OR Apache-2.0
 itoa	1.0.19	MIT OR Apache-2.0
 js-sys	0.3.107	MIT OR Apache-2.0
+keyring-core	1.1.0	MIT OR Apache-2.0
 khronos-egl	6.0.0	MIT/Apache-2.0
 kurbo	0.13.2	Apache-2.0 OR MIT
 libc	0.2.191	MIT OR Apache-2.0
@@ -300,6 +303,7 @@ windows-future	0.3.2	MIT OR Apache-2.0
 windows-implement	0.60.2	MIT OR Apache-2.0
 windows-interface	0.59.3	MIT OR Apache-2.0
 windows-link	0.2.1	MIT OR Apache-2.0
+windows-native-keyring-store	1.1.0	MIT OR Apache-2.0
 windows-numerics	0.3.1	MIT OR Apache-2.0
 windows-result	0.4.1	MIT OR Apache-2.0
 windows-strings	0.5.1	MIT OR Apache-2.0

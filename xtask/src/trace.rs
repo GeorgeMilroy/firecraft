@@ -6,7 +6,8 @@
 //! - Test results come from the JUnit reports of nextest's profiles in [`PROFILES`], at
 //!   `target/nextest/<profile>/junit.xml`: `ci` for the ordinary tests, `web` for the web smoke
 //!   tests (W), `bench` for benchmarks with a budget (B), `e2e` for the tests against the
-//!   emulators (E) and `desktop` for the desktop app's self-test (E). A report that does not exist is not an error by itself: the requirements
+//!   emulators (E), `desktop` for the desktop app's self-test (E) and `keychain` for the contract
+//!   tests against the real keychain (E). A report that does not exist is not an error by itself: the requirements
 //!   that need its tests stay unverified. `cargo xtask trace` reads the reports the last runs
 //!   left and refuses one older than the newest Rust source; `cargo xtask trace --run` runs the
 //!   `ci` tests first. `cargo xtask ci` removes every report, runs the tests once and then reads
@@ -60,13 +61,15 @@ pub const OUTPUT_DIR: &str = "target/trace";
 
 /// The nextest profiles whose JUnit reports hold test results (`.config/nextest.toml`): `ci` for
 /// the ordinary tests, `web` for web smoke tests (W), `bench` for benchmarks with a budget (B),
-/// `e2e` for the tests against the emulators (E), `desktop` for the desktop app's self-test (E).
+/// `e2e` for the tests against the emulators (E), `desktop` for the desktop app's self-test (E),
+/// `keychain` for the contract tests against the operating system's keychain (E, LOC-017).
 /// A new profile is one more name here.
-pub const PROFILES: [&str; 5] = ["ci", "web", "bench", "e2e", "desktop"];
+pub const PROFILES: [&str; 6] = ["ci", "web", "bench", "e2e", "desktop", "keychain"];
 
 /// The profiles whose reports `cargo xtask ci` writes, each in a row of its own: `tests`,
-/// `emulators`, `web smoke` and `desktop`. A workflow that runs it uploads every one of them.
-pub const GATE_PROFILES: [&str; 4] = ["ci", "e2e", "web", "desktop"];
+/// `emulators`, `web smoke`, `desktop` and `keychain`. A workflow that runs it uploads every one
+/// of them.
+pub const GATE_PROFILES: [&str; 5] = ["ci", "e2e", "web", "desktop", "keychain"];
 
 /// A proof that cannot be made on one platform yet. On that platform the row of `cargo xtask ci`
 /// that makes it is "not applicable", and the trace does not hold the proof against the
@@ -88,16 +91,28 @@ pub struct PlatformBound {
 
 /// Every proof bound to a platform, with the reason. Everything not listed here is required on
 /// every platform that runs the checks.
-pub const PLATFORM_BOUND: &[PlatformBound] = &[PlatformBound {
-    check: "desktop",
-    profile: "desktop",
-    requirement: "PRD-002",
-    verify: Verify::E,
-    os: "linux",
-    until: Milestone::Stage(11),
-    reason: "Linux is not a tier-1 desktop platform until M11 (PRD-060; spec 001, section 7), \
-             and its runner has no display or graphics driver to open the window in",
-}];
+pub const PLATFORM_BOUND: &[PlatformBound] = &[
+    PlatformBound {
+        check: "desktop",
+        profile: "desktop",
+        requirement: "PRD-002",
+        verify: Verify::E,
+        os: "linux",
+        until: Milestone::Stage(11),
+        reason: "Linux is not a tier-1 desktop platform until M11 (PRD-060; spec 001, section 7), \
+                 and its runner has no display or graphics driver to open the window in",
+    },
+    PlatformBound {
+        check: "keychain",
+        profile: "keychain",
+        requirement: "LOC-017",
+        verify: Verify::E,
+        os: "linux",
+        until: Milestone::Stage(11),
+        reason: "the desktop vault has no keychain store on Linux until M11 (KC-178, SEC-114), so \
+                 there is no keychain item to test",
+    },
+];
 
 /// Problems for the entries of `table` whose milestone is completed: they exempt nothing any
 /// more, and an entry left in the table would read as if the proof were still bound.
@@ -145,7 +160,8 @@ impl PlatformBound {
 pub const CI_PROFILE: &str = "ci";
 
 /// The test binaries the `ci` profile leaves out, as (package, binary): the emulator tests, the
-/// web smoke tests and the desktop self-test, each run by a row of its own with
+/// web smoke tests, the desktop self-test and the keychain contract tests, each run by a row of
+/// its own with
 /// `--run-ignored only`. Every test in them must therefore be `#[ignore]`d, or no row would run
 /// it; the trace checks that ([`markers::not_ignored`]), and `cargo xtask workflows` checks that
 /// the profile's filter is [`ci_default_filter`].
@@ -153,6 +169,7 @@ pub const CI_EXCLUDED_BINARIES: &[(&str, &str)] = &[
     ("firecraft-testkit", "emulators"),
     ("firecraft-testkit", "web"),
     ("firecraft", "self_test"),
+    ("firecraft-platform-native", "keychain"),
 ];
 
 /// The `default-filter` of the `ci` profile: everything but [`CI_EXCLUDED_BINARIES`].
@@ -173,12 +190,12 @@ pub fn ci_excluded_binary_ids() -> Vec<String> {
 }
 
 /// The profiles whose reports can hold the results of the tests of `verify`, when a contributor
-/// may lack what those tests need: E (the emulators, the desktop app) from `ci`, `e2e` or
-/// `desktop`, W from `web`, B from `bench`. The other test kinds run everywhere, in the `ci` profile, so a gap in them is never
+/// may lack what those tests need: E (the emulators, the desktop app, the keychain) from `ci`,
+/// `e2e`, `desktop` or `keychain`, W from `web`, B from `bench`. The other test kinds run everywhere, in the `ci` profile, so a gap in them is never
 /// excused by a missing report.
 pub const fn report_profiles(verify: Verify) -> &'static [&'static str] {
     match verify {
-        Verify::E => &["ci", "e2e", "desktop"],
+        Verify::E => &["ci", "e2e", "desktop", "keychain"],
         Verify::W => &["web"],
         Verify::B => &["bench"],
         Verify::U | Verify::P | Verify::C | Verify::Ui | Verify::R | Verify::M => &[],
@@ -1112,8 +1129,8 @@ fn not_judged_reason(matrix: &Matrix) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Input, Matrix, PLATFORM_BOUND, PlatformBound, Status, bound_here, build, markdown,
-        not_judged_reason, stale_bounds, to_json, totals,
+        Input, Matrix, PLATFORM_BOUND, PROFILES, PlatformBound, Status, bound_here, build,
+        markdown, not_judged_reason, stale_bounds, to_json, totals,
     };
     use crate::catalog::tests::{build as catalog, doc};
     use crate::catalog::{Milestone, Verify};
@@ -1637,27 +1654,45 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_proof_is_bound_to_linux_until_m11_and_nothing_else_is_bound() {
+    fn the_desktop_and_keychain_proofs_are_bound_to_linux_until_m11_and_nothing_else_is_bound() {
         covers!("QA-030", "QA-093");
-        let [entry] = PLATFORM_BOUND else {
+        let [desktop, keychain] = PLATFORM_BOUND else {
             panic!("{PLATFORM_BOUND:?}");
         };
         assert_eq!(
-            (entry.check, entry.profile, entry.requirement, entry.verify),
+            (
+                desktop.check,
+                desktop.profile,
+                desktop.requirement,
+                desktop.verify
+            ),
             ("desktop", "desktop", "PRD-002", Verify::E)
         );
+        // No keychain store exists on Linux until M11 (KC-178).
+        assert_eq!(
+            (
+                keychain.check,
+                keychain.profile,
+                keychain.requirement,
+                keychain.verify
+            ),
+            ("keychain", "keychain", "LOC-017", Verify::E)
+        );
         let before: Vec<Milestone> = (0..11).map(Milestone::Stage).collect();
-        assert_eq!(bound_here(PLATFORM_BOUND, "linux", &before).len(), 1);
+        assert_eq!(bound_here(PLATFORM_BOUND, "linux", &before).len(), 2);
         for os in ["windows", "macos"] {
             assert!(bound_here(PLATFORM_BOUND, os, &[]).is_empty(), "{os}");
         }
         let after: Vec<Milestone> = (0..=11).map(Milestone::Stage).collect();
         assert!(bound_here(PLATFORM_BOUND, "linux", &after).is_empty());
-        assert!(
-            entry
-                .describe()
-                .starts_with("not applicable on linux until M11: ")
-        );
+        for entry in PLATFORM_BOUND {
+            assert!(
+                entry
+                    .describe()
+                    .starts_with("not applicable on linux until M11: ")
+            );
+            assert!(PROFILES.contains(&entry.profile));
+        }
     }
 
     #[test]
@@ -1724,6 +1759,9 @@ mod tests {
             ]
         );
         // Whatever the platform that runs the trace.
-        assert_eq!(stale_bounds(PLATFORM_BOUND, &after).len(), 1);
+        assert_eq!(
+            stale_bounds(PLATFORM_BOUND, &after).len(),
+            PLATFORM_BOUND.len()
+        );
     }
 }

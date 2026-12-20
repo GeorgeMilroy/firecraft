@@ -23,15 +23,15 @@
     "pointer_plaintext": "00000001000000010000000000001000"
   },
   "adapter": {
-    "family_key": null,
-    "index_key": null,
-    "meta_key": null,
-    "index_hash": null,
-    "record_store_key": null,
-    "record_associated_data": null,
-    "record_sealed": null,
-    "record_bytes": null,
-    "pointer_sealed": null,
-    "pointer_bytes": null
+    "family_key": "6b5f361ffee7cfdbfdf55693c40a81005218d7769925aac8da16b922d4894c0d",
+    "index_key": "e4a0007b9c08a05edb1bcadd667759a6a6ff62d47efd9a9ffff1a1f43c1e1c0f",
+    "meta_key": "e5bb0059dc8f8c2515d1c66b6ee65fcaaa322cb6800eb492d3684c6a7ac28fe4",
+    "index_hash": "ad1e7d3bf3f9f07b2dcfebf9e76955333a3cdca8b65d7204a30a64744b1ed5cf",
+    "record_store_key": "connections/g1/ad1e7d3bf3f9f07b2dcfebf9e76955333a3cdca8b65d7204a30a64744b1ed5cf",
+    "record_associated_data": "00000001010000000b636f6e6e656374696f6e730000004f636f6e6e656374696f6e732f67312f616431653764336266336639663037623264636665626639653736393535333333613363646361386236356437323034613330613634373434623165643563660000000400000001",
+    "record_sealed": "a3e3aa6bbf2f651b56de6f7a78444c2207830fcd8915c756716995e6bbdc63a704eefeab91aeb042278eaf5455ee9ec71c1127cf86bc73b69a93a0ae50561c9f76a7fe20ee19aeda2b2ce9daee61bf008771f528fca3dd671f676d4f135029e75a8474b6c06e",
+    "record_bytes": "01000102030405060708090a0ba3e3aa6bbf2f651b56de6f7a78444c2207830fcd8915c756716995e6bbdc63a704eefeab91aeb042278eaf5455ee9ec71c1127cf86bc73b69a93a0ae50561c9f76a7fe20ee19aeda2b2ce9daee61bf008771f528fca3dd671f676d4f135029e75a8474b6c06e",
+    "pointer_sealed": "9caeaa67dadfb16b9157ac7b62a61cc0d1d98359e1a00904c3ba50865e1620f0",
+    "pointer_bytes": "010c0d0e0f10111213141516179caeaa67dadfb16b9157ac7b62a61cc0d1d98359e1a00904c3ba50865e1620f0"
   }
 }

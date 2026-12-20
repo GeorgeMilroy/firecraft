@@ -140,6 +140,12 @@ All notable changes to FireCraft are recorded here. The format follows
   listing and the connection-test probes, and a stand-in `gcloud`, each answering as the
   knowledge register records. A test build of the desktop network code can route Google hosts
   to them and records every request it sends; a release build cannot.
+- The desktop vault: one random 256-bit key per installation, kept in Windows Credential Manager
+  on this computer only or in the macOS login keychain, from which every key that seals saved
+  data is derived; records are sealed with AES-256-GCM, names hashed with HMAC-SHA-256, and
+  service account assertions signed RS256, all with the library that already carries TLS. A
+  keychain that does not answer within 30 seconds is reported as unavailable, and a key is never
+  created by reading one. Linux follows in M11.
 
 ### Security
 

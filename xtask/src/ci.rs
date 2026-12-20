@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use crate::catalog::Milestone;
 use crate::date::Date;
 use crate::{
-    annotations, e2e, icon, kc, layers, licenses, parity, paths, process, registries, repo,
-    secrets, sources, specs, trace, wasm, web, workflows,
+    annotations, e2e, icon, kc, keychain, layers, licenses, parity, paths, process, registries,
+    repo, secrets, sources, specs, trace, wasm, web, workflows,
 };
 
 /// How an in-process check ended when it did not fail.
@@ -71,6 +71,9 @@ enum Action {
 #[derive(Clone, Debug)]
 pub struct Inputs {
     pub today: Date,
+    /// `--strict`: the rows that run only in continuous integration (the keychain contract
+    /// tests) run.
+    pub strict: bool,
     /// The revision after which `secrets` scans the history; see `secrets::Range`.
     pub since: Option<String>,
 }
@@ -191,6 +194,14 @@ const CHECKS: &[Check] = &[
         name: "emulators",
         requirement: "QA-058",
         action: Action::InProcess(|_| e2e::run_in_ci()),
+    },
+    Check {
+        // The contract tests against this machine's keychain, which create and delete items of
+        // their own: only under --strict (continuous integration). They write the keychain
+        // report (Verify code E).
+        name: "keychain",
+        requirement: "LOC-017",
+        action: Action::InProcess(|inputs| keychain::run_in_ci(inputs.strict)),
     },
     Check {
         name: "wasm",
@@ -375,6 +386,7 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
     }
     let inputs = Inputs {
         today,
+        strict: options.strict,
         since: options.since.clone(),
     };
     // Unreadable milestones exempt nothing: every row then runs (the `specs` row reports why).
@@ -516,6 +528,14 @@ mod tests {
     }
 
     #[test]
+    fn the_keychain_tests_run_after_the_tests_and_before_the_trace() {
+        covers!("QA-093", "LOC-017");
+        assert!(at("tests") < at("keychain"));
+        assert!(at("keychain") < at("trace"));
+        assert_eq!(CHECKS[at("keychain")].requirement, "LOC-017");
+    }
+
+    #[test]
     fn failure_files_are_looked_for_after_every_row_that_runs_property_tests() {
         covers!("QA-093", "QA-074");
         assert!(at("rules") < at("tests"));
@@ -634,6 +654,13 @@ mod tests {
             reason.starts_with("not applicable on linux until M11: "),
             "{reason}"
         );
+        assert!(
+            not_applicable("keychain", "linux", &[Milestone::Stage(0)])
+                .unwrap()
+                .starts_with("not applicable on linux until M11: ")
+        );
+        assert_eq!(not_applicable("keychain", "windows", &[]), None);
+        assert_eq!(not_applicable("keychain", "macos", &[]), None);
         assert_eq!(not_applicable("desktop", "windows", &[]), None);
         assert_eq!(not_applicable("desktop", "macos", &[]), None);
         assert_eq!(not_applicable("trace", "linux", &[]), None);

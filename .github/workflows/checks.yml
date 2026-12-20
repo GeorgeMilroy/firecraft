@@ -90,6 +90,9 @@ jobs:
         # the desktop app's self-test against its release binary (PRD-002). On Linux the self-test
         # is "not applicable" until M11: the runner has no display or graphics driver, and Linux
         # is not a tier-1 desktop platform before then (PLATFORM_BOUND in xtask/src/trace.rs).
+        # --strict also runs the contract tests of the desktop vault against the runner's own
+        # keychain (LOC-017), with test-only item names; on Linux they are "not applicable" until
+        # M11, which brings its keychain store.
         shell: bash
         run: cargo xtask ci --strict
 
@@ -105,6 +108,7 @@ jobs:
             target/nextest/e2e/junit.xml
             target/nextest/web/junit.xml
             target/nextest/desktop/junit.xml
+            target/nextest/keychain/junit.xml
             target/trace/
             crates/ui/tests/snapshots/**/*.new.png
             crates/ui/tests/snapshots/**/*.diff.png

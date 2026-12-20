@@ -169,8 +169,9 @@ fn the_values_built_from_the_adapter_outputs_follow_the_layout() {
     }
 }
 
+/// The desktop adapter's tests (`firecraft-platform-native`, `vault::tests`) reproduce each of
+/// these values from the device-bound key; this test keeps any of them from going missing.
 #[test]
-#[ignore = "the AES-GCM, HMAC and HKDF outputs of the vector are filled in by the work package of the desktop key adapter (aws-lc-rs), which removes this mark"]
 fn the_vector_holds_every_adapter_output() {
     covers!("LOC-065");
     let vector = vector();

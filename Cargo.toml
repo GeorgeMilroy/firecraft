@@ -85,6 +85,30 @@ tokio = { version = "1.54.2", default-features = false }
 # while building `aws-lc-sys`), so no second copy is compiled.
 getrandom = { version = "0.4.4", default-features = false }
 
+# The desktop vault (ADR-0014): AES-256-GCM, HMAC-SHA-256, HKDF-SHA-256 and RS256 from the library
+# that already carries TLS (KC-324, KC-209), so no second cryptographic library enters the build.
+# Default features off; `aws-lc-sys` (without it, or `fips`, the crate does not build) and
+# `prebuilt-nasm` are the two that `rustls` already turns on, named here so that the signer keeps
+# building if `rustls` changes. ISC AND (Apache-2.0 OR ISC); it has a build script, and its
+# `aws-lc-sys` compiles C code at build time, as it already does for TLS.
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+# The PEM text of a service account key, decoded in Rust (KC-326). Already in the build through
+# `rustls`; `alloc` for the owned DER, which erases itself (it brings `zeroize`).
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"] }
+# Erases the device-bound key and the decoded signing key from memory when dropped (SEC-005).
+# Already in the build through `rustls-pki-types`. `alloc` for erasing a `Vec`.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
+# The operating system's keychain (ADR-0014, KC-092): the store-neutral entry API and one store
+# crate per system, each declared for its own system in `platform-native`. All three are
+# MIT OR Apache-2.0, have no build script and compile no C code; their `unsafe` calls into the
+# system are their own (KC-328, ARC-002).
+keyring-core = { version = "1.1.0", default-features = false }
+# Windows Credential Manager, written with local-machine persistence (KC-092, KC-327). Without
+# its default `search` feature, which only enumerates credentials and brings `regex`.
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
+# The file-based macOS keychain (KC-330, KC-331): only its `keychain` store, never `protected`.
+apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
+
 # The operating system's reduced-motion setting, read by `platform-native` (UX-125). Each is the
 # version that the window and graphics libraries already compile in for that system, so no second
 # copy and no new crate enters the build; default features are off and the adapter turns on only

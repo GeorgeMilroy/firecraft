@@ -8,22 +8,24 @@ use firecraft_model::{Category, Error, SecretBytes, error_code};
 use super::{Faults, fnv1a, lock};
 use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
-    Signer, TAG_LEN, authentication_failed, keyed_hash_input,
+    Signer, TAG_LEN, authentication_failed, keyed_hash_input, no_such_key,
 };
 use crate::maybe_send::{BoxFuture, MaybeSend};
 
 const SIGNER_MAGIC: &[u8; 8] = b"FAKESIGN";
 
+/// The device key does not exist: the port's own code, as a real adapter reports it.
 fn no_device_key() -> Error {
-    Error::new(Category::NotFound, error_code!("fake.keys.no_device_key"))
+    no_such_key()
 }
 
 fn unavailable() -> Error {
     Error::new(Category::Permission, error_code!("fake.keys.unavailable"))
 }
 
+/// A key that was never prepared, or was dropped: the port's own code, as on the web.
 fn missing_key() -> Error {
-    Error::new(Category::NotFound, error_code!("fake.keys.missing_key"))
+    no_such_key()
 }
 
 fn already_exists() -> Error {
@@ -535,7 +537,7 @@ mod tests {
     use crate::fakes::block_on;
     use crate::keys::{
         AUTHENTICATION_FAILED, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable,
-        SealedSigningKey, Signer, TAG_LEN,
+        NO_SUCH_KEY, SealedSigningKey, Signer, TAG_LEN,
     };
     use firecraft_model::{Category, Error, SecretBytes, error_code};
     use firecraft_testkit::covers;
@@ -616,7 +618,7 @@ mod tests {
                 .unwrap_err()
                 .code()
                 .as_str(),
-            "fake.keys.missing_key"
+            NO_SUCH_KEY.as_str()
         );
         block_on(keys.prepare(A1)).unwrap().unwrap();
         block_on(keys.prepare(A2)).unwrap().unwrap();
@@ -645,7 +647,14 @@ mod tests {
             block_on(keys.state()).unwrap().unwrap(),
             DeviceKeyState::Absent
         );
-        assert!(block_on(keys.keyed_hash(A, b"")).unwrap().is_err());
+        // No device key: every key is missing, under the port's code (LOC-016).
+        assert_eq!(
+            block_on(keys.keyed_hash(A, b""))
+                .unwrap()
+                .unwrap_err()
+                .code(),
+            NO_SUCH_KEY
+        );
         block_on(keys.create()).unwrap().unwrap();
         assert_eq!(
             block_on(keys.state()).unwrap().unwrap(),

@@ -48,7 +48,8 @@ pub const RECORD_UNREADABLE: ErrorCode = error_code!("store.record.unreadable");
 pub const RECORD_READABLE: ErrorCode = error_code!("store.record.readable");
 /// Another browser tab took the store over (ARC-045).
 pub const STORE_LOST: ErrorCode = error_code!("store.epoch.lost");
-/// Taking the store over kept meeting another tab's changes (ARC-045).
+/// Another window took the store: taking it over kept meeting another tab's changes, through
+/// every attempt and wait that opening allows (ARC-045).
 pub const TAKEOVER_FAILED: ErrorCode = error_code!("store.epoch.takeover_failed");
 /// [`crate::Store::write_pair`] was given one family twice.
 pub const SAME_FAMILY: ErrorCode = error_code!("store.write.same_family");

@@ -115,6 +115,7 @@ impl Saved {
         StorePorts {
             source: Arc::new(self.clone()),
             random: Arc::new(FakeRandom::with_seed(11)),
+            clock: Arc::new(FakeClock::default()),
             fencing: Fencing::Exclusive,
             credentials: CredentialHome::Vault,
         }

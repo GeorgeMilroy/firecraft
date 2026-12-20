@@ -21,10 +21,23 @@
 //! of `IDBDatabase.transaction`: a browser that does not know the option ignores it and commits
 //! with its default, which the browser tests record.
 //!
-//! **The copy before a migration** (LOC-022) is the database `<name>-premigration`, with the
-//! object stores `records` and `keys` copied page by page and a mark in `state` written last, so
-//! that a copy cut short is never taken for a whole one: `make_backup` clears it and starts
-//! again. Its connection is closed after each call, so that another tab can delete it.
+//! **The copy before a migration** (LOC-022) lives in object stores of the store's own database
+//! ([`crate::indexeddb::COPY_OBJECT_STORES`]): `records` and `keys` are copied page by page and
+//! a mark is written last, so that a copy cut short is never taken for a whole one; the next
+//! `make_backup` clears it and starts again. Every transaction that writes the copy (clearing it,
+//! each page, the mark, its removal) is a `readwrite` transaction that also reads the condition
+//! the store passes, the epoch record, and places its requests only when it holds, from the
+//! read's own success handler, as a batch with a precondition does. A tab that lost the store can
+//! therefore neither remove the copy of the tab that holds it nor clear or refill it (ARC-045). A
+//! call without a condition is refused (`kv.backup.unfenced`).
+//!
+//! **A database of version 1** is upgraded in place when opened: the object stores of the copy
+//! are added, and nothing else changes. Where version 1 left a copy in its second database
+//! `<name>-premigration`, that copy counts as the store's copy: `make_backup` adopts a whole one
+//! into the new object stores, and `make_backup` and `remove_backup` delete the second database
+//! once the condition holds, never before. A `deleteDatabase` joins no transaction, so for that
+//! old database alone the condition is checked in a transaction just before the deletion; the
+//! deletion waits while another tab still reads it.
 //!
 //! **Another tab.** When another tab deletes or upgrades the database, the browser asks this
 //! connection to close (`versionchange`); it closes, and every later call fails with
@@ -34,8 +47,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use firecraft_model::Error;
-use firecraft_ports::kv::precondition_failed;
-use firecraft_ports::{BoxFuture, KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};
+use firecraft_ports::kv::{backup_unfenced, precondition_failed};
+use firecraft_ports::{
+    BoxFuture, KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp,
+};
 use js_sys::futures::JsFuture;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::closure::Closure;
@@ -46,9 +61,10 @@ use web_sys::{
 };
 
 use crate::indexeddb::{
-    BACKUP_OBJECT_STORES, COMPLETE, COPY_PAGE, DATABASE, IdbBound, IdbKey, IdbRange, RECORDS,
-    SCHEMA_VERSION, STATE, STORE_OBJECT_STORES, backup_name, bytes_of, closed, damaged,
-    engine_failed, error_for, key_of, range_of, request_count, unavailable,
+    COMPLETE, COPIED, COPY_OBJECT_STORES, COPY_PAGE, COPY_STATE, DATABASE, IdbBound, IdbKey,
+    IdbRange, LEGACY_COPIED, LEGACY_STATE, RECORDS, SCHEMA_VERSION, bytes_of, closed, damaged,
+    engine_failed, error_for, key_of, legacy_copy_name, range_of, request_count, stores_to_create,
+    unavailable,
 };
 
 /// The browser's IndexedDB factory.
@@ -200,29 +216,31 @@ fn key_bytes(table: Table, key: &JsValue) -> Result<Vec<u8>, Error> {
     text.as_deref().and_then(bytes_of).ok_or_else(damaged)
 }
 
-/// Opens `name` at [`SCHEMA_VERSION`], creating the object stores `stores` when the database is
-/// new.
-async fn open_database(
-    factory: &IdbFactory,
-    name: &str,
-    stores: &'static [&'static str],
-) -> Result<IdbDatabase, Error> {
+/// The names of the object stores of `database`.
+fn store_names(database: &IdbDatabase) -> Vec<String> {
+    let names = database.object_store_names();
+    (0..names.length())
+        .filter_map(|index| names.get(index))
+        .collect()
+}
+
+/// Opens the store's database `name` at [`SCHEMA_VERSION`]. A new database gets every object
+/// store, one of version 1 the object stores of the copy ([`stores_to_create`]); what it already
+/// holds is not touched. A database of a higher version is refused by the browser itself
+/// (`VersionError`, LOC-023), unchanged.
+async fn open_database(factory: &IdbFactory, name: &str) -> Result<IdbDatabase, Error> {
     let request: IdbOpenDbRequest = factory
         .open_with_u32(name, SCHEMA_VERSION)
         .map_err(|value| thrown(&value, false))?;
     let upgrading = request.clone();
-    // Version 1 is the first: an upgrade only ever creates the stores of a new database.
     let upgrade = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
         let Ok(result) = upgrading.result() else {
             return;
         };
         let database: IdbDatabase = result.unchecked_into();
-        let existing = database.object_store_names();
-        for store in stores {
-            if !existing.contains(store) {
-                // A failure here aborts the upgrade, which the open request then reports.
-                let _ = database.create_object_store(store);
-            }
+        for store in stores_to_create(&store_names(&database)) {
+            // A failure here aborts the upgrade, which the open request then reports.
+            let _ = database.create_object_store(store);
         }
     });
     request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
@@ -251,8 +269,40 @@ async fn exists(factory: &IdbFactory, name: &str) -> Option<bool> {
     }))
 }
 
+/// Opens the database `name` as it is, if it exists, without creating or upgrading it: an open
+/// that would create it is aborted in its upgrade, which leaves no database (`None`). Used for
+/// the second database where version 1 kept the copy. The connection has no `versionchange`
+/// handler, so that a deletion by another tab waits until this one has finished reading.
+async fn open_existing(factory: &IdbFactory, name: &str) -> Result<Option<IdbDatabase>, Error> {
+    if exists(factory, name).await == Some(false) {
+        return Ok(None);
+    }
+    let request: IdbOpenDbRequest = factory.open(name).map_err(|value| thrown(&value, false))?;
+    let created = Rc::new(Cell::new(false));
+    let creating = Rc::clone(&created);
+    let upgrading = request.clone();
+    let upgrade = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+        creating.set(true);
+        if let Some(transaction) = upgrading.transaction() {
+            let _ = transaction.abort();
+        }
+    });
+    request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
+    let outcome = finished(&request, false).await;
+    request.set_onupgradeneeded(None);
+    drop(upgrade);
+    match outcome {
+        Err(_) if created.get() => Ok(None),
+        Err(error) => Err(error),
+        Ok(value) => value
+            .dyn_into::<IdbDatabase>()
+            .map(Some)
+            .map_err(|_| engine_failed()),
+    }
+}
+
 /// Deletes the database `name`. It completes once every other connection to it has closed,
-/// which each of this adapter's connections does when asked.
+/// which each of this adapter's connections to the store does when asked.
 async fn delete_database(factory: &IdbFactory, name: &str) -> Result<(), Error> {
     let request = factory
         .delete_database(name)
@@ -275,6 +325,146 @@ fn place(store: &IdbObjectStore, changes: &[Prepared]) -> Result<(), JsValue> {
         };
     }
     Ok(())
+}
+
+/// A condition, as a precondition of the port: the key in the object store `records` and the
+/// bytes it must hold, made into a JavaScript key before any transaction opens.
+struct Condition {
+    key: JsValue,
+    expected: Option<Vec<u8>>,
+}
+
+impl Condition {
+    fn of(precondition: &Precondition) -> Self {
+        Self {
+            key: js_key(&key_of(precondition.table, &precondition.key)),
+            expected: precondition.expected.clone(),
+        }
+    }
+
+    /// The condition of a call on the copy: one is required (ARC-045).
+    fn required(require: Option<Precondition>) -> Result<Self, Error> {
+        require.as_ref().map(Self::of).ok_or_else(backup_unfenced)
+    }
+}
+
+/// What a transaction whose requests wait for a condition found, and the handler the browser
+/// calls, kept until the transaction has ended.
+struct Checked {
+    refused: Rc<Cell<bool>>,
+    failure: Rc<RefCell<Option<Error>>>,
+    _handler: Closure<dyn FnMut(JsValue)>,
+}
+
+impl Checked {
+    /// The outcome of the transaction, given how it ended.
+    fn outcome(self, ended: Result<(), Error>) -> Result<(), Error> {
+        if self.refused.get() {
+            return Err(precondition_failed());
+        }
+        if let Some(error) = self.failure.take() {
+            return Err(error);
+        }
+        ended
+    }
+}
+
+/// Reads `condition.key` in the object store `records` of `transaction`, and in the read's own
+/// success handler, which the browser calls while the transaction is active, either has `work`
+/// place its requests, when the key holds the bytes expected, or aborts the transaction. No Rust
+/// future runs in between (KC-089).
+fn when_holds(
+    transaction: &IdbTransaction,
+    condition: &Condition,
+    work: impl FnOnce(&IdbTransaction) -> Result<(), JsValue> + 'static,
+) -> Result<Checked, Error> {
+    let records = transaction
+        .object_store(RECORDS)
+        .map_err(|value| thrown(&value, true))?;
+    let request = records
+        .get(&condition.key)
+        .map_err(|value| thrown(&value, true))?;
+    let refused = Rc::new(Cell::new(false));
+    let failure: Rc<RefCell<Option<Error>>> = Rc::new(RefCell::new(None));
+    let reading = request.clone();
+    let acting = transaction.clone();
+    let refusing = Rc::clone(&refused);
+    let failing = Rc::clone(&failure);
+    let expected = condition.expected.clone();
+    let mut work = Some(work);
+    let check = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+        let Some(work) = work.take() else {
+            return;
+        };
+        let found = reading
+            .result()
+            .map_err(|_| engine_failed())
+            .and_then(|value| value_bytes(&value));
+        match found {
+            Ok(found) if found == expected => {
+                if let Err(value) = work(&acting) {
+                    failing.replace(Some(thrown(&value, true)));
+                    let _ = acting.abort();
+                }
+            }
+            Ok(_) => {
+                refusing.set(true);
+                let _ = acting.abort();
+            }
+            Err(error) => {
+                failing.replace(Some(error));
+                let _ = acting.abort();
+            }
+        }
+    });
+    request.set_onsuccess(Some(check.as_ref().unchecked_ref()));
+    Ok(Checked {
+        refused,
+        failure,
+        _handler: check,
+    })
+}
+
+/// One strict `readwrite` transaction over `stores` of `database` (which must hold `records`)
+/// whose requests `work` places only while `condition` holds.
+async fn write_when(
+    database: &IdbDatabase,
+    stores: &[&str],
+    condition: &Condition,
+    work: impl FnOnce(&IdbTransaction) -> Result<(), JsValue> + 'static,
+) -> Result<(), Error> {
+    let transaction = write_transaction(database, stores)?;
+    let ended = settled(&transaction);
+    let checked = match when_holds(&transaction, condition, work) {
+        Ok(checked) => checked,
+        Err(error) => {
+            let _ = transaction.abort();
+            let _ = end_of(&transaction, ended).await;
+            return Err(error);
+        }
+    };
+    let outcome = end_of(&transaction, ended).await;
+    checked.outcome(outcome)
+}
+
+/// The stores of a transaction that writes `store` of the copy under its condition.
+fn with_records(stores: &[&'static str]) -> Vec<&'static str> {
+    std::iter::once(RECORDS)
+        .chain(stores.iter().copied())
+        .collect()
+}
+
+/// Whether `store` of `database` holds the mark [`COMPLETE`]; `false` when the database has no
+/// such object store.
+async fn marked_whole(database: &IdbDatabase, store: &str) -> Result<bool, Error> {
+    if !store_names(database).iter().any(|name| name == store) {
+        return Ok(false);
+    }
+    let (_transaction, state) = read_transaction(database, store)?;
+    let request = state
+        .get(&JsValue::from_str(COMPLETE))
+        .map_err(|value| thrown(&value, false))?;
+    Ok(!finished(&request, false).await?.is_undefined())
 }
 
 /// The connection and what tells it apart from a closed one.
@@ -325,7 +515,7 @@ impl IndexedDbStore {
     ///
     /// As [`IndexedDbStore::open`].
     pub async fn open_named(name: &str) -> Result<Self, Error> {
-        let database = open_database(&factory()?, name, &STORE_OBJECT_STORES).await?;
+        let database = open_database(&factory()?, name).await?;
         let closed = Rc::new(Cell::new(false));
         let closing = Rc::clone(&closed);
         let connection = database.clone();
@@ -344,8 +534,9 @@ impl IndexedDbStore {
         })
     }
 
-    /// Deletes the database `name` and its copy: for tests, which start from nothing, and for
-    /// the engine's **Erase all data** (LOC-022), once the store is closed.
+    /// Deletes the database `name`, the copy before a migration with it, and the second database
+    /// where version 1 kept that copy, if one is left: for tests, which start from nothing, and
+    /// for the engine's **Erase all data** (SEC-092, LOC-022), once the store is closed.
     ///
     /// # Errors
     ///
@@ -353,7 +544,7 @@ impl IndexedDbStore {
     pub async fn delete_named(name: &str) -> Result<(), Error> {
         let factory = factory()?;
         delete_database(&factory, name).await?;
-        delete_database(&factory, &backup_name(name)).await
+        delete_database(&factory, &legacy_copy_name(name)).await
     }
 
     /// Closes the connection; every later call fails with `store.closed`.
@@ -436,131 +627,63 @@ impl IndexedDbStore {
                 },
             })
             .collect();
-        let precondition = batch.precondition().map(|wanted| {
-            (
-                js_key(&key_of(wanted.table, &wanted.key)),
-                wanted.expected.clone(),
-            )
-        });
+        let condition = batch.precondition().map(Condition::of);
         let transaction = write_transaction(self.database()?, &[RECORDS])?;
         let ended = settled(&transaction);
-        let store = transaction
-            .object_store(RECORDS)
-            .map_err(|value| thrown(&value, true))?;
-        let refused = Rc::new(Cell::new(false));
-        let failure: Rc<RefCell<Option<Error>>> = Rc::new(RefCell::new(None));
-        // Kept until the transaction has ended, so that the browser can still call it.
-        let mut handler: Option<Closure<dyn FnMut(JsValue)>> = None;
-        match precondition {
+        match condition {
             None => {
-                if place(&store, &changes).is_err() {
-                    failure.replace(Some(engine_failed()));
+                let placed = transaction
+                    .object_store(RECORDS)
+                    .map_err(|value| thrown(&value, true))
+                    .and_then(|store| place(&store, &changes).map_err(|_| engine_failed()));
+                if let Err(error) = placed {
                     let _ = transaction.abort();
+                    let _ = end_of(&transaction, ended).await;
+                    return Err(error);
                 }
+                end_of(&transaction, ended).await
             }
-            Some((key, expected)) => {
-                let request = store.get(&key).map_err(|value| thrown(&value, true))?;
-                let reading = request.clone();
-                let aborting = transaction.clone();
-                let refusing = Rc::clone(&refused);
-                let failing = Rc::clone(&failure);
-                let mut changes = Some(changes);
-                let check = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
-                    let Some(changes) = changes.take() else {
-                        return;
-                    };
-                    let found = reading
-                        .result()
-                        .map_err(|_| engine_failed())
-                        .and_then(|value| value_bytes(&value));
-                    match found {
-                        Ok(found) if found == expected => {
-                            if place(&store, &changes).is_err() {
-                                failing.replace(Some(engine_failed()));
-                                let _ = aborting.abort();
-                            }
-                        }
-                        Ok(_) => {
-                            refusing.set(true);
-                            let _ = aborting.abort();
-                        }
-                        Err(error) => {
-                            failing.replace(Some(error));
-                            let _ = aborting.abort();
-                        }
-                    }
+            Some(condition) => {
+                let checked = when_holds(&transaction, &condition, move |transaction| {
+                    place(&transaction.object_store(RECORDS)?, &changes)
                 });
-                request.set_onsuccess(Some(check.as_ref().unchecked_ref()));
-                handler = Some(check);
+                let checked = match checked {
+                    Ok(checked) => checked,
+                    Err(error) => {
+                        let _ = transaction.abort();
+                        let _ = end_of(&transaction, ended).await;
+                        return Err(error);
+                    }
+                };
+                let outcome = end_of(&transaction, ended).await;
+                checked.outcome(outcome)
             }
         }
-        let outcome = end_of(&transaction, ended).await;
-        drop(handler);
-        if refused.get() {
-            return Err(precondition_failed());
-        }
-        if let Some(error) = failure.take() {
-            return Err(error);
-        }
-        outcome
     }
 
-    /// Opens the copy's database, runs `work` on it, and closes it again whatever `work` gave.
-    async fn with_backup<T>(
+    /// Copies the object store `from` of `source` into the object store `to` of the copy, page
+    /// by page: each page read in a transaction of its own and written in one that applies only
+    /// while `condition` holds.
+    async fn copy_pages(
         &self,
-        work: impl AsyncFnOnce(&IdbDatabase) -> Result<T, Error>,
-    ) -> Result<T, Error> {
-        self.database()?;
-        let backup = open_database(
-            &factory()?,
-            &backup_name(&self.connection.name),
-            &BACKUP_OBJECT_STORES,
-        )
-        .await?;
-        let outcome = work(&backup).await;
-        backup.close();
-        outcome
-    }
-
-    async fn copy_complete(backup: &IdbDatabase) -> Result<bool, Error> {
-        let (_transaction, state) = read_transaction(backup, STATE)?;
-        let request = state
-            .get(&JsValue::from_str(COMPLETE))
-            .map_err(|value| thrown(&value, false))?;
-        Ok(!finished(&request, false).await?.is_undefined())
-    }
-
-    /// Writes `work`'s requests in one strict transaction over `stores` of `database`.
-    async fn write_all(
-        database: &IdbDatabase,
-        stores: &[&str],
-        work: impl FnOnce(&IdbTransaction) -> Result<(), JsValue>,
+        source: &IdbDatabase,
+        from: &str,
+        to: &'static str,
+        condition: &Condition,
     ) -> Result<(), Error> {
-        let transaction = write_transaction(database, stores)?;
-        let ended = settled(&transaction);
-        if let Err(value) = work(&transaction) {
-            let _ = transaction.abort();
-            let _ = end_of(&transaction, ended).await;
-            return Err(thrown(&value, true));
-        }
-        end_of(&transaction, ended).await
-    }
-
-    /// Copies the object store `name` of the store into the copy, page by page.
-    async fn copy_store(&self, backup: &IdbDatabase, name: &str) -> Result<(), Error> {
         let mut after: Option<JsValue> = None;
         loop {
-            let (_transaction, source) = read_transaction(self.database()?, name)?;
+            let (_transaction, reading) = read_transaction(source, from)?;
             let query = match &after {
                 None => JsValue::UNDEFINED,
                 Some(last) => IdbKeyRange::lower_bound_with_open(last, true)
                     .map(JsValue::from)
                     .map_err(|value| thrown(&value, false))?,
             };
-            let keys = source
+            let keys = reading
                 .get_all_keys_with_key_and_limit(&query, COPY_PAGE)
                 .map_err(|value| thrown(&value, false))?;
-            let values = source
+            let values = reading
                 .get_all_with_key_and_limit(&query, COPY_PAGE)
                 .map_err(|value| thrown(&value, false))?;
             let keys: Array = finished(&keys, false)
@@ -574,66 +697,138 @@ impl IndexedDbStore {
             if keys.length() != values.length() {
                 return Err(engine_failed());
             }
-            if keys.length() == 0 {
+            let count = keys.length();
+            if count == 0 {
                 return Ok(());
             }
-            Self::write_all(backup, &[name], |transaction| {
-                let target = transaction.object_store(name)?;
-                for (key, value) in keys.iter().zip(values.iter()) {
-                    // The values are copied as the browser keeps them: bytes, or later the
-                    // vault's key objects, which the copy must hold as well.
-                    target.put_with_key(&value, &key)?;
-                }
-                Ok(())
-            })
+            let last = keys.get(count.saturating_sub(1));
+            write_when(
+                self.database()?,
+                &with_records(&[to]),
+                condition,
+                move |transaction| {
+                    let target = transaction.object_store(to)?;
+                    for (key, value) in keys.iter().zip(values.iter()) {
+                        // The values are copied as the browser keeps them: bytes, or later the
+                        // vault's key objects, which the copy must hold as well.
+                        target.put_with_key(&value, &key)?;
+                    }
+                    Ok(())
+                },
+            )
             .await?;
-            if keys.length() < COPY_PAGE {
+            if count < COPY_PAGE {
                 return Ok(());
             }
-            after = Some(keys.get(keys.length().saturating_sub(1)));
+            after = Some(last);
         }
     }
 
-    async fn backup(&self) -> Result<(), Error> {
-        self.with_backup(async |backup: &IdbDatabase| {
-            if Self::copy_complete(backup).await? {
-                return Ok(());
-            }
-            // A copy cut short is cleared and made again.
-            Self::write_all(backup, &BACKUP_OBJECT_STORES, |transaction| {
-                for store in BACKUP_OBJECT_STORES {
+    /// Clears every object store of the copy, under `condition`: an unfinished copy before it is
+    /// made again, or the copy when it is removed.
+    async fn clear_copy(&self, condition: &Condition) -> Result<(), Error> {
+        write_when(
+            self.database()?,
+            &with_records(&COPY_OBJECT_STORES),
+            condition,
+            |transaction| {
+                for store in COPY_OBJECT_STORES {
                     transaction.object_store(store)?.clear()?;
                 }
                 Ok(())
-            })
-            .await?;
-            for store in STORE_OBJECT_STORES {
-                self.copy_store(backup, store).await?;
-            }
-            Self::write_all(backup, &[STATE], |transaction| {
-                transaction
-                    .object_store(STATE)?
-                    .put_with_key(&JsValue::TRUE, &JsValue::from_str(COMPLETE))?;
-                Ok(())
-            })
-            .await
-        })
+            },
+        )
         .await
     }
 
-    async fn backup_exists(&self) -> Result<bool, Error> {
-        self.database()?;
-        let factory = factory()?;
-        if exists(&factory, &backup_name(&self.connection.name)).await == Some(false) {
-            return Ok(false);
+    /// The second database where version 1 kept the copy, if it exists and holds a whole copy.
+    /// A copy there that is not whole is never taken for one (it is deleted with the database).
+    async fn legacy_whole(&self) -> Result<Option<IdbDatabase>, Error> {
+        let name = legacy_copy_name(&self.connection.name);
+        let Some(legacy) = open_existing(&factory()?, &name).await? else {
+            return Ok(None);
+        };
+        match marked_whole(&legacy, LEGACY_STATE).await {
+            Ok(true) => Ok(Some(legacy)),
+            other => {
+                legacy.close();
+                other.map(|_| None)
+            }
         }
-        self.with_backup(async |backup: &IdbDatabase| Self::copy_complete(backup).await)
-            .await
     }
 
-    async fn drop_backup(&self) -> Result<(), Error> {
-        self.database()?;
-        delete_database(&factory()?, &backup_name(&self.connection.name)).await
+    /// Deletes the second database of version 1, if it exists, once `condition` holds: checked
+    /// in a transaction just before, since a deletion joins no transaction.
+    async fn drop_legacy(&self, condition: &Condition) -> Result<(), Error> {
+        let factory = factory()?;
+        let name = legacy_copy_name(&self.connection.name);
+        if exists(&factory, &name).await == Some(false) {
+            return Ok(());
+        }
+        write_when(self.database()?, &[RECORDS], condition, |_| Ok(())).await?;
+        delete_database(&factory, &name).await
+    }
+
+    async fn backup(&self, require: Option<Precondition>) -> Result<(), Error> {
+        let condition = Condition::required(require)?;
+        let database = self.database()?;
+        if marked_whole(database, COPY_STATE).await? {
+            // A whole copy is kept as it is, by the tab that holds the store.
+            write_when(database, &[RECORDS], &condition, |_| Ok(())).await?;
+        } else {
+            // Anything of a copy cut short goes first; then the copy is made again, from a whole
+            // copy that version 1 left in its second database, or else from the store.
+            self.clear_copy(&condition).await?;
+            match self.legacy_whole().await? {
+                Some(legacy) => {
+                    let mut copied = Ok(());
+                    for (from, to) in LEGACY_COPIED {
+                        copied = self.copy_pages(&legacy, from, to, &condition).await;
+                        if copied.is_err() {
+                            break;
+                        }
+                    }
+                    legacy.close();
+                    copied?;
+                }
+                None => {
+                    for (from, to) in COPIED {
+                        self.copy_pages(self.database()?, from, to, &condition)
+                            .await?;
+                    }
+                }
+            }
+            write_when(
+                self.database()?,
+                &with_records(&[COPY_STATE]),
+                &condition,
+                |transaction| {
+                    transaction
+                        .object_store(COPY_STATE)?
+                        .put_with_key(&JsValue::TRUE, &JsValue::from_str(COMPLETE))?;
+                    Ok(())
+                },
+            )
+            .await?;
+        }
+        self.drop_legacy(&condition).await
+    }
+
+    async fn backup_exists(&self) -> Result<bool, Error> {
+        if marked_whole(self.database()?, COPY_STATE).await? {
+            return Ok(true);
+        }
+        Ok(self
+            .legacy_whole()
+            .await?
+            .map(|legacy| legacy.close())
+            .is_some())
+    }
+
+    async fn drop_backup(&self, require: Option<Precondition>) -> Result<(), Error> {
+        let condition = Condition::required(require)?;
+        self.clear_copy(&condition).await?;
+        self.drop_legacy(&condition).await
     }
 }
 
@@ -655,16 +850,16 @@ impl KvStore for IndexedDbStore {
         Box::pin(self.apply(batch))
     }
 
-    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(self.backup())
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.backup(require))
     }
 
     fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
         Box::pin(self.backup_exists())
     }
 
-    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(self.drop_backup())
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.drop_backup(require))
     }
 }
 
@@ -690,8 +885,5 @@ pub fn write_durability(store: &IndexedDbStore) -> Result<Option<String>, Error>
 ///
 /// `store.closed` when the connection is closed.
 pub fn object_store_names(store: &IndexedDbStore) -> Result<Vec<String>, Error> {
-    let names = store.database()?.object_store_names();
-    Ok((0..names.length())
-        .filter_map(|index| names.get(index))
-        .collect())
+    Ok(store_names(store.database()?))
 }

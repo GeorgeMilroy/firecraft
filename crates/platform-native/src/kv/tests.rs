@@ -46,7 +46,7 @@ fn a_copy_that_cannot_be_written_leaves_no_copy_and_the_store_usable() {
     fill(&store, 8, 1024);
     // The disk fills after a little more than one value of the copy.
     block_on(store.fail_copy_after(1_500)).unwrap();
-    let error = block_on(store.make_backup()).unwrap_err();
+    let error = block_on(store.make_backup(None)).unwrap_err();
     assert_eq!(error.code(), STORE_DISK_FULL);
     assert_eq!(error.category(), Category::Quota);
     // No copy, whole or partial, is left: the migration does not start, and nothing claims a
@@ -63,7 +63,7 @@ fn a_copy_that_cannot_be_written_leaves_no_copy_and_the_store_usable() {
     );
     fill(&store, 9, 16);
     block_on(store.fail_copy_after(usize::MAX)).unwrap();
-    block_on(store.make_backup()).unwrap();
+    block_on(store.make_backup(None)).unwrap();
     assert!(block_on(store.has_backup()).unwrap());
 }
 
@@ -78,7 +78,7 @@ fn a_store_larger_than_one_copy_transaction_is_copied_whole() {
     let count = COPY_CHUNK_BYTES * 5 / 2 / size;
     fill(&store, count, size);
     let before = block_on(store.scan(T, KeyRange::all(), usize::MAX)).unwrap();
-    block_on(store.make_backup()).unwrap();
+    block_on(store.make_backup(None)).unwrap();
     drop(store);
     let copy = open(&dir.join(BACKUP_DIR));
     let copied = block_on(copy.scan(T, KeyRange::all(), usize::MAX)).unwrap();

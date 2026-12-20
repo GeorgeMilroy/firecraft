@@ -325,14 +325,14 @@ fn the_copy_before_a_migration_holds_the_store_as_it_was_until_removed() {
     fs::create_dir_all(&partial).unwrap();
     fs::write(partial.join(STORE_FILE), b"half").unwrap();
     assert!(!block_on(store.has_backup()).unwrap());
-    block_on(store.make_backup()).unwrap();
+    block_on(store.make_backup(None)).unwrap();
     assert!(!partial.exists());
     let copy = dir.join(BACKUP_DIR);
     assert!(copy.join(STORE_FILE).is_file());
     put(&store, "k", b"after");
     put(&store, "new", b"1");
     // A second copy keeps the first: it holds the store from before the migration that made it.
-    block_on(store.make_backup()).unwrap();
+    block_on(store.make_backup(None)).unwrap();
     {
         let copied = open(&copy).unwrap();
         assert_eq!(entries(&copied), vec![(b"k".to_vec(), b"before".to_vec())]);
@@ -345,7 +345,7 @@ fn the_copy_before_a_migration_holds_the_store_as_it_was_until_removed() {
         block_on(store.get(T, b"k")).unwrap(),
         Some(b"after".to_vec())
     );
-    block_on(store.remove_backup()).unwrap();
+    block_on(store.remove_backup(None)).unwrap();
     assert!(!copy.exists());
     assert!(!partial.exists());
     assert!(!block_on(store.has_backup()).unwrap());
@@ -480,7 +480,7 @@ fn a_link_where_the_store_keeps_its_files_is_refused_not_followed() {
     put(&store, "k", b"v");
     link_directory(&target, &dir.join(BACKUP_PARTIAL));
     assert_eq!(
-        block_on(store.make_backup()).unwrap_err().code(),
+        block_on(store.make_backup(None)).unwrap_err().code(),
         STORE_LOCATION_LINK
     );
     assert_eq!(
@@ -494,7 +494,7 @@ fn a_link_where_the_store_keeps_its_files_is_refused_not_followed() {
         STORE_LOCATION_LINK
     );
     assert_eq!(
-        block_on(store.remove_backup()).unwrap_err().code(),
+        block_on(store.remove_backup(None)).unwrap_err().code(),
         STORE_LOCATION_LINK
     );
     assert!(target.is_dir(), "the link's target was not removed");
@@ -533,7 +533,7 @@ fn on_unix_the_store_is_private_and_a_wider_mode_is_narrowed_and_logged() {
     let dir = temp.path().join("store");
     let (logger, sink) = logger();
     let store = block_on(RedbStore::open(dir.clone(), logger.clone())).unwrap();
-    block_on(store.make_backup()).unwrap();
+    block_on(store.make_backup(None)).unwrap();
     let lock = FileInstanceLock::new(dir.clone(), logger.clone());
     let guard = block_on(lock.try_acquire()).unwrap();
     assert!(guard.is_some());
@@ -629,14 +629,14 @@ fn an_existing_copy_is_opened_as_the_stores_own_files_are() {
     let temp = temp("copy-opened");
     let dir = temp.path().join("store");
     let store = open(&dir).unwrap();
-    block_on(store.make_backup()).unwrap();
+    block_on(store.make_backup(None)).unwrap();
     assert!(block_on(store.has_backup()).unwrap());
     let file = dir.join(BACKUP_DIR).join(STORE_FILE);
     fs::remove_file(&file).unwrap();
     fs::create_dir(&file).unwrap();
     assert!(block_on(store.has_backup()).is_err());
-    assert!(block_on(store.make_backup()).is_err());
-    assert!(block_on(store.remove_backup()).is_err());
+    assert!(block_on(store.make_backup(None)).is_err());
+    assert!(block_on(store.remove_backup(None)).is_err());
     assert!(file.is_dir(), "nothing was removed or replaced");
 }
 
@@ -653,7 +653,7 @@ fn on_unix_a_wider_copy_or_lock_file_is_narrowed_and_logged() {
         let dir = temp.path().join("store");
         let (logger, sink) = logger();
         let store = block_on(RedbStore::open(dir.clone(), logger.clone())).unwrap();
-        block_on(store.make_backup()).unwrap();
+        block_on(store.make_backup(None)).unwrap();
         let lock = FileInstanceLock::new(dir.clone(), logger);
         drop(block_on(lock.try_acquire()).unwrap());
         assert!(sink.records().is_empty(), "{:?}", sink.records());

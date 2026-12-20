@@ -224,6 +224,7 @@ async fn desktop_store(kv: &FakeKvStore) -> Store {
         kv: Arc::new(kv.clone()),
         keys: Arc::new(FakeKeyProtector::with_device_key(7).deriving()),
         random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(firecraft_ports::fakes::FakeClock::default()),
     };
     Store::open(
         ports,

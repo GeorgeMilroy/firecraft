@@ -6,17 +6,32 @@ use std::sync::{Arc, Mutex};
 use firecraft_model::{Category, Error, error_code};
 
 use super::{Faults, lock};
-use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp, precondition_failed};
+use crate::kv::{
+    KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp, backup_unfenced,
+    precondition_failed,
+};
 use crate::maybe_send::BoxFuture;
 
 type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
 type Tables = BTreeMap<&'static str, Entries>;
 
+/// The copy of `make_backup` (LOC-022).
+#[derive(Debug)]
+struct Copy {
+    tables: Tables,
+    /// Whether the copy was finished; an unfinished one is never taken for a whole one.
+    whole: bool,
+}
+
 #[derive(Debug, Default)]
 struct State {
     tables: Tables,
-    /// The copy of `make_backup` (LOC-022), if one exists.
-    backup: Option<Tables>,
+    /// The copy of `make_backup` (LOC-022), if one exists, whole or not.
+    backup: Option<Copy>,
+    /// Whether the next copy is cut short, as by a tab closed while it copies.
+    cut_copy: bool,
+    /// Whether the copy is made and removed only under a condition, as on the web.
+    fenced: bool,
     /// How many more batches may commit before every write fails, as after a crash: `None` for
     /// no limit.
     writes_left: Option<usize>,
@@ -65,6 +80,32 @@ impl FakeKvStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty store that, as the browser's adapter does, refuses to make or remove the copy of
+    /// `make_backup` without a condition ([`crate::kv::BACKUP_UNFENCED`]): the store fenced by
+    /// its epoch must pass one on every path (ARC-045, LOC-022).
+    #[must_use]
+    pub fn fenced() -> Self {
+        let store = Self::default();
+        lock(&store.state).fenced = true;
+        store
+    }
+
+    /// Cuts the next copy of `make_backup` short: it is left unfinished and the call fails, as
+    /// when the tab that copies is closed. An unfinished copy is not reported by `has_backup`,
+    /// and the next `make_backup` replaces it.
+    pub fn cut_next_copy(&self) {
+        lock(&self.state).cut_copy = true;
+    }
+
+    /// Whether a copy that was never finished is held.
+    #[must_use]
+    pub fn has_unfinished_copy(&self) -> bool {
+        lock(&self.state)
+            .backup
+            .as_ref()
+            .is_some_and(|copy| !copy.whole)
     }
 
     /// The fault queue.
@@ -176,11 +217,12 @@ impl FakeKvStore {
         }
     }
 
-    /// Every entry of `table` in the copy of `make_backup`, or `None` without a copy.
+    /// Every entry of `table` in the copy of `make_backup`, whole or not, or `None` without a
+    /// copy.
     #[must_use]
     pub fn backup_entries(&self, table: Table) -> Option<Vec<KvEntry>> {
-        lock(&self.state).backup.as_ref().map(|tables| {
-            tables
+        lock(&self.state).backup.as_ref().map(|copy| {
+            copy.tables
                 .get(table.name())
                 .map(|entries| {
                     entries
@@ -193,8 +235,9 @@ impl FakeKvStore {
     }
 }
 
-fn apply(tables: &Tables, batch: &WriteBatch) -> Result<Tables, Error> {
-    if let Some(precondition) = batch.precondition() {
+/// Fails with [`precondition_failed`] unless `precondition` holds in `tables`.
+fn check(tables: &Tables, precondition: Option<&Precondition>) -> Result<(), Error> {
+    if let Some(precondition) = precondition {
         let found = tables
             .get(precondition.table.name())
             .and_then(|entries| entries.get(&precondition.key));
@@ -202,6 +245,19 @@ fn apply(tables: &Tables, batch: &WriteBatch) -> Result<Tables, Error> {
             return Err(precondition_failed());
         }
     }
+    Ok(())
+}
+
+/// The condition of a call on the copy, or the refusal of a store that requires one.
+fn copy_condition(state: &State, require: Option<&Precondition>) -> Result<(), Error> {
+    if state.fenced && require.is_none() {
+        return Err(backup_unfenced());
+    }
+    check(&state.tables, require)
+}
+
+fn apply(tables: &Tables, batch: &WriteBatch) -> Result<Tables, Error> {
+    check(tables, batch.precondition())?;
     let mut next = tables.clone();
     for op in batch.ops() {
         match op {
@@ -283,16 +339,24 @@ impl KvStore for FakeKvStore {
         Box::pin(async move { result })
     }
 
-    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         let result = match self.faults.take(Self::MAKE_BACKUP) {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
                 Self::land(&mut state, Self::MAKE_BACKUP);
-                if state.backup.is_none() {
-                    state.backup = Some(state.tables.clone());
-                }
-                Ok(())
+                copy_condition(&state, require.as_ref()).and_then(|()| {
+                    if state.backup.as_ref().is_some_and(|copy| copy.whole) {
+                        return Ok(());
+                    }
+                    // An unfinished copy is replaced, never completed or taken for a whole one.
+                    let whole = !std::mem::take(&mut state.cut_copy);
+                    state.backup = Some(Copy {
+                        tables: state.tables.clone(),
+                        whole,
+                    });
+                    if whole { Ok(()) } else { Err(cut()) }
+                })
             }
         };
         Box::pin(async move { result })
@@ -301,18 +365,17 @@ impl KvStore for FakeKvStore {
     fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
         let mut state = lock(&self.state);
         Self::land(&mut state, Self::HAS_BACKUP);
-        let result = Ok(state.backup.is_some());
+        let result = Ok(state.backup.as_ref().is_some_and(|copy| copy.whole));
         Box::pin(async move { result })
     }
 
-    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         let result = match self.faults.take(Self::REMOVE_BACKUP) {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
                 Self::land(&mut state, Self::REMOVE_BACKUP);
-                state.backup = None;
-                Ok(())
+                copy_condition(&state, require.as_ref()).map(|()| state.backup = None)
             }
         };
         Box::pin(async move { result })
@@ -323,7 +386,7 @@ impl KvStore for FakeKvStore {
 mod tests {
     use super::FakeKvStore;
     use crate::fakes::block_on;
-    use crate::kv::{KeyRange, KvStore, PRECONDITION_FAILED, Table, WriteBatch};
+    use crate::kv::{BACKUP_UNFENCED, KeyRange, KvStore, PRECONDITION_FAILED, Table, WriteBatch};
     use firecraft_model::{Category, Error, error_code};
     use firecraft_testkit::covers;
 
@@ -477,7 +540,7 @@ mod tests {
             Some(b"3".to_vec())
         );
         store.interject_at(FakeKvStore::REMOVE_BACKUP, T, b"d".to_vec(), vec![]);
-        block_on(store.remove_backup()).unwrap().unwrap();
+        block_on(store.remove_backup(None)).unwrap().unwrap();
         assert_eq!(store.len(T), 4);
         store.interject_removal(T, b"a".to_vec());
         assert_eq!(store.len(T), 4);
@@ -515,22 +578,83 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!block_on(store.has_backup()).unwrap().unwrap());
-        block_on(store.make_backup()).unwrap().unwrap();
+        block_on(store.make_backup(None)).unwrap().unwrap();
         block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"v2".to_vec())))
             .unwrap()
             .unwrap();
-        block_on(store.make_backup()).unwrap().unwrap();
+        block_on(store.make_backup(None)).unwrap().unwrap();
         assert_eq!(
             store.backup_entries(T),
             Some(vec![(b"k".to_vec(), b"v1".to_vec())])
         );
-        block_on(store.remove_backup()).unwrap().unwrap();
+        block_on(store.remove_backup(None)).unwrap().unwrap();
         assert!(!block_on(store.has_backup()).unwrap().unwrap());
         let refused = Error::new(Category::Internal, error_code!("test.disk_full"));
         store
             .faults()
             .fail_next(FakeKvStore::MAKE_BACKUP, refused.clone());
-        assert_eq!(block_on(store.make_backup()).unwrap(), Err(refused));
+        assert_eq!(block_on(store.make_backup(None)).unwrap(), Err(refused));
         assert_eq!(store.backup_entries(T), None);
+    }
+
+    #[test]
+    fn a_fenced_store_makes_and_removes_its_copy_only_while_the_condition_holds() {
+        // As the browser's adapter does: no copy is made or removed without a condition, and a
+        // condition that does not hold changes nothing (LOC-022, ARC-045).
+        covers!("ARC-020", "LOC-022");
+        let store = FakeKvStore::fenced();
+        block_on(store.write(WriteBatch::new().put(U, b"epoch".to_vec(), b"e1".to_vec())))
+            .unwrap()
+            .unwrap();
+        let held = |value: &[u8]| {
+            Some(crate::kv::Precondition {
+                table: U,
+                key: b"epoch".to_vec(),
+                expected: Some(value.to_vec()),
+            })
+        };
+        let refused = |result: Option<Result<(), Error>>| result.unwrap().unwrap_err().code();
+        assert_eq!(refused(block_on(store.make_backup(None))), BACKUP_UNFENCED);
+        assert_eq!(
+            refused(block_on(store.make_backup(held(b"e0")))),
+            PRECONDITION_FAILED
+        );
+        assert!(!block_on(store.has_backup()).unwrap().unwrap());
+        block_on(store.make_backup(held(b"e1"))).unwrap().unwrap();
+        assert!(block_on(store.has_backup()).unwrap().unwrap());
+        assert_eq!(
+            refused(block_on(store.remove_backup(None))),
+            BACKUP_UNFENCED
+        );
+        assert_eq!(
+            refused(block_on(store.remove_backup(held(b"e2")))),
+            PRECONDITION_FAILED
+        );
+        assert!(block_on(store.has_backup()).unwrap().unwrap());
+        block_on(store.remove_backup(held(b"e1"))).unwrap().unwrap();
+        assert!(!block_on(store.has_backup()).unwrap().unwrap());
+    }
+
+    #[test]
+    fn a_copy_cut_short_is_not_reported_and_is_replaced_by_the_next() {
+        covers!("ARC-020", "LOC-022");
+        let store = FakeKvStore::new();
+        block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"v1".to_vec())))
+            .unwrap()
+            .unwrap();
+        store.cut_next_copy();
+        assert!(block_on(store.make_backup(None)).unwrap().is_err());
+        assert!(store.has_unfinished_copy());
+        assert!(!block_on(store.has_backup()).unwrap().unwrap());
+        block_on(store.write(WriteBatch::new().put(T, b"k".to_vec(), b"v2".to_vec())))
+            .unwrap()
+            .unwrap();
+        block_on(store.make_backup(None)).unwrap().unwrap();
+        assert!(!store.has_unfinished_copy());
+        assert!(block_on(store.has_backup()).unwrap().unwrap());
+        assert_eq!(
+            store.backup_entries(T),
+            Some(vec![(b"k".to_vec(), b"v2".to_vec())])
+        );
     }
 }

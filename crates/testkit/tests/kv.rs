@@ -8,7 +8,9 @@
 
 use firecraft_model::Error;
 use firecraft_ports::fakes::FakeKvStore;
-use firecraft_ports::{BoxFuture, KeyRange, KvEntry, KvStore, Table, WriteBatch, WriteOp};
+use firecraft_ports::{
+    BoxFuture, KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp,
+};
 use firecraft_testkit::covers;
 use firecraft_testkit::kv::{CHECKS, Failure, Options, block_on, run};
 
@@ -32,7 +34,7 @@ fn the_in_memory_fake_passes_the_conformance_suite() {
     covers!("ARC-020", "ARC-024", "LOC-030");
     let failures = run_with(|| Box::new(FakeKvStore::new()));
     assert!(failures.is_empty(), "{failures:#?}");
-    assert_eq!(CHECKS.len(), 14);
+    assert_eq!(CHECKS.len(), 15);
 }
 
 /// What a broken adapter gets wrong.
@@ -48,6 +50,8 @@ enum Flaw {
     PassesTheLimit,
     /// Copies nothing and says so as success.
     ForgetsTheCopy,
+    /// Makes and removes the copy whatever its condition.
+    IgnoresTheCopyCondition,
 }
 
 /// The fake with one [`Flaw`].
@@ -111,10 +115,11 @@ impl KvStore for Broken {
         self.0.write(batch)
     }
 
-    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         match self.1 {
             Flaw::ForgetsTheCopy => Box::pin(async { Ok(()) }),
-            _ => self.0.make_backup(),
+            Flaw::IgnoresTheCopyCondition => self.0.make_backup(None),
+            _ => self.0.make_backup(require),
         }
     }
 
@@ -122,15 +127,18 @@ impl KvStore for Broken {
         self.0.has_backup()
     }
 
-    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        self.0.remove_backup()
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        match self.1 {
+            Flaw::IgnoresTheCopyCondition => self.0.remove_backup(None),
+            _ => self.0.remove_backup(require),
+        }
     }
 }
 
 #[test]
 fn the_suite_fails_an_adapter_that_breaks_the_port() {
     covers!("ARC-024");
-    let cases: [(Make, &[&str]); 5] = [
+    let cases: [(Make, &[&str]); 6] = [
         (
             || Box::new(Broken(FakeKvStore::new(), Flaw::IgnoresPreconditions)),
             &[
@@ -163,6 +171,10 @@ fn the_suite_fails_an_adapter_that_breaks_the_port() {
         (
             || Box::new(Broken(FakeKvStore::new(), Flaw::ForgetsTheCopy)),
             &["the_copy_before_a_migration_is_kept_until_removed"],
+        ),
+        (
+            || Box::new(Broken(FakeKvStore::new(), Flaw::IgnoresTheCopyCondition)),
+            &["the_copy_is_made_and_removed_only_under_its_condition"],
         ),
     ];
     for (make, expected) in cases {

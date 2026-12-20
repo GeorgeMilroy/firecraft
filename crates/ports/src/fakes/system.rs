@@ -1,7 +1,10 @@
 //! Fakes of `Opener`, `Process`, `LocalListener` and `InstanceLock`.
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 
 use firecraft_model::{Category, Error, SecretBytes, error_code};
 use url::Url;
@@ -370,11 +373,21 @@ impl LoopbackListener for FakeBound {
     }
 }
 
+/// Whether a holder of a [`FakeInstanceLock`] lost it, and who waits to learn it.
+#[derive(Debug, Default)]
+struct Loss {
+    lost: bool,
+    waiting: Vec<Waker>,
+}
+
+type Holder = Arc<Mutex<Loss>>;
+
 /// An [`InstanceLock`] shared by its clones: each clone is one "instance", and only one holds the
-/// lock at a time.
+/// lock at a time. [`FakeInstanceLock::take_over`] takes it from its holder, as a browser tab
+/// takes the store over (ARC-045): that holder's [`InstanceGuard::lost`] then completes.
 #[derive(Clone, Debug, Default)]
 pub struct FakeInstanceLock {
-    held: Arc<Mutex<bool>>,
+    holder: Arc<Mutex<Option<Holder>>>,
     faults: Faults,
 }
 
@@ -397,7 +410,34 @@ impl FakeInstanceLock {
     /// Whether some instance holds the lock.
     #[must_use]
     pub fn is_held(&self) -> bool {
-        *lock(&self.held)
+        lock(&self.holder).is_some()
+    }
+
+    /// The lock, taken from the instance that holds it, if one does: that instance's guard is
+    /// told it lost the lock, and its dropping no longer releases it.
+    #[must_use]
+    pub fn take_over(&self) -> Box<dyn InstanceGuard> {
+        let mut holder = lock(&self.holder);
+        if let Some(previous) = holder.take() {
+            let waiting = {
+                let mut loss = lock(&previous);
+                loss.lost = true;
+                std::mem::take(&mut loss.waiting)
+            };
+            for waker in waiting {
+                waker.wake();
+            }
+        }
+        Box::new(self.guard(&mut holder))
+    }
+
+    fn guard(&self, holder: &mut Option<Holder>) -> FakeGuard {
+        let loss = Holder::default();
+        *holder = Some(Arc::clone(&loss));
+        FakeGuard {
+            holder: Arc::clone(&self.holder),
+            loss,
+        }
     }
 }
 
@@ -406,14 +446,13 @@ impl InstanceLock for FakeInstanceLock {
         let result = match self.faults.take(Self::TRY_ACQUIRE) {
             Some(error) => Err(error),
             None => {
-                let mut held = lock(&self.held);
-                if *held {
+                let mut holder = lock(&self.holder);
+                if holder.is_some() {
                     Ok(None)
                 } else {
-                    *held = true;
-                    Ok(Some(Box::new(FakeGuard {
-                        held: Arc::clone(&self.held),
-                    }) as Box<dyn InstanceGuard>))
+                    Ok(Some(
+                        Box::new(self.guard(&mut holder)) as Box<dyn InstanceGuard>
+                    ))
                 }
             }
         };
@@ -422,14 +461,45 @@ impl InstanceLock for FakeInstanceLock {
 }
 
 struct FakeGuard {
-    held: Arc<Mutex<bool>>,
+    holder: Arc<Mutex<Option<Holder>>>,
+    loss: Holder,
 }
 
-impl InstanceGuard for FakeGuard {}
+impl InstanceGuard for FakeGuard {
+    fn lost(&self) -> BoxFuture<'static, ()> {
+        Box::pin(Lost(Arc::clone(&self.loss)))
+    }
+}
 
 impl Drop for FakeGuard {
     fn drop(&mut self) {
-        *lock(&self.held) = false;
+        let mut holder = lock(&self.holder);
+        // A guard whose lock was taken over has nothing left to release.
+        if holder
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &self.loss))
+        {
+            *holder = None;
+        }
+    }
+}
+
+/// The future of [`FakeGuard::lost`].
+struct Lost(Holder);
+
+impl Future for Lost {
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+        let mut loss = lock(&self.0);
+        if loss.lost {
+            return Poll::Ready(());
+        }
+        let waker = context.waker();
+        if !loss.waiting.iter().any(|known| known.will_wake(waker)) {
+            loss.waiting.push(waker.clone());
+        }
+        Poll::Pending
     }
 }
 
@@ -544,5 +614,25 @@ mod tests {
         drop(guard);
         assert!(!first.is_held());
         assert!(block_on(second.try_acquire()).unwrap().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_guard_learns_that_its_lock_was_taken_over_and_not_before() {
+        covers!("ARC-020", "ARC-045");
+        let first = FakeInstanceLock::new();
+        let held = block_on(first.try_acquire()).unwrap().unwrap().unwrap();
+        let mut waiting = held.lost();
+        // Nothing has happened: the future waits.
+        assert!(block_on(&mut waiting).is_none());
+        let taker = first.clone().take_over();
+        assert!(block_on(&mut waiting).is_some());
+        // Asked again after the loss, it completes at once; the taker has lost nothing.
+        assert!(block_on(held.lost()).is_some());
+        assert!(block_on(taker.lost()).is_none());
+        // The guard that lost the lock does not release the taker's when dropped.
+        drop(held);
+        assert!(first.is_held());
+        drop(taker);
+        assert!(!first.is_held());
     }
 }

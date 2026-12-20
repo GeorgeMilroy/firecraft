@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use firecraft_ports::{
-    BoxFuture, InstanceGuard, KeyProtector, KeyRange, KvStore, MaybeSend, MaybeSync, Random, shared,
+    BoxFuture, Clock, InstanceGuard, KeyProtector, KeyRange, KvStore, MaybeSend, MaybeSync, Random,
+    shared,
 };
 use firecraft_store::errors::{
     FORMAT_NEWER, FORMAT_UNREADABLE, KEY_NOT_FOUND, KEY_UNAVAILABLE, KEY_WRONG, META_DAMAGED,
@@ -59,6 +60,8 @@ pub struct StorePorts {
     pub source: Arc<dyn StoreSource>,
     /// Nonces (LOC-012).
     pub random: Arc<dyn Random>,
+    /// The waits of a takeover that starts again (ARC-045).
+    pub clock: Arc<dyn Clock>,
     /// How a second instance is kept from writing: exclusive on desktop, the epoch on the web.
     pub fencing: Fencing,
     /// Where credentials are kept, decided once from what the platform can do: sealed in the
@@ -444,6 +447,7 @@ impl Local {
                 kv,
                 keys,
                 random: Arc::clone(&ports.random),
+                clock: Arc::clone(&ports.clock),
             },
             families_for(ports.credentials),
             ports.fencing,

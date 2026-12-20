@@ -96,6 +96,7 @@ fn rig_on(source: &Source) -> Rig {
     let store = StorePorts {
         source: Arc::new(source.clone()),
         random: Arc::new(FakeRandom::with_seed(7)),
+        clock: Arc::new(FakeClock::default()),
         fencing: Fencing::Exclusive,
         credentials: CredentialHome::Vault,
     };
@@ -209,6 +210,7 @@ fn seed(source: &Source, connections: usize, credentials: &[Value]) {
         kv: Arc::new(source.kv.clone()),
         keys: Arc::new(source.keys.clone()),
         random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(FakeClock::default()),
     };
     block_on(async {
         let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)

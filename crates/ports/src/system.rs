@@ -184,7 +184,23 @@ pub trait LocalListener: MaybeSend + MaybeSync {
 }
 
 /// Proof that this instance holds the store. Dropping it releases the lock.
-pub trait InstanceGuard: MaybeSend {}
+pub trait InstanceGuard: MaybeSend {
+    /// A future that completes once this instance has lost the lock to another (ARC-045: a
+    /// browser tab whose store another tab took over), and never before. It does not complete
+    /// when the guard is dropped, which releases the lock rather than losing it. Dropping the
+    /// future cancels the wait and leaves nothing behind (ARC-037); each call gives a future of
+    /// its own, and one asked for after the loss completes on its first poll.
+    ///
+    /// It is how the interface learns that it must say why the store is no longer this
+    /// instance's (ARC-045), without polling. It fences nothing: the store's epoch refuses every
+    /// write of an instance that lost the store, whatever the instance believes.
+    ///
+    /// The default never completes: a lock that is exclusive for the life of the process
+    /// (desktop) cannot be taken from its holder.
+    fn lost(&self) -> BoxFuture<'static, ()> {
+        Box::pin(std::future::pending())
+    }
+}
 
 /// Ensures one writer to the local store (ARC-045).
 ///

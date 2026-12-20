@@ -10,7 +10,8 @@
 //!   told at once that another holds the store.
 //! - [`WebInstanceLock::take_over`] asks with `steal`, for the second tab that the user lets take
 //!   the store over (ARC-045). The browser releases the first tab's lock and rejects its request
-//!   with `AbortError`; that tab's guard then reports [`WebInstanceGuard::is_lost`]. The lock alone
+//!   with `AbortError`; that tab's guard then reports [`WebInstanceGuard::is_lost`], and the
+//!   futures of its [`InstanceGuard::lost`] complete, on the same rejection. The lock alone
 //!   cannot stop a write the first tab already has in flight: the epoch fence of the store does
 //!   (ARC-045, `Fencing::Epoch` in the store crate), through the `KvStore` precondition.
 //!
@@ -112,6 +113,7 @@ impl WebInstanceLock {
         Reflect::set(&options, &"mode".into(), &"exclusive".into()).map_err(|_| engine_failed())?;
         let (granted, grant, refuse) = pending()?;
         let (held, release, _) = pending()?;
+        let (lost_promise, lose, _) = pending()?;
         let lost = Rc::new(Cell::new(false));
         let answered = grant.clone();
         // Called once by the browser with the lock, or with `null` when another tab holds it.
@@ -131,10 +133,11 @@ impl WebInstanceLock {
             .map_err(|_| engine_failed())?;
         // A request the browser refuses, or a lock taken by another tab, rejects the request's
         // promise: before the lock was granted, the wait ends with an error; after, the guard
-        // learns that the lock is lost.
+        // learns that the lock is lost, and every future of `lost` completes.
         let losing = Rc::clone(&lost);
         let on_rejected = Closure::once_into_js(move |reason: JsValue| {
             losing.set(true);
+            let _ = lose.call0(&JsValue::NULL);
             let _ = refuse.call1(&JsValue::NULL, &reason);
         });
         let catch: Function = Reflect::get(&outcome, &"catch".into())
@@ -146,7 +149,11 @@ impl WebInstanceLock {
             .map_err(|_| engine_failed())?;
         let granted = JsFuture::from(granted).await.map_err(|_| engine_failed())?;
         if granted.as_bool() == Some(true) {
-            Ok(Some(WebInstanceGuard { release, lost }))
+            Ok(Some(WebInstanceGuard {
+                release,
+                lost,
+                lost_promise,
+            }))
         } else {
             Ok(None)
         }
@@ -168,6 +175,8 @@ impl InstanceLock for WebInstanceLock {
 pub struct WebInstanceGuard {
     release: Function,
     lost: Rc<Cell<bool>>,
+    /// Resolved when the lock is taken over, never otherwise.
+    lost_promise: Promise,
 }
 
 impl WebInstanceGuard {
@@ -193,4 +202,14 @@ impl Drop for WebInstanceGuard {
     }
 }
 
-impl InstanceGuard for WebInstanceGuard {}
+impl InstanceGuard for WebInstanceGuard {
+    /// Completes once another tab took the lock over. Each call waits on the same promise, which
+    /// a later call finds already resolved; dropping the future leaves the promise as it is.
+    fn lost(&self) -> BoxFuture<'static, ()> {
+        let lost = JsFuture::from(self.lost_promise.clone());
+        Box::pin(async move {
+            // The promise is only ever resolved.
+            let _ = lost.await;
+        })
+    }
+}

@@ -376,6 +376,7 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
     let store = StorePorts {
         source: Arc::new(source.clone()),
         random: Arc::new(FakeRandom::with_seed(7)),
+        clock: Arc::new(FakeClock::default()),
         fencing: Fencing::Exclusive,
         credentials: made.home,
     };
@@ -1237,6 +1238,7 @@ fn seed_google_sign_in(source: &Source) -> String {
         kv: Arc::new(source.kv.clone()),
         keys: Arc::new(source.keys.clone()),
         random: Arc::new(FakeRandom::with_seed(5)),
+        clock: Arc::new(FakeClock::default()),
     };
     let id = RecordId::parse("33333333-0000-4000-8000-0000000000aa").unwrap();
     let credential = RecordId::parse("11111111-0000-4000-8000-0000000000aa").unwrap();

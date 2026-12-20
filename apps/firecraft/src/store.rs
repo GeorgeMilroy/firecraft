@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
 use firecraft_model::Error;
-use firecraft_platform_native::{DesktopSigner, NativeHttpClient, OsRandom, StoreSetup};
+use firecraft_platform_native::{
+    DesktopSigner, NativeHttpClient, OsRandom, StoreSetup, SystemClock,
+};
 use firecraft_ports::{
     BoxFuture, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger,
 };
@@ -40,6 +42,7 @@ pub fn ports(logger: Logger) -> StorePorts {
             logger,
         }),
         random: Arc::new(OsRandom),
+        clock: Arc::new(SystemClock::new()),
         fencing: Fencing::Exclusive,
         // The desktop has a vault: credentials are sealed in the store (SEC-001).
         credentials: CredentialHome::Vault,

@@ -163,11 +163,12 @@ fn engine(folder: &Folder, google: &Google) -> Engine {
     let ports = Ports {
         spawner: Arc::new(TokioSpawner::current().unwrap()),
         clock: clock.clone(),
-        logger: Logger::new(Arc::new(FakeLogSink::new()), clock),
+        logger: Logger::new(Arc::new(FakeLogSink::new()), clock.clone()),
     };
     let store = StorePorts {
         source: Arc::new(folder.clone()),
         random: Arc::new(FakeRandom::with_seed(11)),
+        clock,
         fencing: Fencing::Exclusive,
         credentials: CredentialHome::Vault,
     };

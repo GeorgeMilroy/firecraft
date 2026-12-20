@@ -32,10 +32,15 @@
 
 #[cfg(target_arch = "wasm32")]
 mod probe {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use firecraft_model::Error;
-    use firecraft_platform_web::indexeddb::{KEYS, RECORDS, backup_name};
+    use firecraft_platform_web::indexeddb::{
+        COMPLETE, COPY_RECORDS, KEYS, LEGACY_COPY_SUFFIX, LEGACY_STATE, RECORDS,
+        STORE_OBJECT_STORES,
+    };
     use firecraft_platform_web::kv::{object_store_names, write_durability};
     use firecraft_platform_web::{
         BlobSource, BrowserClock, BrowserRandom, BrowserSpawner, DownloadSink, IndexedDbStore,
@@ -43,8 +48,8 @@ mod probe {
     };
     use firecraft_ports::fakes::FakeKeyProtector;
     use firecraft_ports::{
-        BoxFuture, FileSink, FileSource, KeyProtector, KeyRange, KvStore, Random, Spawner, Table,
-        WriteBatch,
+        BoxFuture, FileSink, FileSource, InstanceGuard, KeyProtector, KeyRange, KvEntry, KvStore,
+        Precondition, Random, Spawner, Table, WriteBatch,
     };
     use firecraft_store::{Family, FamilySpec, Fencing, Found, Lookup, Ports, RecordKey, Store};
     use firecraft_testkit::kv::{CHECKS, Options, run};
@@ -156,6 +161,7 @@ mod probe {
             kv: Arc::new(kv),
             keys: Arc::clone(keys) as Arc<dyn KeyProtector>,
             random: Arc::new(BrowserRandom) as Arc<dyn Random>,
+            clock: Arc::new(BrowserClock),
         }
     }
 
@@ -248,7 +254,9 @@ mod probe {
                     .map_err(|error| describe(&error))?;
                 let mut stores = object_store_names(&check).map_err(|error| describe(&error))?;
                 stores.sort();
-                if stores != [KEYS, RECORDS] {
+                let mut declared = STORE_OBJECT_STORES.to_vec();
+                declared.sort_unstable();
+                if stores != declared {
                     return Err(format!(
                         "the database declares the object stores {stores:?}"
                     ));
@@ -390,7 +398,9 @@ mod probe {
                     );
                 }
                 kv.write(batch).await.map_err(|error| describe(&error))?;
-                kv.make_backup().await.map_err(|error| describe(&error))?;
+                kv.make_backup(unwritten_key())
+                    .await
+                    .map_err(|error| describe(&error))?;
                 if !kv.has_backup().await.map_err(|error| describe(&error))? {
                     return Err(String::from("no copy after make_backup"));
                 }
@@ -398,14 +408,7 @@ mod probe {
                     .scan(table, KeyRange::all(), 1_000)
                     .await
                     .map_err(|error| describe(&error))?;
-                let copy = IndexedDbStore::open_named(&backup_name(&name))
-                    .await
-                    .map_err(|error| describe(&error))?;
-                let copied = copy
-                    .scan(table, KeyRange::all(), 1_000)
-                    .await
-                    .map_err(|error| describe(&error))?;
-                drop(copy);
+                let copied = copy_entries(&name).await?;
                 if copied != original || copied.len() != 600 {
                     return Err(format!(
                         "the copy holds {} records, the store {}",
@@ -413,7 +416,9 @@ mod probe {
                         original.len()
                     ));
                 }
-                kv.remove_backup().await.map_err(|error| describe(&error))?;
+                kv.remove_backup(unwritten_key())
+                    .await
+                    .map_err(|error| describe(&error))?;
                 if kv.has_backup().await.map_err(|error| describe(&error))? {
                     return Err(String::from("a copy after remove_backup"));
                 }
@@ -736,6 +741,882 @@ mod probe {
             .await;
             let _ = web_sys::Url::revoke_object_url(&url);
             outcome
+        })
+    }
+
+    // ----- The copy in the store's own database, the bounded takeover and the lost lock -------
+    //
+    // What these functions run:
+    //
+    // - [`copy_under_condition`]: the adapter, two connections as two tabs: the copy is made and
+    //   removed only while the condition the store passes (its epoch record) holds, in the
+    //   transaction that writes it, and never without one (LOC-022, ARC-045);
+    // - [`copy_cut_short`]: an unfinished copy is not taken for a whole one, the tab that lost
+    //   the store leaves it untouched, and the holder's next copy replaces it;
+    // - [`copy_fence`]: the store crate, two tabs, a migration: the tab that lost the store can
+    //   neither make its own copy over the holder's nor remove the holder's copy (LOC-022,
+    //   ARC-045);
+    // - [`upgrade_from_version_1`]: a database written by the build before this one, alone and
+    //   with the second database where that build kept its copy, is upgraded in place, and that
+    //   second database is adopted and deleted only by a call under the condition; a database of
+    //   a newer version is refused untouched (LOC-023);
+    // - [`bounded_takeover`]: two connections open the store at the same moment, several rounds:
+    //   each ends opened or with `store.epoch.takeover_failed`, and exactly one tab writes;
+    // - [`lock_lost_future`]: the future of `InstanceGuard::lost` completes on a takeover and not
+    //   before.
+
+    /// A family of the probe's own at schema version 2, which reads the records of [`Notes`]:
+    /// opening a store of [`Notes`] with it starts a migration, and so a copy (LOC-022).
+    struct NotesV2;
+
+    impl Family for NotesV2 {
+        const SPEC: FamilySpec = FamilySpec::new("probe_notes", 2, Lookup::NaturalKey);
+        type Record = String;
+
+        fn decode(_schema_version: u32, plaintext: &[u8]) -> Option<String> {
+            plain_json_string(plaintext)
+        }
+    }
+
+    /// A record of [`Notes`] or [`NotesV2`], which the store wrote as a JSON string: `"` text
+    /// `"` without escapes, which is all the probe writes.
+    fn plain_json_string(plaintext: &[u8]) -> Option<String> {
+        let text = std::str::from_utf8(plaintext).ok()?;
+        let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+        (!inner.contains(['"', '\\'])).then(|| inner.to_owned())
+    }
+
+    /// The key whose bytes the condition of [`copy_under_condition`] names, as an epoch record.
+    const FENCE_KEY: &[u8] = b"probe-fence";
+
+    /// The condition that [`FENCE_KEY`] holds `value`.
+    fn fence(value: &[u8]) -> Option<Precondition> {
+        Some(Precondition {
+            table: Table::new(RECORDS),
+            key: FENCE_KEY.to_vec(),
+            expected: Some(value.to_vec()),
+        })
+    }
+
+    /// A condition that holds in any store: a key nothing writes is absent.
+    fn unwritten_key() -> Option<Precondition> {
+        Some(Precondition {
+            table: Table::new(RECORDS),
+            key: b"probe-never-written".to_vec(),
+            expected: None,
+        })
+    }
+
+    /// The browser's IndexedDB factory, as a value.
+    fn indexeddb() -> Result<JsValue, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        js_sys::Reflect::get(&window, &"indexedDB".into())
+            .map_err(|thrown| format!("no IndexedDB: {}", name_of(&thrown)))
+    }
+
+    /// Opens the database `name` outside the adapter, at `version` (as it is when `None`),
+    /// creating the object stores `create` in an upgrade.
+    async fn raw_open(
+        name: &str,
+        version: Option<u32>,
+        create: &[&str],
+    ) -> Result<JsValue, String> {
+        let factory = indexeddb()?;
+        let mut arguments = vec![JsValue::from_str(name)];
+        if let Some(version) = version {
+            arguments.push(JsValue::from(version));
+        }
+        let request = call(&factory, "open", &arguments)
+            .map_err(|thrown| format!("opening {name}: {}", name_of(&thrown)))?;
+        let stores: Vec<String> = create.iter().map(|store| (*store).to_owned()).collect();
+        let upgrading = request.clone();
+        let upgrade =
+            wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+                let Ok(database) = js_sys::Reflect::get(&upgrading, &"result".into()) else {
+                    return;
+                };
+                for store in &stores {
+                    let _ = call(&database, "createObjectStore", &[JsValue::from_str(store)]);
+                }
+            });
+        let _ = js_sys::Reflect::set(&request, &"onupgradeneeded".into(), upgrade.as_ref());
+        let done = request_done(&request)
+            .map_err(|thrown| format!("opening {name}: {}", name_of(&thrown)))?;
+        let opened = JsFuture::from(done).await;
+        drop(upgrade);
+        opened.map_err(|_| {
+            let error = js_sys::Reflect::get(&request, &"error".into()).unwrap_or_default();
+            format!("opening {name}: {}", name_of(&error))
+        })?;
+        js_sys::Reflect::get(&request, &"result".into())
+            .map_err(|thrown| format!("opening {name}: {}", name_of(&thrown)))
+    }
+
+    /// Closes a database opened by [`raw_open`].
+    fn raw_close(database: &JsValue) {
+        let _ = call(database, "close", &[]);
+    }
+
+    /// Puts `entries` into the object store `store` of `database` in one transaction.
+    async fn raw_put(
+        database: &JsValue,
+        store: &str,
+        entries: &[(JsValue, JsValue)],
+    ) -> Result<(), String> {
+        let failed = |thrown: JsValue| format!("writing {store}: {}", name_of(&thrown));
+        let transaction = call(
+            database,
+            "transaction",
+            &[JsValue::from_str(store), JsValue::from_str("readwrite")],
+        )
+        .map_err(failed)?;
+        let ended = transaction_done(&transaction);
+        let target =
+            call(&transaction, "objectStore", &[JsValue::from_str(store)]).map_err(failed)?;
+        for (key, value) in entries {
+            call(&target, "put", &[value.clone(), key.clone()]).map_err(failed)?;
+        }
+        JsFuture::from(ended).await.map(|_| ()).map_err(failed)
+    }
+
+    /// Every key and value of the object store `store` of `database`.
+    async fn raw_entries(
+        database: &JsValue,
+        store: &str,
+    ) -> Result<Vec<(JsValue, JsValue)>, String> {
+        let failed = |thrown: JsValue| format!("reading {store}: {}", name_of(&thrown));
+        let transaction =
+            call(database, "transaction", &[JsValue::from_str(store)]).map_err(failed)?;
+        let source =
+            call(&transaction, "objectStore", &[JsValue::from_str(store)]).map_err(failed)?;
+        let keys = call(&source, "getAllKeys", &[]).map_err(failed)?;
+        let values = call(&source, "getAll", &[]).map_err(failed)?;
+        JsFuture::from(request_done(&keys).map_err(failed)?)
+            .await
+            .map_err(failed)?;
+        JsFuture::from(request_done(&values).map_err(failed)?)
+            .await
+            .map_err(failed)?;
+        let keys: js_sys::Array = js_sys::Reflect::get(&keys, &"result".into())
+            .map_err(failed)?
+            .unchecked_into();
+        let values: js_sys::Array = js_sys::Reflect::get(&values, &"result".into())
+            .map_err(failed)?
+            .unchecked_into();
+        Ok(keys.iter().zip(values.iter()).collect())
+    }
+
+    /// The key bytes and value bytes of an entry of the object store `records` or its copy.
+    fn as_entry((key, value): (JsValue, JsValue)) -> Result<KvEntry, String> {
+        let key = key
+            .as_string()
+            .and_then(|text| firecraft_platform_web::indexeddb::bytes_of(&text))
+            .ok_or("a key that is not a string of bytes")?;
+        let value = value
+            .dyn_ref::<Uint8Array>()
+            .map(Uint8Array::to_vec)
+            .ok_or("a value that is not bytes")?;
+        Ok((key, value))
+    }
+
+    /// What the copy of the store `name` holds in its object store of the records.
+    async fn copy_entries(name: &str) -> Result<Vec<KvEntry>, String> {
+        let database = raw_open(name, None, &[]).await?;
+        let entries = raw_entries(&database, COPY_RECORDS).await;
+        raw_close(&database);
+        entries?.into_iter().map(as_entry).collect()
+    }
+
+    /// Whether the database `name` exists, where the browser says (`indexedDB.databases()`).
+    async fn database_exists(name: &str) -> Option<bool> {
+        let factory = indexeddb().ok()?;
+        let listed = call(&factory, "databases", &[]).ok()?;
+        let found: js_sys::Array = JsFuture::from(listed.dyn_into::<Promise>().ok()?)
+            .await
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        Some(found.iter().any(|entry| {
+            js_sys::Reflect::get(&entry, &"name".into())
+                .ok()
+                .and_then(|value| value.as_string())
+                .is_some_and(|found| found == name)
+        }))
+    }
+
+    /// The code `outcome` failed with, when it is one of `codes`; otherwise what it did instead.
+    fn refused_with(
+        outcome: Result<(), Error>,
+        codes: &[&str],
+        what: &str,
+    ) -> Result<String, String> {
+        match outcome {
+            Err(error) if codes.contains(&error.code().as_str()) => {
+                Ok(error.code().as_str().to_owned())
+            }
+            Err(error) => Err(format!("{what} failed with {}", describe(&error))),
+            Ok(()) => Err(format!("{what} was not refused")),
+        }
+    }
+
+    async fn has_copy(kv: &IndexedDbStore, who: &str) -> Result<bool, String> {
+        kv.has_backup()
+            .await
+            .map_err(|error| format!("{who}'s has_backup: {}", describe(&error)))
+    }
+
+    /// The copy made and removed only under its condition, with two connections as two tabs.
+    #[wasm_bindgen]
+    pub fn copy_under_condition(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-condition");
+            let first = fresh(&name).await?;
+            let outcome = async {
+                let table = Table::new(RECORDS);
+                let mut batch = WriteBatch::new().put(table, FENCE_KEY.to_vec(), b"e1".to_vec());
+                for index in 0..300_u32 {
+                    batch = batch.put(
+                        table,
+                        format!("probe/g1/{index:016x}").into_bytes(),
+                        index.to_be_bytes().to_vec(),
+                    );
+                }
+                first.write(batch).await.map_err(|error| describe(&error))?;
+                let second = IndexedDbStore::open_named(&name)
+                    .await
+                    .map_err(|error| format!("the second tab: {}", describe(&error)))?;
+                // The second tab takes the store over: the condition the first holds is gone.
+                second
+                    .write(WriteBatch::new().put(table, FENCE_KEY.to_vec(), b"e2".to_vec()))
+                    .await
+                    .map_err(|error| format!("the takeover: {}", describe(&error)))?;
+                let mut steps = Vec::new();
+                let code = refused_with(
+                    first.make_backup(fence(b"e1")).await,
+                    &["kv.precondition.failed"],
+                    "the first tab's make_backup",
+                )?;
+                if has_copy(&first, "the first tab").await?
+                    || !copy_entries(&name).await?.is_empty()
+                {
+                    return Err(String::from("the first tab made a copy after the takeover"));
+                }
+                steps.push(format!(
+                    "the first tab's copy after the takeover: refused with {code}, nothing copied"
+                ));
+                second.make_backup(fence(b"e2")).await.map_err(|error| {
+                    format!("the second tab's make_backup: {}", describe(&error))
+                })?;
+                let stored = second
+                    .scan(table, KeyRange::all(), 1_000)
+                    .await
+                    .map_err(|error| describe(&error))?;
+                let copied = copy_entries(&name).await?;
+                if !has_copy(&second, "the second tab").await? || copied != stored {
+                    return Err(format!(
+                        "the second tab's copy holds {} entries, the store {}",
+                        copied.len(),
+                        stored.len()
+                    ));
+                }
+                steps.push(format!(
+                    "the second tab's copy: {} entries, whole",
+                    copied.len()
+                ));
+                let code = refused_with(
+                    first.remove_backup(fence(b"e1")).await,
+                    &["kv.precondition.failed"],
+                    "the first tab's remove_backup",
+                )?;
+                if !has_copy(&second, "the second tab").await?
+                    || copy_entries(&name).await? != copied
+                {
+                    return Err(String::from(
+                        "the first tab removed or changed the second tab's copy",
+                    ));
+                }
+                steps.push(format!(
+                    "the first tab's removal: refused with {code}, the copy kept"
+                ));
+                let code = refused_with(
+                    first.make_backup(None).await,
+                    &["kv.backup.unfenced"],
+                    "make_backup without a condition",
+                )?;
+                let removal = refused_with(
+                    second.remove_backup(None).await,
+                    &["kv.backup.unfenced"],
+                    "remove_backup without a condition",
+                )?;
+                steps.push(format!(
+                    "without a condition: refused with {code} and {removal}"
+                ));
+                second.remove_backup(fence(b"e2")).await.map_err(|error| {
+                    format!("the second tab's remove_backup: {}", describe(&error))
+                })?;
+                if has_copy(&second, "the second tab").await?
+                    || !copy_entries(&name).await?.is_empty()
+                {
+                    return Err(String::from("a copy after the second tab removed it"));
+                }
+                steps.push(String::from("the second tab's removal: done, nothing left"));
+                drop(second);
+                Ok(steps.join("; "))
+            }
+            .await;
+            drop(first);
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    /// An unfinished copy: not reported, left alone by the tab that lost the store, replaced by
+    /// the holder's next copy.
+    #[wasm_bindgen]
+    pub fn copy_cut_short(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-cut");
+            let first = fresh(&name).await?;
+            let outcome = async {
+                let table = Table::new(RECORDS);
+                let batch = WriteBatch::new()
+                    .put(table, FENCE_KEY.to_vec(), b"e1".to_vec())
+                    .put(table, b"probe/g1/1".to_vec(), b"one".to_vec());
+                first.write(batch).await.map_err(|error| describe(&error))?;
+                // A copy cut short: a page of it written, its mark never.
+                let database = raw_open(&name, None, &[]).await?;
+                let stray = (
+                    JsValue::from_str("probe/g1/stray"),
+                    JsValue::from(Uint8Array::new_from_slice(b"half")),
+                );
+                let written = raw_put(&database, COPY_RECORDS, &[stray]).await;
+                raw_close(&database);
+                written?;
+                let mut steps = Vec::new();
+                if has_copy(&first, "the first tab").await? {
+                    return Err(String::from("an unfinished copy was reported as a copy"));
+                }
+                steps.push(String::from("an unfinished copy: not reported"));
+                let second = IndexedDbStore::open_named(&name)
+                    .await
+                    .map_err(|error| format!("the second tab: {}", describe(&error)))?;
+                second
+                    .write(WriteBatch::new().put(table, FENCE_KEY.to_vec(), b"e2".to_vec()))
+                    .await
+                    .map_err(|error| format!("the takeover: {}", describe(&error)))?;
+                let code = refused_with(
+                    first.make_backup(fence(b"e1")).await,
+                    &["kv.precondition.failed"],
+                    "the first tab's make_backup",
+                )?;
+                let left = copy_entries(&name).await?;
+                if left.len() != 1
+                    || left.first().map(|entry| entry.0.as_slice())
+                        != Some(b"probe/g1/stray".as_slice())
+                {
+                    return Err(format!(
+                        "the first tab changed the unfinished copy: it holds {} entries",
+                        left.len()
+                    ));
+                }
+                steps.push(format!(
+                    "the first tab after the takeover: refused with {code}, the unfinished copy \
+                     untouched"
+                ));
+                second.make_backup(fence(b"e2")).await.map_err(|error| {
+                    format!("the second tab's make_backup: {}", describe(&error))
+                })?;
+                let stored = second
+                    .scan(table, KeyRange::all(), 100)
+                    .await
+                    .map_err(|error| describe(&error))?;
+                let copied = copy_entries(&name).await?;
+                if copied != stored || !has_copy(&second, "the second tab").await? {
+                    return Err(format!(
+                        "the second tab's copy holds {} entries, the store {}",
+                        copied.len(),
+                        stored.len()
+                    ));
+                }
+                steps.push(format!(
+                    "the second tab's copy: cleared and made again, {} entries, whole",
+                    copied.len()
+                ));
+                drop(second);
+                Ok(steps.join("; "))
+            }
+            .await;
+            drop(first);
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    async fn open_v2(name: &str, keys: &Arc<FakeKeyProtector>) -> Result<Store, String> {
+        let kv = IndexedDbStore::open_named(name)
+            .await
+            .map_err(|error| format!("the database: {}", describe(&error)))?;
+        Store::open(ports(kv, keys), &[NotesV2::SPEC], Fencing::Epoch)
+            .await
+            .map_err(|error| format!("the store: {}", describe(&error)))
+    }
+
+    async fn expect_v2(store: &Store, name: &str) -> Result<(), String> {
+        match store.get::<NotesV2>(&key(name)).await {
+            Ok(Found::Present(record)) if record == name => Ok(()),
+            Ok(_) => Err(format!("{name} is not there after the migration")),
+            Err(error) => Err(format!("reading {name}: {}", describe(&error))),
+        }
+    }
+
+    /// The store crate, two tabs, a migration: the tab that lost the store neither makes a copy
+    /// nor removes the holder's (LOC-022, ARC-045).
+    #[wasm_bindgen]
+    pub fn copy_fence(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-fence");
+            drop(fresh(&name).await?);
+            let outcome = async {
+                let keys = Arc::new(FakeKeyProtector::new().generating());
+                let mut old = open_store(&name, &keys).await?;
+                for record in ["alpha", "beta"] {
+                    old.put::<Notes>(key(record), record.to_owned())
+                        .await
+                        .map_err(|error| format!("writing {record}: {}", describe(&error)))?;
+                }
+                drop(old);
+                let mut first = open_v2(&name, &keys).await?;
+                let mut second = open_v2(&name, &keys).await?;
+                let mut steps = Vec::new();
+                let check = IndexedDbStore::open_named(&name)
+                    .await
+                    .map_err(|error| describe(&error))?;
+                // The second form: the first tab would make its own copy after the takeover.
+                let made = match first.migrate::<NotesV2>().await {
+                    Ok(()) => {
+                        return Err(String::from("the first tab migrated after the takeover"));
+                    }
+                    Err(error) => describe(&error),
+                };
+                if has_copy(&check, "a third connection").await? {
+                    return Err(String::from("the first tab made a copy after the takeover"));
+                }
+                steps.push(format!(
+                    "the first tab's migration after the takeover: refused with {made}, no copy"
+                ));
+                second
+                    .migrate::<NotesV2>()
+                    .await
+                    .map_err(|error| format!("the second tab's migration: {}", describe(&error)))?;
+                let copy = copy_entries(&name).await?;
+                if !has_copy(&check, "a third connection").await? || copy.is_empty() {
+                    return Err(String::from("no copy after the second tab's migration"));
+                }
+                steps.push(format!(
+                    "the second tab migrated with a copy of {} entries",
+                    copy.len()
+                ));
+                // The first form: the first tab still sees the family to migrate and a copy it
+                // did not make, which it would remove as stale.
+                let removed = match first.migrate::<NotesV2>().await {
+                    Ok(()) => {
+                        return Err(String::from("the first tab migrated after the takeover"));
+                    }
+                    Err(error) => describe(&error),
+                };
+                if !has_copy(&check, "a third connection").await?
+                    || copy_entries(&name).await? != copy
+                {
+                    return Err(String::from(
+                        "the first tab removed or changed the second tab's copy",
+                    ));
+                }
+                steps.push(format!(
+                    "the first tab's second attempt: refused with {removed}, the copy kept"
+                ));
+                drop(check);
+                drop(first);
+                drop(second);
+                // The holder's next start finds nothing to migrate and removes the copy.
+                let reopened = open_v2(&name, &keys).await?;
+                expect_v2(&reopened, "alpha").await?;
+                drop(reopened);
+                let check = IndexedDbStore::open_named(&name)
+                    .await
+                    .map_err(|error| describe(&error))?;
+                if has_copy(&check, "a third connection").await? {
+                    return Err(String::from(
+                        "the copy is still there after the migrated store opened",
+                    ));
+                }
+                steps.push(String::from(
+                    "the next start: records read, the copy removed",
+                ));
+                Ok(steps.join("; "))
+            }
+            .await;
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    /// Writes a database as the build before this one did: version 1, `records` and `keys`, two
+    /// records; and, when `with_copy`, its second database with a whole copy of another state.
+    async fn write_version_1(name: &str, with_copy: bool) -> Result<(), String> {
+        let bytes = |text: &[u8]| JsValue::from(Uint8Array::new_from_slice(text));
+        let database = raw_open(name, Some(1), &[RECORDS, KEYS]).await?;
+        let written = raw_put(
+            &database,
+            RECORDS,
+            &[
+                (JsValue::from_str("probe/g1/a"), bytes(b"now a")),
+                (JsValue::from_str("probe/g1/b"), bytes(b"now b")),
+            ],
+        )
+        .await;
+        raw_close(&database);
+        written?;
+        if with_copy {
+            let legacy = format!("{name}{LEGACY_COPY_SUFFIX}");
+            let database = raw_open(&legacy, Some(1), &[RECORDS, KEYS, LEGACY_STATE]).await?;
+            let mut written = raw_put(
+                &database,
+                RECORDS,
+                &[(JsValue::from_str("probe/g1/a"), bytes(b"before a"))],
+            )
+            .await;
+            if written.is_ok() {
+                written = raw_put(
+                    &database,
+                    LEGACY_STATE,
+                    &[(JsValue::from_str(COMPLETE), JsValue::TRUE)],
+                )
+                .await;
+            }
+            raw_close(&database);
+            written?;
+        }
+        Ok(())
+    }
+
+    /// What the browser says of the database `name`: `present`, `absent` or `not reported`.
+    async fn presence(name: &str) -> &'static str {
+        match database_exists(name).await {
+            Some(true) => "present",
+            Some(false) => "absent",
+            None => "not reported",
+        }
+    }
+
+    /// The upgrade of a database of version 1, without and with its second database, and the
+    /// refusal of a database of a newer version.
+    #[wasm_bindgen]
+    pub fn upgrade_from_version_1(prefix: String) -> Promise {
+        report(async move {
+            let plain = format!("{prefix}-v1");
+            let copied = format!("{prefix}-v1copy");
+            let newer = format!("{prefix}-v3");
+            let legacy = format!("{copied}{LEGACY_COPY_SUFFIX}");
+            for name in [&plain, &copied, &newer] {
+                remove(name).await;
+            }
+            let outcome = async {
+                let table = Table::new(RECORDS);
+                let mut steps = Vec::new();
+                // Version 1 alone.
+                write_version_1(&plain, false).await?;
+                let kv = IndexedDbStore::open_named(&plain)
+                    .await
+                    .map_err(|error| format!("opening version 1: {}", describe(&error)))?;
+                let mut stores = object_store_names(&kv).map_err(|error| describe(&error))?;
+                stores.sort();
+                let read = kv
+                    .get(table, b"probe/g1/a")
+                    .await
+                    .map_err(|error| describe(&error))?;
+                if read.as_deref() != Some(b"now a".as_slice()) {
+                    return Err(format!("version 1's record reads back as {read:?}"));
+                }
+                if has_copy(&kv, "the upgraded store").await? {
+                    return Err(String::from(
+                        "a copy in a database of version 1 without one",
+                    ));
+                }
+                steps.push(format!(
+                    "version 1 alone: upgraded, object stores {stores:?}, records kept, no copy"
+                ));
+                drop(kv);
+                // Version 1 with its second database.
+                write_version_1(&copied, true).await?;
+                let kv = IndexedDbStore::open_named(&copied).await.map_err(|error| {
+                    format!("opening version 1 with a copy: {}", describe(&error))
+                })?;
+                let held = has_copy(&kv, "the upgraded store").await?;
+                let before = presence(&legacy).await;
+                if !held || before == "absent" {
+                    return Err(format!(
+                        "after the upgrade the old copy is reported {held} and its database \
+                         {before}"
+                    ));
+                }
+                steps.push(format!(
+                    "version 1 with its copy: upgraded, the old copy reported, its database \
+                     {before} until the store is held"
+                ));
+                kv.write(WriteBatch::new().put(table, FENCE_KEY.to_vec(), b"e1".to_vec()))
+                    .await
+                    .map_err(|error| describe(&error))?;
+                let code = refused_with(
+                    kv.make_backup(fence(b"e0")).await,
+                    &["kv.precondition.failed"],
+                    "make_backup under a condition that does not hold",
+                )?;
+                let unchanged = presence(&legacy).await;
+                if unchanged == "absent" {
+                    return Err(String::from(
+                        "the old copy's database was deleted under a condition that does not hold",
+                    ));
+                }
+                steps.push(format!(
+                    "under another epoch: refused with {code}, its database {unchanged}"
+                ));
+                kv.make_backup(fence(b"e1"))
+                    .await
+                    .map_err(|error| format!("adopting the old copy: {}", describe(&error)))?;
+                let adopted = copy_entries(&copied).await?;
+                if adopted != [(b"probe/g1/a".to_vec(), b"before a".to_vec())] {
+                    return Err(format!(
+                        "the adopted copy holds {} entries, not the old copy",
+                        adopted.len()
+                    ));
+                }
+                let after = presence(&legacy).await;
+                if after == "present" {
+                    return Err(String::from(
+                        "the old copy's database is still there once adopted",
+                    ));
+                }
+                steps.push(format!(
+                    "under the epoch held: the old copy adopted whole, its database {after}"
+                ));
+                kv.remove_backup(fence(b"e1"))
+                    .await
+                    .map_err(|error| describe(&error))?;
+                if has_copy(&kv, "the upgraded store").await? {
+                    return Err(String::from("a copy after its removal"));
+                }
+                drop(kv);
+                // A newer version, refused untouched.
+                let database = raw_open(&newer, Some(3), &["future"]).await?;
+                raw_close(&database);
+                let refused = match IndexedDbStore::open_named(&newer).await {
+                    Ok(_) => return Err(String::from("a database of version 3 was opened")),
+                    Err(error) => describe(&error),
+                };
+                let database = raw_open(&newer, None, &[]).await?;
+                let version = js_sys::Reflect::get(&database, &"version".into())
+                    .ok()
+                    .and_then(|value| value.as_f64());
+                raw_close(&database);
+                if version != Some(3.0) {
+                    return Err(format!(
+                        "the newer database is at version {version:?} after the refusal"
+                    ));
+                }
+                steps.push(format!(
+                    "version 3: refused with {refused}, left at version 3"
+                ));
+                Ok(steps.join("; "))
+            }
+            .await;
+            for name in [&plain, &copied, &newer] {
+                remove(name).await;
+            }
+            outcome
+        })
+    }
+
+    /// The browser's clock, counting the sleeps asked of it.
+    struct CountingClock(Rc<Cell<u32>>);
+
+    impl firecraft_ports::Clock for CountingClock {
+        fn now_utc(&self) -> firecraft_model::UtcTime {
+            BrowserClock.now_utc()
+        }
+
+        fn monotonic(&self) -> firecraft_model::MonotonicTime {
+            BrowserClock.monotonic()
+        }
+
+        fn sleep(&self, duration: std::time::Duration) -> BoxFuture<'static, ()> {
+            self.0.set(self.0.get().saturating_add(1));
+            BrowserClock.sleep(duration)
+        }
+    }
+
+    /// How many rounds of two tabs opening at once [`bounded_takeover`] runs.
+    const TAKEOVER_ROUNDS: u32 = 5;
+
+    /// What one tab's opening gave: the store, or the code of why not, and its waits.
+    type Opening = (Result<Store, String>, u32);
+
+    /// Opens the store of `name` as a tab whose clock counts its waits.
+    #[expect(
+        clippy::arc_with_non_send_sync,
+        reason = "the store's ports are shared through `Arc`; a browser page has one thread"
+    )]
+    async fn open_counting(name: String, keys: Arc<FakeKeyProtector>) -> Opening {
+        let waits = Rc::new(Cell::new(0_u32));
+        let opened = async {
+            let kv = IndexedDbStore::open_named(&name)
+                .await
+                .map_err(|error| describe(&error))?;
+            let ports = Ports {
+                kv: Arc::new(kv),
+                keys: Arc::clone(&keys) as Arc<dyn KeyProtector>,
+                random: Arc::new(BrowserRandom) as Arc<dyn Random>,
+                clock: Arc::new(CountingClock(Rc::clone(&waits))),
+            };
+            Store::open(ports, &[Notes::SPEC], Fencing::Epoch)
+                .await
+                .map_err(|error| error.code().as_str().to_owned())
+        }
+        .await;
+        (opened, waits.get())
+    }
+
+    /// Two connections that take one store over at the same moment, several rounds: neither
+    /// chases the other without end, and exactly one tab can write at the end of each round.
+    #[wasm_bindgen]
+    pub fn bounded_takeover(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-race");
+            drop(fresh(&name).await?);
+            let outcome = async {
+                let keys = Arc::new(FakeKeyProtector::new().generating());
+                let mut store = open_store(&name, &keys).await?;
+                store
+                    .put::<Notes>(key("seed"), String::from("seed"))
+                    .await
+                    .map_err(|error| format!("seeding: {}", describe(&error)))?;
+                drop(store);
+                let mut rounds = Vec::new();
+                for round in 1..=TAKEOVER_ROUNDS {
+                    let results: Rc<std::cell::RefCell<Vec<Opening>>> = Rc::default();
+                    let started = js_sys::Date::now();
+                    let promises = js_sys::Array::new();
+                    for _ in 0..2 {
+                        let results = Rc::clone(&results);
+                        let name = name.clone();
+                        let keys = Arc::clone(&keys);
+                        promises.push(&future_to_promise(async move {
+                            let outcome = open_counting(name, keys).await;
+                            results.borrow_mut().push(outcome);
+                            Ok(JsValue::UNDEFINED)
+                        }));
+                    }
+                    JsFuture::from(Promise::all(&promises))
+                        .await
+                        .map_err(|thrown| format!("round {round}: {}", name_of(&thrown)))?;
+                    let elapsed = js_sys::Date::now() - started;
+                    let mut stores = Vec::new();
+                    let mut answers = Vec::new();
+                    for (opened, waits) in results.take() {
+                        match opened {
+                            Ok(store) => {
+                                answers.push(format!("opened after {waits} waits"));
+                                stores.push(store);
+                            }
+                            Err(code) if code == "store.epoch.takeover_failed" => {
+                                answers.push(format!("{code} after {waits} waits"));
+                            }
+                            Err(code) => {
+                                return Err(format!("round {round}: a tab failed with {code}"));
+                            }
+                        }
+                    }
+                    let mut wrote = 0_u32;
+                    for (index, store) in stores.iter_mut().enumerate() {
+                        let text = format!("round {round} tab {index}");
+                        if store.put::<Notes>(key("race"), text).await.is_ok() {
+                            wrote = wrote.saturating_add(1);
+                        }
+                    }
+                    if wrote != 1 {
+                        return Err(format!(
+                            "round {round}: {wrote} tabs could write ({})",
+                            answers.join(", ")
+                        ));
+                    }
+                    rounds.push(format!(
+                        "round {round}: {} in {elapsed:.0} ms, one tab writes",
+                        answers.join(" and ")
+                    ));
+                }
+                Ok(rounds.join("; "))
+            }
+            .await;
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    /// Marks `done` once `future` completes, run by the browser on its own.
+    fn mark_when(future: BoxFuture<'static, ()>) -> Rc<Cell<bool>> {
+        let done = Rc::new(Cell::new(false));
+        let marking = Rc::clone(&done);
+        let _ = future_to_promise(async move {
+            future.await;
+            marking.set(true);
+            Ok(JsValue::UNDEFINED)
+        });
+        done
+    }
+
+    /// The future of `InstanceGuard::lost`: pending while the lock is held, complete once another
+    /// tab takes it over, at once when asked again after; the taker's stays pending.
+    #[wasm_bindgen]
+    pub fn lock_lost_future(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-lost");
+            let held = WebInstanceLock::named(&name)
+                .acquire()
+                .await
+                .map_err(|error| format!("the first request: {}", describe(&error)))?
+                .ok_or("the first request was not granted")?;
+            let lost = mark_when(InstanceGuard::lost(&held));
+            let mut steps = Vec::new();
+            if until(50, || lost.get()).await {
+                return Err(String::from("the future completed while the lock was held"));
+            }
+            steps.push(String::from("pending while held"));
+            let taker = WebInstanceLock::named(&name)
+                .take_over()
+                .await
+                .map_err(|error| format!("the takeover: {}", describe(&error)))?;
+            if !until(200, || lost.get()).await {
+                return Err(String::from(
+                    "the future did not complete after the takeover",
+                ));
+            }
+            steps.push(String::from("complete after the takeover"));
+            let again = mark_when(InstanceGuard::lost(&held));
+            if !until(10, || again.get()).await {
+                return Err(String::from(
+                    "a future asked after the loss did not complete",
+                ));
+            }
+            steps.push(String::from("asked again after the loss, complete"));
+            let kept = mark_when(InstanceGuard::lost(&taker));
+            if until(50, || kept.get()).await {
+                return Err(String::from(
+                    "the taker's future completed though it holds the lock",
+                ));
+            }
+            steps.push(String::from("the taker's pending"));
+            drop(taker);
+            drop(held);
+            Ok(steps.join("; "))
         })
     }
 }

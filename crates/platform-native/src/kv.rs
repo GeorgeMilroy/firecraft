@@ -62,7 +62,9 @@ use std::thread::{self, JoinHandle};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
 use firecraft_ports::kv::precondition_failed;
-use firecraft_ports::{BoxFuture, KeyRange, KvEntry, KvStore, Logger, Table, WriteBatch, WriteOp};
+use firecraft_ports::{
+    BoxFuture, KeyRange, KvEntry, KvStore, Logger, Precondition, Table, WriteBatch, WriteOp,
+};
 use redb::backends::FileBackend;
 use redb::{
     Builder, CommitError, Database, DatabaseError, ReadableDatabase, ReadableTable, StorageError,
@@ -400,7 +402,23 @@ impl Worker {
         Ok(())
     }
 
-    fn make_backup(&mut self) -> Result<(), Error> {
+    /// Fails with the error of a precondition that does not hold, unless `require` holds now.
+    /// The adapter's thread runs one job at a time and the instance lock keeps every other
+    /// process out (ARC-045), so nothing changes the store between this check and the work of
+    /// the same job.
+    fn check(&self, require: Option<&Precondition>) -> Result<(), Error> {
+        match require {
+            Some(precondition)
+                if self.get(precondition.table, &precondition.key)? != precondition.expected =>
+            {
+                Err(precondition_failed())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn make_backup(&mut self, require: Option<&Precondition>) -> Result<(), Error> {
+        self.check(require)?;
         if self.backup_exists()? {
             return Ok(());
         }
@@ -496,7 +514,8 @@ impl Worker {
         Ok(())
     }
 
-    fn remove_backup(&self) -> Result<(), Error> {
+    fn remove_backup(&self, require: Option<&Precondition>) -> Result<(), Error> {
+        self.check(require)?;
         if !self.backup_exists()? {
             return Ok(());
         }
@@ -782,16 +801,16 @@ impl KvStore for RedbStore {
         self.call(move |worker| worker.write(&batch))
     }
 
-    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        self.call(Worker::make_backup)
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        self.call(move |worker| worker.make_backup(require.as_ref()))
     }
 
     fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
         self.call(|worker| worker.backup_exists())
     }
 
-    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
-        self.call(|worker| worker.remove_backup())
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        self.call(move |worker| worker.remove_backup(require.as_ref()))
     }
 }
 

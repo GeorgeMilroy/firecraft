@@ -14,7 +14,7 @@ use crate::http::{HttpClient, HttpRequest, HttpResponse};
 use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, NONCE_LEN, SealedSigningKey, Signer,
 };
-use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch};
+use crate::kv::{KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch};
 use crate::locators::{HubLocators, LocatorFile};
 use crate::maybe_send::BoxFuture;
 use crate::system::process::{LocationFacts, ProgramLocation, Run, SearchInputs};
@@ -363,7 +363,7 @@ impl KvStore for Unsupported {
         self.fail()
     }
 
-    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+    fn make_backup(&self, _: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         self.fail()
     }
 
@@ -371,7 +371,7 @@ impl KvStore for Unsupported {
         self.fail()
     }
 
-    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>> {
+    fn remove_backup(&self, _: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         self.fail()
     }
 }

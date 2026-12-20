@@ -489,6 +489,6 @@ async fn erase(
         });
         kv.write(batch).await?;
     }
-    kv.remove_backup().await?;
+    kv.remove_backup(None).await?;
     Ok(removed)
 }

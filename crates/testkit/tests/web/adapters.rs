@@ -114,7 +114,7 @@ fn run(session: &mut Session, function: &str) -> Result<String, String> {
 }
 
 /// Runs `function` in a session of its own, and fails with its line unless it passed.
-fn passes(function: &str) -> Result<(), String> {
+pub(super) fn passes(function: &str) -> Result<(), String> {
     let mut session = session()?;
     let line = run(&mut session, function)?;
     if line.starts_with("pass:") {

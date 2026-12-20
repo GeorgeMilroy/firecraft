@@ -118,6 +118,17 @@ pub const fn precondition_failed() -> Error {
     Error::new(Category::Conflict, PRECONDITION_FAILED)
 }
 
+/// The code of the error [`KvStore::make_backup`] and [`KvStore::remove_backup`] return, writing
+/// nothing, when they are called without a condition on an adapter where an instance can lose the
+/// store without knowing it (the web, ARC-045): there no copy is made or removed unfenced.
+pub const BACKUP_UNFENCED: ErrorCode = error_code!("kv.backup.unfenced");
+
+/// The error of [`BACKUP_UNFENCED`].
+#[must_use]
+pub const fn backup_unfenced() -> Error {
+    Error::new(Category::Internal, BACKUP_UNFENCED)
+}
+
 /// What a batch requires of one key before any of its changes is applied (ARC-024): that `key`
 /// of `table` holds exactly `expected`, or is absent when `expected` is `None`. The store uses it
 /// to fence a browser tab that lost the store (ARC-045).
@@ -225,19 +236,34 @@ pub trait KvStore: MaybeSend + MaybeSync {
     fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Makes sure a copy of the whole store exists, for the migration of LOC-022: on desktop the
-    /// directory `premigration/` inside the store directory, on the web the IndexedDB database
-    /// `firecraft-premigration`. A copy that already exists is kept as it is: it holds the store
-    /// as it was before the migration that made it, which is the state worth keeping. The store
-    /// removes a copy whose migration finished before it asks for a new one (LOC-022). It fails,
-    /// and the store starts no migration, when the copy cannot be written.
-    fn make_backup(&self) -> BoxFuture<'_, Result<(), Error>>;
+    /// directory `premigration/` inside the store directory, on the web object stores of the
+    /// store's own IndexedDB database. A copy that already exists is kept as it is: it holds the
+    /// store as it was before the migration that made it, which is the state worth keeping. The
+    /// store removes a copy whose migration finished before it asks for a new one (LOC-022). It
+    /// fails, and the store starts no migration, when the copy cannot be written.
+    ///
+    /// `require` is the condition every step of the copy that writes is fenced by: it is checked
+    /// as a batch's [`Precondition`] is, in the same transaction as each of those steps, and when
+    /// it does not hold the call fails with [`PRECONDITION_FAILED`] and the step writes nothing
+    /// (ARC-045). A copy left unfinished that way is never taken for a whole one: the next call
+    /// clears it, under its own condition, and starts again. `None` is for a store whose instance
+    /// lock is exclusive for the life of the process (desktop); an adapter on which an instance
+    /// can lose the store without knowing (the web) refuses it with [`BACKUP_UNFENCED`] and
+    /// writes nothing.
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>>;
 
-    /// Whether the copy of [`KvStore::make_backup`] exists.
+    /// Whether a whole copy of [`KvStore::make_backup`] exists.
     fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>>;
 
     /// Removes the copy of [`KvStore::make_backup`], if any: the store calls it once the
-    /// migrated store has been opened successfully (LOC-022).
-    fn remove_backup(&self) -> BoxFuture<'_, Result<(), Error>>;
+    /// migrated store has been opened successfully (LOC-022), and before it makes the copy of a
+    /// new migration when the one it finds belongs to a migration that finished.
+    ///
+    /// `require` fences the removal as it fences [`KvStore::make_backup`]: when it does not hold,
+    /// the call fails with [`PRECONDITION_FAILED`] and the copy is kept, so that an instance that
+    /// lost the store cannot remove the copy of the one that holds it (LOC-022, ARC-045). `None`
+    /// is refused where `make_backup` refuses it.
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 #[cfg(test)]

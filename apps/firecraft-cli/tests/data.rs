@@ -147,6 +147,7 @@ fn with_store<T>(home: &Path, work: impl AsyncFnOnce(&mut Store, &RedbStore) -> 
                 kv: kv.clone(),
                 keys: Arc::new(keys),
                 random: Arc::new(OsRandom),
+                clock: Arc::new(firecraft_platform_native::SystemClock::new()),
             },
             &M1_FAMILIES,
             Fencing::Exclusive,

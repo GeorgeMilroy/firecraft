@@ -30,11 +30,16 @@ fn to_hex(bytes: &[u8]) -> String {
 /// The fixture, on the device that wrote it.
 fn fixture() -> Rig {
     let rig = Rig::new().on_device(1);
+    plant_fixture(&rig);
+    rig
+}
+
+/// Stores the fixture's entries in `rig`'s store, which must be on device 1.
+pub(super) fn plant_fixture(rig: &Rig) {
     let entries: Vec<(String, String)> = serde_json::from_str(FIXTURE).unwrap();
     for (key, value) in entries {
         rig.kv.tamper(RECORDS, hex(&key), hex(&value));
     }
-    rig
 }
 
 fn migrated_notes() -> Vec<Note> {
@@ -572,7 +577,7 @@ fn a_stale_copy_is_replaced_by_the_state_just_before_the_migration() {
     covers!("LOC-022");
     let rig = fixture();
     // A copy of an earlier state, whose migration finished: no family has a `next` record.
-    run(rig.kv.make_backup()).unwrap();
+    run(rig.kv.make_backup(None)).unwrap();
     let stale = rig.kv.backup_entries(RECORDS);
     let mut store = rig.open().unwrap();
     assert_eq!(
@@ -593,7 +598,7 @@ fn a_stale_copy_is_replaced_by_the_state_just_before_the_migration() {
 fn a_stale_copy_that_cannot_be_removed_stops_the_migration() {
     covers!("LOC-022");
     let rig = fixture();
-    run(rig.kv.make_backup()).unwrap();
+    run(rig.kv.make_backup(None)).unwrap();
     let stale = rig.kv.backup_entries(RECORDS);
     let mut store = rig.open().unwrap();
     run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), String::from("later"))).unwrap();

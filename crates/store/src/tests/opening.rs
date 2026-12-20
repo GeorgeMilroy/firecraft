@@ -1,7 +1,9 @@
 //! Opening a store: the first batch, the device key, the refusals and the clean-up at start.
 
+use std::time::Duration;
+
 use firecraft_model::FactValue;
-use firecraft_ports::fakes::FakeKvStore;
+use firecraft_ports::fakes::{FakeKvStore, FakeRandom};
 use firecraft_ports::{KeyId, KeyProtector, KeyUnavailable};
 use firecraft_testkit::covers;
 
@@ -13,7 +15,10 @@ use crate::errors::{
 };
 use crate::family::Family;
 use crate::layout::{COUNT_BOUND, OwnRecord, Pointer, RECORDS, generation_prefix};
-use crate::store::{Change, FamilyStatus, Fencing, Found, RecordKey, Refusal};
+use crate::store::{
+    Change, FamilyStatus, Fencing, Found, RecordKey, Refusal, TAKEOVER_ATTEMPTS,
+    TAKEOVER_FIRST_WAIT,
+};
 
 /// A rig with a store holding two notes and a tag.
 fn filled() -> Rig {
@@ -889,28 +894,73 @@ fn a_tab_that_lost_the_store_cannot_replace_the_meta_key() {
     assert_eq!(rig.entries(), before);
 }
 
+/// Has another tab change the store before each of this one's next `times` takeovers.
+fn contend(rig: &Rig, times: u32) {
+    for _ in 0..times {
+        rig.kv.faults().fail_next(
+            FakeKvStore::WRITE,
+            firecraft_ports::kv::precondition_failed(),
+        );
+    }
+}
+
+/// The longest wait before attempt `attempt + 1`: the first span, doubled each time.
+fn span(attempt: u32) -> Duration {
+    TAKEOVER_FIRST_WAIT * 2_u32.pow(attempt - 1)
+}
+
 #[test]
 fn opening_gives_up_after_a_bounded_number_of_takeovers() {
     covers!("ARC-045");
     let rig = filled();
     rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
     let before = rig.entries();
-    // Another tab changes the store before each of this one's takeovers.
-    for _ in 0..4 {
-        rig.kv.faults().fail_next(
-            FakeKvStore::WRITE,
-            firecraft_ports::kv::precondition_failed(),
-        );
-    }
-    let error = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap_err();
-    assert_eq!(error.code(), TAKEOVER_FAILED);
+    contend(&rig, TAKEOVER_ATTEMPTS);
+    let (opened, waits) = rig.open_timed(&FAMILIES, Fencing::Epoch);
+    assert_eq!(opened.unwrap_err().code(), TAKEOVER_FAILED);
     assert_eq!(rig.entries(), before);
+    // A wait before each new attempt, none after the last.
+    assert_eq!(waits.len(), usize::try_from(TAKEOVER_ATTEMPTS - 1).unwrap());
     // Fewer than that, and the store is taken.
-    for _ in 0..3 {
-        rig.kv.faults().fail_next(
-            FakeKvStore::WRITE,
-            firecraft_ports::kv::precondition_failed(),
-        );
-    }
+    contend(&rig, TAKEOVER_ATTEMPTS - 1);
     rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+}
+
+#[test]
+fn a_takeover_that_starts_again_first_waits_a_time_drawn_for_this_tab() {
+    covers!("ARC-045");
+    let rig = filled();
+    rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    // No other tab: no wait at all.
+    let (opened, waits) = rig.open_timed(&FAMILIES, Fencing::Epoch);
+    opened.unwrap();
+    assert!(waits.is_empty());
+    // Each wait is below its span, which doubles; all of them together stay below 1.5 s.
+    let mut drawn = Vec::new();
+    for seed in 1..=40_u64 {
+        let tab = Rig {
+            random: FakeRandom::with_seed(seed),
+            ..rig.clone()
+        };
+        contend(&tab, TAKEOVER_ATTEMPTS);
+        let (opened, waits) = tab.open_timed(&FAMILIES, Fencing::Epoch);
+        assert_eq!(opened.unwrap_err().code(), TAKEOVER_FAILED);
+        for (index, wait) in waits.iter().enumerate() {
+            let attempt = u32::try_from(index).unwrap() + 1;
+            assert!(
+                *wait < span(attempt),
+                "seed {seed}, wait {attempt}: {wait:?}"
+            );
+        }
+        assert!(waits.iter().sum::<Duration>() < Duration::from_millis(1_500));
+        drawn.push(waits);
+    }
+    // Two tabs draw their own: no two of forty sequences are the same.
+    for (index, waits) in drawn.iter().enumerate() {
+        assert!(!drawn[index + 1..].contains(waits), "seed {}", index + 1);
+    }
+    // They spread over the span: some first waits fall in its lower half, some in its upper.
+    let first = TAKEOVER_FIRST_WAIT / 2;
+    assert!(drawn.iter().any(|waits| waits[0] < first));
+    assert!(drawn.iter().any(|waits| waits[0] >= first));
 }

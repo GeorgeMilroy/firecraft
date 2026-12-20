@@ -11,13 +11,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::ops::Bound;
 use std::sync::Arc;
+use std::time::Duration;
 
 use firecraft_model::secret::erase;
 use firecraft_model::{Category, Error, SecretBytes, StaticText, text};
 use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
 use firecraft_ports::{
-    DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Random, WriteBatch,
+    Clock, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Precondition, Random,
+    WriteBatch,
 };
 
 use crate::errors::{
@@ -33,6 +35,7 @@ use crate::layout::{
     meta_prefix, ordered_key, parse_envelope, parse_key, parse_sequence, reserve,
 };
 
+mod clearing;
 mod conditional;
 mod stale_copy;
 pub use conditional::Witness;
@@ -43,9 +46,24 @@ const PAGE: usize = 256;
 /// How many records one batch of a migration or rewrite carries.
 const COPY_CHUNK: usize = 64;
 
-/// How many times opening starts again when another browser tab changed the store while this
-/// one took it over (ARC-045).
-const TAKEOVER_ATTEMPTS: u32 = 4;
+/// How many times, in all, opening tries to take the store over when another browser tab keeps
+/// changing it meanwhile, before it gives up with [`errors::TAKEOVER_FAILED`] (ARC-045). Two tabs
+/// that take the store over at the same moment each wait a time of their own before trying again
+/// ([`takeover_wait`]); four waits are enough for two tabs to fall apart almost always (see
+/// there), and keep a tab that will not succeed from making the user wait for more than about one
+/// and a half seconds.
+pub(crate) const TAKEOVER_ATTEMPTS: u32 = 5;
+
+/// The longest wait before the second attempt at a takeover; each later wait may be twice as long
+/// as the one before (100, 200, 400 and 800 ms at most, so at most 1.5 s in all).
+///
+/// A takeover reads the store twice and writes one batch. With a store of a few hundred records
+/// that takes a few tens of milliseconds in a browser, so two tabs whose waits are drawn
+/// uniformly from 100 ms collide again with a probability of about one in two or three at the
+/// first retry, and less at each later one, as the span doubles: all four retries collide
+/// with a probability below one in a hundred. A larger store takes longer and collides more
+/// often, and then the doubling spans still separate the two tabs within the bound.
+pub(crate) const TAKEOVER_FIRST_WAIT: Duration = Duration::from_millis(100);
 
 /// The seals a takeover makes under the meta key: the epoch and the count that covers it
 /// (ARC-045, LOC-012).
@@ -58,16 +76,36 @@ fn takeover_fits(count: u64) -> bool {
     reserve(count, TAKEOVER_SEALS).is_some_and(|raised| raised < COUNT_BOUND)
 }
 
-/// The ports the store works through. It holds no key (ARC-023) and draws every nonce from
-/// `random` (LOC-012).
+/// How long a tab waits before attempt `attempt + 1` at a takeover, after `attempt` attempts
+/// that met another tab's changes (ARC-045): a time drawn from `random`, so that two tabs that
+/// started together wait differently, below [`TAKEOVER_FIRST_WAIT`] doubled `attempt - 1` times.
+fn takeover_wait(random: &dyn Random, attempt: u32) -> Result<Duration, Error> {
+    let first = u64::try_from(TAKEOVER_FIRST_WAIT.as_micros()).map_err(|_| errors::exhausted())?;
+    let span = attempt
+        .checked_sub(1)
+        .and_then(|doublings| first.checked_shl(doublings))
+        .filter(|span| *span > 0)
+        .ok_or_else(errors::exhausted)?;
+    let mut drawn = [0_u8; 8];
+    random.fill(&mut drawn)?;
+    let micros = u64::from_be_bytes(drawn)
+        .checked_rem(span)
+        .ok_or_else(errors::exhausted)?;
+    Ok(Duration::from_micros(micros))
+}
+
+/// The ports the store works through. It holds no key (ARC-023), draws every nonce from `random`
+/// (LOC-012), and waits only through `clock` (ARC-045).
 #[derive(Clone)]
 pub struct Ports {
     /// The records.
     pub kv: Arc<dyn KvStore>,
     /// The keys.
     pub keys: Arc<dyn KeyProtector>,
-    /// Nonces.
+    /// Nonces, and the waits of a takeover that starts again.
     pub random: Arc<dyn Random>,
+    /// The waits of a takeover that starts again (ARC-045).
+    pub clock: Arc<dyn Clock>,
 }
 
 /// How the store keeps a second instance from writing (ARC-045).
@@ -403,11 +441,15 @@ impl Store {
         let mut attempt = 0_u32;
         loop {
             match Self::open_once(&ports, families, fencing).await {
+                // Another tab changed the store while this one took it over: this tab waits a
+                // time of its own and starts again, a bounded number of times (ARC-045).
                 Err(error) if error.code() == PRECONDITION_FAILED => {
                     attempt = attempt.saturating_add(1);
                     if attempt >= TAKEOVER_ATTEMPTS {
                         return Err(errors::error(Category::Conflict, TAKEOVER_FAILED));
                     }
+                    let wait = takeover_wait(&*ports.random, attempt)?;
+                    ports.clock.sleep(wait).await;
                 }
                 other => return other,
             }
@@ -828,20 +870,36 @@ impl Store {
         if pending || self.not_held.is_some() || !self.ports.kv.has_backup().await? {
             return Ok(());
         }
-        if self.fencing == Fencing::Epoch {
-            // Removing the copy cannot carry a precondition, so the epoch is read just before:
-            // a tab that has lost the store leaves the copy to the one that holds it, which may
-            // have just made it for its own migration (ARC-045).
-            let stored = self
-                .ports
-                .kv
-                .get(RECORDS, OwnRecord::Epoch.key(self.meta).as_bytes())
-                .await?;
-            if stored != self.epoch_sealed {
-                return Ok(());
+        match self.ports.kv.remove_backup(self.copy_fence()).await {
+            // A tab that has lost the store leaves the copy to the one that holds it, which may
+            // have just made it for its own migration (ARC-045): its next write says why.
+            Err(error) if self.fencing == Fencing::Epoch && error.code() == PRECONDITION_FAILED => {
+                Ok(())
             }
+            other => other,
         }
-        self.ports.kv.remove_backup().await
+    }
+
+    /// The condition that fences making and removing the pre-migration copy (LOC-022): on
+    /// [`Fencing::Epoch`], that the epoch record still holds what this instance holds, checked
+    /// in the same transaction as every step that writes the copy (ARC-045); none where the
+    /// instance lock is exclusive.
+    fn copy_fence(&self) -> Option<Precondition> {
+        (self.fencing == Fencing::Epoch).then(|| Precondition {
+            table: RECORDS,
+            key: OwnRecord::Epoch.key(self.meta).into_bytes(),
+            expected: self.epoch_sealed.clone(),
+        })
+    }
+
+    /// `error`, or [`errors::STORE_LOST`] when it is the fence of [`Store::copy_fence`] that did
+    /// not hold.
+    fn fenced_copy_error(&self, error: Error) -> Error {
+        if self.fencing == Fencing::Epoch && error.code() == PRECONDITION_FAILED {
+            errors::error(Category::Conflict, STORE_LOST)
+        } else {
+            error
+        }
     }
 
     /// The state of the family `id`.
@@ -1698,7 +1756,11 @@ impl Store {
             // must be of the state just before this migration, unless it belongs to one that
             // never finished.
             self.drop_stale_backup().await?;
-            self.ports.kv.make_backup().await?;
+            self.ports
+                .kv
+                .make_backup(self.copy_fence())
+                .await
+                .map_err(|error| self.fenced_copy_error(error))?;
             self.made_copy = true;
         }
         let new_prefix = generation_prefix(id, target);

@@ -6,6 +6,8 @@
     reason = "test code: counts of a few thousand, and slices of hexadecimal ASCII"
 )]
 
+mod clearing;
+mod copy_fence;
 mod counts;
 mod key_states;
 mod migration;
@@ -16,9 +18,12 @@ mod vector;
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
 
 use firecraft_model::Error;
-use firecraft_ports::fakes::{FakeKeyProtector, FakeKvStore, FakeRandom, block_on};
+use firecraft_ports::fakes::{FakeClock, FakeKeyProtector, FakeKvStore, FakeRandom, block_on};
 use firecraft_ports::{KeyId, KeyProtector, KvEntry, Random};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +36,39 @@ use crate::store::{Fencing, Ports, RecordKey, Store};
 /// Runs a future built on the fakes, which never wait.
 pub fn run<F: Future>(future: F) -> F::Output {
     block_on(future).expect("the fakes complete without waiting")
+}
+
+/// Runs a future built on the fakes whose only waits are sleeps on `clock`: whenever it has
+/// nothing else to do, the clock moves on to the nearest sleep's deadline, as virtual time
+/// passes. Returns the output and every wait the clock was moved through, in order.
+pub fn run_timed<F: Future>(clock: &FakeClock, future: F) -> (F::Output, Vec<Duration>) {
+    let mut future = std::pin::pin!(future);
+    let mut waits = Vec::new();
+    for _ in 0..10_000 {
+        let flag = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&flag));
+        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return (output, waits);
+        }
+        if !flag.0.load(Ordering::SeqCst) {
+            let nearest = clock
+                .nearest_sleeper()
+                .expect("the future waits for something other than the clock");
+            waits.push(nearest);
+            clock.advance(nearest);
+        }
+    }
+    panic!("the future did not finish");
+}
+
+/// Records that a waker was used.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 /// A test-only family found by natural key, with schema versions 1 and 2, which proves the
@@ -107,6 +145,7 @@ pub struct Rig {
     pub kv: FakeKvStore,
     pub keys: FakeKeyProtector,
     pub random: FakeRandom,
+    pub clock: FakeClock,
 }
 
 impl Rig {
@@ -118,6 +157,16 @@ impl Rig {
             kv: FakeKvStore::new(),
             keys: FakeKeyProtector::new().generating(),
             random: FakeRandom::with_seed(1),
+            clock: FakeClock::default(),
+        }
+    }
+
+    /// The same device, with a store that refuses to make or remove the pre-migration copy
+    /// without a condition, as the browser's adapter does (ARC-045, LOC-022).
+    pub fn fenced() -> Self {
+        Self {
+            kv: FakeKvStore::fenced(),
+            ..Self::new()
         }
     }
 
@@ -126,6 +175,7 @@ impl Rig {
             kv: Arc::new(self.kv.clone()),
             keys: Arc::new(self.keys.clone()),
             random: Arc::new(self.random.clone()),
+            clock: Arc::new(self.clock.clone()),
         }
     }
 
@@ -138,7 +188,16 @@ impl Rig {
     }
 
     pub fn open_with(&self, families: &[FamilySpec], fencing: Fencing) -> Result<Store, Error> {
-        run(Store::open(self.ports(), families, fencing))
+        self.open_timed(families, fencing).0
+    }
+
+    /// Opens the store as [`Rig::open_with`] does, and returns every wait opening made.
+    pub fn open_timed(
+        &self,
+        families: &[FamilySpec],
+        fencing: Fencing,
+    ) -> (Result<Store, Error>, Vec<Duration>) {
+        run_timed(&self.clock, Store::open(self.ports(), families, fencing))
     }
 
     pub fn open(&self) -> Result<Store, Error> {

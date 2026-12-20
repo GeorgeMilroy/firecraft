@@ -17,6 +17,17 @@
 //! ADR-0006 writes, shares the object store under the key `[table, string]`: every array sorts
 //! after every string, and two arrays of different tables never interleave, so a scan of one
 //! table can be bounded so that it reaches no key of another.
+//!
+//! ## The copy before a migration
+//!
+//! The copy of LOC-022 lives in object stores of the store's own database: what `records` and
+//! `keys` hold is copied into [`COPY_RECORDS`] and [`COPY_KEYS`], and the mark [`COMPLETE`] is
+//! written into [`COPY_STATE`] last. Every transaction that writes the copy also reads the
+//! epoch record in `records`, so the copy is made, marked and removed only while the tab holds
+//! the store (ARC-045). Version 1 of the database kept the copy in a second database,
+//! `<name>-premigration` ([`legacy_copy_name`]); version 2 adds the object stores of the copy,
+//! and the second database is adopted or deleted under the same condition, once the store is
+//! held.
 
 use std::ops::Bound;
 
@@ -25,34 +36,59 @@ use firecraft_ports::{KeyRange, Table};
 
 /// The database of the store (spec 004, section 3).
 pub const DATABASE: &str = "firecraft";
-/// What the name of the copy before a migration adds to the store's name: the copy of
-/// `firecraft` is the database `firecraft-premigration` (LOC-022).
-pub const BACKUP_SUFFIX: &str = "-premigration";
-/// The version of the database's schema. Version 1 declares every object store below, so the key
-/// vault needs no upgrade (LOC-067).
-pub const SCHEMA_VERSION: u32 = 1;
+/// The version of the database's schema. Version 1 declared `records` and `keys`, so that the
+/// key vault needs no upgrade (LOC-067); version 2 adds the object stores of the copy before a
+/// migration (LOC-022). A database of a higher version was written by a newer build, and is
+/// refused untouched (LOC-023): IndexedDB itself refuses to open it at a lower version.
+pub const SCHEMA_VERSION: u32 = 2;
 /// The object store of the records, and the port's table of the store (LOC-063).
 pub const RECORDS: &str = "records";
 /// The object store of the WebCrypto keys (LOC-067). Empty until the web vault is built; the
 /// copy before a migration copies it with the records.
 pub const KEYS: &str = "keys";
-/// The object stores of the store's database.
-pub const STORE_OBJECT_STORES: [&str; 2] = [RECORDS, KEYS];
-/// The object store of the copy that says whether the copy is whole.
-pub const STATE: &str = "state";
-/// The key, in [`STATE`], of the mark written last, once the copy is whole.
+/// The object store of the copy of `records` (LOC-022).
+pub const COPY_RECORDS: &str = "premigration_records";
+/// The object store of the copy of `keys` (LOC-022).
+pub const COPY_KEYS: &str = "premigration_keys";
+/// The object store that says whether the copy is whole.
+pub const COPY_STATE: &str = "premigration_state";
+/// The key, in [`COPY_STATE`], of the mark written last, once the copy is whole.
 pub const COMPLETE: &str = "complete";
-/// The object stores of the copy's database.
-pub const BACKUP_OBJECT_STORES: [&str; 3] = [RECORDS, KEYS, STATE];
+/// The object stores of the store's database, in the order version 1 and version 2 added them.
+pub const STORE_OBJECT_STORES: [&str; 5] = [RECORDS, KEYS, COPY_RECORDS, COPY_KEYS, COPY_STATE];
+/// The object stores of the copy, which removing it clears in one transaction.
+pub const COPY_OBJECT_STORES: [&str; 3] = [COPY_RECORDS, COPY_KEYS, COPY_STATE];
+/// What is copied where: each object store of the store and the object store of its copy.
+pub const COPIED: [(&str, &str); 2] = [(RECORDS, COPY_RECORDS), (KEYS, COPY_KEYS)];
 /// How many records one transaction of the copy reads and writes.
 pub const COPY_PAGE: u32 = 256;
+/// What the name of the second database, where version 1 kept the copy, adds to the store's name:
+/// `firecraft-premigration`.
+pub const LEGACY_COPY_SUFFIX: &str = "-premigration";
+/// The object store of that database that says whether its copy is whole, under [`COMPLETE`].
+pub const LEGACY_STATE: &str = "state";
+/// What a whole copy in that database is adopted as: each of its object stores and the object
+/// store of the copy in the store's database.
+pub const LEGACY_COPIED: [(&str, &str); 2] = [(RECORDS, COPY_RECORDS), (KEYS, COPY_KEYS)];
 /// The name of the Web Lock that the tab writing to the store holds (ARC-045, LOC-031).
 pub const LOCK_NAME: &str = "firecraft-store";
 
-/// The name of the database that holds the copy of `database` before a migration.
+/// The name of the second database where version 1 kept the copy of `database`.
 #[must_use]
-pub fn backup_name(database: &str) -> String {
-    format!("{database}{BACKUP_SUFFIX}")
+pub fn legacy_copy_name(database: &str) -> String {
+    format!("{database}{LEGACY_COPY_SUFFIX}")
+}
+
+/// The object stores the upgrade of a database that holds `existing` must create, in order:
+/// every object store of [`STORE_OBJECT_STORES`] it lacks. A new database (version 0) gets all of
+/// them, one of version 1 the three of the copy; nothing already there is touched, so the
+/// records and keys of version 1 stay as they are.
+#[must_use]
+pub fn stores_to_create(existing: &[String]) -> Vec<&'static str> {
+    STORE_OBJECT_STORES
+        .into_iter()
+        .filter(|store| !existing.iter().any(|name| name == store))
+        .collect()
 }
 
 /// A key of the object store `records`, or a bound of a scan of it, in the form IndexedDB
@@ -246,8 +282,9 @@ mod tests {
     use std::ops::Bound;
 
     use super::{
-        IdbBound, IdbKey, IdbRange, RECORDS, backup_name, bytes_of, error_for, key_of, range_of,
-        request_count, text_of,
+        COPIED, COPY_OBJECT_STORES, IdbBound, IdbKey, IdbRange, KEYS, LEGACY_COPIED, RECORDS,
+        STORE_OBJECT_STORES, bytes_of, error_for, key_of, legacy_copy_name, range_of,
+        request_count, stores_to_create, text_of,
     };
     use firecraft_model::Category;
     use firecraft_ports::{KeyRange, Table};
@@ -475,9 +512,43 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_is_the_database_named_by_loc_022() {
+    fn the_copy_lives_in_object_stores_of_the_store_s_own_database() {
         covers!("LOC-022");
-        assert_eq!(backup_name(super::DATABASE), "firecraft-premigration");
+        // Every object store of the store has a copy, and every object store of the copy is one
+        // the database declares, so that one transaction can reach the copy and the epoch.
+        for (from, to) in COPIED {
+            assert!(STORE_OBJECT_STORES.contains(&from));
+            assert!(STORE_OBJECT_STORES.contains(&to));
+            assert!(COPY_OBJECT_STORES.contains(&to));
+        }
+        assert_eq!(
+            COPIED.map(|(from, _)| from),
+            [RECORDS, KEYS],
+            "the copy holds the records and the keys"
+        );
+        assert!(COPY_OBJECT_STORES.iter().all(|store| *store != RECORDS));
+        // The second database of version 1, and what its copy is adopted as.
+        assert_eq!(legacy_copy_name(super::DATABASE), "firecraft-premigration");
+        assert_eq!(LEGACY_COPIED, COPIED);
+    }
+
+    #[test]
+    fn an_upgrade_creates_only_the_object_stores_the_database_lacks() {
+        covers!("LOC-022", "LOC-067");
+        let names = |stores: &[&str]| {
+            stores
+                .iter()
+                .map(|store| (*store).to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(stores_to_create(&[]), STORE_OBJECT_STORES);
+        // A database of version 1 keeps its records and keys; the copy's three are added.
+        assert_eq!(
+            stores_to_create(&names(&[RECORDS, KEYS])),
+            COPY_OBJECT_STORES
+        );
+        assert!(stores_to_create(&names(&STORE_OBJECT_STORES)).is_empty());
+        assert_eq!(super::SCHEMA_VERSION, 2);
     }
 
     #[test]

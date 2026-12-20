@@ -29,7 +29,11 @@
 //! - a batch of [`Options::large_batch_bytes`] commits whole;
 //! - the copy of `make_backup` is made once, kept as it is until `remove_backup`, and the store
 //!   stays usable throughout. What the copy holds cannot be read through the port: each adapter's
-//!   own tests check that.
+//!   own tests check that;
+//! - making and removing the copy apply only while their condition holds, compared as a batch's
+//!   precondition is, and a call whose condition does not hold changes neither the copy nor the
+//!   store, whether a copy exists or not. Every call of the suite passes a condition, since the
+//!   browser's adapter refuses one without (ARC-045).
 //!
 //! What only a real file can show (reopening, a damaged file, a crash) is tested beside each
 //! adapter, not here.
@@ -39,7 +43,7 @@ use std::ops::Bound;
 
 use firecraft_model::{Category, Error};
 use firecraft_ports::kv::PRECONDITION_FAILED;
-use firecraft_ports::{BoxFuture, KeyRange, KvEntry, KvStore, Table, WriteBatch};
+use firecraft_ports::{BoxFuture, KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch};
 
 /// What an adapter's run of the suite may set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,6 +130,10 @@ pub const CHECKS: &[(&str, Check)] = &[
         "the_copy_before_a_migration_is_kept_until_removed",
         the_copy_before_a_migration_is_kept_until_removed,
     ),
+    (
+        "the_copy_is_made_and_removed_only_under_its_condition",
+        the_copy_is_made_and_removed_only_under_its_condition,
+    ),
 ];
 
 /// Runs every check of [`CHECKS`], each on a store that `fresh` opens for it, and returns those
@@ -185,6 +193,17 @@ const T: Table = Table::new("conformance");
 const U: Table = Table::new("conformance_other");
 /// A table whose name starts with that of [`T`].
 const T2: Table = Table::new("conformance2");
+/// The table of the key that fences the copy, as the store's epoch record does.
+const FENCE: Table = Table::new("conformance_fence");
+
+/// The condition that `FENCE`'s key `epoch` holds `value`, or is absent for `None`.
+fn condition(value: Option<&[u8]>) -> Option<Precondition> {
+    Some(Precondition {
+        table: FENCE,
+        key: b"epoch".to_vec(),
+        expected: value.map(<[u8]>::to_vec),
+    })
+}
 
 /// The error's category and code, which is all an error of the port carries (SEC-040).
 fn describe(error: &Error) -> String {
@@ -855,14 +874,16 @@ fn the_copy_before_a_migration_is_kept_until_removed<'a>(
         };
         let has = || async { kv.has_backup().await.map_err(failed("has_backup")) };
         same(&has().await?, &false, "a copy before any was made")?;
-        kv.remove_backup()
+        kv.remove_backup(condition(None))
             .await
             .map_err(failed("remove_backup without a copy"))?;
         put(kv, T, b"k", b"v1").await?;
-        kv.make_backup().await.map_err(failed("make_backup"))?;
+        kv.make_backup(condition(None))
+            .await
+            .map_err(failed("make_backup"))?;
         same(&has().await?, &true, "the copy just made")?;
         put(kv, T, b"k", b"v2").await?;
-        kv.make_backup()
+        kv.make_backup(condition(None))
             .await
             .map_err(failed("make_backup with a copy"))?;
         same(&has().await?, &true, "the copy kept")?;
@@ -871,22 +892,82 @@ fn the_copy_before_a_migration_is_kept_until_removed<'a>(
             &Some(bytes("v2")),
             "the store beside its copy",
         )?;
-        kv.remove_backup().await.map_err(failed("remove_backup"))?;
+        kv.remove_backup(condition(None))
+            .await
+            .map_err(failed("remove_backup"))?;
         same(&has().await?, &false, "the copy removed")?;
-        kv.remove_backup()
+        kv.remove_backup(condition(None))
             .await
             .map_err(failed("remove_backup a second time"))?;
-        kv.make_backup()
+        kv.make_backup(condition(None))
             .await
             .map_err(failed("make_backup after a removal"))?;
         same(&has().await?, &true, "a new copy")?;
-        kv.remove_backup()
+        kv.remove_backup(condition(None))
             .await
             .map_err(failed("remove_backup of the new copy"))?;
         same(
             &get(kv, T, b"k").await?,
             &Some(bytes("v2")),
             "the store after it all",
+        )
+    })
+}
+
+fn the_copy_is_made_and_removed_only_under_its_condition<'a>(
+    kv: &'a dyn KvStore,
+    _: &'a Options,
+) -> BoxFuture<'a, Result<(), String>> {
+    Box::pin(async move {
+        let refused = |what: &'static str| {
+            move |outcome: Result<(), Error>| match outcome {
+                Err(error) if error.code() == PRECONDITION_FAILED => Ok(()),
+                Err(error) => Err(format!("{what} failed with {}", describe(&error))),
+                Ok(()) => Err(format!("{what} was not refused")),
+            }
+        };
+        let failed = |what: &'static str| {
+            move |error: Error| format!("{what} failed with {}", describe(&error))
+        };
+        let has = || async { kv.has_backup().await.map_err(failed("has_backup")) };
+        put(kv, FENCE, b"epoch", b"e1").await?;
+        put(kv, T, b"k", b"v1").await?;
+        refused("make_backup under another value")(kv.make_backup(condition(Some(b"e0"))).await)?;
+        refused("make_backup under an absent key")(kv.make_backup(condition(None)).await)?;
+        same(
+            &has().await?,
+            &false,
+            "a copy made under a condition that does not hold",
+        )?;
+        kv.make_backup(condition(Some(b"e1")))
+            .await
+            .map_err(failed("make_backup under the value held"))?;
+        same(&has().await?, &true, "the copy made under its condition")?;
+        refused("remove_backup under another value")(
+            kv.remove_backup(condition(Some(b"e2"))).await,
+        )?;
+        same(&has().await?, &true, "the copy after a refused removal")?;
+        // Another holder raises the fence: the earlier holder can neither remove the copy nor
+        // make one, though a copy exists.
+        put(kv, FENCE, b"epoch", b"e2").await?;
+        refused("remove_backup under the old value")(
+            kv.remove_backup(condition(Some(b"e1"))).await,
+        )?;
+        refused("make_backup under the old value")(kv.make_backup(condition(Some(b"e1"))).await)?;
+        same(&has().await?, &true, "the copy after refused calls")?;
+        same(
+            &get(kv, T, b"k").await?,
+            &Some(bytes("v1")),
+            "the store after refused calls",
+        )?;
+        kv.remove_backup(condition(Some(b"e2")))
+            .await
+            .map_err(failed("remove_backup under the new value"))?;
+        same(&has().await?, &false, "the copy removed by the new holder")?;
+        same(
+            &get(kv, FENCE, b"epoch").await?,
+            &Some(bytes("e2")),
+            "the fence after it all",
         )
     })
 }

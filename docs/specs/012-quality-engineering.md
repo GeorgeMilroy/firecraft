@@ -98,7 +98,7 @@ are kept.
 | QA-043 | Every fixed vulnerability MUST gain a regression test that fails without the fix. | M0 | R |
 | QA-044 | Before each release, the whole difference since the previous release MUST be reviewed against the threat model, and the result recorded in the release checklist. A release does not ship with an open high or critical finding. | M1 | R |
 | QA-045 | Fuzz targets for every parser of external input (SEC-061) MUST run nightly. A crash or hang is filed as a security issue. | M1 | P |
-| QA-046 | The end-to-end suite MUST fail if any request leaves for a host outside the allow list, as shown by the egress record that test builds write (SEC-090, QA-057). | M1 | E |
+| QA-046 | The end-to-end suite MUST fail if any request leaves for a host outside the allow list, as shown by the egress record that test builds write (SEC-090, QA-057). | M1 | U, E |
 
 ## 8. Gate 5: end-to-end testing
 

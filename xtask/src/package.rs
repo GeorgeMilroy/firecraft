@@ -22,8 +22,9 @@
 //! carries the bundle, with `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE`.
 //!
 //! The desktop apps are built for release exactly as the `build paths` row of `cargo xtask ci`
-//! builds them (the release profile, `--locked`, the build paths remapped and, for Windows, the C
-//! runtime linked in, by [`crate::paths::desktop_rustflags`]), for an explicit target, both apps
+//! builds them, through [`crate::paths::build_programs`] (the release profile, `--locked`, the
+//! build paths remapped and trimmed from C code and, for Windows, the C runtime linked in), for an
+//! explicit target, both apps
 //! in one build, so that the features they are compiled with are the ones `cargo xtask licenses`
 //! resolves.
 //!
@@ -60,6 +61,10 @@ pub const APP_ID: &str = "io.github.georgemilroy.firecraft";
 /// The desktop app and the CLI, the packages and their binaries.
 pub const DESKTOP_APP: &str = "firecraft";
 pub const CLI_APP: &str = "firecraft-cli";
+/// Every program a release ships, in every desktop artifact: the packages, whose binaries have
+/// the same names. The `build paths` row searches each of them (SEC-089), and each is built by
+/// [`paths::build_programs`].
+pub const PROGRAMS: &[&str] = &[DESKTOP_APP, CLI_APP];
 
 /// Where the artifacts are written, and where they are staged.
 pub const OUT_DIR: &str = "target/package/out";
@@ -206,46 +211,13 @@ pub fn notice_files(
     Ok(files)
 }
 
-/// Builds the desktop app and the CLI for release for `target`, as the `build paths` row does,
-/// with `env` added, and returns the directory of the binaries.
+/// Builds the desktop app and the CLI for release for `target`, as the `build paths` row does
+/// ([`paths::build_programs`]), with `env` added, and returns the binaries by package.
 pub fn build_desktop(
     target: &str,
     env: &[(&str, &OsStr)],
 ) -> Result<BTreeMap<&'static str, PathBuf>, String> {
-    let machine = paths::Machine::here()?;
-    let flags = paths::desktop_rustflags(&machine, Some(target));
-    let mut all_env: Vec<(&str, &OsStr)> = vec![("CARGO_ENCODED_RUSTFLAGS", OsStr::new(&flags))];
-    all_env.extend_from_slice(env);
-    println!("Building {DESKTOP_APP} and {CLI_APP} for release for {target}, build paths remapped");
-    // Cargo's messages name each program it built, so no path under `target` is guessed. Its
-    // diagnostics pass through inside a region where no line is read as a workflow command.
-    let messages = {
-        let _commands_off = process::CommandsOff::start();
-        process::cargo_output_with_env(
-            &[
-                "build",
-                "--release",
-                "--locked",
-                "--target",
-                target,
-                "--package",
-                DESKTOP_APP,
-                "--package",
-                CLI_APP,
-                "--message-format=json-render-diagnostics",
-            ],
-            &all_env,
-        )
-    }
-    .map_err(|error| format!("build for {target}: {error}"))?;
-    let messages = String::from_utf8_lossy(&messages);
-    let mut programs = BTreeMap::new();
-    for program in [DESKTOP_APP, CLI_APP] {
-        let path = crate::e2e::executable_of(&messages, program)
-            .map_err(|error| format!("build for {target}: {error}"))?;
-        programs.insert(program, path);
-    }
-    Ok(programs)
+    paths::build_programs(Some(target), env)
 }
 
 /// Reads a file, with an error that names it as `shown`.

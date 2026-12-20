@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use super::third_party::Scope;
 use super::zip::Entries;
-use super::{CLI_APP, DESKTOP_APP, Names, OUT_DIR, PRODUCT, Tool};
+use super::{CLI_APP, Names, OUT_DIR, PRODUCT, PROGRAMS, Tool};
 use crate::ci::Ran;
 use crate::repo;
 
@@ -297,7 +297,7 @@ pub fn package(names: &Names) -> Result<(), String> {
         )?);
     }
     let universal = super::fresh_work_dir("macos-universal")?;
-    for program in [DESKTOP_APP, CLI_APP] {
+    for program in PROGRAMS {
         let mut lipo = Tool::new("disk image: lipo", "lipo")
             .arg("-create")
             .arg("-output")
@@ -326,7 +326,7 @@ pub fn package(names: &Names) -> Result<(), String> {
         path.extend(name.split('/'));
         super::write(&path, &bytes, &name)?;
     }
-    for (program, path) in [DESKTOP_APP, CLI_APP].iter().zip(program_paths()) {
+    for (program, path) in PROGRAMS.iter().zip(program_paths()) {
         let mut target = root.clone();
         target.extend(path.split('/'));
         super::write(
@@ -472,7 +472,7 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
         &notices,
     );
     let universal = universal_dir()?;
-    for (program, path) in [DESKTOP_APP, CLI_APP].iter().zip(program_paths()) {
+    for (program, path) in PROGRAMS.iter().zip(program_paths()) {
         expected.insert(path, super::read(&universal.join(program), program)?);
     }
     // `codesign` writes the signature into the programs and adds `_CodeSignature`, so those are

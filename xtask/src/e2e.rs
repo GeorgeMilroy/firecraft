@@ -276,26 +276,12 @@ fn desktop_row(
 /// another target directory (`CARGO_TARGET_DIR`, `build.target-dir`) can never leave the row
 /// testing an older binary at the usual place.
 fn release_desktop() -> Result<PathBuf, String> {
-    let machine = paths::Machine::here()?;
-    let flags = OsString::from(paths::desktop_rustflags(&machine, None));
-    println!(
-        "Building {DESKTOP_PACKAGE} for release as the `build paths` row did; cargo rebuilds \
-         nothing that is up to date"
-    );
-    // The messages go to standard output as JSON; the compiler's own diagnostics are still
-    // rendered on standard error, as in any build.
-    let messages = process::cargo_output_with_env(
-        &[
-            "build",
-            "--release",
-            "--locked",
-            "--package",
-            DESKTOP_PACKAGE,
-            "--message-format=json-render-diagnostics",
-        ],
-        &[("CARGO_ENCODED_RUSTFLAGS", &flags)],
-    )?;
-    let binary = executable_of(&String::from_utf8_lossy(&messages), DESKTOP_PACKAGE)?;
+    println!("The release build of the `build paths` row again; cargo rebuilds nothing up to date");
+    let built = paths::build_programs(None, &[])?;
+    let binary = built
+        .get(DESKTOP_PACKAGE)
+        .cloned()
+        .ok_or_else(|| format!("the release build reported no program {DESKTOP_PACKAGE}"))?;
     if binary.is_file() {
         Ok(binary)
     } else {

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use super::third_party::Scope;
 use super::zip::{self, Entries};
-use super::{CLI_APP, DESKTOP_APP, Names, OUT_DIR, Tool};
+use super::{CLI_APP, DESKTOP_APP, Names, OUT_DIR, PROGRAMS, Tool};
 use crate::ci::Ran;
 use crate::repo;
 
@@ -35,14 +35,17 @@ const UNINSTALL_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uni
 const UNINSTALL_WAIT: Duration = Duration::from_secs(120);
 
 /// The programs of the artifacts.
-fn programs() -> [String; 2] {
-    [format!("{DESKTOP_APP}.exe"), format!("{CLI_APP}.exe")]
+fn programs() -> Vec<String> {
+    PROGRAMS
+        .iter()
+        .map(|program| format!("{program}.exe"))
+        .collect()
 }
 
 /// The files of the portable archive and of the installation, by name.
 fn contents(binaries: &BTreeMap<&'static str, PathBuf>, names: &Names) -> Result<Entries, String> {
     let mut files = Entries::new();
-    for (package, program) in [DESKTOP_APP, CLI_APP].into_iter().zip(programs()) {
+    for (package, program) in PROGRAMS.iter().zip(programs()) {
         let path = binaries
             .get(package)
             .ok_or_else(|| format!("the build reported no program {program}"))?;

@@ -4,10 +4,13 @@
 //! toolchain under the user's home directory, the workspace, and the target directory, where build
 //! scripts write generated sources. `--remap-path-prefix` rewrites those prefixes to fixed names
 //! ([`rustflags`]); the profile setting that would do it (`trim-paths`) is not stable in Rust
-//! 1.100. The release builds that `cargo xtask` runs, of the browser app and of the desktop app,
-//! use these flags, and the build of the browser app (`cargo xtask wasm`) and [`run`] then search
-//! the artifacts for any path of this machine that is left, so that a dependency or a new build
-//! step that brings one back fails the build.
+//! 1.100. The flags reach `rustc` only: C code (`aws-lc-sys`) keeps its source file names in what
+//! `__FILE__` gives. GCC and Clang get `-ffile-prefix-map` from that crate's build script; `cl`,
+//! on an MSVC Windows target, gets `/d1trimfile` for the same prefixes from [`c_trim_env`]. The
+//! release builds that `cargo xtask` runs, of the browser app and of every program a release
+//! ships ([`build_programs`]), use these, and the build of the browser app (`cargo xtask wasm`)
+//! and [`run`] then search the artifacts for any path of this machine that is left, so that a
+//! dependency or a new build step that brings one back fails the build.
 //!
 //! How it searches ([`scan`]): each file is read four ways, as 8-bit text, as 8-bit text with
 //! every percent-encoded byte (`%XX`) decoded once, as in a `file:` URL, and as UTF-16
@@ -52,16 +55,14 @@
 //!   of the build's tools writes paths that way. A path split across two strings, or with its
 //!   components in another order, is not found either.
 
-use std::ffi::OsString;
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::ci::Ran;
 use crate::{process, web};
-
-/// The desktop app, whose release binary is searched.
-const DESKTOP_PACKAGE: &str = "firecraft";
 
 /// The most read of what `hostname` prints.
 const MAX_HOST_OUTPUT: u64 = 256;
@@ -188,19 +189,163 @@ impl Machine {
 /// target directory's when it is outside the workspace. When prefixes nest, rustc applies the last
 /// one that matches, so the workspace, the most likely to sit inside another, comes last.
 pub fn rustflags(machine: &Machine) -> String {
-    let mut remaps = vec![
-        (&machine.cargo_home, "/cargo"),
-        (&machine.sysroot, "/rustc-sysroot"),
-    ];
-    if !machine.target.starts_with(&machine.workspace) {
-        remaps.push((&machine.target, "/target"));
-    }
-    remaps.push((&machine.workspace, "/firecraft"));
-    remaps
+    remaps(machine)
         .iter()
         .map(|(from, to)| format!("--remap-path-prefix={}={to}", from.display()))
         .collect::<Vec<_>>()
         .join("\u{1f}")
+}
+
+/// The prefixes a release build takes out of what it embeds, and the fixed name each becomes in
+/// Rust code ([`rustflags`]): the Cargo home, the toolchain, the target directory when it is
+/// outside the workspace, and the workspace, last. The C compiler of an MSVC target trims the
+/// same prefixes ([`c_trim_env`]), so that the two cannot drift apart.
+fn remaps(machine: &Machine) -> Vec<(&Path, &'static str)> {
+    let mut remaps = vec![
+        (machine.cargo_home.as_path(), "/cargo"),
+        (machine.sysroot.as_path(), "/rustc-sysroot"),
+    ];
+    if !machine.target.starts_with(&machine.workspace) {
+        remaps.push((machine.target.as_path(), "/target"));
+    }
+    remaps.push((machine.workspace.as_path(), "/firecraft"));
+    remaps
+}
+
+/// The MSVC Windows targets whose C code the `cc` crate compiles with `cl`, and so whose
+/// `__FILE__` only `/d1trimfile` trims: 64-bit and 32-bit x86. On 64-bit Arm,
+/// `aws-lc-sys` compiles with `clang-cl` instead, which is not known to read the option; no
+/// release is built for it.
+pub fn compiles_c_with_cl(target: &str) -> bool {
+    matches!(target, "x86_64-pc-windows-msvc" | "i686-pc-windows-msvc")
+}
+
+/// This machine's target triple when it is one of [`compiles_c_with_cl`]'s: the target of a build
+/// without `--target`. xtask is built for the machine it runs on.
+pub const HOST_CL_TARGET: Option<&str> =
+    if cfg!(all(windows, target_env = "msvc", target_arch = "x86_64")) {
+        Some("x86_64-pc-windows-msvc")
+    } else if cfg!(all(windows, target_env = "msvc", target_arch = "x86")) {
+        Some("i686-pc-windows-msvc")
+    } else {
+        None
+    };
+
+/// The option of `cl` that takes `prefix` off the start of the source file names it embeds
+/// (`__FILE__`, which the C sources of `aws-lc-sys` put in the error records a program carries),
+/// as an item of a flags variable of the `cc` crate. `cl` matches the prefix whatever the case of
+/// its letters and whichever separators it is written with; it is written here with backslashes,
+/// as Windows writes it, and without a trailing separator. A prefix with a space or a quote is
+/// quoted, which `cc` reads as one item only with `CC_SHELL_ESCAPED_FLAGS` set ([`c_trim_env`]);
+/// it then reads a backslash inside quotes as an escape, so every backslash is doubled.
+fn d1trimfile(prefix: &Path) -> (String, bool) {
+    let text = prefix.display().to_string().replace('/', "\\");
+    let text = text.trim_end_matches('\\');
+    let flag = format!("/d1trimfile:{text}");
+    if flag.contains([' ', '"', '\'', '\t']) {
+        (
+            format!("\"{}\"", flag.replace('\\', "\\\\").replace('"', "\\\"")),
+            true,
+        )
+    } else {
+        (flag, false)
+    }
+}
+
+/// What the environment of a release build reads from this machine, given as values so that the
+/// tests read nothing: a variable of the environment, and the 8.3 short form of a path.
+pub struct Lookups<'a> {
+    pub var: &'a dyn Fn(&str) -> Option<OsString>,
+    pub short: &'a dyn Fn(&Path) -> Option<PathBuf>,
+}
+
+impl Lookups<'static> {
+    /// This machine's environment and file system.
+    pub fn here() -> Self {
+        Self {
+            var: &|name| std::env::var_os(name),
+            short: &short_form,
+        }
+    }
+}
+
+/// The 8.3 short form of `path`, as Windows gives it (`C:\Users\AVERYB~1\CARGO~1`), when it differs
+/// from `path` and is an existing folder. `aws-lc-sys` hands `cl` its sources by that form
+/// (its build script shortens its own folder, against the 260-character limit of a path), so a
+/// prefix is trimmed in both forms. Asked of `cmd`, whose `%~s` gives the short form, since the
+/// Windows function that does needs `unsafe`; the path travels in a variable, not in the command,
+/// and the answer comes back in UTF-16 (`/u`), so that no character is lost to a code page.
+#[cfg(windows)]
+fn short_form(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt as _;
+    let output = Command::new("cmd.exe")
+        .raw_arg(r#"/d /u /c for %I in ("%FIRECRAFT_SHORT_PATH%") do @echo %~sI"#)
+        .env("FIRECRAFT_SHORT_PATH", path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let units: Vec<u16> = output
+        .stdout
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    let text = String::from_utf16(&units).ok()?;
+    let short = PathBuf::from(text.lines().next()?.trim());
+    (short.is_absolute() && short != path && short.is_dir()).then_some(short)
+}
+
+/// Only Windows gives a path an 8.3 short form.
+#[cfg(not(windows))]
+fn short_form(_path: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// The variables that make the C compiler of a release build for `target` trim the prefixes of
+/// [`remaps`] from what it embeds (SEC-089): for a target of [`compiles_c_with_cl`],
+/// `CFLAGS_<target>` with a `/d1trimfile` for each prefix and for its 8.3 short form, after what
+/// the variable holds already (the `cc` crate reads it and adds it to every other `CFLAGS` form,
+/// for that target only, so a build script's own compiler for another target and the browser
+/// build are not touched); and `CC_SHELL_ESCAPED_FLAGS=1` when a prefix had to be quoted. Nothing
+/// for any other target: GCC and Clang get `-ffile-prefix-map` from the build script of
+/// `aws-lc-sys`.
+pub fn c_trim_env(
+    machine: &Machine,
+    target: &str,
+    lookups: &Lookups<'_>,
+) -> Vec<(String, OsString)> {
+    if !compiles_c_with_cl(target) {
+        return Vec::new();
+    }
+    let variable = format!("CFLAGS_{target}");
+    let mut items: Vec<String> = (lookups.var)(&variable)
+        .map(|value| value.to_string_lossy().into_owned())
+        .filter(|value| !value.trim().is_empty())
+        .into_iter()
+        .collect();
+    let mut escaped = false;
+    // `cl` applies the first option whose prefix matches, `rustc` the last remapping: the same
+    // prefix wins in both when the order is reversed.
+    for (prefix, _) in remaps(machine).into_iter().rev() {
+        let short = (lookups.short)(prefix);
+        for form in std::iter::once(prefix).chain(short.as_deref()) {
+            let (flag, quoted) = d1trimfile(form);
+            escaped |= quoted;
+            if !items.contains(&flag) {
+                items.push(flag);
+            }
+        }
+    }
+    let mut env = vec![(variable, OsString::from(items.join(" ")))];
+    if escaped {
+        env.push((String::from("CC_SHELL_ESCAPED_FLAGS"), OsString::from("1")));
+    }
+    env
 }
 
 /// The flag that links the C runtime into a Windows program, so that it starts on a PC without
@@ -234,6 +379,78 @@ pub fn desktop_rustflags(machine: &Machine, target: Option<&str>) -> String {
         flags.push_str(CRT_STATIC);
     }
     flags
+}
+
+/// The variables a release build of the programs of [`crate::package::PROGRAMS`] for `target`
+/// (this machine when there is none) is run with: `CARGO_ENCODED_RUSTFLAGS` of
+/// [`desktop_rustflags`], and the C compiler's options of [`c_trim_env`], with `lookups`.
+/// Every release build of these programs that `cargo xtask` starts goes through
+/// [`build_programs`], which takes them from here.
+pub fn release_env(
+    machine: &Machine,
+    target: Option<&str>,
+    lookups: &Lookups<'_>,
+) -> Vec<(String, OsString)> {
+    let mut env = vec![(
+        String::from("CARGO_ENCODED_RUSTFLAGS"),
+        OsString::from(desktop_rustflags(machine, target)),
+    )];
+    if let Some(c_target) = target.or(HOST_CL_TARGET) {
+        env.extend(c_trim_env(machine, c_target, lookups));
+    }
+    env
+}
+
+/// The arguments of `cargo` for the release build of every program a release ships, for
+/// `target` or for this machine: one build of them all, so that the features of their shared
+/// dependencies are the same in each row that builds them and cargo finds one row's build up to
+/// date in the next.
+pub fn release_build_args(target: Option<&str>) -> Vec<&str> {
+    let mut args = vec!["build", "--release", "--locked"];
+    if let Some(target) = target {
+        args.extend(["--target", target]);
+    }
+    for program in crate::package::PROGRAMS {
+        args.extend(["--package", program]);
+    }
+    args.push("--message-format=json-render-diagnostics");
+    args
+}
+
+/// Builds every program a release ships ([`crate::package::PROGRAMS`]) for release for `target`,
+/// or for this machine when there is none, with [`release_env`] and `env` added, and returns the
+/// path of each program's binary, as cargo reports it, by package. The `build paths` and
+/// `desktop` rows of `cargo xtask ci` and `cargo xtask package` all build through here, so that
+/// what is searched is what is shipped.
+pub fn build_programs(
+    target: Option<&str>,
+    env: &[(&str, &OsStr)],
+) -> Result<BTreeMap<&'static str, PathBuf>, String> {
+    let machine = Machine::here()?;
+    let release = release_env(&machine, target, &Lookups::here());
+    let mut all_env: Vec<(&str, &OsStr)> = release
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_os_str()))
+        .collect();
+    all_env.extend_from_slice(env);
+    let programs = crate::package::PROGRAMS.join(" and ");
+    let on = target.unwrap_or("this machine");
+    println!("Building {programs} for release for {on}, build paths remapped (KC-204)");
+    // Cargo's messages name each program it built, so no path under `target` is guessed. Its
+    // diagnostics pass through inside a region where no line is read as a workflow command.
+    let messages = {
+        let _commands_off = process::CommandsOff::start();
+        process::cargo_output_with_env(&release_build_args(target), &all_env)
+    }
+    .map_err(|error| format!("release build for {on}: {error}"))?;
+    let messages = String::from_utf8_lossy(&messages);
+    let mut built = BTreeMap::new();
+    for program in crate::package::PROGRAMS {
+        let path = crate::e2e::executable_of(&messages, program)
+            .map_err(|error| format!("release build for {on}: {error}"))?;
+        built.insert(*program, path);
+    }
+    Ok(built)
 }
 
 /// The 8.3 short-name stem Windows gives a long file name: the name without dots, spaces and
@@ -654,22 +871,29 @@ pub fn failure(problems: &[String]) -> String {
     )
 }
 
-/// The artifacts [`run`] searches: the desktop binary in `target`, and every file of the web
-/// build.
-fn artifacts(target: &Path, web_files: &[PathBuf]) -> Vec<PathBuf> {
-    let mut artifacts = vec![
-        target
-            .join("release")
-            .join(format!("{DESKTOP_PACKAGE}{}", std::env::consts::EXE_SUFFIX)),
-    ];
+/// The artifacts [`run`] searches: the binary of every program a release ships, from `built` (by
+/// package, as [`build_programs`] returns them), in the order of [`crate::package::PROGRAMS`],
+/// and every file of the web build. A program the build did not report is an error, so that none
+/// is left unsearched.
+fn artifacts(
+    built: &BTreeMap<&'static str, PathBuf>,
+    web_files: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let mut artifacts = Vec::new();
+    for program in crate::package::PROGRAMS {
+        let path = built
+            .get(program)
+            .ok_or_else(|| format!("the release build reported no program {program}"))?;
+        artifacts.push(path.clone());
+    }
     artifacts.extend_from_slice(web_files);
-    artifacts
+    Ok(artifacts)
 }
 
 /// `cargo xtask wasm paths`, and the `build paths` row of `cargo xtask ci`: builds the browser app
-/// (whose build searches its own files) and the desktop app for release with the remappings, and
-/// fails if either still contains a path of this machine. With nothing to search for, it reports
-/// that it did not run.
+/// (whose build searches its own files) and every program a release ships for release with the
+/// remappings ([`build_programs`]), and fails if any still contains a path of this machine. With
+/// nothing to search for, it reports that it did not run.
 pub fn run() -> Result<Ran, String> {
     let machine = Machine::here()?;
     let search = needles(&machine);
@@ -682,23 +906,7 @@ pub fn run() -> Result<Ran, String> {
     }
 
     let web = web::build()?;
-    let flags = desktop_rustflags(&machine, None);
-    println!("Building {DESKTOP_PACKAGE} for release with the build paths remapped (KC-204)");
-    let status = process::cargo_command(&[
-        "build",
-        "--release",
-        "--locked",
-        "--package",
-        DESKTOP_PACKAGE,
-    ])?
-    .env("CARGO_ENCODED_RUSTFLAGS", &flags)
-    .status()
-    .map_err(|error| format!("could not start the release build: {error}"))?;
-    if !status.success() {
-        return Err(format!(
-            "the release build of {DESKTOP_PACKAGE} failed ({status})"
-        ));
-    }
+    let built = build_programs(None, &[])?;
 
     let web_files = if web == Ran::Passed {
         web::files_on_disk()?
@@ -706,7 +914,7 @@ pub fn run() -> Result<Ran, String> {
         Vec::new()
     };
     let mut read = Vec::new();
-    for artifact in artifacts(&machine.target, &web_files) {
+    for artifact in artifacts(&built, &web_files)? {
         let bytes = std::fs::read(&artifact)
             .map_err(|error| format!("cannot read {}: {error}", artifact.display()))?;
         read.push((shown(&artifact, &machine.workspace), bytes));
@@ -722,10 +930,12 @@ pub fn run() -> Result<Ran, String> {
     for (name, bytes) in &read {
         println!("{name}: {} bytes, no path of this machine", bytes.len());
     }
-    // The program the `desktop` row then tests must start on any supported Windows, also one
-    // without the Visual C++ Redistributable (REL-011).
-    if HOST_IS_WINDOWS_MSVC && let Some((name, bytes)) = read.first() {
-        crate::pe::check_program(name, bytes)?;
+    // The programs a release ships, the first files read, must start on any supported Windows,
+    // also one without the Visual C++ Redistributable (REL-011).
+    if HOST_IS_WINDOWS_MSVC {
+        for (name, bytes) in read.iter().take(crate::package::PROGRAMS.len()) {
+            crate::pe::check_program(name, bytes)?;
+        }
     }
     Ok(match web {
         Ran::Passed => Ran::Passed,
@@ -747,10 +957,12 @@ fn shown(path: &Path, workspace: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Machine, artifacts, desktop_rustflags, host_from, needles, rustflags, scan, scan_files,
-        short_stem,
+        Lookups, Machine, artifacts, c_trim_env, desktop_rustflags, host_from, needles,
+        release_build_args, release_env, rustflags, scan, scan_files, short_stem,
     };
     use firecraft_testkit::covers;
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
     fn windows_machine() -> Machine {
@@ -1124,21 +1336,42 @@ mod tests {
     }
 
     #[test]
-    fn searches_the_desktop_binary_and_every_file_of_the_web_build() {
+    fn searches_every_program_a_release_ships_and_every_file_of_the_web_build() {
         covers!("SEC-089");
         let web = [
             PathBuf::from("dist/index.html"),
             PathBuf::from("dist/app-0123456789abcdef.js"),
             PathBuf::from("dist/app-0123456789abcdef_bg.wasm"),
         ];
-        let chosen = artifacts(Path::new("target"), &web);
-        for file in &web {
+        let built: BTreeMap<&'static str, PathBuf> = [
+            (
+                "firecraft-cli",
+                PathBuf::from("target/release/firecraft-cli.exe"),
+            ),
+            ("firecraft", PathBuf::from("target/release/firecraft.exe")),
+        ]
+        .into_iter()
+        .collect();
+        let chosen = artifacts(&built, &web).unwrap();
+        for file in built.values().chain(&web) {
             assert!(
                 chosen.contains(file),
                 "{file:?} is not searched: {chosen:?}"
             );
         }
-        assert!(chosen[0].starts_with("target/release"));
+        // The programs come first, the desktop app before the CLI, as the release ships them.
+        assert_eq!(
+            chosen[..2],
+            [
+                PathBuf::from("target/release/firecraft.exe"),
+                PathBuf::from("target/release/firecraft-cli.exe"),
+            ]
+        );
+        // A program the build did not report is never left out silently.
+        let mut without_cli = built.clone();
+        without_cli.remove("firecraft-cli");
+        let error = artifacts(&without_cli, &web).unwrap_err();
+        assert!(error.contains("firecraft-cli"), "{error}");
         let needles = needles(&windows_machine());
         let files: Vec<(String, &[u8])> = vec![
             (String::from("index.html"), b"clean".as_slice()),
@@ -1156,5 +1389,208 @@ mod tests {
                 .all(|problem| problem.starts_with("app_bg.wasm contains ")),
             "{problems:?}"
         );
+    }
+
+    /// Lookups that find no variable and no short form.
+    const NOTHING: Lookups<'static> = Lookups {
+        var: &|_| None,
+        short: &|_| None,
+    };
+
+    /// What `CFLAGS_<target>` and `CC_SHELL_ESCAPED_FLAGS` are set to, by name, with `existing` in
+    /// `CFLAGS_<target>` already and no short form of any path.
+    fn c_env(machine: &Machine, target: &str, existing: Option<&str>) -> Vec<(String, String)> {
+        let existing = existing.map(OsString::from);
+        let variable = format!("CFLAGS_{target}");
+        let var = |name: &str| (name == variable).then(|| existing.clone()).flatten();
+        let lookups = Lookups {
+            var: &var,
+            short: &|_| None,
+        };
+        strings(c_trim_env(machine, target, &lookups))
+    }
+
+    fn strings(env: Vec<(String, OsString)>) -> Vec<(String, String)> {
+        env.into_iter()
+            .map(|(name, value)| (name, value.to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn the_short_form_of_a_prefix_is_trimmed_as_well() {
+        covers!("SEC-089");
+        // `aws-lc-sys` gives `cl` its sources under the 8.3 short form of its folder, so that
+        // form of a prefix is trimmed too, after the long one; a form given twice is given once.
+        let machine = Machine {
+            home: PathBuf::from(r"C:\Users\Avery Builder"),
+            cargo_home: PathBuf::from(r"C:\Users\Avery Builder\.cargo"),
+            sysroot: PathBuf::from(r"C:\Users\Avery Builder\.rustup\toolchains\stable"),
+            ..windows_machine()
+        };
+        let short = |path: &Path| match path.to_str() {
+            Some(r"C:\Users\Avery Builder\.cargo") => {
+                Some(PathBuf::from(r"C:\Users\AVERYB~1\CARGO~1"))
+            }
+            Some(r"D:\work\firecraft") => Some(PathBuf::from(r"D:\work\firecraft")),
+            _ => None,
+        };
+        let lookups = Lookups {
+            var: &|_| None,
+            short: &short,
+        };
+        let env = strings(c_trim_env(&machine, "x86_64-pc-windows-msvc", &lookups));
+        assert_eq!(
+            env[0].1,
+            r#"/d1trimfile:D:\work\firecraft "/d1trimfile:C:\\Users\\Avery Builder\\.rustup\\toolchains\\stable" "/d1trimfile:C:\\Users\\Avery Builder\\.cargo" /d1trimfile:C:\Users\AVERYB~1\CARGO~1"#
+        );
+        assert_eq!(
+            env[1],
+            (String::from("CC_SHELL_ESCAPED_FLAGS"), String::from("1"))
+        );
+    }
+
+    #[test]
+    fn the_short_form_of_a_folder_has_no_space_or_is_nothing() {
+        covers!("SEC-089");
+        // A folder that does not exist gives nothing; one with a long name gives, on Windows, a
+        // form without a space, unless 8.3 names are turned off for the volume. Other systems
+        // have no such form and give nothing.
+        let dir = std::env::temp_dir().join(format!("firecraft paths {}", std::process::id()));
+        let long = dir.join("a folder with a long name");
+        std::fs::create_dir_all(&long).unwrap();
+        let found = super::short_form(&long);
+        let missing = super::short_form(&dir.join("missing"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(missing.is_none(), "{missing:?}");
+        if let Some(short) = found {
+            assert!(short.is_absolute(), "{short:?}");
+            assert!(!short.to_string_lossy().contains(' '), "{short:?}");
+        }
+    }
+
+    #[test]
+    fn the_c_compiler_of_an_msvc_target_trims_the_prefixes_rust_remaps() {
+        covers!("SEC-089");
+        let machine = windows_machine();
+        // One option per prefix of the Rust remappings, written with backslashes and without a
+        // trailing separator, as `cl` matches it.
+        let expected = [(
+            String::from("CFLAGS_x86_64-pc-windows-msvc"),
+            String::from(
+                r"/d1trimfile:D:\work\firecraft /d1trimfile:C:\Users\Builder\.rustup\toolchains\stable /d1trimfile:C:\Users\Builder\.cargo",
+            ),
+        )];
+        assert_eq!(c_env(&machine, "x86_64-pc-windows-msvc", None), expected);
+        let slashes = Machine {
+            cargo_home: PathBuf::from(r"C:/Users/Builder/.cargo/"),
+            ..windows_machine()
+        };
+        assert_eq!(c_env(&slashes, "x86_64-pc-windows-msvc", None), expected);
+        // A target directory outside the workspace is trimmed as well.
+        let outside = Machine {
+            target: PathBuf::from(r"E:\cache\cargo-target"),
+            ..windows_machine()
+        };
+        let (_, flags) = &c_env(&outside, "i686-pc-windows-msvc", None)[0];
+        assert!(
+            flags.contains(r"/d1trimfile:E:\cache\cargo-target "),
+            "{flags}"
+        );
+        // What the variable held already is kept, before the options.
+        let (_, flags) = &c_env(&machine, "x86_64-pc-windows-msvc", Some("/W3"))[0];
+        assert!(
+            flags.starts_with(r"/W3 /d1trimfile:D:\work\firecraft "),
+            "{flags}"
+        );
+    }
+
+    #[test]
+    fn a_prefix_with_a_space_is_quoted_and_read_as_one_item() {
+        covers!("SEC-089");
+        let machine = Machine {
+            home: PathBuf::from(r"C:\Users\Avery Builder"),
+            cargo_home: PathBuf::from(r"C:\Users\Avery Builder\.cargo"),
+            sysroot: PathBuf::from(r"C:\Users\Avery Builder\.rustup\toolchains\stable"),
+            ..windows_machine()
+        };
+        let env = c_env(&machine, "x86_64-pc-windows-msvc", None);
+        assert_eq!(
+            env,
+            [
+                (
+                    String::from("CFLAGS_x86_64-pc-windows-msvc"),
+                    String::from(
+                        r#"/d1trimfile:D:\work\firecraft "/d1trimfile:C:\\Users\\Avery Builder\\.rustup\\toolchains\\stable" "/d1trimfile:C:\\Users\\Avery Builder\\.cargo""#,
+                    ),
+                ),
+                (String::from("CC_SHELL_ESCAPED_FLAGS"), String::from("1")),
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_for_a_target_whose_c_compiler_is_not_cl() {
+        covers!("SEC-089");
+        let machine = windows_machine();
+        for target in [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "x86_64-unknown-linux-gnu",
+            "x86_64-pc-windows-gnu",
+            "aarch64-pc-windows-msvc",
+            "wasm32-unknown-unknown",
+        ] {
+            assert!(c_env(&machine, target, None).is_empty(), "{target}");
+            let env = release_env(&machine, Some(target), &NOTHING);
+            assert_eq!(
+                env,
+                [(
+                    String::from("CARGO_ENCODED_RUSTFLAGS"),
+                    OsString::from(desktop_rustflags(&machine, Some(target)))
+                )],
+                "{target}"
+            );
+        }
+        let windows = release_env(&machine, Some("x86_64-pc-windows-msvc"), &NOTHING);
+        let names: Vec<&str> = windows.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["CARGO_ENCODED_RUSTFLAGS", "CFLAGS_x86_64-pc-windows-msvc"]
+        );
+        // Without a target the build is for this machine.
+        let host = release_env(&machine, None, &NOTHING);
+        assert_eq!(
+            host.len() == 2,
+            cfg!(all(
+                windows,
+                target_env = "msvc",
+                any(target_arch = "x86_64", target_arch = "x86")
+            ))
+        );
+    }
+
+    #[test]
+    fn the_release_build_builds_every_program_the_packaging_ships() {
+        covers!("SEC-089");
+        assert_eq!(
+            crate::package::PROGRAMS,
+            [crate::package::DESKTOP_APP, crate::package::CLI_APP]
+        );
+        let args = release_build_args(Some("x86_64-pc-windows-msvc"));
+        let packages: Vec<&str> = args
+            .windows(2)
+            .filter(|pair| pair[0] == "--package")
+            .map(|pair| pair[1])
+            .collect();
+        assert_eq!(packages, crate::package::PROGRAMS);
+        for expected in [
+            "--release",
+            "--locked",
+            "--target",
+            "x86_64-pc-windows-msvc",
+        ] {
+            assert!(args.contains(&expected), "{args:?}");
+        }
+        assert!(!release_build_args(None).contains(&"--target"));
     }
 }

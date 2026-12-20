@@ -20,6 +20,10 @@ pub const CANVAS_ID: &str = "fc-canvas";
 /// The `id` of the status paragraph in the page.
 pub const STATUS_ID: &str = "fc-status";
 
+/// The `id` of the page's static message, which the loader shows when the app's files cannot be
+/// loaded or checked (`xtask/src/web/dist.rs`).
+pub const UNAVAILABLE_ID: &str = "fc-unavailable";
+
 /// Set on the root element once the app runs: its renderer is up and its first frame is
 /// scheduled. Tests wait for it.
 pub const STARTED: &str = "data-fc-started";
@@ -134,7 +138,10 @@ fn mark(attribute: &str) {
     }
 }
 
-/// Puts `text` in the status paragraph, for assistive technology only or for everyone.
+/// Puts `text` in the status paragraph, for assistive technology only or for everyone. A message
+/// for everyone is the page's only one: the loader's static message is hidden, because the app's
+/// own says more precisely what happened. The loader in turn shows its message only while the
+/// app has set no mark, so whichever of the two runs first, one message is shown.
 fn status(text: &str, visible: bool) {
     if let Ok(paragraph) = element(STATUS_ID) {
         paragraph.set_text_content(Some(text));
@@ -143,6 +150,9 @@ fn status(text: &str, visible: bool) {
         } else {
             CLASS_FOR_ASSISTIVE_TECHNOLOGY
         });
+    }
+    if visible && let Ok(unavailable) = element(UNAVAILABLE_ID) {
+        let _ = unavailable.set_attribute("hidden", "");
     }
 }
 

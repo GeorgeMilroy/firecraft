@@ -18,7 +18,8 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 <body>
 <p id="fc-status" class="fc-assistive" role="status"></p>
 <!-- Shown by the loader that `cargo xtask wasm` writes when the app's files cannot be loaded or
-     checked, when no Rust code runs that could say so. -->
+     checked, when no Rust code runs that could say so; never together with the app's own
+     message in the status paragraph. -->
 <p id="fc-unavailable" class="fc-message" role="alert" hidden>FireCraft could not load. Reload the page to try again.</p>
 <canvas id="fc-canvas"></canvas>
 </body>

@@ -22,10 +22,12 @@
 //! 3. The notice of UX-132 goes into the page's status paragraph, which assistive technology
 //!    reads, since it cannot read the canvas (KC-086).
 //! 4. The toolkit's runner starts on the canvas; once it is up, the root element gets the
-//!    `data-fc-started` mark that the web smoke tests wait for. If it cannot start, the page says
-//!    why and gets `data-fc-failed`. If this code never runs, because the script or the module
-//!    could not be loaded or failed its integrity check, the page's loader shows the page's
-//!    static message and sets the same mark (`xtask/src/web/dist.rs`).
+//!    `data-fc-started` mark that the web smoke tests wait for. If it cannot start (as in a
+//!    browser with neither WebGPU nor WebGL 2), the page says why and gets `data-fc-failed`. If
+//!    this code never runs, because the script or the module could not be loaded or failed its
+//!    integrity check, the page's loader shows the page's static message and sets the same mark
+//!    (`xtask/src/web/dist.rs`). The page shows one of the two messages, never both: the app's
+//!    hides the loader's, and the loader shows its own only while the app has set no mark.
 //!
 //! The theme follows the browser's `prefers-color-scheme` live (the toolkit passes it to egui).
 //! Reduced motion and a coarse pointer come from the browser's media queries, read on every

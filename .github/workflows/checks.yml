@@ -151,8 +151,12 @@ jobs:
         run: cargo xtask wasm
 
       - name: Run the web smoke tests in Firefox
+        # On the image's virtual display (Xvfb), with a window: headless Firefox on Linux offers no
+        # WebGL, because its graphics probe needs a display, and the app needs WebGL 2 (KC-230).
         shell: bash
-        run: cargo xtask wasm smoke --browser firefox
+        env:
+          FIRECRAFT_WEB_HEADED: "1"
+        run: xvfb-run -a cargo xtask wasm smoke --browser firefox
 
       - name: Upload the web smoke test report
         if: always()

@@ -40,10 +40,12 @@
 //!     `#[ignore]`d, so that the two lists cannot drift apart (QA-030).
 //! 12. The release artifacts are built only by `package.yml`, which only `workflow_call` starts,
 //!     and only the callers of [`PACKAGE_CALLERS`] call it, each with its fixed `upload` value:
-//!     `main.yml` builds and checks them without keeping them (SEC-084), `release.yml` keeps
-//!     them. In `package.yml`, `upload` is a required boolean, every upload is conditional on it
-//!     and takes files from `target/package/out/` only, and every job that uploads first scans
-//!     what it uploads for paths of the build machine (SEC-089). Each job of [`PACKAGE_JOBS`]
+//!     `main.yml` builds and checks them and keeps them a day (SEC-084), `release.yml` keeps
+//!     them a week. In `package.yml`, `upload` is a required boolean, no upload has an `if:`, each
+//!     keeps its files a week for a release and a day for the dry run ([`PACKAGE_RETENTION`]),
+//!     whose artifacts only the job of `main.yml` that rehearses the release's digest checks
+//!     reads, every upload takes files from `target/package/out/` only, and every job that
+//!     uploads first scans what it uploads for paths of the build machine (SEC-089). Each job of [`PACKAGE_JOBS`]
 //!     runs every verify step listed for it, none with an `if:`, before its one upload, which
 //!     uses the job's own artifact name; the step right before the upload records the SHA-256 of
 //!     each file uploaded as the job's output (`cargo xtask package digests <job>`), and the
@@ -67,15 +69,22 @@
 //!     keys of a step ([`STEP_KEYS`]: no `working-directory`, and `timeout-minutes` only where
 //!     [`STEP_EXTRA_KEYS`] lists it); every `if:` with its place
 //!     ([`CONDITIONS`]: `if: always()` on the required-checks job and on the uploads of the
-//!     gate's reports, `if: inputs.upload` on the uploads of `package.yml`, and the three listed
-//!     step conditions); every action each file uses and the inputs it is given ([`USES`]); the
+//!     gate's reports, and the three listed step conditions); every action each file uses and the inputs it is given ([`USES`]); the
 //!     environment variables each file sets ([`ENV`]); the exact matrix of `checks.yml`
 //!     ([`CHECKS_MATRIX`], no `include` or `exclude`); every script outside `checks.yml`, the
 //!     composite actions' included, by its text or its SHA-256 ([`SCRIPTS`]; `cargo xtask
 //!     workflows --print-digests` prints the table as the files have it), every one of them
 //!     present and run by `bash`; and the keys of `.config/nextest.toml` ([`NEXTEST_TOP_KEYS`],
 //!     [`NEXTEST_PROFILE_KEYS`]: no `scripts`, `experimental`, `store` or `overrides`)
-//!     (QA-094, SEC-083).
+//!     (QA-094, SEC-083). The values too, not only the keys: the commit of each action
+//!     ([`ACTION_PINS`]); every input of every `uses:` ([`WITH`]) and every environment variable
+//!     ([`ENV_VALUES`]), by job and step; each job's image, time limit, `needs`, environment (the
+//!     plain name only), permissions and outputs ([`JOB_VALUES`]); the `id` of each step that has
+//!     one ([`STEP_IDS`]); each workflow's `concurrency` ([`CONCURRENCY`]); the `types` and
+//!     schedules of the triggers ([`TRIGGER_VALUES`]); and the inputs each workflow and action
+//!     declares ([`INPUTS`]). What no table holds is text shown to people only (the names of
+//!     workflows, jobs and steps, and descriptions); a test changes every other value of every
+//!     file in turn and requires a finding for each.
 //!
 //! The files are read with [`crate::yaml`], which refuses anchors, aliases, merge keys, tags,
 //! duplicate keys and multi-document files, so that what is checked is what runs.
@@ -444,6 +453,18 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
     ("main.yml", "codeql", STEP_JOB),
     ("main.yml", "package", CALL_JOB),
     (
+        "main.yml",
+        "digests",
+        &[
+            "name",
+            "needs",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "steps",
+        ],
+    ),
+    (
         "nightly.yml",
         "advisories",
         &[
@@ -553,8 +574,9 @@ const PACKAGE_JOB: &[&str] = &[
 /// except where [`STEP_EXTRA_KEYS`] lists one.
 pub const STEP_KEYS: &[&str] = &["name", "id", "if", "uses", "with", "shell", "env", "run"];
 
-/// A key beyond [`STEP_KEYS`] that one step may have: (file, job, step, key).
-pub const STEP_EXTRA_KEYS: &[(&str, &str, &str, &str)] = &[
+/// A key beyond [`STEP_KEYS`] that one step may have, with its value: (file, job, step, key,
+/// value).
+pub const STEP_EXTRA_KEYS: &[(&str, &str, &str, &str, &str)] = &[
     // The app is driven through System Events, which can wait on a dialog; a time limit of its
     // own ends that step, and so fails the job, well before the job's.
     (
@@ -562,6 +584,7 @@ pub const STEP_EXTRA_KEYS: &[(&str, &str, &str, &str)] = &[
         "macos",
         "Drive the app's window, menu bar and shortcuts from the disk image",
         "timeout-minutes",
+        "10",
     ),
 ];
 
@@ -598,10 +621,6 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
         Condition::Step("Refuse any branch but main"),
         "github.ref != 'refs/heads/main'",
     ),
-    // A dry run keeps nothing (SEC-084).
-    ("package.yml", "web", Condition::Upload, "inputs.upload"),
-    ("package.yml", "windows", Condition::Upload, "inputs.upload"),
-    ("package.yml", "macos", Condition::Upload, "inputs.upload"),
     // The x86-64 Firebase CLI needs Rosetta 2 on Apple silicon only.
     (
         ".github/actions/install-emulators/action.yml",
@@ -635,6 +654,8 @@ pub const USES: &[(&str, &str, &[&str])] = &[
         "./.github/workflows/package.yml",
         &["ref", "upload"],
     ),
+    // The rehearsal of the release's digest checks downloads as the release does.
+    ("main.yml", "actions/download-artifact", &["name", "path"]),
     ("nightly.yml", "actions/checkout", CHECKOUT_INPUTS),
     ("nightly.yml", "./.github/actions/install-tools", &["tools"]),
     ("package.yml", "actions/checkout", CHECKOUT_INPUTS),
@@ -664,7 +685,14 @@ const CODEQL_INPUTS: &[&str] = &["languages", "build-mode"];
 /// The environment variables each file may set, at any level; `checks.yml` has [`CHECKS_ENV`].
 pub const ENV: &[(&str, &[&str])] = &[
     ("pr.yml", &["XTASK_PR_TITLE", "CHECKS", "CODEQL", "TITLE"]),
-    ("main.yml", &[]),
+    (
+        "main.yml",
+        &[
+            "PACKAGE_WEB_SHA256",
+            "PACKAGE_WINDOWS_SHA256",
+            "PACKAGE_MACOS_SHA256",
+        ],
+    ),
     ("nightly.yml", &["CARGO_TERM_COLOR"]),
     ("package.yml", &["CARGO_TERM_COLOR", "CARGO_INCREMENTAL"]),
     (
@@ -681,6 +709,887 @@ pub const ENV: &[(&str, &[&str])] = &[
     (".github/actions/install-tools/action.yml", &["TOOLS"]),
     (".github/actions/install-emulators/action.yml", &[]),
 ];
+
+// Rule 13, values: the tables above pin which keys there are; these pin what each one holds. A
+// name alone says little: `ref: main` instead of the verified commit, or `TAG: v1.0.0` instead of
+// the pushed tag, keeps every key and every script as it is and still releases something other
+// than what the signed tag names. A new job adds its rows to JOBS, JOB_VALUES, WITH and
+// ENV_VALUES (and to CONDITIONS, STEP_IDS and SCRIPTS where it has such keys).
+
+/// The one commit each remote action is used at, wherever a file uses it: (action, as [`USES`]
+/// names it, commit). Rule 1 requires some full commit hash; this requires the one chosen, since
+/// a commit of any fork of the action's repository can be named under the original's name, and
+/// another commit of the action is other code. Dependabot's updates change this table too.
+pub const ACTION_PINS: &[(&str, &str)] = &[
+    (
+        "actions/checkout",
+        "3d3c42e5aac5ba805825da76410c181273ba90b1",
+    ),
+    (
+        "actions/upload-artifact",
+        "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+    ),
+    (
+        "actions/download-artifact",
+        "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+    ),
+    (
+        "github/codeql-action/init",
+        "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",
+    ),
+    (
+        "github/codeql-action/analyze",
+        "536ab0cf61cdc964bbc218ac93b5274e7c297b2c",
+    ),
+];
+
+/// The exact entries of one `with:` or `env:` mapping.
+pub struct Values {
+    /// The file as the other tables name it.
+    pub file: &'static str,
+    /// The job; empty in an action.
+    pub job: &'static str,
+    /// The step's name; empty for the job itself (its `with:` when it calls a workflow, or its
+    /// `env:`).
+    pub step: &'static str,
+    /// (key, value), the value as YAML reads it (a block keeps its last line break).
+    pub values: &'static [(&'static str, &'static str)],
+}
+
+/// The token is not kept in the checkout (rule 7), and nothing else is asked of it.
+const NO_CREDENTIALS: &[(&str, &str)] = &[("persist-credentials", "false")];
+/// The commit a workflow called by another builds or checks out.
+const CALLED_REF: (&str, &str) = ("ref", "${{ inputs.ref }}");
+/// The verified commit of the release.
+const VERIFIED_COMMIT: &str = "${{ needs.verify-tag.outputs.commit }}";
+/// The digests of the packaging jobs, as the caller of `package.yml` gets them.
+const PACKAGE_DIGESTS: &[(&str, &str)] = &[
+    (
+        "PACKAGE_WEB_SHA256",
+        "${{ needs.package.outputs.web-sha256 }}",
+    ),
+    (
+        "PACKAGE_WINDOWS_SHA256",
+        "${{ needs.package.outputs.windows-sha256 }}",
+    ),
+    (
+        "PACKAGE_MACOS_SHA256",
+        "${{ needs.package.outputs.macos-sha256 }}",
+    ),
+];
+const CODEQL_INIT: &[(&str, &str)] = &[("languages", "rust"), ("build-mode", "none")];
+const CODEQL_ANALYZE: &[(&str, &str)] = &[("category", "/language:rust")];
+/// How long `package.yml` keeps what it uploads: a week for a release, a day (the least GitHub
+/// keeps an artifact) for the dry run, whose artifacts only the rehearsal job of main.yml reads.
+pub const PACKAGE_RETENTION: &str = "${{ inputs.upload && 7 || 1 }}";
+const BUILD_ENV: &[(&str, &str)] = &[("CARGO_TERM_COLOR", "always"), ("CARGO_INCREMENTAL", "0")];
+const TEST_ENV: &[(&str, &str)] = &[
+    ("CARGO_TERM_COLOR", "always"),
+    ("CARGO_INCREMENTAL", "0"),
+    ("RUST_BACKTRACE", "1"),
+];
+const GH_TOKEN: &[(&str, &str)] = &[("GH_TOKEN", "${{ github.token }}")];
+const TOOLS_ENV: &[(&str, &str)] = &[("TOOLS", "${{ inputs.tools }}")];
+
+/// The upload of one packaging job.
+const fn package_upload(
+    job: &'static str,
+    values: &'static [(&'static str, &'static str)],
+) -> Values {
+    Values {
+        file: "package.yml",
+        job,
+        step: "Upload the artifacts",
+        values,
+    }
+}
+
+/// One download of the release's artifacts.
+const fn download(
+    file: &'static str,
+    job: &'static str,
+    step: &'static str,
+    values: &'static [(&'static str, &'static str)],
+) -> Values {
+    Values {
+        file,
+        job,
+        step,
+        values,
+    }
+}
+
+/// The inputs of every `uses:`, exactly, by the job and step that give them; a `uses:` with no
+/// row takes no input. An input decides which commit is checked out or built, which files are
+/// uploaded or downloaded, and how long they are kept: `ref: main` on a call of `release.yml`
+/// would release another commit than the signed tag's, with every check green.
+pub const WITH: &[Values] = &[
+    // checks.yml.
+    Values {
+        file: "checks.yml",
+        job: "ci",
+        step: "Check out with full history",
+        values: &[
+            CALLED_REF,
+            ("fetch-depth", "0"),
+            ("persist-credentials", "false"),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "ci",
+        step: "Install cargo-nextest, cargo-deny and the web build's tools",
+        values: &[("tools", "nextest deny trunk wasm-bindgen wasm-opt")],
+    },
+    Values {
+        file: "checks.yml",
+        job: "ci",
+        step: "Upload the test reports, the trace matrix and any image that differed",
+        values: &[
+            ("name", "ci-report-${{ matrix.os }}"),
+            (
+                "path",
+                "target/nextest/ci/junit.xml\ntarget/nextest/e2e/junit.xml\n\
+                 target/nextest/web/junit.xml\ntarget/nextest/desktop/junit.xml\ntarget/trace/\n\
+                 crates/ui/tests/snapshots/**/*.new.png\ncrates/ui/tests/snapshots/**/*.diff.png\n",
+            ),
+            ("if-no-files-found", "warn"),
+            ("retention-days", "30"),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web",
+        step: "Check out",
+        values: &[CALLED_REF, ("persist-credentials", "false")],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web",
+        step: "Install cargo-nextest and the web build's tools",
+        values: &[("tools", "nextest trunk wasm-bindgen wasm-opt")],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web",
+        step: "Upload the web smoke test report",
+        values: &[
+            ("name", "web-report-firefox"),
+            ("path", "target/nextest/web/junit.xml"),
+            ("if-no-files-found", "warn"),
+            ("retention-days", "30"),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web-safari",
+        step: "Check out",
+        values: &[CALLED_REF, ("persist-credentials", "false")],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web-safari",
+        step: "Install cargo-nextest and the web build's tools",
+        values: &[("tools", "nextest trunk wasm-bindgen wasm-opt")],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web-safari",
+        step: "Upload the web smoke test report",
+        values: &[
+            ("name", "web-report-safari"),
+            ("path", "target/nextest/web/junit.xml"),
+            ("if-no-files-found", "warn"),
+            ("retention-days", "30"),
+        ],
+    },
+    // pr.yml.
+    Values {
+        file: "pr.yml",
+        job: "codeql",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "pr.yml",
+        job: "codeql",
+        step: "Initialize CodeQL",
+        values: CODEQL_INIT,
+    },
+    Values {
+        file: "pr.yml",
+        job: "codeql",
+        step: "Analyze",
+        values: CODEQL_ANALYZE,
+    },
+    Values {
+        file: "pr.yml",
+        job: "title",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    // main.yml.
+    Values {
+        file: "main.yml",
+        job: "checks",
+        step: "",
+        values: &[("secrets-since", "${{ github.event.before }}")],
+    },
+    Values {
+        file: "main.yml",
+        job: "codeql",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "main.yml",
+        job: "codeql",
+        step: "Initialize CodeQL",
+        values: CODEQL_INIT,
+    },
+    Values {
+        file: "main.yml",
+        job: "codeql",
+        step: "Analyze",
+        values: CODEQL_ANALYZE,
+    },
+    Values {
+        file: "main.yml",
+        job: "package",
+        step: "",
+        values: &[("ref", "${{ github.sha }}"), ("upload", "false")],
+    },
+    Values {
+        file: "main.yml",
+        job: "digests",
+        step: "Check out",
+        values: &[
+            ("ref", "${{ github.sha }}"),
+            ("persist-credentials", "false"),
+        ],
+    },
+    download(
+        "main.yml",
+        "digests",
+        "Download the web artifacts",
+        &[("name", "package-web"), ("path", "target/package/out")],
+    ),
+    download(
+        "main.yml",
+        "digests",
+        "Download the Windows artifacts",
+        &[("name", "package-windows"), ("path", "target/package/out")],
+    ),
+    download(
+        "main.yml",
+        "digests",
+        "Download the macOS artifacts",
+        &[("name", "package-macos"), ("path", "target/package/out")],
+    ),
+    download(
+        "main.yml",
+        "digests",
+        "Download the web artifacts for the plain comparison",
+        &[("name", "package-web"), ("path", "release")],
+    ),
+    download(
+        "main.yml",
+        "digests",
+        "Download the Windows artifacts for the plain comparison",
+        &[("name", "package-windows"), ("path", "release")],
+    ),
+    download(
+        "main.yml",
+        "digests",
+        "Download the macOS artifacts for the plain comparison",
+        &[("name", "package-macos"), ("path", "release")],
+    ),
+    // nightly.yml.
+    Values {
+        file: "nightly.yml",
+        job: "advisories",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "nightly.yml",
+        job: "advisories",
+        step: "Install cargo-deny",
+        values: &[("tools", "deny")],
+    },
+    // package.yml.
+    Values {
+        file: "package.yml",
+        job: "web",
+        step: "Check out",
+        values: &[CALLED_REF, ("persist-credentials", "false")],
+    },
+    Values {
+        file: "package.yml",
+        job: "web",
+        step: "Install the web build's tools",
+        values: &[("tools", "trunk wasm-bindgen wasm-opt")],
+    },
+    package_upload(
+        "web",
+        &[
+            ("name", "package-web"),
+            ("path", "target/package/out/FireCraft-*"),
+            ("if-no-files-found", "error"),
+            ("retention-days", PACKAGE_RETENTION),
+        ],
+    ),
+    Values {
+        file: "package.yml",
+        job: "windows",
+        step: "Check out",
+        values: &[CALLED_REF, ("persist-credentials", "false")],
+    },
+    Values {
+        file: "package.yml",
+        job: "windows",
+        step: "Install the pinned Inno Setup compiler",
+        values: &[("tools", "inno-setup")],
+    },
+    package_upload(
+        "windows",
+        &[
+            ("name", "package-windows"),
+            ("path", "target/package/out/FireCraft-*"),
+            ("if-no-files-found", "error"),
+            ("retention-days", PACKAGE_RETENTION),
+        ],
+    ),
+    Values {
+        file: "package.yml",
+        job: "macos",
+        step: "Check out",
+        values: &[CALLED_REF, ("persist-credentials", "false")],
+    },
+    package_upload(
+        "macos",
+        &[
+            ("name", "package-macos"),
+            ("path", "target/package/out/FireCraft-*"),
+            ("if-no-files-found", "error"),
+            ("retention-days", PACKAGE_RETENTION),
+        ],
+    ),
+    // release.yml.
+    Values {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "Check out the tagged commit with full history",
+        values: &[("fetch-depth", "0"), ("persist-credentials", "false")],
+    },
+    Values {
+        file: "release.yml",
+        job: "checks",
+        step: "",
+        values: &[("ref", VERIFIED_COMMIT)],
+    },
+    Values {
+        file: "release.yml",
+        job: "package",
+        step: "",
+        values: &[("ref", VERIFIED_COMMIT), ("upload", "true")],
+    },
+    Values {
+        file: "release.yml",
+        job: "attest",
+        step: "Check out the tagged commit",
+        values: &[("ref", VERIFIED_COMMIT), ("persist-credentials", "false")],
+    },
+    download(
+        "release.yml",
+        "attest",
+        "Download the web artifacts",
+        &[("name", "package-web"), ("path", "target/package/out")],
+    ),
+    download(
+        "release.yml",
+        "attest",
+        "Download the Windows artifacts",
+        &[("name", "package-windows"), ("path", "target/package/out")],
+    ),
+    download(
+        "release.yml",
+        "attest",
+        "Download the macOS artifacts",
+        &[("name", "package-macos"), ("path", "target/package/out")],
+    ),
+    Values {
+        file: "release.yml",
+        job: "attest",
+        step: "Upload SHA256SUMS",
+        values: &[
+            ("name", "checksums"),
+            ("path", "target/package/out/SHA256SUMS"),
+            ("if-no-files-found", "error"),
+            ("retention-days", "7"),
+        ],
+    },
+    Values {
+        file: "release.yml",
+        job: "attest",
+        step: "Upload the release notes",
+        values: &[
+            ("name", "release-notes"),
+            ("path", "target/package/notes/release-notes.md"),
+            ("if-no-files-found", "error"),
+            ("retention-days", "7"),
+        ],
+    },
+    download(
+        "release.yml",
+        "publish",
+        "Download the web artifacts",
+        &[("name", "package-web"), ("path", "release")],
+    ),
+    download(
+        "release.yml",
+        "publish",
+        "Download the Windows artifacts",
+        &[("name", "package-windows"), ("path", "release")],
+    ),
+    download(
+        "release.yml",
+        "publish",
+        "Download the macOS artifacts",
+        &[("name", "package-macos"), ("path", "release")],
+    ),
+    download(
+        "release.yml",
+        "publish",
+        "Download SHA256SUMS",
+        &[("name", "checksums"), ("path", "release")],
+    ),
+    download(
+        "release.yml",
+        "publish",
+        "Download the release notes",
+        &[("name", "release-notes"), ("path", "notes")],
+    ),
+];
+
+/// The value of every environment variable, exactly, by the job and step that set it (the step
+/// empty for the job's own `env:`). [`ENV`] and [`CHECKS_ENV`] say which variables may be set;
+/// this says to what: `TAG: v1.0.0` or `COMMIT: ${{ github.sha }}` would let a release check
+/// and publish another tag or commit than the one verified.
+pub const ENV_VALUES: &[Values] = &[
+    // checks.yml.
+    Values {
+        file: "checks.yml",
+        job: "ci",
+        step: "",
+        values: &[
+            ("CARGO_TERM_COLOR", "always"),
+            ("CARGO_INCREMENTAL", "0"),
+            ("RUST_BACKTRACE", "1"),
+            ("XTASK_SECRETS_SINCE", "${{ inputs.secrets-since }}"),
+        ],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web",
+        step: "",
+        values: TEST_ENV,
+    },
+    Values {
+        file: "checks.yml",
+        job: "web",
+        step: "Run the web smoke tests in Firefox",
+        values: &[("FIRECRAFT_WEB_HEADED", "1")],
+    },
+    Values {
+        file: "checks.yml",
+        job: "web-safari",
+        step: "",
+        values: TEST_ENV,
+    },
+    // pr.yml.
+    Values {
+        file: "pr.yml",
+        job: "title",
+        step: "Check the title",
+        values: &[("XTASK_PR_TITLE", "${{ github.event.pull_request.title }}")],
+    },
+    Values {
+        file: "pr.yml",
+        job: "required",
+        step: "Fail unless every job passed",
+        values: &[
+            ("CHECKS", "${{ needs.checks.result }}"),
+            ("CODEQL", "${{ needs.codeql.result }}"),
+            ("TITLE", "${{ needs.title.result }}"),
+        ],
+    },
+    // main.yml.
+    Values {
+        file: "main.yml",
+        job: "digests",
+        step: "Check the artifacts against the digests of the jobs that built them",
+        values: PACKAGE_DIGESTS,
+    },
+    Values {
+        file: "main.yml",
+        job: "digests",
+        step: "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        values: PACKAGE_DIGESTS,
+    },
+    // nightly.yml.
+    Values {
+        file: "nightly.yml",
+        job: "advisories",
+        step: "",
+        values: &[("CARGO_TERM_COLOR", "always")],
+    },
+    // package.yml.
+    Values {
+        file: "package.yml",
+        job: "web",
+        step: "",
+        values: BUILD_ENV,
+    },
+    Values {
+        file: "package.yml",
+        job: "windows",
+        step: "",
+        values: BUILD_ENV,
+    },
+    Values {
+        file: "package.yml",
+        job: "macos",
+        step: "",
+        values: BUILD_ENV,
+    },
+    // release.yml.
+    Values {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "",
+        values: &[("TAG", "${{ github.ref_name }}")],
+    },
+    Values {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "Check that the release environment requires approval and admits only version tags",
+        values: GH_TOKEN,
+    },
+    Values {
+        file: "release.yml",
+        job: "verify-tag",
+        step: "Check that the tag is a signed, annotated version tag on main",
+        values: GH_TOKEN,
+    },
+    Values {
+        file: "release.yml",
+        job: "attest",
+        step: "",
+        values: &[("TAG", "${{ needs.verify-tag.outputs.tag }}")],
+    },
+    Values {
+        file: "release.yml",
+        job: "attest",
+        step: "Check the artifacts against the digests of the jobs that built them",
+        values: PACKAGE_DIGESTS,
+    },
+    Values {
+        file: "release.yml",
+        job: "publish",
+        step: "",
+        values: &[
+            ("TAG", "${{ needs.verify-tag.outputs.tag }}"),
+            ("COMMIT", VERIFIED_COMMIT),
+        ],
+    },
+    Values {
+        file: "release.yml",
+        job: "publish",
+        step: "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        values: PACKAGE_DIGESTS,
+    },
+    Values {
+        file: "release.yml",
+        job: "publish",
+        step: "Create the draft release",
+        values: GH_TOKEN,
+    },
+    // The composite actions.
+    Values {
+        file: ".github/actions/install-tools/action.yml",
+        job: "",
+        step: "Download, verify and install",
+        values: TOOLS_ENV,
+    },
+    Values {
+        file: ".github/actions/install-tools/action.yml",
+        job: "",
+        step: "Show the installed versions",
+        values: TOOLS_ENV,
+    },
+];
+
+/// What a job is beyond its steps, exactly.
+pub struct JobValues {
+    pub file: &'static str,
+    pub job: &'static str,
+    /// The image; empty for a job that calls a workflow.
+    pub runs_on: &'static str,
+    /// Empty for a job that calls a workflow.
+    pub timeout_minutes: &'static str,
+    pub needs: &'static [&'static str],
+    /// The environment, written as the plain name; empty for none.
+    pub environment: &'static str,
+    pub permissions: &'static [(&'static str, &'static str)],
+    pub outputs: &'static [(&'static str, &'static str)],
+}
+
+const READ: &[(&str, &str)] = &[("contents", "read")];
+const CODEQL_PERMISSIONS: &[(&str, &str)] = &[("contents", "read"), ("security-events", "write")];
+const DIGESTS_OUTPUT: &[(&str, &str)] = &[("sha256", "${{ steps.digests.outputs.sha256 }}")];
+
+/// A job that runs steps on `runs_on` for at most `timeout_minutes`, with `contents: read` and
+/// nothing else.
+const fn step_job(
+    file: &'static str,
+    job: &'static str,
+    runs_on: &'static str,
+    timeout_minutes: &'static str,
+) -> JobValues {
+    JobValues {
+        file,
+        job,
+        runs_on,
+        timeout_minutes,
+        needs: &[],
+        environment: "",
+        permissions: READ,
+        outputs: &[],
+    }
+}
+
+/// Every job's image, time limit, the jobs it waits for, its environment, its permissions and
+/// its outputs, exactly. The image decides which system a check or a build runs on; the time
+/// limit how long a hung step holds a runner; `needs` what a job waits for and whose outputs it
+/// reads; the environment whose approval a job waits for, which only the plain name `release`
+/// names unmistakably; the outputs what later jobs read as the verified commit or the digests.
+pub const JOB_VALUES: &[JobValues] = &[
+    // pr.yml.
+    step_job("pr.yml", "checks", "", ""),
+    JobValues {
+        permissions: CODEQL_PERMISSIONS,
+        ..step_job("pr.yml", "codeql", "ubuntu-24.04", "30")
+    },
+    step_job("pr.yml", "title", "ubuntu-24.04", "10"),
+    JobValues {
+        needs: &["checks", "codeql", "title"],
+        permissions: &[],
+        ..step_job("pr.yml", "required", "ubuntu-24.04", "5")
+    },
+    // main.yml.
+    step_job("main.yml", "checks", "", ""),
+    JobValues {
+        permissions: CODEQL_PERMISSIONS,
+        ..step_job("main.yml", "codeql", "ubuntu-24.04", "30")
+    },
+    step_job("main.yml", "package", "", ""),
+    JobValues {
+        needs: &["package"],
+        ..step_job("main.yml", "digests", "ubuntu-24.04", "15")
+    },
+    // nightly.yml.
+    step_job("nightly.yml", "advisories", "ubuntu-24.04", "15"),
+    // checks.yml.
+    step_job("checks.yml", "ci", "${{ matrix.os }}", "75"),
+    step_job("checks.yml", "web", "ubuntu-24.04", "45"),
+    step_job("checks.yml", "web-safari", "macos-15", "45"),
+    // package.yml.
+    JobValues {
+        outputs: DIGESTS_OUTPUT,
+        ..step_job("package.yml", "web", "ubuntu-24.04", "45")
+    },
+    JobValues {
+        outputs: DIGESTS_OUTPUT,
+        ..step_job("package.yml", "windows", "windows-2025", "60")
+    },
+    JobValues {
+        outputs: DIGESTS_OUTPUT,
+        ..step_job("package.yml", "macos", "macos-15", "75")
+    },
+    // release.yml.
+    JobValues {
+        permissions: &[("contents", "read"), ("actions", "read")],
+        outputs: &[
+            ("commit", "${{ steps.tag.outputs.commit }}"),
+            ("tag", "${{ steps.tag.outputs.tag }}"),
+        ],
+        ..step_job("release.yml", "verify-tag", "ubuntu-24.04", "10")
+    },
+    JobValues {
+        needs: &["verify-tag"],
+        ..step_job("release.yml", "checks", "", "")
+    },
+    JobValues {
+        needs: &["verify-tag", "checks"],
+        ..step_job("release.yml", "package", "", "")
+    },
+    JobValues {
+        needs: &["verify-tag", "package"],
+        ..step_job("release.yml", "attest", "ubuntu-24.04", "15")
+    },
+    JobValues {
+        needs: &["verify-tag", "checks", "package", "attest"],
+        environment: "release",
+        permissions: &[("contents", "write")],
+        ..step_job("release.yml", "publish", "ubuntu-24.04", "15")
+    },
+];
+
+/// The `id` of every step that has one: (file, job, step, id). Another job or step reads its
+/// outputs by that id, so another id leaves them empty: the verified commit, the tag, or the
+/// digests a release is compared with.
+pub const STEP_IDS: &[(&str, &str, &str, &str)] = &[
+    (
+        "release.yml",
+        "verify-tag",
+        "Check that the tag is a signed, annotated version tag on main",
+        "tag",
+    ),
+    (
+        "package.yml",
+        "web",
+        "Record the SHA-256 of each artifact as an output of this job",
+        "digests",
+    ),
+    (
+        "package.yml",
+        "windows",
+        "Record the SHA-256 of each artifact as an output of this job",
+        "digests",
+    ),
+    (
+        "package.yml",
+        "macos",
+        "Record the SHA-256 of each artifact as an output of this job",
+        "digests",
+    ),
+];
+
+/// The `concurrency` of each workflow that has one, exactly: (file, group, cancel-in-progress).
+/// A group shared with other runs, or one that cancels, can stop a release or a required check
+/// half way through.
+pub const CONCURRENCY: &[(&str, &str, &str)] = &[
+    (
+        "pr.yml",
+        "pr-${{ github.event.pull_request.number || github.ref }}",
+        "${{ github.event_name == 'pull_request' }}",
+    ),
+    ("release.yml", "release-${{ github.ref_name }}", "false"),
+];
+
+/// The settings of a trigger beyond its filters ([`TRIGGERS`]), exactly: (file, event, setting,
+/// values); `cron` stands for the `cron:` entries of `schedule`. Without `synchronize` a push to
+/// a pull request would not be checked; another schedule would audit less often.
+pub const TRIGGER_VALUES: &[(&str, &str, &str, &[&str])] = &[
+    (
+        "pr.yml",
+        "pull_request",
+        "types",
+        &["opened", "synchronize", "reopened", "edited"],
+    ),
+    ("pr.yml", "merge_group", "types", &["checks_requested"]),
+    ("nightly.yml", "schedule", "cron", &["17 3 * * *"]),
+];
+
+/// One input a workflow (`on.workflow_call.inputs`, `on.workflow_dispatch.inputs`) or an action
+/// (`inputs`) declares.
+pub struct Input {
+    pub file: &'static str,
+    pub name: &'static str,
+    /// The `type`; empty in an action, which has none.
+    pub kind: &'static str,
+    pub required: &'static str,
+    /// The `default`, if any.
+    pub default: Option<&'static str>,
+}
+
+/// Every input, exactly, besides its description. A default decides what a caller that passes
+/// nothing gets: `default: main` for the `ref` of checks.yml would check `main` instead of the
+/// pull request.
+pub const INPUTS: &[Input] = &[
+    Input {
+        file: "checks.yml",
+        name: "ref",
+        kind: "string",
+        required: "false",
+        default: Some(""),
+    },
+    Input {
+        file: "checks.yml",
+        name: "secrets-since",
+        kind: "string",
+        required: "false",
+        default: Some(""),
+    },
+    Input {
+        file: "package.yml",
+        name: "ref",
+        kind: "string",
+        required: "true",
+        default: None,
+    },
+    Input {
+        file: "package.yml",
+        name: "upload",
+        kind: "boolean",
+        required: "true",
+        default: None,
+    },
+    Input {
+        file: ".github/actions/install-tools/action.yml",
+        name: "tools",
+        kind: "",
+        required: "true",
+        default: None,
+    },
+];
+
+/// The places whose values no table pins, each a path of keys with `*` for any one key and
+/// `[*]` for a list item: text shown to people, which runs nothing and is read by nothing. The
+/// name of a workflow, a job or a step, and the description of a workflow's or an action's
+/// input or output. A job's name is also what a required check is called, but the one required
+/// check, `Required checks`, is held by rule 9; a step's name keys the tables of its script,
+/// inputs, variables and condition, so renaming a step that has any of them is refused there.
+/// `every_value_of_the_real_files_is_held_by_a_table` changes every other value of every file in
+/// turn and requires the rules to refuse it.
+#[cfg(test)]
+pub const DISPLAY_TEXT: &[&str] = &[
+    "name",
+    "description",
+    "jobs.*.name",
+    "jobs.*.steps[*].name",
+    "runs.steps[*].name",
+    "inputs.*.description",
+    "on.workflow_call.inputs.*.description",
+    "on.workflow_call.outputs.*.description",
+];
+
+/// Whether `place` (as [`render_place`] writes it) is one of [`DISPLAY_TEXT`].
+#[cfg(test)]
+pub fn is_display_text(place: &str) -> bool {
+    DISPLAY_TEXT.iter().any(|pattern| {
+        let mut wanted = pattern.split('.');
+        let mut given = place.split('.');
+        loop {
+            match (wanted.next(), given.next()) {
+                (None, None) => return true,
+                (Some(want), Some(have)) if want == have || want == "*" => {}
+                _ => return false,
+            }
+        }
+    })
+}
 
 /// The images of the gate's matrix in `checks.yml`, exactly (QA-091).
 pub const CHECKS_MATRIX: &[&str] = &["windows-2025", "macos-15", "ubuntu-24.04"];
@@ -1030,13 +1939,45 @@ fi"#,
         file: "release.yml",
         job: "publish",
         step: "Check every file against the digests of the packaging jobs and SHA256SUMS",
-        pin: Pin::Sha256("0a566c043c091fb0f115f99f18d72e9a1de601d290e208ebe15e9f77b4e99f9a"),
+        pin: Pin::Sha256(PUBLISH_DIGEST_CHECK),
     },
     Script {
         file: "release.yml",
         job: "publish",
         step: "Create the draft release",
-        pin: Pin::Sha256("5a81a7dd09a45418d456b7850d3f3c609cecdbda7959d72496a82ecb8af65497"),
+        pin: Pin::Sha256("70053f88d1a4d340f0afea1ae82fef2389fbbe22e2c342f646a6fbae86137bd7"),
+    },
+    // The rehearsal, on every commit of main, of the release's digest checks: the scripts of the
+    // job `attest`, and the script of the job `publish` under the same digest.
+    Script {
+        file: "main.yml",
+        job: "digests",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "main.yml",
+        job: "digests",
+        step: "Check the artifacts against the digests of the jobs that built them",
+        pin: Pin::Text(r"cargo xtask package verify digests"),
+    },
+    Script {
+        file: "main.yml",
+        job: "digests",
+        step: "Write SHA256SUMS",
+        pin: Pin::Text(r"cargo xtask package sums"),
+    },
+    Script {
+        file: "main.yml",
+        job: "digests",
+        step: "Put SHA256SUMS beside them",
+        pin: Pin::Text(r"cp target/package/out/SHA256SUMS release/SHA256SUMS"),
+    },
+    Script {
+        file: "main.yml",
+        job: "digests",
+        step: "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        pin: Pin::Sha256(PUBLISH_DIGEST_CHECK),
     },
     Script {
         file: ".github/actions/install-emulators/action.yml",
@@ -1085,6 +2026,12 @@ java -version"#,
         pin: Pin::Sha256("75ca6e59a5860204b0857bb24fd56ae074657d59bf4c75cc8c0eb9c603c54955"),
     },
 ];
+
+/// The SHA-256 of the plain comparison of the job `publish` of release.yml, which the job
+/// `digests` of main.yml runs too: one digest for both, so that what is rehearsed on every commit
+/// is, byte for byte, what a release runs.
+pub const PUBLISH_DIGEST_CHECK: &str =
+    "4506492d018b94dba42151fd5dd66e68d56367d978953420345ae206cbae9230";
 
 /// The shared checks workflow, as the others call it.
 const CHECKS_WORKFLOW: &str = "./.github/workflows/checks.yml";
@@ -2436,7 +3383,7 @@ fn check_package(context: &mut Context<'_>, root: &Node, jobs_line: usize) {
             input.map_or(1, |input| input.line),
             "SEC-084",
             "the input `upload` must be `type: boolean` and `required: true`, with no default, so \
-             that every caller says whether the artifacts are kept",
+             that every caller says whether the artifacts are kept for a release",
         );
     }
     let mut uploads = 0_usize;
@@ -2465,13 +3412,20 @@ fn check_package(context: &mut Context<'_>, root: &Node, jobs_line: usize) {
             );
         }
         for step in job_uploads {
-            let condition = step.get("if").and_then(Node::text);
-            if !matches!(condition, Some("inputs.upload" | "${{ inputs.upload }}")) {
+            let retention = step
+                .get("with")
+                .and_then(|with| with.get("retention-days"))
+                .and_then(Node::text);
+            if step.get("if").is_some() || retention != Some(PACKAGE_RETENTION) {
                 context.add(
                     step.line,
                     "SEC-084",
-                    "an upload in `package.yml` must have exactly `if: inputs.upload`, so that a \
-                     dry run keeps nothing",
+                    format!(
+                        "an upload in `package.yml` has no `if:` and exactly `retention-days: \
+                         {PACKAGE_RETENTION}`, so that a dry run keeps its artifacts for one day, \
+                         for the rehearsal of the release's digest checks, and only a release for \
+                         a week"
+                    ),
                 );
             }
             let paths = step

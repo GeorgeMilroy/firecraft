@@ -12,9 +12,10 @@ use std::collections::BTreeMap;
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    ACTION_KEYS, CHECKS_MATRIX, CONDITIONS, CONTENTS_WRITE_GH_LINES, Condition, ENV, Finding, JOBS,
-    NEXTEST_PROFILE_KEYS, NEXTEST_TOP_KEYS, PACKAGE_JOBS, Pin, RELEASE_DIGEST_CHECKS,
-    RELEASE_DOWNLOADS, RELEASE_UPLOADS, SCRIPTS, STEP_EXTRA_KEYS, STEP_KEYS, TOP_KEYS, USES,
+    ACTION_KEYS, ACTION_PINS, CHECKS_MATRIX, CONCURRENCY, CONDITIONS, CONTENTS_WRITE_GH_LINES,
+    Condition, ENV, ENV_VALUES, Finding, INPUTS, JOB_VALUES, JOBS, NEXTEST_PROFILE_KEYS,
+    NEXTEST_TOP_KEYS, PACKAGE_JOBS, Pin, RELEASE_DIGEST_CHECKS, RELEASE_DOWNLOADS, RELEASE_UPLOADS,
+    SCRIPTS, STEP_EXTRA_KEYS, STEP_IDS, STEP_KEYS, TOP_KEYS, TRIGGER_VALUES, USES, Values, WITH,
     WORKFLOWS_DIR, jobs, starts_cargo, steps,
 };
 use crate::package::digests::{self, Job};
@@ -112,6 +113,18 @@ pub fn check_workflow(name: &str, text: &str) -> Vec<Finding> {
         check_job(&mut exact, &id.text, id.line, job, &mut seen);
     }
     check_pins_present(&mut exact, &seen);
+    let places = Places::of_workflow(&root);
+    places.check(&mut exact);
+    check_job_values(&mut exact, &root);
+    check_concurrency(&mut exact, &root);
+    check_trigger_values(&mut exact, &root);
+    let on = root.get("on");
+    let declared: Vec<&Node> = ["workflow_call", "workflow_dispatch"]
+        .iter()
+        .filter_map(|event| on.and_then(|on| on.get(event)))
+        .filter_map(|event| event.get("inputs"))
+        .collect();
+    check_inputs(&mut exact, &declared);
     match name {
         "checks.yml" => check_matrix(&mut exact, &root),
         "package.yml" => check_package(&mut exact, &root),
@@ -168,6 +181,13 @@ pub fn check_action(display: &str, text: &str) -> Vec<Finding> {
         check_step(&mut exact, "", step, &mut seen);
     }
     check_pins_present(&mut exact, &seen);
+    let mut places = Places::default();
+    for step in steps {
+        places.add_step("", step);
+    }
+    places.check(&mut exact);
+    let declared: Vec<&Node> = root.get("inputs").into_iter().collect();
+    check_inputs(&mut exact, &declared);
     exact.findings
 }
 
@@ -236,10 +256,24 @@ fn check_step(exact: &mut Exact<'_>, job: &str, step: &Node, seen: &mut Vec<(Str
     for (key, _) in step.entries() {
         let extra = STEP_EXTRA_KEYS
             .iter()
-            .any(|(file, at_job, at_step, allowed)| {
+            .find(|(file, at_job, at_step, allowed, _)| {
                 *file == exact.name && *at_job == job && *at_step == name && *allowed == key.text
             });
-        if !extra && !STEP_KEYS.contains(&key.text.as_str()) {
+        if let Some((_, _, _, _, value)) = extra
+            && step.get(&key.text).and_then(Node::text) != Some(*value)
+        {
+            exact.add(
+                key.line,
+                "QA-094",
+                format!(
+                    "`{}` of this step must be `{value}`, as STEP_EXTRA_KEYS in \
+                     xtask/src/workflows.rs gives it: a step's own limit is what ends a step that \
+                     waits on a dialog before the job's",
+                    printable(&key.text)
+                ),
+            );
+        }
+        if extra.is_none() && !STEP_KEYS.contains(&key.text.as_str()) {
             exact.add(
                 key.line,
                 "QA-094",
@@ -394,6 +428,28 @@ fn check_uses(exact: &mut Exact<'_>, uses: &Node, with: Option<&Node>) {
         );
         return;
     };
+    if !action.starts_with("./") {
+        let pinned = ACTION_PINS
+            .iter()
+            .find(|(pinned, _)| *pinned == action)
+            .map(|(_, commit)| *commit);
+        let reference = text.split_once('@').map(|(_, reference)| reference);
+        if pinned.is_none() || reference != pinned {
+            exact.add(
+                uses.line,
+                "SEC-083",
+                format!(
+                    "`uses: {}` is not at the commit ACTION_PINS in xtask/src/workflows.rs gives \
+                     `{}`{}: another commit, of the action or of any fork of it, is other code",
+                    printable(text),
+                    printable(action),
+                    pinned
+                        .map(|commit| format!(" ({commit})"))
+                        .unwrap_or_default()
+                ),
+            );
+        }
+    }
     for (key, _) in with.map(Node::entries).unwrap_or_default() {
         if inputs.contains(&key.text.as_str()) {
             continue;
@@ -883,6 +939,566 @@ fn starts_program(line: &str, program: &str) -> bool {
         let name = word.rsplit(['/', '\\']).next().unwrap_or_default();
         name.strip_suffix(".exe").unwrap_or(name) == program
     })
+}
+
+/// One place a table of values speaks of: the job and step (either empty, as [`Values`] writes
+/// them), the line, and the mapping there, if any.
+struct Place<'a> {
+    job: String,
+    step: String,
+    line: usize,
+    node: Option<&'a Node>,
+}
+
+/// Where a file gives inputs (`with:`), sets variables (`env:`) and names steps (`id:`).
+#[derive(Default)]
+struct Places<'a> {
+    with: Vec<Place<'a>>,
+    env: Vec<Place<'a>>,
+    ids: Vec<Place<'a>>,
+}
+
+impl<'a> Places<'a> {
+    fn of_workflow(root: &'a Node) -> Self {
+        let mut places = Self::default();
+        for (id, job) in jobs(root) {
+            if let Some(uses) = job.get("uses") {
+                places.with.push(Place {
+                    job: id.text.clone(),
+                    step: String::new(),
+                    line: uses.line,
+                    node: job.get("with"),
+                });
+            } else if let Some(with) = job.get("with") {
+                places.with.push(Place {
+                    job: id.text.clone(),
+                    step: String::new(),
+                    line: with.line,
+                    node: Some(with),
+                });
+            }
+            if let Some(env) = job.get("env") {
+                places.env.push(Place {
+                    job: id.text.clone(),
+                    step: String::new(),
+                    line: env.line,
+                    node: Some(env),
+                });
+            }
+            for step in steps(job) {
+                places.add_step(&id.text, step);
+            }
+        }
+        places
+    }
+
+    fn add_step(&mut self, job: &str, step: &'a Node) {
+        let place = |node: Option<&'a Node>| Place {
+            job: job.to_owned(),
+            step: step_name(step).to_owned(),
+            line: step.line,
+            node,
+        };
+        if step.get("uses").is_some() || step.get("with").is_some() {
+            self.with.push(place(step.get("with")));
+        }
+        if let Some(env) = step.get("env") {
+            self.env.push(place(Some(env)));
+        }
+        if let Some(id) = step.get("id") {
+            self.ids.push(place(Some(id)));
+        }
+    }
+
+    fn check(&self, exact: &mut Exact<'_>) {
+        check_values(
+            exact,
+            &self.with,
+            WITH,
+            "WITH",
+            "an input decides which commit is checked out or built, which files are uploaded or \
+             downloaded, and how long they are kept",
+        );
+        check_values(
+            exact,
+            &self.env,
+            ENV_VALUES,
+            "ENV_VALUES",
+            "a variable's value is what the scripts read, such as the tag a release is made for \
+             or the commit it must point at",
+        );
+        check_ids(exact, &self.ids);
+    }
+}
+
+/// How a place is named in a message.
+fn place_name(job: &str, step: &str) -> String {
+    match (job.is_empty(), step.is_empty()) {
+        (_, true) => format!("the job `{}`", printable(job)),
+        (true, false) => format!("the step `{}`", printable(step)),
+        (false, false) => format!(
+            "the step `{}` of the job `{}`",
+            printable(step),
+            printable(job)
+        ),
+    }
+}
+
+/// Every place of `places` holds exactly the entries its row of `table` gives (none without a
+/// row), and every row of this file is a place of it.
+fn check_values(
+    exact: &mut Exact<'_>,
+    places: &[Place<'_>],
+    table: &[Values],
+    table_name: &str,
+    why: &str,
+) {
+    let rows: Vec<&Values> = table.iter().filter(|row| row.file == exact.name).collect();
+    let mut used = vec![false; rows.len()];
+    for (at, place) in places.iter().enumerate() {
+        let here = place_name(&place.job, &place.step);
+        let twice = places
+            .get(..at)
+            .unwrap_or_default()
+            .iter()
+            .any(|other| other.job == place.job && other.step == place.step);
+        if twice {
+            exact.add(
+                place.line,
+                "QA-094",
+                format!(
+                    "{here} is named twice; {table_name} in xtask/src/workflows.rs gives values by \
+                     the job and the step's name, so each must be one place"
+                ),
+            );
+            continue;
+        }
+        let row = rows
+            .iter()
+            .position(|row| row.job == place.job && row.step == place.step);
+        if let Some(row) = row
+            && let Some(flag) = used.get_mut(row)
+        {
+            *flag = true;
+        }
+        let expected: &[(&str, &str)] = row
+            .and_then(|row| rows.get(row))
+            .map_or(&[], |row| row.values);
+        if let Some(node) = place.node
+            && !node.is_mapping()
+            && !node.is_null()
+        {
+            exact.add(
+                node.line,
+                "SEC-083",
+                format!("the `with:` or `env:` of {here} must be a mapping"),
+            );
+            continue;
+        }
+        let given = place.node.map(Node::entries).unwrap_or_default();
+        for (key, value) in given {
+            let wanted = expected
+                .iter()
+                .find(|(name, _)| *name == key.text)
+                .map(|(_, wanted)| *wanted);
+            let shown = value.text().map_or_else(
+                || String::from("a list or mapping"),
+                |text| format!("`{}`", printable(text)),
+            );
+            match wanted {
+                None => exact.add(
+                    key.line,
+                    "SEC-083",
+                    format!(
+                        "`{}` ({shown}) at {here} is not on {table_name} in \
+                         xtask/src/workflows.rs: {why}",
+                        printable(&key.text)
+                    ),
+                ),
+                Some(wanted) if value.text() != Some(wanted) => exact.add(
+                    value.line,
+                    "SEC-083",
+                    format!(
+                        "`{}` at {here} is {shown}, but {table_name} in xtask/src/workflows.rs \
+                         gives `{}`: {why}",
+                        printable(&key.text),
+                        printable(wanted)
+                    ),
+                ),
+                Some(_) => {}
+            }
+        }
+        for (name, wanted) in expected {
+            if !given.iter().any(|(key, _)| key.text == *name) {
+                exact.add(
+                    place.line,
+                    "SEC-083",
+                    format!(
+                        "`{name}: {}` that {table_name} in xtask/src/workflows.rs gives {here} is \
+                         missing: {why}",
+                        printable(wanted)
+                    ),
+                );
+            }
+        }
+    }
+    for (row, used) in rows.iter().zip(used) {
+        if !used {
+            exact.add(
+                1,
+                "QA-094",
+                format!(
+                    "{table_name} in xtask/src/workflows.rs gives values to {}, which this file \
+                     does not have (a renamed step changes the table too)",
+                    place_name(row.job, row.step)
+                ),
+            );
+        }
+    }
+}
+
+/// Every step `id` is the one STEP_IDS gives its step, and every id there is present.
+fn check_ids(exact: &mut Exact<'_>, ids: &[Place<'_>]) {
+    let rows: Vec<&(&str, &str, &str, &str)> = STEP_IDS
+        .iter()
+        .filter(|(file, _, _, _)| *file == exact.name)
+        .collect();
+    for place in ids {
+        let given = place.node.and_then(Node::text).unwrap_or_default();
+        let listed = rows
+            .iter()
+            .any(|(_, job, step, id)| *job == place.job && *step == place.step && *id == given);
+        if !listed {
+            exact.add(
+                place.line,
+                "QA-094",
+                format!(
+                    "`id: {}` of {} is not on STEP_IDS in xtask/src/workflows.rs: other jobs and \
+                     steps read a step's outputs by its id, such as the verified commit or the \
+                     digests",
+                    printable(given),
+                    place_name(&place.job, &place.step)
+                ),
+            );
+        }
+    }
+    for (_, job, step, id) in rows {
+        let present = ids.iter().any(|place| {
+            place.job == *job && place.step == *step && place.node.and_then(Node::text) == Some(*id)
+        });
+        if !present {
+            exact.add(
+                1,
+                "QA-094",
+                format!(
+                    "{} has no `id: {id}`, which STEP_IDS in xtask/src/workflows.rs gives it and \
+                     whose outputs are read by that id",
+                    place_name(job, step)
+                ),
+            );
+        }
+    }
+}
+
+/// The entries of a mapping as (key, text), a value that is not text shown as empty.
+fn pairs(node: Option<&Node>) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = node
+        .map(Node::entries)
+        .unwrap_or_default()
+        .iter()
+        .map(|(key, value)| (key.text.clone(), value.text().unwrap_or("\u{0}").to_owned()))
+        .collect();
+    out.sort();
+    out
+}
+
+/// Every job's image, time limit, `needs`, environment, permissions and outputs are those of its
+/// row of JOB_VALUES.
+fn check_job_values(exact: &mut Exact<'_>, root: &Node) {
+    for (id, job) in jobs(root) {
+        let Some(row) = JOB_VALUES
+            .iter()
+            .find(|row| row.file == exact.name && row.job == id.text)
+        else {
+            exact.add(
+                id.line,
+                "QA-094",
+                format!(
+                    "the job `{}` is not on JOB_VALUES in xtask/src/workflows.rs, which gives \
+                     each job's image, time limit, needs, environment, permissions and outputs",
+                    printable(&id.text)
+                ),
+            );
+            continue;
+        };
+        let mut wrong = |what: &str, wanted: String, why: &str| {
+            exact.add(
+                id.line,
+                "QA-094",
+                format!(
+                    "the job `{}` must have {what} {wanted}, as JOB_VALUES in \
+                     xtask/src/workflows.rs gives it: {why}",
+                    printable(&id.text)
+                ),
+            );
+        };
+        let scalar = |key: &str| job.get(key).map(|node| node.text().unwrap_or("\u{0}"));
+        let optional = |value: &'static str| (!value.is_empty()).then_some(value);
+        if scalar("runs-on") != optional(row.runs_on) {
+            wrong(
+                "`runs-on:`",
+                format!("`{}`", row.runs_on),
+                "the image is the system a check or a build runs on",
+            );
+        }
+        if scalar("timeout-minutes") != optional(row.timeout_minutes) {
+            wrong(
+                "`timeout-minutes:`",
+                format!("`{}`", row.timeout_minutes),
+                "the limit decides how long a hung step holds the run",
+            );
+        }
+        let mut needs: Vec<&str> = job
+            .get("needs")
+            .map(|needs| needs.scalar_list().unwrap_or_else(|| vec!["\u{0}"]))
+            .unwrap_or_default();
+        needs.sort_unstable();
+        let mut wanted_needs = row.needs.to_vec();
+        wanted_needs.sort_unstable();
+        if needs != wanted_needs {
+            wrong(
+                "`needs:`",
+                format!("[{}]", row.needs.join(", ")),
+                "a job waits for what it needs and reads only their outputs",
+            );
+        }
+        let environment = job.get("environment");
+        let plain = environment.and_then(Node::plain);
+        if environment.is_some() != !row.environment.is_empty()
+            || (environment.is_some() && plain != Some(row.environment))
+        {
+            wrong(
+                "the environment",
+                if row.environment.is_empty() {
+                    String::from("none")
+                } else {
+                    format!("written as the plain name `{}`", row.environment)
+                },
+                "the environment's approval is what publishing waits for, and its plain name \
+                 is the one form whose meaning does not depend on other settings",
+            );
+        }
+        let wanted_permissions: Vec<(String, String)> = {
+            let mut list: Vec<(String, String)> = row
+                .permissions
+                .iter()
+                .map(|(scope, level)| ((*scope).to_owned(), (*level).to_owned()))
+                .collect();
+            list.sort();
+            list
+        };
+        if pairs(job.get("permissions")) != wanted_permissions {
+            wrong(
+                "the permissions",
+                format!(
+                    "{{{}}}",
+                    row.permissions
+                        .iter()
+                        .map(|(scope, level)| format!("{scope}: {level}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                "a job holds the token's rights it states",
+            );
+        }
+        let wanted_outputs: Vec<(String, String)> = {
+            let mut list: Vec<(String, String)> = row
+                .outputs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect();
+            list.sort();
+            list
+        };
+        if pairs(job.get("outputs")) != wanted_outputs {
+            wrong(
+                "the outputs",
+                format!(
+                    "{{{}}}",
+                    row.outputs
+                        .iter()
+                        .map(|(name, value)| format!("{name}: {value}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                "later jobs read them as the verified commit, the tag or the digests",
+            );
+        }
+    }
+    let file = exact.name;
+    for row in JOB_VALUES.iter().filter(|row| row.file == file) {
+        if !jobs(root).iter().any(|(id, _)| id.text == row.job) {
+            exact.add(
+                1,
+                "QA-094",
+                format!(
+                    "JOB_VALUES in xtask/src/workflows.rs gives values to the job `{}`, which this \
+                     file does not have",
+                    row.job
+                ),
+            );
+        }
+    }
+}
+
+/// The workflow's `concurrency` is exactly its row of CONCURRENCY, or absent without one.
+fn check_concurrency(exact: &mut Exact<'_>, root: &Node) {
+    let row = CONCURRENCY.iter().find(|(file, _, _)| *file == exact.name);
+    let given = root.get("concurrency");
+    let wanted = row.map(|(_, group, cancel)| {
+        let mut list = vec![
+            (String::from("cancel-in-progress"), (*cancel).to_owned()),
+            (String::from("group"), (*group).to_owned()),
+        ];
+        list.sort();
+        list
+    });
+    let matches = match (given, &wanted) {
+        (None, None) => true,
+        (Some(given), Some(wanted)) => given.is_mapping() && pairs(Some(given)) == *wanted,
+        _ => false,
+    };
+    if !matches {
+        exact.add(
+            given.map_or(1, |node| node.line),
+            "QA-094",
+            format!(
+                "the `concurrency` of this workflow must be {}, as CONCURRENCY in \
+                 xtask/src/workflows.rs gives it: a group shared with other runs, or one that \
+                 cancels, can stop a release or a required check half way through",
+                row.map_or_else(
+                    || String::from("absent"),
+                    |(_, group, cancel)| format!(
+                        "`group: {group}` and `cancel-in-progress: {cancel}`"
+                    )
+                )
+            ),
+        );
+    }
+}
+
+/// The `types` of each trigger and the `cron` entries of `schedule` are those of TRIGGER_VALUES.
+fn check_trigger_values(exact: &mut Exact<'_>, root: &Node) {
+    let on = root.get("on");
+    for (event, config) in on.map(Node::entries).unwrap_or_default() {
+        let given: Option<Vec<&str>> = if event.text == "schedule" {
+            Some(
+                config
+                    .items()
+                    .iter()
+                    .map(|item| item.get("cron").and_then(Node::text).unwrap_or("\u{0}"))
+                    .collect(),
+            )
+        } else {
+            config
+                .get("types")
+                .map(|types| types.scalar_list().unwrap_or_else(|| vec!["\u{0}"]))
+        };
+        let setting = if event.text == "schedule" {
+            "cron"
+        } else {
+            "types"
+        };
+        let wanted = TRIGGER_VALUES
+            .iter()
+            .find(|(file, at, key, _)| *file == exact.name && *at == event.text && *key == setting)
+            .map(|(_, _, _, values)| values.to_vec());
+        if given != wanted {
+            exact.add(
+                event.line,
+                "QA-094",
+                format!(
+                    "the `{setting}` of `{}` must be {}, as TRIGGER_VALUES in \
+                     xtask/src/workflows.rs gives it: they decide which events run the checks, \
+                     and how often",
+                    printable(&event.text),
+                    wanted.map_or_else(
+                        || String::from("absent"),
+                        |values| format!("[{}]", values.join(", "))
+                    )
+                ),
+            );
+        }
+    }
+}
+
+/// Every input declared is one of INPUTS for this file, with exactly its type, `required` and
+/// default, and every input there is declared.
+fn check_inputs(exact: &mut Exact<'_>, declared: &[&Node]) {
+    let rows: Vec<&super::Input> = INPUTS.iter().filter(|row| row.file == exact.name).collect();
+    let mut seen: Vec<String> = Vec::new();
+    for inputs in declared {
+        for (name, input) in inputs.entries() {
+            seen.push(name.text.clone());
+            let Some(row) = rows.iter().find(|row| row.name == name.text) else {
+                exact.add(
+                    name.line,
+                    "QA-094",
+                    format!(
+                        "the input `{}` is not on INPUTS in xtask/src/workflows.rs: an input is \
+                         a value a caller sets, and its default what one that sets nothing gets",
+                        printable(&name.text)
+                    ),
+                );
+                continue;
+            };
+            let text = |key: &str| input.get(key).map(|node| node.text().unwrap_or("\u{0}"));
+            let keys_known = input.entries().iter().all(|(key, _)| {
+                matches!(
+                    key.text.as_str(),
+                    "description" | "type" | "required" | "default"
+                )
+            });
+            let kind = (!row.kind.is_empty()).then_some(row.kind);
+            if !keys_known
+                || text("type") != kind
+                || text("required") != Some(row.required)
+                || text("default") != row.default
+            {
+                exact.add(
+                    name.line,
+                    "QA-094",
+                    format!(
+                        "the input `{}` must have exactly{} `required: {}` and {}, besides its \
+                         description, as INPUTS in xtask/src/workflows.rs gives it: a default \
+                         decides what a caller that passes nothing gets, such as the commit \
+                         that is checked out",
+                        row.name,
+                        kind.map(|kind| format!(" `type: {kind}`,"))
+                            .unwrap_or_default(),
+                        row.required,
+                        row.default.map_or_else(
+                            || String::from("no default"),
+                            |default| format!("`default: \"{default}\"`")
+                        )
+                    ),
+                );
+            }
+        }
+    }
+    for row in rows {
+        if !seen.iter().any(|name| name == row.name) {
+            exact.add(
+                1,
+                "QA-094",
+                format!(
+                    "the input `{}` that INPUTS in xtask/src/workflows.rs gives this file is \
+                     missing",
+                    row.name
+                ),
+            );
+        }
+    }
 }
 
 /// `.config/nextest.toml` has only the keys used today: no setup scripts, no experimental

@@ -5,6 +5,7 @@ use super::{
     Pin, SCRIPTS, VERSION_PINS, check_action, check_nextest, check_version_pin, check_workflow,
     context_paths, exact, expressions,
 };
+use crate::yaml::{Node, Style, Value};
 use firecraft_testkit::covers;
 
 const CHECKOUT: &str = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -214,11 +215,11 @@ jobs:
     steps:
       - run: cargo xtask package web
       - run: cargo xtask package verify paths
-      - if: inputs.upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: package-web
           path: target/package/out/FireCraft-*
+          retention-days: ${{ inputs.upload && 7 || 1 }}
 "#;
 
 /// The install action, reduced to one archive of each tool. The nextest hash is on line 18 and
@@ -1504,7 +1505,7 @@ fn a_duplicate_key_tag_or_second_document_cannot_hide_a_setting() {
 // Rule 12.
 
 #[test]
-fn only_main_and_release_package_and_only_a_release_keeps_the_artifacts() {
+fn only_main_and_release_package_and_only_a_release_keeps_the_artifacts_a_week() {
     covers!("SEC-084", "REL-010");
     let call = "  package:\n    permissions:\n      contents: read\n    uses: ./.github/workflows/package.yml\n    with:\n      upload: true\n";
     let pr = format!("{PR}{call}");
@@ -1541,18 +1542,24 @@ fn only_main_and_release_package_and_only_a_release_keeps_the_artifacts() {
 }
 
 #[test]
-fn the_packaging_workflow_uploads_its_checked_output_only_when_asked() {
+fn the_packaging_workflow_uploads_its_checked_output_for_as_long_as_asked() {
     covers!("SEC-084", "SEC-089", "REL-010");
-    let always = edit(
-        PACKAGE,
-        "      - if: inputs.upload\n",
-        "      - if: always()\n",
-    );
-    assert_found(
-        &workflow("package.yml", &always),
-        "package.yml:20: an upload in `package.yml` must have exactly `if: inputs.upload`",
-        "SEC-084",
-    );
+    // Kept a week by a dry run too, or skipped by a condition.
+    for (from, to) in [
+        ("${{ inputs.upload && 7 || 1 }}", "7"),
+        (
+            "      - uses: actions/upload-artifact",
+            "      - if: inputs.upload\n        uses: actions/upload-artifact",
+        ),
+    ] {
+        let changed = edit(PACKAGE, from, to);
+        assert_found(
+            &workflow("package.yml", &changed),
+            "an upload in `package.yml` has no `if:` and exactly `retention-days: ${{ inputs.upload \
+             && 7 || 1 }}`",
+            "SEC-084",
+        );
+    }
     for path in [
         "target/release/firecraft",
         "target/package/out/../../x",
@@ -1593,7 +1600,7 @@ fn the_packaging_workflow_uploads_its_checked_output_only_when_asked() {
     );
     let nothing = edit(
         PACKAGE,
-        "      - if: inputs.upload\n        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: package-web\n          path: target/package/out/FireCraft-*\n",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9\n        with:\n          name: package-web\n          path: target/package/out/FireCraft-*\n          retention-days: ${{ inputs.upload && 7 || 1 }}\n",
         "",
     );
     assert_found(
@@ -1951,6 +1958,204 @@ const BYPASSES: &[Bypass] = &[
         to: "    name: package (dry run)\n    if: false\n",
         finding: "the job `package` may not have `if`",
     },
+    // Values that once passed: the keys were pinned, what they hold was not. Each binds what is
+    // checked, built or published to the verified commit and tag, or decides what is kept.
+    Bypass {
+        number: 28,
+        file: "release.yml",
+        from: "    uses: ./.github/workflows/checks.yml\n    with:\n      ref: ${{ needs.verify-tag.outputs.commit }}\n",
+        to: "    uses: ./.github/workflows/checks.yml\n    with:\n      ref: main\n",
+        finding: "`ref` at the job `checks` is `main`, but WITH in xtask/src/workflows.rs gives",
+    },
+    Bypass {
+        number: 29,
+        file: "release.yml",
+        from: "    uses: ./.github/workflows/package.yml\n    with:\n      ref: ${{ needs.verify-tag.outputs.commit }}\n",
+        to: "    uses: ./.github/workflows/package.yml\n    with:\n      ref: main\n",
+        finding: "`ref` at the job `package` is `main`, but WITH",
+    },
+    Bypass {
+        number: 30,
+        file: "release.yml",
+        from: "          ref: ${{ needs.verify-tag.outputs.commit }}\n",
+        to: "          ref: ${{ github.sha }}\n",
+        finding: "`ref` at the step `Check out the tagged commit` of the job `attest` is",
+    },
+    Bypass {
+        number: 31,
+        file: "release.yml",
+        from: "      TAG: ${{ github.ref_name }}\n",
+        to: "      TAG: v1.0.0\n",
+        finding: "`TAG` at the job `verify-tag` is `v1.0.0`, but ENV_VALUES",
+    },
+    Bypass {
+        number: 32,
+        file: "release.yml",
+        from: "      TAG: ${{ needs.verify-tag.outputs.tag }}\n      COMMIT:",
+        to: "      TAG: v1.0.0\n      COMMIT:",
+        finding: "`TAG` at the job `publish` is `v1.0.0`, but ENV_VALUES",
+    },
+    Bypass {
+        number: 33,
+        file: "release.yml",
+        from: "      COMMIT: ${{ needs.verify-tag.outputs.commit }}\n",
+        to: "      COMMIT: ${{ github.sha }}\n",
+        finding: "`COMMIT` at the job `publish` is",
+    },
+    Bypass {
+        number: 34,
+        file: "release.yml",
+        from: "      commit: ${{ steps.tag.outputs.commit }}\n",
+        to: "      commit: ${{ github.sha }}\n",
+        finding: "the job `verify-tag` must have the outputs",
+    },
+    Bypass {
+        number: 35,
+        file: "release.yml",
+        from: "    environment: release\n",
+        to: "    environment: {name: release, deployment: false}\n",
+        finding: "the job `publish` must have the environment written as the plain name `release`",
+    },
+    Bypass {
+        number: 36,
+        file: "release.yml",
+        from: "          name: package-web\n          path: release\n",
+        to: "          name: package-web\n          path: release/web\n",
+        finding: "`path` at the step `Download the web artifacts` of the job `publish` is",
+    },
+    Bypass {
+        number: 37,
+        file: "release.yml",
+        from: "          path: target/package/out/SHA256SUMS\n",
+        to: "          path: target/package/out/\n",
+        finding: "`path` at the step `Upload SHA256SUMS` of the job `attest` is",
+    },
+    Bypass {
+        number: 38,
+        file: "release.yml",
+        from: "          fetch-depth: 0\n",
+        to: "          fetch-depth: 1\n",
+        finding: "`fetch-depth` at the step `Check out the tagged commit with full history`",
+    },
+    Bypass {
+        number: 39,
+        file: "release.yml",
+        from: "  cancel-in-progress: false\n",
+        to: "  cancel-in-progress: true\n",
+        finding: "the `concurrency` of this workflow must be",
+    },
+    Bypass {
+        number: 40,
+        file: "release.yml",
+        from: "        id: tag\n",
+        to: "        id: other\n",
+        finding: "`id: other` of the step",
+    },
+    Bypass {
+        number: 41,
+        file: "release.yml",
+        from: "    timeout-minutes: 15\n    environment: release\n",
+        to: "    timeout-minutes: 360\n    environment: release\n",
+        finding: "the job `publish` must have `timeout-minutes:` `15`",
+    },
+    Bypass {
+        number: 42,
+        file: "package.yml",
+        from: "          ref: ${{ inputs.ref }}\n",
+        to: "          ref: main\n",
+        finding: "`ref` at the step `Check out` of the job `web` is `main`",
+    },
+    Bypass {
+        number: 43,
+        file: "package.yml",
+        from: "          path: target/package/out/FireCraft-*\n",
+        to: "          path: target/package/out/\n",
+        finding: "`path` at the step `Upload the artifacts` of the job `web` is",
+    },
+    Bypass {
+        number: 44,
+        file: "package.yml",
+        from: "          if-no-files-found: error\n",
+        to: "          if-no-files-found: ignore\n",
+        finding: "`if-no-files-found` at the step `Upload the artifacts` of the job `web` is `ignore`",
+    },
+    Bypass {
+        number: 45,
+        file: "package.yml",
+        from: "          retention-days: ${{ inputs.upload && 7 || 1 }}\n",
+        to: "          retention-days: 90\n",
+        finding: "`retention-days` at the step `Upload the artifacts` of the job `web` is `90`",
+    },
+    Bypass {
+        number: 46,
+        file: "package.yml",
+        from: "    runs-on: macos-15\n",
+        to: "    runs-on: windows-2025\n",
+        finding: "the job `macos` must have `runs-on:` `macos-15`",
+    },
+    Bypass {
+        number: 47,
+        file: "pr.yml",
+        from: "types: [opened, synchronize, reopened, edited]",
+        to: "types: [opened, reopened, edited]",
+        finding: "the `types` of `pull_request` must be",
+    },
+    Bypass {
+        number: 48,
+        file: "pr.yml",
+        from: "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
+        to: "  cancel-in-progress: true\n",
+        finding: "the `concurrency` of this workflow must be",
+    },
+    Bypass {
+        number: 49,
+        file: "checks.yml",
+        from: "        default: \"\"\n",
+        to: "        default: main\n",
+        finding: "the input `ref` must have exactly",
+    },
+    Bypass {
+        number: 50,
+        file: "checks.yml",
+        from: "          ref: ${{ inputs.ref }}\n",
+        to: "          ref: main\n",
+        finding: "`ref` at the step `Check out with full history` of the job `ci` is `main`",
+    },
+    Bypass {
+        number: 51,
+        file: "checks.yml",
+        from: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        to: "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b0",
+        finding: "is not at the commit ACTION_PINS",
+    },
+    Bypass {
+        number: 52,
+        file: "main.yml",
+        from: "      secrets-since: ${{ github.event.before }}\n",
+        to: "      secrets-since: ${{ github.sha }}\n",
+        finding: "`secrets-since` at the job `checks` is",
+    },
+    Bypass {
+        number: 53,
+        file: "main.yml",
+        from: "          name: package-macos\n          path: release\n",
+        to: "          name: package-web\n          path: release\n",
+        finding: "`name` at the step `Download the macOS artifacts for the plain comparison`",
+    },
+    Bypass {
+        number: 54,
+        file: "nightly.yml",
+        from: "    - cron: \"17 3 * * *\"\n",
+        to: "    - cron: \"17 3 1 1 *\"\n",
+        finding: "the `cron` of `schedule` must be",
+    },
+    Bypass {
+        number: 55,
+        file: ACTION_PATH,
+        from: "        TOOLS: ${{ inputs.tools }}\n",
+        to: "        TOOLS: nextest\n",
+        finding: "`TOOLS` at the step `Download, verify and install` is `nextest`",
+    },
 ];
 
 /// The real text of a file the bypasses change.
@@ -1959,6 +2164,7 @@ fn real(file: &str) -> &'static str {
         "checks.yml" => REAL_CHECKS,
         "pr.yml" => REAL_PR,
         "main.yml" => REAL_MAIN,
+        "nightly.yml" => REAL_NIGHTLY,
         "package.yml" => REAL_PACKAGE,
         "release.yml" => REAL_RELEASE,
         ACTION_PATH => REAL_TOOLS,
@@ -2285,4 +2491,264 @@ fn a_condition_stands_only_where_the_table_puts_it() {
             .iter()
             .any(|message| message.contains("a step may not have `working-directory`"))
     );
+}
+
+// Every value of every real file, changed one at a time.
+
+/// One value of a file changed, and whether every rule still passed.
+struct Mutation {
+    file: String,
+    line: usize,
+    place: String,
+    value: String,
+    accepted: bool,
+}
+
+/// Every scalar under `node`, with its place as the tables write it (`[*]` for an item).
+fn scalars<'a>(node: &'a Node, place: &mut Vec<String>, out: &mut Vec<(String, &'a Node)>) {
+    match &node.value {
+        Value::Scalar(..) => out.push((super::render_place(place), node)),
+        Value::Sequence(items) => {
+            place.push(String::from("[*]"));
+            for item in items {
+                scalars(item, place, out);
+            }
+            place.pop();
+        }
+        Value::Mapping(entries) => {
+            for (key, value) in entries {
+                place.push(key.text.clone());
+                scalars(value, place, out);
+                place.pop();
+            }
+        }
+    }
+}
+
+/// Whether a byte can stand inside a word of a value, so that a match does not start or end
+/// inside a longer word (`opened` inside `reopened`).
+fn word_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+}
+
+/// The values a scalar is changed to: `x` added, and where a rule reads the value, one that
+/// still passes that rule (another number, the other truth value, another pinned image, another
+/// commit hash).
+fn variants(value: &str) -> Vec<String> {
+    let mut out = vec![format!("{value}x")];
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        out.push(format!("{value}0"));
+    }
+    match value {
+        "true" => out.push(String::from("false")),
+        "false" => out.push(String::from("true")),
+        _ => {}
+    }
+    if super::RUNNER_IMAGES.contains(&value) {
+        out.extend(
+            super::RUNNER_IMAGES
+                .iter()
+                .filter(|image| **image != value)
+                .map(|image| (*image).to_owned()),
+        );
+    }
+    if let Some((action, hash)) = value.split_once('@')
+        && hash.len() == 40
+    {
+        let last = if hash.ends_with('0') { '1' } else { '0' };
+        let kept: String = hash.chars().take(39).collect();
+        out.push(format!("{action}@{kept}{last}"));
+    }
+    out
+}
+
+/// `text` with the scalar `node` changed to `to`: its last whole occurrence on its line, or, for
+/// a block, its first line with `x` added. `None` when it cannot be found as written.
+fn mutate(text: &str, node: &Node, to: &str) -> Option<String> {
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let value = node.text()?;
+    match node.value {
+        Value::Scalar(_, Style::Literal | Style::Folded) => {
+            let line = lines.get_mut(node.line)?;
+            line.push('x');
+        }
+        _ => {
+            let line = lines.get_mut(node.line.checked_sub(1)?)?;
+            if value.is_empty() {
+                // An empty quoted value; a key with no value at all is left as it is.
+                let at = line.rfind("\"\"")?.checked_add(1)?;
+                line.insert_str(at, to);
+                return Some(lines.join("\n"));
+            }
+            let bytes = line.as_bytes();
+            let (at, end) = line
+                .rmatch_indices(value)
+                .filter_map(|(at, _)| Some((at, at.checked_add(value.len())?)))
+                .find(|(at, end)| {
+                    let before = at.checked_sub(1).and_then(|before| bytes.get(before));
+                    !before.is_some_and(|byte| word_byte(*byte))
+                        && !bytes.get(*end).is_some_and(|byte| word_byte(*byte))
+                })?;
+            line.replace_range(at..end, to);
+        }
+    }
+    Some(lines.join("\n"))
+}
+
+/// Every value of the file `name` (as the tables name it) changed in turn, each to every one of
+/// its [`variants`]; and the values that could not be found as written.
+fn mutations(name: &str, text: &str) -> (Vec<Mutation>, Vec<String>) {
+    let root = crate::yaml::parse(text).expect("the real file parses");
+    let mut found = Vec::new();
+    scalars(&root, &mut Vec::new(), &mut found);
+    let mut out = Vec::new();
+    let mut skipped = Vec::new();
+    for (place, node) in found {
+        let value = node.text().unwrap_or_default();
+        for to in variants(value) {
+            let Some(changed) = mutate(text, node, &to) else {
+                skipped.push(format!("{name}:{} {place}", node.line));
+                break;
+            };
+            let findings = if name.ends_with("action.yml") {
+                every_action(name, &changed)
+            } else {
+                every(name, &changed)
+            };
+            out.push(Mutation {
+                file: name.to_owned(),
+                line: node.line,
+                place: place.clone(),
+                value: format!("{value} -> {to}"),
+                accepted: findings.is_empty(),
+            });
+        }
+    }
+    (out, skipped)
+}
+
+#[test]
+fn every_value_of_the_real_files_is_held_by_a_table() {
+    covers!("SEC-083", "SEC-084", "QA-094");
+    let mut changed = 0_usize;
+    let mut accepted: Vec<String> = Vec::new();
+    for (name, text) in [
+        ("checks.yml", REAL_CHECKS),
+        ("pr.yml", REAL_PR),
+        ("main.yml", REAL_MAIN),
+        ("nightly.yml", REAL_NIGHTLY),
+        ("package.yml", REAL_PACKAGE),
+        ("release.yml", REAL_RELEASE),
+        (ACTION_PATH, REAL_TOOLS),
+        (EMULATORS_PATH, REAL_EMULATORS),
+    ] {
+        let (all, skipped) = mutations(name, text);
+        // Only a trigger with no settings at all (`workflow_dispatch:`) has no value to change.
+        assert!(
+            skipped
+                .iter()
+                .all(|place| place.ends_with(" on.workflow_dispatch")),
+            "{skipped:#?}"
+        );
+        changed = changed.saturating_add(all.len());
+        for mutation in all {
+            if mutation.accepted && !super::is_display_text(&mutation.place) {
+                accepted.push(format!(
+                    "{}:{} {} ({})",
+                    mutation.file, mutation.line, mutation.place, mutation.value
+                ));
+            }
+        }
+    }
+    // Every scalar of every file, some in several ways: the experiment did not miss the files.
+    assert!(changed > 600, "{changed}");
+    assert_eq!(accepted, Vec::<String>::new());
+    // The places of shown text are those, and only those, of DISPLAY_TEXT.
+    for place in [
+        "name",
+        "jobs.ci.name",
+        "jobs.ci.steps[*].name",
+        "inputs.tools.description",
+    ] {
+        assert!(super::is_display_text(place), "{place}");
+    }
+    for place in [
+        "jobs.ci.steps[*].with.name",
+        "jobs.ci.steps[*]",
+        "jobs.ci.steps[*].name.x",
+        "on.workflow_call.inputs.ref.default",
+        "jobs.name",
+    ] {
+        assert!(!super::is_display_text(place), "{place}");
+    }
+}
+
+#[test]
+fn the_rehearsal_on_main_runs_the_release_s_own_comparisons() {
+    covers!("SEC-084", "REL-010");
+    let step = |text: &str, job: &str, name: &str| -> (String, Vec<(String, String)>) {
+        let root = crate::yaml::parse(text).unwrap();
+        let job = super::jobs(&root)
+            .iter()
+            .find(|(id, _)| id.text == job)
+            .map(|(_, job)| job.clone())
+            .unwrap();
+        let step = super::steps(&job)
+            .iter()
+            .find(|step| step.get("name").and_then(Node::text) == Some(name))
+            .cloned()
+            .unwrap_or_else(|| panic!("no step {name}"));
+        let env = step
+            .get("env")
+            .map(Node::entries)
+            .unwrap_or_default()
+            .iter()
+            .map(|(key, value)| (key.text.clone(), value.text().unwrap().to_owned()))
+            .collect();
+        (
+            step.get("run").and_then(Node::text).unwrap().to_owned(),
+            env,
+        )
+    };
+    for (release_job, name) in [
+        (
+            "publish",
+            "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        ),
+        (
+            "attest",
+            "Check the artifacts against the digests of the jobs that built them",
+        ),
+        ("attest", "Write SHA256SUMS"),
+    ] {
+        // The same script, byte for byte, fed the same outputs of the called package.yml.
+        assert_eq!(
+            step(REAL_MAIN, "digests", name),
+            step(REAL_RELEASE, release_job, name),
+            "{name}"
+        );
+    }
+    // One digest pins the plain comparison in both files.
+    let pinned: Vec<&str> = SCRIPTS
+        .iter()
+        .filter(|script| {
+            script.step
+                == "Check every file against the digests of the packaging jobs and SHA256SUMS"
+        })
+        .map(|script| script.file)
+        .collect();
+    assert_eq!(pinned, ["release.yml", "main.yml"]);
+    // The rehearsal says how the outputs arrived, and the release then hands on exactly the
+    // files it compared.
+    let (script, _) = step(
+        REAL_RELEASE,
+        "publish",
+        "Check every file against the digests of the packaging jobs and SHA256SUMS",
+    );
+    assert!(script.contains("::notice title=Line ends of the packaging jobs' digests::"));
+    assert!(script.contains("tr -d '\\r'"));
+    assert!(script.contains("! -type f"));
+    let (create, _) = step(REAL_RELEASE, "publish", "Create the draft release");
+    assert!(!create.contains("release/*"));
+    assert!(create.contains("done < \"$RUNNER_TEMP/release-files\""));
 }

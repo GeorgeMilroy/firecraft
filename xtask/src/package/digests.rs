@@ -358,6 +358,18 @@ mod tests {
                 .iter()
                 .any(|problem| problem.contains("recorded no digest of"))
         );
+        // An output that arrives with CR LF line ends (written on Windows) reads the same: a
+        // carriage return is never part of a hash or of a release file's name.
+        let crlf: Vec<(Job, Option<String>)> = digests
+            .iter()
+            .map(|(job, value)| {
+                (
+                    *job,
+                    value.as_ref().map(|value| value.replace('\n', "\r\n")),
+                )
+            })
+            .collect();
+        assert_eq!(check(&names(), &crlf, &files), Vec::<String>::new());
         let mut bad = digests;
         bad[0].1 = Some(String::from("nonsense"));
         assert!(

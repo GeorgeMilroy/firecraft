@@ -1,8 +1,10 @@
 # The `package` workflow (REL-010, SEC-084, SEC-089): builds the release artifacts of one commit,
-# checks each the way a user would meet it, and keeps them only when asked. It has no trigger of
-# its own: `main` calls it on every commit with `upload: false`, as a dry run whose results are
-# thrown away, and `release` calls it with `upload: true` for the commit a verified tag points at.
-# `cargo xtask workflows` holds both callers to those values (rule 12 in xtask/src/workflows.rs).
+# checks each the way a user would meet it, and uploads them. It has no trigger of its own: `main`
+# calls it on every commit with `upload: false`, as a dry run whose artifacts are kept for one day
+# only, so that the `digests` job of main.yml can compare them with this workflow's outputs exactly
+# as the release does, and `release` calls it with `upload: true` for the commit a verified tag
+# points at, keeping them for seven days. `cargo xtask workflows` holds both callers to those values
+# (rule 12 in xtask/src/workflows.rs).
 #
 # Every step is one `cargo xtask` command, which runs the same way on a developer's machine; a
 # failure ends in one annotation that names the step, the command and the last lines of its
@@ -18,10 +20,10 @@
 #
 # Each job runs the app's self-test from what it built, scans every file of every artifact for a
 # path of the runner (SEC-089), records the SHA-256 of each file it uploads as an output of the job
-# (`cargo xtask package digests <job>`, the step just before the upload), and uploads
-# `target/package/out/` only when `upload` is true. The checksums over all of them are written by
-# the caller, once the three are together, after it has compared every file it downloaded with
-# these outputs.
+# (`cargo xtask package digests <job>`, the step just before the upload), and uploads from
+# `target/package/out/` only, for as long as `upload` says. The checksums over all of them are
+# written by the caller, once the three are together, after it has compared every file it
+# downloaded with these outputs.
 #
 # Why the checks run in the job that built, and what binds a release to them (SEC-084):
 # - Code that runs while an artifact is built is the code that is shipped, so a build that is not
@@ -47,7 +49,9 @@ on:
         type: string
         required: true
       upload:
-        description: Whether to keep the artifacts as workflow artifacts (true for a release).
+        description: >-
+          Whether the artifacts are kept for a release (true, 7 days) or only for the rehearsal of
+          the release's digest checks (false, 1 day).
         type: boolean
         required: true
     outputs:
@@ -124,13 +128,14 @@ jobs:
         run: cargo xtask package digests web
 
       - name: Upload the artifacts
-        if: inputs.upload
+        # Kept for the release for 7 days; in a dry run for one day, the shortest GitHub
+        # allows, only for the job of main.yml that rehearses the release's digest checks.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-web
           path: target/package/out/FireCraft-*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.upload && 7 || 1 }}
 
   windows:
     name: package (windows-x64)
@@ -181,13 +186,14 @@ jobs:
         run: cargo xtask package digests windows
 
       - name: Upload the artifacts
-        if: inputs.upload
+        # Kept for the release for 7 days; in a dry run for one day, the shortest GitHub
+        # allows, only for the job of main.yml that rehearses the release's digest checks.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-windows
           path: target/package/out/FireCraft-*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.upload && 7 || 1 }}
 
   macos:
     name: package (macos-universal)
@@ -237,10 +243,11 @@ jobs:
         run: cargo xtask package digests macos
 
       - name: Upload the artifacts
-        if: inputs.upload
+        # Kept for the release for 7 days; in a dry run for one day, the shortest GitHub
+        # allows, only for the job of main.yml that rehearses the release's digest checks.
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-macos
           path: target/package/out/FireCraft-*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.upload && 7 || 1 }}

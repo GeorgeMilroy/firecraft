@@ -47,8 +47,9 @@ jobs:
 
   package:
     # SEC-084, REL-010: every commit of `main` builds, checks and runs the release artifacts
-    # exactly as a release would, and keeps none of them (`upload: false`), so that a packaging
-    # failure shows on the commit that caused it rather than on the day of a release.
+    # exactly as a release would, and keeps them only one day, for the job `digests` below
+    # (`upload: false`), so that a packaging failure shows on the commit that caused it rather
+    # than on the day of a release.
     name: package (dry run)
     permissions:
       contents: read
@@ -56,6 +57,140 @@ jobs:
     with:
       ref: ${{ github.sha }}
       upload: false
+
+  digests:
+    # SEC-084: the release compares what it downloads with the digests the packaging jobs recorded,
+    # twice, and those comparisons would otherwise first run on the day of a release. This job
+    # runs both on every commit of `main`, on the dry run's artifacts and outputs, passed exactly
+    # as the release gets them (the outputs of the called package.yml), so that a difference in
+    # how an output arrives, such as CR LF line ends from the Windows runner, fails the commit
+    # that caused it: `cargo xtask package verify digests` and SHA256SUMS as the job `attest` of
+    # release.yml runs them, then the plain comparison of the job `publish`, whose notice says
+    # which line ends each output arrived with. It keeps nothing and writes nowhere.
+    name: package (the release's digest checks, rehearsed)
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      # Each artifact by its exact name, as the release downloads it: first where `attest` puts it.
+      - name: Download the web artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-web
+          path: target/package/out
+
+      - name: Download the Windows artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-windows
+          path: target/package/out
+
+      - name: Download the macOS artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: target/package/out
+
+      - name: Check the artifacts against the digests of the jobs that built them
+        shell: bash
+        env:
+          PACKAGE_WEB_SHA256: ${{ needs.package.outputs.web-sha256 }}
+          PACKAGE_WINDOWS_SHA256: ${{ needs.package.outputs.windows-sha256 }}
+          PACKAGE_MACOS_SHA256: ${{ needs.package.outputs.macos-sha256 }}
+        run: cargo xtask package verify digests
+
+      - name: Write SHA256SUMS
+        shell: bash
+        run: cargo xtask package sums
+
+      # Then again where `publish` puts them, with SHA256SUMS beside them.
+      - name: Download the web artifacts for the plain comparison
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-web
+          path: release
+
+      - name: Download the Windows artifacts for the plain comparison
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-windows
+          path: release
+
+      - name: Download the macOS artifacts for the plain comparison
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: package-macos
+          path: release
+
+      - name: Put SHA256SUMS beside them
+        shell: bash
+        run: cp target/package/out/SHA256SUMS release/SHA256SUMS
+
+      - name: Check every file against the digests of the packaging jobs and SHA256SUMS
+        # The script of the job `publish` of release.yml, byte for byte (`cargo xtask workflows`
+        # pins both by one digest): the plain comparison, and the notice of the line ends each
+        # output arrived with.
+        shell: bash
+        env:
+          PACKAGE_WEB_SHA256: ${{ needs.package.outputs.web-sha256 }}
+          PACKAGE_WINDOWS_SHA256: ${{ needs.package.outputs.windows-sha256 }}
+          PACKAGE_MACOS_SHA256: ${{ needs.package.outputs.macos-sha256 }}
+        run: |
+          set -Eeuo pipefail
+          trap 'echo "::error title=digest check failed::line $LINENO: $BASH_COMMAND (exit $?)"' ERR
+          # How each output arrived, said where a run can be read without signing in: a value
+          # written on the Windows runner may come with CR LF line ends.
+          ends() {
+            case "$1" in
+              *$'\r'*) echo "CR LF" ;;
+              *$'\n'*) echo "LF" ;;
+              "") echo "empty" ;;
+              *) echo "one line, no line end" ;;
+            esac
+          }
+          echo "::notice title=Line ends of the packaging jobs' digests::web: $(ends "$PACKAGE_WEB_SHA256"); windows: $(ends "$PACKAGE_WINDOWS_SHA256"); macos: $(ends "$PACKAGE_MACOS_SHA256")"
+          built="$RUNNER_TEMP/built.sha256"
+          # A carriage return is never part of a hash or of the name of a release file, and an
+          # empty line names no file, so dropping both takes nothing from the comparison: an
+          # output that is empty or malformed still fails it below.
+          printf '%s\n' "$PACKAGE_WEB_SHA256" "$PACKAGE_WINDOWS_SHA256" "$PACKAGE_MACOS_SHA256" \
+            | tr -d '\r' | sed '/^$/d' > "$built"
+          cd release
+          # Only regular files at the top: a folder, a link or anything else there would be
+          # missed by the lists below and still be handed on.
+          others="$(find . -mindepth 1 -maxdepth 1 ! -type f -print)"
+          if [ -n "$others" ]; then
+            echo "::error::release/ holds an entry that is not a regular file."
+            exit 1
+          fi
+          recorded="$(cut -d ' ' -f 3- "$built" | sort)"
+          listed="$(cut -d ' ' -f 3- SHA256SUMS | sort)"
+          present="$(find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\n' | sort)"
+          if [ "$recorded" != "$present" ]; then
+            echo "::error::The downloaded files are not exactly the ones the packaging jobs recorded."
+            exit 1
+          fi
+          if [ "$listed" != "$present" ]; then
+            echo "::error::The downloaded files are not exactly the ones SHA256SUMS lists."
+            exit 1
+          fi
+          sha256sum --check --strict "$built"
+          sha256sum --check --strict SHA256SUMS
+          # What the draft release is given: the names compared here and SHA256SUMS, by name,
+          # never a pattern.
+          printf '%s\n' "$recorded" SHA256SUMS > "$RUNNER_TEMP/release-files"
 
   # TO ADD (QA-069, M1): coverage. Measure line and branch coverage on `main`, report it, and
   # fail when layers L0 to L4 fall below 85% of lines or the safety policy, codecs, `auth` and the

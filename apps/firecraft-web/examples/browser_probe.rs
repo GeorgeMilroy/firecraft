@@ -29,6 +29,17 @@
 //!   a microtask during a request's success event, is still admitted, whether one placed after
 //!   awaiting a WebCrypto call is refused or admitted, which differs by engine (KC-089), and the
 //!   durability the adapter's write transactions report (KC-335).
+//!
+//! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
+//! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
+//!
+//! - `argon2id_in_the_browser`: Argon2id compiled to WebAssembly at the cost of SEC-078, its
+//!   bytes compared with the desktop's, and the vector of RFC 9106;
+//! - `passphrase_seal` and `passphrase_open`: family and index keys wrapped under a key derived
+//!   from a passphrase, kept in IndexedDB as wrapped bytes, a salt and the cost, and unwrapped in
+//!   a later document as keys script cannot read;
+//! - `account_seal` and `account_open`: a service account key kept the same way and restored for
+//!   signing only, which signs a JWT.
 
 #[cfg(target_arch = "wasm32")]
 mod probe {
@@ -1618,6 +1629,785 @@ mod probe {
             drop(held);
             Ok(steps.join("; "))
         })
+    }
+}
+
+/// The passphrase half of the browser key prototype of LOC-059 (ADR-0005, decision 4): test code
+/// only. Each function answers `json: ` and an object whose members say what the browser did,
+/// step by step; the test judges them. A step that fails names itself in `failed` with the name
+/// of what was thrown, and the members found before it stay in the answer. A cycle runs in two
+/// documents: the first half keeps what it made in IndexedDB, the test loads the app's page again
+/// (a new document), and the second half, in yet another document, restores and checks it.
+///
+/// The derived key's bytes and the service account key's text are the two inputs that pass
+/// through code (LOC-014): each is overwritten, in Rust and in the array handed to WebCrypto, as
+/// soon as WebCrypto has it, and the answer says whether every byte was. No derived byte is ever
+/// part of an answer.
+#[cfg(target_arch = "wasm32")]
+mod passphrase {
+    use firecraft_model::Error;
+    use firecraft_platform_web::IndexedDbStore;
+    use firecraft_platform_web::indexeddb::{KEYS, RECORDS};
+    use firecraft_ports::{KeyRange, KvStore, Table, WriteBatch};
+    use firecraft_testkit::passphrase::{self as kit, Cost};
+    use js_sys::futures::{JsFuture, future_to_promise};
+    use js_sys::{Array, Object, Promise, Reflect, Uint8Array};
+    use wasm_bindgen::prelude::wasm_bindgen;
+    use wasm_bindgen::{JsCast, JsValue};
+
+    /// What the family and index keys seal and sign before they are kept, to be opened and
+    /// verified after the reload.
+    const TEXT: &[u8] = b"firecraft prototype";
+
+    /// The members of one answer, in the order they were found.
+    struct Answer(Object);
+
+    impl Answer {
+        fn new() -> Self {
+            Self(Object::new())
+        }
+
+        fn set(&self, field: &str, value: impl Into<JsValue>) {
+            let _ = Reflect::set(&self.0, &JsValue::from_str(field), &value.into());
+        }
+
+        fn json(&self) -> String {
+            js_sys::JSON::stringify(&self.0)
+                .ok()
+                .and_then(|text| text.as_string())
+                .unwrap_or_else(|| String::from("{\"failed\":\"the answer is not JSON\"}"))
+        }
+    }
+
+    /// The promise of the line of `work`: `json: ` and its answer. A step that failed has named
+    /// itself in `failed`.
+    fn answer(work: impl Future<Output = Answer> + 'static) -> Promise {
+        future_to_promise(
+            async move { Ok(JsValue::from_str(&format!("json: {}", work.await.json()))) },
+        )
+    }
+
+    /// Runs `steps` and, when one fails, records which and why in `failed`.
+    async fn record_failure(answer: &Answer, steps: impl Future<Output = Result<(), String>>) {
+        if let Err(step) = steps.await {
+            answer.set("failed", step);
+        }
+    }
+
+    /// The name of what `value` threw, or a description of it.
+    fn name_of(value: &JsValue) -> String {
+        Reflect::get(value, &JsValue::from_str("name"))
+            .ok()
+            .and_then(|name| name.as_string())
+            .or_else(|| value.as_string())
+            .unwrap_or_else(|| String::from("a value without a name"))
+    }
+
+    /// The error as the port carries it: its category and code, never a message (SEC-040).
+    fn describe(error: &Error) -> String {
+        format!("{:?} {}", error.category(), error.code().as_str())
+    }
+
+    /// Names a failed step: `step: what was thrown`.
+    fn at(step: &'static str) -> impl Fn(String) -> String {
+        move |thrown| format!("{step}: {thrown}")
+    }
+
+    fn call(target: &JsValue, method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
+        let function: js_sys::Function = Reflect::get(target, &JsValue::from_str(method))
+            .map_err(|thrown| name_of(&thrown))?
+            .dyn_into()
+            .map_err(|_| format!("{method} is not a function"))?;
+        let list = Array::new();
+        for argument in arguments {
+            list.push(argument);
+        }
+        function
+            .apply(target, &list)
+            .map_err(|thrown| name_of(&thrown))
+    }
+
+    async fn settled(promise: JsValue) -> Result<JsValue, String> {
+        let promise: Promise = promise
+            .dyn_into()
+            .map_err(|_| String::from("not a promise"))?;
+        JsFuture::from(promise)
+            .await
+            .map_err(|thrown| name_of(&thrown))
+    }
+
+    fn window() -> Result<web_sys::Window, String> {
+        web_sys::window().ok_or_else(|| String::from("no window"))
+    }
+
+    /// Calls `method` of `crypto.subtle` and waits for its promise.
+    async fn subtle(method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
+        let subtle: JsValue = window()?
+            .crypto()
+            .map_err(|thrown| name_of(&thrown))?
+            .subtle()
+            .into();
+        settled(call(&subtle, method, arguments)?).await
+    }
+
+    /// `accepted` when the call succeeds, otherwise the name of what it threw.
+    async fn outcome(method: &str, arguments: &[JsValue]) -> String {
+        match subtle(method, arguments).await {
+            Ok(_) => String::from("accepted"),
+            Err(name) => name,
+        }
+    }
+
+    fn random(len: usize) -> Result<Vec<u8>, String> {
+        let mut bytes = vec![0_u8; len];
+        window()?
+            .crypto()
+            .map_err(|thrown| name_of(&thrown))?
+            .get_random_values_with_u8_array(&mut bytes)
+            .map_err(|thrown| name_of(&thrown))?;
+        Ok(bytes)
+    }
+
+    fn object(members: &[(&str, JsValue)]) -> JsValue {
+        let object = Object::new();
+        for (name, value) in members {
+            let _ = Reflect::set(&object, &JsValue::from_str(name), value);
+        }
+        object.into()
+    }
+
+    fn list(items: &[JsValue]) -> JsValue {
+        let array = Array::new();
+        for item in items {
+            array.push(item);
+        }
+        array.into()
+    }
+
+    fn strings(items: &[&str]) -> JsValue {
+        list(
+            &items
+                .iter()
+                .map(|item| JsValue::from_str(item))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn bytes(data: &[u8]) -> JsValue {
+        Uint8Array::from(data).into()
+    }
+
+    fn to_vec(buffer: &JsValue) -> Vec<u8> {
+        Uint8Array::new(buffer).to_vec()
+    }
+
+    fn length(len: usize) -> JsValue {
+        JsValue::from(u32::try_from(len).unwrap_or(u32::MAX))
+    }
+
+    fn member(value: &JsValue, name: &str) -> JsValue {
+        Reflect::get(value, &JsValue::from_str(name)).unwrap_or(JsValue::NULL)
+    }
+
+    /// AES-GCM with `iv` and the tag of the kept layout.
+    fn gcm(iv: &[u8]) -> JsValue {
+        object(&[
+            ("name", JsValue::from_str("AES-GCM")),
+            ("iv", bytes(iv)),
+            ("tagLength", JsValue::from(kit::TAG_BITS)),
+        ])
+    }
+
+    fn aes_256() -> JsValue {
+        object(&[
+            ("name", JsValue::from_str("AES-GCM")),
+            ("length", JsValue::from(256_u32)),
+        ])
+    }
+
+    fn hmac_256() -> JsValue {
+        object(&[
+            ("name", JsValue::from_str("HMAC")),
+            ("hash", JsValue::from_str("SHA-256")),
+            ("length", JsValue::from(256_u32)),
+        ])
+    }
+
+    fn rsa() -> JsValue {
+        object(&[
+            ("name", JsValue::from_str("RSASSA-PKCS1-v1_5")),
+            ("hash", JsValue::from_str("SHA-256")),
+        ])
+    }
+
+    /// A key's `extractable` and `usages`, as the browser reports them.
+    fn key_shape(key: &JsValue) -> JsValue {
+        object(&[
+            ("extractable", member(key, "extractable")),
+            ("usages", member(key, "usages")),
+        ])
+    }
+
+    /// The wrapping key, and whether every byte it was imported from was overwritten.
+    struct Wrapping {
+        key: JsValue,
+        cleared: bool,
+    }
+
+    /// Derives the wrapping key from `passphrase` and `salt` at `cost` with Argon2id, imports it
+    /// as AES-GCM for `usages` only, never extractable, and overwrites the derived bytes in Rust
+    /// and in the array handed to WebCrypto.
+    async fn wrapping_key(
+        passphrase: &[u8],
+        salt: &[u8],
+        cost: Cost,
+        usages: &[&str],
+    ) -> Result<Wrapping, String> {
+        let mut raw = kit::derive(passphrase, salt, cost).map_err(at("derive"))?;
+        let array = Uint8Array::from(raw.as_slice());
+        raw.fill(0);
+        let imported = subtle(
+            "importKey",
+            &[
+                JsValue::from_str("raw"),
+                array.clone().into(),
+                object(&[("name", JsValue::from_str("AES-GCM"))]),
+                JsValue::FALSE,
+                strings(usages),
+            ],
+        )
+        .await;
+        array.fill(0, 0, array.length());
+        let cleared = raw.iter().all(|byte| *byte == 0) && array.to_vec().iter().all(|b| *b == 0);
+        Ok(Wrapping {
+            key: imported.map_err(at("import the wrapping key"))?,
+            cleared,
+        })
+    }
+
+    /// Records the wrapping key's shape and whether its bytes were overwritten.
+    fn record_wrapping(answer: &Answer, wrapping: &Wrapping) {
+        answer.set("derived", true);
+        answer.set("raw_cleared", wrapping.cleared);
+        answer.set("wrapping_key", key_shape(&wrapping.key));
+    }
+
+    /// A fresh salt of the kept length.
+    fn salt() -> Result<[u8; kit::SALT_BYTES], String> {
+        <[u8; kit::SALT_BYTES]>::try_from(random(kit::SALT_BYTES)?)
+            .map_err(|_| String::from("the salt has another length"))
+    }
+
+    fn records() -> Table {
+        Table::new(RECORDS)
+    }
+
+    async fn fresh(name: &str) -> Result<IndexedDbStore, String> {
+        IndexedDbStore::delete_named(name)
+            .await
+            .map_err(|error| format!("delete {name}: {}", describe(&error)))?;
+        IndexedDbStore::open_named(name)
+            .await
+            .map_err(|error| format!("open {name}: {}", describe(&error)))
+    }
+
+    async fn reopen(name: &str) -> Result<IndexedDbStore, String> {
+        IndexedDbStore::open_named(name)
+            .await
+            .map_err(|error| format!("open {name}: {}", describe(&error)))
+    }
+
+    /// Everything the database holds, as `{ records: { key: length }, keys: { key: length } }`:
+    /// both object stores of the adapter, the one for records and the one for key objects.
+    async fn kept(kv: &IndexedDbStore) -> Result<JsValue, String> {
+        let all = Object::new();
+        for table in [RECORDS, KEYS] {
+            let entries = kv
+                .scan(Table::new(table), KeyRange::all(), 100)
+                .await
+                .map_err(|error| format!("list {table}: {}", describe(&error)))?;
+            let listing = Object::new();
+            for (key, value) in entries {
+                let _ = Reflect::set(
+                    &listing,
+                    &JsValue::from_str(&String::from_utf8_lossy(&key)),
+                    &length(value.len()),
+                );
+            }
+            let _ = Reflect::set(&all, &JsValue::from_str(table), &listing);
+        }
+        Ok(all.into())
+    }
+
+    async fn read(kv: &IndexedDbStore, key: &str) -> Result<Vec<u8>, String> {
+        kv.get(records(), key.as_bytes())
+            .await
+            .map_err(|error| format!("read {key}: {}", describe(&error)))?
+            .ok_or_else(|| format!("read {key}: not kept"))
+    }
+
+    /// The salt and cost kept beside the wrapped keys.
+    async fn read_cost(
+        kv: &IndexedDbStore,
+        answer: &Answer,
+    ) -> Result<([u8; kit::SALT_BYTES], Cost), String> {
+        let (salt, cost) = kit::read_kdf_record(&read(kv, "kdf").await?)
+            .map_err(|why| format!("read kdf: {why}"))?;
+        answer.set(
+            "cost",
+            list(&[
+                JsValue::from(cost.memory_kib),
+                JsValue::from(cost.passes),
+                JsValue::from(cost.lanes),
+            ]),
+        );
+        Ok((salt, cost))
+    }
+
+    async fn remove(name: &str, answer: &Answer) {
+        answer.set(
+            "removed",
+            match IndexedDbStore::delete_named(name).await {
+                Ok(()) => String::from("deleted"),
+                Err(error) => describe(&error),
+            },
+        );
+    }
+
+    fn now() -> Option<f64> {
+        let window: JsValue = web_sys::window()?.into();
+        let performance = Reflect::get(&window, &JsValue::from_str("performance")).ok()?;
+        call(&performance, "now", &[]).ok()?.as_f64()
+    }
+
+    /// Argon2id in WebAssembly, at the cost of SEC-078: the vector of RFC 9106, then the
+    /// derivation the desktop computed, timed. The prefix is unused: nothing is kept.
+    #[wasm_bindgen]
+    pub fn argon2id_in_the_browser(_prefix: String) -> Promise {
+        answer(async move {
+            let answer = Answer::new();
+            answer.set(
+                "rfc_9106",
+                match kit::known_answer() {
+                    Ok(tag) => JsValue::from(tag == kit::RFC_9106_TAG),
+                    Err(why) => JsValue::from_str(&why),
+                },
+            );
+            let cost = Cost::SEC_078;
+            answer.set(
+                "cost",
+                list(&[
+                    JsValue::from(cost.memory_kib),
+                    JsValue::from(cost.passes),
+                    JsValue::from(cost.lanes),
+                ]),
+            );
+            let before = now();
+            let derived = kit::derive(kit::PASSPHRASE, &kit::SALT, cost);
+            let after = now();
+            match derived {
+                Ok(mut key) => {
+                    answer.set("memory", "allocated");
+                    answer.set("equals_desktop", key == kit::EXPECTED);
+                    key.fill(0);
+                }
+                Err(why) => {
+                    answer.set("memory", why.clone());
+                    answer.set("equals_desktop", format!("not derived: {why}"));
+                }
+            }
+            answer.set(
+                "milliseconds",
+                match (before, after) {
+                    (Some(before), Some(after)) => JsValue::from((after - before).round()),
+                    _ => JsValue::from_str("not measured"),
+                },
+            );
+            let module_bytes = member(&member(&wasm_bindgen::memory(), "buffer"), "byteLength");
+            answer.set(
+                "module_memory_mib",
+                module_bytes.as_f64().map_or(JsValue::NULL, |bytes| {
+                    JsValue::from((bytes / 1_048_576.0).round())
+                }),
+            );
+            answer
+        })
+    }
+
+    /// The first half of the passphrase cycle: derive the wrapping key, import it for wrapping
+    /// only, generate the family and index keys extractable only to wrap them, seal and sign
+    /// [`TEXT`] with them, wrap them, and keep the wrapped bytes, the salt, the cost and what
+    /// was sealed and signed, in one write made after every WebCrypto call (KC-089).
+    #[wasm_bindgen]
+    pub fn passphrase_seal(prefix: String) -> Promise {
+        answer(async move {
+            let answer = Answer::new();
+            record_failure(&answer, seal_keys(&format!("{prefix}-keys"), &answer)).await;
+            answer
+        })
+    }
+
+    async fn seal_keys(name: &str, answer: &Answer) -> Result<(), String> {
+        let salt = salt()?;
+        let wrapping = wrapping_key(kit::PASSPHRASE, &salt, Cost::SEC_078, &["wrapKey"]).await?;
+        record_wrapping(answer, &wrapping);
+        let family = subtle(
+            "generateKey",
+            &[aes_256(), JsValue::TRUE, strings(&["encrypt", "decrypt"])],
+        )
+        .await
+        .map_err(at("generate the family key"))?;
+        let index = subtle(
+            "generateKey",
+            &[hmac_256(), JsValue::TRUE, strings(&["sign", "verify"])],
+        )
+        .await
+        .map_err(at("generate the index key"))?;
+        let check_iv = random(kit::IV_BYTES)?;
+        let sealed = subtle("encrypt", &[gcm(&check_iv), family.clone(), bytes(TEXT)])
+            .await
+            .map_err(at("encrypt with the family key"))?;
+        let mac = subtle(
+            "sign",
+            &[JsValue::from_str("HMAC"), index.clone(), bytes(TEXT)],
+        )
+        .await
+        .map_err(at("sign with the index key"))?;
+        let family_iv = random(kit::IV_BYTES)?;
+        let index_iv = random(kit::IV_BYTES)?;
+        let wrapped_family = to_vec(
+            &subtle(
+                "wrapKey",
+                &[
+                    JsValue::from_str("raw"),
+                    family,
+                    wrapping.key.clone(),
+                    gcm(&family_iv),
+                ],
+            )
+            .await
+            .map_err(at("wrap the family key"))?,
+        );
+        let wrapped_index = to_vec(
+            &subtle(
+                "wrapKey",
+                &[
+                    JsValue::from_str("raw"),
+                    index,
+                    wrapping.key.clone(),
+                    gcm(&index_iv),
+                ],
+            )
+            .await
+            .map_err(at("wrap the index key"))?,
+        );
+        answer.set(
+            "wrapped_bytes",
+            list(&[length(wrapped_family.len()), length(wrapped_index.len())]),
+        );
+        let family_record = kit::seal_record(&family_iv, &wrapped_family)
+            .map_err(|why| format!("lay out the family key: {why}"))?;
+        let index_record = kit::seal_record(&index_iv, &wrapped_index)
+            .map_err(|why| format!("lay out the index key: {why}"))?;
+        // Every value is made; only now is the database written, in one batch.
+        let kv = fresh(name).await?;
+        let batch = WriteBatch::new()
+            .put(
+                records(),
+                b"kdf".to_vec(),
+                kit::kdf_record(&salt, Cost::SEC_078),
+            )
+            .put(records(), b"family".to_vec(), family_record)
+            .put(records(), b"index".to_vec(), index_record)
+            .put(records(), b"check/iv".to_vec(), check_iv)
+            .put(records(), b"check/sealed".to_vec(), to_vec(&sealed))
+            .put(records(), b"check/mac".to_vec(), to_vec(&mac));
+        kv.write(batch)
+            .await
+            .map_err(|error| format!("store: {}", describe(&error)))?;
+        answer.set("stored", "committed");
+        answer.set("kept", kept(&kv).await?);
+        Ok(())
+    }
+
+    /// The second half of the passphrase cycle, in a new document: read what was kept, try a
+    /// wrong passphrase, derive again from the passphrase and the kept salt and cost, unwrap
+    /// the family and index keys as keys script cannot read, and check that they open and
+    /// verify what was made before, and refuse export. Then the database is deleted.
+    #[wasm_bindgen]
+    pub fn passphrase_open(prefix: String) -> Promise {
+        answer(async move {
+            let answer = Answer::new();
+            let name = format!("{prefix}-keys");
+            record_failure(&answer, open_keys(&name, &answer)).await;
+            remove(&name, &answer).await;
+            answer
+        })
+    }
+
+    async fn open_keys(name: &str, answer: &Answer) -> Result<(), String> {
+        let kv = reopen(name).await?;
+        answer.set("kept", kept(&kv).await?);
+        let (salt, cost) = read_cost(&kv, answer).await?;
+        let family_record = read(&kv, "family").await?;
+        let index_record = read(&kv, "index").await?;
+        let check_iv = read(&kv, "check/iv").await?;
+        let sealed = read(&kv, "check/sealed").await?;
+        let mac = read(&kv, "check/mac").await?;
+        drop(kv);
+        let (family_iv, wrapped_family) =
+            kit::open_record(&family_record).map_err(|why| format!("read family: {why}"))?;
+        let (index_iv, wrapped_index) =
+            kit::open_record(&index_record).map_err(|why| format!("read index: {why}"))?;
+        let wrong = wrapping_key(kit::WRONG_PASSPHRASE, &salt, cost, &["unwrapKey"]).await?;
+        answer.set(
+            "wrong_passphrase",
+            outcome(
+                "unwrapKey",
+                &[
+                    JsValue::from_str("raw"),
+                    bytes(wrapped_family),
+                    wrong.key,
+                    gcm(family_iv),
+                    aes_256(),
+                    JsValue::FALSE,
+                    strings(&["encrypt", "decrypt"]),
+                ],
+            )
+            .await,
+        );
+        let wrapping = wrapping_key(kit::PASSPHRASE, &salt, cost, &["unwrapKey"]).await?;
+        record_wrapping(answer, &wrapping);
+        let family = subtle(
+            "unwrapKey",
+            &[
+                JsValue::from_str("raw"),
+                bytes(wrapped_family),
+                wrapping.key.clone(),
+                gcm(family_iv),
+                aes_256(),
+                JsValue::FALSE,
+                strings(&["encrypt", "decrypt"]),
+            ],
+        )
+        .await
+        .map_err(at("unwrap the family key"))?;
+        let index = subtle(
+            "unwrapKey",
+            &[
+                JsValue::from_str("raw"),
+                bytes(wrapped_index),
+                wrapping.key,
+                gcm(index_iv),
+                hmac_256(),
+                JsValue::FALSE,
+                strings(&["sign", "verify"]),
+            ],
+        )
+        .await
+        .map_err(at("unwrap the index key"))?;
+        answer.set(
+            "extractable",
+            list(&[
+                member(&family, "extractable"),
+                member(&index, "extractable"),
+            ]),
+        );
+        answer.set(
+            "decrypts",
+            match subtle("decrypt", &[gcm(&check_iv), family.clone(), bytes(&sealed)]).await {
+                Ok(plain) => JsValue::from(to_vec(&plain) == TEXT),
+                Err(name) => JsValue::from_str(&name),
+            },
+        );
+        answer.set(
+            "verifies",
+            match subtle(
+                "verify",
+                &[
+                    JsValue::from_str("HMAC"),
+                    index.clone(),
+                    bytes(&mac),
+                    bytes(TEXT),
+                ],
+            )
+            .await
+            {
+                Ok(verified) => verified,
+                Err(name) => JsValue::from_str(&name),
+            },
+        );
+        answer.set(
+            "export",
+            list(&[
+                JsValue::from_str(&outcome("exportKey", &[JsValue::from_str("raw"), family]).await),
+                JsValue::from_str(&outcome("exportKey", &[JsValue::from_str("jwk"), index]).await),
+            ]),
+        );
+        Ok(())
+    }
+
+    /// The first half of the service account cycle: the key file's PKCS #8 bytes, fetched from
+    /// the test's server as a file chosen by the user would be read, encrypted as they are under
+    /// the wrapping key (KC-091), overwritten, and kept with the salt and cost.
+    #[wasm_bindgen]
+    pub fn account_seal(prefix: String) -> Promise {
+        answer(async move {
+            let answer = Answer::new();
+            record_failure(&answer, seal_account(&format!("{prefix}-account"), &answer)).await;
+            answer
+        })
+    }
+
+    async fn seal_account(name: &str, answer: &Answer) -> Result<(), String> {
+        let response: web_sys::Response = settled(
+            window()?
+                .fetch_with_str(&format!("/{}", kit::ACCOUNT_KEY_FILE))
+                .into(),
+        )
+        .await
+        .map_err(at("fetch the key file"))?
+        .dyn_into()
+        .map_err(|_| String::from("fetch the key file: not a response"))?;
+        if !response.ok() {
+            return Err(format!("fetch the key file: status {}", response.status()));
+        }
+        let buffer = settled(
+            response
+                .array_buffer()
+                .map_err(|thrown| format!("read the key file: {}", name_of(&thrown)))?
+                .into(),
+        )
+        .await
+        .map_err(at("read the key file"))?;
+        let text = Uint8Array::new(&buffer);
+        let plain_len = usize::try_from(text.length()).unwrap_or(usize::MAX);
+        answer.set("fetched_bytes", text.length());
+        let salt = salt()?;
+        let wrapping = wrapping_key(kit::PASSPHRASE, &salt, Cost::SEC_078, &["encrypt"]).await?;
+        record_wrapping(answer, &wrapping);
+        let iv = random(kit::IV_BYTES)?;
+        let sealed = subtle("encrypt", &[gcm(&iv), wrapping.key, text.clone().into()]).await;
+        text.fill(0, 0, text.length());
+        answer.set(
+            "key_text_cleared",
+            text.to_vec().iter().all(|byte| *byte == 0),
+        );
+        let sealed = to_vec(&sealed.map_err(at("encrypt the key file's bytes"))?);
+        answer.set(
+            "sealed_as_format",
+            kit::sealed_len(plain_len) == Some(sealed.len()),
+        );
+        let record = kit::seal_record(&iv, &sealed)
+            .map_err(|why| format!("lay out the service account key: {why}"))?;
+        let kv = fresh(name).await?;
+        let batch = WriteBatch::new()
+            .put(
+                records(),
+                b"kdf".to_vec(),
+                kit::kdf_record(&salt, Cost::SEC_078),
+            )
+            .put(records(), b"account".to_vec(), record);
+        kv.write(batch)
+            .await
+            .map_err(|error| format!("store: {}", describe(&error)))?;
+        answer.set("stored", "committed");
+        Ok(())
+    }
+
+    /// The second half of the service account cycle, in a new document: a wrong passphrase, then
+    /// the key restored with `unwrapKey` as a key for signing only, its refusals, and the JWT it
+    /// signs, which the test verifies outside the browser. Then the database is deleted.
+    #[wasm_bindgen]
+    pub fn account_open(prefix: String) -> Promise {
+        answer(async move {
+            let answer = Answer::new();
+            let name = format!("{prefix}-account");
+            record_failure(&answer, open_account(&name, &answer)).await;
+            remove(&name, &answer).await;
+            answer
+        })
+    }
+
+    async fn open_account(name: &str, answer: &Answer) -> Result<(), String> {
+        let kv = reopen(name).await?;
+        answer.set("kept", kept(&kv).await?);
+        let (salt, cost) = read_cost(&kv, answer).await?;
+        let record = read(&kv, "account").await?;
+        drop(kv);
+        let (iv, sealed) =
+            kit::open_record(&record).map_err(|why| format!("read account: {why}"))?;
+        let unwrap = |key: JsValue| {
+            [
+                JsValue::from_str("pkcs8"),
+                bytes(sealed),
+                key,
+                gcm(iv),
+                rsa(),
+                JsValue::FALSE,
+                strings(&["sign"]),
+            ]
+        };
+        let wrong = wrapping_key(kit::WRONG_PASSPHRASE, &salt, cost, &["unwrapKey"]).await?;
+        answer.set(
+            "wrong_passphrase",
+            outcome("unwrapKey", &unwrap(wrong.key)).await,
+        );
+        let wrapping = wrapping_key(kit::PASSPHRASE, &salt, cost, &["unwrapKey"]).await?;
+        record_wrapping(answer, &wrapping);
+        let signer = subtle("unwrapKey", &unwrap(wrapping.key))
+            .await
+            .map_err(at("unwrap the service account key"))?;
+        answer.set("extractable", member(&signer, "extractable"));
+        answer.set("usages", member(&signer, "usages"));
+        let input = kit::signing_input();
+        answer.set(
+            "jwt",
+            match subtle(
+                "sign",
+                &[
+                    JsValue::from_str("RSASSA-PKCS1-v1_5"),
+                    signer.clone(),
+                    bytes(input.as_bytes()),
+                ],
+            )
+            .await
+            {
+                Ok(signature) => kit::jwt(&input, &to_vec(&signature)),
+                Err(name) => format!("not signed: {name}"),
+            },
+        );
+        answer.set(
+            "export",
+            list(&[
+                JsValue::from_str(
+                    &outcome("exportKey", &[JsValue::from_str("pkcs8"), signer.clone()]).await,
+                ),
+                JsValue::from_str(
+                    &outcome("exportKey", &[JsValue::from_str("jwk"), signer.clone()]).await,
+                ),
+            ]),
+        );
+        let other = subtle(
+            "generateKey",
+            &[aes_256(), JsValue::FALSE, strings(&["wrapKey"])],
+        )
+        .await
+        .map_err(at("generate a key to wrap with"))?;
+        answer.set(
+            "wrap",
+            outcome(
+                "wrapKey",
+                &[
+                    JsValue::from_str("pkcs8"),
+                    signer,
+                    other,
+                    gcm(&[0_u8; kit::IV_BYTES]),
+                ],
+            )
+            .await,
+        );
+        Ok(())
     }
 }
 

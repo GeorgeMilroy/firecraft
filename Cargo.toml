@@ -136,6 +136,13 @@ web-sys = { version = "0.3.107", default-features = false }
 
 # Test-only: a certificate generated while a test runs, for the TLS refusal test of SEC-021.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
+# Test-only: Argon2id (RFC 9106) for the passphrase half of the browser key prototype of LOC-059,
+# which no browser offers in WebCrypto (KC-091), run by the browser probe compiled to WebAssembly
+# and by the test kit's own unit tests on the desktop. Pure Rust, MIT OR Apache-2.0. Default
+# features off: `getrandom` and `password-hash` (the PHC string format and its salt generator)
+# are not needed to derive a key from a passphrase and a salt; `alloc` gives the memory of the
+# derivation from the heap, and reports an allocation that fails rather than aborting.
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 # Test-only: the `http` crate's URI parser, which `reqwest` uses below the `url` crate, so that a
 # test can show both parsers agree on the host of every URL the egress policy accepts.
 http = { version = "1.6.0", default-features = false, features = ["std"] }

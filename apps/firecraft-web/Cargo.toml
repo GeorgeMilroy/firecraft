@@ -29,11 +29,13 @@ workspace = true
 # `crates/testkit/tests/web` load beside the app's build, to run the store's adapters, the
 # conformance suite of ADR-0006 and the store crate in a real browser. It is not part of the app,
 # whose release build has no dev-dependency (ARC-091). A test that needs an adapter belongs in an
-# app, which may depend on its platform's adapter (`cargo xtask layers`).
+# app, which may depend on its platform's adapter (`cargo xtask layers`). The test kit's
+# `passphrase` feature gives the probe Argon2id for the passphrase half of the prototype of
+# LOC-059.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 firecraft-store.workspace = true
-firecraft-testkit = { workspace = true, features = ["kv", "clock"] }
+firecraft-testkit = { workspace = true, features = ["kv", "clock", "passphrase"] }
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = ["Crypto", "File", "HtmlAnchorElement", "IdbFactory", "IdbOpenDbRequest", "Response", "SubtleCrypto", "Url", "Window"] }

@@ -33,6 +33,14 @@ pub mod property;
 #[cfg(feature = "standins")]
 pub mod standins;
 
+/// The RS256 check of the token endpoint's stand-in and of the browser key prototype.
+#[cfg(any(feature = "standins", feature = "web"))]
+pub mod rs256;
+
+/// The passphrase half of the browser key prototype of LOC-059, behind the `passphrase` feature.
+#[cfg(feature = "passphrase")]
+pub mod passphrase;
+
 /// The conformance suite of the `KvStore` port, behind the `kv` feature.
 #[cfg(feature = "kv")]
 pub mod kv;

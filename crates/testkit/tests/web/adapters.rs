@@ -26,7 +26,7 @@ const PROBE_VARIABLE: &str = "FIRECRAFT_WEB_PROBE";
 const LINE_MARK: &str = "data-fc-probe-line";
 /// How long one function of the probe may take: the conformance suite opens a database for each
 /// of its checks and writes 8 MiB in one batch.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(150);
+pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// The probe's page: it imports the probe, runs the function named by `run` in the address with
 /// the prefix `prefix`, and writes its line (or why it could not) into the root element.
@@ -47,7 +47,7 @@ try {\n\
 </script>\n</body>\n</html>\n";
 
 /// The probe's files and page, as extra files of the server.
-fn probe_files() -> Result<Vec<(String, Vec<u8>)>, String> {
+pub(super) fn probe_files() -> Result<Vec<(String, Vec<u8>)>, String> {
     let dir = std::env::var_os(PROBE_VARIABLE).ok_or_else(|| {
         format!("{PROBE_VARIABLE} is not set: run the browser tests with `cargo xtask wasm smoke`")
     })?;
@@ -73,7 +73,7 @@ fn session() -> Result<Session, String> {
 }
 
 /// The line the probe's page wrote, once it wrote one.
-fn wait_for_line(browser: &Browser, timeout: Duration) -> Result<String, String> {
+pub(super) fn wait_for_line(browser: &Browser, timeout: Duration) -> Result<String, String> {
     let started = Instant::now();
     loop {
         let value = browser.execute(&format!(

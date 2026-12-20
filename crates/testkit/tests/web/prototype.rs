@@ -4,25 +4,30 @@
 //! it. The script runs in the app's page through WebDriver, at the app's origin; the databases it
 //! makes are named `fc-prototype-*` and deleted again.
 //!
+//! The mode with a passphrase, with Argon2id compiled to WebAssembly and the wrapped keys kept in
+//! IndexedDB across a reload, is in `passphrase.rs`, through the browser probe. Here, in the KC-091
+//! test, a random 32-byte value still stands for the derived key, and the test records whether
+//! the browser offers an `Argon2id` algorithm of its own (no engine does).
+//!
 //! What it leaves unproven, by design:
 //!
-//! - Argon2id (ADR-0005, decision 4) is not part of WebCrypto (KC-091). The design needs a
-//!   wrapping key derived from the passphrase by code the app carries; here a random 32-byte value
-//!   stands for that output, and only what WebCrypto does with it is tried. The test records
-//!   whether the browser offers an `Argon2id` algorithm at all, and measures nothing that would
-//!   need a dependency.
 //! - That a key survives a reload in a private window, and a crash of the tab's process, is not
 //!   tried: WebDriver offers neither.
 
 use firecraft_testkit::covers;
-use firecraft_testkit::web::{Kind, observe};
+use firecraft_testkit::web::{Kind, NOT_STARTED, START_TIMEOUT, STARTED, observe};
 use serde_json::Value;
 
 use super::{Session, open};
 
 /// Records `line` for the notice, its verdict first, and fails with it when there are
 /// `problems`, after recording, so that a failing run leaves its line too.
-fn verdict(kind: Kind, claim: &str, answer: &Value, problems: &[String]) -> Result<(), String> {
+pub(super) fn verdict(
+    kind: Kind,
+    claim: &str,
+    answer: &Value,
+    problems: &[String],
+) -> Result<(), String> {
     let verdict = if problems.is_empty() { "pass" } else { "fail" };
     let mut line = format!("{verdict} {kind:?} LOC-059 {claim}: {answer}");
     if !problems.is_empty() {
@@ -37,7 +42,7 @@ fn verdict(kind: Kind, claim: &str, answer: &Value, problems: &[String]) -> Resu
 }
 
 /// Adds a problem unless `answer[field]` is `wanted`.
-fn want(problems: &mut Vec<String>, answer: &Value, field: &str, wanted: &Value) {
+pub(super) fn want(problems: &mut Vec<String>, answer: &Value, field: &str, wanted: &Value) {
     let found = answer.get(field).unwrap_or(&Value::Null);
     if found != wanted {
         problems.push(format!("{field} is {found}, not {wanted}"));
@@ -87,6 +92,96 @@ const readKeys = async database => { const t = database.transaction('keys'); \
   const s = t.objectStore('keys'); const a = s.get('family/prototype/g1'); \
   const h = s.get('index'); const e = s.get('expected'); await ended(t); \
   return { aes: a.result, hmac: h.result, expected: e.result }; };";
+
+/// The mark set on the page before a reload, which a new document does not have.
+const MARK: &str = "fcPrototypeMark";
+
+/// Loads the app's page again, as a reload does (finding 4 of LOC-059's record of 2026-12-20):
+/// a mark is set on the page, the page is navigated to the app's address, and the test waits
+/// for the app to have started before anything runs in the new document. The answer says
+/// whether the mark was set, whether it is gone (the document was replaced, not kept), whether
+/// the new document's time origin is later, and whether the app started.
+pub(super) fn reload(session: &mut Session) -> Value {
+    let before = session.browser.execute(&format!(
+        "window.{MARK} = 'set before the reload'; return performance.timeOrigin;"
+    ));
+    let url = session.server.url();
+    let marks = session
+        .browser
+        .goto(&url)
+        .and_then(|()| session.browser.wait_for_outcome(START_TIMEOUT));
+    let after = session.browser.execute(&format!(
+        "return [typeof window.{MARK}, performance.timeOrigin];"
+    ));
+    let app_started = match &marks {
+        Ok(marks) => Value::Bool(
+            marks.iter().any(|mark| mark == STARTED)
+                && !marks
+                    .iter()
+                    .any(|mark| NOT_STARTED.contains(&mark.as_str())),
+        ),
+        Err(problem) => Value::String(format!("not loaded: {problem}")),
+    };
+    let (mark_before, origin_before) = match &before {
+        Ok(origin) => (Value::from("set"), origin.as_f64()),
+        Err(problem) => (Value::String(format!("not set: {problem}")), None),
+    };
+    let (mark_after, time_origin) = match &after {
+        Ok(found) => (
+            Value::from(if found[0] == "undefined" {
+                "absent"
+            } else {
+                "present"
+            }),
+            match (origin_before, found[1].as_f64()) {
+                (Some(before), Some(after)) if after > before => Value::from("later"),
+                (Some(_), Some(_)) => Value::from("not later"),
+                _ => Value::from("not read"),
+            },
+        ),
+        Err(problem) => (
+            Value::String(format!("not read: {problem}")),
+            Value::from("not read"),
+        ),
+    };
+    serde_json::json!({
+        "mark_before": mark_before,
+        "mark_after": mark_after,
+        "time_origin": time_origin,
+        "app_started": app_started,
+    })
+}
+
+/// What a reload must show: the mark set before and gone after, and the app started again. The
+/// time origin is recorded only: a later one is what a new document has, but the specification
+/// lets an engine coarsen the clock, so its answer is not what the claim rests on.
+pub(super) fn reload_problems(reload: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    want(&mut problems, reload, "mark_before", &Value::from("set"));
+    want(&mut problems, reload, "mark_after", &Value::from("absent"));
+    want(&mut problems, reload, "app_started", &Value::Bool(true));
+    problems
+        .into_iter()
+        .map(|problem| format!("the reload: {problem}"))
+        .collect()
+}
+
+/// Checks outside the browser the RS256 JWT `token` that a browser signed, against
+/// `public_key` (PKCS #1 DER) from the same outside source as the private key, with the token
+/// endpoint stand-in's verifier (finding 6 of LOC-059's record of 2026-12-20). Answers
+/// `{ signature_bytes, verifies }`, or why the token could not be read.
+pub(super) fn verified_outside(token: Option<&Value>, public_key: &[u8]) -> Value {
+    let Some(token) = token.and_then(Value::as_str) else {
+        return Value::from("no JWT came out of the browser");
+    };
+    match firecraft_testkit::passphrase::split_jwt(token) {
+        Ok((input, signature)) => serde_json::json!({
+            "signature_bytes": signature.len(),
+            "verifies": firecraft_testkit::rs256::verify(public_key, input.as_bytes(), &signature),
+        }),
+        Err(why) => Value::String(format!("{why}: {token}")),
+    }
+}
 
 fn key_problems(answer: &Value) -> Vec<String> {
     let mut problems = Vec::new();
@@ -148,12 +243,10 @@ fn a_key_kept_in_indexeddb_works_in_another_connection_and_after_a_reload_and_ne
         "stored",
         &Value::String(String::from("committed")),
     );
-    // The page is loaded again: a new document, the same origin and profile.
-    let url = session.server.url();
-    session
-        .browser
-        .goto(&url)
-        .unwrap_or_else(|problem| panic!("{problem}"));
+    // The page is loaded again: a new document, the same origin and profile, and the app started
+    // in it before the keys are read.
+    let reload = reload(&mut session);
+    problems.extend(reload_problems(&reload));
     let reloaded = run(
         &session,
         &format!(
@@ -172,7 +265,11 @@ fn a_key_kept_in_indexeddb_works_in_another_connection_and_after_a_reload_and_ne
     verdict(
         kind,
         "KC-084 non-extractable AES-GCM and HMAC keys in IndexedDB",
-        &serde_json::json!({ "second connection": first, "after reload": reloaded }),
+        &serde_json::json!({
+            "second connection": first,
+            "reload": reload,
+            "after reload": reloaded,
+        }),
         &problems,
     )
     .unwrap_or_else(|problem| panic!("{problem}"));
@@ -361,6 +458,8 @@ fn a_service_account_key_imports_for_signing_only_and_signs_a_jwt_that_verifies(
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
     let pkcs8 = base64::engine::general_purpose::STANDARD.encode(key.serialize_der());
     let spki = base64::engine::general_purpose::STANDARD.encode(key.subject_public_key_info());
+    // The public half in the form the verifier outside the browser takes (PKCS #1).
+    let public_key = key.public_key_raw().to_vec();
     let mut session = open().unwrap_or_else(|problem| panic!("{problem}"));
     session
         .check_started()
@@ -381,7 +480,8 @@ fn a_service_account_key_imports_for_signing_only_and_signs_a_jwt_that_verifies(
                const input = new TextEncoder().encode(header + '.' + claims);\
                const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', signer, input);\
                return {{ bytes: signature.byteLength, verifies: await crypto.subtle.verify(\
-                 'RSASSA-PKCS1-v1_5', verifier, signature, input) }}; }};\
+                 'RSASSA-PKCS1-v1_5', verifier, signature, input), \
+                 token: header + '.' + claims + '.' + url(signature) }}; }};\
              const outside = bytes('{pkcs8}');\
              const signer = await crypto.subtle.importKey('pkcs8', outside, rsa, false, ['sign']);\
              const verifier = await crypto.subtle.importKey('spki', bytes('{spki}'), rsa, true, \
@@ -406,7 +506,24 @@ fn a_service_account_key_imports_for_signing_only_and_signs_a_jwt_that_verifies(
         ),
     )
     .unwrap_or_else(|problem| panic!("{problem}"));
+    // The token signed with the key from outside is verified here too, outside the browser; the
+    // tokens themselves are not part of the line. The browser's own key is verified only by the
+    // browser: its public half never leaves it in the form the verifier here reads.
+    let mut answer = answer;
+    let outside = verified_outside(answer["jwt_outside_key"].get("token"), &public_key);
+    for signed in ["jwt_outside_key", "jwt_browser_key"] {
+        if let Some(fields) = answer[signed].as_object_mut() {
+            fields.remove("token");
+        }
+    }
+    answer["jwt_verified_outside"] = outside;
     let mut problems = Vec::new();
+    want(
+        &mut problems,
+        &answer,
+        "jwt_verified_outside",
+        &serde_json::json!({ "signature_bytes": 256, "verifies": true }),
+    );
     want(&mut problems, &answer, "extractable", &Value::Bool(false));
     want(
         &mut problems,

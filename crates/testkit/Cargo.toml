@@ -35,7 +35,19 @@ web = [
   "dep:base64",
   "dep:serde_json",
   "dep:firecraft-ui",
+  "dep:rustls",
+  "passphrase",
 ]
+# `rustls` in `web`: the prototype of LOC-059 verifies outside the browser the JWT a browser
+# signed, with the same RS256 check the token endpoint's stand-in uses (`src/rs256.rs`);
+# `passphrase` gives its tests the layout and the JWT the browser probe uses.
+
+# The passphrase half of the browser key prototype of LOC-059 (`src/passphrase.rs`): Argon2id
+# with the parameters of SEC-078, its fixed inputs and expected output, and the layout in which a
+# service account key is kept under the passphrase key. The browser probe of `firecraft-web`
+# turns it on, as a dev-dependency, and so do the kit's own unit tests; no release build reaches
+# it (ARC-091). `base64` writes the JWT the restored service account key signs.
+passphrase = ["dep:argon2", "dep:base64"]
 
 # The property tests of ARC-004 (see `src/property.rs`): `proptest`, re-exported with the
 # configuration that keeps every run deterministic, and generators of hostile input that more than
@@ -108,6 +120,7 @@ workspace = true
 [dev-dependencies]
 firecraft-auth.workspace = true
 firecraft-clients.workspace = true
+argon2 = { workspace = true, optional = true }
 firecraft-engine = { workspace = true, features = ["testkit"] }
 firecraft-store.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }

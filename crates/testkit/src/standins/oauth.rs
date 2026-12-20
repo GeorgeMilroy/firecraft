@@ -489,25 +489,7 @@ fn read_jwt(jwt: &str, state: &State) -> Option<(Value, Value, bool)> {
     let signature = decode(signature)?;
     let signature_ok = state.public_key.as_ref().is_none_or(|key| {
         let signed = format!("{header}.{claims}");
-        verify_rs256(key, signed.as_bytes(), &signature)
+        crate::rs256::verify(key, signed.as_bytes(), &signature)
     });
     Some((header_json, claims_json, signature_ok))
-}
-
-/// RS256 (RSASSA-PKCS1-v1_5 with SHA-256) with the crypto provider of the TLS stack the workspace
-/// already uses, so that the kit needs no RSA library of its own.
-fn verify_rs256(public_key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
-    provider
-        .signature_verification_algorithms
-        .all
-        .iter()
-        .find(|algorithm| {
-            algorithm.signature_alg_id() == rustls::pki_types::alg_id::RSA_PKCS1_SHA256
-        })
-        .is_some_and(|algorithm| {
-            algorithm
-                .verify_signature(public_key, message, signature)
-                .is_ok()
-        })
 }

@@ -18,6 +18,10 @@
 mod adapters;
 #[path = "web/prototype.rs"]
 mod prototype;
+// The passphrase half of the prototype of LOC-059, through the probe (`web/passphrase.rs`).
+#[path = "web/passphrase.rs"]
+mod passphrase;
+
 // The copy before a migration in the store's own database, the bounded takeover and the lost lock
 // (`web/copy.rs`), through the probe as `web/adapters.rs` runs it.
 #[path = "web/copy.rs"]

@@ -88,9 +88,29 @@ kv = ["dep:firecraft-model", "dep:firecraft-ports"]
 # tests turn it on (ARC-091).
 clock = ["dep:firecraft-model", "dep:firecraft-ports"]
 
+# The fuzz harnesses of SEC-061 and QA-045 (`src/fuzzing/`): one function per parser of outside
+# input, taking bytes, which calls the parser as the application does and checks what must hold
+# for any input. The `fuzz/` crate's targets call them under `cargo-fuzz` in the nightly
+# workflow, and `tests/fuzzing.rs` runs them over the seed corpus and generated input with the
+# ordinary tests. Only tests and the fuzz crate turn it on, so no release build contains it
+# (ARC-091). The parsers live in the layered crates the kit may depend on; the key-file harness
+# takes the `Signer` as an argument, so that its callers hand it the desktop adapter's.
+fuzzing = [
+  "dep:firecraft-model",
+  "dep:firecraft-ports",
+  "dep:firecraft-auth",
+  "dep:firecraft-clients",
+  "dep:firecraft-store",
+  "dep:firecraft-engine",
+]
+
 [dependencies]
 firecraft-model = { workspace = true, optional = true }
 firecraft-ports = { workspace = true, optional = true }
+firecraft-auth = { workspace = true, optional = true }
+firecraft-clients = { workspace = true, optional = true }
+firecraft-store = { workspace = true, optional = true }
+firecraft-engine = { workspace = true, optional = true }
 rustls = { workspace = true, optional = true }
 proptest = { workspace = true, optional = true }
 firecraft-ui = { workspace = true, optional = true }
@@ -100,6 +120,7 @@ image = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
+argon2 = { workspace = true, optional = true }
 
 # The job object exists on Windows only; macOS and Linux stop the CLI's processes with the
 # operating system's own tools.
@@ -120,7 +141,6 @@ workspace = true
 [dev-dependencies]
 firecraft-auth.workspace = true
 firecraft-clients.workspace = true
-argon2 = { workspace = true, optional = true }
 firecraft-engine = { workspace = true, features = ["testkit"] }
 firecraft-store.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }
@@ -183,6 +203,12 @@ required-features = ["standins"]
 [[test]]
 name = "signin"
 required-features = ["standins"]
+
+# The fuzz harnesses over their seed corpus (`fuzz/corpus/`) and over generated input (SEC-061,
+# QA-045), with the desktop signer behind the key-file harness, as the fuzz target has it.
+[[test]]
+name = "fuzzing"
+required-features = ["fuzzing", "property"]
 
 # The clients of `firecraft-clients` (the project listing and the probes of the connection test)
 # through the routed desktop adapter against the API stand-in: the contract tests of CON-002 and

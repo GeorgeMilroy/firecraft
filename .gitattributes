@@ -6,6 +6,10 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 
+# Fuzz seeds are kept byte for byte: a seed may be an HTTP request with its CR LF line ends,
+# or text that is deliberately not UTF-8.
+fuzz/corpus/** -text
+
 # Binary assets.
 *.png binary
 *.jpg binary

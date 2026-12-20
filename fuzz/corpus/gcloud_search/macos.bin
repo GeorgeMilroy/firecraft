@@ -1,0 +1,3 @@
+/usr/local/bin:/opt/homebrew/bin::relative:/usr/local/bin
+/Users/example
+/usr/local/bin/gcloud

@@ -1,0 +1,1 @@
+{"error":{"code":404,"message":"example","status":"NOT_FOUND","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"OTHER","domain":"googleapis.com","metadata":{}}]}}

@@ -1,0 +1,3 @@
+/usr/bin:/snap/bin:/home/example/../bin
+
+/usr/lib/google-cloud-sdk/bin/gcloud

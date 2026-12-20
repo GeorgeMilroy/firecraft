@@ -1,0 +1,2 @@
+hub-demo-project.json
+{"version":"14.0.0","origins":["http://127.0.0.1:4400","http://[::1]:4400/"],"pid":4321}

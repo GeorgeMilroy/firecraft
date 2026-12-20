@@ -1,0 +1,2 @@
+hub-demo-no-project.json
+{"origins":["http://0.0.0.0:4400","https://127.0.0.1:4400","http://user@127.0.0.1:1"],"pid":1}

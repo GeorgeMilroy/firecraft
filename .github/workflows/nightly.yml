@@ -60,8 +60,126 @@ jobs:
         shell: bash
         run: cargo deny --locked check advisories
 
-  # TO ADD (QA-045, M1): fuzzing. Run every fuzz target of the parsers of external input (SEC-061)
-  # for a fixed time; a crash or hang fails the run and is filed as a security issue.
+  fuzz:
+    # QA-045, SEC-061: every fuzz target of `fuzz/`, one per parser of outside input, run for 60
+    # seconds each (22 targets: 22 minutes of fuzzing, with the build well under the job's 45), on
+    # a nightly toolchain pinned by date and installed in this job only (ADR-0015). A crash or a
+    # hang fails the job, names the target and the reproducer in an annotation, and uploads the
+    # reproducers; it is then filed as a security issue. Each target starts from its committed
+    # seeds, which no run changes; what a run adds is kept only for that run.
+    #
+    # Three things are pinned: FUZZ_TOOLCHAIN below, the version and SHA-256 of cargo-fuzz in
+    # .github/actions/install-tools/action.yml, and fuzz/Cargo.lock.
+    name: fuzz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      # The nightly toolchain, by date. The first run of this job shows that the targets build
+      # with it; a date that does not build them is replaced, here and in xtask's table.
+      FUZZ_TOOLCHAIN: nightly-2026-12-15
+    steps:
+      - name: Refuse any branch but main
+        # Stops a mistake, not an attacker: a branch's own copy of this file could drop the step.
+        # Nothing here holds a secret or a write permission.
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::The nightly checks audit main; start them on main."
+          exit 1
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the nightly toolchain pinned for fuzzing
+        # And the toolchain of rust-toolchain.toml, which every cargo here not given a toolchain
+        # (install-tools' version lines) uses.
+        shell: bash
+        run: |
+          case "$FUZZ_TOOLCHAIN" in
+            nightly-[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]) ;;
+            *)
+              echo "::error title=fuzz toolchain not pinned::FUZZ_TOOLCHAIN in nightly.yml is $FUZZ_TOOLCHAIN, not a nightly toolchain by date (nightly-YYYY-MM-DD); record the date first."
+              exit 1 ;;
+          esac
+          rustup toolchain install
+          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cargo "+$FUZZ_TOOLCHAIN" --version
+
+      - name: Install cargo-fuzz and cargo-deny
+        uses: ./.github/actions/install-tools
+        with:
+          tools: fuzz deny
+
+      - name: Fetch the fuzz crate's dependencies as its lock file pins them
+        shell: bash
+        run: |
+          if [ ! -f fuzz/Cargo.lock ]; then
+            echo "::error title=fuzz lock file missing::fuzz/Cargo.lock is not committed; the first build writes it, and it is committed before any nightly run."
+            exit 1
+          fi
+          cargo "+$FUZZ_TOOLCHAIN" fetch --locked --manifest-path fuzz/Cargo.toml
+
+      - name: Check the fuzz crate's dependencies against deny.toml
+        # The same rules as the workspace's own dependencies. libfuzzer-sys is under NCSA too,
+        # which deny.toml admits for that one crate.
+        shell: bash
+        run: cargo "+$FUZZ_TOOLCHAIN" deny --manifest-path fuzz/Cargo.toml --locked --config deny.toml check advisories bans licenses sources
+
+      - name: Build every fuzz target
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          cargo "+$FUZZ_TOOLCHAIN" fuzz build --fuzz-dir fuzz
+          git diff --exit-code -- fuzz/Cargo.lock
+
+      - name: Run every fuzz target for 60 seconds
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          targets="$(cargo "+$FUZZ_TOOLCHAIN" fuzz list --fuzz-dir fuzz)"
+          if [ -z "$targets" ]; then
+            echo "::error title=no fuzz target::cargo fuzz list names no target in fuzz/."
+            exit 1
+          fi
+          failed=0
+          for target in $targets; do
+            # New inputs go to the first corpus directory, outside the checkout; the committed
+            # seeds are only read.
+            mkdir -p "$RUNNER_TEMP/corpus/$target"
+            if cargo "+$FUZZ_TOOLCHAIN" fuzz run --fuzz-dir fuzz "$target" \
+              "$RUNNER_TEMP/corpus/$target" "fuzz/corpus/$target" \
+              -- -max_total_time=60 -timeout=10; then
+              continue
+            fi
+            failed=1
+            found=0
+            for file in "fuzz/artifacts/$target"/*; do
+              [ -f "$file" ] || continue
+              found=1
+              echo "::error title=fuzz target $target failed::reproducer $file, in the artifact fuzz-reproducers"
+            done
+            if [ "$found" -eq 0 ]; then
+              echo "::error title=fuzz target $target failed::the run failed without writing a reproducer"
+            fi
+          done
+          git diff --exit-code -- fuzz/Cargo.lock fuzz/corpus
+          exit "$failed"
+
+      - name: Upload the reproducers
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-reproducers
+          path: fuzz/artifacts/
+          if-no-files-found: ignore
+          retention-days: 7
 
   # TO ADD (QA-053, M1): the cross-origin canary. Probe every allow-listed Google host, including
   # the token endpoint, with credential-free cross-origin preflight requests (KC-003, KC-014), and

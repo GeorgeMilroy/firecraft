@@ -189,6 +189,10 @@ All notable changes to FireCraft are recorded here. The format follows
   end and then gets its token, instead of failing with "try again later"; cancelling the request
   ends the wait. A Google sign-in's five-minute wait and a revocation's ten seconds are timed the
   same way.
+- Fuzz targets for every parser of outside input (22, in `fuzz/`), each with a seed corpus and
+  an ordinary test that runs the same checks on every commit; the nightly workflow runs each
+  target for 60 seconds on a pinned nightly toolchain and uploads the input of any crash or
+  hang.
 - Finding running emulators, the part below the interface: FireCraft asks the Emulator Hub at
   the port set in Settings, reads the locator files the Firebase CLI leaves in its temporary
   folder, and asks each service's default port when no hub answers. A host named in an answer
@@ -212,15 +216,15 @@ All notable changes to FireCraft are recorded here. The format follows
   again after a restart. Removing a connection or a credential runs only when `--confirm` repeats
   the connection's name, and a key goes with the last connection that uses it.
 
-### Security
-
-- Redirects never carry a request body or an unlisted header to another origin, and never cross
-  between a Google host and the local machine.
 ### Fixed
 
 - A parameter file or a settings file that is cut off just after a line break is refused with a
   column counted from 1, as every other position in a refusal is; it used to say column 0.
 
+### Security
+
+- Redirects never carry a request body or an unlisted header to another origin, and never cross
+  between a Google host and the local machine.
 - Independent security reviews of the network code and of the workflows, with their findings
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
 - The layering check follows the desktop networking libraries through other crates and refuses

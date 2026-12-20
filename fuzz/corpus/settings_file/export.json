@@ -1,0 +1,16 @@
+{
+  "firecraft": "settings",
+  "formatVersion": 1,
+  "settings": {
+    "appearance.theme": "dark",
+    "appearance.scale_percent": 125,
+    "behavior.find_emulators_at_start": true,
+    "future.setting": {
+      "kept": [
+        "as",
+        "it",
+        "was"
+      ]
+    }
+  }
+}

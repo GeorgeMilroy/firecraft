@@ -53,6 +53,11 @@ pub mod clock;
 #[cfg(feature = "signer")]
 pub mod signer;
 
+/// The fuzz harnesses of every parser of outside input (SEC-061, QA-045), behind the `fuzzing`
+/// feature.
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
+
 /// The words of the drive-letter contract test (KC-398), tested on every machine.
 pub mod drives;
 mod net;

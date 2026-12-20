@@ -321,11 +321,12 @@ pub const DOWNLOADS: &[Downloads] = &[
             "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/",
             "https://github.com/WebAssembly/binaryen/releases/download/",
             "https://github.com/jrsoftware/issrc/releases/download/",
+            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/",
         ],
         // Trunk, wasm-bindgen and Binaryen also equal the versions in
         // apps/firecraft-web/Trunk.toml, which `cargo xtask wasm` checks on the installed tools.
         // Inno Setup also equals the version packaging/windows/firecraft.iss accepts.
-        versions: &["0.9.154", "0.22.3", "0.22.2", "0.2.130", "6.7.1"],
+        versions: &["0.9.154", "0.22.3", "0.22.2", "0.2.130", "6.7.1", "0.13.2"],
         pinned: &[
             "/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-",
             "/releases/download/0.22.3/cargo-deny-0.22.3-",
@@ -333,6 +334,7 @@ pub const DOWNLOADS: &[Downloads] = &[
             "/releases/download/0.2.130/wasm-bindgen-0.2.130-",
             "/releases/download/version_131/binaryen-version_131-",
             "/releases/download/is-6_7_1/innosetup-6.7.1.exe",
+            "/releases/download/0.13.2/cargo-fuzz-0.13.2-",
         ],
     },
     Downloads {
@@ -422,6 +424,10 @@ pub const ACTION_CARGO_LINES: &[(&str, &str)] = &[
         ".github/actions/install-tools/action.yml",
         "deny) cargo deny --version ;;",
     ),
+    (
+        ".github/actions/install-tools/action.yml",
+        "fuzz) cargo fuzz --version ;;",
+    ),
 ];
 
 // Rule 13: what the files are, exactly. Each table lists what is there today; anything else is
@@ -470,6 +476,18 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
     (
         "nightly.yml",
         "advisories",
+        &[
+            "name",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+    (
+        "nightly.yml",
+        "fuzz",
         &[
             "name",
             "runs-on",
@@ -676,6 +694,21 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
             "cargo deny check advisories",
         ],
     ),
+    (
+        "nightly.yml",
+        "fuzz",
+        &[
+            "Refuse any branch but main",
+            "Check out",
+            "Install the nightly toolchain pinned for fuzzing",
+            "Install cargo-fuzz and cargo-deny",
+            "Fetch the fuzz crate's dependencies as its lock file pins them",
+            "Check the fuzz crate's dependencies against deny.toml",
+            "Build every fuzz target",
+            "Run every fuzz target for 60 seconds",
+            "Upload the reproducers",
+        ],
+    ),
     // package.yml: every check after what it checks, and before the digests and the upload.
     (
         "package.yml",
@@ -828,6 +861,14 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
         Condition::Step("Refuse any branch but main"),
         "github.ref != 'refs/heads/main'",
     ),
+    (
+        "nightly.yml",
+        "fuzz",
+        Condition::Step("Refuse any branch but main"),
+        "github.ref != 'refs/heads/main'",
+    ),
+    // The reproducers of a crash or a hang (QA-045); a run that passed has none.
+    ("nightly.yml", "fuzz", Condition::Upload, "failure()"),
     // The x86-64 Firebase CLI needs Rosetta 2 on Apple silicon only.
     (
         ".github/actions/install-emulators/action.yml",
@@ -865,6 +906,7 @@ pub const USES: &[(&str, &str, &[&str])] = &[
     ("main.yml", "actions/download-artifact", &["name", "path"]),
     ("nightly.yml", "actions/checkout", CHECKOUT_INPUTS),
     ("nightly.yml", "./.github/actions/install-tools", &["tools"]),
+    ("nightly.yml", "actions/upload-artifact", UPLOAD_INPUTS),
     ("package.yml", "actions/checkout", CHECKOUT_INPUTS),
     ("package.yml", "./.github/actions/install-tools", &["tools"]),
     ("package.yml", "actions/upload-artifact", UPLOAD_INPUTS),
@@ -900,7 +942,10 @@ pub const ENV: &[(&str, &[&str])] = &[
             "PACKAGE_MACOS_SHA256",
         ],
     ),
-    ("nightly.yml", &["CARGO_TERM_COLOR"]),
+    (
+        "nightly.yml",
+        &["CARGO_TERM_COLOR", "FUZZ_TOOLCHAIN", "CARGO_NET_OFFLINE"],
+    ),
     ("package.yml", &["CARGO_TERM_COLOR", "CARGO_INCREMENTAL"]),
     (
         "release.yml",
@@ -997,6 +1042,8 @@ const TEST_ENV: &[(&str, &str)] = &[
 ];
 const GH_TOKEN: &[(&str, &str)] = &[("GH_TOKEN", "${{ github.token }}")];
 const TOOLS_ENV: &[(&str, &str)] = &[("TOOLS", "${{ inputs.tools }}")];
+/// Cargo never reaches the network: what it builds is what the lock file fetched.
+const OFFLINE: &[(&str, &str)] = &[("CARGO_NET_OFFLINE", "true")];
 
 /// The upload of one packaging job.
 const fn package_upload(
@@ -1225,6 +1272,29 @@ pub const WITH: &[Values] = &[
         step: "Install cargo-deny",
         values: &[("tools", "deny")],
     },
+    Values {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Install cargo-fuzz and cargo-deny",
+        values: &[("tools", "fuzz deny")],
+    },
+    Values {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Upload the reproducers",
+        values: &[
+            ("name", "fuzz-reproducers"),
+            ("path", "fuzz/artifacts/"),
+            ("if-no-files-found", "ignore"),
+            ("retention-days", "7"),
+        ],
+    },
     // package.yml.
     Values {
         file: "package.yml",
@@ -1452,6 +1522,29 @@ pub const ENV_VALUES: &[Values] = &[
         step: "",
         values: &[("CARGO_TERM_COLOR", "always")],
     },
+    // FUZZ_TOOLCHAIN is the pinned nightly, `nightly-YYYY-MM-DD`; it changes here and in the
+    // workflow together.
+    Values {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "",
+        values: &[
+            ("CARGO_TERM_COLOR", "always"),
+            ("FUZZ_TOOLCHAIN", "nightly-2026-12-15"),
+        ],
+    },
+    Values {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Build every fuzz target",
+        values: OFFLINE,
+    },
+    Values {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Run every fuzz target for 60 seconds",
+        values: OFFLINE,
+    },
     // package.yml.
     Values {
         file: "package.yml",
@@ -1608,6 +1701,7 @@ pub const JOB_VALUES: &[JobValues] = &[
     },
     // nightly.yml.
     step_job("nightly.yml", "advisories", "ubuntu-24.04", "15"),
+    step_job("nightly.yml", "fuzz", "ubuntu-24.04", "45"),
     // checks.yml.
     step_job("checks.yml", "ci", "${{ matrix.os }}", "75"),
     step_job("checks.yml", "web", "ubuntu-24.04", "45"),
@@ -1921,6 +2015,66 @@ cargo --version",
         pin: Pin::Text(r"cargo deny --locked check advisories"),
     },
     Script {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Refuse any branch but main",
+        pin: Pin::Text(
+            r#"echo "::error::The nightly checks audit main; start them on main."
+exit 1"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Install the nightly toolchain pinned for fuzzing",
+        pin: Pin::Text(
+            r#"case "$FUZZ_TOOLCHAIN" in
+  nightly-[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]) ;;
+  *)
+    echo "::error title=fuzz toolchain not pinned::FUZZ_TOOLCHAIN in nightly.yml is $FUZZ_TOOLCHAIN, not a nightly toolchain by date (nightly-YYYY-MM-DD); record the date first."
+    exit 1 ;;
+esac
+rustup toolchain install
+rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+cargo "+$FUZZ_TOOLCHAIN" --version"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Fetch the fuzz crate's dependencies as its lock file pins them",
+        pin: Pin::Text(
+            r#"if [ ! -f fuzz/Cargo.lock ]; then
+  echo "::error title=fuzz lock file missing::fuzz/Cargo.lock is not committed; the first build writes it, and it is committed before any nightly run."
+  exit 1
+fi
+cargo "+$FUZZ_TOOLCHAIN" fetch --locked --manifest-path fuzz/Cargo.toml"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Check the fuzz crate's dependencies against deny.toml",
+        pin: Pin::Text(
+            r#"cargo "+$FUZZ_TOOLCHAIN" deny --manifest-path fuzz/Cargo.toml --locked --config deny.toml check advisories bans licenses sources"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Build every fuzz target",
+        pin: Pin::Text(
+            r#"cargo "+$FUZZ_TOOLCHAIN" fuzz build --fuzz-dir fuzz
+git diff --exit-code -- fuzz/Cargo.lock"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "fuzz",
+        step: "Run every fuzz target for 60 seconds",
+        pin: Pin::Sha256("8b9b320767cafee49ef315ebc2ddffd756bdb71edc05b434333f3bd62e4c4092"),
+    },
+    Script {
         file: "package.yml",
         job: "web",
         step: "Install the toolchain named in rust-toolchain.toml",
@@ -2223,13 +2377,13 @@ java -version"#,
         file: ".github/actions/install-tools/action.yml",
         job: "",
         step: "Download, verify and install",
-        pin: Pin::Sha256("801055a3c1ef5faec05586075b0e8dcb702b12f118efd524d443200a12935c4c"),
+        pin: Pin::Sha256("7b637adece359de7be42c96968bfd94b4d986217503f172f877e002131094497"),
     },
     Script {
         file: ".github/actions/install-tools/action.yml",
         job: "",
         step: "Show the installed versions",
-        pin: Pin::Sha256("75ca6e59a5860204b0857bb24fd56ae074657d59bf4c75cc8c0eb9c603c54955"),
+        pin: Pin::Sha256("43737cb84eb03bec7750b53c2a4c490c846e42cf56b4ae6b4ae6e12da9e5540e"),
     },
 ];
 
@@ -3506,6 +3660,7 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
                     "no job runs `cargo deny --locked check advisories`",
                 );
             }
+            check_fuzzing(context, root, jobs_line);
         }
         "release.yml" => {
             check_release_gate(context, root, jobs_line);
@@ -3513,6 +3668,55 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
         }
         "package.yml" => check_package(context, root, jobs_line),
         _ => {}
+    }
+}
+
+/// QA-045 in `nightly.yml`: a job runs the fuzz targets (`cargo … fuzz run`) and the same job
+/// uploads what libFuzzer writes for a crash or a hang, `fuzz/artifacts/`.
+fn check_fuzzing(context: &mut Context<'_>, root: &Node, jobs_line: usize) {
+    let fuzzes = |job: &Node| {
+        steps(job).iter().any(|step| {
+            step.get("run").and_then(Node::text).is_some_and(|script| {
+                script.lines().any(|line| {
+                    // A run may be tested by `if`, so that a failure is reported before the
+                    // next target runs.
+                    let words: Vec<&str> = line
+                        .split_whitespace()
+                        .skip_while(|word| matches!(*word, "if" | "!"))
+                        .collect();
+                    words.first() == Some(&"cargo")
+                        && words
+                            .windows(2)
+                            .any(|pair| pair == ["fuzz", "run"].as_slice())
+                })
+            })
+        })
+    };
+    let Some((_, job)) = jobs(root).iter().find(|(_, job)| fuzzes(job)) else {
+        context.add(
+            jobs_line,
+            "QA-045",
+            "no job runs the fuzz targets (`cargo fuzz run`)",
+        );
+        return;
+    };
+    let uploads = steps(job).iter().any(|step| {
+        step.get("uses")
+            .and_then(Node::text)
+            .is_some_and(|uses| uses.starts_with("actions/upload-artifact@"))
+            && step
+                .get("with")
+                .and_then(|with| with.get("path"))
+                .and_then(Node::text)
+                .is_some_and(|path| path.trim() == "fuzz/artifacts/")
+    });
+    if !uploads {
+        context.add(
+            jobs_line,
+            "QA-045",
+            "the job that runs the fuzz targets does not upload `fuzz/artifacts/`, where the \
+             reproducer of a crash or a hang is written",
+        );
     }
 }
 

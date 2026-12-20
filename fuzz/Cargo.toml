@@ -1,0 +1,192 @@
+# The fuzz targets of QA-045: one per parser of outside input (SEC-061), each a call of the harness
+# of its name in `firecraft_testkit::fuzzing`, where the rules each target checks are written.
+# Run by `cargo-fuzz` on a nightly toolchain pinned by date, in the `nightly` workflow only
+# (ADR-0015); nothing here is built by the stable toolchain or shipped. The ordinary tests run
+# the same harnesses over the same corpus (`crates/testkit/tests/fuzzing.rs`).
+#
+# This crate is a workspace of its own, outside the repository's: the nightly toolchain and
+# `libfuzzer-sys` never enter the lock file that the shipped apps are built from (SEC-081). It
+# has a lock file of its own, `fuzz/Cargo.lock`, which every run uses unchanged.
+#
+# Locally, with a nightly toolchain and cargo-fuzz installed:
+#   cargo +nightly fuzz run --fuzz-dir fuzz <target>
+
+[package]
+name = "firecraft-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libFuzzer's entry point and its Rust bindings, the one dependency that is not FireCraft's own.
+libfuzzer-sys = "0.4"
+# The harnesses.
+firecraft-testkit = { path = "../crates/testkit", features = ["fuzzing"] }
+# The desktop signer, whose own key parser the key-file target carries its input through
+# (SEC-061).
+firecraft-platform-native = { path = "../crates/platform-native" }
+
+[workspace]
+members = ["."]
+
+# Line tables in the fuzz build, so that a crash's stack names its lines.
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "key_file"
+path = "fuzz_targets/key_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_answer"
+path = "fuzz_targets/token_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "token_info"
+path = "fuzz_targets/token_info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "oauth_client_file"
+path = "fuzz_targets/oauth_client_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exchange_answer"
+path = "fuzz_targets/exchange_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "renewal_answer"
+path = "fuzz_targets/renewal_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "redirect_request"
+path = "fuzz_targets/redirect_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gcloud_output"
+path = "fuzz_targets/gcloud_output.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gcloud_search"
+path = "fuzz_targets/gcloud_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pasted_token"
+path = "fuzz_targets/pasted_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clients_json"
+path = "fuzz_targets/clients_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_refusal"
+path = "fuzz_targets/api_refusal.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "project_listing"
+path = "fuzz_targets/project_listing.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "emulator_answers"
+path = "fuzz_targets/emulator_answers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "locator_file"
+path = "fuzz_targets/locator_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "emulator_address"
+path = "fuzz_targets/emulator_address.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store_layout"
+path = "fuzz_targets/store_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "store_records"
+path = "fuzz_targets/store_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "settings_file"
+path = "fuzz_targets/settings_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "egress_url"
+path = "fuzz_targets/egress_url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_body"
+path = "fuzz_targets/http_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "google_error_answer"
+path = "fuzz_targets/google_error_answer.rs"
+test = false
+doc = false
+bench = false

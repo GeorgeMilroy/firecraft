@@ -142,6 +142,18 @@ jobs:
       contents: read
     steps:
       - run: cargo deny --locked check advisories
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - run: cargo fuzz run --fuzz-dir fuzz key_file
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fuzz-reproducers
+          path: fuzz/artifacts/
 "#;
 
 /// A `release.yml` that follows every rule.
@@ -258,6 +270,9 @@ runs:
             inno-setup)
               url=https://github.com/jrsoftware/issrc/releases/download/is-6_7_1/innosetup-6.7.1.exe
               sha=4d11e8050b6185e0d49bd9e8cc661a7a59f44959a621d31d11033124c4e8a7b0 ;;
+            fuzz)
+              url=https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz
+              sha=0000000000000000000000000000000000000000000000000000000000000000 ;;
           esac
           curl --proto '=https' --proto-redir '=https' --fail --location \
             --output "$tool.tar.gz" "$url"
@@ -1208,6 +1223,43 @@ fn the_required_job_needs_every_job_and_reads_each_result() {
 }
 
 #[test]
+fn nightly_runs_the_fuzz_targets_and_uploads_their_reproducers() {
+    covers!("QA-090", "QA-045");
+    assert!(workflow("nightly.yml", NIGHTLY).is_empty());
+    let no_run = edit(
+        NIGHTLY,
+        "cargo fuzz run --fuzz-dir fuzz key_file",
+        "cargo fuzz build --fuzz-dir fuzz",
+    );
+    assert_found(
+        &workflow("nightly.yml", &no_run),
+        "no job runs the fuzz targets",
+        "QA-045",
+    );
+    let not_cargo = edit(
+        NIGHTLY,
+        "cargo fuzz run --fuzz-dir fuzz key_file",
+        "echo cargo fuzz run",
+    );
+    assert_found(
+        &workflow("nightly.yml", &not_cargo),
+        "no job runs the fuzz targets",
+        "QA-045",
+    );
+    let elsewhere = edit(NIGHTLY, "path: fuzz/artifacts/", "path: fuzz/corpus/");
+    assert_found(
+        &workflow("nightly.yml", &elsewhere),
+        "does not upload `fuzz/artifacts/`",
+        "QA-045",
+    );
+    let real = workflow("nightly.yml", REAL_NIGHTLY);
+    assert!(
+        !real.iter().any(|finding| finding.contains("QA-045")),
+        "{real:?}"
+    );
+}
+
+#[test]
 fn nightly_checks_advisories_and_release_waits_for_approval() {
     covers!("SEC-080", "REL-041");
     let no_deny = edit(
@@ -1279,7 +1331,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     let redirect = edit(ACTION, " --proto-redir '=https'", "");
     assert_found(
         &action(&redirect),
-        "action.yml:35: `curl` must pass",
+        "action.yml:38: `curl` must pass",
         "SEC-081",
     );
     let version = ACTION.replace("0.22.3", "0.22.4");
@@ -1299,7 +1351,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     );
     assert_found(
         &action(&early),
-        "action.yml:37: a downloaded file is used before",
+        "action.yml:40: a downloaded file is used before",
         "SEC-081",
     );
     let unlisted = action_at(".github/actions/other/action.yml", ACTION);

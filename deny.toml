@@ -47,6 +47,11 @@ exceptions = [
   # browser verifies certificates itself. cargo-deny judges each dependency edge against the
   # union of the targets above, so the WebAssembly-only edge still counts.
   { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+  # libFuzzer's runtime, whose C++ sources are under the University of Illinois/NCSA license
+  # beside the crate's own MIT or Apache-2.0. It is a dependency of the fuzz targets in `fuzz/`
+  # only, which have a workspace and a lock file of their own and run in the nightly job: it is
+  # part of no build of the desktop app, the CLI or the web app, and of no test of the workspace.
+  { allow = ["NCSA"], crate = "libfuzzer-sys" },
 ]
 
 [licenses.private]

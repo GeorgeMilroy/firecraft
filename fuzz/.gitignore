@@ -1,0 +1,5 @@
+# Build output and what a fuzz run leaves behind. The corpus is kept: its seeds are reviewed
+# files (`corpus/<target>/`).
+/target/
+/artifacts/
+/coverage/

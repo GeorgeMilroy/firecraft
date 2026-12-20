@@ -10,8 +10,8 @@
 From M0 every release offers a Windows installer and portable archive, a universal macOS disk
 image, a web archive, a third-party license bundle and `SHA256SUMS`
 ([spec 013, section 4](../specs/013-delivery.md)). They are built only by the release workflow
-(REL-010, SEC-084), they are not signed until M13 (REL-014), and no file in them may hold a path of
-the machine that built it (SEC-089).
+(REL-010, SEC-084), they are not signed until M13 (the same section; REL-014 says what users are
+told until then), and no file in them may hold a path of the machine that built it (SEC-089).
 
 Three things shape the choice of tools:
 
@@ -60,6 +60,9 @@ Three things shape the choice of tools:
   (REL-054) beside the installer, not in its place.
 - **The Inno Setup that comes with the runner image:** its version changes when the image is
   updated, so the tool that builds the installer would change without review.
+- **The macOS app in a zip archive in place of the disk image:** it would work, but a disk image is
+  what Mac users expect, it shows where to drag the app, and the tool that makes it is part of
+  macOS.
 - **Third-party disk image tools (`create-dmg`, `appdmg`):** more code in the release path for a
   background picture and icon positions that the disk image does not need.
 - **A packaging tool that does everything (`cargo-bundle`, `cargo-packager`):** a large dependency

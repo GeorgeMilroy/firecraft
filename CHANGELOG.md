@@ -37,8 +37,10 @@ All notable changes to FireCraft are recorded here. The format follows
   widths. Each component declares the colors it draws, and a test computes the contrast of every
   one on every background it is drawn on.
 - The desktop app and the web app start: each opens the same first screen from one shared entry
-  point, in the user's theme, down to a 360-point window. The desktop app has a `--self-test`
-  that opens a window, draws through its renderer and reports which one it used.
+  point, in the user's theme. The window is never narrower than 360 layout points, at any
+  interface scale. The desktop app has a `--self-test` that draws the app through its renderer
+  without showing a window, reads the frame back, names the graphics device in the log and ends
+  with an exit code of its own for each outcome.
 - `cargo xtask wasm` builds the web app offline with pinned tools, names every file by a hash of
   the bytes that are served, writes the content security policy into the page, measures the size
   against its budget and checks that no path of the build machine is left in a release file.
@@ -47,9 +49,13 @@ All notable changes to FireCraft are recorded here. The format follows
 - The application shell: top bar, rail, navigator, workspace, inspector and status bar, laid out
   for four window widths from a phone-sized window to an ultrawide one, with side regions that
   resize, collapse by shortcut or button, and keep their size and state per width class.
+  Closing a drawer or a page returns the focus to what opened it, and nothing under a page that
+  covers the workspace can be reached or read.
 - Settings, one searchable screen: theme, density, interface scale and motion, each with its
-  default and a reset. About: version, build, the licenses of FireCraft, its fonts and every Rust
-  library it contains, the trademark notice, and what this platform cannot do, with the reason.
+  default and a reset; the search also matches the names of a setting's choices. About: version,
+  build, the licenses of FireCraft, its fonts and every Rust library compiled into it, the file
+  that holds the full license texts, the trademark notice, and what this platform cannot do, with
+  the reason.
 - `cargo xtask licenses`, which keeps the list of bundled Rust libraries current.
 - Release packaging (`cargo xtask package`): a Windows installer that needs no administrator
   rights and a portable archive, one disk image for Intel and Apple silicon Macs, a web archive
@@ -71,43 +77,10 @@ All notable changes to FireCraft are recorded here. The format follows
   reason and the stage that ends it: the desktop self-test on Linux until Linux is a desktop
   platform.
 
-### Changed
-
-- The Settings search also matches the names of a setting's choices, whatever the case. Where
-  the system's reduced-motion setting cannot be read, as in the desktop app, Settings says that
-  following the system means full motion.
-- About draws only the visible rows of its library list, names the file that holds the full
-  license texts, and puts every platform limit into words. Its list of Rust libraries holds
-  exactly what is compiled into the apps; it listed some that only tests or build tools use.
-
-### Fixed
-
-- The minimum window size is 360 layout points at every interface scale; above 100% it was
-  scaled twice.
-- Closing a drawer or a page returns the focus to what opened it, a layout change that hides
-  the focused region moves the focus to that region's toggle, and nothing under a page that
-  covers the workspace can be reached or read.
-- About reads the version again when it is opened again after a failure, and the app menu
-  leaves no focus ring after it was used with the pointer.
-- The log file starts a new line after a line that a crash or a full disk left incomplete, so
-  every entry stays one whole line. The log is used even when its file can be appended to but
-  not read, and the line break it adds counts towards the file's size limit.
-- The system clock rounds a reading before 1970 down to its millisecond instead of towards zero.
-- The parameter schema describes integer map keys as the reader reads them: no leading zero and
-  no `-0`.
-- `firecraft-cli` reads a map key as an integer only when it is written as JSON writes an integer:
-  `"01"`, `"-0"` and `"+1"` are refused, as other JSON tools refuse them.
-- The desktop app no longer loses the last lines of its log when it exits, and says in the log
-  why a command line was refused. Its self-test passes only when the frame read back from the
-  renderer holds the app's own drawing as well as a known marker; it names the graphics device
-  in the log and ends with an exit code of its own for each outcome.
-- `cargo xtask ci` tests the desktop binary that cargo has just built, fails when the web smoke
-  tests ran no test, and counts a failed test as failed even where its proof is not applicable
-  on the platform.
-- The web app downloads its WebAssembly module once instead of twice.
-- The web page shows one message when the app cannot run: the app's own reason, or that
-  FireCraft could not load, and no longer both. A browser with neither WebGPU nor WebGL 2 is
-  told that it lacks them.
+- When the web app cannot run, the page says why in one message: the app's own reason, or that
+  FireCraft could not load. A browser with neither WebGPU nor WebGL 2 is told that it lacks them.
+- The desktop app's log keeps one whole line per entry, also after a crash or a full disk left a
+  line incomplete, stays within its size limit, and is closed before the app exits.
 
 ### Security
 
@@ -117,10 +90,13 @@ All notable changes to FireCraft are recorded here. The format follows
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
 - Log messages, fact names and error codes can be built only from text written in the source
   code, so a value met at run time cannot reach a log through them; the check that enforces it
-  also reads raw identifiers, macro-filled traits and attributes, and included files. A crash writes a note with
-  the version, the platform and a source location, and never the error's message.
+  also reads raw identifiers, macro-filled traits and attributes, and included files. A crash
+  writes a note with the version, the platform and a source location, and never the error's
+  message.
 - The CLI writes no log file, limits the size of its parameters, refuses a key given twice and
-  escapes control characters, format characters and line separators in text it prints back.
+  escapes control characters, format characters and line separators in text it prints back. It
+  reads a map key as an integer only when it is written as JSON writes one: `"01"`, `"-0"` and
+  `"+1"` are refused, so that two spellings cannot name one key.
 - The web app refuses to run inside a frame of another origin, and its policy admits scripts only
   from its own origin and connections only to the hosts of the egress allow list and to loopback.
 - The web app checks the integrity of its script on every fetch, through an import map, and of

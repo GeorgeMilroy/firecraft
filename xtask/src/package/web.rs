@@ -340,7 +340,8 @@ fn check_samples(named: &web::Named, found: &[(String, String)]) -> Result<Strin
 }
 
 /// `package verify web`: the archive reads back; its site passes the web build's own
-/// verification (SEC-070 to SEC-072); its header samples are, byte for byte, the ones this
+/// verification (SEC-070 to SEC-072) and is, file for file and byte for byte, the finished build
+/// in `apps/firecraft-web/dist` (an error when there is none); its header samples are, byte for byte, the ones this
 /// program makes for that site and for the origin they name; its notices are this commit's; and
 /// no file holds a path of this machine (SEC-089). With no path of this machine to search for,
 /// the result is "not run".
@@ -367,6 +368,23 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
         }
     }
     let named = web::verify_copy(&site).map_err(|error| format!("verify web: {error}"))?;
+    // The archive's own copy of the site only proves that it agrees with itself; what REL-010
+    // asks is that it is the finished build. Without that build there is nothing to compare
+    // with, which is a failure, never a pass.
+    let build = web::finished_files().map_err(|error| {
+        format!(
+            "verify web: there is no finished web build to compare the archive's site with \
+             ({error}); build it with `cargo xtask wasm` before `cargo xtask package verify web`"
+        )
+    })?;
+    let site_problems = site_differences(&build, &site);
+    if !site_problems.is_empty() {
+        return Err(format!(
+            "verify web: the archive's site is not the finished build in apps/firecraft-web/dist: \
+             {}",
+            site_problems.join("; ")
+        ));
+    }
     let origin = check_samples(&named, &found).map_err(|error| format!("verify web: {error}"))?;
     let notices = super::notice_files(names, Scope::Web)?;
     let expected = archive(names, &site, &notices, &origin)
@@ -393,6 +411,27 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
     ))
 }
 
+/// How the site files of an archive differ from the finished build, file by file: missing,
+/// different in any byte, or not part of the build.
+fn site_differences(build: &web::dist::Files, site: &web::dist::Files) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, contents) in build {
+        match site.get(name) {
+            None => problems.push(format!("site/{name} is missing")),
+            Some(actual) if actual != contents => {
+                problems.push(format!("site/{name} differs from the build"));
+            }
+            Some(_) => {}
+        }
+    }
+    for name in site.keys() {
+        if !build.contains_key(name) {
+            problems.push(format!("site/{name} is not a file of the build"));
+        }
+    }
+    problems
+}
+
 /// How `found` differs from `expected`, entry by entry: missing, different in any byte, or extra.
 fn differences(expected: &Entries, found: &Entries) -> Vec<String> {
     let mut problems = Vec::new();
@@ -413,9 +452,36 @@ fn differences(expected: &Entries, found: &Entries) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{PLACEHOLDER_ORIGIN, check_samples, samples};
+    use super::{PLACEHOLDER_ORIGIN, check_samples, samples, site_differences};
     use crate::web::Named;
+    use crate::web::dist::Files;
     use firecraft_testkit::covers;
+
+    #[test]
+    fn the_site_of_the_archive_is_the_finished_build_byte_for_byte_and_file_for_file() {
+        covers!("REL-010");
+        let build: Files = [
+            ("index.html", "page"),
+            ("app-1.js", "script"),
+            ("app-1_bg.wasm", "module"),
+        ]
+        .into_iter()
+        .map(|(name, text)| (name.to_owned(), text.as_bytes().to_vec()))
+        .collect();
+        assert_eq!(site_differences(&build, &build), Vec::<String>::new());
+        let mut site = build.clone();
+        site.insert(String::from("app-1.js"), b"scripT".to_vec());
+        site.remove("app-1_bg.wasm");
+        site.insert(String::from("extra.js"), b"more".to_vec());
+        assert_eq!(
+            site_differences(&build, &site),
+            [
+                "site/app-1.js differs from the build",
+                "site/app-1_bg.wasm is missing",
+                "site/extra.js is not a file of the build",
+            ]
+        );
+    }
 
     const POLICY: &str = "default-src 'none'; script-src 'self' 'sha256-M' 'sha256-L' \
                           'wasm-unsafe-eval'; img-src 'self'; connect-src 'self'; \

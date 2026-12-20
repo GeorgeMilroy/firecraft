@@ -145,7 +145,7 @@ what lets the same engine run on desktop, on the web and under test with fakes.
 | `FileSource` / `FileSink` | Streamed reading and writing of user-chosen files | Filesystem | File and File System Access APIs |
 | `FilePicker` | Ask the user to choose files or a save location | Native dialogs | Browser pickers |
 | `Opener` | Open a URL in the system browser | OS shell | New tab |
-| `Process` | Run an allow-listed external program (`gcloud`, SEC-011) and capture its output | Child process | Not available |
+| `Process` | Find and run an allow-listed external program (`gcloud`, SEC-011): give the folders to search (CON-125), say whether a path names a file, examine a location without running it (SEC-126), and run a confirmed location with constant arguments under an output limit and a time limit (SEC-061, SEC-119), capturing what it writes | Child process | Not available |
 | `LocalListener` | Accept loopback connections: the OAuth redirect (SEC-127) and the automation server (SCR-124) | Loopback TCP | Not available |
 | `Spawner` | Start a background task; yield so that input and rendering can run | `tokio` | Browser task queue (tasks, not microtasks, which would not let the page render) |
 | `InstanceLock` | Ensure one writer to the store | File lock | Web Locks API |

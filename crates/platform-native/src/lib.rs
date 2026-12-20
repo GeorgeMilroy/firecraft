@@ -12,8 +12,9 @@
 //! gives, the vault: [`DesktopKeyProtector`] over the keychain (Windows and macOS) and
 //! [`DesktopSigner`], the store's adapters in the location [`store_directory`] gives:
 //! [`RedbStore`] for `KvStore` and [`FileInstanceLock`] for `InstanceLock`, for a Google
-//! sign-in [`NativeLocalListener`] and [`NativeOpener`], and the files the user chooses:
-//! [`NativeFilePicker`] with [`PathSource`] and [`PathSink`]. Beside the ports,
+//! sign-in [`NativeLocalListener`] and [`NativeOpener`], the files the user chooses:
+//! [`NativeFilePicker`] with [`PathSource`] and [`PathSink`], and for emulator discovery
+//! [`NativeHubLocators`]. Beside the ports,
 //! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
@@ -31,6 +32,8 @@ pub mod instance;
 pub mod kv;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod listener;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod locators;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
@@ -72,6 +75,8 @@ pub use instance::FileInstanceLock;
 pub use kv::RedbStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use listener::NativeLocalListener;
+#[cfg(not(target_arch = "wasm32"))]
+pub use locators::NativeHubLocators;
 #[cfg(not(target_arch = "wasm32"))]
 pub use log::{RotatingFileSink, RotationPolicy, log_directory};
 #[cfg(not(target_arch = "wasm32"))]
@@ -167,7 +172,8 @@ pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
             | PortKind::Opener
             | PortKind::LocalListener
             | PortKind::Files
-            | PortKind::FilePicker => Support::Supported,
+            | PortKind::FilePicker
+            | PortKind::HubLocators => Support::Supported,
             // The keychain stores exist for Windows and macOS; Linux's is KC-178, in M11.
             PortKind::KeyProtector => match system {
                 DesktopSystem::Windows | DesktopSystem::MacOs => Support::Supported,

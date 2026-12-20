@@ -25,4 +25,5 @@ local_listener                  platform.browser_cannot_listen
 spawner                         supported
 instance_lock                   supported
 log_sink                        supported
+hub_locators                    platform.browser_cannot_read_temporary_files
 http_client/redirect_target     http.redirect_hidden_by_browser

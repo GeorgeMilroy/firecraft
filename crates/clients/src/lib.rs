@@ -18,8 +18,12 @@
 //! - [`remedy`]: what to do about it, the role table and the copyable `gcloud` command;
 //! - [`projects`]: the Firebase projects an account can reach, and a project's number
 //!   (CON-024, CON-110);
-//! - [`probes`]: the connection test of CON-002.
+//! - [`probes`]: the connection test of CON-002;
+//! - [`emulators`]: finding running emulators and testing an emulator connection (CON-030,
+//!   CON-117 to CON-120, CON-002), the admin token of a request to an emulator (CON-032), and the
+//!   address of an emulator the user types (CON-031, CON-035, CON-121, CON-122).
 
+pub mod emulators;
 pub mod exchange;
 mod join;
 pub mod json;
@@ -30,6 +34,14 @@ pub mod refusal;
 pub mod remedy;
 pub mod request;
 
+pub use emulators::address::{AddedHosts, EmulatorAddress, EmulatorHost, Scheme, usable_host};
+pub use emulators::admin::{admin_authorization, attach_admin, check_emulator_request};
+pub use emulators::check::{EmulatorResult, check_emulator, test_emulators};
+pub use emulators::discovery::{
+    Discovery, DiscoveryOptions, FoundBy, FoundEmulator, FoundHub, discover,
+};
+pub use emulators::requests::{EmulatorRequest, Target};
+pub use emulators::{Cancellation, EmulatorPorts, EmulatorService, TimeLimit};
 pub use exchange::ClientError;
 pub use probes::{ConnectionTest, CredentialKind, Service, ServiceResult, probe, test_connection};
 pub use projects::{

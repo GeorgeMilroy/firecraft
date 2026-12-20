@@ -79,6 +79,11 @@ pub fn capabilities() -> CapabilityReport {
             | PortKind::FilePicker => Support::Supported,
             PortKind::Process => Support::Unsupported(reasons::BROWSER_CANNOT_RUN_PROGRAMS),
             PortKind::LocalListener => Support::Unsupported(reasons::BROWSER_CANNOT_LISTEN),
+            // A page cannot read the temporary directory where the Firebase CLI writes its hub
+            // locator files (KC-019): the web app asks the hub on its port alone (CON-030).
+            PortKind::HubLocators => {
+                Support::Unsupported(reasons::BROWSER_CANNOT_READ_TEMPORARY_FILES)
+            }
             PortKind::KeyProtector | PortKind::Signer | PortKind::Opener => not_built,
         };
         report = report.with(port, None, support);
@@ -105,6 +110,10 @@ mod tests {
         for (port, reason) in [
             (PortKind::Process, "platform.browser_cannot_run_programs"),
             (PortKind::LocalListener, "platform.browser_cannot_listen"),
+            (
+                PortKind::HubLocators,
+                "platform.browser_cannot_read_temporary_files",
+            ),
         ] {
             match report.support(port, None) {
                 Some(Support::Unsupported(code)) => assert_eq!(code.as_str(), reason),

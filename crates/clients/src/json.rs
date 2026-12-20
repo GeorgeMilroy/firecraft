@@ -9,7 +9,9 @@
 //!
 //! It reads RFC 8259 JSON with one choice of its own: an object that names a member twice is
 //! refused, because two `nextPageToken` or two `reason` members would leave open which one counts.
-//! Numbers are checked against the grammar and not kept: no answer read here needs one.
+//! Numbers are checked against the grammar; only a whole number that is not negative and fits
+//! 64 bits is kept, which is all an answer read here needs (the ports and process IDs of the
+//! emulator hub, KC-018, KC-310).
 
 use std::collections::HashSet;
 
@@ -75,20 +77,40 @@ impl ReadError {
 }
 
 /// One value of a document.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its `Debug` form shows the kind of value and how much it holds, never what it holds: a
+/// document a service sent may name a project or an account (SEC-041).
+#[derive(Clone, PartialEq, Eq)]
 pub enum Value {
     /// `null`.
     Null,
     /// `true` or `false`.
     Bool(bool),
-    /// A number, checked against the grammar and not kept.
-    Number,
+    /// A number, checked against the grammar. Its value is kept only when it is written as a
+    /// whole number without sign, fraction or exponent, and fits 64 bits: `Some(8080)` for
+    /// `8080`, `None` for `-1`, `1.0`, `1e3` or `18446744073709551616`.
+    Number(Option<u64>),
     /// A string, decoded.
     String(String),
     /// An array.
     Array(Vec<Self>),
     /// An object, its members in the order of the document.
     Object(Vec<(String, Self)>),
+}
+
+impl std::fmt::Debug for Value {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Null => formatter.write_str("Null"),
+            Self::Bool(_) => formatter.write_str("Bool"),
+            Self::Number(_) => formatter.write_str("Number"),
+            Self::String(text) => {
+                write!(formatter, "String(<{} characters>)", text.chars().count())
+            }
+            Self::Array(items) => write!(formatter, "Array(<{} items>)", items.len()),
+            Self::Object(members) => write!(formatter, "Object(<{} members>)", members.len()),
+        }
+    }
 }
 
 impl Value {
@@ -109,6 +131,15 @@ impl Value {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The value of a whole number (see [`Value::Number`]).
+    #[must_use]
+    pub const fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Number(value) => *value,
             _ => None,
         }
     }
@@ -288,9 +319,11 @@ impl Parser<'_> {
     }
 
     fn number(&mut self) -> Result<Value, ReadError> {
-        if self.peek() == Some(b'-') {
+        let negative = self.peek() == Some(b'-');
+        if negative {
             self.advance();
         }
+        let whole_starts = self.at;
         match self.peek() {
             Some(b'0') => self.advance(),
             Some(b'1'..=b'9') => {
@@ -298,13 +331,17 @@ impl Parser<'_> {
             }
             _ => return Err(self.not_json()),
         }
+        let whole_ends = self.at;
+        let mut plain = !negative;
         if self.peek() == Some(b'.') {
+            plain = false;
             self.advance();
             if self.digits() == 0 {
                 return Err(self.not_json());
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
+            plain = false;
             self.advance();
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.advance();
@@ -313,7 +350,15 @@ impl Parser<'_> {
                 return Err(self.not_json());
             }
         }
-        Ok(Value::Number)
+        let value = if plain {
+            self.input
+                .get(whole_starts..whole_ends)
+                .and_then(|digits| std::str::from_utf8(digits).ok())
+                .and_then(|digits| digits.parse::<u64>().ok())
+        } else {
+            None
+        };
+        Ok(Value::Number(value))
     }
 
     fn hex4(&mut self) -> Result<u32, ReadError> {

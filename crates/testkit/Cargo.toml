@@ -21,8 +21,9 @@ ui = ["dep:firecraft-ui", "dep:egui", "dep:egui_kittest", "dep:image"]
 # again. Only tests turn it on, so no release build contains it (ARC-091). `serde_json` writes the
 # emulator configuration and reads the hub's list of running emulators; on Windows `process-wrap`
 # runs the CLI in a job object (see the workspace manifest and `src/emulators/process.rs`);
-# `sha2` checks the emulator files against the pinned CLI's own list.
-emulators = ["dep:serde_json", "dep:process-wrap", "dep:sha2"]
+# `sha2` checks the emulator files against the pinned CLI's own list. `firecraft-model` gives the
+# discovery tests (`tests/emulators/discovery.rs`) the error and secret types of the ports.
+emulators = ["dep:serde_json", "dep:process-wrap", "dep:sha2", "dep:firecraft-model"]
 # The web smoke test harness of QA-053: serves the finished web build from loopback, with a
 # receiver for the policy's violation reports (KC-207), and drives a browser through a WebDriver
 # that is already installed. Only `tests/web.rs` turns it on. `serde_json` speaks the WebDriver

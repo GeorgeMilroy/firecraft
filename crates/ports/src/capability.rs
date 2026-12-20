@@ -15,6 +15,7 @@ use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, NONCE_LEN, SealedSigningKey, Signer,
 };
 use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch};
+use crate::locators::{HubLocators, LocatorFile};
 use crate::maybe_send::BoxFuture;
 use crate::system::process::{LocationFacts, ProgramLocation, Run, SearchInputs};
 use crate::system::{
@@ -52,11 +53,13 @@ pub enum PortKind {
     InstanceLock,
     /// `LogSink`
     LogSink,
+    /// `HubLocators`
+    HubLocators,
 }
 
 impl PortKind {
     /// Every port.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::HttpClient,
         Self::KeyProtector,
         Self::Signer,
@@ -71,6 +74,7 @@ impl PortKind {
         Self::Spawner,
         Self::InstanceLock,
         Self::LogSink,
+        Self::HubLocators,
     ];
 
     /// The port's name in lower case with underscores, as `app.info` and diagnostics show it.
@@ -91,6 +95,7 @@ impl PortKind {
             Self::Spawner => "spawner",
             Self::InstanceLock => "instance_lock",
             Self::LogSink => "log_sink",
+            Self::HubLocators => "hub_locators",
         }
     }
 }
@@ -147,14 +152,19 @@ pub mod reasons {
     /// `fetch` hides where a redirect points.
     pub const REDIRECT_HIDDEN_BY_BROWSER: ErrorCode =
         error_code!("http.redirect_hidden_by_browser");
+    /// A browser page cannot read the system's temporary directory, where the Firebase CLI
+    /// writes its hub locator files (KC-019).
+    pub const BROWSER_CANNOT_READ_TEMPORARY_FILES: ErrorCode =
+        error_code!("platform.browser_cannot_read_temporary_files");
 
     /// Every reason above. An adapter reports no other, and the interface puts each into words;
     /// the tests of both hold them to this list.
-    pub const ALL: [ErrorCode; 4] = [
+    pub const ALL: [ErrorCode; 5] = [
         NOT_BUILT_YET,
         BROWSER_CANNOT_RUN_PROGRAMS,
         BROWSER_CANNOT_LISTEN,
         REDIRECT_HIDDEN_BY_BROWSER,
+        BROWSER_CANNOT_READ_TEMPORARY_FILES,
     ];
 }
 
@@ -420,10 +430,17 @@ impl InstanceLock for Unsupported {
     }
 }
 
+impl HubLocators for Unsupported {
+    fn read(&self) -> BoxFuture<'_, Result<Vec<LocatorFile>, Error>> {
+        self.fail()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
     use crate::fakes::block_on;
+    use crate::locators::HubLocators;
     use crate::system::process::{HostSystem, ProgramLocation, Run, VERSION_ARGS};
     use crate::system::{LocalListener, Process};
     use firecraft_model::{Category, error_code};
@@ -451,6 +468,8 @@ mod tests {
             assert_eq!(error.code(), reason);
         }
         let error = block_on(port.bind()).unwrap().err().unwrap();
+        assert_eq!(error.code(), reason);
+        let error = block_on(port.read()).unwrap().unwrap_err();
         assert_eq!(error.code(), reason);
     }
 
@@ -515,7 +534,10 @@ mod tests {
             Some(Support::Supported)
         );
         // Replacing keeps one line per port and operation.
-        assert_eq!(report.entries().len(), 15);
+        assert_eq!(
+            report.entries().len(),
+            PortKind::ALL.len().saturating_add(1)
+        );
         assert_eq!(
             CapabilityReport::new().missing_ports(),
             PortKind::ALL.to_vec()

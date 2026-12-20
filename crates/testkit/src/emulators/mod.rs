@@ -721,6 +721,20 @@ impl EmulatorSuite {
         &self.dirs.root
     }
 
+    /// The CLI's temporary directory (`TMPDIR`, `TEMP`, `TMP`), where its hub writes the locator
+    /// file of KC-019. Discovery's tests read that file through the desktop adapter of
+    /// `HubLocators`, pointed here instead of the system's temporary directory.
+    #[must_use]
+    pub fn temporary_directory(&self) -> &Path {
+        &self.dirs.tmp
+    }
+
+    /// What the CLI and its emulators have written to their shared output so far, as text.
+    #[must_use]
+    pub fn output(&self) -> String {
+        self.cli_output()
+    }
+
     /// Where `service` listens.
     #[must_use]
     pub const fn endpoint(&self, service: Service) -> Endpoint {

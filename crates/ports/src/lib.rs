@@ -2,7 +2,7 @@
 //!
 //! Traits for everything outside the process (HTTP, key protection, signing, key-value storage,
 //! clock, randomness, files, pickers, opener, processes, local listener, spawner, instance lock,
-//! log sink),
+//! log sink, hub locator files),
 //! each with an in-memory fake for deterministic tests (ARC-020). Layers L2 to L4 see the outside
 //! world only through these traits, which is what lets one engine run on desktop, on the web and
 //! under test.
@@ -27,6 +27,7 @@ pub mod google_error;
 pub mod http;
 pub mod keys;
 pub mod kv;
+pub mod locators;
 pub mod log;
 pub mod maybe_send;
 pub mod request_log;
@@ -52,6 +53,7 @@ pub use keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, SealedSigningKey, Signer,
 };
 pub use kv::{KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp};
+pub use locators::{HubLocators, LocatorFile};
 pub use log::{LogEntry, LogSink, Logger, RingBufferSink};
 pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync, shared};
 pub use system::process::{HostSystem, ProgramLocation};
@@ -66,12 +68,12 @@ mod tests {
     use std::sync::Arc;
 
     use super::fakes::{
-        FakeClock, FakeFilePicker, FakeHttpClient, FakeInstanceLock, FakeKeyProtector, FakeKvStore,
-        FakeLocalListener, FakeLogSink, FakeOpener, FakeProcess, FakeRandom, FakeSigner,
-        FakeSpawner,
+        FakeClock, FakeFilePicker, FakeHttpClient, FakeHubLocators, FakeInstanceLock,
+        FakeKeyProtector, FakeKvStore, FakeLocalListener, FakeLogSink, FakeOpener, FakeProcess,
+        FakeRandom, FakeSigner, FakeSpawner,
     };
     use super::{
-        BoxFuture, Clock, FilePicker, HttpClient, InstanceLock, KeyProtector, KvStore,
+        BoxFuture, Clock, FilePicker, HttpClient, HubLocators, InstanceLock, KeyProtector, KvStore,
         LocalListener, LogSink, Opener, Process, Random, Signer, Spawner,
     };
     use firecraft_testkit::covers;
@@ -97,6 +99,7 @@ mod tests {
         let spawner: Arc<dyn Spawner> = Arc::new(FakeSpawner::new());
         let lock: Arc<dyn InstanceLock> = Arc::new(FakeInstanceLock::new());
         let log: Arc<dyn LogSink> = Arc::new(FakeLogSink::new());
+        let locators: Arc<dyn HubLocators> = Arc::new(FakeHubLocators::new());
         shareable(&http);
         shareable(&keys);
         shareable(&signer);
@@ -110,6 +113,7 @@ mod tests {
         shareable(&spawner);
         shareable(&lock);
         shareable(&log);
+        shareable(&locators);
 
         let future: BoxFuture<'static, ()> = spawner.yield_now();
         sendable(&future);

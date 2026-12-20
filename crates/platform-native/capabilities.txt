@@ -20,3 +20,4 @@ local_listener    supported                 supported                 supported
 spawner           supported                 supported                 supported
 instance_lock     supported                 supported                 supported
 log_sink          supported                 supported                 supported
+hub_locators      supported                 supported                 supported

@@ -42,6 +42,7 @@ pub fn capability_name(port: PortKind) -> String {
         PortKind::Spawner => tr!("Background work"),
         PortKind::InstanceLock => tr!("Telling a second copy of FireCraft apart"),
         PortKind::LogSink => tr!("Diagnostic log"),
+        PortKind::HubLocators => tr!("Finding running emulators from the files they leave"),
     }
 }
 
@@ -68,6 +69,8 @@ pub fn reason_text(code: ErrorCode) -> String {
         tr!("a web page cannot accept connections from other programs")
     } else if code == reasons::REDIRECT_HIDDEN_BY_BROWSER {
         tr!("the browser follows a redirect before a web page can see its target")
+    } else if code == reasons::BROWSER_CANNOT_READ_TEMPORARY_FILES {
+        tr!("a web page cannot read your computer's temporary files")
     } else {
         tr!(
             "this platform does not offer it (reason: {code})",

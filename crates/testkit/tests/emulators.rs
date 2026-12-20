@@ -28,6 +28,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+// Discovery and the connection test of `firecraft-clients` against the suite
+// (`emulators/discovery.rs`).
+#[path = "emulators/discovery.rs"]
+mod discovery;
+
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,

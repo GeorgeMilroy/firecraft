@@ -30,6 +30,27 @@ fn reads_the_values_of_rfc_8259() {
 }
 
 #[test]
+fn only_a_plain_whole_number_keeps_its_value() {
+    covers!("SEC-061", "ARC-004");
+    for (text, kept) in [
+        ("0", Some(0)),
+        ("8080", Some(8080)),
+        ("18446744073709551615", Some(u64::MAX)),
+        ("18446744073709551616", None),
+        ("-1", None),
+        ("-0", None),
+        ("1.0", None),
+        ("1e3", None),
+        ("1E+3", None),
+    ] {
+        let value = read(text.as_bytes(), LIMITS).unwrap();
+        assert_eq!(value, Value::Number(kept), "{text}");
+        assert_eq!(value.as_u64(), kept, "{text}");
+    }
+    assert_eq!(Value::String(String::from("1")).as_u64(), None);
+}
+
+#[test]
 fn each_refusal_names_one_reason_and_a_place() {
     covers!("SEC-061");
     let mut long = b"\"".to_vec();
@@ -63,6 +84,41 @@ fn each_refusal_names_one_reason_and_a_place() {
             "{:?}",
             String::from_utf8_lossy(text)
         );
+    }
+}
+
+/// A document's `Debug` form names kinds and sizes, never a name or a value it holds.
+#[test]
+fn the_debug_form_shows_nothing_a_document_holds() {
+    covers!("SEC-041");
+    let value = read(
+        br#"{"projectId": "demo-shown-nowhere", "owner": "person@example.com", "n": [7001, true]}"#,
+        LIMITS,
+    )
+    .unwrap();
+    assert_eq!(format!("{value:?}"), "Object(<3 members>)");
+    let inner: Vec<String> = [
+        value.get("projectId"),
+        value.get("n"),
+        value
+            .get("n")
+            .and_then(Value::as_array)
+            .and_then(<[Value]>::first),
+    ]
+    .into_iter()
+    .map(|part| format!("{part:?}"))
+    .collect();
+    assert_eq!(
+        inner,
+        [
+            "Some(String(<18 characters>))",
+            "Some(Array(<2 items>))",
+            "Some(Number)"
+        ]
+    );
+    let all = format!("{value:#?} {inner:?}");
+    for hidden in ["demo-shown-nowhere", "person@example.com", "owner", "7001"] {
+        assert!(!all.contains(hidden), "{hidden}");
     }
 }
 

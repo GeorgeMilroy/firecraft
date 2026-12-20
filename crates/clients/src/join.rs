@@ -33,9 +33,27 @@ pub(crate) async fn join_all<T>(futures: Vec<BoxFuture<'_, T>>) -> Vec<T> {
     outputs.into_iter().flatten().collect()
 }
 
+/// Awaits `work` until `limit` completes: its output, or `None` when the limit came first. `work`
+/// is polled first, so an answer that is ready when the limit is reached still counts.
+pub(crate) async fn within<T>(
+    mut work: BoxFuture<'_, T>,
+    mut limit: BoxFuture<'_, ()>,
+) -> Option<T> {
+    poll_fn(|context| {
+        if let Poll::Ready(value) = work.as_mut().poll(context) {
+            return Poll::Ready(Some(value));
+        }
+        match limit.as_mut().poll(context) {
+            Poll::Ready(()) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
-    use super::join_all;
+    use super::{join_all, within};
     use std::future::poll_fn;
     use std::task::Poll;
 
@@ -66,5 +84,35 @@ mod tests {
             block_on(join_all::<u32>(Vec::new())).unwrap(),
             Vec::<u32>::new()
         );
+    }
+
+    #[test]
+    fn work_counts_until_its_limit_completes() {
+        covers!("CON-117");
+        assert_eq!(
+            block_on(within(after(2, 7), after(5, 0).then_unit())).unwrap(),
+            Some(7)
+        );
+        assert_eq!(
+            block_on(within(after(5, 7), after(2, 0).then_unit())).unwrap(),
+            None
+        );
+        // Ready together: the answer counts.
+        assert_eq!(
+            block_on(within(after(0, 7), after(0, 0).then_unit())).unwrap(),
+            Some(7)
+        );
+    }
+
+    trait ThenUnit {
+        fn then_unit(self) -> BoxFuture<'static, ()>;
+    }
+
+    impl ThenUnit for BoxFuture<'static, u32> {
+        fn then_unit(self) -> BoxFuture<'static, ()> {
+            Box::pin(async move {
+                self.await;
+            })
+        }
     }
 }

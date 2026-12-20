@@ -178,7 +178,11 @@ pub const WEBVIEWS: &[&str] = &["tauri", "wry", "webview2-com", "web-view", "web
 /// entry needs a review showing that the crate, with the features `model` enables, performs no
 /// I/O, reads no clock and generates no randomness. Internal crates are governed by the layer
 /// rules instead.
-pub const MODEL_ALLOWED: &[&str] = &[];
+///
+/// - `zeroize` 1.9.2 with `alloc` only (no `derive`, no `serde`): it writes zeros over memory
+///   the caller owns, behind an optimization barrier or as volatile writes. With these features
+///   it has no dependency; it opens nothing and reads neither a clock nor a random source.
+pub const MODEL_ALLOWED: &[&str] = &["zeroize"];
 
 /// External crates that `model` may name as dev-dependencies, for its tests only.
 pub const MODEL_DEV_ALLOWED: &[&str] = &[];

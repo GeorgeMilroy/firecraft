@@ -10,6 +10,10 @@ publish.workspace = true
 
 # Every dependency of this crate must be on the allow list in `xtask/src/layers.rs` (ARC-014).
 
+[dependencies]
+# Overwrites a secret's buffer with writes the compiler cannot remove (SEC-005).
+zeroize = { workspace = true }
+
 [dev-dependencies]
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
 firecraft-testkit = { workspace = true, features = ["property"] }

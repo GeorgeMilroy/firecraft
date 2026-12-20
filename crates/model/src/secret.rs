@@ -3,7 +3,8 @@
 //! erases a buffer (SEC-005).
 
 use std::fmt;
-use std::sync::atomic::{Ordering, compiler_fence};
+
+use zeroize::Zeroize;
 
 /// Secret bytes: a private key, a token, a program's output that is treated as a secret.
 ///
@@ -95,18 +96,14 @@ impl Drop for SecretBytes {
 /// zero, which a caller (and a test) can see without `unsafe`.
 ///
 /// The unused capacity is reached by filling it with zeros up to the capacity, which never
-/// reallocates. Then every byte is written once more, and the buffer is handed to
-/// [`std::hint::black_box`] with a compiler fence on each side, so that the compiler must treat
-/// the zeros as read and cannot remove the writes as dead stores before the memory is freed.
-/// Without `unsafe` (forbidden in the workspace) no volatile write is available; `black_box` is
-/// the standard library's way of keeping a value's stores.
+/// reallocates. Then every byte is overwritten by `zeroize`, which writes the zeros behind an
+/// optimization barrier, or as volatile writes on a target that has none (WebAssembly), so that
+/// the compiler cannot remove them as dead stores before the memory is freed. The slice is
+/// erased, not the `Vec`, so that the length stays at the capacity.
 pub fn erase(buffer: &mut Vec<u8>) {
     let capacity = buffer.capacity();
     buffer.resize(capacity, 0);
-    compiler_fence(Ordering::SeqCst);
-    buffer.fill(0);
-    std::hint::black_box(buffer.as_mut_slice());
-    compiler_fence(Ordering::SeqCst);
+    buffer.as_mut_slice().zeroize();
     #[cfg(test)]
     tests::note_erased(buffer);
 }

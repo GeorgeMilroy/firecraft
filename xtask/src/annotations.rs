@@ -138,6 +138,34 @@ fn command(title: &str, text: &str) -> String {
     )
 }
 
+/// One notice annotation as a workflow command: a record that a passing command makes public,
+/// cut and escaped as an error's is.
+fn notice_command(title: &str, text: &str) -> String {
+    command(title, text).replacen("::error ", "::notice ", 1)
+}
+
+/// The notices a command asked for while it ran, printed by `main` once the region in which no
+/// workflow command is read has closed.
+static NOTICES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Asks for a notice annotation with `title` and `text` when this command ends. Outside a
+/// workflow nothing is kept: the command prints what it observed itself.
+pub fn defer_notice(title: &str, text: &str) {
+    if in_a_workflow()
+        && let Ok(mut notices) = NOTICES.lock()
+    {
+        notices.push(notice_command(title, text));
+    }
+}
+
+/// The notices asked for so far, as workflow commands, removed from the queue.
+pub fn take_notices() -> Vec<String> {
+    NOTICES
+        .lock()
+        .map(|mut notices| std::mem::take(&mut *notices))
+        .unwrap_or_default()
+}
+
 /// The annotations for a run of `cargo xtask ci`: one for each failed check, then one for each
 /// failed test, at most [`LIMIT`] in all. When there are more, the last one names what the
 /// others would have shown.
@@ -218,7 +246,10 @@ fn failed_tests_in(read: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String
 
 #[cfg(test)]
 mod tests {
-    use super::{Kept, build, command, failed_tests_in, for_command, is_diagnostic, strip_ansi};
+    use super::{
+        Kept, build, command, failed_tests_in, for_command, is_diagnostic, notice_command,
+        strip_ansi,
+    };
     use firecraft_testkit::covers;
 
     #[test]
@@ -314,6 +345,29 @@ mod tests {
             line,
             "::error title=test failed%3A a%2C b%3A c::first%0D%0A::set-env name=X::1%0A100%25 done"
         );
+    }
+
+    #[test]
+    fn a_notice_is_escaped_and_cut_as_an_error_is() {
+        covers!("QA-093", "UX-007");
+        let line = notice_command(
+            "verify mac-app: what a Mac user sees",
+            "menu bar: Apple, FireCraft\n::error::x\n100%",
+        );
+        assert_eq!(
+            line,
+            "::notice title=verify mac-app%3A what a Mac user sees::menu bar: Apple, \
+             FireCraft%0A::error::x%0A100%25"
+        );
+        assert_eq!(line.lines().count(), 1);
+        let long = notice_command("t", &"a".repeat(5000));
+        assert!(long.starts_with("::notice title=t::"));
+        assert!(long.ends_with("%0A… (cut; the job log has the rest)"));
+        // Outside a workflow nothing is queued.
+        if !super::in_a_workflow() {
+            super::defer_notice("t", "x");
+            assert!(super::take_notices().is_empty());
+        }
     }
 
     #[test]

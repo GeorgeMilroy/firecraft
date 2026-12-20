@@ -13,7 +13,8 @@
 # - windows: the portable zip and the Inno Setup installer, unsigned. The installer is installed
 #   silently, run and uninstalled again.
 # - macos: one universal disk image with FireCraft.app, signed ad hoc (not with a Developer ID),
-#   mounted and run.
+#   mounted and run; the app's window, menu bar and window shortcuts are then driven through
+#   System Events, and what a Mac user sees is repeated as a public notice.
 #
 # Each job runs the app's self-test from what it built, scans every file of every artifact for a
 # path of the runner (SEC-089), and uploads `target/package/out/` only when `upload` is true. The
@@ -177,6 +178,12 @@ jobs:
       - name: Mount the disk image and run the app from it
         shell: bash
         run: cargo xtask package verify dmg
+
+      - name: Drive the app's window, menu bar and shortcuts from the disk image
+        # UX-007, through System Events, which the runner image allows osascript to script.
+        shell: bash
+        timeout-minutes: 10
+        run: cargo xtask package verify mac-app
 
       - name: Search the artifacts for paths of this runner
         shell: bash

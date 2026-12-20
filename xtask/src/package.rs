@@ -12,7 +12,9 @@
 //!
 //! `package verify <portable|installer|dmg|web|sums|paths>` checks what was written: it unpacks or
 //! installs each artifact, runs the app's self-test and the CLI from it, and searches every file
-//! for a path of the build machine (SEC-089). `licenses` comes first: every other artifact
+//! for a path of the build machine (SEC-089). `package verify mac-app` starts the app from the
+//! disk image and drives its window, menu bar and shortcuts as a Mac user would ([`mac_app`],
+//! UX-007). `licenses` comes first: every other artifact
 //! carries the bundle, with `LICENSE-MIT`, `LICENSE-APACHE` and `NOTICE`.
 //!
 //! The desktop apps are built for release exactly as the `build paths` row of `cargo xtask ci`
@@ -24,6 +26,7 @@
 //! this machine replaced by placeholders, because in a workflow that message becomes the public
 //! annotation through which a failure on a runner is diagnosed (see `main.rs`).
 
+mod mac_app;
 mod macos;
 mod notes;
 mod sums;
@@ -146,12 +149,13 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         ["verify", "portable"] => windows::verify_portable(&names()?).map(|()| Ran::Passed),
         ["verify", "installer"] => windows::verify_installer(&names()?).map(|()| Ran::Passed),
         ["verify", "dmg"] => macos::verify(&names()?).map(|()| Ran::Passed),
+        ["verify", "mac-app"] => mac_app::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "web"] => web::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "sums"] => sums::verify().map(|()| Ran::Passed),
         ["verify", "paths"] => verify_paths(),
         _ => Err(String::from(
             "usage: cargo xtask package <licenses|windows|macos|web [--origin <https://host>]|sums> or cargo xtask package \
-             verify <portable|installer|dmg|web|sums|paths>",
+             verify <portable|installer|dmg|mac-app|web|sums|paths>",
         )),
     }
 }

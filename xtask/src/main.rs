@@ -157,6 +157,8 @@ Commands:
                                  unpack, install or mount an artifact and check its files, run
                                  the self-test from it (SEC-084); check SHA256SUMS; scan every
                                  artifact for paths of this machine (SEC-089)
+                  verify mac-app start the app from the disk image and drive its window, menu
+                                 bar and shortcuts through System Events (UX-007; macOS)
                 Programs are built for release with build paths remapped, as `build paths` does
   release-notes <X.Y.Z|vX.Y.Z|unreleased>
                 Print the release notes: the changelog section of that version, what the
@@ -219,6 +221,10 @@ fn main() -> ExitCode {
         _ => return usage(),
     };
     drop(commands_off);
+    // What a passing command made public, now that workflow commands are read again.
+    for line in annotations::take_notices() {
+        println!("{line}");
+    }
     match result {
         Ok(Ran::Passed) => ExitCode::SUCCESS,
         Ok(Ran::NotRun(reason)) => {

@@ -98,14 +98,19 @@ LOC-011, LOC-012, LOC-013, LOC-019, LOC-021, LOC-023, LOC-060, LOC-061 and LOC-0
 
    At open the store lists the keys that begin with `_meta/g`; they must all carry one generation
    number, which is the live meta generation. The first batch of a new store writes
-   `_meta/g1/format` with 1 and `_meta/g1/count` with 4,096, which covers that batch's own two
-   seals. A family's first records are written under generation 1, whose `current` record is
-   written before the first seal under its key.
+   `_meta/g1/format` with 1 and `_meta/g1/count` with 4,096, which covers that batch's own
+   seals. A family's first records are written under generation 1; its first `current` record names
+   generation 1, the family's registered schema version and a count of 4,096, or the multiple of
+   4,096 that its first batch needs, and is committed before, or in the same batch as, the first
+   record sealed under that generation's key.
 6. **Counts.** The seals under every key are counted: a family generation's in the record that
    names it (`current` for the live generation, `next` for one being written), a meta generation's
-   in its `count`. A count is reserved in steps of 4,096: before a seal that the count does not yet
-   cover, the store raises it by 4,096 and writes it durably, and only then makes the seals it
-   covers. A crash can therefore leave the count too high, never too low. Because the seals that a
+   in its `count`. A count is reserved in steps of 4,096: for seals that the count does not yet
+   cover, the store raises it by as many steps as they need, and commits the raised count no later
+   than the batch that stores the first of them. The seal of a `count`, `current` or `next` record
+   is covered by the value that record carries, and a seal whose batch did not commit is never
+   stored, though the process that made it still counts it. A crash can therefore leave the count
+   too high, never too low. Because the seals that a
    process reserved but did not make cannot be known after it ends, every reserved seal counts as
    made when the store is opened, and a count is never lowered. A start of the app or the CLI that
    writes therefore uses at most 4,096 of a count, so one generation lasts at least 2^31 / 4,096 =
@@ -148,6 +153,14 @@ LOC-011, LOC-012, LOC-013, LOC-019, LOC-021, LOC-023, LOC-060, LOC-061 and LOC-0
     give, for one record and for its family's `current` record under meta generation 1. The
     desktop and the web adapters both reproduce it; the web adapter, which derives nothing, starts
     from the vector's derived keys.
+11. **What a record holds, and where the web keeps its keys.** A family record's plaintext is the
+    UTF-8 JSON text of the record at its schema version, with byte strings as base64url without
+    padding (LOC-068). On the web the keys are WebCrypto keys in an object store `keys` of the same
+    database, named `family/<family id>/g<generation>`, `index` and `meta/g<m>`; a generation's
+    key is stored before the first batch that holds a record sealed under it and deleted only
+    after that generation's records are gone (LOC-067). Ordering the two stores this way needs no
+    transaction across them: a crash between the steps leaves a key without records, which the
+    next start removes, never records without their key.
 
 ## Consequences
 

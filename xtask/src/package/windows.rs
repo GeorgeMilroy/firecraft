@@ -334,9 +334,14 @@ pub fn verify_installer(names: &Names) -> Result<(), String> {
     if !problems.is_empty() {
         return Err(format!("verify installer: {}", problems.join("; ")));
     }
+    // The uninstaller's data files (`unins000.dat`, `unins000.msg`) are written when the app is
+    // installed, on the user's machine, and record the folder it was installed into: they are
+    // no build artifact, and here that folder is inside the workspace. The uninstaller program
+    // itself comes out of the setup and is searched like every other installed file.
     super::scan_for_paths(
         installed
             .iter()
+            .filter(|(name, _)| !name.starts_with("unins000.") || name.as_str() == "unins000.exe")
             .map(|(name, bytes)| (format!("installed {name}"), bytes.as_slice())),
     )?;
     run_apps("verify installer", &dir, names)?;

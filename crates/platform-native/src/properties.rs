@@ -368,13 +368,8 @@ proptest! {
             let current_path = dir.join(CURRENT_FILE);
             match &case.current {
                 Current::Plain(found) => place_found(&current_path, found),
-                Current::ReadOnly(bytes) => {
+                Current::ReadOnly(bytes) | Current::WriteOnly(bytes) => {
                     fs::write(&current_path, bytes).unwrap();
-                    make_read_only(&current_path);
-                }
-                Current::WriteOnly(bytes) => {
-                    fs::write(&current_path, bytes).unwrap();
-                    make_write_only(&current_path);
                 }
             }
             for (index, what) in case.generations.iter().enumerate() {
@@ -383,8 +378,19 @@ proptest! {
             }
             place_found(&dir.join(DOOMED_FILE), &case.doomed);
         }
-        // What the system allows, asked of the system itself before the log opens the file.
+        // The snapshot reads every file, so it is taken while each can still be read: a file
+        // that the case makes write-only next cannot be read back on Unix. Taking a file's
+        // permissions away changes no content.
+        let before = snapshot(&dir);
         let current_path = dir.join(CURRENT_FILE);
+        if case.place == Place::Free {
+            match &case.current {
+                Current::Plain(_) => {}
+                Current::ReadOnly(_) => make_read_only(&current_path),
+                Current::WriteOnly(_) => make_write_only(&current_path),
+            }
+        }
+        // What the system allows, asked of the system itself before the log opens the file.
         let writable = case.place == Place::Free
             && match &case.current {
                 Current::Plain(Found::Folder) => false,
@@ -401,7 +407,6 @@ proptest! {
             }
             Current::Plain(_) => Vec::new(),
         };
-        let before = snapshot(&dir);
 
         let opened = RotatingFiles::open(&dir, case.policy);
         prop_assert_eq!(opened.is_ok(), writable, "{:?}", case.place);

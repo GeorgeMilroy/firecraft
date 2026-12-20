@@ -19,6 +19,10 @@ use super::signin::{Authorization, PageRefusal, SignInDesk};
 
 /// How long the browser waits for one answer of the listener.
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
+/// How long the listener may take to close once the answer's page has been read. The sign-in
+/// closes it right after it sent the page, but on a thread of its own: a connection made the
+/// instant the page ends can still land in the system's queue of a listener that is about to go.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// The connections a crowd holds: the listener's limit (SEC-127).
 pub const CROWD: usize = 16;
 
@@ -269,7 +273,7 @@ fn follow(
     }
     drop(held);
     if again_after {
-        visit.closed_after = Some(connect(port).is_none());
+        visit.closed_after = Some(closes_within(port, CLOSE_WAIT));
     }
 }
 
@@ -307,6 +311,20 @@ fn connect(port: u16) -> Option<TcpStream> {
     .ok()?;
     stream.set_read_timeout(Some(ANSWER_WAIT)).ok()?;
     Some(stream)
+}
+
+/// Whether nothing accepts a connection at `port` any more, at once or within `limit`.
+fn closes_within(port: u16, limit: Duration) -> bool {
+    let start = Instant::now();
+    loop {
+        if connect(port).is_none() {
+            return true;
+        }
+        if start.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Sends `text` and reads the answer to its end: its status and its body.

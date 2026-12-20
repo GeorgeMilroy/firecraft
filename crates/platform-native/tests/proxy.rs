@@ -40,7 +40,7 @@ const PROXY_VARIABLES: &[&str] = &[
 
 #[tokio::test]
 async fn proxy_variables_take_no_effect() {
-    covers!(E: "SEC-028");
+    covers!(C: "SEC-028");
     if let Ok(routes) = std::env::var(CHILD_ROUTES) {
         // The child: the variables are set; the request must still go straight to the stand-in.
         let routing = firecraft_ports::routing::TestRouting::from_json(&routes).unwrap();

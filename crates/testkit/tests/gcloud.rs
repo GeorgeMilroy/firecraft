@@ -1,7 +1,7 @@
-//! The `gcloud` sign-in end to end (QA-057): the sign-in logic of `firecraft-auth` through the
-//! desktop `Process` adapter, against the stand-in program built with this kit, copied under a
-//! folder whose path holds a space. The real `gcloud` is never looked for or started: the search
-//! is given a `PATH` that names only folders these tests made.
+//! The `gcloud` sign-in as a contract test (QA-057): the sign-in logic of `firecraft-auth`
+//! through the desktop `Process` adapter, against the stand-in program built with this kit,
+//! copied under a folder whose path holds a space. The real `gcloud` is never looked for or
+//! started: the search is given a `PATH` that names only folders these tests made.
 //!
 //! Nothing a test prints holds a variable of the machine's environment: the stand-in's record of
 //! its environment is compared in memory and only counted in a message.
@@ -98,7 +98,7 @@ fn stops(standin: &StandinGcloud) -> bool {
 
 #[tokio::test]
 async fn a_first_run_finds_the_standin_without_starting_it() {
-    covers!(E: "CON-126");
+    covers!(C: "CON-126");
     let installed = install("gcloud-search");
     let empty = installed.folder.parent().unwrap().join("empty");
     std::fs::create_dir(&empty).unwrap();
@@ -123,7 +123,7 @@ async fn a_first_run_finds_the_standin_without_starting_it() {
 
 #[tokio::test]
 async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_only() {
-    covers!(E: "CON-021", "SEC-011", "SEC-118", "SEC-120", "SEC-126");
+    covers!(C: "CON-021", "SEC-011", "SEC-118", "SEC-120", "SEC-126");
     let installed = install("gcloud-confirm");
     let process = process(installed.folder.to_str().unwrap(), None);
     let examined = examine(&process, installed.location.clone()).await.unwrap();
@@ -182,7 +182,7 @@ async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_o
 
 #[tokio::test]
 async fn each_outcome_of_the_standin_is_read_as_con_022_says() {
-    covers!(E: "CON-022", "SEC-121", "SEC-061");
+    covers!(C: "CON-022", "SEC-121", "SEC-061");
     let installed = install("gcloud-outcomes");
     let process = process(installed.folder.to_str().unwrap(), None);
     let examined = examine(&process, installed.location.clone()).await.unwrap();
@@ -259,7 +259,7 @@ async fn each_outcome_of_the_standin_is_read_as_con_022_says() {
 
 #[tokio::test]
 async fn a_change_to_the_confirmed_file_stops_it_from_being_started() {
-    covers!(E: "SEC-126");
+    covers!(C: "SEC-126");
     let installed = install("gcloud-changed");
     let process = process(installed.folder.to_str().unwrap(), None);
     let examined = examine(&process, installed.location.clone()).await.unwrap();
@@ -284,7 +284,7 @@ async fn a_change_to_the_confirmed_file_stops_it_from_being_started() {
 
 #[tokio::test]
 async fn the_time_limit_and_cancellation_end_the_standin() {
-    covers!(E: "SEC-119", "ARC-037");
+    covers!(C: "SEC-119", "ARC-037");
     let installed = install("gcloud-time");
     let process = process(installed.folder.to_str().unwrap(), None);
     let sleeping = Scenario {

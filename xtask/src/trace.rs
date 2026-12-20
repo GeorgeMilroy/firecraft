@@ -22,7 +22,9 @@
 //! The matrix is written to `target/trace/trace.md` and `target/trace/trace.json`. The check
 //! fails when a requirement due in a completed milestone (`docs/specs/milestones.toml`) lacks a
 //! passing test of each kind its Verify column names, or a passing evidence record; and when a
-//! marker, a test or an evidence record is malformed.
+//! marker, a test or an evidence record is malformed. It fails too on every marker of a kind
+//! its requirement's Verify cell does not name, whatever the milestone: such a marker counts for
+//! nothing, so either the marker or the cell is wrong.
 //!
 //! One gap is not a failure but **not judged**: the tests of E, W and B need tools a contributor
 //! may not have (Java and the Firebase CLI, a browser, a quiet machine), and their reports are
@@ -49,7 +51,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Value, json};
 
-use crate::catalog::{Catalog, Milestone, Problem, Verify};
+use crate::catalog::{Catalog, Milestone, Problem, Requirement, Verify};
 use crate::ci::Ran;
 use crate::date::Date;
 use crate::evidence::{self, Record};
@@ -379,6 +381,9 @@ pub fn build(input: &Input<'_>) -> Matrix {
     let mut tests_by_requirement: BTreeMap<&str, BTreeMap<Verify, BTreeSet<&str>>> =
         BTreeMap::new();
     let mut tests: BTreeSet<&str> = BTreeSet::new();
+    // Where each marker stands, by test, kind and requirement, so that a marker of a kind the
+    // Verify cell does not name can be reported at its line.
+    let mut places: BTreeMap<(&str, Verify, &str), (&str, usize)> = BTreeMap::new();
     for marker in input.markers {
         tests.insert(&marker.test);
         for id in &marker.ids {
@@ -390,6 +395,9 @@ pub fn build(input: &Input<'_>) -> Matrix {
                 ));
                 continue;
             }
+            places
+                .entry((&marker.test, marker.kind, id))
+                .or_insert((&marker.path, marker.line));
             tests_by_requirement
                 .entry(id)
                 .or_default()
@@ -437,6 +445,8 @@ pub fn build(input: &Input<'_>) -> Matrix {
             *entry = record;
         }
     }
+    // In the order of requirement, kind and test, after every other problem.
+    let mut unlisted_kinds: Vec<Problem> = Vec::new();
     for requirement in input.catalog.requirements.values() {
         let found = tests_by_requirement.get(requirement.id.as_str());
         let kinds: Vec<(Verify, KindResult)> =
@@ -521,12 +531,25 @@ pub fn build(input: &Input<'_>) -> Matrix {
                     (*verify, result)
                 })
                 .collect();
-        let other_kinds = found
+        let other_kinds: Vec<(Verify, String)> = found
             .into_iter()
             .flatten()
             .filter(|(kind, _)| !requirement.verify.contains(kind))
             .flat_map(|(kind, tests)| tests.iter().map(|test| (*kind, (*test).to_owned())))
             .collect();
+        // A marker that counts for nothing is a mistake in the marker or in the row, whatever
+        // the milestone: it hides a kind the row is short of, or passes for a proof it is not.
+        for (kind, test) in &other_kinds {
+            let (path, line) = places
+                .get(&(test.as_str(), *kind, requirement.id.as_str()))
+                .copied()
+                .unwrap_or((requirement.path.as_str(), requirement.line));
+            unlisted_kinds.push(Problem::new(
+                path,
+                line,
+                unlisted_kind_message(requirement, *kind, test),
+            ));
+        }
         let satisfied = kinds
             .iter()
             .filter(|(verify, result)| result.satisfied(*verify))
@@ -594,7 +617,33 @@ pub fn build(input: &Input<'_>) -> Matrix {
             other_kinds,
         });
     }
+    matrix.problems.extend(unlisted_kinds);
     matrix
+}
+
+/// The problem for a test that names `requirement` with a kind its Verify cell does not list:
+/// what is wrong and the three ways to settle it, in one line.
+fn unlisted_kind_message(requirement: &Requirement, kind: Verify, test: &str) -> String {
+    let listed: Vec<&str> = requirement
+        .verify
+        .iter()
+        .map(|verify| verify.code())
+        .collect();
+    let id = &requirement.id;
+    let marker = if kind == Verify::U {
+        String::from("covers! without a kind (U)")
+    } else {
+        format!("covers!({kind}: ...)")
+    };
+    format!(
+        "{marker} in {test} names {id}, whose Verify cell lists only {}, so the marker counts \
+         for nothing (QA-030); settle it: if the test is not a {kind} test as \
+         docs/specs/012-quality-engineering.md defines the kinds, give the marker the kind the \
+         test has; if it is and {id} needs that proof, add {kind} to the Verify cell of {id} in \
+         {}; if the test does not prove {id}, remove {id} from the marker",
+        listed.join(", "),
+        requirement.path
+    )
 }
 
 /// Totals per milestone: requirements, verified, partial, unverified, not judged, not
@@ -792,6 +841,13 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
                 "due": row.due,
                 "status": row.status.name(),
                 "verify": kinds,
+                // Markers of a kind the Verify cell does not name: they count for nothing, and
+                // the trace reports each as a problem.
+                "other_kinds": row
+                    .other_kinds
+                    .iter()
+                    .map(|(kind, test)| json!({ "kind": kind.code(), "test": test }))
+                    .collect::<Vec<Value>>(),
             })
         })
         .collect();
@@ -1404,6 +1460,202 @@ mod tests {
         assert_eq!(
             json["requirements"][1]["verify"]["U"]["tests"][0]["outcome"],
             "passed"
+        );
+    }
+
+    /// The matrix of `SPEC` with markers of kinds the Verify cells do not name, given in an order
+    /// other than the one the problems take: QA-003 (UI) is named by U and E tests only, QA-001
+    /// (U) by its U test and an E test, QA-002 (U, P, R) by its U test and a UI test.
+    fn unlisted(markers_in_order: &[Marker]) -> Matrix {
+        let (catalog, problems) = catalog(&[doc("docs/specs/012-quality.md", SPEC)]);
+        assert_eq!(problems, Vec::<String>::new());
+        let results = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg b", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+            ("pkg x", Outcome::Passed),
+        ]);
+        build(&Input {
+            catalog: &catalog,
+            completed: &[],
+            markers: markers_in_order,
+            results: Some(&results),
+            absent: &[],
+            evidence: &[],
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
+            bound: &[],
+        })
+    }
+
+    fn unlisted_markers() -> Vec<Marker> {
+        let mut c = marker("pkg c", Verify::U, &["QA-003"]);
+        c.line = 30;
+        let mut x = marker("pkg x", Verify::E, &["QA-003", "QA-001"]);
+        x.line = 50;
+        let mut b = marker("pkg b", Verify::Ui, &["QA-002"]);
+        b.line = 20;
+        vec![x, c, b, marker("pkg a", Verify::U, &["QA-001", "QA-002"])]
+    }
+
+    #[test]
+    fn a_marker_of_a_kind_the_verify_cell_does_not_name_is_shown_and_is_a_problem() {
+        covers!("QA-030");
+        let matrix = unlisted(&unlisted_markers());
+        let other: Vec<(&str, Vec<(Verify, &str)>)> = matrix
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.id.as_str(),
+                    row.other_kinds
+                        .iter()
+                        .map(|(kind, test)| (*kind, test.as_str()))
+                        .collect(),
+                )
+            })
+            .collect();
+        // The U marker of `pkg a` names kinds QA-001 and QA-002 list, so it is not among them.
+        assert_eq!(
+            other,
+            [
+                ("QA-001", vec![(Verify::E, "pkg x")]),
+                ("QA-002", vec![(Verify::Ui, "pkg b")]),
+                ("QA-003", vec![(Verify::U, "pkg c"), (Verify::E, "pkg x")]),
+                ("QA-004", vec![]),
+            ]
+        );
+        // One line per marker, at the marker, sorted by requirement, kind and test, each saying
+        // what to do.
+        let fix = |kind: &str, id: &str| {
+            format!(
+                "if the test is not a {kind} test as docs/specs/012-quality-engineering.md \
+                 defines the kinds, give the marker the kind the test has; if it is and {id} \
+                 needs that proof, add {kind} to the Verify cell of {id} in \
+                 docs/specs/012-quality.md; if the test does not prove {id}, remove {id} from \
+                 the marker"
+            )
+        };
+        assert_eq!(
+            problems(&matrix),
+            [
+                format!(
+                    "src/lib.rs:50: covers!(E: ...) in pkg x names QA-001, whose Verify cell \
+                     lists only U, so the marker counts for nothing (QA-030); settle it: {}",
+                    fix("E", "QA-001")
+                ),
+                format!(
+                    "src/lib.rs:20: covers!(UI: ...) in pkg b names QA-002, whose Verify cell \
+                     lists only U, P, R, so the marker counts for nothing (QA-030); settle it: {}",
+                    fix("UI", "QA-002")
+                ),
+                format!(
+                    "src/lib.rs:30: covers! without a kind (U) in pkg c names QA-003, whose \
+                     Verify cell lists only UI, so the marker counts for nothing (QA-030); \
+                     settle it: {}",
+                    fix("U", "QA-003")
+                ),
+                format!(
+                    "src/lib.rs:50: covers!(E: ...) in pkg x names QA-003, whose Verify cell \
+                     lists only UI, so the marker counts for nothing (QA-030); settle it: {}",
+                    fix("E", "QA-003")
+                ),
+            ]
+        );
+        // The JSON carries them beside the kinds the cell names.
+        let json = to_json(&matrix, &[], true);
+        assert_eq!(
+            json["requirements"][2]["other_kinds"],
+            serde_json::json!([
+                { "kind": "U", "test": "pkg c" },
+                { "kind": "E", "test": "pkg x" },
+            ])
+        );
+        assert_eq!(
+            json["requirements"][3]["other_kinds"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            json["requirements"][0]["verify"]["U"]["tests"][0]["test"],
+            "pkg a"
+        );
+        let text = markdown(&matrix, &[], true);
+        assert!(
+            text.contains("| QA-003 | unverified | UI: no test | `pkg c` (U, not in Verify)<br>`pkg x` (E, not in Verify) |"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_row_named_only_by_markers_of_other_kinds_is_not_verified_even_when_due() {
+        covers!("QA-030");
+        let matrix = unlisted(&unlisted_markers());
+        let qa_003 = matrix.rows.iter().find(|row| row.id == "QA-003").unwrap();
+        // Both of its tests passed, but neither is of the kind its Verify cell names.
+        assert_eq!(qa_003.status, Status::Unverified);
+        assert!(
+            qa_003
+                .kinds
+                .iter()
+                .all(|(_, result)| result.tests.is_empty())
+        );
+        // The problems are the same whatever the milestone, and whether it is completed.
+        let (catalog, _) = catalog(&[doc("docs/specs/012-quality.md", SPEC)]);
+        let markers = unlisted_markers();
+        let all = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg b", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+            ("pkg x", Outcome::Passed),
+        ]);
+        let due = build(&Input {
+            catalog: &catalog,
+            completed: &[Milestone::Stage(0), Milestone::Stage(1)],
+            markers: &markers,
+            results: Some(&all),
+            absent: &[],
+            evidence: &[],
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
+            bound: &[],
+        });
+        let unlisted_lines = |matrix: &Matrix| -> Vec<String> {
+            problems(matrix)
+                .into_iter()
+                .filter(|line| line.contains("counts for nothing"))
+                .collect()
+        };
+        assert_eq!(unlisted_lines(&due), problems(&matrix));
+        assert!(
+            problems(&due).contains(
+                &"docs/specs/012-quality.md:3: QA-003 is due in the completed milestone M1 but \
+                  lacks a passing UI test (QA-030, QA-038)"
+                    .to_owned()
+            ),
+            "{:?}",
+            problems(&due)
+        );
+    }
+
+    #[test]
+    fn the_problems_of_other_kinds_do_not_depend_on_the_order_of_the_markers() {
+        covers!("QA-030");
+        let markers = unlisted_markers();
+        let first = problems(&unlisted(&markers));
+        // Every order of the four markers gives the same lines, in the same order.
+        for rotation in 1..markers.len() {
+            let mut moved = markers.clone();
+            moved.rotate_left(rotation);
+            assert_eq!(problems(&unlisted(&moved)), first, "{rotation}");
+            moved.reverse();
+            assert_eq!(problems(&unlisted(&moved)), first, "{rotation}, reversed");
+        }
+        // And a second build of the same input writes the same JSON.
+        assert_eq!(
+            to_json(&unlisted(&markers), &[], true),
+            to_json(&unlisted(&markers), &[], true)
         );
     }
 

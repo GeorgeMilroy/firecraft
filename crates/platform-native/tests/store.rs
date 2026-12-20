@@ -262,7 +262,7 @@ fn a_file_cut_short_or_damaged_opens_at_a_committed_state_or_is_refused() {
 
 #[test]
 fn a_process_that_aborts_between_batches_leaves_exactly_the_batches_it_committed() {
-    covers!(E: "LOC-030", "ARC-024");
+    covers!("LOC-030", "ARC-024");
     const TEST: &str =
         "a_process_that_aborts_between_batches_leaves_exactly_the_batches_it_committed";
     if in_child(TEST) {
@@ -403,7 +403,7 @@ fn wait_for(path: &Path) -> bool {
 
 #[test]
 fn a_second_process_is_refused_until_the_first_ends_however_it_ends() {
-    covers!(E: "ARC-045", "LOC-031");
+    covers!("ARC-045", "LOC-031");
     const TEST: &str = "a_second_process_is_refused_until_the_first_ends_however_it_ends";
     // The two processes signal each other with files beside the store: the test harness may
     // hold a child's standard output back.

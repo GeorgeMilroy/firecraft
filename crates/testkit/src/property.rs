@@ -47,8 +47,9 @@
 //! why, never silently weakened.
 //!
 //! proptest still reads its `PROPTEST_*` environment variables on top of this configuration, which
-//! is how a developer runs more cases or another seed locally (`PROPTEST_CASES=100000`,
-//! `PROPTEST_RNG_SEED=7`). Continuous integration sets none of them.
+//! is how a developer runs more cases or another seed locally with `cargo nextest run` or `cargo
+//! test` (`PROPTEST_CASES=100000`, `PROPTEST_RNG_SEED=7`). `cargo xtask` removes them from every
+//! program it starts, so the gate always runs the cases of this configuration.
 //!
 //! # Speed
 //!

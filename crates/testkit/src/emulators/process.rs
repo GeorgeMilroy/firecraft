@@ -873,7 +873,7 @@ mod tests {
         ])
     }
 
-    /// F1 of the review: the CLI exits before the suite is ready, so it is reaped before the
+    /// The CLI exits before the suite is ready, so it is reaped before the
     /// stop. What was recorded while it ran is what the stop works from.
     #[test]
     fn a_cli_reaped_before_ready_still_has_its_detached_children_stopped() {
@@ -1057,7 +1057,7 @@ mod tests {
         command
     }
 
-    /// F1 of the review, with real processes: the root exits, and is reaped, before anything
+    /// With real processes: the root exits, and is reaped, before anything
     /// else records the tree; looking at it while it ran is what lets the stop end its child.
     #[test]
     fn a_real_tree_whose_root_exits_first_is_still_stopped_completely() {

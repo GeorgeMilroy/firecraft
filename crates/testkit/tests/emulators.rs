@@ -335,7 +335,7 @@ fn assert_nothing_left(seen: &Seen) {
 }
 
 /// Java takes `user.home` from the operating system, not from `HOME` or `USERPROFILE`, so the
-/// harness sets it with `JAVA_TOOL_OPTIONS` (F3 of the review). Shown twice: Java run in the
+/// harness sets it with `JAVA_TOOL_OPTIONS`. Shown twice: Java run in the
 /// environment the CLI gets reports the suite's home, and every Java emulator the CLI started
 /// logged that it took the option (the Firestore and Database emulators into their logs, the
 /// Storage rules runtime into the CLI's output).

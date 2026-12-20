@@ -57,11 +57,21 @@ impl Drop for TempDir {
     }
 }
 
-/// Creates `base/name`, and fails when something is already there.
+/// Creates `base/name`, and fails when something is already there. On Unix only its owner may
+/// read, write or enter it (mode `0700`, narrowed further by the umask): the system's temporary
+/// directory is shared by every user, and a test may leave logs there.
 fn create(base: &Path, name: &str) -> io::Result<PathBuf> {
     let path = base.join(name);
-    // Not `create_dir_all`, which succeeds on a directory that exists.
-    std::fs::create_dir(&path)?;
+    // Not recursive, so that it fails on a directory that exists, as `create_dir` does.
+    #[cfg(unix)]
+    let builder = {
+        let mut builder = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder
+    };
+    #[cfg(not(unix))]
+    let builder = std::fs::DirBuilder::new();
+    builder.create(&path)?;
     Ok(path)
 }
 
@@ -93,5 +103,21 @@ mod tests {
         let error = create(outer.path(), "taken").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(taken.join("theirs")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn only_its_owner_may_open_the_directory() {
+        covers!("QA-055");
+        let dir = TempDir::new("firecraft-testkit-temp").unwrap();
+        assert!(dir.path().is_dir());
+        // Unix only: Windows gives a new directory the access list of the user's own
+        // temporary directory, which other users cannot open.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path()).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "{mode:o}");
+            assert_eq!(mode & 0o700, 0o700, "{mode:o}");
+        }
     }
 }

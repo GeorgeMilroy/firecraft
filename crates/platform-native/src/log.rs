@@ -48,8 +48,10 @@
 //! A current file whose last line is incomplete, as a crash or a full disk can leave it, is
 //! continued on a new line: the next entry starts with a line break of its own, so that every
 //! entry stays one whole line, and that line break counts towards the size limit. The last byte
-//! is read through a second handle, opened for reading only after the checks above; a file the
-//! user may append to but not read is taken to end its last line, and is still appended to.
+//! is read through a second handle, opened for reading only after the checks above. When it
+//! cannot be read, as in a file the user may append to but not read, the next entry starts with
+//! a line break all the same: at worst that leaves a blank line, where taking the line as ended
+//! could glue the entry to an incomplete one. Such a file is still appended to.
 //!
 //! [`RotatingFileSink::write`] hands the entry to the writer thread through a bounded queue and
 //! returns at once. When the queue is full, or the disk refuses a write, entries are dropped and
@@ -168,10 +170,11 @@ impl RotatingFiles {
     fn reopen(&mut self) -> io::Result<()> {
         let file = open_current(&self.dir, false)?;
         self.current_size = file.metadata()?.len();
-        // A file that cannot be read back, as one the user may append to but not read, is taken
-        // to end its last line: nothing is lost either way, and the log stays open.
+        // A file whose last byte cannot be read back, as one the user may append to but not
+        // read, gets a line break before the next entry: a blank line is harmless, while an
+        // entry glued to an incomplete line breaks every reader of the log. The log stays open.
         self.unterminated = self.current_size > 0
-            && !(self.read_last)(&self.dir.join(CURRENT_FILE)).unwrap_or(true);
+            && !(self.read_last)(&self.dir.join(CURRENT_FILE)).unwrap_or(false);
         self.current = Some(file);
         Ok(())
     }
@@ -702,7 +705,7 @@ mod tests {
 
     /// Reading the current file back
     /// needed read access, so a file the user may append to but not read made the whole log fail
-    /// to open. Such a file is appended to, and taken to end its last line.
+    /// to open. Such a file is appended to, and the next entry starts on a line of its own.
     #[test]
     fn a_file_that_can_be_appended_to_but_not_read_is_still_the_log() {
         covers!("ARC-004", "ARC-080");
@@ -716,8 +719,8 @@ mod tests {
         fs::write(temp.path().join(super::CURRENT_FILE), b"cut sh").unwrap();
         let mut files = RotatingFiles::open_reading_with(temp.path(), policy, cannot_read).unwrap();
         files.write_line("next").unwrap();
-        // Taken to end its last line, as documented: no line break is added before the entry.
-        assert_eq!(read(temp.path(), 0).unwrap(), "cut shnext\n");
+        // Its last byte unknown, the entry starts with a line break, never glued to the line.
+        assert_eq!(read(temp.path(), 0).unwrap(), "cut sh\nnext\n");
         // On Unix, a real file the user may write but not read (mode 0200).
         #[cfg(unix)]
         {
@@ -731,7 +734,8 @@ mod tests {
             files.write_line("b").unwrap();
             drop(files);
             fs::set_permissions(&current, fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(read(&dir, 0).unwrap(), "a\nb\n");
+            // A blank line where the last line was whole: harmless.
+            assert_eq!(read(&dir, 0).unwrap(), "a\n\nb\n");
         }
     }
 

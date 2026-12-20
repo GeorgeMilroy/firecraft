@@ -374,8 +374,9 @@ proptest! {
 
     /// Whatever the log directory holds, opening the log and writing to it returns, never
     /// panics, and the log opens exactly when the system lets it write the current file in its
-    /// directory. Every entry written is one whole line at the end of the current file, even after
-    /// a crash left the file's last line incomplete; no empty line appears that was not there; the
+    /// directory. Every entry written is one whole line, even after a crash left the file's last
+    /// line incomplete, and even when the file cannot be read back; no empty line appears that
+    /// was not there, but for the one a file that cannot be read back may gain at its end; the
     /// entries on disk are, oldest first, an unbroken run that ends with the last one written, so
     /// no generation is lost; the current file stays within twice its size limit unless it
     /// already was larger or holds one long line alone; and wherever the outcome does not depend
@@ -461,8 +462,12 @@ proptest! {
         // The current file as the reference starts it: what was there, or a new empty file.
         reference.slots[0] = Found::File(initial.clone());
         reference.size = initial.len() as u64;
-        // A file that cannot be read is taken to end its last line (see `crate::log`).
-        reference.unterminated = readable && initial.last().is_some_and(|last| *last != b'\n');
+        // A file whose last byte cannot be read gets a line break before the first entry,
+        // whether or not its last line was whole (see `crate::log`).
+        reference.unterminated =
+            !initial.is_empty() && (!readable || initial.last().is_some_and(|last| *last != b'\n'));
+        // The blank line that break leaves after a whole last line, the only one allowed.
+        let blank_after = (!readable && initial.ends_with(b"\n")).then_some(initial.len());
 
         let mut written: Vec<(usize, String)> = Vec::new();
         let mut longest = 0_u64;
@@ -499,32 +504,29 @@ proptest! {
         let after = snapshot(&dir);
 
         // No empty line that was not there: what the case placed has none, and no entry is empty.
+        // A file that could not be read back may have one right after what it held.
         for (name, found) in &after {
             if let Found::File(bytes) = found {
+                let mut bytes = bytes.clone();
+                if let Some(at) = blank_after
+                    && bytes.starts_with(&initial)
+                    && bytes.get(at) == Some(&b'\n')
+                {
+                    bytes.remove(at);
+                }
                 prop_assert!(
                     !bytes.starts_with(b"\n") && !bytes.windows(2).any(|pair| pair == b"\n\n"),
-                    "an empty line in {name}: {:?}", String::from_utf8_lossy(bytes)
+                    "an empty line in {name}: {:?}", String::from_utf8_lossy(&bytes)
                 );
             }
         }
 
         // The entries on disk, oldest generation first: an unbroken run of the entries written,
         // ending with the last one.
-        let mut numbers: BTreeMap<&[u8], usize> = written
+        let numbers: BTreeMap<&[u8], usize> = written
             .iter()
             .map(|(index, line)| (line.as_bytes(), *index))
             .collect();
-        // A file that cannot be read is taken to end its last line (see `crate::log`): when it
-        // did not, the first entry written to it continues that line, and is on disk as the
-        // line's end. Nothing else may be joined to an entry.
-        let incomplete = initial.rsplit(|byte| *byte == b'\n').next().unwrap_or_default();
-        let continued: Option<(Vec<u8>, usize)> = written
-            .first()
-            .filter(|_| !readable && !incomplete.is_empty())
-            .map(|(index, line)| ([incomplete, line.as_bytes()].concat(), *index));
-        if let Some((line, index)) = &continued {
-            numbers.insert(line, *index);
-        }
         let mut on_disk: Vec<usize> = Vec::new();
         let order = std::iter::once(String::from(DOOMED_FILE))
             .chain((0..=SLOTS).rev().map(file_name));

@@ -446,7 +446,16 @@ fn spec_follow(
     if followed >= 5 {
         refusals.push("http.redirect_limit");
     }
-    let credential = ["access_token", "key", "token", "id_token", "auth"];
+    let credential = [
+        "access_token",
+        "key",
+        "token",
+        "id_token",
+        "auth",
+        "refresh_token",
+        "client_secret",
+        "code_verifier",
+    ];
     if target
         .query_pairs()
         .any(|(name, _)| credential.iter().any(|c| name.eq_ignore_ascii_case(c)))

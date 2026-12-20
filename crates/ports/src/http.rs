@@ -85,11 +85,21 @@ pub const CROSS_ORIGIN_HEADERS: &[&str] = &[
 
 /// Query parameter names that carry a credential: `access_token`, `token` and `id_token` hold an
 /// OAuth or ID token, `key` an API key, and `auth` the Realtime Database's token parameter
-/// (KC-060, KC-167), which RT-121 forbids as well. A token goes only in the `Authorization` header
-/// (SEC-024), and no requirement allows one of these in a URL, so a request whose URL holds one,
-/// in any letter case and however it is percent-encoded, cannot be built.
-pub const CREDENTIAL_QUERY_PARAMETERS: &[&str] =
-    &["access_token", "key", "token", "id_token", "auth"];
+/// (KC-060, KC-167), which RT-121 forbids as well. `refresh_token`, `client_secret` and
+/// `code_verifier` belong to a Google sign-in, which sends them in a form body only (CON-131). A
+/// token goes only in the `Authorization` header (SEC-024), and no requirement allows one of
+/// these in a URL, so a request whose URL holds one, in any letter case and however it is
+/// percent-encoded, cannot be built.
+pub const CREDENTIAL_QUERY_PARAMETERS: &[&str] = &[
+    "access_token",
+    "key",
+    "token",
+    "id_token",
+    "auth",
+    "refresh_token",
+    "client_secret",
+    "code_verifier",
+];
 
 /// The most redirects one request follows. Google's REST APIs do not redirect in normal use; a
 /// longer chain is a loop or an attack, and the caller gets the last redirect unfollowed.

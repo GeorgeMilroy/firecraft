@@ -57,9 +57,12 @@ pub trait Spawner: MaybeSend + MaybeSync {
 
 /// Opens a URL in the system browser, or in a new tab on the web (spec 002 section 5).
 ///
-/// An adapter **must** refuse every scheme other than `http` and `https` (SEC-032); the
-/// confirmation that shows the full URL is the interface's job. Opening a local file the user
-/// asked for (ST-057) is added to this port with the Storage work.
+/// An adapter **must** refuse every scheme other than `http` and `https` (SEC-032), and on
+/// desktop **must** hand the URL, as one argument, to the system's own interface or program for
+/// opening an address: never to a command interpreter, and never as part of a command line built
+/// as text (SEC-011). Which addresses are opened without a confirmation, and the confirmation
+/// that shows the full URL for every other, are the caller's job (SEC-011, SEC-032). Opening a
+/// local file the user asked for (ST-057) is added to this port with the Storage work.
 pub trait Opener: MaybeSend + MaybeSync {
     /// Opens `url`.
     fn open_url(&self, url: &Url) -> BoxFuture<'_, Result<(), Error>>;
@@ -139,12 +142,15 @@ pub trait LoopbackListener: MaybeSend {
     fn accept(&mut self) -> BoxFuture<'_, Result<Box<dyn LoopbackStream>, Error>>;
 }
 
-/// Accepts connections on loopback only: the OAuth redirect (SEC-012, M11) and the automation
-/// server (SCR-124, M9). It is the only way in (ARC-021).
+/// Accepts connections on loopback only: the OAuth redirect of a Google sign-in (SEC-127, M1)
+/// and the automation server (SCR-124, M9). It is the only way in (ARC-021).
 ///
-/// An adapter **must** bind to `127.0.0.1` on an ephemeral port chosen by the system and never
-/// to another interface. Dropping the listener closes it. The browser adapter reports this port as
-/// unsupported. The single-request and timeout rules of SEC-012 belong to the caller.
+/// An adapter **must** bind to `127.0.0.1` on an ephemeral port chosen by the system, never to
+/// another interface and never with an option that lets another socket share the address.
+/// Dropping the listener closes it. The browser adapter reports this port as unsupported. Which
+/// request ends a sign-in's wait, what every other request is answered, and the five-minute
+/// limit are the caller's rules (SEC-127); the limits on connections and on what is read from
+/// each are the adapter's.
 pub trait LocalListener: MaybeSend + MaybeSync {
     /// Starts listening.
     fn bind(&self) -> BoxFuture<'_, Result<Box<dyn LoopbackListener>, Error>>;

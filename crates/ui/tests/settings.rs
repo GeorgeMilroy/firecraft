@@ -157,6 +157,19 @@ fn a_motion_choice_wins_over_the_system_and_following_the_system_follows_it() {
 }
 
 #[test]
+fn the_trademark_notice_in_about_is_the_one_the_readme_carries() {
+    covers!("PRD-041");
+    // The macOS bundle's credits take the notice from the README, so the three cannot differ.
+    let readme = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"))
+        .expect("the repository's README");
+    let flat = readme.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains(&trademark_notice()),
+        "the README does not carry the trademark notice that About shows"
+    );
+}
+
+#[test]
 fn about_shows_version_build_licenses_and_the_trademark_notice() {
     covers!(UI: "UX-166", "PRD-041");
     let mut harness = settings(&Rig::new(), 1280.0);

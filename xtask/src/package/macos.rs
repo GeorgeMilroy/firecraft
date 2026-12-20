@@ -68,12 +68,66 @@ pub fn plist(template: &str, version: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// The file of the repository that carries the trademark notice, and the heading it stands under.
+pub const README: &str = "README.md";
+const TRADEMARKS_HEADING: &str = "## Trademarks";
+/// The file in the bundle's resources whose content the system's About panel shows (KC-259).
+pub const CREDITS: &str = "Credits.html";
+
+/// The trademark notice of PRD-041 as `readme` carries it: the one paragraph under the
+/// Trademarks heading, on one line. The app's own About shows the same sentences; the bundle
+/// takes them from here, so that the system's About panel shows them too.
+pub fn trademark_notice(readme: &str) -> Result<String, String> {
+    let mut lines = readme
+        .lines()
+        .skip_while(|line| line.trim_end() != TRADEMARKS_HEADING)
+        .skip(1)
+        .skip_while(|line| line.trim().is_empty());
+    let mut words: Vec<&str> = Vec::new();
+    for line in lines.by_ref() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            break;
+        }
+        words.extend(line.split_whitespace());
+    }
+    let notice = words.join(" ");
+    if notice.contains("trademarks of") && notice.contains("not affiliated") {
+        Ok(notice)
+    } else {
+        Err(format!(
+            "{README} has no paragraph under \"{TRADEMARKS_HEADING}\" that says whose the \
+             trademarks are and that the project is not affiliated (PRD-041): found {notice:?}"
+        ))
+    }
+}
+
+/// The bundle's credits file: the trademark notice as a small HTML document. The application
+/// menu's About item opens the system's About panel, which shows this file (KC-259); without it
+/// that panel would be an About screen without the notice (PRD-041).
+pub fn credits(notice: &str) -> String {
+    let text = notice
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>{PRODUCT}</title>\n</head>\n<body>\n<p style=\"font: 11px -apple-system, \
+         sans-serif; text-align: center\">{text}</p>\n</body>\n</html>\n"
+    )
+}
+
+/// The credits file made from the repository's README.
+fn credits_file() -> Result<String, String> {
+    Ok(credits(&trademark_notice(&repo::read(README)?)?))
+}
+
 /// The files of the disk image's folder other than the programs and the `/Applications` link,
-/// by path from that folder: the bundle's Info.plist, icon and notices, and the notices beside
-/// the bundle.
+/// by path from that folder: the bundle's Info.plist, icon, credits and notices, and the notices
+/// beside the bundle.
 pub fn layout(
     plist: &str,
     icns: &[u8],
+    credits: &str,
     notices: &std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Entries {
     let mut files = Entries::new();
@@ -85,6 +139,10 @@ pub fn layout(
     files.insert(
         format!("{APP}/Contents/Resources/{PRODUCT}.icns"),
         icns.to_vec(),
+    );
+    files.insert(
+        format!("{APP}/Contents/Resources/{CREDITS}"),
+        credits.as_bytes().to_vec(),
     );
     for (name, bytes) in notices {
         files.insert(format!("{APP}/Contents/Resources/{name}"), bytes.clone());
@@ -257,7 +315,13 @@ pub fn package(names: &Names) -> Result<(), String> {
     let template = repo::read(PLIST_TEMPLATE)?;
     let icns = super::read(&repo::path(ICNS)?, ICNS)?;
     let notices = super::notice_files(names, Scope::MacOs)?;
-    for (name, bytes) in layout(&plist(&template, &names.version)?, &icns, &notices) {
+    let credits = credits_file()?;
+    for (name, bytes) in layout(
+        &plist(&template, &names.version)?,
+        &icns,
+        &credits,
+        &notices,
+    ) {
         let mut path = root.clone();
         path.extend(name.split('/'));
         super::write(&path, &bytes, &name)?;
@@ -401,7 +465,12 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
     let template = repo::read(PLIST_TEMPLATE)?;
     let icns = super::read(&repo::path(ICNS)?, ICNS)?;
     let notices = super::notice_files(names, Scope::MacOs)?;
-    let mut expected = layout(&plist(&template, &names.version)?, &icns, &notices);
+    let mut expected = layout(
+        &plist(&template, &names.version)?,
+        &icns,
+        &credits_file()?,
+        &notices,
+    );
     let universal = universal_dir()?;
     for (program, path) in [DESKTOP_APP, CLI_APP].iter().zip(program_paths()) {
         expected.insert(path, super::read(&universal.join(program), program)?);
@@ -484,8 +553,9 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, check_record, is_volume_metadata,
-        layout, parse_record, plist, program_paths, render_record,
+        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, README, check_record, credits,
+        is_volume_metadata, layout, parse_record, plist, program_paths, render_record,
+        trademark_notice,
     };
     use crate::package::zip::Entries;
     use firecraft_testkit::covers;
@@ -631,13 +701,14 @@ mod tests {
             (String::from("NOTICE"), b"n".to_vec()),
             (String::from("THIRD-PARTY-LICENSES.txt"), b"t".to_vec()),
         ]);
-        let files = layout("plist", b"icns", &notices);
+        let files = layout("plist", b"icns", "credits", &notices);
         let names: Vec<&str> = files.keys().map(String::as_str).collect();
         assert_eq!(
             names,
             [
                 "FireCraft.app/Contents/Info.plist",
                 "FireCraft.app/Contents/PkgInfo",
+                "FireCraft.app/Contents/Resources/Credits.html",
                 "FireCraft.app/Contents/Resources/FireCraft.icns",
                 "FireCraft.app/Contents/Resources/NOTICE",
                 "FireCraft.app/Contents/Resources/THIRD-PARTY-LICENSES.txt",
@@ -646,6 +717,50 @@ mod tests {
             ]
         );
         assert!(APP.ends_with(".app"));
+    }
+
+    #[test]
+    fn the_bundles_credits_carry_the_trademark_notice_of_the_readme() {
+        covers!("PRD-041");
+        // The repository's own README: the notice the app's About shows as well.
+        let readme = crate::repo::read(README).unwrap();
+        let notice = trademark_notice(&readme).unwrap();
+        assert!(
+            notice.starts_with(
+                "FireCraft is an independent open-source project. It is not affiliated with"
+            ),
+            "{notice}"
+        );
+        assert!(
+            notice.ends_with("the services this tool works with."),
+            "{notice}"
+        );
+        assert!(
+            !notice.contains('\n') && !notice.contains("  "),
+            "{notice:?}"
+        );
+        let file = credits(&notice);
+        assert!(
+            file.starts_with("<!DOCTYPE html>\n<html lang=\"en\">"),
+            "{file}"
+        );
+        assert!(file.contains(&format!(">{notice}</p>")), "{file}");
+
+        // Only the paragraph under the heading is taken, on one line.
+        let other = "# X\n\n## Trademarks\n\nA is not affiliated with B.\nB's marks are trademarks of B.\n\nMore text.\n\n## Next\n";
+        assert_eq!(
+            trademark_notice(other).unwrap(),
+            "A is not affiliated with B. B's marks are trademarks of B."
+        );
+        // A README without the heading, or with something else under it, is refused.
+        assert!(trademark_notice("# X\n\nNo such heading.\n").is_err());
+        assert!(
+            trademark_notice("## Trademarks\n\n## Next\n\ntrademarks of, not affiliated\n")
+                .is_err()
+        );
+        assert!(trademark_notice("## Trademarks\n\nSomething else.\n").is_err());
+        // Markup in the notice is text in the file.
+        assert!(credits("a <b> & c").contains(">a &lt;b&gt; &amp; c</p>"));
     }
 
     #[test]

@@ -7,10 +7,12 @@
 //! 2. the menu bar of the Apple menu and the application menu, titled `FireCraft`, whose items
 //!    include About, Hide, Hide Others, Show All and Quit, with the product's name where they
 //!    carry one, and Command-H and Command-Q as the keys of Hide and Quit;
-//! 3. Command-M minimizes the window, which is then restored;
+//! 3. Command-M minimizes the window, which is then restored and raised, as a click on it in the
+//!    Dock does;
 //! 4. Command-W ends the app with exit status 0;
-//! 5. started again, Command-H hides the app, which is then shown again with its window, and
-//!    Command-Q ends it with exit status 0.
+//! 5. started again, Command-H hides the app, which is then shown again with its window; the
+//!    menu's About item opens the system's About panel, which shows the trademark notice of the
+//!    README (PRD-041); and Command-Q ends the app with exit status 0.
 //!
 //! A step that fails after the menu was read does not end the run where the steps after it can
 //! still say something: the run goes on, and fails at its end with every failed step and all
@@ -139,6 +141,22 @@ pub fn restore_script(pid: u32) -> String {
     )
 }
 
+/// Raises the first window, as a click on it does, and answers that it was asked.
+pub fn raise_script(pid: u32) -> String {
+    format!(
+        "{}\tperform action \"AXRaise\" of window 1 of p\n\treturn true\nend tell",
+        opening(pid)
+    )
+}
+
+/// Whether the first window is the app's main window (`AXMain`), the one that takes its keys.
+pub fn main_script(pid: u32) -> String {
+    format!(
+        "{}\treturn value of attribute \"AXMain\" of window 1 of p\nend tell",
+        opening(pid)
+    )
+}
+
 /// Whether the app is visible (not hidden).
 pub fn visible_script(pid: u32) -> String {
     format!("{}\treturn visible of p\nend tell", opening(pid))
@@ -178,6 +196,24 @@ pub fn item_enabled_script(pid: u32, position: usize) -> String {
          p\nend tell",
         opening(pid)
     )
+}
+
+/// Every text the app's windows show: their static texts and the text areas inside their scroll
+/// areas, which is where the system's About panel shows the bundle's credits.
+pub fn window_texts_script(pid: u32) -> String {
+    format!(
+        "{}\tset found to {{}}\n\trepeat with w in windows of p\n\t\ttry\n\t\t\tset found to found \
+         & (value of every static text of w)\n\t\tend try\n\t\ttry\n\t\t\tset found to found & \
+         (value of every text area of every scroll area of w)\n\t\tend try\n\tend repeat\n\treturn \
+         found\nend tell",
+        opening(pid)
+    )
+}
+
+/// Whether `texts`, as `osascript` printed them, hold `notice`, however the lines are broken.
+pub fn holds_notice(texts: &str, notice: &str) -> bool {
+    let flat = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat(texts).contains(&flat(notice))
 }
 
 // What `osascript` prints.
@@ -587,7 +623,7 @@ impl Probe {
         script: &str,
         expected: &str,
         wait: Duration,
-        done: impl Fn(&[Value]) -> Option<Result<(), String>>,
+        done: impl Fn(&str) -> Option<Result<(), String>>,
     ) -> Result<Printed, String> {
         let start = Instant::now();
         loop {
@@ -600,7 +636,7 @@ impl Probe {
             }
             let printed = self.ask(step, script)?;
             if printed.ok {
-                match done(&parse(&printed.stdout)) {
+                match done(&printed.stdout) {
                     Some(Ok(())) => return Ok(printed),
                     Some(Err(problem)) => {
                         return Err(self.fail(
@@ -632,8 +668,8 @@ impl Probe {
         wanted: bool,
         expected: &str,
     ) -> Result<(), String> {
-        self.wait_for(app, step, script, expected, STATE_WAIT, |values| {
-            (values == [Value::Bool(wanted)]).then_some(Ok(()))
+        self.wait_for(app, step, script, expected, STATE_WAIT, |printed| {
+            (parse(printed) == [Value::Bool(wanted)]).then_some(Ok(()))
         })
         .map(|_| ())
     }
@@ -673,7 +709,7 @@ impl Probe {
             "one window, subrole AXStandardWindow, title FireCraft, with the buttons \
              AXCloseButton, AXMinimizeButton and AXZoomButton or AXFullScreenButton",
             WINDOW_WAIT,
-            check_window,
+            |printed| check_window(&parse(printed)),
         )?;
         self.note(format!(
             "window (count, subrole, title, buttons): {}",
@@ -761,12 +797,51 @@ impl Probe {
             "`false`: AXMinimized of the window",
         )?;
         self.note(String::from("restored: AXMinimized false"));
+        // A window restored through the Accessibility interface was not shown to take the keys
+        // again by itself, as one restored by a click in the Dock does (a key pressed right
+        // after the restore reached nothing on the runner): raise it, as that click does, and
+        // wait until it is the app's main window.
+        self.read("raise the window", &raise_script(pid), "the window raised")?;
+        match self.wait_bool(
+            &mut app,
+            "raise the window",
+            &main_script(pid),
+            true,
+            "`true`: AXMain of the window",
+        ) {
+            Ok(()) => self.note(String::from("raised: AXMain true")),
+            Err(problem) => self.defer(&problem),
+        }
 
         self.press(&mut app, 'w')?;
-        if let Err(problem) = self.ends(&mut app, "Command-W") {
-            self.defer(&problem);
+        let closed = self.ends(&mut app, "Command-W");
+        if let Err(problem) = &closed {
+            self.defer(problem);
+            // What the machine says about it, for the record; neither reading can fail the run.
+            if let Ok(front) = self.ask("the frontmost process", &frontmost_id_script()) {
+                self.note(format!(
+                    "after the key, the frontmost process has unix id {} (the app has {pid})",
+                    front.shown()
+                ));
+            }
+            if let Ok(main) = self.ask("the main window", &main_script(pid)) {
+                self.note(format!(
+                    "after the key, AXMain of the window: {}",
+                    main.shown()
+                ));
+            }
         }
         drop(app);
+        if closed.is_err() {
+            // Whether Command-W closes a window that was never in the Dock tells the key from
+            // the restore.
+            let mut fresh = Running::start(executable, home, work, 3)?;
+            self.window(&mut fresh)?;
+            self.press(&mut fresh, 'w')?;
+            if let Err(problem) = self.ends(&mut fresh, "fresh start, Command-W") {
+                self.defer(&problem);
+            }
+        }
 
         // Hiding is tried on a fresh start, so that the window's trip to the Dock and back
         // cannot be what kept the app visible.
@@ -830,6 +905,37 @@ impl Probe {
         self.window(&mut again)?;
         self.note(String::from("shown again: visible true, the window back"));
 
+        // The menu's About item opens the system's About panel: an About screen, which must
+        // carry the trademark notice (PRD-041). The panel shows the bundle's credits file.
+        let step = "the About panel";
+        let about = format!("About {PRODUCT}");
+        let position = parse(&names.stdout)
+            .iter()
+            .position(|name| name.text() == Some(about.as_str()))
+            .map(|at| at.saturating_add(1));
+        let notice = macos::trademark_notice(&crate::repo::read(macos::README)?)?;
+        match position {
+            Some(position) => {
+                self.read(step, &choose_item_script(pid, position), "the item chosen")?;
+                let shown = self.wait_for(
+                    &mut again,
+                    step,
+                    &window_texts_script(pid),
+                    "the trademark notice among the texts of the app's windows",
+                    STATE_WAIT,
+                    |printed| holds_notice(printed, &notice).then_some(Ok(())),
+                );
+                match shown {
+                    Ok(_) => self.note(format!("{step}: it shows the trademark notice")),
+                    Err(problem) => self.defer(&problem),
+                }
+            }
+            None => {
+                let problem = self.fail(step, &names.shown(), &format!("the item {about}"));
+                self.defer(&problem);
+            }
+        }
+
         self.press(&mut again, 'q')?;
         if let Err(problem) = self.ends(&mut again, "second start, Command-Q") {
             self.defer(&problem);
@@ -877,8 +983,9 @@ mod tests {
     use super::{
         Printed, Value, activate_script, app_menu_keys_script, app_menu_script, check_app_menu,
         check_menu_bar, check_window, choose_item_script, command_key_script, failure,
-        frontmost_id_script, item_enabled_script, menu_bar_script, minimized_script, parse,
-        refusal, refused, restore_script, show_script, visible_script, window_script,
+        frontmost_id_script, holds_notice, item_enabled_script, main_script, menu_bar_script,
+        minimized_script, parse, raise_script, refusal, refused, restore_script, show_script,
+        visible_script, window_script, window_texts_script,
     };
     use firecraft_testkit::covers;
 
@@ -928,6 +1035,21 @@ mod tests {
                  value of attribute \"AXMinimized\" of window 1 of p\nend tell",
             ),
             (visible_script(4242), "\treturn visible of p\nend tell"),
+            (
+                raise_script(4242),
+                "\tperform action \"AXRaise\" of window 1 of p\n\treturn true\nend tell",
+            ),
+            (
+                main_script(4242),
+                "\treturn value of attribute \"AXMain\" of window 1 of p\nend tell",
+            ),
+            (
+                window_texts_script(4242),
+                "\tset found to {}\n\trepeat with w in windows of p\n\t\ttry\n\t\t\tset found to \
+                 found & (value of every static text of w)\n\t\tend try\n\t\ttry\n\t\t\tset found \
+                 to found & (value of every text area of every scroll area of w)\n\t\tend \
+                 try\n\tend repeat\n\treturn found\nend tell",
+            ),
             (
                 item_enabled_script(4242, 4),
                 "\treturn enabled of menu item 4 of menu 1 of menu bar item 2 of menu bar 1 of \
@@ -1099,6 +1221,18 @@ mod tests {
              service and Apple events for /usr/bin/osascript on this runner; this says nothing \
              about the app"
         );
+    }
+
+    #[test]
+    fn the_notice_is_found_among_the_texts_however_its_lines_are_broken() {
+        covers!("PRD-041");
+        let notice = "A is not affiliated with B. B's marks are trademarks of B.";
+        assert!(holds_notice(
+            "FireCraft, Version 0.0.1, A is not affiliated\nwith B.  B's marks are trademarks of B.\n",
+            notice
+        ));
+        assert!(!holds_notice("FireCraft, Version 0.0.1, Copyright", notice));
+        assert!(!holds_notice("A is not affiliated with B.", notice));
     }
 
     #[test]

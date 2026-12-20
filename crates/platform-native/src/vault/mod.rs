@@ -18,8 +18,9 @@ mod signer;
 #[cfg(test)]
 mod tests;
 
-use firecraft_model::{Category, Error, ErrorCode, error_code, text};
+use firecraft_model::{Category, Error, ErrorCode, error_code};
 use firecraft_ports::KeyUnavailable;
+use firecraft_ports::keys::keychain_unavailable;
 
 pub use keychain::{ACCOUNT, Fault, Keychain, SERVICE, SystemKeychain, TEST_SERVICE_PREFIX};
 pub use offthread::KEYCHAIN_TIME_LIMIT;
@@ -28,23 +29,12 @@ pub use signer::{DesktopSigner, KEY_NOT_ACCEPTED, MAX_RSA_BITS, MIN_RSA_BITS, UN
 
 /// The code of the error the vault reports when the keychain cannot be used now: it refused
 /// access, failed, or did not answer within [`KEYCHAIN_TIME_LIMIT`] (SEC-122, LOC-016). The fact
-/// `cause` names which: `denied`, `locked`, `failed` or `timed_out`.
-pub const KEYCHAIN_UNAVAILABLE: ErrorCode = error_code!("keys.keychain_unavailable");
+/// `cause` names which. The port defines it, so that the store can name it.
+pub use firecraft_ports::keys::KEYCHAIN_UNAVAILABLE;
 
 /// The code of the error of `create` when the keychain item already exists: it is never written
 /// again (LOC-062).
 pub const KEY_ALREADY_EXISTS: ErrorCode = error_code!("keys.already_exists");
-
-/// The `keys.keychain_unavailable` error for `cause`.
-fn keychain_unavailable(cause: KeyUnavailable) -> Error {
-    let cause = match cause {
-        KeyUnavailable::Denied => text!("denied"),
-        KeyUnavailable::Locked => text!("locked"),
-        KeyUnavailable::Failed => text!("failed"),
-        KeyUnavailable::TimedOut => text!("timed_out"),
-    };
-    Error::new(Category::Permission, KEYCHAIN_UNAVAILABLE).with_fact(text!("cause"), cause)
-}
 
 /// The `keys.keychain_unavailable` error of a keychain call that did not answer in time.
 fn keychain_timed_out() -> Error {

@@ -22,8 +22,8 @@ use firecraft_ports::{
 
 use crate::errors::{
     self, FAMILY_NEEDS_MIGRATION, FAMILY_REFUSED, FAMILY_UNKNOWN, FORMAT_NEWER, KEY_NOT_CREATED,
-    KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE, SAME_FAMILY,
-    STORE_LOST, TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
+    KEY_UNAVAILABLE, KEY_WRONG, META_REPLACEMENT_BLOCKED, MIGRATION_STOPPED, RECORD_READABLE,
+    SAME_FAMILY, STORE_LOST, TAKEOVER_FAILED, TWO_META_GENERATIONS, WRONG_RECORD_KEY,
 };
 use crate::family::{Family, FamilySpec, Lookup};
 use crate::layout::{
@@ -639,8 +639,13 @@ impl Store {
                 continue;
             }
             let reader = Self::empty(ports, families, fencing, *meta);
-            let Ok(Opened::Plain(plain)) = reader.open_own(&OwnRecord::Format, stored).await else {
-                continue;
+            // A keychain that cannot be used ends the opening here (LOC-016): passing over it
+            // would leave the format unchecked if the keychain answered the next call. Any
+            // other record that does not open is judged later, as said above.
+            let plain = match reader.open_own(&OwnRecord::Format, stored).await {
+                Ok(Opened::Plain(plain)) => plain,
+                Err(error) if error.code() == KEY_UNAVAILABLE => return Err(error),
+                Ok(_) | Err(_) => continue,
             };
             if let Some(version) = decode_u32(plain.expose())
                 && version > STORE_FORMAT
@@ -962,14 +967,15 @@ impl Store {
     ) -> Result<String, Error> {
         match (spec.lookup(), key) {
             (Lookup::NaturalKey, RecordKey::Natural(natural)) => {
-                // A missing index key is the outcome of LOC-016, found before the change that
-                // needs it is sealed or committed: every caller hashes before it seals.
+                // A missing index key, or a keychain that cannot be used, is the outcome of
+                // LOC-016, found before the change that needs it is sealed or committed: every
+                // caller hashes before it seals.
                 let hash = self
                     .ports
                     .keys
                     .keyed_hash(spec.key_family(), natural)
                     .await
-                    .map_err(errors::missing_key_or)?;
+                    .map_err(errors::unusable_key_or)?;
                 Ok(hashed_key(spec.id(), generation, &hash))
             }
             (Lookup::InOrder, RecordKey::Sequence(sequence)) if *sequence >= 1 => {
@@ -997,11 +1003,12 @@ impl Store {
         self.ports.random.fill(&mut nonce)?;
         let data = associated_data(family, store_key, schema_version);
         // A key that is missing while the store needs it is never replaced (LOC-062): the seal
-        // fails before its batch is committed, and the outcome is that of LOC-016, unless the
-        // store was lost to another tab, which may have dropped the key (ARC-045).
+        // fails before its batch is committed, and the outcome is that of LOC-016, as it is for a
+        // keychain that cannot be used now, unless the store was lost to another tab, which may
+        // have dropped the key (ARC-045).
         let sealed = match self.ports.keys.seal(key, nonce, plaintext, &data).await {
             Ok(sealed) => sealed,
-            Err(error) => return Err(self.lost_or(errors::missing_key_or(error)).await),
+            Err(error) => return Err(self.lost_or(errors::unusable_key_or(error)).await),
         };
         if sealed.len() != plaintext.len().saturating_add(TAG_LEN) {
             return Err(errors::adapter_contract());
@@ -1049,8 +1056,10 @@ impl Store {
             // A key that does not exist while its records do (on the web: a family, index or
             // meta key that is gone) is the outcome of LOC-016 and LOC-062: the saved data
             // cannot be read, cause "not found". The record is neither set aside nor replaced.
-            // Any other failure is passed on as the adapter gave it.
-            Err(error) => Err(errors::missing_key_or(error)),
+            // A keychain that cannot be used now is that outcome too, with the adapter's cause,
+            // and the record is kept as it is. Any other failure is passed on as the adapter
+            // gave it.
+            Err(error) => Err(errors::unusable_key_or(error)),
         }
     }
 

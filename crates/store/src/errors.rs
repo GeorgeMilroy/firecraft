@@ -3,15 +3,17 @@
 
 use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use firecraft_ports::KeyUnavailable;
-use firecraft_ports::keys::NO_SUCH_KEY;
+use firecraft_ports::keys::{NO_SUCH_KEY, keychain_unavailable_cause};
 
 /// The store exists and a key it needs does not (LOC-016, LOC-062): the keychain reports that
 /// the device's key does not exist, or, while records exist, the key port answers that the key
 /// of a record does not ([`firecraft_ports::keys::NO_SUCH_KEY`]). The fact `cause` is
 /// `not_found`.
 pub const KEY_NOT_FOUND: ErrorCode = error_code!("store.key.not_found");
-/// The device's key exists, or may exist, but cannot be used; the fact `cause` says why:
-/// `denied`, `locked`, `failed` or `timed_out` (LOC-016, SEC-122).
+/// The device's key exists, or may exist, but cannot be used: the key port reports the state
+/// `Unavailable`, or answers a seal, an open or a keyed hash with
+/// [`firecraft_ports::keys::KEYCHAIN_UNAVAILABLE`]. The fact `cause` says why: `denied`,
+/// `locked`, `failed` or `timed_out` (LOC-016, SEC-122).
 pub const KEY_UNAVAILABLE: ErrorCode = error_code!("store.key.unavailable");
 /// The device's key was created but cannot be read back (LOC-062).
 pub const KEY_NOT_CREATED: ErrorCode = error_code!("store.key.not_created");
@@ -75,11 +77,14 @@ pub fn key_not_found() -> Error {
     Error::new(Category::NotFound, KEY_NOT_FOUND).with_fact(text!("cause"), text!("not_found"))
 }
 
-/// `error`, or [`key_not_found`] when the key port answered that the key does not exist: the
-/// store names a missing key as LOC-016 asks, never passing the adapter's code on.
-pub fn missing_key_or(error: Error) -> Error {
+/// `error`, or the outcome LOC-016 asks for when the key port answered that a key does not exist
+/// ([`key_not_found`]) or that the keychain cannot be used now ([`key_unavailable`], with the
+/// cause the adapter gave): the store names both itself, never passing the adapter's code on.
+pub fn unusable_key_or(error: Error) -> Error {
     if error.code() == NO_SUCH_KEY {
         key_not_found()
+    } else if let Some(cause) = keychain_unavailable_cause(&error) {
+        key_unavailable(cause)
     } else {
         error
     }

@@ -8,7 +8,7 @@ use firecraft_model::{Category, Error, SecretBytes, error_code};
 use super::{Faults, fnv1a, lock};
 use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
-    Signer, TAG_LEN, authentication_failed, keyed_hash_input, no_such_key,
+    Signer, TAG_LEN, authentication_failed, keychain_unavailable, keyed_hash_input, no_such_key,
 };
 use crate::maybe_send::{BoxFuture, MaybeSend};
 
@@ -19,8 +19,10 @@ fn no_device_key() -> Error {
     no_such_key()
 }
 
-fn unavailable() -> Error {
-    Error::new(Category::Permission, error_code!("fake.keys.unavailable"))
+/// The keychain cannot be used now: the port's own code with its cause, as a real adapter
+/// reports it.
+fn unavailable(cause: KeyUnavailable) -> Error {
+    keychain_unavailable(cause)
 }
 
 /// A key that was never prepared, or was dropped: the port's own code, as on the web.
@@ -204,8 +206,8 @@ impl FakeKeyProtector {
 
     /// The device key, if the keys can be used now.
     fn usable(state: &State) -> Result<u64, Error> {
-        if state.unavailable.is_some() {
-            return Err(unavailable());
+        if let Some(cause) = state.unavailable {
+            return Err(unavailable(cause));
         }
         state.device.ok_or_else(no_device_key)
     }
@@ -307,8 +309,8 @@ impl KeyProtector for FakeKeyProtector {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
-                if state.unavailable.is_some() {
-                    Err(unavailable())
+                if let Some(cause) = state.unavailable {
+                    Err(unavailable(cause))
                 } else if state.device.is_some() {
                     Err(already_exists())
                 } else if std::mem::take(&mut state.lose_next_created) {
@@ -693,8 +695,15 @@ mod tests {
             block_on(keys.state()).unwrap().unwrap(),
             DeviceKeyState::Unavailable(KeyUnavailable::TimedOut)
         );
-        assert!(block_on(keys.keyed_hash(A, b"")).unwrap().is_err());
-        assert!(block_on(keys.seal(A1, N1, b"x", b"")).unwrap().is_err());
+        // The port's own code, so that the store can name it (LOC-016).
+        assert_eq!(
+            block_on(keys.keyed_hash(A, b"")).unwrap().unwrap_err(),
+            crate::keys::keychain_unavailable(KeyUnavailable::TimedOut)
+        );
+        assert_eq!(
+            block_on(keys.seal(A1, N1, b"x", b"")).unwrap().unwrap_err(),
+            crate::keys::keychain_unavailable(KeyUnavailable::TimedOut)
+        );
         assert!(block_on(keys.create()).unwrap().is_err());
         assert_eq!(keys.created(), 0);
         keys.set_unavailable(None);

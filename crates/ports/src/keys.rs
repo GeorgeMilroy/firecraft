@@ -5,7 +5,7 @@
 //! adapters need it and neither may depend on the store: the `info` label of each key (LOC-019)
 //! and the input of the keyed hash (LOC-063).
 
-use firecraft_model::{Category, Error, ErrorCode, SecretBytes, error_code};
+use firecraft_model::{Category, Error, ErrorCode, SecretBytes, error_code, text};
 
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -42,6 +42,43 @@ pub const NO_SUCH_KEY: ErrorCode = error_code!("keys.no_such_key");
 #[must_use]
 pub const fn no_such_key() -> Error {
     Error::new(Category::NotFound, NO_SUCH_KEY)
+}
+
+/// The code of the error an adapter returns when the keychain cannot be used now: it refused
+/// access, is locked, failed, or did not answer within the adapter's time limit (SEC-122,
+/// LOC-016). The fact `cause` names which: `denied`, `locked`, `failed` or `timed_out`. An
+/// adapter **must** use this code for that case, so that the store can name it as LOC-016 asks
+/// without knowing the adapter.
+pub const KEYCHAIN_UNAVAILABLE: ErrorCode = error_code!("keys.keychain_unavailable");
+
+/// The error of [`KEYCHAIN_UNAVAILABLE`] for `cause`.
+#[must_use]
+pub fn keychain_unavailable(cause: KeyUnavailable) -> Error {
+    let cause = match cause {
+        KeyUnavailable::Denied => text!("denied"),
+        KeyUnavailable::Locked => text!("locked"),
+        KeyUnavailable::Failed => text!("failed"),
+        KeyUnavailable::TimedOut => text!("timed_out"),
+    };
+    Error::new(Category::Permission, KEYCHAIN_UNAVAILABLE).with_fact(text!("cause"), cause)
+}
+
+/// The cause of `error` when it is a [`KEYCHAIN_UNAVAILABLE`] error, `None` for any other code.
+/// A cause the code does not name, or none, reads as [`KeyUnavailable::Failed`]: the keychain
+/// still cannot be used, for a reason the adapter did not tell apart.
+#[must_use]
+pub fn keychain_unavailable_cause(error: &Error) -> Option<KeyUnavailable> {
+    if error.code() != KEYCHAIN_UNAVAILABLE {
+        return None;
+    }
+    Some(
+        match error.fact("cause").and_then(|value| value.as_text()) {
+            Some("denied") => KeyUnavailable::Denied,
+            Some("locked") => KeyUnavailable::Locked,
+            Some("timed_out") => KeyUnavailable::TimedOut,
+            _ => KeyUnavailable::Failed,
+        },
+    )
 }
 
 /// A record family, named by its identifier (LOC-020). The names are fixed in code.
@@ -301,10 +338,11 @@ pub trait Signer: MaybeSend + MaybeSync {
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTHENTICATION_FAILED, INDEX_LABEL, KeyFamily, KeyId, NO_SUCH_KEY, authentication_failed,
+        AUTHENTICATION_FAILED, INDEX_LABEL, KEYCHAIN_UNAVAILABLE, KeyFamily, KeyId, KeyUnavailable,
+        NO_SUCH_KEY, authentication_failed, keychain_unavailable, keychain_unavailable_cause,
         keyed_hash_input, no_such_key,
     };
-    use firecraft_model::Category;
+    use firecraft_model::{Category, Error};
     use firecraft_testkit::covers;
 
     #[test]
@@ -318,6 +356,37 @@ mod tests {
         assert_eq!(NO_SUCH_KEY.as_str(), "keys.no_such_key");
         assert_ne!(NO_SUCH_KEY, AUTHENTICATION_FAILED);
         assert_ne!(authentication_failed().category(), Category::NotFound);
+    }
+
+    #[test]
+    fn a_keychain_that_cannot_be_used_has_a_code_of_its_own_with_its_cause() {
+        // The store names this case by the code and passes the cause on (LOC-016); the code's
+        // text and the cause's words are what adapters and earlier errors already used.
+        covers!("LOC-016", "SEC-122");
+        assert_eq!(KEYCHAIN_UNAVAILABLE.as_str(), "keys.keychain_unavailable");
+        assert_ne!(KEYCHAIN_UNAVAILABLE, NO_SUCH_KEY);
+        for (cause, word) in [
+            (KeyUnavailable::Denied, "denied"),
+            (KeyUnavailable::Locked, "locked"),
+            (KeyUnavailable::Failed, "failed"),
+            (KeyUnavailable::TimedOut, "timed_out"),
+        ] {
+            let error = keychain_unavailable(cause);
+            assert_eq!(error.code(), KEYCHAIN_UNAVAILABLE);
+            assert_eq!(error.category(), Category::Permission);
+            assert_eq!(
+                error.fact("cause").and_then(|value| value.as_text()),
+                Some(word)
+            );
+            // The store reads the cause back from the error alone.
+            assert_eq!(keychain_unavailable_cause(&error), Some(cause));
+        }
+        assert_eq!(keychain_unavailable_cause(&no_such_key()), None);
+        // A cause the code does not name is still a keychain that cannot be used.
+        assert_eq!(
+            keychain_unavailable_cause(&Error::new(Category::Permission, KEYCHAIN_UNAVAILABLE)),
+            Some(KeyUnavailable::Failed)
+        );
     }
 
     #[test]

@@ -6,13 +6,15 @@
 use std::marker::PhantomData;
 
 use firecraft_model::{Category, Error};
+use firecraft_ports::fakes::FakeKeyProtector;
+use firecraft_ports::keys::keychain_unavailable;
 use firecraft_ports::{KeyId, KeyProtector, KeyUnavailable, SealedSigningKey};
 use firecraft_testkit::covers;
 
 use super::{Notes, Rig, Tags, note, note_key, run};
 use crate::errors::{KEY_NOT_FOUND, KEY_UNAVAILABLE};
 use crate::family::Family;
-use crate::store::RecordKey;
+use crate::store::{Found, RecordKey};
 
 /// A rig with a store holding two notes and a tag, under meta generation 1.
 fn filled() -> Rig {
@@ -122,6 +124,104 @@ fn a_keychain_that_did_not_answer_in_time_is_named_and_changes_nothing() {
     // Retrying once the keychain answers works.
     rig.keys.set_unavailable(None);
     assert!(rig.open().is_ok());
+}
+
+/// Every cause a keychain gives, with the word the store reports for it (LOC-016).
+const CAUSES: [(KeyUnavailable, &str); 4] = [
+    (KeyUnavailable::Denied, "denied"),
+    (KeyUnavailable::Locked, "locked"),
+    (KeyUnavailable::Failed, "failed"),
+    (KeyUnavailable::TimedOut, "timed_out"),
+];
+
+/// Whether `error` is the store's "the keys cannot be used now" with the cause `word`
+/// (LOC-016), and not the adapter's own code passed on.
+fn unavailable(error: &Error, word: &str) -> bool {
+    error.code() == KEY_UNAVAILABLE
+        && error.category() == Category::Permission
+        && error.fact("cause").and_then(|value| value.as_text()) == Some(word)
+}
+
+#[test]
+fn a_keychain_that_fails_while_the_own_records_are_opened_is_named_and_changes_nothing() {
+    // The state read as ready, then the keychain failed when the store opened its own records.
+    covers!("LOC-016", "SEC-122");
+    let rig = filled();
+    for (cause, word) in CAUSES {
+        let before = rig.entries();
+        let prepared = rig.keys.prepared();
+        rig.keys
+            .faults()
+            .fail_next(FakeKeyProtector::OPEN, keychain_unavailable(cause));
+        let error = rig.open().unwrap_err();
+        assert!(unavailable(&error, word), "{error:?}");
+        // Nothing written, set aside or replaced, and no key made.
+        assert_eq!(rig.entries(), before);
+        assert_eq!(rig.keys.prepared(), prepared);
+        assert_eq!(rig.keys.created(), 1);
+        // Once the keychain answers, the store opens as it was.
+        assert!(rig.open().is_ok());
+        assert_eq!(rig.entries(), before);
+    }
+}
+
+#[test]
+fn a_keychain_that_fails_while_the_store_is_open_is_named_and_changes_nothing() {
+    // Reading, finding and writing a family's records each need the keychain: a seal, an open
+    // or a keyed hash that fails gives the outcome of LOC-016 with the adapter's cause.
+    covers!("LOC-016", "SEC-122");
+    for (cause, word) in CAUSES {
+        let rig = filled();
+        let mut store = rig.open().unwrap();
+        let before = rig.entries();
+        let prepared = rig.keys.prepared();
+        rig.keys.set_unavailable(Some(cause));
+        let found = |result: Result<(), Error>| {
+            let error = failure(result);
+            assert!(unavailable(&error, word), "{word}: {error:?}");
+        };
+        // Opened records: a family record by its sequence, and every record of the family.
+        found(run(store.get::<Notes>(&note_key(1))).map(drop));
+        found(run(store.list::<Notes>()).map(drop));
+        // A record found by its natural key: the keyed hash.
+        found(run(store.get::<Tags>(&RecordKey::Natural(b"t".to_vec()))).map(drop));
+        // Writes: a change to a stored record, a new record, a deletion and a rewrite.
+        found(run(store.put::<Notes>(note_key(1), note(9))).map(drop));
+        found(run(store.put::<Notes>(note_key(3), note(3))).map(drop));
+        found(run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), "new".into())).map(drop));
+        found(run(store.delete::<Notes>(note_key(2))).map(drop));
+        found(run(store.rewrite::<Notes>()).map(drop));
+        assert_eq!(rig.entries(), before, "{word}");
+        assert_eq!(rig.keys.prepared(), prepared, "{word}");
+        assert_eq!(rig.keys.created(), 1, "{word}");
+        // Once the keychain answers again, the records read as they were.
+        rig.keys.set_unavailable(None);
+        assert!(matches!(
+            run(store.get::<Notes>(&note_key(1))),
+            Ok(Found::Present(found)) if found == note(1)
+        ));
+    }
+}
+
+#[test]
+fn a_seal_the_keychain_refuses_is_named_and_writes_nothing() {
+    // Only the seal fails: the record was found and opened, so the failure is the seal's own.
+    covers!("LOC-016", "SEC-122");
+    for (cause, word) in CAUSES {
+        let rig = filled();
+        let mut store = rig.open().unwrap();
+        let before = rig.entries();
+        rig.keys
+            .faults()
+            .fail_next(FakeKeyProtector::SEAL, keychain_unavailable(cause));
+        let error = failure(run(store.put::<Notes>(note_key(1), note(9))));
+        assert!(unavailable(&error, word), "{error:?}");
+        assert_eq!(rig.entries(), before);
+        assert!(matches!(
+            run(store.get::<Notes>(&note_key(1))),
+            Ok(Found::Present(found)) if found == note(1)
+        ));
+    }
 }
 
 /// Tells at compile time whether a type can be serialized, without needing it to be: a method

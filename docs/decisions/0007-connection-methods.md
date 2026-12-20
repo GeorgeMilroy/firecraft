@@ -29,8 +29,9 @@ them, and the knowledge checks changed what is practical:
     its own overview says that a desktop app's client is embedded in its source (KC-381). The
     hosting service blocks such a pair when it is pushed and reports it to Google (KC-382).
   - A client that a user creates for themselves is free of all of this. In Google's "Personal
-    mode" it needs no review, shows no warning and has no limit, and admits only the account
-    that created it (KC-377).
+    mode" it needs no review, shows no warning, and is not subject to the user cap or the
+    seven-day expiry; it admits only the account that created it, so each further account needs a
+    client of its own (KC-377).
   - On desktop the flow is sound: authorization code, PKCE, loopback redirect, refresh token, in
     the system browser (KC-004, KC-385). A desktop app's grant cannot be widened one scope at a
     time (KC-174), and revoking it ends the account's grants to the client's whole project
@@ -62,8 +63,8 @@ stays in M11 (CON-081).
 - No shared OAuth client means no shared secret in the binary and no 100-user ceiling to hit.
 - Desktop users who already use `gcloud` get a zero-setup, zero-stored-secret path, which the
   interface recommends over a service account key for people (SEC-013).
-- People without `gcloud` can sign in with Google after creating an OAuth client, which is a few
-  minutes in Google's console, once, and more than one click. The other way is a service account
+- People without `gcloud` can sign in with Google after creating an OAuth client, which is done
+  once in Google's console and is more than one click. The other way is a service account
   key, which puts a long-lived and powerful secret in play. The vault design (ADR-0005) and the
   warnings exist for both.
 - Google sign-in keeps a refresh token and a client secret in the vault, which the `gcloud` method

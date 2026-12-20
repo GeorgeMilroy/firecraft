@@ -30,8 +30,8 @@ marked "(claimed)". What a tool merely plans is not listed.
 | | Rows |
 | --- | --- |
 | Capabilities listed | 787 |
-| Same | 638 |
-| Differently | 105 |
+| Same | 637 |
+| Differently | 106 |
 | Decision needed | 26 |
 | Not applicable | 18 |
 
@@ -56,9 +56,9 @@ marked "(claimed)". What a tool merely plans is not listed.
 
 | Capability | Offered by | Requirement | Stage | Coverage |
 | --- | --- | --- | --- | --- |
-| Sign in with a Google account through the browser, then see every Firebase project that account can reach | Firefoo, Firexport, Fuego | CON-080, CON-129, CON-130, SEC-012, CON-024 | M1 | Differently: on desktop, with an OAuth client the user creates once in a Google Cloud project of their own and gives to FireCraft, because FireCraft ships no client of its own until the owner decides OD-2 |
+| Sign in with a Google account through the browser, then see every Firebase project that account can reach | Firefoo, Firexport, Fuego | CON-080, CON-129, CON-131, CON-132, SEC-012, SEC-127, CON-024, UX-363 | M1 | Differently: on desktop, with an OAuth client the user creates once in a Google Cloud project of their own and gives to FireCraft, because FireCraft ships no client of its own until the owner decides OD-2 |
 | Sign in with a Google account in one click, with no client of the user's own, and in the browser build | Firefoo, Firexport, Fuego | CON-081, CON-082 | M11 | Decision needed: one-click sign-in needs a FireCraft-owned OAuth client verified by Google, against Google's terms on credentials in open source and its rule on the sign-in button (OD-2); on the web a Google-hosted script conflicts with SEC-071, and a session lasts about one hour |
-| Several Google accounts signed in at once, with their projects grouped by account | Firefoo, Firexport | PRD-012, CON-080, CON-108 | M1 | Same |
+| Several Google accounts signed in at once, with their projects grouped by account | Firefoo, Firexport | PRD-012, CON-132, CON-133, CON-108 | M1 | Differently: each account needs an OAuth client of its own when the client is in Google's Personal mode (KC-377) |
 | Ask for access one service at a time, naming the account and requesting the narrowest scope; ask again when a new service needs access or Google revoked a grant | Firexport, Fuego | CON-105, SEC-008, CON-013 | M1 | Differently: the user chooses the services before signing in and can grant one more later; Google adds no scope to a desktop app's grant (KC-174), so granting one more asks again for those already granted |
 | Revoke the Google grant when the user signs out | Firexport | CON-106 | M1 | Same |
 | Connect at start with the account of an existing Firebase CLI sign-in, and skip it when that sign-in is invalid | Firefoo | CON-124, CON-020, CON-053 | M1 | Decision needed: drafted as not offered (OD-15). The Firebase CLI documents no command that prints a short-lived token (KC-170), so taking over its sign-in would mean reading its stored long-lived token and using its OAuth client (KC-291); **Add connection** says so and offers the gcloud method, which signs in with the same Google account |

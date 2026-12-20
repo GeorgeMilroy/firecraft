@@ -4,7 +4,7 @@ These documents are the source of truth for what FireCraft does. Code implements
 written here; it does not introduce behavior on its own. When code and spec disagree, one of them
 has a bug, and the pull request that fixes it says which.
 
-**Spec set version:** 0.2 · **Last updated:** 2026-12-19
+**Spec set version:** 0.2 · **Last updated:** 2026-12-20
 
 Version 0.1 went to the project owner for review. Version 0.2 records the owner's decisions of
 2026-12-19 (see [Decisions taken](#decisions-taken-by-the-project-owner)) and what follows from
@@ -126,7 +126,10 @@ Small clarifications that change no behavior may ride with the code pull request
 | Term | Meaning |
 | --- | --- |
 | Connection | A saved way to reach one Firebase project or emulator: a credential plus settings such as environment tag and read-only mode |
-| Credential | What proves who is calling: a service account key, a Google user sign-in, or the emulator's built-in admin access |
+| Credential | What proves who is calling: a service account key, a Google user sign-in (one for each account and OAuth client), or the emulator's built-in admin access |
+| OAuth client | The registration Google requires of an app before a person can sign in through it: an ID and a secret, created in a Google Cloud project. In M1 the user supplies it (CON-129) |
+| Grant | What a Google account has allowed an OAuth client to do, as a set of scopes. It belongs to the account, not to a connection, and ends when the user or Google revokes it |
+| Signed-in account | A Google account whose refresh token FireCraft holds. Signing it out deletes the token, revokes the grant and removes the account's connections (CON-106) |
 | Vault | The component that keeps credentials. On desktop they are stored encrypted under a key held in the operating-system keychain. On the web they are kept for the session, or saved under the user's passphrase |
 | Store | The local database of everything else FireCraft saves on the device |
 | Command | A registered, named operation with typed parameters that the GUI, the CLI and automation all invoke the same way |
@@ -158,7 +161,7 @@ none of them blocks the work in progress.
 | # | Decision | Default assumed | Where |
 | --- | --- | --- | --- |
 | OD-1 | License | MIT OR Apache-2.0 | [ADR-0008](../decisions/0008-license.md) |
-| OD-2 | "Sign in with Google" in one click needs an OAuth client that the owner registers and Google verifies. Verification needs a home page and a privacy policy on a verified domain, a demonstration video and Google's own sign-in button, which PRD-041 does not allow today (KC-379, KC-383), and can take months; unverified, a client shows a warning and stops at 100 users for good (KC-006). Google's terms also say that developer credentials, client IDs included, may not be embedded in open source projects (KC-381). Full parity includes one-click sign-in | Google sign-in ships on desktop in M1 with a client the user supplies, which needs no review (CON-080, CON-129). FireCraft ships no client of its own until the owner decides this; if the answer is yes, the client is kept out of the repository and one-click sign-in ships when Google has verified it (CON-082) | [ADR-0007](../decisions/0007-connection-methods.md), OA-7, OA-15 |
+| OD-2 | "Sign in with Google" in one click needs an OAuth client that the owner registers and Google verifies. Verification needs a home page and a privacy policy on a verified domain, a demonstration video and Google's own sign-in button, which PRD-041 does not allow today (KC-379, KC-383), and can take months; if Google classes any requested scope as restricted, which is known only once OA-7 has started (KC-006a), it adds a yearly security assessment (KC-379). An unverified client is the other possibility: it shows a warning and stops at 100 users for good (KC-006), which ADR-0007 rejects. Google's terms say that developer credentials, client IDs included, may not be embedded in open source projects, while Google's own overview expects a desktop app's client to be embedded in the app (KC-381). Keeping the client out of the repository does not keep it out of the released apps, from which anyone can read it, and building it in needs a secret in the release environment (OA-14); whether that meets the terms is a reading of them that only the owner can make. Full parity includes one-click sign-in | Google sign-in ships on desktop in M1 with a client the user supplies, which needs no review (CON-080, CON-129). FireCraft ships no client of its own until the owner decides this; if the answer is yes, the client is kept out of the repository and one-click sign-in ships when Google has verified it (CON-082) | [ADR-0007](../decisions/0007-connection-methods.md), OA-7, OA-15, OA-16 |
 | OD-3 | Code signing: an Apple Developer ID (macOS notarization) and a Windows signing certificate | Unsigned pre-releases; signing required for 1.0 | [REL-020](013-delivery.md) |
 | OD-5 | A dedicated Firebase test project for nightly live-API contract tests | None until provided; emulator-only testing meanwhile | [QA-064](012-quality-engineering.md) |
 | OD-6 | Order of what comes after 1.0 | As listed in the delivery backlog | [Delivery](013-delivery.md) |

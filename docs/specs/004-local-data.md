@@ -22,7 +22,7 @@ the storage engine in
 | --- | --- | --- | --- | --- |
 | Settings | Appearance, behavior, safety thresholds, privacy choices | No | Until changed | Yes |
 | Connections | Name, project ID, hosts, environment tag, read-only flag, principal email, a reference to the credential | Identifiers only | Until removed | Yes, without credentials |
-| Credentials | Service account private keys and refresh tokens, as described in section 4; the masking key (JOB-255), the automation token (SCR-124) and the API keys of model endpoints (AST-005). On the web only under a passphrase (SEC-078) | Secrets | Until the connection is removed | **Never** |
+| Credentials | Service account private keys, as described in section 4. For Google sign-in: the OAuth clients the user supplied (name, client ID and secret) and, for each signed-in account, the refresh token, the client it was issued to, the account's `sub` and e-mail address, and the scopes granted (CON-131, CON-133). The masking key (JOB-255), the automation token (SCR-124) and the API keys of model endpoints (AST-005). On the web only under a passphrase (SEC-078) | Secrets | A key until its last connection is removed; a Google sign-in until the account is signed out (CON-132); a client until the user removes it | **Never** |
 | Workspace session | Open windows with their tabs, splits, column layouts and selections | Paths and identifiers | Until closed or reset | Optional |
 | Saved queries | Named query definitions, which may contain literal values | Possibly | Until deleted | Yes |
 | Query history | Recent query definitions per connection and database (last 100) | Possibly | 30 days | No |
@@ -72,7 +72,7 @@ the user did not change. These live in memory while a view is open and are gone 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | LOC-001 | FireCraft MUST persist only the record families in the table above. Adding a family, or adding remote data to one, is a specification change that requires a deep security review. A family whose feature is due in a later stage MUST NOT be created before that stage, and **Settings → Data** lists only the families the running build can write. | M1 | R, U |
-| LOC-002 | **Settings → Data** MUST show every record family with its item count, the total size of its stored values (keys and values as written), and its retention, and offer to clear each one separately. The engines cannot report a size on disk per family. | M1 | UI |
+| LOC-002 | **Settings → Data** MUST show every record family with its item count, the total size of its stored values (keys and values as written), and its retention, and offer to clear each one separately. The engines cannot report a size on disk per family. Clearing Credentials deletes Google sign-ins without revoking them at Google: the confirmation says so and names the page of the Google Account where the user removes the access (KC-387). | M1 | UI |
 
 ## 3. Where it is stored
 
@@ -172,7 +172,7 @@ M0 left nothing stored (settings lasted for the session only), so M1 has no migr
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | LOC-040 | The user MUST be able to export settings, connections (without credentials) and saved queries to one JSON file, and import such a file on another device or platform, choosing what to bring in. | M1 | E |
-| LOC-041 | After importing connections, each one MUST be shown as needing its credential, with the action to add it. | M1 | UI |
+| LOC-041 | After importing connections, each one MUST be shown as needing its credential, with the action to add it. For a connection that used Google sign-in, that means an OAuth client (CON-129) and signing in. | M1 | UI |
 | LOC-042 | The user MUST be able to clear each record family separately and to **erase all data** ([SEC-092](003-security-privacy.md)). | M1 | E |
 | LOC-043 | Uninstalling on desktop SHOULD offer to remove the store and the keychain item. The user guide MUST say where both are, for manual removal. | M13 | M |
 | LOC-044 | Every default in this document (retention periods, sizes, whether undo snapshots are kept) MUST be changeable in Settings. | M2 | UI |

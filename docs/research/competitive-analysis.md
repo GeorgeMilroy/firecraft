@@ -154,6 +154,40 @@ having because they change how safe or pleasant the work is.
 | Updates that install themselves | The app checks when asked to and offers the new release; it never installs silently | The user stays in control of what runs |
 | Batch sizes assumed fixed at 500 writes | Batches sized by bytes against documented limits | [KC-031](knowledge-register.md) |
 
+## Names the tools give their features
+
+Read on 2026-12-20. [PRD-042](../specs/001-product.md) forbids FireCraft to reuse another product's
+coined or trademarked feature names, and a review of it needs the names to compare with. They are
+listed here as the pages write them, only to identify what to avoid: nothing else of the pages'
+wording is recorded, and FireCraft's own names are plain descriptions chosen without them.
+
+| Tool | Names its pages give to features | Names of its plans |
+| --- | --- | --- |
+| Firefoo | Split View, Tab Split View, Command Palette, Output Options, Simple editor, JS editor, Input Panel, Output Panel, Log View, Saved Queries, Data Transfers, Background Tasks | Solo, Team, Enterprise |
+| FirePilot | Activity Log + Undo, Visual Query Builder, Keyboard-First, Storage Browser, Local Filters, Command Palette, Multi-Project Switching, Auth Management, Smart Type Detection, Real-time Count Queries, Auto-Save Queries, Custom Columns, Sub-collection Explorer | Free, Solo Plan, Team Plan |
+| Firelize | Quick Edits, Custom Scripts, Script Editor, Multi Database Support, Emulator Support, Edit as JSON, JSON Editor, Read-only Mode | Individual, Team & Enterprise |
+| Firexport | Quick queries, Query in plain words, Console usage (earlier Read meter), Document history, Script, Fields in list, Widen table, Change document ID, Change collection ID, Export with originals, Export as is, Keep Firestore types in JSON, Cut values, Load originals | Free, Pro, Personal, Team, Team Pro, Lifetime (earlier Basic and Advanced) |
+| Fuego | Live, Smart Conversions, Fuego CLI, Fuego DevTools, Global Search, Customizable Dashboard | Free Plan, Individual, Team, Fuego Lifetime |
+
+No page marks a feature name with a trademark sign. One tool writes "Firebase™" in the name of its
+browser extension; that mark is Google's.
+
+How a review uses the list:
+
+- A FireCraft feature name fails PRD-042 when it matches a name above that is particular to one
+  tool. On 2026-12-20 none does: no specification, command, interface text or help text contains
+  one.
+- Several of the names are ordinary descriptions that more than one of the tools, and software in
+  general, use, and that no product owns: command palette, split view, saved queries, script editor,
+  JSON editor, global search, activity log, local filter, document history, keyboard-first, read-only
+  mode, emulator support. FireCraft may use such a description in lowercase where it is the plain
+  word for the thing, and gives it no capital letters or styling that would make it a name.
+  FireCraft's own text uses each of these twelve somewhere. The same holds for single everyday words
+  that a page uses as a label, such as Live and Script.
+- FireCraft has no plans or editions, so no plan name can come into use.
+- The list is read again when a tool is read again for the parity matrix, and before each release
+  that adds named features.
+
 ## Sources
 
 All read on 2026-12-19.
@@ -167,3 +201,6 @@ All read on 2026-12-19.
 - Firexport: home page, privacy policy and changelog.
 - Fuego: home page, features, pricing, and documentation pages on adding a project and the
   interface. Its privacy policy was not read.
+- The feature and plan names were read on 2026-12-20 from each home page, and from Firefoo's
+  documentation index, Firelize's pricing page, the first part of Firexport's changelog and Fuego's
+  features and pricing pages.

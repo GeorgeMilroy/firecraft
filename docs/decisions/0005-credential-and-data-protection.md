@@ -37,7 +37,8 @@ several do not say ([competitive analysis](../research/competitive-analysis.md))
 2. **On desktop** each installation has one random 256-bit **device-bound key**, created on first
    run and held only in the OS keychain, on this device. Family keys and the index key are derived
    from it with HKDF-SHA-256, using the labels `firecraft/v1/family/<family>` and
-   `firecraft/v1/index`. An optional passphrase can wrap the device-bound key (SEC-004).
+   `firecraft/v1/index`. [ADR-0013](0013-record-envelope-key-generations-and-store-key-layout.md)
+   extends the family label with a generation and adds a label for the store's own records. An optional passphrase can wrap the device-bound key (SEC-004).
 3. **On the web without a passphrase**, the family keys and the index key are generated inside
    WebCrypto as non-extractable keys and kept as key objects in IndexedDB. Credentials are not
    saved in this mode: a service account private key is imported as a non-extractable signing key
@@ -49,7 +50,7 @@ several do not say ([competitive analysis](../research/competitive-analysis.md))
    credential asks for the passphrase again. Setting or removing a passphrase re-encrypts the store
    under new keys (SEC-078).
 5. **Nonces** are 96 random bits. A family key is replaced before it has sealed 2^32 records
-   (LOC-012).
+   (LOC-012). ADR-0013 sets the working bound at 2^31, inside this one.
 6. `gcloud` credentials are never copied in. FireCraft asks `gcloud` for a short-lived token when it
    needs one (SEC-010).
 7. Access tokens, including ones the user pastes, are never saved.
@@ -108,3 +109,12 @@ browser's store cannot do reliably together with asynchronous encryption (ARC-02
   weaker habits. On the web it is required for saving credentials.
 - **Keep nothing on the web; ask for the key every session.** This is the default on the web
   (SEC-076); saving under a passphrase is the opt-in.
+
+## Revisions before acceptance
+
+This record was changed in place while it was Proposed. Each change is listed here, so that the
+owner accepts the record knowing what it first said.
+
+- 2026-12-20: two pointers to ADR-0013 were added, in decisions 2 and 5. ADR-0013 fixes the bytes
+  this record left open; it extends the family label with a generation and replaces a key at 2^31
+  seals, below the 2^32 this record requires. Nothing this record decides was changed.

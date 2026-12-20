@@ -37,7 +37,7 @@ own Google Cloud account (OD-2).
 For 1.0, FireCraft connects by **service account key** (desktop and web), by the **`gcloud`
 sign-in** (desktop), by a **temporary access token** that the user pastes (desktop and web), and to
 **emulators**. Google sign-in is specified ([CON-080 to
-CON-082](../specs/005-connections.md)) but not scheduled. When it is built, it comes first as
+CON-082](../specs/005-connections.md)) and scheduled for M11, after 1.0's other methods. It comes first as
 "bring your own OAuth client", which needs no verification by the project, and as a one-click
 option only once a FireCraft-owned client has been verified.
 
@@ -68,3 +68,12 @@ option only once a FireCraft-owned client has been verified.
   token is the legitimate equivalent.
 - **Self-signed service account tokens, skipping the token endpoint.** Documented only for some
   APIs and not for the Realtime Database (KC-002). Kept as a possible fallback, not the design.
+
+## Revisions before acceptance
+
+This record was changed in place while it was Proposed. Each change is listed here, so that the
+owner accepts the record knowing what it first said.
+
+- 2026-12-20: the record said that Google sign-in was "specified but not scheduled". The
+  specification schedules it for M11 (CON-080 to CON-082), and the record now says so. The order in
+  which its two forms arrive is unchanged.

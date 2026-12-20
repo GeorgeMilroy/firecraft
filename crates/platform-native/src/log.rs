@@ -47,7 +47,9 @@
 //!
 //! A current file whose last line is incomplete, as a crash or a full disk can leave it, is
 //! continued on a new line: the next entry starts with a line break of its own, so that every
-//! entry stays one whole line.
+//! entry stays one whole line, and that line break counts towards the size limit. The last byte
+//! is read through a second handle, opened for reading only after the checks above; a file the
+//! user may append to but not read is taken to end its last line, and is still appended to.
 //!
 //! [`RotatingFileSink::write`] hands the entry to the writer thread through a bounded queue and
 //! returns at once. When the queue is full, or the disk refuses a write, entries are dropped and
@@ -124,6 +126,9 @@ pub struct RotatingFiles {
     /// The current file ends in an incomplete line (a write cut short by a crash or a full
     /// disk), so the next line starts with a line break of its own.
     unterminated: bool,
+    /// Reads whether the file at a path ends with a line break: [`last_byte_is_line_break`],
+    /// or in tests a stand-in that fails as a file the user cannot read does.
+    read_last: fn(&Path) -> io::Result<bool>,
 }
 
 impl RotatingFiles {
@@ -135,6 +140,16 @@ impl RotatingFiles {
     /// private, either is a symbolic link, or the file has another name (see the module
     /// documentation).
     pub fn open(dir: &Path, policy: RotationPolicy) -> io::Result<Self> {
+        Self::open_reading_with(dir, policy, last_byte_is_line_break)
+    }
+
+    /// [`Self::open`], reading whether the current file ends with a line break through
+    /// `read_last`.
+    fn open_reading_with(
+        dir: &Path,
+        policy: RotationPolicy,
+        read_last: fn(&Path) -> io::Result<bool>,
+    ) -> io::Result<Self> {
         create_private_dir(dir)?;
         let mut files = Self {
             dir: dir.to_path_buf(),
@@ -144,18 +159,19 @@ impl RotatingFiles {
             retry_in: 0,
             held_back: 0,
             unterminated: false,
+            read_last,
         };
         files.reopen()?;
         Ok(files)
     }
 
     fn reopen(&mut self) -> io::Result<()> {
-        let mut file = open_current(&self.dir, false)?;
+        let file = open_current(&self.dir, false)?;
         self.current_size = file.metadata()?.len();
-        // A file that cannot be read back is taken to end its last line: nothing is lost either
-        // way, and the log stays open.
-        self.unterminated =
-            self.current_size > 0 && !ends_with_line_break(&mut file).unwrap_or(true);
+        // A file that cannot be read back, as one the user may append to but not read, is taken
+        // to end its last line: nothing is lost either way, and the log stays open.
+        self.unterminated = self.current_size > 0
+            && !(self.read_last)(&self.dir.join(CURRENT_FILE)).unwrap_or(true);
         self.current = Some(file);
         Ok(())
     }
@@ -200,10 +216,12 @@ impl RotatingFiles {
     }
 
     fn write_with_note(&mut self, line: &str, note: impl FnOnce(u64) -> String) -> io::Result<()> {
-        let length = line_length(line);
+        // What the line adds to the current file: its own length, and the line break that ends an
+        // incomplete last line before it.
+        let length = |files: &Self| line_length(line).saturating_add(u64::from(files.unterminated));
         let mut rotated = false;
         if self.current_size > 0
-            && self.current_size.saturating_add(length) > self.policy.max_file_bytes
+            && self.current_size.saturating_add(length(self)) > self.policy.max_file_bytes
         {
             if self.retry_in == 0 {
                 // A rotation that fails loses nothing; the line goes to the current file.
@@ -220,7 +238,8 @@ impl RotatingFiles {
         }
         // Rotation is failing: the current file may outgrow its limit, but only so far.
         let cap = self.policy.max_file_bytes.saturating_mul(2);
-        if !rotated && self.current_size > 0 && self.current_size.saturating_add(length) > cap {
+        if !rotated && self.current_size > 0 && self.current_size.saturating_add(length(self)) > cap
+        {
             self.held_back = self.held_back.saturating_add(1);
             return Err(io::Error::other(
                 "the log file is full and cannot rotate; the line is dropped",
@@ -293,9 +312,12 @@ impl RotatingFiles {
     }
 }
 
-/// Whether the last byte of `file` is a line break. Reading moves only the read position: lines
-/// are appended at the end whatever it is.
-fn ends_with_line_break(file: &mut File) -> io::Result<bool> {
+/// Whether the last byte of the file at `path` is a line break, read through a handle of its own,
+/// opened for reading only. It is opened after [`open_current`] has checked the path; were the
+/// file swapped for a link in between, all that is learned is whether a line break goes first,
+/// and nothing is written through this handle.
+fn last_byte_is_line_break(path: &Path) -> io::Result<bool> {
+    let mut file = File::open(path)?;
     file.seek(SeekFrom::End(-1))?;
     let mut last = [0_u8; 1];
     file.read_exact(&mut last)?;
@@ -324,8 +346,9 @@ fn open_current(dir: &Path, truncating: bool) -> io::Result<File> {
     let path = dir.join(CURRENT_FILE);
     refuse_link(&path)?;
     let mut options = OpenOptions::new();
-    // Read as well, to find out whether the file ends in an incomplete line.
-    options.create(true).read(true);
+    // Write access only: a file the user may append to but not read is still a log. Whether it
+    // ends in an incomplete line is read through a handle of its own.
+    options.create(true);
     if truncating {
         // Emptied by the caller with `set_len`, only after the checks below.
         options.write(true);
@@ -574,7 +597,8 @@ pub fn log_directory_for(os: Os, env: impl Fn(&str) -> Option<OsString>) -> Opti
 mod tests {
     use std::ffi::OsString;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::io;
+    use std::path::Path;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -585,24 +609,11 @@ mod tests {
     use firecraft_model::{Level, Record, UtcTime, text};
     use firecraft_ports::fakes::FakeClock;
     use firecraft_ports::{LogSink, Logger};
-    use firecraft_testkit::covers;
+    use firecraft_testkit::{TempDir, covers};
 
-    /// A directory of the test's own under the system's temporary directory, removed on drop.
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("firecraft-log-test-{}-{name}", std::process::id()));
-            let _ = fs::remove_dir_all(&path);
-            Self(path)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
+    /// A new directory of the test's own, removed on drop.
+    fn temp_dir(name: &str) -> TempDir {
+        TempDir::new(&format!("firecraft-log-test-{name}")).unwrap()
     }
 
     fn read(dir: &Path, generation: usize) -> Option<String> {
@@ -612,45 +623,48 @@ mod tests {
     #[test]
     fn files_rotate_at_the_size_limit_and_the_oldest_is_deleted() {
         covers!("ARC-080");
-        let temp = TempDir::new("rotate");
+        let temp = temp_dir("rotate");
         let policy = RotationPolicy {
             max_file_bytes: 10,
             max_files: 3,
         };
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         // Each line takes 5 bytes with its line break, so two fit in a file.
         for line in ["aaaa", "bbbb", "cccc", "dddd", "eeee", "ffff", "gggg"] {
             files.write_line(line).unwrap();
         }
-        assert_eq!(read(&temp.0, 0).unwrap(), "gggg\n");
-        assert_eq!(read(&temp.0, 1).unwrap(), "eeee\nffff\n");
-        assert_eq!(read(&temp.0, 2).unwrap(), "cccc\ndddd\n");
-        assert_eq!(read(&temp.0, 3), None, "only three files are kept");
+        assert_eq!(read(temp.path(), 0).unwrap(), "gggg\n");
+        assert_eq!(read(temp.path(), 1).unwrap(), "eeee\nffff\n");
+        assert_eq!(read(temp.path(), 2).unwrap(), "cccc\ndddd\n");
+        assert_eq!(read(temp.path(), 3), None, "only three files are kept");
 
         // A line longer than the limit is still written, alone in its file.
         files.write_line("a line longer than ten bytes").unwrap();
-        assert_eq!(read(&temp.0, 0).unwrap(), "a line longer than ten bytes\n");
-        assert_eq!(read(&temp.0, 1).unwrap(), "gggg\n");
+        assert_eq!(
+            read(temp.path(), 0).unwrap(),
+            "a line longer than ten bytes\n"
+        );
+        assert_eq!(read(temp.path(), 1).unwrap(), "gggg\n");
     }
 
     #[test]
     fn reopening_appends_and_counts_what_is_already_there() {
         covers!("ARC-080");
-        let temp = TempDir::new("reopen");
+        let temp = temp_dir("reopen");
         let policy = RotationPolicy {
             max_file_bytes: 10,
             max_files: 2,
         };
-        RotatingFiles::open(&temp.0, policy)
+        RotatingFiles::open(temp.path(), policy)
             .unwrap()
             .write_line("aaaa")
             .unwrap();
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         files.write_line("bbbb").unwrap();
-        assert_eq!(read(&temp.0, 0).unwrap(), "aaaa\nbbbb\n");
+        assert_eq!(read(temp.path(), 0).unwrap(), "aaaa\nbbbb\n");
         files.write_line("cccc").unwrap();
-        assert_eq!(read(&temp.0, 0).unwrap(), "cccc\n");
-        assert_eq!(read(&temp.0, 1).unwrap(), "aaaa\nbbbb\n");
+        assert_eq!(read(temp.path(), 0).unwrap(), "cccc\n");
+        assert_eq!(read(temp.path(), 1).unwrap(), "aaaa\nbbbb\n");
     }
 
     /// Found by the property `the_log_writes_whole_lines_whatever_it_finds_on_disk`: a current
@@ -658,14 +672,14 @@ mod tests {
     #[test]
     fn an_entry_after_an_incomplete_last_line_starts_a_line_of_its_own() {
         covers!("ARC-004", "ARC-080");
-        let temp = TempDir::new("incomplete");
-        fs::create_dir_all(&temp.0).unwrap();
-        fs::write(temp.0.join(super::CURRENT_FILE), b"a").unwrap();
+        let temp = temp_dir("incomplete");
+        fs::create_dir_all(temp.path()).unwrap();
+        fs::write(temp.path().join(super::CURRENT_FILE), b"a").unwrap();
         let policy = RotationPolicy {
             max_file_bytes: 160,
             max_files: 0,
         };
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         let entry = firecraft_ports::LogEntry {
             time: UtcTime::EPOCH,
             record: Record::new(Level::Error, text!("request sent")),
@@ -673,35 +687,100 @@ mod tests {
         files.write_entry(&entry).unwrap();
         files.write_line("next").unwrap();
         assert_eq!(
-            read(&temp.0, 0).unwrap(),
+            read(temp.path(), 0).unwrap(),
             "a\n1970-01-01T00:00:00.000Z ERROR request sent\nnext\n"
         );
         // A file that ends its last line, or is empty, gains no blank line.
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         files.write_line("last").unwrap();
-        assert!(read(&temp.0, 0).unwrap().ends_with("sent\nnext\nlast\n"));
+        assert!(
+            read(temp.path(), 0)
+                .unwrap()
+                .ends_with("sent\nnext\nlast\n")
+        );
+    }
+
+    /// Reading the current file back
+    /// needed read access, so a file the user may append to but not read made the whole log fail
+    /// to open. Such a file is appended to, and taken to end its last line.
+    #[test]
+    fn a_file_that_can_be_appended_to_but_not_read_is_still_the_log() {
+        covers!("ARC-004", "ARC-080");
+        let temp = temp_dir("unreadable");
+        let policy = RotationPolicy {
+            max_file_bytes: 100,
+            max_files: 2,
+        };
+        // The read fails as it does for such a file, on every system.
+        let cannot_read = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        fs::write(temp.path().join(super::CURRENT_FILE), b"cut sh").unwrap();
+        let mut files = RotatingFiles::open_reading_with(temp.path(), policy, cannot_read).unwrap();
+        files.write_line("next").unwrap();
+        // Taken to end its last line, as documented: no line break is added before the entry.
+        assert_eq!(read(temp.path(), 0).unwrap(), "cut shnext\n");
+        // On Unix, a real file the user may write but not read (mode 0200).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = temp.path().join("write-only");
+            fs::create_dir_all(&dir).unwrap();
+            let current = dir.join(super::CURRENT_FILE);
+            fs::write(&current, b"a\n").unwrap();
+            fs::set_permissions(&current, fs::Permissions::from_mode(0o200)).unwrap();
+            let mut files = RotatingFiles::open(&dir, policy).unwrap();
+            files.write_line("b").unwrap();
+            drop(files);
+            fs::set_permissions(&current, fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(read(&dir, 0).unwrap(), "a\nb\n");
+        }
+    }
+
+    /// The line break that ends an
+    /// incomplete last line was left out of the size, so the file could pass its limit by a byte.
+    #[test]
+    fn the_line_break_after_an_incomplete_line_counts_towards_the_limit() {
+        covers!("ARC-080");
+        let temp = temp_dir("limit");
+        fs::write(temp.path().join(super::CURRENT_FILE), b"abc").unwrap();
+        let policy = RotationPolicy {
+            max_file_bytes: 8,
+            max_files: 2,
+        };
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
+        // "abc" + "\n" + "abcd\n" would be 9 bytes: past the limit, so the file rotates first.
+        files.write_line("abcd").unwrap();
+        assert_eq!(read(temp.path(), 0).unwrap(), "abcd\n");
+        assert_eq!(read(temp.path(), 1).unwrap(), "abc");
+        // Exactly at the limit, it does not.
+        let temp = temp_dir("limit-exact");
+        fs::write(temp.path().join(super::CURRENT_FILE), b"ab").unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
+        files.write_line("abcd").unwrap();
+        assert_eq!(read(temp.path(), 0).unwrap(), "ab\nabcd\n");
+        assert_eq!(read(temp.path(), 1), None);
     }
 
     #[test]
     fn a_single_file_policy_starts_over() {
         covers!("ARC-080");
-        let temp = TempDir::new("single");
+        let temp = temp_dir("single");
         let policy = RotationPolicy {
             max_file_bytes: 6,
             max_files: 1,
         };
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         files.write_line("aaaa").unwrap();
         files.write_line("bbbb").unwrap();
-        assert_eq!(read(&temp.0, 0).unwrap(), "bbbb\n");
-        assert_eq!(read(&temp.0, 1), None);
+        assert_eq!(read(temp.path(), 0).unwrap(), "bbbb\n");
+        assert_eq!(read(temp.path(), 1), None);
     }
 
     #[test]
     fn the_sink_writes_entries_with_the_clocks_time_on_its_own_thread() {
         covers!("ARC-080", "ARC-081");
-        let temp = TempDir::new("sink");
-        let sink = Arc::new(RotatingFileSink::open(&temp.0, RotationPolicy::default()).unwrap());
+        let temp = temp_dir("sink");
+        let sink =
+            Arc::new(RotatingFileSink::open(temp.path(), RotationPolicy::default()).unwrap());
         let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
         let logger = Logger::new(sink.clone(), Arc::new(clock.clone()));
         logger.log(
@@ -714,7 +793,7 @@ mod tests {
         );
         sink.close();
         assert_eq!(
-            read(&temp.0, 0).unwrap(),
+            read(temp.path(), 0).unwrap(),
             "2025-12-19T00:00:00.000Z INFO command started command=app.info\n\
              2025-12-19T00:00:00.007Z INFO command finished duration_ms=7\n"
         );
@@ -726,21 +805,21 @@ mod tests {
     #[test]
     fn a_log_that_cannot_be_opened_is_an_error_not_a_crash() {
         covers!("ARC-080", "ARC-004");
-        let temp = TempDir::new("blocked");
+        let temp = temp_dir("blocked");
         // A file where the directory should be.
-        fs::write(&temp.0, b"not a directory").unwrap();
-        let error = RotatingFileSink::open(&temp.0.join("logs"), RotationPolicy::default())
+        let blocked = temp.path().join("blocked");
+        fs::write(&blocked, b"not a directory").unwrap();
+        let error = RotatingFileSink::open(&blocked.join("logs"), RotationPolicy::default())
             .err()
             .unwrap();
         assert_eq!(error.code().as_str(), "log.open_failed");
-        let _ = fs::remove_file(&temp.0);
     }
 
     #[test]
     fn the_sink_never_blocks_the_caller_when_its_queue_is_full() {
         covers!("ARC-040", "ARC-080");
-        let temp = TempDir::new("full");
-        let sink = RotatingFileSink::open(&temp.0, RotationPolicy::default()).unwrap();
+        let temp = temp_dir("full");
+        let sink = RotatingFileSink::open(temp.path(), RotationPolicy::default()).unwrap();
         let entry = firecraft_ports::LogEntry {
             time: UtcTime::EPOCH,
             record: Record::new(Level::Info, text!("burst")),
@@ -751,7 +830,7 @@ mod tests {
             sink.write(entry.clone());
         }
         sink.close();
-        let written = read(&temp.0, 0).unwrap().lines().count();
+        let written = read(temp.path(), 0).unwrap().lines().count();
         let dropped = usize::try_from(sink.dropped()).unwrap();
         assert_eq!(written.checked_add(dropped), Some(burst));
     }
@@ -782,23 +861,27 @@ mod tests {
     #[test]
     fn a_rotation_fills_a_gap_without_deleting_anything() {
         covers!("ARC-080");
-        let temp = TempDir::new("gap");
+        let temp = temp_dir("gap");
         let policy = RotationPolicy {
             max_file_bytes: 10,
             max_files: 4,
         };
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         // Two lines per file: generations 0 to 3 full.
         fill(&mut files, 'a', 8);
-        assert_eq!(read(&temp.0, 3).unwrap(), "a000\na001\n");
+        assert_eq!(read(temp.path(), 3).unwrap(), "a000\na001\n");
         // A missing generation (a gap a failed rotation may leave) is filled first.
-        fs::remove_file(temp.0.join(file_name(2))).unwrap();
+        fs::remove_file(temp.path().join(file_name(2))).unwrap();
         fill(&mut files, 'b', 1);
-        assert_eq!(read(&temp.0, 3).unwrap(), "a000\na001\n", "nothing deleted");
-        assert_eq!(read(&temp.0, 2).unwrap(), "a004\na005\n");
-        assert_eq!(read(&temp.0, 1).unwrap(), "a006\na007\n");
-        assert_eq!(read(&temp.0, 0).unwrap(), "b000\n");
-        assert!(!temp.0.join(super::DOOMED_FILE).exists());
+        assert_eq!(
+            read(temp.path(), 3).unwrap(),
+            "a000\na001\n",
+            "nothing deleted"
+        );
+        assert_eq!(read(temp.path(), 2).unwrap(), "a004\na005\n");
+        assert_eq!(read(temp.path(), 1).unwrap(), "a006\na007\n");
+        assert_eq!(read(temp.path(), 0).unwrap(), "b000\n");
+        assert!(!temp.path().join(super::DOOMED_FILE).exists());
     }
 
     /// The review's case: a reader holds a file open without sharing deletion, so renaming it
@@ -814,24 +897,24 @@ mod tests {
             // FILE_SHARE_READ | FILE_SHARE_WRITE, without FILE_SHARE_DELETE.
             const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
             for held in [0_usize, 1] {
-                let temp = TempDir::new(&format!("held-{held}"));
+                let temp = temp_dir(&format!("held-{held}"));
                 let policy = RotationPolicy {
                     max_file_bytes: 10,
                     max_files: 5,
                 };
-                let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+                let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
                 fill(&mut files, 'g', 9);
-                let before = all_lines(&temp.0, 5);
+                let before = all_lines(temp.path(), 5);
                 assert_eq!(before.len(), 9);
                 let reader = fs::OpenOptions::new()
                     .read(true)
                     .share_mode(SHARE_READ_WRITE)
-                    .open(temp.0.join(file_name(held)))
+                    .open(temp.path().join(file_name(held)))
                     .unwrap();
                 // Three lines fill the current file to twice its limit, which is as far as it
                 // may grow while it cannot rotate.
                 fill(&mut files, 'x', 3);
-                let during = all_lines(&temp.0, 6);
+                let during = all_lines(temp.path(), 6);
                 for line in &before {
                     assert!(
                         during.contains(line),
@@ -843,16 +926,16 @@ mod tests {
                     assert!(during.contains(&line), "held {held}: {line} not written");
                 }
                 // Rotation is not retried on every write: the current file grows past its limit.
-                assert!(read(&temp.0, 0).unwrap().len() > 10);
+                assert!(read(temp.path(), 0).unwrap().len() > 10);
                 drop(reader);
                 // After the retry interval the files rotate again and keep the limit.
                 // Lines are dropped until then, since the current file is at twice its limit.
                 for n in 0..ROTATION_RETRY_LINES.checked_add(4).unwrap() {
                     let _ = files.write_line(&format!("y{n:03}"));
                 }
-                assert!(read(&temp.0, 0).unwrap().len() <= 10);
-                assert!(read(&temp.0, 4).is_some() && read(&temp.0, 5).is_none());
-                assert!(!temp.0.join(super::DOOMED_FILE).exists());
+                assert!(read(temp.path(), 0).unwrap().len() <= 10);
+                assert!(read(temp.path(), 4).is_some() && read(temp.path(), 5).is_none());
+                assert!(!temp.path().join(super::DOOMED_FILE).exists());
             }
         }
     }
@@ -889,14 +972,14 @@ mod tests {
     #[test]
     fn a_log_directory_or_file_that_is_a_link_is_refused() {
         covers!("ARC-080", "SEC-040");
-        let temp = TempDir::new("link");
-        let target = temp.0.join("elsewhere");
+        let temp = temp_dir("link");
+        let target = temp.path().join("elsewhere");
         fs::create_dir_all(&target).unwrap();
         let victim = target.join("victim.txt");
         fs::write(&victim, b"keep").unwrap();
 
         // The directory, through a link any user can make on each system.
-        let logs = temp.0.join("logs");
+        let logs = temp.path().join("logs");
         link_directory(&target, &logs);
         assert!(
             fs::symlink_metadata(&logs)
@@ -911,7 +994,7 @@ mod tests {
         );
 
         // The current file as a symbolic link, where this user may make one.
-        let real = temp.0.join("real");
+        let real = temp.path().join("real");
         fs::create_dir_all(&real).unwrap();
         if link_file(&victim, &real.join(super::CURRENT_FILE)) {
             assert!(RotatingFiles::open(&real, RotationPolicy::default()).is_err());
@@ -920,7 +1003,7 @@ mod tests {
 
         // The current file as a hard link, which needs no privilege anywhere. Refused where the
         // link count can be read (Unix); safe Rust cannot read it on Windows (see the module).
-        let hard = temp.0.join("hard");
+        let hard = temp.path().join("hard");
         fs::create_dir_all(&hard).unwrap();
         fs::hard_link(&victim, hard.join(super::CURRENT_FILE)).unwrap();
         let opened = RotatingFiles::open(&hard, RotationPolicy::default());
@@ -929,7 +1012,7 @@ mod tests {
         }
         drop(opened);
         // With one file only, a rotation empties the current file: never through another name.
-        let single = temp.0.join("single");
+        let single = temp.path().join("single");
         let mut files = RotatingFiles::open(
             &single,
             RotationPolicy {
@@ -952,8 +1035,8 @@ mod tests {
     #[test]
     fn on_unix_only_the_user_can_read_the_log() {
         covers!("ARC-080", "SEC-040");
-        let temp = TempDir::new("mode");
-        let dir = temp.0.join("logs");
+        let temp = temp_dir("mode");
+        let dir = temp.path().join("logs");
         let mut files = RotatingFiles::open(&dir, RotationPolicy::default()).unwrap();
         files.write_line("a").unwrap();
         drop(files);
@@ -979,18 +1062,18 @@ mod tests {
     #[test]
     fn a_log_that_cannot_rotate_stops_at_twice_the_limit_and_reports_what_it_dropped() {
         covers!("ARC-080", "ARC-004");
-        let temp = TempDir::new("stuck");
+        let temp = temp_dir("stuck");
         let policy = RotationPolicy {
             max_file_bytes: 10,
             max_files: 3,
         };
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         // Every generation full: the next rotation must move the oldest aside first.
         fill(&mut files, 'a', 6);
-        assert!(read(&temp.0, 2).is_some());
+        assert!(read(temp.path(), 2).is_some());
         // A non-empty directory where the oldest generation would be moved aside makes every
         // rotation fail, on every system, as a file held open does on Windows.
-        let blocker = temp.0.join(super::DOOMED_FILE);
+        let blocker = temp.path().join(super::DOOMED_FILE);
         fs::create_dir_all(&blocker).unwrap();
         fs::write(blocker.join("held"), b"x").unwrap();
         let mut dropped = 0_u64;
@@ -1000,12 +1083,12 @@ mod tests {
             }
         }
         // The current file grew past its limit, but not past twice it; the rest was counted.
-        let current = read(&temp.0, 0).unwrap();
+        let current = read(temp.path(), 0).unwrap();
         assert_eq!(current, "a004\na005\nb000\nb001\n");
         assert_eq!(dropped, 48);
         assert_eq!(files.held_back(), 48);
         let total: usize = (0..3)
-            .filter_map(|generation| read(&temp.0, generation))
+            .filter_map(|generation| read(temp.path(), generation))
             .map(|text| text.len())
             .sum();
         assert!(total <= 4 * 10, "{total} bytes on disk");
@@ -1016,7 +1099,7 @@ mod tests {
         for n in 0..10 {
             assert!(files.write_line(&format!("c{n:03}")).is_err());
         }
-        assert_eq!(read(&temp.0, 0).unwrap(), current, "not rotated yet");
+        assert_eq!(read(temp.path(), 0).unwrap(), current, "not rotated yet");
         // Counted from the write after the rotation that failed: `b001` onwards.
         let mut writes = 49_u64.saturating_add(10);
         while files.held_back() > 0 {
@@ -1032,22 +1115,26 @@ mod tests {
         // The first lines after the rotation: how many were dropped, then the line itself.
         let lost = writes.saturating_sub(2);
         assert_eq!(
-            read(&temp.0, 0).unwrap(),
+            read(temp.path(), 0).unwrap(),
             format!("WARN log lines dropped while the log could not rotate count={lost}\nd000\n")
         );
-        assert_eq!(read(&temp.0, 1).unwrap(), current, "nothing older was lost");
-        assert!(!temp.0.join(super::DOOMED_FILE).exists());
+        assert_eq!(
+            read(temp.path(), 1).unwrap(),
+            current,
+            "nothing older was lost"
+        );
+        assert!(!temp.path().join(super::DOOMED_FILE).exists());
     }
 
     #[test]
     fn the_note_of_dropped_lines_is_an_entry_with_the_time_of_the_next_one() {
         covers!("ARC-080", "ARC-081");
-        let temp = TempDir::new("note");
+        let temp = temp_dir("note");
         let policy = RotationPolicy {
             max_file_bytes: 60,
             max_files: 2,
         };
-        let mut files = RotatingFiles::open(&temp.0, policy).unwrap();
+        let mut files = RotatingFiles::open(temp.path(), policy).unwrap();
         let entry = |millis: i64| firecraft_ports::LogEntry {
             time: UtcTime::from_millis_since_epoch(millis),
             record: Record::new(Level::Info, text!("tick")),
@@ -1056,7 +1143,7 @@ mod tests {
         for millis in 0..4 {
             files.write_entry(&entry(millis)).unwrap();
         }
-        let blocker = temp.0.join(super::DOOMED_FILE);
+        let blocker = temp.path().join(super::DOOMED_FILE);
         fs::create_dir_all(&blocker).unwrap();
         fs::write(blocker.join("held"), b"x").unwrap();
         for millis in 4..24 {
@@ -1077,7 +1164,7 @@ mod tests {
         }
         let time = UtcTime::from_millis_since_epoch(millis).to_string();
         assert_eq!(
-            read(&temp.0, 0).unwrap(),
+            read(temp.path(), 0).unwrap(),
             format!(
                 "{time} WARN log lines dropped while the log could not rotate count={lost}\n\
                  {time} INFO tick\n"

@@ -51,6 +51,16 @@ All notable changes to FireCraft are recorded here. The format follows
   default and a reset. About: version, build, the licenses of FireCraft, its fonts and every Rust
   library it contains, the trademark notice, and what this platform cannot do, with the reason.
 - `cargo xtask licenses`, which keeps the list of bundled Rust libraries current.
+- Release packaging (`cargo xtask package`): a Windows installer that needs no administrator
+  rights and a portable archive, one disk image for Intel and Apple silicon Macs, a web archive
+  with sample server headers, the third-party license bundle with every license text, and
+  `SHA256SUMS`. Each artifact is unpacked, installed or mounted and the app is run from it
+  before it can be released, and the `main` workflow rehearses all of it on every commit. The
+  release workflow ends in a draft release that the owner publishes by hand. The builds are not
+  signed yet; the release notes (`cargo xtask release-notes`) say what Windows and macOS will
+  show and how to check a download.
+- The app icon, drawn by code in the repository (`cargo xtask icon`), in the window, the Windows
+  program file and the macOS app.
 - Property tests showing that no input from a command line, a file, the network or the
   environment makes the code panic. Each compares the code with a rule restated from the
   specifications or a standard, each generator is shown to reach every outcome, and
@@ -67,7 +77,8 @@ All notable changes to FireCraft are recorded here. The format follows
   the system's reduced-motion setting cannot be read, as in the desktop app, Settings says that
   following the system means full motion.
 - About draws only the visible rows of its library list, names the file that holds the full
-  license texts, and puts every platform limit into words.
+  license texts, and puts every platform limit into words. Its list of Rust libraries holds
+  exactly what is compiled into the apps; it listed some that only tests or build tools use.
 
 ### Fixed
 

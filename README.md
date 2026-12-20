@@ -55,6 +55,22 @@ The stages after that add:
 
 The full, numbered requirements are in [docs/specs](docs/specs/README.md).
 
+## Downloads
+
+No version has been released yet. Each release on the Releases page will offer:
+
+| File | What it is |
+| --- | --- |
+| `FireCraft-<version>-windows-x64-setup.exe` | Windows installer; installs for your user, without administrator rights |
+| `FireCraft-<version>-windows-x64.zip` | Windows portable archive; unpack and run |
+| `FireCraft-<version>-macos-universal.dmg` | macOS disk image for Intel and Apple silicon |
+| `FireCraft-<version>-web.zip` | The web app, with sample server header files, for hosting it yourself |
+| `FireCraft-<version>-third-party-licenses.txt` | The license texts of everything FireCraft contains |
+| `SHA256SUMS` | Checksums of all of the above |
+
+The Windows and macOS builds are not signed yet, so both systems warn before the first start. The
+release notes say what you will see, what to do, and how to check a download against `SHA256SUMS`.
+
 ## How this project works
 
 1. **Specs first.** Every behavior starts as a numbered requirement in [docs/specs](docs/specs/README.md).

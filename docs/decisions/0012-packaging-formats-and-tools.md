@@ -1,0 +1,66 @@
+# ADR-0012 · Packaging formats and tools
+
+| | |
+| --- | --- |
+| Status | Proposed |
+| Date | 2026-12-20 |
+
+## Context
+
+From M0 every release offers a Windows installer and portable archive, a universal macOS disk
+image, a web archive, a third-party license bundle and `SHA256SUMS`
+([spec 013, section 4](../specs/013-delivery.md)). They are built only by the release workflow
+(REL-010, SEC-084), they are not signed until M13 (REL-014), and no file in them may hold a path of
+the machine that built it (SEC-089).
+
+Three things shape the choice of tools:
+
+- **The supply chain.** Every tool that runs in the release workflow can change what users
+  install, so each is pinned and checked like a dependency (SEC-083).
+- **What the runner images offer.** The Windows image has Inno Setup, at a version that changes
+  when the image is updated, and no NSIS (KC-237). The macOS image has Apple's own tools.
+- **Checking as a user would.** An artifact that was only built has not been shown to work. Each
+  one must be unpacked, installed or mounted, and the app run from it, before it can be released.
+
+## Decision
+
+- **Windows installer:** Inno Setup 6.7.1, installing for the current user without administrator
+  rights. The compiler is downloaded at that exact version and checked against its SHA-256
+  (KC-238); the installer script refuses any other compiler version.
+- **Windows portable archive and web archive:** zip files written by `cargo xtask`, with sorted
+  entries and a fixed time, so the same inputs give the same archive.
+- **macOS:** one universal binary made with `lipo`, an app bundle assembled by `cargo xtask`,
+  signed ad hoc with `codesign`, in a compressed disk image made with `hdiutil`. Only Apple's
+  tools are used.
+- **Web archive:** the built site, with sample server header files whose policy names the script
+  by its exact URL and forbids framing (SEC-070, REL-032).
+- **One place for the logic:** everything is in `cargo xtask package`, so each workflow step is
+  one command that runs the same way on a developer's machine.
+- **One workflow, two callers:** `package.yml` builds and checks the artifacts. `main` calls it on
+  every commit as a dry run and keeps nothing; `release` calls it for a verified tag and keeps the
+  artifacts. Only the job that creates the draft release may write to the repository, and it runs
+  no code of the repository.
+
+## Consequences
+
+- Windows shows a SmartScreen warning and macOS refuses the first start until the user allows it,
+  until the builds are signed in M13. The release notes say so and explain what to do (REL-014).
+- A new Inno Setup version is a reviewed change in three places at once: the install action, the
+  table of allowed downloads, and the version the installer script accepts.
+- Packaging is exercised on every commit of `main`, so a break is seen long before a release.
+- The installer and the disk image can be built only on their own systems; a developer on another
+  system can build and check the archives, the license bundle and the checksums.
+- The app's icon is drawn by code in the repository, so its files can be checked against that code
+  and need no design tool.
+
+## Alternatives considered
+
+- **NSIS:** not on the runner image, and nothing it offers is needed here.
+- **WiX and MSI:** heavier to maintain, and aimed at managed deployment. An MSI is planned for M13
+  (REL-054) beside the installer, not in its place.
+- **The Inno Setup that comes with the runner image:** its version changes when the image is
+  updated, so the tool that builds the installer would change without review.
+- **Third-party disk image tools (`create-dmg`, `appdmg`):** more code in the release path for a
+  background picture and icon positions that the disk image does not need.
+- **A packaging tool that does everything (`cargo-bundle`, `cargo-packager`):** a large dependency
+  that would decide the layout of each artifact; the few steps needed are small enough to own.

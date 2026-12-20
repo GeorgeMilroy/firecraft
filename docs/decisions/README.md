@@ -17,6 +17,7 @@ built this way*.
 | [0009](0009-firebase-hosting-for-the-web-build.md) | Firebase Hosting for the reference web deployment | Accepted |
 | [0010](0010-embedded-interpreter-for-user-scripts.md) | An embedded interpreter, written in Rust, for user scripts | Proposed |
 | [0011](0011-translation-macro-with-standard-plural-rules.md) | A small translation macro with standard plural rules | Proposed |
+| [0012](0012-packaging-formats-and-tools.md) | Packaging formats and tools | Proposed |
 
 ## Rules
 

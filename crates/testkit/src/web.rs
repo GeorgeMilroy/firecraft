@@ -413,6 +413,20 @@ pub fn lacks(kind: Kind, feature: Feature, user_agent: &str) -> Option<String> {
     }
 }
 
+/// Whether a request that the server answered with `status` is one a browser of `kind` makes by
+/// itself, guessing that a site has an icon there, and that the server answered as missing, so
+/// that a test does not hold it against the page: `/favicon.ico` in every browser, and in Safari
+/// the two touch icons that Apple's guide to web content says Safari looks for at the root of a
+/// site whose page links none (the page links a tab icon, not a touch icon). Only 404 is that
+/// answer: any other status, a server error included, is a fault like any other.
+pub fn guessed_by_the_browser(kind: Kind, path: &str, status: u16) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    status == 404
+        && (path == "/favicon.ico"
+            || (kind == Kind::Safari
+                && ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"].contains(&path)))
+}
+
 /// What a test may ask of a browser beyond showing the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Need {
@@ -1808,9 +1822,10 @@ impl Drop for Browser {
 mod tests {
     use super::{
         Feature, Graphics, Kind, MAX_ANSWER, MAX_REQUEST, Need, OUTPUT_TAIL, Route, Session, Tail,
-        Violation, cannot, capabilities_line, failure_message, graphics_line, lacks, last_lines,
-        major_version, read_answer, read_request, request, response_headers, route, session_step,
-        tampered, tampered_script, value_of, violation, without_preload,
+        Violation, cannot, capabilities_line, failure_message, graphics_line,
+        guessed_by_the_browser, lacks, last_lines, major_version, read_answer, read_request,
+        request, response_headers, route, session_step, tampered, tampered_script, value_of,
+        violation, without_preload,
     };
     use crate::covers;
     use crate::hosting::{Files, Origin, rules};
@@ -2520,5 +2535,37 @@ mod tests {
             "took {:?}: {problem}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn only_a_missing_icon_that_the_browser_guessed_is_passed_over() {
+        covers!("QA-053");
+        for kind in [Kind::Chrome, Kind::Edge, Kind::Firefox, Kind::Safari] {
+            assert!(
+                guessed_by_the_browser(kind, "/favicon.ico", 404),
+                "{kind:?}"
+            );
+            assert!(
+                guessed_by_the_browser(kind, "/favicon.ico?v=1", 404),
+                "{kind:?}"
+            );
+            // Any other answer for it is a fault of the server, not a guess of the browser.
+            for status in [200, 304, 403, 500, 503] {
+                assert!(
+                    !guessed_by_the_browser(kind, "/favicon.ico", status),
+                    "{kind:?} {status}"
+                );
+            }
+            // A file the page itself asks for is never passed over.
+            assert!(
+                !guessed_by_the_browser(kind, "/index.html", 404),
+                "{kind:?}"
+            );
+        }
+        for path in ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"] {
+            assert!(guessed_by_the_browser(Kind::Safari, path, 404));
+            assert!(!guessed_by_the_browser(Kind::Safari, path, 500));
+            assert!(!guessed_by_the_browser(Kind::Chrome, path, 404));
+        }
     }
 }

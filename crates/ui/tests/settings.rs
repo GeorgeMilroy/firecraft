@@ -235,10 +235,12 @@ fn about_shows_version_build_licenses_and_the_trademark_notice() {
         Some(libraries.entries.len())
     );
     assert!(shows(&harness, &first.license));
+    // A label's text is its node's value, not its name: both are what a screen reader says.
     let under = row
         .children_recursive()
-        .filter(|node| !node.accesskit_node().is_hidden())
-        .filter_map(|node| node.accesskit_node().label())
+        .map(|node| node.accesskit_node())
+        .filter(|node| !node.is_hidden())
+        .filter_map(|node| node.label().or_else(|| node.value()))
         .collect::<Vec<String>>();
     assert!(under.is_empty(), "read again under the row: {under:?}");
     assert!(shows(

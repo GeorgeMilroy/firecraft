@@ -15,8 +15,8 @@
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
     Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, Need, REFUSED, SETTLE, START_TIMEOUT,
-    STARTED, STATUS_ID, Server, Setup, UNAVAILABLE_ID, cannot, environment, integrity, lacks,
-    observe, only_file, sha256_hex, texts, violation,
+    STARTED, STATUS_ID, Server, Setup, UNAVAILABLE_ID, cannot, environment, guessed_by_the_browser,
+    integrity, lacks, observe, only_file, sha256_hex, texts, violation,
 };
 use serde_json::Value;
 
@@ -25,18 +25,6 @@ use serde_json::Value;
 fn record(test: &str, line: &str) -> Result<(), String> {
     observe(&format!("{test}: {line}"))
         .map_err(|problem| format!("the observation of {test} was not recorded: {problem}"))
-}
-
-/// The paths a browser asks for by itself, guessing that a site has an icon there, which the
-/// server answers 404 and a test does not hold against the page: `/favicon.ico` in every browser,
-/// and in Safari the two touch icons that Apple's guide to web content says Safari looks for at
-/// the root of a site whose page links none (the page links a tab icon, not a touch icon). Each
-/// one seen is recorded, so that what Safari asks for is on the record rather than passed over.
-fn guessed_by_the_browser(kind: Kind, path: &str) -> bool {
-    let path = path.split(['?', '#']).next().unwrap_or_default();
-    path == "/favicon.ico"
-        || (kind == Kind::Safari
-            && ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"].contains(&path))
 }
 
 /// The build served, a browser on its page, and the marks the page ended with.
@@ -604,7 +592,10 @@ fn every_request_goes_to_the_pages_own_origin() {
     // reports are kept apart (see `the_page_runs_with_no_policy_violation`).
     let mut guessed = Vec::new();
     for served in session.server.served() {
-        if served.status != 200 && guessed_by_the_browser(session.kind, &served.path) {
+        // An icon the browser guessed at, answered 404, is passed over (see
+        // `guessed_by_the_browser`); each one seen is recorded, so that what Safari asks for is
+        // on the record rather than passed over in silence.
+        if guessed_by_the_browser(session.kind, &served.path, served.status) {
             guessed.push(format!("{} {}", served.path, served.status));
             continue;
         }

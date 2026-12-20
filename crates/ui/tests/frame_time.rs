@@ -14,7 +14,7 @@ mod common;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
@@ -27,8 +27,8 @@ use firecraft_testkit::covers;
 /// How many frames are timed, with the command running and without.
 const FRAMES: usize = 120;
 
-/// The shortest time the command takes: the test lets it finish no sooner, and later still
-/// when frames are slow (see the bound below).
+/// The shortest time the command takes: the test lets it finish no sooner, and never before
+/// every frame is timed.
 const COMMAND: Duration = Duration::from_secs(1);
 
 /// A spawner that runs each task on a thread of its own, as the app's runtime runs it on a
@@ -107,15 +107,11 @@ impl Future for YieldOnce {
     }
 }
 
-/// Runs [`FRAMES`] frames one at a time and returns how long each took.
-fn time_frames(harness: &mut Shell) -> Vec<Duration> {
-    (0..FRAMES)
-        .map(|_| {
-            let start = Instant::now();
-            harness.step();
-            start.elapsed()
-        })
-        .collect()
+/// How long one frame of `harness` takes.
+fn time_frame(harness: &mut Shell) -> Duration {
+    let start = Instant::now();
+    harness.step();
+    start.elapsed()
 }
 
 /// The middle of `times`.
@@ -130,17 +126,47 @@ fn loading(harness: &Shell) -> bool {
     has(harness, Role::Status, "Loading")
 }
 
+/// How long the whole test may take. A frame that waits for the command without a bound never
+/// returns, since the command runs only once the frames are timed; without a deadline of its own
+/// the test would hang until the runner ends it, with no word of why. On the machine this was
+/// written on, the test takes about three seconds.
+const DEADLINE: Duration = Duration::from_secs(50);
+
+/// Ends this test's process with a message saying why, unless the returned sender is dropped
+/// within `limit`: as it is when the test returns or fails. The harness cannot move to another
+/// thread, so the frames run on this one and the watch on another.
+#[allow(
+    clippy::print_stderr,
+    reason = "the process ends here, and the message is how the test reports why"
+)]
+fn watchdog(limit: Duration) -> mpsc::Sender<()> {
+    let (alive, watched) = mpsc::channel::<()>();
+    let _ = std::thread::Builder::new()
+        .name(String::from("frame-time-watchdog"))
+        .spawn(move || {
+            if watched.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!(
+                    "frames_keep_their_time_while_a_command_runs_and_its_result_still_arrives: \
+                     not done after {limit:?}; a frame is waiting for the command (ARC-040)"
+                );
+                std::process::exit(1);
+            }
+        })
+        .unwrap();
+    alive
+}
+
 #[test]
 fn frames_keep_their_time_while_a_command_runs_and_its_result_still_arrives() {
     covers!("ARC-040");
+    let _alive = watchdog(DEADLINE);
     // Without a command: Settings, with About, as it is once `app.info` has answered.
     let rig = Rig::new();
-    let mut harness = rig.mount(1280.0);
-    click(&mut harness, "Settings");
-    harness.remove_cursor();
-    harness.run_ok();
-    assert!(shows(&harness, common::VERSION));
-    let quiet = time_frames(&mut harness);
+    let mut quiet = rig.mount(1280.0);
+    click(&mut quiet, "Settings");
+    quiet.remove_cursor();
+    quiet.run_ok();
+    assert!(shows(&quiet, common::VERSION));
 
     // The same screen while `app.info` runs: the app invokes it when it starts, as it does in
     // every host, and follows it once per frame.
@@ -151,59 +177,66 @@ fn frames_keep_their_time_while_a_command_runs_and_its_result_still_arrives() {
     });
     let rig = Rig::new();
     let app = rig.app_over(Arc::clone(&spawner) as Arc<dyn Spawner>);
-    let mut harness = rig.mount_app(1280.0, 720.0, app);
-    click(&mut harness, "Settings");
-    harness.remove_cursor();
-    harness.run_ok();
-    assert!(loading(&harness), "the command had already answered");
-    let busy = time_frames(&mut harness);
-    // (a) Every frame completed while the command had not finished.
-    assert_eq!(busy.len(), FRAMES);
-    assert_eq!(spawner.finished.load(Ordering::SeqCst), 0);
-    assert!(loading(&harness), "the command finished while timed");
+    let mut busy = rig.mount_app(1280.0, 720.0, app);
+    click(&mut busy, "Settings");
+    busy.remove_cursor();
+    busy.run_ok();
+    assert!(loading(&busy), "the command had already answered");
 
-    // (b) No frame took much longer than the slowest frame without the command. The bound is
-    // relative, because a debug build on a loaded runner is far slower than the app and than
-    // the 4 ms of ARC-040: on the Windows machine this was written on, the frames of this
-    // screen took about 1.7 ms each (median) in a debug build and the slowest 3 to 4 ms, with
-    // the command and without alike, with one busy frame of 12 ms in three runs. Three times
-    // the slowest quiet frame, plus 50 ms for a runner that takes the thread away for a
-    // moment, is about 60 ms here; the command takes at least ten times the bound, and at
-    // least a second, so a frame that waited for it would take far longer than the bound.
-    let slowest_quiet = quiet.iter().copied().max().unwrap();
-    let bound = slowest_quiet * 3 + Duration::from_millis(50);
-    let command = COMMAND.max(bound * 10);
-    let slowest_busy = busy.iter().copied().max().unwrap();
+    // The frames of the two alternate, each first in turn, so that both see the same load of
+    // the machine: a runner that takes the thread away for a moment slows both alike.
+    let mut quiet_times = Vec::with_capacity(FRAMES);
+    let mut busy_times = Vec::with_capacity(FRAMES);
+    for frame in 0..FRAMES {
+        if frame % 2 == 0 {
+            quiet_times.push(time_frame(&mut quiet));
+            busy_times.push(time_frame(&mut busy));
+        } else {
+            busy_times.push(time_frame(&mut busy));
+            quiet_times.push(time_frame(&mut quiet));
+        }
+    }
+    // (a) Every frame completed while the command had not finished.
+    assert_eq!(busy_times.len(), FRAMES);
+    assert_eq!(spawner.finished.load(Ordering::SeqCst), 0);
+    assert!(loading(&busy), "the command finished while timed");
+
+    // (b) The frames keep their usual time. Medians, not the slowest frames: one frame stalled
+    // by the machine says nothing of the app, while a frame that waits for the command, even
+    // for a bounded time, makes every busy frame slower. On the Windows machine this was written
+    // on, the frames of this screen took about 1.7 ms each (median) in a debug build, with the
+    // command and without alike; a wait of 25 ms per frame, six times the 4 ms of ARC-040, is
+    // past this bound ten times over.
+    let (quiet_median, busy_median) = (median(&quiet_times), median(&busy_times));
+    let bound = quiet_median * 3 / 2 + Duration::from_millis(2);
     assert!(
-        slowest_busy <= bound,
-        "a frame took {slowest_busy:?} while the command ran (median {:?}); without it the \
-         slowest took {slowest_quiet:?} (median {:?})",
-        median(&busy),
-        median(&quiet)
+        busy_median <= bound,
+        "the frames took {busy_median:?} each (median) while the command ran, {quiet_median:?} \
+         without it: more than the bound of {bound:?}"
     );
 
-    // (c) The command finishes, no sooner than `command` after it was invoked, and its result
+    // (c) The command finishes, no sooner than `COMMAND` after it was invoked, and its result
     // arrives through the event stream: the engine asks for a frame, and that frame shows it.
-    if let Some(left) = command.checked_sub(invoked.elapsed()) {
+    if let Some(left) = COMMAND.checked_sub(invoked.elapsed()) {
         std::thread::sleep(left);
     }
-    assert!(!harness.ctx.has_requested_repaint());
+    assert!(!busy.ctx.has_requested_repaint());
     spawner.open();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while spawner.finished.load(Ordering::SeqCst) == 0 {
         assert!(Instant::now() < deadline, "the command never finished");
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(
-        invoked.elapsed() >= command,
-        "the command took less than {command:?}"
+        invoked.elapsed() >= COMMAND,
+        "the command took less than {COMMAND:?}"
     );
     assert!(
-        harness.ctx.has_requested_repaint(),
+        busy.ctx.has_requested_repaint(),
         "the engine asked for no frame"
     );
-    harness.run_ok();
-    assert!(!loading(&harness), "the result did not arrive");
-    assert!(shows(&harness, common::VERSION));
-    assert!(shows(&harness, "0123456789ab"));
+    busy.run_ok();
+    assert!(!loading(&busy), "the result did not arrive");
+    assert!(shows(&busy, common::VERSION));
+    assert!(shows(&busy, "0123456789ab"));
 }

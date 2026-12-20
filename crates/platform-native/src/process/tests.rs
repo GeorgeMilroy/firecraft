@@ -1,0 +1,646 @@
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: counters and deadlines of a test cannot overflow"
+)]
+
+use std::future::Future;
+use std::io::{self, Read};
+use std::path::PathBuf;
+use std::pin::pin;
+use std::sync::{Arc, Condvar, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
+use std::time::{Duration, Instant};
+
+use firecraft_model::Category;
+use firecraft_ports::system::process::{
+    ALLOWED_ARGUMENTS, HostSystem, PRINT_TOKEN_ARGS, ProgramLocation, Run, VERSION_ARGS,
+    check_location, codes,
+};
+use firecraft_ports::{Process, ProcessOutput};
+use firecraft_testkit::covers;
+use firecraft_testkit::property::config;
+use firecraft_testkit::property::proptest::prelude::*;
+
+use super::{Child, NativeProcess, Start, Starter, host_system};
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Runs a future to completion on this thread, parking while it waits for the watching thread.
+fn wait<F: Future>(future: F) -> F::Output {
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return output;
+        }
+        std::thread::park_timeout(Duration::from_millis(50));
+    }
+}
+
+/// What a fake child was told, and what it does.
+#[derive(Default)]
+struct ChildState {
+    killed: bool,
+    waited: bool,
+}
+
+#[derive(Clone, Default)]
+struct Shared(Arc<(Mutex<ChildState>, Condvar)>);
+
+impl Shared {
+    fn state(&self) -> std::sync::MutexGuard<'_, ChildState> {
+        self.0.0.lock().unwrap()
+    }
+
+    fn killed(&self) -> bool {
+        self.state().killed
+    }
+
+    fn waited(&self) -> bool {
+        self.state().waited
+    }
+}
+
+/// A stream that says `data` and then, unless `ends`, stays open until its child is killed, as
+/// the pipe of a program that keeps running does.
+struct FakeStream {
+    data: Vec<u8>,
+    at: usize,
+    ends: bool,
+    shared: Shared,
+}
+
+impl Read for FakeStream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = self.data.get(self.at..).unwrap_or_default();
+        if !rest.is_empty() {
+            let count = rest.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&rest[..count]);
+            self.at += count;
+            return Ok(count);
+        }
+        if !self.ends {
+            let (lock, signal) = &*self.shared.0;
+            let mut state = lock.lock().unwrap();
+            while !state.killed {
+                state = signal.wait(state).unwrap();
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// How a fake program behaves.
+#[derive(Clone)]
+struct Behaviour {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// `Some(code)`: it exits with this code after writing; `None`: it runs until it is killed.
+    exits: Option<i32>,
+}
+
+struct FakeChild {
+    behaviour: Behaviour,
+    shared: Shared,
+    stdout: bool,
+    stderr: bool,
+}
+
+impl Child for FakeChild {
+    fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
+        std::mem::take(&mut self.stdout).then(|| {
+            Box::new(FakeStream {
+                data: self.behaviour.stdout.clone(),
+                at: 0,
+                ends: self.behaviour.exits.is_some(),
+                shared: self.shared.clone(),
+            }) as Box<dyn Read + Send>
+        })
+    }
+
+    fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+        std::mem::take(&mut self.stderr).then(|| {
+            Box::new(FakeStream {
+                data: self.behaviour.stderr.clone(),
+                at: 0,
+                ends: self.behaviour.exits.is_some(),
+                shared: self.shared.clone(),
+            }) as Box<dyn Read + Send>
+        })
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<Option<i32>>> {
+        Ok(match (self.shared.killed(), self.behaviour.exits) {
+            (true, _) => Some(None),
+            (false, Some(code)) => Some(Some(code)),
+            (false, None) => None,
+        })
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.shared.state().killed = true;
+        self.shared.0.1.notify_all();
+        Ok(())
+    }
+
+    fn wait(&mut self) -> io::Result<Option<i32>> {
+        let mut state = self.shared.state();
+        state.waited = true;
+        Ok(if state.killed {
+            None
+        } else {
+            self.behaviour.exits
+        })
+    }
+}
+
+/// A starter that records what reaches it and starts fake children.
+#[derive(Clone)]
+struct FakeStarter {
+    started: Arc<Mutex<Vec<Start>>>,
+    behaviour: Behaviour,
+    shared: Shared,
+    fails: Option<io::ErrorKind>,
+}
+
+impl FakeStarter {
+    fn new(behaviour: Behaviour) -> Self {
+        Self {
+            started: Arc::default(),
+            behaviour,
+            shared: Shared::default(),
+            fails: None,
+        }
+    }
+
+    fn started(&self) -> Vec<Start> {
+        self.started.lock().unwrap().clone()
+    }
+}
+
+impl Starter for FakeStarter {
+    fn start(&self, start: &Start) -> io::Result<Box<dyn Child>> {
+        self.started.lock().unwrap().push(start.clone());
+        if let Some(kind) = self.fails {
+            return Err(io::Error::from(kind));
+        }
+        Ok(Box::new(FakeChild {
+            behaviour: self.behaviour.clone(),
+            shared: self.shared.clone(),
+            stdout: true,
+            stderr: true,
+        }))
+    }
+}
+
+fn exits(code: i32, stdout: &[u8], stderr: &[u8]) -> Behaviour {
+    Behaviour {
+        stdout: stdout.to_vec(),
+        stderr: stderr.to_vec(),
+        exits: Some(code),
+    }
+}
+
+/// A location under this system's rules.
+fn here() -> ProgramLocation {
+    let path = if cfg!(windows) {
+        r"C:\Program Files\Cloud SDK\bin\gcloud.cmd"
+    } else {
+        "/opt/cloud sdk/bin/gcloud"
+    };
+    ProgramLocation::new(host_system(), path).unwrap()
+}
+
+fn run_of(location: ProgramLocation, args: &'static [&'static str], limit: usize) -> Run {
+    Run {
+        location,
+        args,
+        output_limit: limit,
+        time_limit: Duration::from_secs(30),
+    }
+}
+
+fn adapter(starter: &FakeStarter) -> NativeProcess {
+    NativeProcess::with_starter(Arc::new(starter.clone()))
+}
+
+#[test]
+fn the_program_starts_by_its_path_with_the_fixed_arguments_in_its_folder() {
+    covers!("SEC-011", "SEC-126");
+    let starter = FakeStarter::new(exits(0, b"test-token\n", b"note\n"));
+    let output: ProcessOutput =
+        wait(adapter(&starter).run(run_of(here(), PRINT_TOKEN_ARGS, 64))).unwrap();
+    assert_eq!(output.exit_code, Some(0));
+    assert_eq!(output.stdout.expose(), b"test-token\n");
+    assert_eq!(output.stderr.expose(), b"note\n");
+    let started = starter.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].program, PathBuf::from(here().as_str()));
+    assert_eq!(started[0].args, PRINT_TOKEN_ARGS);
+    assert_eq!(started[0].working_directory, PathBuf::from(here().folder()));
+    // Exactly at the limit is within it.
+    let starter = FakeStarter::new(exits(3, &[b'a'; 64], &[b'e'; 64]));
+    let output = wait(adapter(&starter).run(run_of(here(), VERSION_ARGS, 64))).unwrap();
+    assert_eq!(output.exit_code, Some(3));
+    assert_eq!(output.stdout.len(), 64);
+    assert!(!starter.shared.killed());
+}
+
+#[test]
+fn a_stream_past_its_limit_ends_the_program_through_its_handle() {
+    covers!("SEC-061", "SEC-119");
+    for (stdout, stderr) in [
+        (vec![b'a'; 65], Vec::new()),
+        (Vec::new(), vec![b'e'; 1_000_000]),
+    ] {
+        // The program writes past the limit and keeps running: it is ended, not waited out.
+        let starter = FakeStarter::new(Behaviour {
+            stdout,
+            stderr,
+            exits: None,
+        });
+        let error = wait(adapter(&starter).run(run_of(here(), VERSION_ARGS, 64))).unwrap_err();
+        assert_eq!(error.code(), codes::OUTPUT_LIMIT);
+        assert!(starter.shared.killed() && starter.shared.waited());
+    }
+}
+
+#[test]
+fn the_time_limit_ends_the_program_through_its_handle() {
+    covers!("SEC-119");
+    let starter = FakeStarter::new(Behaviour {
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        exits: None,
+    });
+    let mut run = run_of(here(), PRINT_TOKEN_ARGS, 64);
+    run.time_limit = Duration::from_millis(200);
+    let started = Instant::now();
+    let error = wait(adapter(&starter).run(run)).unwrap_err();
+    assert_eq!(error.code(), codes::TIME_LIMIT);
+    assert!(started.elapsed() >= Duration::from_millis(200));
+    assert!(starter.shared.killed() && starter.shared.waited());
+}
+
+#[test]
+fn dropping_the_run_cancels_it_and_ends_the_program_through_its_handle() {
+    covers!("ARC-037", "SEC-119");
+    let starter = FakeStarter::new(Behaviour {
+        stdout: b"partial".to_vec(),
+        stderr: Vec::new(),
+        exits: None,
+    });
+    let process = adapter(&starter);
+    let mut future = process.run(run_of(here(), PRINT_TOKEN_ARGS, 64));
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    assert!(
+        future
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    // Give the watching thread time to start the program, then cancel.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while starter.started().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(future);
+    while !(starter.shared.killed() && starter.shared.waited()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(starter.shared.killed() && starter.shared.waited());
+}
+
+#[test]
+fn a_program_that_cannot_be_started_is_not_found_or_failed() {
+    covers!("SEC-126");
+    for (kind, code) in [
+        (io::ErrorKind::NotFound, codes::NOT_FOUND),
+        (io::ErrorKind::PermissionDenied, codes::START_FAILED),
+        (io::ErrorKind::InvalidInput, codes::START_FAILED),
+    ] {
+        let mut starter = FakeStarter::new(exits(0, b"", b""));
+        starter.fails = Some(kind);
+        let error = wait(adapter(&starter).run(run_of(here(), VERSION_ARGS, 64))).unwrap_err();
+        assert_eq!(error.code(), code);
+    }
+}
+
+/// KC-354: the standard library refuses a batch file's name with `"` or a final `\`, and an
+/// argument with a carriage return or a line feed. Each is refused before the start call.
+#[test]
+fn what_the_standard_library_refuses_for_a_batch_file_never_reaches_the_start_call() {
+    covers!("SEC-117", "SEC-126", "SEC-011");
+    assert!(ProgramLocation::new(HostSystem::Windows, r#"C:\a"b\gcloud.cmd"#).is_err());
+    assert!(ProgramLocation::new(HostSystem::Windows, r"C:\a\gcloud.cmd\").is_err());
+    let starter = FakeStarter::new(exits(0, b"", b""));
+    let process = adapter(&starter);
+    for args in [
+        &["version", "--format=json\r"][..],
+        &["version", "--format=json\n"],
+        &["auth", "application-default", "print-access-token\r\n"],
+        &["version"],
+        &["auth", "application-default", "login"],
+    ] {
+        let error = wait(process.run(run_of(here(), args, 64))).unwrap_err();
+        assert_eq!(error.code(), codes::ARGUMENTS_REFUSED, "{args:?}");
+    }
+    // A location made under another system's rules is not started either.
+    let other = if cfg!(windows) {
+        ProgramLocation::new(HostSystem::Linux, "/usr/bin/gcloud").unwrap()
+    } else {
+        ProgramLocation::new(HostSystem::Windows, r"C:\x\gcloud.cmd").unwrap()
+    };
+    let error = wait(process.run(run_of(other.clone(), VERSION_ARGS, 64))).unwrap_err();
+    assert_eq!(error.code(), codes::WRONG_SYSTEM);
+    assert!(!wait(process.is_file(&other)).unwrap());
+    assert_eq!(
+        wait(process.inspect(&other)).unwrap_err().code(),
+        codes::WRONG_SYSTEM
+    );
+    assert!(starter.started().is_empty());
+}
+
+/// A system, this one most often, since only a location made under its rules can be started.
+fn system() -> impl Strategy<Value = HostSystem> {
+    prop_oneof![
+        3 => Just(host_system()),
+        1 => Just(HostSystem::Windows),
+        1 => Just(HostSystem::MacOs),
+        1 => Just(HostSystem::Linux)
+    ]
+}
+
+/// An argument list: a fixed one half of the time, else any of [`ARGUMENTS`].
+fn arguments() -> impl Strategy<Value = &'static [&'static str]> {
+    prop_oneof![
+        1 => prop::sample::select(&ALLOWED_ARGUMENTS[..]),
+        1 => prop::sample::select(ARGUMENTS),
+    ]
+}
+
+/// Argument lists near the fixed ones, and the fixed ones.
+const ARGUMENTS: &[&[&str]] = &[
+    PRINT_TOKEN_ARGS,
+    VERSION_ARGS,
+    &[],
+    &["version"],
+    &["version", "--format=json", "--verbosity=debug"],
+    &["auth", "application-default", "login"],
+    &["auth", "print-access-token"],
+    &["version", "--format=json\r\n"],
+    &[
+        "auth",
+        "application-default",
+        "print-access-token",
+        "--lifetime=43200",
+    ],
+    &[
+        "auth",
+        "application-default",
+        "print-access-token",
+        "&",
+        "calc",
+    ],
+];
+
+/// Text shaped like a location of any system, with the characters the rules are about.
+fn any_path_text() -> impl Strategy<Value = String> {
+    let prefix = prop_oneof![
+        3 => Just(String::from(r"C:\")),
+        1 => Just(String::from("c:/")),
+        1 => Just(String::from(r"\\")),
+        1 => Just(String::from(r"\\?\C:\")),
+        3 => Just(String::from("/")),
+        1 => Just(String::from("//")),
+        1 => Just(String::new()),
+    ];
+    let name = prop_oneof![
+        3 => Just("gcloud.cmd"),
+        1 => Just("GCLOUD.CMD"),
+        3 => Just("gcloud"),
+        1 => Just("gcloud.cmd."),
+        1 => Just("gcloud.bat"),
+    ];
+    let middle = prop::collection::vec(
+        prop_oneof![
+            12 => "[a-zA-Z0-9 ._-]{1,6}",
+            1 => Just(String::from("%PATH%")),
+            1 => Just(String::from("a&b")),
+            1 => Just(String::from("x\u{202e}y")),
+            1 => Just(String::from("x\ny")),
+            1 => Just(String::from("\"")),
+            1 => Just(String::from("!")),
+        ],
+        0..4,
+    );
+    (prefix, middle, name).prop_map(|(prefix, middle, name)| {
+        let mut text = prefix;
+        for part in middle {
+            text.push_str(&part);
+            text.push('/');
+        }
+        text.push_str(name);
+        text
+    })
+}
+
+/// Text shaped like a location of this system, with the same parts between its root and name.
+fn path_text_here() -> impl Strategy<Value = String> {
+    let (root, name) = if cfg!(windows) {
+        (r"C:\", "gcloud.cmd")
+    } else {
+        ("/", "gcloud")
+    };
+    any_path_text().prop_map(move |text| {
+        let middle = text
+            .trim_start_matches(['C', 'c', ':', '\\', '/', '?'])
+            .rsplit_once('/')
+            .map_or("", |(middle, _)| middle);
+        let mut path = String::from(root);
+        if !middle.is_empty() {
+            path.push_str(middle);
+            path.push('/');
+        }
+        path.push_str(name);
+        path
+    })
+}
+
+/// Half shaped for this system, half for any.
+fn path_text() -> impl Strategy<Value = String> {
+    prop_oneof![1 => path_text_here(), 1 => any_path_text()]
+}
+
+proptest! {
+    #![proptest_config(config(256))]
+
+    /// Whatever location and arguments are asked for, only a path the rules accept and one of
+    /// the fixed argument lists reach the start call, and only as asked.
+    #[test]
+    fn no_refused_path_or_argument_reaches_the_start_call(
+        path in path_text(),
+        made_under in system(),
+        args in arguments(),
+    ) {
+        covers!(P: "SEC-117", "SEC-126");
+        let starter = FakeStarter::new(exits(0, b"", b""));
+        let process = adapter(&starter);
+        let accepted = ProgramLocation::new(made_under, &path);
+        prop_assert_eq!(accepted.is_ok(), check_location(made_under, &path).is_ok());
+        if let Ok(location) = accepted {
+            let _ = wait(process.run(run_of(location, args, 64)));
+        }
+        for start in starter.started() {
+            let program = start.program.to_str().unwrap().to_owned();
+            prop_assert_eq!(&program, &path);
+            prop_assert!(check_location(host_system(), &program).is_ok());
+            prop_assert!(ALLOWED_ARGUMENTS.contains(&start.args));
+            prop_assert_eq!(start.args, args);
+            prop_assert_eq!(made_under, host_system());
+        }
+    }
+}
+
+/// The property above is not empty: its cases reach the start call, and are refused, both often.
+#[test]
+fn the_generated_runs_both_reach_the_start_call_and_are_refused() {
+    covers!("SEC-126");
+    let cases = firecraft_testkit::property::draw(&(path_text(), system(), arguments()), 512);
+    let reaching = cases
+        .iter()
+        .filter(|(path, made_under, args)| {
+            *made_under == host_system()
+                && check_location(*made_under, path).is_ok()
+                && ALLOWED_ARGUMENTS.contains(args)
+        })
+        .count();
+    assert!(reaching >= 40, "{reaching} of 512 reach the start call");
+    assert!(cases.len() - reaching >= 128, "too few are refused");
+}
+
+#[test]
+fn a_file_is_looked_at_by_its_metadata_and_fingerprinted() {
+    covers!("CON-126", "SEC-126");
+    let directory = firecraft_testkit::TempDir::new("process-inspect").unwrap();
+    let folder = directory.path().join("Cloud SDK").join("bin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let name = if cfg!(windows) {
+        "gcloud.cmd"
+    } else {
+        "gcloud"
+    };
+    let file = folder.join(name);
+    let location = ProgramLocation::new(host_system(), file.to_str().unwrap()).unwrap();
+    let process = NativeProcess::new();
+    assert!(!wait(process.is_file(&location)).unwrap());
+    assert_eq!(
+        wait(process.inspect(&location)).unwrap_err().category(),
+        Category::NotFound
+    );
+    std::fs::write(&file, b"0123456789").unwrap();
+    assert!(wait(process.is_file(&location)).unwrap());
+    let facts = wait(process.inspect(&location)).unwrap();
+    assert_eq!(facts.fingerprint.size, 10);
+    assert!(facts.fingerprint.modified.is_some());
+    // A change to the file changes its fingerprint.
+    std::fs::write(&file, b"01234567890").unwrap();
+    let changed = wait(process.inspect(&location)).unwrap();
+    assert_ne!(changed.fingerprint, facts.fingerprint);
+    if cfg!(windows) {
+        // Nothing but the file itself is examined on Windows (SEC-126).
+        assert_eq!(facts.real_path, location);
+        assert!(facts.ownership.is_none());
+    } else {
+        let (file_facts, folders) = facts.ownership.unwrap();
+        assert_eq!(
+            file_facts.owner,
+            firecraft_ports::system::process::Owner::User
+        );
+        // The file, and every folder up to the root.
+        assert_eq!(
+            folders.len(),
+            std::path::Path::new(facts.real_path.as_str())
+                .ancestors()
+                .count()
+                - 1
+        );
+    }
+    // A folder is not a file.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(!wait(process.is_file(&location)).unwrap());
+}
+
+/// The account a new pipe belongs to is the one this process runs as, which is the owner of a
+/// file it creates. Proven on the macOS and Linux runners.
+#[test]
+fn the_owner_of_a_new_pipe_is_the_owner_of_a_new_file() {
+    covers!("SEC-126");
+    // Nothing to prove on Windows, where owners are not examined (SEC-126).
+    #[cfg(unix)]
+    owner_of_a_pipe();
+}
+
+#[cfg(unix)]
+fn owner_of_a_pipe() {
+    use std::os::unix::fs::MetadataExt as _;
+    let directory = firecraft_testkit::TempDir::new("process-owner").unwrap();
+    let file = directory.path().join("mine");
+    std::fs::write(&file, b"").unwrap();
+    let owner = std::fs::metadata(&file).unwrap().uid();
+    assert_eq!(super::unix::current_user().unwrap(), owner);
+}
+
+/// The real path is judged, read without following a link, and the bits of SEC-126 are read
+/// from it. Proven on the macOS and Linux runners.
+#[test]
+fn the_real_path_is_examined_with_its_owner_and_write_bits() {
+    covers!("SEC-126");
+    // Nothing to prove on Windows, where the real path is not resolved (SEC-126).
+    #[cfg(unix)]
+    real_path_and_write_bits();
+}
+
+#[cfg(unix)]
+fn real_path_and_write_bits() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = firecraft_testkit::TempDir::new("process-real").unwrap();
+    // The temporary folder may sit under a link (macOS: /var is /private/var).
+    let base = std::fs::canonicalize(directory.path()).unwrap();
+    let real_folder = base.join("sdk").join("bin");
+    std::fs::create_dir_all(&real_folder).unwrap();
+    let real = real_folder.join("gcloud");
+    std::fs::write(&real, b"#!/bin/sh\n").unwrap();
+    let linked_folder = base.join("bin");
+    std::fs::create_dir(&linked_folder).unwrap();
+    let link = linked_folder.join("gcloud");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let location = ProgramLocation::new(host_system(), link.to_str().unwrap()).unwrap();
+    let process = NativeProcess::new();
+    let set = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(&real, 0o755);
+    set(&real_folder, 0o755);
+    let facts = wait(process.inspect(&location)).unwrap();
+    assert_eq!(facts.real_path.as_str(), real.to_str().unwrap());
+    let (file, folders) = facts.ownership.clone().unwrap();
+    assert!(!file.writable_by_group && !file.writable_by_everyone);
+    assert!(!folders[0].writable_by_group && !folders[0].writable_by_everyone);
+    set(&real, 0o775);
+    set(&real_folder, 0o757);
+    let facts = wait(process.inspect(&location)).unwrap();
+    let (file, folders) = facts.ownership.unwrap();
+    assert!(file.writable_by_group && !file.writable_by_everyone);
+    assert!(folders[0].writable_by_everyone);
+    set(&real_folder, 0o755);
+}

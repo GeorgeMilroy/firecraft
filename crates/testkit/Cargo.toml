@@ -86,11 +86,13 @@ process-wrap = { workspace = true, optional = true }
 workspace = true
 
 # The proof of QA-058 sends its requests through the desktop HTTP adapter, as the app will, so
-# that the harness is shown to work with the code that will use it.
+# that the harness is shown to work with the code that will use it. The `gcloud` sign-in of
+# `firecraft-auth` is driven end to end with the stand-in program (`tests/gcloud.rs`).
 # The stand-ins' tests (QA-057) drive each stand-in through the same adapter with its test-only
 # `testkit` feature, which routes the Google hosts to them; `rcgen` generates the RSA key of the
 # signature test; the ports' fakes give the log sink and clock of the logging test (SEC-042).
 [dev-dependencies]
+firecraft-auth.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }
 firecraft-ports = { workspace = true, features = ["fakes"] }
 rcgen.workspace = true
@@ -112,4 +114,19 @@ required-features = ["web"]
 # The stand-ins of QA-057, each driven through the routed desktop adapter.
 [[test]]
 name = "standins"
+required-features = ["standins"]
+
+# The stand-in `gcloud` as a program (QA-057): copied by the tests under a folder they make, and
+# driven by a scenario file beside it. A test program; no release build contains it (ARC-091).
+[[bin]]
+name = "standin-gcloud"
+path = "src/bin/standin_gcloud.rs"
+required-features = ["standins"]
+test = false
+doctest = false
+bench = false
+
+# The `gcloud` sign-in end to end, with the stand-in program and the desktop `Process` adapter.
+[[test]]
+name = "gcloud"
 required-features = ["standins"]

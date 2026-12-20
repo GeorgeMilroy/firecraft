@@ -16,9 +16,9 @@ use crate::keys::{
 };
 use crate::kv::{KeyRange, KvEntry, KvStore, Table, WriteBatch};
 use crate::maybe_send::BoxFuture;
+use crate::system::process::{LocationFacts, ProgramLocation, Run, SearchInputs};
 use crate::system::{
     InstanceGuard, InstanceLock, LocalListener, LoopbackListener, Opener, Process, ProcessOutput,
-    Program,
 };
 
 /// The ports of spec 002, section 5.
@@ -391,11 +391,19 @@ impl Opener for Unsupported {
 }
 
 impl Process for Unsupported {
-    fn run(
-        &self,
-        _: Program,
-        _: &'static [&'static str],
-    ) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
+    fn search_inputs(&self) -> BoxFuture<'_, Result<SearchInputs, Error>> {
+        self.fail()
+    }
+
+    fn is_file(&self, _: &ProgramLocation) -> BoxFuture<'_, Result<bool, Error>> {
+        self.fail()
+    }
+
+    fn inspect(&self, _: &ProgramLocation) -> BoxFuture<'_, Result<LocationFacts, Error>> {
+        self.fail()
+    }
+
+    fn run(&self, _: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
         self.fail()
     }
 }
@@ -416,7 +424,8 @@ impl InstanceLock for Unsupported {
 mod tests {
     use super::{CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
     use crate::fakes::block_on;
-    use crate::system::{LocalListener, Process, Program};
+    use crate::system::process::{HostSystem, ProgramLocation, Run, VERSION_ARGS};
+    use crate::system::{LocalListener, Process};
     use firecraft_model::{Category, error_code};
     use firecraft_testkit::covers;
 
@@ -425,11 +434,22 @@ mod tests {
         covers!("ARC-022");
         let reason = error_code!("platform.browser_cannot_run_programs");
         let port = Unsupported::new(reason);
-        let error = block_on(port.run(Program::Gcloud, &["version"]))
-            .unwrap()
-            .unwrap_err();
+        let run = Run {
+            location: ProgramLocation::new(HostSystem::Linux, "/usr/bin/gcloud").unwrap(),
+            args: VERSION_ARGS,
+            output_limit: 1,
+            time_limit: std::time::Duration::from_secs(1),
+        };
+        let error = block_on(port.run(run.clone())).unwrap().unwrap_err();
         assert_eq!(error.category(), Category::Unsupported);
         assert_eq!(error.code(), reason);
+        for error in [
+            block_on(port.search_inputs()).unwrap().unwrap_err(),
+            block_on(port.inspect(&run.location)).unwrap().unwrap_err(),
+            block_on(port.is_file(&run.location)).unwrap().unwrap_err(),
+        ] {
+            assert_eq!(error.code(), reason);
+        }
         let error = block_on(port.bind()).unwrap().err().unwrap();
         assert_eq!(error.code(), reason);
     }

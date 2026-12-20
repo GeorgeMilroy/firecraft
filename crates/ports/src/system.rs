@@ -6,6 +6,10 @@ use url::Url;
 
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
+pub mod process;
+
+use process::{LocationFacts, ProgramLocation, Run, SearchInputs};
+
 /// The current time (spec 002 section 5). `model` never reads a clock (ARC-014); this port is
 /// where time enters.
 ///
@@ -61,14 +65,6 @@ pub trait Opener: MaybeSend + MaybeSync {
     fn open_url(&self, url: &Url) -> BoxFuture<'_, Result<(), Error>>;
 }
 
-/// The external programs FireCraft may run (SEC-011).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Program {
-    /// The Google Cloud CLI. It is the only program a command may run: the Firebase CLI is not
-    /// one, because it prints no short-lived token (CON-124).
-    Gcloud,
-}
-
 /// What a finished program returned.
 #[derive(Debug)]
 pub struct ProcessOutput {
@@ -76,24 +72,53 @@ pub struct ProcessOutput {
     pub exit_code: Option<i32>,
     /// Standard output, treated as a secret (SEC-011).
     pub stdout: SecretBytes,
-    /// Standard error, treated as a secret as well: tools print tokens there too.
+    /// Standard error, treated as a secret as well: tools print tokens there too (SEC-121).
     pub stderr: SecretBytes,
 }
 
-/// Runs an allow-listed program with constant arguments and captures its output (SEC-011).
+/// Finds, examines and runs the one external program FireCraft may run: the Google Cloud CLI
+/// (SEC-011). The Firebase CLI is not one, because it prints no short-lived token (CON-124).
 ///
-/// The arguments are `&'static` so that no text from the user or from remote data can reach a
-/// command line. An adapter **must** run the program from the location the user confirmed, without
-/// a shell where the entry point is an executable (on Windows `gcloud` is a batch file, KC-088),
-/// and with a timeout. The browser adapter reports this port as unsupported. Where the confirmed
-/// location comes from is decided in M1 with the `gcloud` sign-in.
+/// Every path reaches the port as a [`ProgramLocation`], which only a path that passed the rules
+/// of SEC-117 and SEC-126 can become, so an adapter never asks the file system about, nor starts,
+/// a path those rules refuse. Which location is used, and whether the user confirmed it, is the
+/// caller's decision (`firecraft-auth`'s `gcloud` module); the port only does what it is told,
+/// and checks again what it can check by itself ([`process::check_run`]).
+///
+/// An adapter **must**:
+///
+/// - look at a location without reading the file's contents ([`Process::is_file`],
+///   [`Process::inspect`]), and on macOS and Linux read the facts of the real path without
+///   following a link;
+/// - start the program by the absolute path of the location, with exactly the arguments given,
+///   no shell where the entry point is an executable, and on Windows through the standard
+///   library's handling of batch files (KC-354), never through a command line it builds itself;
+///   with standard input connected to the null device, no console window, and the folder that
+///   holds the file as the working directory (SEC-126);
+/// - pass FireCraft's environment on unchanged, adding and removing nothing (SEC-120);
+/// - read each output stream only up to [`Run::output_limit`] and end the program when one
+///   passes it, never reading the whole output and measuring it afterwards (SEC-061);
+/// - end the program when [`Run::time_limit`] is reached, and when the future of
+///   [`Process::run`] is dropped before it completes, which is how a run is cancelled
+///   (ARC-037). Ending means the program this call started, through the handle the call holds:
+///   never by name, never by an id read from a listing (SEC-119). `run` completes only after the
+///   program it started has been waited for.
+///
+/// The browser adapter reports the port as unsupported (ARC-046).
 pub trait Process: MaybeSend + MaybeSync {
-    /// Runs `program` with `args` and waits for it to finish.
-    fn run(
-        &self,
-        program: Program,
-        args: &'static [&'static str],
-    ) -> BoxFuture<'_, Result<ProcessOutput, Error>>;
+    /// The system, and the values of `PATH` and the home folder, that the search for `gcloud`
+    /// starts from (CON-125). Reading them reads no file and starts nothing.
+    fn search_inputs(&self) -> BoxFuture<'_, Result<SearchInputs, Error>>;
+
+    /// Whether a regular file is at `location` (CON-125, CON-126): by its path only, without
+    /// reading its contents. A location that cannot be examined counts as no file.
+    fn is_file(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<bool, Error>>;
+
+    /// The facts SEC-126 judges a location by, and its fingerprint. Reads no contents.
+    fn inspect(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<LocationFacts, Error>>;
+
+    /// Starts the program `run` names and waits for it to finish, within its limits.
+    fn run(&self, run: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>>;
 }
 
 /// A loopback connection accepted by a [`LoopbackListener`].

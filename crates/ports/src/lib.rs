@@ -54,9 +54,10 @@ pub use keys::{
 pub use kv::{KeyRange, KvEntry, KvStore, Precondition, Table, WriteBatch, WriteOp};
 pub use log::{LogEntry, LogSink, Logger, RingBufferSink};
 pub use maybe_send::{BoxFuture, MaybeSend, MaybeSendFuture, MaybeSync, shared};
+pub use system::process::{HostSystem, ProgramLocation};
 pub use system::{
     Clock, InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener,
-    Process, ProcessOutput, Program, Random, Spawner,
+    Process, ProcessOutput, Random, Spawner,
 };
 pub use url::Url;
 

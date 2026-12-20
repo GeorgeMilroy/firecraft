@@ -24,8 +24,18 @@ impl TempDir {
     ///
     /// When no directory could be created under the system's temporary directory.
     pub fn new(prefix: &str) -> io::Result<Self> {
+        Self::new_in(&std::env::temp_dir(), prefix)
+    }
+
+    /// Creates the directory under `base`, as [`TempDir::new`] does under the system's temporary
+    /// directory. A test uses it where the place matters: the `gcloud` tests need a folder that
+    /// not everyone can write to, which the shared temporary directory of Linux is not.
+    ///
+    /// # Errors
+    ///
+    /// When no directory could be created under `base`.
+    pub fn new_in(base: &Path, prefix: &str) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
         let mut last = io::Error::other("no name was tried");
         for _ in 0..ATTEMPTS {
             let nanos = SystemTime::now()
@@ -36,7 +46,7 @@ impl TempDir {
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             );
-            match create(&base, &name) {
+            match create(base, &name) {
                 Ok(path) => return Ok(Self(path)),
                 Err(error) => last = error,
             }

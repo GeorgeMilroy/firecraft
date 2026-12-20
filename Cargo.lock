@@ -1413,6 +1413,7 @@ dependencies = [
  "base64",
  "egui",
  "egui_kittest",
+ "firecraft-auth",
  "firecraft-model",
  "firecraft-platform-native",
  "firecraft-ports",

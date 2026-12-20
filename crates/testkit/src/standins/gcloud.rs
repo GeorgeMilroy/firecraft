@@ -190,3 +190,256 @@ fn shell_path(path: &Path) -> io::Result<String> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not UTF-8"))?;
     Ok(format!("'{}'", text.replace('\'', r"'\''")))
 }
+
+/// The scenario file the stand-in program plays, beside it.
+pub const SCENARIO: &str = "standin-scenario.txt";
+
+/// The record of the program's starts, one line per start, beside it.
+pub const RECORD: &str = "standin-starts.jsonl";
+
+/// The record of the program's heartbeats while it sleeps, one byte each, beside it.
+pub const HEARTBEATS: &str = "standin-alive.txt";
+
+/// What the stand-in program does when it is started (see `src/bin/standin_gcloud.rs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scenario {
+    /// What it writes to standard output.
+    pub stdout: Vec<u8>,
+    /// What it writes to standard error.
+    pub stderr: Vec<u8>,
+    /// How many more bytes it writes to standard output after `stdout`.
+    pub flood_stdout: usize,
+    /// How many more bytes it writes to standard error after `stderr`.
+    pub flood_stderr: usize,
+    /// How long it sleeps before it exits.
+    pub sleep: std::time::Duration,
+    /// Its exit status.
+    pub exit: u8,
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
+}
+
+fn unhex(text: &str) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not hexadecimal");
+    let digits = text.as_bytes();
+    if !digits.len().is_multiple_of(2) {
+        return Err(invalid());
+    }
+    digits
+        .chunks(2)
+        .map(|pair| {
+            std::str::from_utf8(pair)
+                .ok()
+                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                .ok_or_else(invalid)
+        })
+        .collect()
+}
+
+impl Scenario {
+    /// Prints `stdout` and exits with `exit`.
+    #[must_use]
+    pub fn prints(stdout: &[u8], exit: u8) -> Self {
+        Self {
+            stdout: stdout.to_vec(),
+            exit,
+            ..Self::default()
+        }
+    }
+
+    /// The scenario as the text of its file: one `name value` line each, bytes in hexadecimal.
+    #[must_use]
+    pub fn to_text(&self) -> String {
+        format!(
+            "stdout {}\nstderr {}\nflood-stdout {}\nflood-stderr {}\nsleep-ms {}\nexit {}\n",
+            hex(&self.stdout),
+            hex(&self.stderr),
+            self.flood_stdout,
+            self.flood_stderr,
+            self.sleep.as_millis(),
+            self.exit
+        )
+    }
+
+    /// Reads the text [`Scenario::to_text`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` for a line it does not know.
+    pub fn from_text(text: &str) -> io::Result<Self> {
+        let invalid = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_owned());
+        let number = |value: &str| value.parse::<u64>().map_err(|_| invalid("not a number"));
+        let mut scenario = Self::default();
+        for line in text.lines() {
+            let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+            match name {
+                "stdout" => scenario.stdout = unhex(value)?,
+                "stderr" => scenario.stderr = unhex(value)?,
+                "flood-stdout" => {
+                    scenario.flood_stdout = usize::try_from(number(value)?).unwrap_or(0);
+                }
+                "flood-stderr" => {
+                    scenario.flood_stderr = usize::try_from(number(value)?).unwrap_or(0);
+                }
+                "sleep-ms" => scenario.sleep = std::time::Duration::from_millis(number(value)?),
+                "exit" => {
+                    scenario.exit = u8::try_from(number(value)?).map_err(|_| invalid("status"))?;
+                }
+                _ => return Err(invalid("unknown line")),
+            }
+        }
+        Ok(scenario)
+    }
+}
+
+/// What the stand-in program found when it was started.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StartRecord {
+    /// Its arguments, without its own name.
+    pub args: Vec<String>,
+    /// Its working directory.
+    pub working_directory: String,
+    /// Its environment, every variable with its value.
+    pub environment: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for StartRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The environment is the machine's: never shown, only counted.
+        f.debug_struct("StartRecord")
+            .field("args", &self.args)
+            .field("environment", &self.environment.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl StartRecord {
+    /// The record as one line of JSON.
+    #[must_use]
+    pub fn to_line(&self) -> String {
+        serde_json::json!({
+            "args": self.args,
+            "working_directory": self.working_directory,
+            "environment": self.environment,
+        })
+        .to_string()
+    }
+
+    /// Reads a line [`StartRecord::to_line`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` when it is not one.
+    pub fn from_line(line: &str) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidData, "not a start record");
+        let value: serde_json::Value = serde_json::from_str(line).map_err(|_| invalid())?;
+        let texts = |value: &serde_json::Value| -> Option<Vec<String>> {
+            value
+                .as_array()?
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect()
+        };
+        let environment = value
+            .get("environment")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|pair| match texts(pair).as_deref() {
+                Some([name, value]) => Ok((name.clone(), value.clone())),
+                _ => Err(invalid()),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Self {
+            args: value.get("args").and_then(texts).ok_or_else(invalid)?,
+            working_directory: value
+                .get("working_directory")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(invalid)?
+                .to_owned(),
+            environment,
+        })
+    }
+}
+
+/// The stand-in program installed in a folder: as `gcloud`, or on Windows as
+/// `gcloud-standin.exe` beside a `gcloud.cmd` that starts it with its arguments and returns its
+/// status, as the real entry point is a batch file (KC-088).
+#[derive(Debug)]
+pub struct StandinGcloud {
+    folder: PathBuf,
+    program: PathBuf,
+}
+
+impl StandinGcloud {
+    /// Copies the built stand-in `binary` into `folder`, which the test made, with an empty
+    /// scenario that exits with 0.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn install(folder: &Path, binary: &Path) -> io::Result<Self> {
+        let program = folder.join(FILE_NAME);
+        if cfg!(windows) {
+            fs::copy(binary, folder.join("gcloud-standin.exe"))?;
+            // `%~dp0` is the folder of the batch file; `%*` its arguments as they were given.
+            fs::write(
+                &program,
+                "@\"%~dp0gcloud-standin.exe\" %*\r\n@exit /b %ERRORLEVEL%\r\n",
+            )?;
+        } else {
+            fs::copy(binary, &program)?;
+        }
+        let installed = Self {
+            folder: folder.to_path_buf(),
+            program,
+        };
+        installed.play(&Scenario::default())?;
+        fs::write(folder.join(RECORD), b"")?;
+        fs::write(folder.join(HEARTBEATS), b"")?;
+        Ok(installed)
+    }
+
+    /// The program's absolute path: `gcloud.cmd` on Windows, `gcloud` elsewhere.
+    #[must_use]
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Plays `scenario` from the next start on.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn play(&self, scenario: &Scenario) -> io::Result<()> {
+        fs::write(self.folder.join(SCENARIO), scenario.to_text())
+    }
+
+    /// Every start so far, in order.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error, or a line that is not a record.
+    pub fn starts(&self) -> io::Result<Vec<StartRecord>> {
+        fs::read_to_string(self.folder.join(RECORD))?
+            .lines()
+            .map(StartRecord::from_line)
+            .collect()
+    }
+
+    /// How many heartbeats the program has written while sleeping.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn heartbeats(&self) -> io::Result<u64> {
+        Ok(fs::metadata(self.folder.join(HEARTBEATS))?.len())
+    }
+}

@@ -1,0 +1,325 @@
+//! The `gcloud` sign-in end to end (QA-057): the sign-in logic of `firecraft-auth` through the
+//! desktop `Process` adapter, against the stand-in program built with this kit, copied under a
+//! folder whose path holds a space. The real `gcloud` is never looked for or started: the search
+//! is given a `PATH` that names only folders these tests made.
+//!
+//! Nothing a test prints holds a variable of the machine's environment: the stand-in's record of
+//! its environment is compared in memory and only counted in a message.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    reason = "test code; a failed assumption fails the test"
+)]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use firecraft_auth::gcloud::outcome::GcloudFailure;
+use firecraft_auth::gcloud::run::{PrintFailure, confirm, examine, find, print_token};
+use firecraft_auth::gcloud::{PRINT_TOKEN_ARGS, VERSION_ARGS};
+use firecraft_model::UtcTime;
+use firecraft_platform_native::NativeProcess;
+use firecraft_platform_native::process::host_system;
+use firecraft_ports::fakes::FakeClock;
+use firecraft_ports::system::process::{Run, SearchInputs, codes};
+use firecraft_ports::{Process, ProgramLocation};
+use firecraft_testkit::standins::gcloud::{Scenario, StandinGcloud};
+use firecraft_testkit::{TempDir, covers};
+
+/// A tree of the test's own, under the build's own temporary folder: the system's shared one is
+/// writable by everyone on Linux, which SEC-126 refuses.
+struct Installed {
+    _directory: TempDir,
+    folder: PathBuf,
+    standin: StandinGcloud,
+    location: ProgramLocation,
+}
+
+fn install(name: &str) -> Installed {
+    let directory = TempDir::new_in(Path::new(env!("CARGO_TARGET_TMPDIR")), name).unwrap();
+    let folder = directory.path().join("Cloud SDK").join("bin");
+    std::fs::create_dir_all(&folder).unwrap();
+    let standin =
+        StandinGcloud::install(&folder, Path::new(env!("CARGO_BIN_EXE_standin-gcloud"))).unwrap();
+    let location =
+        ProgramLocation::new(host_system(), standin.program().to_str().unwrap()).unwrap();
+    Installed {
+        _directory: directory,
+        folder,
+        standin,
+        location,
+    }
+}
+
+/// The search sees only the folders the test names.
+fn process(path: &str, home: Option<&Path>) -> NativeProcess {
+    NativeProcess::with_inputs(SearchInputs {
+        system: host_system(),
+        path: Some(path.to_owned()),
+        home: home.map(|home| home.to_str().unwrap().to_owned()),
+    })
+}
+
+fn delimiter() -> char {
+    if cfg!(windows) { ';' } else { ':' }
+}
+
+fn clock() -> FakeClock {
+    FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000))
+}
+
+const VERSION: &[u8] = br#"{"Google Cloud SDK": "500.0.0", "core": "2026.01.01"}"#;
+
+/// The variables the command interpreter of Windows defines for itself when it starts a batch
+/// file: `PROMPT`, when it is not set, and the hidden ones whose names begin with `=`. FireCraft
+/// adds none of them; the interpreter that the standard library starts does (KC-354).
+fn set_by_the_interpreter(name: &str) -> bool {
+    name.eq_ignore_ascii_case("PROMPT") || name.starts_with('=')
+}
+
+/// Whether the stand-in stops writing heartbeats within a few seconds: whether it is gone.
+fn stops(standin: &StandinGcloud) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = standin.heartbeats().unwrap();
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(400));
+        let now = standin.heartbeats().unwrap();
+        if now == last {
+            return true;
+        }
+        last = now;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_first_run_finds_the_standin_without_starting_it() {
+    covers!(E: "CON-126");
+    let installed = install("gcloud-search");
+    let empty = installed.folder.parent().unwrap().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    // An entry of another drive or host is never asked about; a folder without it is passed by.
+    let unc = if cfg!(windows) {
+        r"\\host.invalid\share"
+    } else {
+        "//host.invalid/share"
+    };
+    let path = [
+        unc,
+        empty.to_str().unwrap(),
+        installed.folder.to_str().unwrap(),
+    ]
+    .join(&delimiter().to_string());
+    let process = process(&path, None);
+    let found = find(&process).await.unwrap();
+    assert_eq!(found, Some(installed.location.clone()));
+    // Nothing was started: the stand-in records every start.
+    assert!(installed.standin.starts().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_only() {
+    covers!(E: "CON-021", "SEC-011", "SEC-118", "SEC-120", "SEC-126");
+    let installed = install("gcloud-confirm");
+    let process = process(installed.folder.to_str().unwrap(), None);
+    let examined = examine(&process, installed.location.clone()).await.unwrap();
+    assert!(!examined.group_can_write() || cfg!(unix));
+    // Nothing runs before the confirmation, and a confirmation of another text runs nothing.
+    assert!(confirm(&process, &examined, "yes").await.is_err());
+    assert!(installed.standin.starts().unwrap().is_empty());
+    installed
+        .standin
+        .play(&Scenario::prints(VERSION, 0))
+        .unwrap();
+    let confirmed = confirm(&process, &examined, installed.location.as_str())
+        .await
+        .unwrap();
+    installed
+        .standin
+        .play(&Scenario::prints(b"standin-token-1\n", 0))
+        .unwrap();
+    let printed = print_token(&process, &clock(), &confirmed).await.unwrap();
+    assert_eq!(printed.token.expose(), b"standin-token-1");
+
+    let starts = installed.standin.starts().unwrap();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[0].args, VERSION_ARGS);
+    assert_eq!(starts[1].args, PRINT_TOKEN_ARGS);
+    for start in &starts {
+        // The working directory is the folder that holds it (SEC-126).
+        assert_eq!(
+            std::fs::canonicalize(&start.working_directory).unwrap(),
+            std::fs::canonicalize(&installed.folder).unwrap()
+        );
+        // FireCraft's environment, unchanged (SEC-120): every variable of this process reached
+        // the program with its value, and the program saw no variable this process lacks,
+        // beyond what the command interpreter of Windows sets for itself.
+        let mine: Vec<(String, String)> = std::env::vars_os()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.to_string_lossy().into_owned(),
+                )
+            })
+            .collect();
+        let missing = mine
+            .iter()
+            .filter(|pair| !start.environment.contains(pair))
+            .count();
+        let added = start
+            .environment
+            .iter()
+            .filter(|(name, _)| !mine.iter().any(|(mine, _)| mine == name))
+            .filter(|(name, _)| !(cfg!(windows) && set_by_the_interpreter(name)))
+            .count();
+        assert_eq!((missing, added), (0, 0), "variables changed, by count");
+    }
+}
+
+#[tokio::test]
+async fn each_outcome_of_the_standin_is_read_as_con_022_says() {
+    covers!(E: "CON-022", "SEC-121", "SEC-061");
+    let installed = install("gcloud-outcomes");
+    let process = process(installed.folder.to_str().unwrap(), None);
+    let examined = examine(&process, installed.location.clone()).await.unwrap();
+    installed
+        .standin
+        .play(&Scenario::prints(VERSION, 0))
+        .unwrap();
+    let confirmed = confirm(&process, &examined, installed.location.as_str())
+        .await
+        .unwrap();
+    let secret = b"ERROR: standin-secret-material-0123456789\n";
+    let cases = [
+        // Not signed in (KC-282 is open: every non-zero status reads alike).
+        (
+            Scenario {
+                stderr: secret.to_vec(),
+                exit: 1,
+                ..Scenario::default()
+            },
+            Err(PrintFailure::Gcloud(GcloudFailure::NotSignedIn)),
+        ),
+        (
+            Scenario {
+                exit: 2,
+                ..Scenario::default()
+            },
+            Err(PrintFailure::Gcloud(GcloudFailure::NotSignedIn)),
+        ),
+        // Exit 0 without a token.
+        (
+            Scenario::prints(b"", 0),
+            Err(PrintFailure::Gcloud(GcloudFailure::NoToken)),
+        ),
+        // Writing to standard error does not matter when it succeeded.
+        (
+            Scenario {
+                stdout: b"standin-token-2\n".to_vec(),
+                stderr: b"WARNING: standin\n".to_vec(),
+                ..Scenario::default()
+            },
+            Ok(&b"standin-token-2"[..]),
+        ),
+        // More than the limit on either stream (SEC-061).
+        (
+            Scenario {
+                flood_stdout: 64 * 1024 + 1,
+                ..Scenario::default()
+            },
+            Err(PrintFailure::Gcloud(GcloudFailure::NoToken)),
+        ),
+        (
+            Scenario {
+                flood_stderr: 1024 * 1024,
+                exit: 1,
+                ..Scenario::default()
+            },
+            Err(PrintFailure::Gcloud(GcloudFailure::NoToken)),
+        ),
+    ];
+    for (scenario, expected) in cases {
+        installed.standin.play(&scenario).unwrap();
+        let result = print_token(&process, &clock(), &confirmed).await;
+        match (result, expected) {
+            (Ok(printed), Ok(token)) => assert_eq!(printed.token.expose(), token),
+            (Err(failure), Err(expected)) => {
+                assert_eq!(failure, expected, "{scenario:?}");
+                let shown = format!("{failure:?} {}", failure.to_error());
+                assert!(!shown.contains("secret"), "{shown}");
+            }
+            (result, expected) => panic!("{:?} where {expected:?} was expected", result.err()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_change_to_the_confirmed_file_stops_it_from_being_started() {
+    covers!(E: "SEC-126");
+    let installed = install("gcloud-changed");
+    let process = process(installed.folder.to_str().unwrap(), None);
+    let examined = examine(&process, installed.location.clone()).await.unwrap();
+    installed
+        .standin
+        .play(&Scenario::prints(VERSION, 0))
+        .unwrap();
+    let confirmed = confirm(&process, &examined, installed.location.as_str())
+        .await
+        .unwrap();
+    // The file is replaced by one of another size.
+    let mut bytes = std::fs::read(installed.standin.program()).unwrap();
+    bytes.extend_from_slice(if cfg!(windows) { b"\r\n" } else { b"\0" });
+    std::fs::write(installed.standin.program(), bytes).unwrap();
+    let failure = print_token(&process, &clock(), &confirmed)
+        .await
+        .unwrap_err();
+    assert_eq!(failure, PrintFailure::LocationChanged);
+    assert!(failure.needs_attention());
+    assert_eq!(installed.standin.starts().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_time_limit_and_cancellation_end_the_standin() {
+    covers!(E: "SEC-119", "ARC-037");
+    let installed = install("gcloud-time");
+    let process = process(installed.folder.to_str().unwrap(), None);
+    let sleeping = Scenario {
+        sleep: Duration::from_secs(60),
+        ..Scenario::default()
+    };
+    installed.standin.play(&sleeping).unwrap();
+    let run = Run {
+        location: installed.location.clone(),
+        args: PRINT_TOKEN_ARGS,
+        output_limit: 64 * 1024,
+        time_limit: Duration::from_secs(2),
+    };
+    let started = Instant::now();
+    let error = process.run(run.clone()).await.unwrap_err();
+    assert_eq!(error.code(), codes::TIME_LIMIT);
+    let took = started.elapsed();
+    assert!(
+        took >= Duration::from_secs(2) && took < Duration::from_secs(20),
+        "{took:?}"
+    );
+    assert!(installed.standin.heartbeats().unwrap() > 0);
+    assert!(stops(&installed.standin), "the stand-in kept running");
+
+    // Cancelled: the run's future is dropped while the stand-in sleeps.
+    let before = installed.standin.starts().unwrap().len();
+    let cancelled = tokio::time::timeout(
+        Duration::from_secs(2),
+        process.run(Run {
+            time_limit: Duration::from_secs(60),
+            ..run
+        }),
+    )
+    .await;
+    assert!(cancelled.is_err(), "the run ended before it was cancelled");
+    assert_eq!(installed.standin.starts().unwrap().len(), before + 1);
+    assert!(stops(&installed.standin), "the stand-in kept running");
+}

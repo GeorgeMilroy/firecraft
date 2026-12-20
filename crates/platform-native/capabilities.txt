@@ -15,7 +15,7 @@ random            supported                 supported                 supported
 files             capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
 file_picker       capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
 opener            capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
-process           capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
+process           supported                 supported                 supported
 local_listener    capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
 spawner           supported                 supported                 supported
 instance_lock     capability.not_built_yet  capability.not_built_yet  capability.not_built_yet

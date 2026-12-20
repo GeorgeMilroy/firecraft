@@ -8,9 +8,12 @@ use url::Url;
 
 use super::{Faults, lock};
 use crate::maybe_send::BoxFuture;
+use crate::system::process::{
+    HostSystem, LocationFacts, ProgramLocation, Run, SearchInputs, check_run, codes,
+};
 use crate::system::{
     InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener, Process,
-    ProcessOutput, Program,
+    ProcessOutput,
 };
 
 /// An [`Opener`] that records what it was asked to open, and refuses schemes other than `http`
@@ -69,13 +72,34 @@ pub struct ScriptedRun {
     stderr: Vec<u8>,
 }
 
-#[derive(Default)]
 struct ProcessState {
-    script: VecDeque<(Program, ScriptedRun)>,
-    runs: Vec<(Program, &'static [&'static str])>,
+    inputs: SearchInputs,
+    files: Vec<(String, LocationFacts)>,
+    script: VecDeque<(&'static [&'static str], Result<ScriptedRun, Error>)>,
+    runs: Vec<Run>,
+    looked_at: Vec<String>,
 }
 
-/// A [`Process`] that returns scripted output and records what was run.
+impl Default for ProcessState {
+    fn default() -> Self {
+        Self {
+            inputs: SearchInputs {
+                system: HostSystem::Linux,
+                path: None,
+                home: None,
+            },
+            files: Vec::new(),
+            script: VecDeque::new(),
+            runs: Vec::new(),
+            looked_at: Vec::new(),
+        }
+    }
+}
+
+/// A [`Process`] over a made-up file system: it answers the search from the inputs and files it
+/// was given, returns scripted output, and records every location it was asked about and every
+/// run. Like a real adapter it refuses a run that [`check_run`] refuses, and a stream above the
+/// run's limit is an error, not output.
 #[derive(Clone, Default)]
 pub struct FakeProcess {
     state: Arc<Mutex<ProcessState>>,
@@ -85,8 +109,10 @@ pub struct FakeProcess {
 impl FakeProcess {
     /// The operation name of `run`, for [`Faults::fail_next`].
     pub const RUN: &'static str = "run";
+    /// The operation name of `inspect`, for [`Faults::fail_next`].
+    pub const INSPECT: &'static str = "inspect";
 
-    /// A process port with nothing scripted.
+    /// A Linux system with no `PATH`, no file and nothing scripted.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -98,22 +124,57 @@ impl FakeProcess {
         &self.faults
     }
 
-    /// Queues the result of the next run of `program`.
-    pub fn script(&self, program: Program, exit_code: Option<i32>, stdout: &[u8], stderr: &[u8]) {
+    /// Sets what [`Process::search_inputs`] answers.
+    pub fn set_inputs(&self, inputs: SearchInputs) {
+        lock(&self.state).inputs = inputs;
+    }
+
+    /// Puts a file at `location` with these facts, or changes the facts of the one there.
+    pub fn put_file(&self, location: &str, facts: LocationFacts) {
+        let mut state = lock(&self.state);
+        state.files.retain(|(path, _)| path != location);
+        state.files.push((location.to_owned(), facts));
+    }
+
+    /// Removes the file at `location`.
+    pub fn remove_file(&self, location: &str) {
+        lock(&self.state).files.retain(|(path, _)| path != location);
+    }
+
+    /// Queues the result of the next run with `args`.
+    pub fn script(
+        &self,
+        args: &'static [&'static str],
+        exit_code: Option<i32>,
+        stdout: &[u8],
+        stderr: &[u8],
+    ) {
         lock(&self.state).script.push_back((
-            program,
-            ScriptedRun {
+            args,
+            Ok(ScriptedRun {
                 exit_code,
                 stdout: stdout.to_vec(),
                 stderr: stderr.to_vec(),
-            },
+            }),
         ));
     }
 
-    /// Every run, in order.
+    /// Queues an error as the result of the next run with `args`, as the adapter gives one when
+    /// a limit is reached or the run is cancelled.
+    pub fn script_error(&self, args: &'static [&'static str], error: Error) {
+        lock(&self.state).script.push_back((args, Err(error)));
+    }
+
+    /// Every run that reached the program, in order.
     #[must_use]
-    pub fn runs(&self) -> Vec<(Program, &'static [&'static str])> {
+    pub fn runs(&self) -> Vec<Run> {
         lock(&self.state).runs.clone()
+    }
+
+    /// Every location the file system was asked about, in order.
+    #[must_use]
+    pub fn looked_at(&self) -> Vec<String> {
+        lock(&self.state).looked_at.clone()
     }
 }
 
@@ -124,27 +185,70 @@ impl std::fmt::Debug for FakeProcess {
 }
 
 impl Process for FakeProcess {
-    fn run(
-        &self,
-        program: Program,
-        args: &'static [&'static str],
-    ) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
+    fn search_inputs(&self) -> BoxFuture<'_, Result<SearchInputs, Error>> {
+        let inputs = lock(&self.state).inputs.clone();
+        Box::pin(async move { Ok(inputs) })
+    }
+
+    fn is_file(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<bool, Error>> {
+        let mut state = lock(&self.state);
+        state.looked_at.push(location.as_str().to_owned());
+        let found = state
+            .files
+            .iter()
+            .any(|(path, _)| path == location.as_str());
+        Box::pin(async move { Ok(found) })
+    }
+
+    fn inspect(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<LocationFacts, Error>> {
+        let result = match self.faults.take(Self::INSPECT) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                state.looked_at.push(location.as_str().to_owned());
+                state
+                    .files
+                    .iter()
+                    .find(|(path, _)| path == location.as_str())
+                    .map(|(_, facts)| facts.clone())
+                    .ok_or_else(|| Error::new(Category::NotFound, codes::NOT_FOUND))
+            }
+        };
+        Box::pin(async move { result })
+    }
+
+    fn run(&self, run: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
         let result = match self.faults.take(Self::RUN) {
             Some(error) => Err(error),
             None => {
                 let mut state = lock(&self.state);
-                state.runs.push((program, args));
-                let position = state.script.iter().position(|(p, _)| *p == program);
-                position
-                    .and_then(|index| state.script.remove(index))
-                    .map(|(_, run)| ProcessOutput {
-                        exit_code: run.exit_code,
-                        stdout: SecretBytes::new(run.stdout),
-                        stderr: SecretBytes::new(run.stderr),
+                let system = state.inputs.system;
+                check_run(system, &run).and_then(|()| {
+                    if !state
+                        .files
+                        .iter()
+                        .any(|(path, _)| path == run.location.as_str())
+                    {
+                        return Err(Error::new(Category::NotFound, codes::NOT_FOUND));
+                    }
+                    let position = state.script.iter().position(|(args, _)| *args == run.args);
+                    let limit = run.output_limit;
+                    state.runs.push(run);
+                    let scripted = position
+                        .and_then(|index| state.script.remove(index))
+                        .map(|(_, scripted)| scripted)
+                        .ok_or_else(|| {
+                            Error::new(Category::Internal, error_code!("fake.process.unscripted"))
+                        })??;
+                    if scripted.stdout.len() > limit || scripted.stderr.len() > limit {
+                        return Err(Error::new(Category::InvalidInput, codes::OUTPUT_LIMIT));
+                    }
+                    Ok(ProcessOutput {
+                        exit_code: scripted.exit_code,
+                        stdout: SecretBytes::new(scripted.stdout),
+                        stderr: SecretBytes::new(scripted.stderr),
                     })
-                    .ok_or_else(|| {
-                        Error::new(Category::Internal, error_code!("fake.process.unscripted"))
-                    })
+                })
             }
         };
         Box::pin(async move { result })
@@ -331,9 +435,28 @@ impl Drop for FakeGuard {
 mod tests {
     use super::{FakeConnection, FakeInstanceLock, FakeLocalListener, FakeOpener, FakeProcess};
     use crate::fakes::block_on;
-    use crate::system::{InstanceLock, LocalListener, Opener, Process, Program};
+    use std::time::Duration;
+
+    use crate::system::process::{
+        Fingerprint, HostSystem, LocationFacts, PRINT_TOKEN_ARGS, ProgramLocation, Run,
+        VERSION_ARGS, codes,
+    };
+    use crate::system::{InstanceLock, LocalListener, Opener, Process};
     use firecraft_testkit::covers;
     use url::Url;
+
+    fn facts(location: &ProgramLocation) -> LocationFacts {
+        LocationFacts {
+            real_path: location.clone(),
+            ownership: None,
+            fingerprint: Fingerprint {
+                owner: None,
+                mode: 0,
+                size: 1,
+                modified: None,
+            },
+        }
+    }
 
     #[test]
     fn opener_records_web_links_and_refuses_other_schemes() {
@@ -347,22 +470,43 @@ mod tests {
     }
 
     #[test]
-    fn process_plays_scripted_runs() {
-        covers!("ARC-020");
+    fn process_plays_scripted_runs_and_refuses_what_a_real_adapter_refuses() {
+        covers!("ARC-020", "SEC-011", "SEC-061");
         let process = FakeProcess::new();
-        process.script(Program::Gcloud, Some(0), b"ya29.token\n", b"");
-        let output = block_on(process.run(Program::Gcloud, &["auth", "print-access-token"]))
+        let location = ProgramLocation::new(HostSystem::Linux, "/usr/bin/gcloud").unwrap();
+        let run = |args: &'static [&'static str]| Run {
+            location: location.clone(),
+            args,
+            output_limit: 16,
+            time_limit: Duration::from_secs(30),
+        };
+        // No file at the location: nothing is run.
+        let error = block_on(process.run(run(PRINT_TOKEN_ARGS)))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code(), codes::NOT_FOUND);
+        process.put_file(location.as_str(), facts(&location));
+        assert!(block_on(process.is_file(&location)).unwrap().unwrap());
+        process.script(PRINT_TOKEN_ARGS, Some(0), b"ya29.token\n", b"");
+        let output = block_on(process.run(run(PRINT_TOKEN_ARGS)))
             .unwrap()
             .unwrap();
         assert_eq!(output.exit_code, Some(0));
         assert_eq!(output.stdout.expose(), b"ya29.token\n");
         assert!(!format!("{output:?}").contains("ya29"));
-        assert!(
-            block_on(process.run(Program::Gcloud, &[]))
-                .unwrap()
-                .is_err()
-        );
+        // Arguments that are not a fixed list never reach the program.
+        let error = block_on(process.run(run(&["auth", "login"])))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code(), codes::ARGUMENTS_REFUSED);
+        // A stream above the limit is an error, not output.
+        process.script(VERSION_ARGS, Some(0), &[b'a'; 17], b"");
+        let error = block_on(process.run(run(VERSION_ARGS)))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code(), codes::OUTPUT_LIMIT);
         assert_eq!(process.runs().len(), 2);
+        assert_eq!(process.looked_at(), ["/usr/bin/gcloud"]);
     }
 
     #[test]

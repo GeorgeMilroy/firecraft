@@ -7,10 +7,10 @@
 //! the CLI may depend on it. It must not depend on any other FireCraft crate or on an interface
 //! library.
 //!
-//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`], the
-//! rotating log, [`RotatingFileSink`] in the location [`log_directory`] gives, and the vault:
-//! [`DesktopKeyProtector`] over the keychain (Windows and macOS) and [`DesktopSigner`]. Beside the
-//! ports,
+//! Built so far: [`NativeHttpClient`], [`SystemClock`], [`OsRandom`], [`TokioSpawner`],
+//! [`NativeProcess`], the rotating log, [`RotatingFileSink`] in the location [`log_directory`]
+//! gives, and the vault: [`DesktopKeyProtector`] over the keychain (Windows and macOS) and
+//! [`DesktopSigner`]. Beside the ports,
 //! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
@@ -24,6 +24,8 @@ pub mod http;
 pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod motion;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod process;
 /// The test routing and egress record of QA-057: only in a build with the test-only `testkit`
 /// feature (ARC-091).
 #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
@@ -49,6 +51,8 @@ pub use http::NativeHttpClient;
 pub use log::{RotatingFileSink, RotationPolicy, log_directory};
 #[cfg(not(target_arch = "wasm32"))]
 pub use motion::SystemMotion;
+#[cfg(not(target_arch = "wasm32"))]
+pub use process::NativeProcess;
 #[cfg(not(target_arch = "wasm32"))]
 pub use system::{OsRandom, SystemClock, TokioSpawner};
 #[cfg(not(target_arch = "wasm32"))]
@@ -108,6 +112,7 @@ pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
             | PortKind::Random
             | PortKind::Spawner
             | PortKind::LogSink
+            | PortKind::Process
             | PortKind::Signer => Support::Supported,
             // The keychain stores exist for Windows and macOS; Linux's is KC-178, in M11.
             PortKind::KeyProtector => match system {
@@ -118,7 +123,6 @@ pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
             | PortKind::Files
             | PortKind::FilePicker
             | PortKind::Opener
-            | PortKind::Process
             | PortKind::LocalListener
             | PortKind::InstanceLock => not_built,
         };

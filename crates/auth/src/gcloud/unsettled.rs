@@ -13,9 +13,14 @@
 //! - KC-350 (Open): which member of `gcloud version --format=json` names the Google Cloud SDK.
 //!   [`names_google_cloud_sdk`] assumes a member named [`SDK_MEMBER`] whose value is the version,
 //!   a non-empty string.
+//! - KC-356 (Inferred): a Mac app started from Finder, the Dock or `open` does not get the `PATH`
+//!   of the user's shell. [`macos_fixed_folders`] therefore adds the Homebrew and installer
+//!   folders to the search on macOS, after `PATH`. Should the entry prove wrong, searching them
+//!   still finds nothing `PATH` would not, in a later place.
 
 use firecraft_model::SecretBytes;
 
+use super::location::{HostSystem, MACOS_FOLDERS, MACOS_HOME_FOLDER, is_local_absolute};
 use super::outcome::GcloudFailure;
 use crate::json::{self, Limits};
 
@@ -91,11 +96,26 @@ pub fn names_google_cloud_sdk(stdout: &[u8]) -> bool {
     })
 }
 
+/// The folders searched on macOS after the entries of `PATH` (CON-125), because an app started
+/// from Finder does not get the shell's `PATH` (KC-356, Inferred): [`MACOS_FOLDERS`], then
+/// [`MACOS_HOME_FOLDER`] under `home` when it is an absolute path on a local drive.
+#[must_use]
+pub fn macos_fixed_folders(home: Option<&str>) -> Vec<String> {
+    let mut folders: Vec<String> = MACOS_FOLDERS.iter().map(|f| (*f).to_owned()).collect();
+    if let Some(home) = home.filter(|home| is_local_absolute(HostSystem::MacOs, home)) {
+        folders.push(format!(
+            "{}/{MACOS_HOME_FOLDER}",
+            home.trim_end_matches('/')
+        ));
+    }
+    folders
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         ASSUMED_FAILURE, RECORDED_PATTERNS, SDK_MEMBER, classify_failure, classify_failure_with,
-        names_google_cloud_sdk, token_from_stdout,
+        macos_fixed_folders, names_google_cloud_sdk, token_from_stdout,
     };
     use crate::gcloud::outcome::GcloudFailure;
     use firecraft_testkit::covers;
@@ -135,6 +155,27 @@ mod tests {
             classify_failure_with(patterns, 1, b"something else"),
             GcloudFailure::NotSignedIn
         );
+    }
+
+    /// KC-356, Inferred: an app started from Finder lacks the shell's `PATH`, so the places
+    /// Homebrew and the installer use are searched on macOS whatever `PATH` holds.
+    #[test]
+    fn assumes_an_app_started_from_finder_lacks_the_shells_path() {
+        covers!("CON-125");
+        assert_eq!(
+            macos_fixed_folders(Some("/Users/someone/")),
+            [
+                "/opt/homebrew/bin",
+                "/opt/homebrew/share/google-cloud-sdk/bin",
+                "/usr/local/bin",
+                "/usr/local/share/google-cloud-sdk/bin",
+                "/Users/someone/google-cloud-sdk/bin",
+            ]
+        );
+        // A home that is not an absolute local path adds nothing.
+        for home in [None, Some("someone"), Some("//server/home")] {
+            assert_eq!(macos_fixed_folders(home).len(), 4, "{home:?}");
+        }
     }
 
     /// KC-350, Open: the SDK is named by the member `Google Cloud SDK`.

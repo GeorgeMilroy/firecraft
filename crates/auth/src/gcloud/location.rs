@@ -4,26 +4,15 @@
 //! code was built for, so that the rules of every system are decided, and tested, the same way
 //! everywhere. A `PATH` entry or a location that is not valid Unicode cannot be shown to the user
 //! for confirmation; the adapter skips it.
+//!
+//! The rules a path must pass ([`check_location`]) live beside the `Process` port, so that its
+//! adapter applies them too; they are re-exported here with the rest of the location rules.
 
-use firecraft_model::{Category, Error, error_code, text};
-
-/// The operating system whose rules apply.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum HostSystem {
-    /// Windows: `gcloud.cmd`, a batch file (KC-088), and `;` between `PATH` entries.
-    Windows,
-    /// macOS: `gcloud`, and the fixed locations of CON-125, where an app started from Finder
-    /// does not get the shell's `PATH` (KC-356).
-    MacOs,
-    /// Linux and other Unix systems: `gcloud`.
-    Linux,
-}
-
-/// The file name of `gcloud` on Windows, compared without regard to letter case (SEC-126).
-pub const WINDOWS_FILE_NAME: &str = "gcloud.cmd";
-
-/// The file name of `gcloud` elsewhere, compared exactly (SEC-126).
-pub const UNIX_FILE_NAME: &str = "gcloud";
+use firecraft_model::{Category, Error, error_code};
+pub use firecraft_ports::system::process::{
+    EntryFacts, HostSystem, LocationRefusal, Owner, ProgramLocation, UNIX_FILE_NAME,
+    WINDOWS_FILE_NAME, WINDOWS_FORBIDDEN, check_location, is_local_absolute,
+};
 
 /// The folders searched on macOS after `PATH`, in order: Homebrew on Apple silicon (KC-347) and
 /// on Intel (KC-355).
@@ -38,68 +27,42 @@ pub const MACOS_FOLDERS: [&str; 4] = [
 /// last on macOS.
 pub const MACOS_HOME_FOLDER: &str = "google-cloud-sdk/bin";
 
-/// The characters refused anywhere in a Windows location, because `gcloud.cmd` is run through the
-/// command interpreter (SEC-117, KC-354).
-pub const WINDOWS_FORBIDDEN: [char; 8] = ['%', '^', '&', '|', '<', '>', '"', '!'];
-
-const fn is_separator(system: HostSystem, c: char) -> bool {
-    match system {
-        HostSystem::Windows => c == '\\' || c == '/',
-        HostSystem::MacOs | HostSystem::Linux => c == '/',
-    }
-}
-
-/// Whether `path` starts with a drive letter, a colon and a separator: `C:\`.
-fn is_drive_absolute(path: &str) -> bool {
-    let mut chars = path.chars();
-    matches!(
-        (chars.next(), chars.next(), chars.next()),
-        (Some(letter), Some(':'), Some('\\' | '/')) if letter.is_ascii_alphabetic()
-    )
-}
-
-/// Whether `path` starts with two separators: `\\server\share`, `\\?\…` or `\\.\…`.
-fn is_unc_or_device(path: &str) -> bool {
-    let mut chars = path.chars();
-    matches!(
-        (chars.next(), chars.next()),
-        (Some('\\' | '/'), Some('\\' | '/'))
-    )
-}
-
-/// Whether a `PATH` entry is absolute, and so searched (CON-125).
-fn is_absolute_entry(system: HostSystem, entry: &str) -> bool {
-    match system {
-        HostSystem::Windows => is_drive_absolute(entry) || is_unc_or_device(entry),
-        HostSystem::MacOs | HostSystem::Linux => entry.starts_with('/'),
-    }
-}
-
 /// `folder` joined with the file name of `gcloud`.
 fn join(system: HostSystem, folder: &str) -> String {
-    let (separator, name) = match system {
-        HostSystem::Windows => ('\\', WINDOWS_FILE_NAME),
-        HostSystem::MacOs | HostSystem::Linux => ('/', UNIX_FILE_NAME),
+    let (separators, separator, name): (&[char], char, &str) = match system {
+        HostSystem::Windows => (&['\\', '/'], '\\', WINDOWS_FILE_NAME),
+        HostSystem::MacOs | HostSystem::Linux => (&['/'], '/', UNIX_FILE_NAME),
     };
     let mut joined =
         String::with_capacity(folder.len().saturating_add(name.len()).saturating_add(1));
     joined.push_str(folder);
-    if !folder.ends_with(|c| is_separator(system, c)) {
+    if !folder.ends_with(separators) {
         joined.push(separator);
     }
     joined.push_str(name);
     joined
 }
 
-/// The places to look for `gcloud`, in order (CON-125): each absolute entry of `path` (the value
-/// of `PATH`), skipping empty and relative entries; on macOS then [`MACOS_FOLDERS`] and
-/// [`MACOS_HOME_FOLDER`] under `home` when it is absolute. A place named twice is listed once.
+/// The places to look for `gcloud`, in order (CON-125): each entry of `path` (the value of
+/// `PATH`) that is an absolute path on a local drive; on macOS then [`MACOS_FOLDERS`] and
+/// [`MACOS_HOME_FOLDER`] under `home` when it is one. A place named twice is listed once.
 ///
-/// The adapter takes the first candidate that exists as a file. That candidate is then checked
-/// with [`check_location`] and, on macOS and Linux, [`judge_ownership`], and confirmed by the user,
-/// before it is run.
+/// Empty and relative entries are skipped, and so is every entry SEC-126 refuses as not on a
+/// local drive (`\\server\share`, `\\?\`, `\\.\`, `\??\`, and elsewhere a leading `//`), before
+/// anything is asked about it: asking whether `\\host\share\gcloud.cmd` exists would contact
+/// that host. A candidate whose path the rules of [`check_location`] refuse for any other reason
+/// is skipped too. A skipped entry never hides a later one.
+///
+/// Every candidate is a [`ProgramLocation`], the only form in which the `Process` port takes a
+/// path, so the adapter is never asked about a path that has not passed the rules. The search
+/// itself ([`super::run::find`]) takes the first candidate that is a file. That candidate is then
+/// examined ([`judge_ownership`] on macOS and Linux) and confirmed by the user before it is run.
 #[must_use]
-pub fn candidates(system: HostSystem, path: Option<&str>, home: Option<&str>) -> Vec<String> {
+pub fn candidates(
+    system: HostSystem,
+    path: Option<&str>,
+    home: Option<&str>,
+) -> Vec<ProgramLocation> {
     let delimiter = match system {
         HostSystem::Windows => ';',
         HostSystem::MacOs | HostSystem::Linux => ':',
@@ -114,24 +77,21 @@ pub fn candidates(system: HostSystem, path: Option<&str>, home: Option<&str>) ->
                 .unwrap_or(entry),
             HostSystem::MacOs | HostSystem::Linux => entry,
         };
-        if !entry.is_empty() && is_absolute_entry(system, entry) {
+        if is_local_absolute(system, entry) {
             folders.push(entry.to_owned());
         }
     }
     if system == HostSystem::MacOs {
-        folders.extend(MACOS_FOLDERS.iter().map(|folder| (*folder).to_owned()));
-        if let Some(home) = home.filter(|home| home.starts_with('/')) {
-            folders.push(format!(
-                "{}/{MACOS_HOME_FOLDER}",
-                home.trim_end_matches('/')
-            ));
-        }
+        folders.extend(super::unsettled::macos_fixed_folders(home));
     }
-    let mut found: Vec<String> = Vec::new();
-    for candidate in folders.iter().map(|folder| join(system, folder)) {
+    let mut found: Vec<ProgramLocation> = Vec::new();
+    for folder in &folders {
+        let Ok(candidate) = ProgramLocation::new(system, &join(system, folder)) else {
+            continue;
+        };
         let seen = found.iter().any(|earlier| match system {
-            HostSystem::Windows => earlier.eq_ignore_ascii_case(&candidate),
-            HostSystem::MacOs | HostSystem::Linux => *earlier == candidate,
+            HostSystem::Windows => earlier.as_str().eq_ignore_ascii_case(candidate.as_str()),
+            HostSystem::MacOs | HostSystem::Linux => earlier.as_str() == candidate.as_str(),
         });
         if !seen {
             found.push(candidate);
@@ -140,133 +100,13 @@ pub fn candidates(system: HostSystem, path: Option<&str>, home: Option<&str>) ->
     found
 }
 
-/// Why a location is refused by its text alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum LocationRefusal {
-    /// On Windows, a character the command interpreter would act on (SEC-117), or a control
-    /// character, which ends a command line.
-    ForbiddenCharacter(char),
-    /// Not an absolute path on a local drive: relative, `\\server\share`, `\\?\` or `\\.\`
-    /// (SEC-126).
-    NotLocalAbsolute,
-    /// The file is not `gcloud.cmd` on Windows, in any letter case, or exactly `gcloud`
-    /// elsewhere (SEC-126).
-    WrongFileName,
-}
-
-impl LocationRefusal {
-    /// The refusal as the application's error, with the reason.
-    #[must_use]
-    pub fn to_error(&self) -> Error {
-        match *self {
-            Self::ForbiddenCharacter(c) => {
-                let character = match c {
-                    '%' => text!("%"),
-                    '^' => text!("^"),
-                    '&' => text!("&"),
-                    '|' => text!("|"),
-                    '<' => text!("<"),
-                    '>' => text!(">"),
-                    '"' => text!("\""),
-                    '!' => text!("!"),
-                    _ => text!("control"),
-                };
-                Error::new(
-                    Category::InvalidInput,
-                    error_code!("auth.gcloud.location_character"),
-                )
-                .with_fact(text!("character"), character)
-            }
-            Self::NotLocalAbsolute => Error::new(
-                Category::InvalidInput,
-                error_code!("auth.gcloud.location_not_local"),
-            ),
-            Self::WrongFileName => Error::new(
-                Category::InvalidInput,
-                error_code!("auth.gcloud.location_file_name"),
-            ),
-        }
-    }
-}
-
-/// The file name: what follows the last separator.
-fn file_name(system: HostSystem, location: &str) -> &str {
-    location
-        .rsplit(|c| is_separator(system, c))
-        .next()
-        .unwrap_or(location)
-}
-
-/// Checks a location by its text (SEC-117, SEC-126), in this order: the characters, that it is an
-/// absolute path on a local drive, and its file name.
-///
-/// # Errors
-///
-/// The first [`LocationRefusal`] that applies.
-pub fn check_location(system: HostSystem, location: &str) -> Result<(), LocationRefusal> {
-    if system == HostSystem::Windows
-        && let Some(c) = location
-            .chars()
-            .find(|c| WINDOWS_FORBIDDEN.contains(c) || c.is_control())
-    {
-        return Err(LocationRefusal::ForbiddenCharacter(c));
-    }
-    let local_absolute = match system {
-        HostSystem::Windows => is_drive_absolute(location),
-        // Two leading slashes may name a network path (POSIX leaves it to the system).
-        HostSystem::MacOs | HostSystem::Linux => {
-            location.starts_with('/') && !location.starts_with("//")
-        }
-    };
-    if !local_absolute {
-        return Err(LocationRefusal::NotLocalAbsolute);
-    }
-    let name = file_name(system, location);
-    let right_name = match system {
-        HostSystem::Windows => name.eq_ignore_ascii_case(WINDOWS_FILE_NAME),
-        HostSystem::MacOs | HostSystem::Linux => name == UNIX_FILE_NAME,
-    };
-    if !right_name {
-        return Err(LocationRefusal::WrongFileName);
-    }
-    Ok(())
-}
-
 /// The folder that holds the file at `location`: the working directory `gcloud` is started in
 /// (SEC-126). `None` for a location [`check_location`] refuses.
 #[must_use]
-pub fn working_directory(system: HostSystem, location: &str) -> Option<&str> {
-    check_location(system, location).ok()?;
-    let at = location.rfind(|c| is_separator(system, c))?;
-    let folder = location.get(..at)?;
-    // The root keeps its separator: `C:\` and `/`.
-    match (system, folder) {
-        (HostSystem::Windows, drive) if drive.len() == 2 => location.get(..=at),
-        (HostSystem::MacOs | HostSystem::Linux, "") => Some("/"),
-        _ => Some(folder),
-    }
-}
-
-/// Who owns a file or a folder, as far as SEC-126 cares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Owner {
-    /// The user FireCraft runs as.
-    User,
-    /// The superuser.
-    Root,
-    /// Any other account.
-    Other,
-}
-
-/// What the adapter found about one file or folder on the real path of a location.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EntryFacts {
-    /// Its owner.
-    pub owner: Owner,
-    /// Whether every account can write to it.
-    pub writable_by_everyone: bool,
-    /// Whether its group can write to it.
-    pub writable_by_group: bool,
+pub fn working_directory(system: HostSystem, location: &str) -> Option<String> {
+    ProgramLocation::new(system, location)
+        .ok()
+        .map(|location| location.folder().to_owned())
 }
 
 /// Why a location is refused for who owns or can change it (SEC-126).

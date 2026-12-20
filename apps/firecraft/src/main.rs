@@ -12,7 +12,10 @@
 //!
 //! - The rotating log of `platform-native` (ARC-080), or the in-memory ring buffer when the log
 //!   directory cannot be opened, and the crash hook of `firecraft-ports` writing to it
-//!   (SEC-043). After the note is written, the panic continues as usual.
+//!   (SEC-043). After the note is written, the panic continues as usual. The log is closed, so
+//!   that what is queued reaches the disk, on every way out: when `main` returns, when a panic
+//!   unwinds out of it (a guard), after the crash note of a panic that ends the process (the
+//!   crash hook), and before the self-test's watchdog ends it.
 //! - A `tokio` runtime with two worker threads for the engine's tasks, so that no command runs on
 //!   the interface thread (ARC-040), and the engine with a notify that asks the window for a
 //!   repaint, so that the window repaints on engine events and never while idle (ARC-043).
@@ -28,17 +31,25 @@
 //!
 //! | Code | Meaning |
 //! | --- | --- |
-//! | 0 | The window was closed, or `--self-test` passed. |
-//! | 1 | The app could not start, or `--self-test` found the renderer missing. |
+//! | 0 | The window was closed, or `--self-test` passed (`result=app_frame_read_back`). |
+//! | 1 | The app could not start: the task runtime or the window failed for a reason other than 69. The log says which. |
 //! | 2 | The command line is not valid: the log says what was wrong (an unknown argument, or more than one), never the argument itself. |
+//! | 10 | `--self-test`: no `wgpu` renderer is attached to the window (`result=no_renderer`). |
+//! | 11 | `--self-test`: the frame was not read back from the adapter in time (`result=not_read_back`). |
+//! | 12 | `--self-test`: the frame read back lacks the marker (`result=no_marker`). |
+//! | 13 | `--self-test`: the frame read back lacks the app's own drawing (`result=no_app_frame`). |
+//! | 14 | `--self-test`: no verdict within 60 seconds; the watchdog ended the app (`result=timeout`). |
+//! | 15 | `--self-test`: the window closed before the test decided. |
 //! | 69 | No window or graphics adapter is available here (`EX_UNAVAILABLE` of BSD's `sysexits.h`): no display, or no adapter that `wgpu` can use. |
+//! | 101 | The app panicked (Rust's code for a panic that ends `main`): the log ends with the crash note (version, platform, place in the source). |
 //!
 //! ## `--self-test`
 //!
 //! Starts the app as usual with its window hidden, draws a few frames into it through the `wgpu`
-//! renderer, reads one back from the graphics adapter and checks a marker painted into it (see
-//! `self_test.rs` for what that proves), and exits. It is what QA-054 grows from at M1 (the
-//! store, the keychain and a loopback request join it then).
+//! renderer, reads one back from the graphics adapter and checks both a marker painted into it
+//! and the app's own drawing (see `self_test.rs` for what that proves), and exits with the code
+//! of its verdict. It is what QA-054 grows from at M1 (the store, the keychain and a loopback
+//! request join it then).
 
 // The app has no console on Windows, in debug builds as in release, so that what is tested is
 // what users run; only the unit tests' own harness keeps one. The app prints nothing: its
@@ -63,10 +74,13 @@ use firecraft_ui::app::{self as ui_app, App, Host, System};
 
 use crate::self_test::{SelfTest, Verdict};
 
-/// The exit codes of the table above.
+/// The exit codes of the table above. Those of the self-test's verdicts are
+/// [`Verdict::exit_code`].
 mod exit {
     pub const FAILED: u8 = 1;
     pub const USAGE: u8 = 2;
+    /// `--self-test`: the window closed before the test decided.
+    pub const NO_VERDICT: u8 = 15;
     /// `EX_UNAVAILABLE` of BSD's `sysexits.h`: a service the program needs is not available.
     pub const UNAVAILABLE: u8 = 69;
 }
@@ -121,27 +135,52 @@ impl Usage {
 
 fn main() -> ExitCode {
     let (sink, file) = log_sink();
-    let code = run(sink);
     // The crash hook keeps the sink alive, so it is never dropped, and its writer thread would
     // end with the process before writing what is queued. Closing it waits for that, so the last
-    // records (why the command line was refused, the self-test's verdict) reach the disk.
-    if let Some(file) = file {
-        file.close();
-    }
+    // records (why the command line was refused, the self-test's verdict, the crash note) reach
+    // the disk: the guard closes it when `main` returns and when a panic unwinds out of `run`.
+    let _close = CloseLog(file.clone());
+    let code = run(sink, file);
     ExitCode::from(code)
 }
 
-/// The app, from the log on: returns the exit code.
-fn run(sink: Arc<dyn LogSink + Send + Sync>) -> u8 {
+/// Closes the log file, if there is one, when dropped. Closing twice is harmless.
+struct CloseLog(Option<Arc<RotatingFileSink>>);
+
+impl CloseLog {
+    fn close(&self) {
+        if let Some(file) = &self.0 {
+            file.close();
+        }
+    }
+}
+
+impl Drop for CloseLog {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// The app, from the log on: returns the exit code. `file` is the log file behind `sink`, if
+/// there is one, so that it can be closed on the ways out that do not return here.
+fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>) -> u8 {
     let clock = Arc::new(SystemClock::new());
+    let main_thread = std::thread::current().id();
+    let crash_log = CloseLog(file.clone());
     install_crash_hook(
         Arc::clone(&sink),
         clock.clone(),
         firecraft_model::package_version!(),
         PLATFORM,
         // The note is written; the panic then ends the thread as it would have, and on the main
-        // thread the process with it.
-        Box::new(|_| {}),
+        // thread the process with it. In that case the log is closed first, so that the note
+        // reaches the disk whatever runs during the unwinding. A panic on another thread (an
+        // engine task, which the runtime catches) leaves the log open for the app that goes on.
+        Box::new(move |_| {
+            if cfg!(panic = "abort") || std::thread::current().id() == main_thread {
+                crash_log.close();
+            }
+        }),
     );
     let logger = Logger::new(sink, clock.clone());
     let mode = match Mode::from_args(std::env::args_os().skip(1)) {
@@ -166,7 +205,8 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>) -> u8 {
     let self_test = (mode == Mode::SelfTest).then(|| SelfTest::new(logger.clone()));
     let verdict = self_test.as_ref().map(SelfTest::verdict);
     if let Some(test) = &self_test {
-        test.watch_deadline();
+        let watchdog_log = CloseLog(file);
+        test.watch_deadline(Box::new(move || watchdog_log.close()));
     }
 
     let creator_logger = logger.clone();
@@ -210,13 +250,13 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>) -> u8 {
             }
         }
         (Ok(()), None) => 0,
-        (Ok(()), Some(verdict)) => match verdict.get() {
-            Some(Verdict::Passed) => 0,
-            Some(Verdict::NoRenderer | Verdict::NotReadBack | Verdict::NoMarker) | None => {
-                exit::FAILED
-            }
-        },
+        (Ok(()), Some(verdict)) => self_test_code(verdict.get().copied()),
     }
+}
+
+/// The exit code of a self-test that ended with `verdict`, or with none.
+fn self_test_code(verdict: Option<Verdict>) -> u8 {
+    verdict.map_or(exit::NO_VERDICT, Verdict::exit_code)
 }
 
 /// The rotating log in the log directory, or a ring buffer in memory when there is no such
@@ -311,7 +351,7 @@ impl eframe::App for Desktop {
 
 #[cfg(test)]
 mod tests {
-    use super::{Mode, Usage};
+    use super::{Mode, Usage, Verdict, exit, self_test_code};
     use firecraft_testkit::covers;
     use std::ffi::OsString;
 
@@ -336,5 +376,24 @@ mod tests {
             "ERROR the command line is not valid reason=more_than_one_argument \
              usage=firecraft [--self-test]"
         );
+    }
+
+    #[test]
+    fn every_way_the_self_test_ends_has_its_own_exit_code() {
+        covers!("PRD-002");
+        let codes = [
+            self_test_code(Some(Verdict::Passed)),
+            self_test_code(Some(Verdict::NoRenderer)),
+            self_test_code(Some(Verdict::NotReadBack)),
+            self_test_code(Some(Verdict::NoMarker)),
+            self_test_code(Some(Verdict::NoAppFrame)),
+            self_test_code(Some(Verdict::TimedOut)),
+            self_test_code(None),
+        ];
+        assert_eq!(codes, [0, 10, 11, 12, 13, 14, 15]);
+        // None is a code with another meaning in the table.
+        for other in [exit::FAILED, exit::USAGE, exit::UNAVAILABLE, 101] {
+            assert!(!codes.contains(&other), "{other}");
+        }
     }
 }

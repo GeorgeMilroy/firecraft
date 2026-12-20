@@ -1,6 +1,7 @@
 //! End-to-end test of the desktop app (PRD-002): its release binary starts, draws frames of the
 //! app through its `wgpu` renderer in a hidden window, reads one back from the graphics adapter
-//! with the self-test's marker in it, and exits with success (`--self-test`).
+//! with the self-test's marker and the app's own drawing in it, and exits with success
+//! (`--self-test`).
 //!
 //! It needs a display and a graphics adapter, which not every machine that runs the tests has:
 //! the Linux runner of continuous integration has neither a display server nor a Vulkan or
@@ -29,6 +30,15 @@ use firecraft_testkit::{TempDir, covers};
 
 /// The app's exit code when no display or graphics adapter is available.
 const UNAVAILABLE: i32 = 69;
+
+/// How long the test waits for the app at most. The app's own watchdog ends it after 60 seconds
+/// with the verdict `timeout` (exit code 14), so the app's verdict, not this bound, says why a
+/// slow run failed; nextest ends the test after three minutes (`.config/nextest.toml`).
+const BOUND: Duration = Duration::from_secs(120);
+
+/// The kinds of graphics adapter the app names. A software one is accepted: a runner without a
+/// graphics processor has nothing else.
+const DEVICES: &[&str] = &["integrated", "discrete", "virtual", "software", "other"];
 
 /// The variable that names the binary to test: the release build, as PRD-002 asks. A debug build
 /// (`CARGO_BIN_EXE_firecraft`) is not the program users run, so it never stands in.
@@ -83,20 +93,24 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
             "the app found no display or graphics adapter on this machine (exit code 69), so \
              this test cannot prove that it works here"
         ),
+        // 10 to 15: the self-test's own verdicts, which the log names (see the exit codes in
+        // apps/firecraft/src/main.rs); 101: the app panicked, and the log ends with the note.
         other => panic!(
             "the self-test of {} failed with {other:?}: {verdict}",
             binary.display()
         ),
     }
-    assert!(
-        elapsed < Duration::from_secs(60),
-        "the self-test took {elapsed:?}"
-    );
-    // Five frames or more were drawn, and the one read back from the adapter held the marker.
+    assert!(elapsed < BOUND, "the self-test took {elapsed:?}");
+    // Five frames or more were drawn, on an adapter of a kind the app names, and the one read
+    // back from it held the marker and the app's own drawing.
     assert!(
         verdict.contains("INFO self-test finished frames=")
             && verdict.contains(" renderer=wgpu backend=")
-            && verdict.ends_with(" result=marker_read_back"),
+            && DEVICES
+                .iter()
+                .any(|device| verdict.contains(&format!(" device={device} ")))
+            && verdict.contains(" canvas_permille=")
+            && verdict.ends_with(" result=app_frame_read_back"),
         "{verdict}"
     );
 }

@@ -334,7 +334,7 @@ technical detail for diagnostics, and what to do next.
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-050 | Every error shown to the user MUST carry a category from this table, a translated message, and a next step. Raw API payloads appear only in an expandable detail section, after redaction. | M1 | U, UI |
-| ARC-051 | Google API error responses MUST be mapped to categories by their documented status, not by matching message text. | M1 | U, C |
+| ARC-051 | Google API error responses MUST be mapped to categories by their documented status, not by matching message text. | M1 | U, C, P |
 | ARC-052 | Retries MUST use exponential backoff with jitter, honor `Retry-After`, be capped in attempts (default 5) and total time, and be visible to the user while waiting. | M2 | U |
 | ARC-053 | A request that is not idempotent MUST NOT be retried automatically unless it carries a precondition or identifier that makes a repeat safe. | M2 | U, C |
 | ARC-054 | Limits documented by the remote service (sizes, counts, name rules) MUST be validated locally before sending, using the values in the knowledge register. | M2 | U |

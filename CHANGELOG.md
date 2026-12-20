@@ -162,6 +162,12 @@ All notable changes to FireCraft are recorded here. The format follows
   endpoints, and a hostile browser.
 - The store in the browser: IndexedDB with the same guarantees as the desktop store's port, and
   the Web Locks API so that one tab writes at a time and a second can take over.
+- The calls behind Home and the connection test, below the interface: listing the Firebase
+  projects an account can see, page by page; reading one project; and one probe per service
+  (Firestore, Authentication, Realtime Database, Storage). A refusal is told apart by its
+  documented reason, and for a missing permission or a disabled API FireCraft writes the `gcloud`
+  command that grants the role or enables the API, for the user to copy; it never runs it. Text
+  that Google sends is cleaned and cut before it can be shown.
 
 ### Security
 

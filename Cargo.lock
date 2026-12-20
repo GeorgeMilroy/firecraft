@@ -1316,6 +1316,11 @@ dependencies = [
 [[package]]
 name = "firecraft-clients"
 version = "0.0.1"
+dependencies = [
+ "firecraft-model",
+ "firecraft-ports",
+ "firecraft-testkit",
+]
 
 [[package]]
 name = "firecraft-engine"
@@ -1421,6 +1426,7 @@ dependencies = [
  "egui",
  "egui_kittest",
  "firecraft-auth",
+ "firecraft-clients",
  "firecraft-model",
  "firecraft-platform-native",
  "firecraft-ports",

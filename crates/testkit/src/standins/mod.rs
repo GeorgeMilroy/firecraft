@@ -104,9 +104,14 @@ pub const ALLOWED_HEADER_NAMES: &[&str] = &[
     "x-goog-user-project",
 ];
 
-/// The query parameter names FireCraft's requests may carry (SEC-090). No request of M1 has a
-/// query yet; a name is added here only together with the requirement that needs it.
-pub const ALLOWED_QUERY_NAMES: &[&str] = &[];
+/// The query parameter names FireCraft's requests may carry (SEC-090). A name is added here only
+/// together with the requirement that needs it, named beside it.
+pub const ALLOWED_QUERY_NAMES: &[&str] = &[
+    // CON-024: the page token of the project listing (KC-010).
+    "pageToken",
+    // CON-002: the page size of one of the Authentication probe (KC-050).
+    "maxResults",
+];
 
 /// SEC-090: fails the test when any entry of `entries` carries a header or a query parameter
 /// whose name is not in [`ALLOWED_HEADER_NAMES`] or [`ALLOWED_QUERY_NAMES`], listing every such

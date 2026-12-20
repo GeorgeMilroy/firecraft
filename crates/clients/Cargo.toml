@@ -8,5 +8,19 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The layer table of spec 002 allows this crate `firecraft-model` and `firecraft-ports` alone. The
+# JSON of the answers it reads is read by a reader of its own (`src/json.rs`), so that no further
+# crate is needed.
+[dependencies]
+firecraft-model.workspace = true
+firecraft-ports.workspace = true
+
+[dev-dependencies]
+# `fakes`: the scripted HTTP client and `block_on` of ARC-020.
+firecraft-ports = { workspace = true, features = ["fakes"] }
+# `property`: the property tests of ARC-004 and SEC-061, through the kit (see
+# `crates/testkit/src/property.rs`).
+firecraft-testkit = { workspace = true, features = ["property"] }
+
 [lints]
 workspace = true

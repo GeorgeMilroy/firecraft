@@ -4,7 +4,15 @@
 //!
 //! Each [`Probe`] answers success until a test chooses another [`ProbeAnswer`]: the 401 of an
 //! unauthenticated request, and the permission, disabled-API, scope, quota and user-project
-//! errors in the shapes the register records (KC-274 to KC-277, KC-182, KC-273, KC-279).
+//! errors in the shapes the register records (KC-274 to KC-277, KC-182, KC-273, KC-279). For
+//! the project listing it also plays a listing of three pages ([`ProbeAnswer::Paged`]) and one
+//! that never ends ([`ProbeAnswer::Endless`]); for every probe a project that does not exist
+//! ([`ProbeAnswer::NotFound`]) and a success above the limit of SEC-061
+//! ([`ProbeAnswer::TooLarge`]).
+//!
+//! The server keeps each query value only as its length ([`super::server::reduce_query`]), so the
+//! pages are told apart by the length of the page token the request carries: the tokens the pages
+//! hand out ([`recorded::SECOND_PAGE_TOKEN`], [`recorded::LAST_PAGE_TOKEN`]) differ in length.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -114,11 +122,23 @@ pub enum ProbeAnswer {
     UserProjectDenied,
     /// Cloud Storage's own permission error, without `status` (KC-276).
     StorageForbidden,
+    /// 404 `NOT_FOUND` for a project that does not exist (KC-274). Which status each API gives
+    /// for a project it does not know is not recorded (KC-278); this is the documented shape of
+    /// "not found".
+    NotFound,
+    /// A success whose body is above the 1 MiB limit of SEC-061, which a client refuses.
+    TooLarge,
+    /// For [`Probe::ProjectList`]: three pages, each naming the next until the last (KC-010,
+    /// KC-391). Another probe answers success.
+    Paged,
+    /// For [`Probe::ProjectList`]: every page names a next one (KC-010), so that a client must
+    /// stop by itself. Another probe answers success.
+    Endless,
 }
 
 impl ProbeAnswer {
     /// Every answer.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 12] = [
         Self::Success,
         Self::Unauthenticated,
         Self::PermissionDenied,
@@ -127,6 +147,10 @@ impl ProbeAnswer {
         Self::Quota,
         Self::UserProjectDenied,
         Self::StorageForbidden,
+        Self::NotFound,
+        Self::TooLarge,
+        Self::Paged,
+        Self::Endless,
     ];
 }
 
@@ -135,11 +159,27 @@ pub mod recorded {
     use super::super::server::Answer;
     use super::{Probe, ProbeAnswer};
 
-    /// The answer of `probe` for `answer`, for the project `demo-project`.
+    /// The page token the first page of [`ProbeAnswer::Paged`] hands out.
+    pub const SECOND_PAGE_TOKEN: &str = "page-2";
+    /// The page token the second page hands out: of another length than
+    /// [`SECOND_PAGE_TOKEN`], since the server keeps only the length.
+    pub const LAST_PAGE_TOKEN: &str = "page-three";
+    /// The page token every page of [`ProbeAnswer::Endless`] hands out.
+    pub const ENDLESS_PAGE_TOKEN: &str = "again";
+
+    /// The answer of `probe` for `answer`, for the project `demo-project`. For a paged listing,
+    /// its first page.
     #[must_use]
     pub fn answer(probe: Probe, answer: ProbeAnswer) -> Answer {
         match answer {
             ProbeAnswer::Success => success(probe),
+            ProbeAnswer::NotFound => not_found(),
+            ProbeAnswer::TooLarge => too_large(probe),
+            ProbeAnswer::Paged | ProbeAnswer::Endless if probe != Probe::ProjectList => {
+                success(probe)
+            }
+            ProbeAnswer::Paged => page(1),
+            ProbeAnswer::Endless => endless(),
             ProbeAnswer::Unauthenticated => Answer::json(
                 401,
                 r#"{"error":{"code":401,"message":"Request had invalid authentication credentials.","status":"UNAUTHENTICATED"}}"#,
@@ -221,6 +261,47 @@ pub mod recorded {
         }
     }
 
+    /// Page `number` (1 to 3) of [`ProbeAnswer::Paged`], in the shape of KC-010 and KC-391, with
+    /// members a client must not read (`projectNumber`, `resources`, `etag`, `annotations`) and the
+    /// states of KC-391. Any other number gives the last page.
+    #[must_use]
+    pub fn page(number: u8) -> Answer {
+        let body = match number {
+            1 => format!(
+                r#"{{"results":[{{"projectId":"demo-project","projectNumber":"123456789012","displayName":"Demo project","state":"ACTIVE","resources":{{"hostingSite":"demo-project"}},"etag":"1"}},{{"projectId":"demo-second","projectNumber":"123456789013","displayName":"Second \u202e demo","state":"ACTIVE","annotations":{{}}}}],"nextPageToken":"{SECOND_PAGE_TOKEN}"}}"#
+            ),
+            2 => format!(
+                r#"{{"results":[{{"projectId":"demo-deleted","projectNumber":"123456789014","displayName":"Deleted demo","state":"DELETED"}}],"nextPageToken":"{LAST_PAGE_TOKEN}"}}"#
+            ),
+            _ => String::from(
+                r#"{"results":[{"projectId":"demo-last","projectNumber":"123456789015","state":"STATE_UNSPECIFIED"}]}"#,
+            ),
+        };
+        Answer::json(200, &body, "KC-391")
+    }
+
+    /// A page of [`ProbeAnswer::Endless`]: one project, and always a next page (KC-010).
+    #[must_use]
+    pub fn endless() -> Answer {
+        Answer::json(
+            200,
+            &format!(
+                r#"{{"results":[{{"projectId":"demo-project","displayName":"Demo","state":"ACTIVE"}}],"nextPageToken":"{ENDLESS_PAGE_TOKEN}"}}"#
+            ),
+            "KC-010",
+        )
+    }
+
+    /// The success of `probe`, padded past the 1 MiB of SEC-061 with spaces, which JSON allows
+    /// between tokens: well-formed, and too large.
+    fn too_large(probe: Probe) -> Answer {
+        let mut answer = success(probe);
+        let closing = answer.body.pop().unwrap_or(b'}');
+        answer.body.resize(1024 * 1024 + 1, b' ');
+        answer.body.push(closing);
+        answer
+    }
+
     /// The permission a refusal of `probe` names.
     const fn permission(probe: Probe) -> &'static str {
         match probe {
@@ -246,13 +327,27 @@ pub mod recorded {
     /// Every recorded answer of this stand-in, for the test that each cites the register.
     #[must_use]
     pub fn all() -> Vec<Answer> {
-        let mut all = vec![not_found()];
+        let mut all = vec![not_found(), page(2), page(3)];
         for probe in Probe::ALL {
             for kind in ProbeAnswer::ALL {
                 all.push(answer(probe, kind));
             }
         }
         all
+    }
+}
+
+/// Which page of [`ProbeAnswer::Paged`] `request` asks for, by the length of its page token, the
+/// only part of a query value the server keeps.
+fn page_of(request: &ReceivedRequest) -> u8 {
+    let length_of = |token: &str| format!("pageToken=<{} bytes>", token.len());
+    let target = request.target.as_str();
+    if target.contains(&length_of(recorded::SECOND_PAGE_TOKEN)) {
+        2
+    } else if target.contains(&length_of(recorded::LAST_PAGE_TOKEN)) {
+        3
+    } else {
+        1
     }
 }
 
@@ -286,6 +381,9 @@ impl GoogleApis {
                 .get(&probe)
                 .copied()
                 .unwrap_or(ProbeAnswer::Success);
+            if probe == Probe::ProjectList && answer == ProbeAnswer::Paged {
+                return recorded::page(page_of(request));
+            }
             recorded::answer(probe, answer)
         }))?;
         Ok(Self { server, answers })

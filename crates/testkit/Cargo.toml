@@ -99,6 +99,7 @@ workspace = true
 # signature test; the ports' fakes give the log sink and clock of the logging test (SEC-042).
 [dev-dependencies]
 firecraft-auth.workspace = true
+firecraft-clients.workspace = true
 firecraft-store.workspace = true
 firecraft-platform-native = { workspace = true, features = ["testkit"] }
 firecraft-ports = { workspace = true, features = ["fakes"] }
@@ -154,4 +155,11 @@ required-features = ["standins"]
 # the stand-in program.
 [[test]]
 name = "signin"
+required-features = ["standins"]
+
+# The clients of `firecraft-clients` (the project listing and the probes of the connection test)
+# through the routed desktop adapter against the API stand-in: the contract tests of CON-002 and
+# CON-024.
+[[test]]
+name = "clients"
 required-features = ["standins"]

@@ -21,13 +21,21 @@
 //! and writes the content security policy straight after `<meta charset>`, with the hashes of the
 //! import map, the loader and the inline style.
 //!
+//! The page's tab icon, a PNG of the generated app icon that Trunk copies as it is, is named by
+//! the SHA-256 of its bytes in the same way, and Trunk's icon link is replaced by one written here
+//! ([`icon_link`]). A browser offers no integrity check for an icon: what stands in for one is
+//! that the name holds the hash of the bytes served and that [`verify`] compares the page's one
+//! icon link, byte for byte, with the one written for that file. The policy admits it through
+//! `img-src 'self'`; the header form a host sends names it by its exact URL.
+//!
 //! [`verify`] then judges the files alone, by its own reading of the page (see [`html`]): it
 //! recomputes the names, the integrity values, the three elements above (compared byte for
-//! byte), and the policy, and checks where the policy stands, the page's bytes, its style, the
-//! module's custom sections and that nothing in the page refers to another origin. It checks
-//! that the files agree with one another and with what this program writes; it cannot tell a
-//! build that someone changed and then made consistent again, which only the published hashes
-//! of a release can (SEC-073).
+//! byte), the icon link (compared byte for byte), and the policy, and checks where the policy
+//! stands, the page's bytes, its style, the module's custom sections, that the icon is a PNG,
+//! and that nothing in the page refers to another origin or to the icon other than its link. It
+//! checks that the files agree with one another and with what this program writes; it cannot
+//! tell a build that someone changed and then made consistent again, which only the published
+//! hashes of a release can (SEC-073).
 //!
 //! Both are pure functions over the directory's files, so that the tests use small fixtures.
 
@@ -48,6 +56,10 @@ pub const PAGE: &str = "index.html";
 const NAME_HASH_DIGITS: usize = 16;
 const MODULE_SUFFIX: &str = "_bg.wasm";
 const SCRIPT_SUFFIX: &str = ".js";
+/// The tab icon: a PNG, the one image of the build.
+const ICON_SUFFIX: &str = ".png";
+/// The signature every PNG file starts with (PNG specification, section 5.2).
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The `id` of the canvas and of the static message in `apps/firecraft-web/index.html`, and the
 /// marks the page ends with (`crates/platform-web/src/page.rs`).
 const CANVAS_ID: &str = "fc-canvas";
@@ -150,6 +162,15 @@ pub fn import_map(script: &str, script_integrity: &str) -> String {
     format!("{{\"integrity\":{{\"/{script}\":\"{script_integrity}\"}}}}")
 }
 
+/// The page's one icon link, as [`finish`] writes it for the icon named `icon`, and as [`verify`]
+/// requires it byte for byte.
+pub fn icon_link(icon: &str) -> String {
+    format!(
+        "<link rel=\"icon\" type=\"image/png\" href=\"/{}\">",
+        html::escape(icon)
+    )
+}
+
 /// The import map, the preload link and the loader for these files, as [`finish`] writes them
 /// in place of Trunk's loader; and the texts of the two scripts, whose hashes the policy holds.
 struct Scripts {
@@ -172,19 +193,21 @@ fn scripts(script: &str, script_bytes: &[u8], module: &str, module_bytes: &[u8])
     Scripts { block, map, loader }
 }
 
-/// The page, the generated script and the module of a build directory.
+/// The page, the generated script, the module and the icon of a build directory.
 struct Parts<'a> {
     page: &'a str,
     script: (&'a str, &'a [u8]),
     module: (&'a str, &'a [u8]),
+    icon: (&'a str, &'a [u8]),
 }
 
-/// Finds the three files, and refuses any other: a file this program does not name and admit
+/// Finds the four files, and refuses any other: a file this program does not name and admit
 /// would be served without a hash in its name or a place in the policy.
 fn parts(files: &Files) -> Result<Parts<'_>, String> {
     let mut page = None;
     let mut scripts = Vec::new();
     let mut modules = Vec::new();
+    let mut icons = Vec::new();
     for (name, bytes) in files {
         if !plain_name(name) {
             return Err(format!(
@@ -198,24 +221,29 @@ fn parts(files: &Files) -> Result<Parts<'_>, String> {
             modules.push((name.as_str(), bytes.as_slice()));
         } else if name.ends_with(SCRIPT_SUFFIX) {
             scripts.push((name.as_str(), bytes.as_slice()));
+        } else if name.ends_with(ICON_SUFFIX) {
+            icons.push((name.as_str(), bytes.as_slice()));
         } else {
             return Err(format!(
-                "unexpected file {name} in the build: only {PAGE}, one script and one \
-                 WebAssembly module are named and admitted by `cargo xtask wasm`"
+                "unexpected file {name} in the build: only {PAGE}, one script, one \
+                 WebAssembly module and one PNG icon are named and admitted by `cargo xtask wasm`"
             ));
         }
     }
     let page = page.ok_or_else(|| format!("the build has no {PAGE}"))?;
-    match (scripts.as_slice(), modules.as_slice()) {
-        ([script], [module]) => Ok(Parts {
+    match (scripts.as_slice(), modules.as_slice(), icons.as_slice()) {
+        ([script], [module], [icon]) => Ok(Parts {
             page,
             script: *script,
             module: *module,
+            icon: *icon,
         }),
         _ => Err(format!(
-            "the build must hold one script and one WebAssembly module; it holds {} and {}",
+            "the build must hold one script, one WebAssembly module and one PNG icon; it holds \
+             {}, {} and {}",
             scripts.len(),
-            modules.len()
+            modules.len(),
+            icons.len()
         )),
     }
 }
@@ -275,6 +303,20 @@ fn named<'a>(document: &'a Document, name: &str) -> Vec<&'a Element> {
         .collect()
 }
 
+/// The links whose `rel` names an icon of any kind (`icon`, `shortcut icon`, `apple-touch-icon`
+/// and the like): each is a fetch of an image the page asks for.
+fn icon_links(document: &Document) -> Vec<&Element> {
+    named(document, "link")
+        .into_iter()
+        .filter(|link| {
+            link.get("rel").is_some_and(|rel| {
+                rel.split_ascii_whitespace()
+                    .any(|word| word.to_ascii_lowercase().contains("icon"))
+            })
+        })
+        .collect()
+}
+
 /// The policy for a page whose import map, loader and style are these texts.
 fn expected_policy(hosts: &Hosts, map: &str, loader: &str, style: &str) -> String {
     policy::policy(
@@ -303,6 +345,18 @@ pub fn finish(files: &Files, hosts: &Hosts) -> Result<Files, String> {
     }
     let (old_module, module) = parts.module;
     let (old_script, script) = parts.script;
+    let (old_icon, icon) = parts.icon;
+
+    // Trunk's icon link: the one link that asks for an icon, to the icon it copied.
+    let trunk_icon = match icon_links(&document).as_slice() {
+        [link] if link.get("href") == Some(format!("/{old_icon}").as_str()) => *link,
+        _ => {
+            return Err(format!(
+                "{PAGE} does not hold Trunk's icon link as one <link rel=\"icon\"> to \
+                 /{old_icon}"
+            ));
+        }
+    };
 
     // Trunk's loader: the one inline module script, which names both files.
     let trunk_loader = match named(&document, "script").as_slice() {
@@ -347,6 +401,11 @@ pub fn finish(files: &Files, hosts: &Hosts) -> Result<Files, String> {
         stem(old_script, SCRIPT_SUFFIX),
         name_hash(script.as_bytes())
     );
+    let new_icon = format!(
+        "{}-{}{ICON_SUFFIX}",
+        stem(old_icon, ICON_SUFFIX),
+        name_hash(icon)
+    );
     let written = scripts(&new_script, script.as_bytes(), &new_module, module);
     let policy = expected_policy(hosts, &written.map, &written.loader, style);
 
@@ -361,6 +420,7 @@ pub fn finish(files: &Files, hosts: &Hosts) -> Result<Files, String> {
             ),
         ),
         (trunk_loader.start, trunk_loader.close, written.block),
+        (trunk_icon.start, trunk_icon.close, icon_link(&new_icon)),
     ];
     for link in named(&document, "link") {
         let preload = matches!(link.get("rel"), Some("preload" | "modulepreload"));
@@ -383,6 +443,7 @@ pub fn finish(files: &Files, hosts: &Hosts) -> Result<Files, String> {
     let mut finished = Files::new();
     finished.insert(new_module, module.to_vec());
     finished.insert(new_script, script.into_bytes());
+    finished.insert(new_icon, icon.to_vec());
     finished.insert(String::from(PAGE), page.into_bytes());
     let problems = verify(&finished, hosts);
     if problems.is_empty() {
@@ -449,6 +510,7 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
     let mut problems = Vec::new();
     let (module_name, module) = parts.module;
     let (script_name, script) = parts.script;
+    let (icon_name, icon) = parts.icon;
     let module_integrity = integrity(module);
     let script_integrity = integrity(script);
 
@@ -456,6 +518,7 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
     for (name, bytes, suffix) in [
         (module_name, module, MODULE_SUFFIX),
         (script_name, script, SCRIPT_SUFFIX),
+        (icon_name, icon, ICON_SUFFIX),
     ] {
         let expected = format!("{}-{}{suffix}", stem(name, suffix), name_hash(bytes));
         if name != expected {
@@ -469,6 +532,11 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
     }
     // SEC-071: nothing in either file that names another file to fetch.
     problems.extend(file_contents(script, module));
+    if !icon.starts_with(PNG_SIGNATURE) {
+        problems.push(format!(
+            "{icon_name} is not a PNG file: it does not start with the PNG signature"
+        ));
+    }
 
     // The page's bytes, then the page by this function's own reading; a page it cannot read is
     // not judged further.
@@ -610,12 +678,35 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
         ));
     }
 
+    // SEC-072 and SEC-071: the one icon link, byte for byte as `finish` writes it for the icon's
+    // name, which holds the hash of the icon's bytes; no other link asks for an icon.
+    let icons = icon_links(&document);
+    let expected_icon = icon_link(icon_name);
+    let icon_element = match icons.as_slice() {
+        [link] if page.get(link.start..link.close) == Some(expected_icon.as_str()) => {
+            Some(link.start)
+        }
+        _ => {
+            problems.push(format!(
+                "{PAGE} must link its icon once, as {expected_icon}; it has {} icon links{}",
+                icons.len(),
+                icons
+                    .iter()
+                    .map(|link| format!(", {}", page.get(link.start..link.close).unwrap_or("")))
+                    .collect::<String>()
+            ));
+            None
+        }
+    };
+
     // SEC-072: the one preload, of the script, with its integrity value, before the loader.
     let links = named(&document, "link");
     let mut preloaded = false;
     for link in &links {
         let href = link.get("href").unwrap_or("");
-        if link.get("rel") == Some("modulepreload") && href == format!("/{script_name}") {
+        if icons.iter().any(|icon| icon.start == link.start) {
+            // Judged above.
+        } else if link.get("rel") == Some("modulepreload") && href == format!("/{script_name}") {
             preloaded = true;
             let found_integrity = link.get("integrity").unwrap_or("missing");
             if found_integrity != script_integrity {
@@ -705,13 +796,22 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
             } else if URL_ATTRIBUTES.contains(&attribute.as_str()) {
                 let local = value
                     .strip_prefix('/')
-                    .is_some_and(|name| files.contains_key(name));
-                if !local {
-                    problems.push(format!(
+                    .filter(|name| files.contains_key(*name));
+                match local {
+                    None => problems.push(format!(
                         "<{} {attribute}=\"{value}\"> is not a file of this build: the page \
                          loads nothing from another origin or outside the build",
                         element.name
-                    ));
+                    )),
+                    // The icon is the page's one image, fetched only by its link.
+                    Some(name) if name == icon_name && icon_element != Some(element.start) => {
+                        problems.push(format!(
+                            "<{} {attribute}=\"{value}\"> names the icon: only the icon link \
+                             does",
+                            element.name
+                        ));
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -722,8 +822,8 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Files, OUTCOME_MARKS, PAGE, finish, import_map, integrity, loader, name_hash, page_policy,
-        sha256_base64, verify,
+        Files, OUTCOME_MARKS, PAGE, finish, icon_link, import_map, integrity, loader, name_hash,
+        page_policy, sha256_base64, verify,
     };
     use crate::web::policy::Hosts;
     use firecraft_testkit::covers;
@@ -737,12 +837,15 @@ mod tests {
     }
 
     const MODULE: &[u8] = b"\0asm\x01\0\0\0";
+    /// The PNG signature and a few bytes: enough for `verify`, which reads no further.
+    const ICON: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
 
     /// Trunk's output in the shape Trunk 0.22.2 writes it, much reduced.
     fn trunk_output() -> Files {
         let page = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
             <title>FireCraft</title>\n<!-- the style is admitted by its hash -->\n\
-            <style>\nbody { margin: 0; }\n</style>\n\n\
+            <style>\nbody { margin: 0; }\n</style>\n\
+            <link rel=\"icon\" href=\"/icon.png\" integrity=\"sha384-stale\"/>\n\
             <script type=\"module\">\nimport init from '/app.js';\n\
             const wasm = await init({ module_or_path: '/app_bg.wasm' });\n</script>\n\
             <link rel=\"modulepreload\" href=\"/app.js\" crossorigin=\"anonymous\" \
@@ -756,6 +859,7 @@ mod tests {
             (String::from(PAGE), page.as_bytes().to_vec()),
             (String::from("app.js"), script.as_bytes().to_vec()),
             (String::from("app_bg.wasm"), MODULE.to_vec()),
+            (String::from("icon.png"), ICON.to_vec()),
         ])
     }
 
@@ -852,6 +956,19 @@ mod tests {
         assert!(page.contains(
             "<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\""
         ));
+        // The icon: its bytes unchanged, named by them, linked once as `icon_link` writes it,
+        // and admitted by `img-src 'self'` alone.
+        let icon = name_ending(&finished, ".png");
+        assert_eq!(icon, format!("icon-{}.png", name_hash(ICON)));
+        assert_eq!(finished[&icon], ICON);
+        assert_eq!(
+            icon_link(&icon),
+            format!("<link rel=\"icon\" type=\"image/png\" href=\"/{icon}\">")
+        );
+        assert!(page.contains(&format!("</style>\n{}\n<script", icon_link(&icon))));
+        assert_eq!(page.matches("rel=\"icon\"").count(), 1);
+        assert!(page.contains("; img-src 'self'; connect-src "));
+        assert_eq!(finished.len(), 4);
         assert_eq!(verify(&finished, &hosts()), Vec::<String>::new());
         assert!(
             page_policy(&finished)
@@ -1086,7 +1203,7 @@ mod tests {
         extra.insert(String::from("tracker.js"), b"x".to_vec());
         assert_found(
             &verify(&extra, &hosts()),
-            "one script and one WebAssembly module",
+            "one script, one WebAssembly module and one PNG icon",
         );
         let mut unknown = finished();
         unknown.insert(String::from("notes.txt"), b"x".to_vec());
@@ -1209,6 +1326,89 @@ mod tests {
             !problems.iter().any(|p| p.contains("custom section")),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn an_icon_whose_name_does_not_hold_the_hash_of_its_bytes_is_found() {
+        covers!("SEC-072");
+        let mut changed = finished();
+        let icon = name_ending(&changed, ".png");
+        changed.get_mut(&icon).unwrap().push(0);
+        assert_found(&verify(&changed, &hosts()), "does not match its bytes");
+        // Renamed by its new bytes, the link names a file that is gone.
+        let bytes = changed.remove(&icon).unwrap();
+        let renamed = format!("icon-{}.png", name_hash(&bytes));
+        changed.insert(renamed, bytes);
+        let problems = verify(&changed, &hosts());
+        assert_found(&problems, "must link its icon once");
+        assert_found(&problems, "is not a file of this build");
+        // A file that is not a PNG is not the icon, whatever its name.
+        let mut files = finished();
+        files.remove(&icon);
+        let text = b"<svg/>".to_vec();
+        files.insert(format!("icon-{}.png", name_hash(&text)), text);
+        assert_found(&verify(&files, &hosts()), "is not a PNG file");
+        // Neither none nor two icons.
+        let mut files = finished();
+        files.remove(&icon);
+        assert_found(&verify(&files, &hosts()), "and 0");
+        let mut files = finished();
+        files.insert(format!("other-{}.png", name_hash(ICON)), ICON.to_vec());
+        assert_found(&verify(&files, &hosts()), "and 2");
+    }
+
+    #[test]
+    fn an_icon_from_another_origin_or_data_or_a_second_image_is_found() {
+        covers!("SEC-071", "SEC-072");
+        let icon = name_ending(&finished(), ".png");
+        let link = icon_link(&icon);
+        for replacement in [
+            String::from(
+                "<link rel=\"icon\" type=\"image/png\" href=\"https://evil.example/i.png\">",
+            ),
+            String::from("<link rel=\"icon\" type=\"image/png\" href=\"//evil.example/i.png\">"),
+            String::from(
+                "<link rel=\"icon\" type=\"image/png\" href=\"data:image/png;base64,AA==\">",
+            ),
+            String::from(
+                "<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,x\">",
+            ),
+            // The right file, written otherwise: compared byte for byte.
+            format!("<link rel=\"icon\" href=\"/{icon}\">"),
+            format!("<link rel=\"shortcut icon\" type=\"image/png\" href=\"/{icon}\">"),
+            format!("<link rel=\"icon\" type=\"image/png\" href=\"/{icon}\" sizes=\"any\">"),
+        ] {
+            let problems = verify_changed(|page| page.replace(&link, &replacement));
+            assert_found(&problems, "must link its icon once");
+        }
+        for added in [
+            // A second image: the icon again, or another icon link.
+            format!("<link rel=\"apple-touch-icon\" href=\"/{icon}\">"),
+            format!("<link rel=\"icon\" type=\"image/png\" href=\"/{icon}\">"),
+            String::from("<link rel=\"icon\" href=\"https://evil.example/i.png\">"),
+        ] {
+            let problems =
+                verify_changed(|page| page.replace("</head>", &format!("{added}</head>")));
+            assert_found(&problems, "it has 2 icon links");
+        }
+        let problems =
+            verify_changed(|page| page.replace("<body>", &format!("<body><img src=\"/{icon}\">")));
+        assert_found(&problems, "names the icon: only the icon link does");
+        let problems = verify_changed(|page| {
+            page.replace("<body>", "<body><img src=\"data:image/png;base64,AA==\">")
+        });
+        assert_found(&problems, "is not a file of this build");
+        let problems = verify_changed(|page| page.replace(&link, ""));
+        assert_found(&problems, "it has 0 icon links");
+        // The policy admits images from the origin only, by `'self'`.
+        for wider in [
+            "img-src 'self' data:",
+            "img-src *",
+            "img-src 'self' https://evil.example",
+        ] {
+            let problems = verify_changed(|page| page.replace("img-src 'self'", wider));
+            assert_found(&problems, "the policy in index.html differs");
+        }
     }
 
     #[test]

@@ -11,8 +11,9 @@
 //!    changes the lock file (KC-203), with the build paths remapped (SEC-089, KC-204).
 //! 3. The output is finished from its final bytes (see [`dist`]): file names, references,
 //!    integrity values (on the script's preload and in an import map, for every fetch of it),
-//!    the loader, which fetches the module with its integrity value, and the content security
-//!    policy, whose hosts come from the egress allow list in `crates/ports/src/egress.rs`. The
+//!    the loader, which fetches the module with its integrity value, the tab icon's link, and the
+//!    content security policy, whose hosts come from the egress allow list in
+//!    `crates/ports/src/egress.rs`. The
 //!    page is read with a small tokenizer ([`html`]) that refuses what a browser could read
 //!    differently, and its bytes, its style and the module's custom sections are held to what
 //!    the build writes ([`content`]).
@@ -317,9 +318,31 @@ pub fn verify() -> Result<Ran, String> {
     }
 }
 
+/// What the header samples of the web archive are made from: the page's policy and the names of
+/// the script and the icon, which the header form names by their URLs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub policy: String,
+    pub script: String,
+    pub icon: String,
+}
+
+/// The one file of `files` whose name ends with `suffix`.
+fn only(files: &dist::Files, suffix: &str, what: &str) -> Result<String, String> {
+    let found: Vec<&String> = files.keys().filter(|name| name.ends_with(suffix)).collect();
+    match found.as_slice() {
+        [name] => Ok((*name).clone()),
+        _ => Err(format!(
+            "the web build must hold one {what}; it holds {}",
+            found.len()
+        )),
+    }
+}
+
 /// SEC-070 to SEC-072 on the files of `files`, a copy of the build (the web archive's site), and
-/// the page's policy and the script's name, from which the header samples are made.
-pub fn verify_copy(files: &dist::Files) -> Result<(String, String), String> {
+/// the page's policy and the names of the script and the icon, from which the header samples are
+/// made.
+pub fn verify_copy(files: &dist::Files) -> Result<Named, String> {
     let problems = dist::verify(files, &hosts()?);
     if !problems.is_empty() {
         return Err(format!(
@@ -328,15 +351,11 @@ pub fn verify_copy(files: &dist::Files) -> Result<(String, String), String> {
         ));
     }
     module(files)?;
-    let policy = dist::page_policy(files)?;
-    let scripts: Vec<&String> = files.keys().filter(|name| name.ends_with(".js")).collect();
-    match scripts.as_slice() {
-        [script] => Ok((policy, (*script).clone())),
-        _ => Err(format!(
-            "the web build must hold one script; it holds {}",
-            scripts.len()
-        )),
-    }
+    Ok(Named {
+        policy: dist::page_policy(files)?,
+        script: only(files, ".js", "script")?,
+        icon: only(files, ".png", "icon")?,
+    })
 }
 
 /// The files of the finished build on disk, verified.
@@ -346,10 +365,14 @@ pub fn finished_files() -> Result<dist::Files, String> {
     Ok(files)
 }
 
-/// The policy a host sends as a header for a page that declares `page_policy`, whose script is
-/// served at `script_url` (REL-032): see [`policy::header_policy`].
-pub fn header_policy(page_policy: &str, script_url: &str) -> Result<String, String> {
-    policy::header_policy(page_policy, script_url)
+/// The policy a host sends as a header for a page that declares `page_policy`, whose script and
+/// icon are served at `script_url` and `icon_url` (REL-032): see [`policy::header_policy`].
+pub fn header_policy(
+    page_policy: &str,
+    script_url: &str,
+    icon_url: &str,
+) -> Result<String, String> {
+    policy::header_policy(page_policy, script_url, icon_url)
 }
 
 /// ARC-065 on the module on disk.

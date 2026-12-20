@@ -11,10 +11,11 @@
 //! ```
 //!
 //! The headers' policy is the page's own policy in header form ([`crate::web::header_policy`]):
-//! the script named by its exact URL instead of `'self'`, and `frame-ancestors 'none'`. That URL
-//! needs the origin the site is served from, which a release does not know, so the samples name
+//! the script and the tab icon named by their exact URLs instead of `'self'`, and
+//! `frame-ancestors 'none'`. Those URLs need the origin the site is served from, which a release does not know, so the samples name
 //! the placeholder origin [`PLACEHOLDER_ORIGIN`] unless `--origin` gives one. Left unchanged, the
-//! placeholder makes the browser refuse the script: the app does not start, which fails closed.
+//! placeholder makes the browser refuse the script (and the icon): the app does not start, which
+//! fails closed.
 
 use std::collections::BTreeMap;
 
@@ -71,12 +72,12 @@ pub fn archive(
     origin: &str,
 ) -> Result<Entries, String> {
     let root = names.web_root();
-    let (policy, script) = web::verify_copy(site)?;
+    let named = web::verify_copy(site)?;
     let mut entries = Entries::new();
     for (name, bytes) in site {
         entries.insert(format!("{root}/site/{name}"), bytes.clone());
     }
-    for (name, text) in samples(&policy, &script, origin)? {
+    for (name, text) in samples(&named, origin)? {
         entries.insert(format!("{root}/headers/{name}"), text.into_bytes());
     }
     for (name, bytes) in notices {
@@ -85,9 +86,9 @@ pub fn archive(
     Ok(entries)
 }
 
-/// The sample header files for a page that declares `policy` and loads `script`, served from
-/// `origin`.
-pub fn samples(policy: &str, script: &str, origin: &str) -> Result<Vec<(String, String)>, String> {
+/// The sample header files for a page that declares `named.policy` and loads `named.script` and
+/// `named.icon`, served from `origin`.
+pub fn samples(named: &web::Named, origin: &str) -> Result<Vec<(String, String)>, String> {
     let origin = origin.trim_end_matches('/');
     let valid = origin.starts_with("https://")
         && origin.len() > "https://".len()
@@ -100,7 +101,11 @@ pub fn samples(policy: &str, script: &str, origin: &str) -> Result<Vec<(String, 
             "`{origin}` is not an https origin (`https://host`, lower case, no path)"
         ));
     }
-    let header_policy = web::header_policy(policy, &format!("{origin}/{script}"))?;
+    let header_policy = web::header_policy(
+        &named.policy,
+        &format!("{origin}/{}", named.script),
+        &format!("{origin}/{}", named.icon),
+    )?;
     let mut all: Vec<(&str, String)> = vec![("Content-Security-Policy", header_policy)];
     all.extend(
         HEADERS
@@ -152,11 +157,12 @@ pub fn samples(policy: &str, script: &str, origin: &str) -> Result<Vec<(String, 
          named `_headers` at the site's root.\n\n\
          Before you use either, replace {PLACEHOLDER_ORIGIN} with the origin the site is \
          served from, written exactly as the browser shows it (https://host). The policy names \
-         the app's script by its full URL, so that no other script on the origin can run. With \
-         the placeholder left in, the browser refuses the script and the app does not start.\n\n\
+         the app's script and its tab icon by their full URLs, so that no other script or image \
+         on the origin can load. With the placeholder left in, the browser refuses the script \
+         and the app does not start.\n\n\
          The headers:\n\
-         - Content-Security-Policy: the page's policy, with the script named by its URL and \
-         frame-ancestors 'none'. It names no address for violation reports.\n\
+         - Content-Security-Policy: the page's policy, with the script and the icon named by \
+         their URLs and frame-ancestors 'none'. It names no address for violation reports.\n\
          - X-Frame-Options: DENY, for browsers that do not read frame-ancestors.\n\
          - Cross-Origin-Opener-Policy: same-origin, so that a page that opens the app cannot \
          reach it.\n\
@@ -254,22 +260,37 @@ pub fn verify(names: &Names) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{PLACEHOLDER_ORIGIN, samples};
+    use crate::web::Named;
     use firecraft_testkit::covers;
 
     const POLICY: &str = "default-src 'none'; script-src 'self' 'sha256-M' 'sha256-L' \
-                          'wasm-unsafe-eval'; connect-src 'self'; require-trusted-types-for \
-                          'script'; trusted-types 'none'";
+                          'wasm-unsafe-eval'; img-src 'self'; connect-src 'self'; \
+                          require-trusted-types-for 'script'; trusted-types 'none'";
+
+    fn named(script: &str, icon: &str) -> Named {
+        Named {
+            policy: String::from(POLICY),
+            script: String::from(script),
+            icon: String::from(icon),
+        }
+    }
 
     #[test]
     fn the_samples_send_the_header_policy_and_every_header_of_rel_032() {
         covers!("REL-010", "REL-032");
-        let files = samples(POLICY, "app-0123456789abcdef.js", PLACEHOLDER_ORIGIN).unwrap();
+        let files = samples(
+            &named("app-0123456789abcdef.js", "icon-0123456789abcdef.png"),
+            PLACEHOLDER_ORIGIN,
+        )
+        .unwrap();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["firebase.json", "_headers", "README.txt"]);
         let policy = "default-src 'none'; script-src \
                       https://firecraft.example/app-0123456789abcdef.js 'sha256-M' 'sha256-L' \
-                      'wasm-unsafe-eval'; connect-src 'self'; require-trusted-types-for \
-                      'script'; trusted-types 'none'; frame-ancestors 'none'";
+                      'wasm-unsafe-eval'; \
+                      img-src https://firecraft.example/icon-0123456789abcdef.png; \
+                      connect-src 'self'; require-trusted-types-for 'script'; \
+                      trusted-types 'none'; frame-ancestors 'none'";
         let firebase: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
         assert_eq!(firebase["hosting"]["public"], "site");
         let all = &firebase["hosting"]["headers"][0];
@@ -307,11 +328,20 @@ mod tests {
     #[test]
     fn another_origin_is_named_and_a_malformed_one_refused() {
         covers!("REL-032");
-        let files = samples(POLICY, "app-1.js", "https://demo-firecraft.web.app/").unwrap();
+        let files = samples(
+            &named("app-1.js", "icon-1.png"),
+            "https://demo-firecraft.web.app/",
+        )
+        .unwrap();
         assert!(
             files[1]
                 .1
                 .contains("script-src https://demo-firecraft.web.app/app-1.js ")
+        );
+        assert!(
+            files[1]
+                .1
+                .contains("; img-src https://demo-firecraft.web.app/icon-1.png; ")
         );
         for bad in [
             "http://x.example",
@@ -320,7 +350,10 @@ mod tests {
             "https://X.example",
             "https://x.example; script-src *",
         ] {
-            assert!(samples(POLICY, "app-1.js", bad).is_err(), "{bad}");
+            assert!(
+                samples(&named("app-1.js", "icon-1.png"), bad).is_err(),
+                "{bad}"
+            );
         }
     }
 }

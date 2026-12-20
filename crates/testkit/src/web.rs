@@ -17,7 +17,9 @@
 //! tokenizer that verified it; the server never looks for it in the page itself. The header
 //! carries no `frame-ancestors`, so that the framing test shows the app's own refusal (SEC-075).
 //! A test can also have the build served with an enforced header policy that admits the app's
-//! script by its exact URL (KC-107), a changed module, or extra files.
+//! script and its tab icon by their exact URLs (KC-107), a changed module, or extra files. A
+//! request for anything else, such as the `/favicon.ico` a browser asks for when a page links no
+//! icon, is answered 404 and recorded with the rest (see [`Server::served`]).
 //!
 //! The server reads at most [`MAX_REQUEST`] bytes of a request, answers each connection on a
 //! thread of its own up to [`MAX_CONNECTIONS`] at a time (the rest one by one on the accepting
@@ -183,8 +185,8 @@ struct Log {
 /// How the server serves the build.
 #[derive(Debug, Clone, Default)]
 pub struct Setup {
-    /// Also send an enforced policy that admits the app's script by its exact URL and has no
-    /// `'self'` in `script-src` (KC-107).
+    /// Also send an enforced policy that admits the app's script and its icon by their exact URLs
+    /// and has no `'self'` in `script-src` or `img-src` (KC-107).
     pub strict_header: bool,
     /// Serve the module with a custom section appended: still a valid module, with other bytes.
     pub tampered_module: bool,
@@ -214,13 +216,14 @@ pub struct Server {
     thread: Option<JoinHandle<()>>,
 }
 
-/// The name of the build's script: its one `.js` file.
-fn script_name(files: &BTreeMap<String, Vec<u8>>) -> Result<String, String> {
-    let scripts: Vec<&String> = files.keys().filter(|name| name.ends_with(".js")).collect();
-    match scripts.as_slice() {
-        [script] => Ok((*script).clone()),
+/// The name of the build's one file whose name ends with `suffix`: its script (`.js`) or its
+/// tab icon (`.png`).
+pub fn only_file(files: &BTreeMap<String, Vec<u8>>, suffix: &str) -> Result<String, String> {
+    let found: Vec<&String> = files.keys().filter(|name| name.ends_with(suffix)).collect();
+    match found.as_slice() {
+        [name] => Ok((*name).clone()),
         _ => Err(format!(
-            "the build must hold one script; it holds {scripts:?}"
+            "the build must hold one file named `*{suffix}`; it holds {found:?}"
         )),
     }
 }
@@ -241,31 +244,44 @@ pub fn tampered_script(script: &[u8]) -> Vec<u8> {
     changed
 }
 
-/// The page's policy with `script-src` admitting the script at `script_url` instead of the
-/// whole origin: `'self'` there is replaced by the URL. Nothing else changes.
-pub fn strict_policy(policy: &str, script_url: &str) -> Result<String, String> {
-    let mut replaced = false;
-    let directives: Vec<String> = policy
-        .split(';')
-        .map(|directive| {
-            let words: Vec<&str> = directive.split_whitespace().collect();
-            if words.first() == Some(&"script-src") && words.contains(&"'self'") {
-                replaced = true;
+/// The page's policy with `script-src` admitting the script at `script_url` and `img-src` the
+/// icon at `icon_url`, instead of the whole origin: `'self'` there is replaced by the URL, and
+/// `img-src` must be exactly `img-src 'self'`. Nothing else changes. `header_policy` of xtask
+/// makes the same change, with `frame-ancestors 'none'` added.
+pub fn strict_policy(policy: &str, script_url: &str, icon_url: &str) -> Result<String, String> {
+    let (mut script_named, mut icon_named) = (false, false);
+    let mut directives: Vec<String> = Vec::new();
+    for directive in policy.split(';') {
+        let words: Vec<&str> = directive.split_whitespace().collect();
+        if words.first() == Some(&"script-src") && words.contains(&"'self'") {
+            script_named = true;
+            directives.push(
                 words
                     .iter()
                     .map(|word| if *word == "'self'" { script_url } else { word })
                     .collect::<Vec<_>>()
-                    .join(" ")
-            } else {
-                words.join(" ")
+                    .join(" "),
+            );
+        } else if words.first() == Some(&"img-src") {
+            if words != ["img-src", "'self'"] {
+                return Err(format!(
+                    "the policy has `{}`, not `img-src 'self'`: {policy}",
+                    words.join(" ")
+                ));
             }
-        })
-        .collect();
-    if replaced {
-        Ok(directives.join("; "))
-    } else {
-        Err(format!("the policy has no `script-src 'self'`: {policy}"))
+            icon_named = true;
+            directives.push(format!("img-src {icon_url}"));
+        } else {
+            directives.push(words.join(" "));
+        }
     }
+    if !script_named {
+        return Err(format!("the policy has no `script-src 'self'`: {policy}"));
+    }
+    if !icon_named {
+        return Err(format!("the policy has no `img-src 'self'`: {policy}"));
+    }
+    Ok(directives.join("; "))
 }
 
 impl Server {
@@ -291,7 +307,8 @@ impl Server {
                 .1;
             *module = tampered(module);
         }
-        let script = script_name(&files)?;
+        let script = only_file(&files, ".js")?;
+        let icon = only_file(&files, ".png")?;
         if setup.tampered_script
             && let Some(bytes) = files.get_mut(&script)
         {
@@ -307,12 +324,15 @@ impl Server {
                 report_only,
             )];
             if strict {
-                let url = format!("http://{address}/{script}");
+                let (script_url, icon_url) = (
+                    format!("http://{address}/{script}"),
+                    format!("http://{address}/{icon}"),
+                );
                 headers.push((
                     String::from("Content-Security-Policy"),
                     format!(
                         "{}; report-uri {REPORT_PATH}",
-                        strict_policy(&policy, &url)?
+                        strict_policy(&policy, &script_url, &icon_url)?
                     ),
                 ));
             }
@@ -613,6 +633,7 @@ pub fn route(method: &str, path: &str, files: Option<&BTreeMap<String, Vec<u8>>>
                 Some("html") => "text/html; charset=utf-8",
                 Some("js") => "text/javascript",
                 Some("wasm") => "application/wasm",
+                Some("png") => "image/png",
                 _ => "application/octet-stream",
             };
             Route::File {
@@ -1531,6 +1552,7 @@ mod tests {
             (String::from("index.html"), Vec::new()),
             (String::from("app-1.js"), Vec::new()),
             (String::from("app-1_bg.wasm"), Vec::new()),
+            (String::from("icon-1.png"), Vec::new()),
             (String::from("__/other.js"), Vec::new()),
         ]);
         let get = |path| route("GET", path, Some(&files));
@@ -1553,6 +1575,13 @@ mod tests {
             Route::File {
                 name: String::from("app-1.js"),
                 content_type: "text/javascript"
+            }
+        );
+        assert_eq!(
+            get("/icon-1.png"),
+            Route::File {
+                name: String::from("icon-1.png"),
+                content_type: "image/png"
             }
         );
         assert!(matches!(get("/__/other.js"), Route::File { .. }));
@@ -1685,16 +1714,25 @@ mod tests {
     }
 
     #[test]
-    fn admits_the_script_by_its_url_in_the_strict_policy() {
+    fn admits_the_script_and_the_icon_by_url_in_the_strict_policy() {
         covers!("SEC-070");
         let policy = "default-src 'none'; script-src 'self' 'sha256-L' 'wasm-unsafe-eval'; \
-                      style-src 'sha256-S'; connect-src 'self' http://localhost:*";
-        assert_eq!(
-            strict_policy(policy, "http://127.0.0.1:5/app-1.js").unwrap(),
-            "default-src 'none'; script-src http://127.0.0.1:5/app-1.js 'sha256-L' \
-             'wasm-unsafe-eval'; style-src 'sha256-S'; connect-src 'self' http://localhost:*"
+                      style-src 'sha256-S'; img-src 'self'; connect-src 'self' http://localhost:*";
+        let (script, icon) = (
+            "http://127.0.0.1:5/app-1.js",
+            "http://127.0.0.1:5/icon-1.png",
         );
-        assert!(strict_policy("default-src 'none'", "http://x/a.js").is_err());
+        assert_eq!(
+            strict_policy(policy, script, icon).unwrap(),
+            "default-src 'none'; script-src http://127.0.0.1:5/app-1.js 'sha256-L' \
+             'wasm-unsafe-eval'; style-src 'sha256-S'; img-src http://127.0.0.1:5/icon-1.png; \
+             connect-src 'self' http://localhost:*"
+        );
+        assert!(strict_policy("default-src 'none'", script, icon).is_err());
+        let no_image = policy.replace(" img-src 'self';", "");
+        assert!(strict_policy(&no_image, script, icon).is_err());
+        let wider = policy.replace("img-src 'self'", "img-src 'self' data:");
+        assert!(strict_policy(&wider, script, icon).is_err());
     }
 
     #[test]

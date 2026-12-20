@@ -11,8 +11,8 @@
 
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
-    Browser, FAILED, Graphics, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED, STATUS_ID,
-    Server, Setup, UNAVAILABLE_ID, environment, integrity, sha256_hex, texts,
+    Browser, FAILED, Graphics, Kind, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED,
+    STATUS_ID, Server, Setup, UNAVAILABLE_ID, environment, integrity, sha256_hex, texts,
 };
 use serde_json::Value;
 
@@ -21,6 +21,8 @@ struct Session {
     server: Server,
     browser: Browser,
     marks: Vec<String>,
+    /// The browser the driver drives.
+    kind: Kind,
 }
 
 impl Session {
@@ -59,6 +61,7 @@ fn open_in(setup: &Setup, graphics: Graphics) -> Result<Session, String> {
         server,
         browser,
         marks,
+        kind: environment.kind,
     })
 }
 
@@ -77,6 +80,27 @@ fn messages(browser: &Browser) -> Result<Value, String> {
          unavailable: [unavailable.hidden, unavailable.textContent], \
          canvases: document.querySelectorAll('canvas').length }};"
     ))
+}
+
+/// The page's icon links, as `[rel, type, href as written, href resolved]` each, and the
+/// SHA-256 (hexadecimal) of the first one's bytes, fetched by the page from its own origin.
+/// The fetch goes through `connect-src 'self'`; a browser that shows the icon has already
+/// fetched it through `img-src`.
+fn icon_from_page(browser: &Browser) -> Result<Value, String> {
+    browser.execute_async(
+        "const done = arguments[arguments.length - 1];\
+         setTimeout(() => done('no answer'), 10000);\
+         const links = Array.from(document.querySelectorAll('link'))\
+           .filter(link => /icon/i.test(link.rel))\
+           .map(link => [link.rel, link.type, link.getAttribute('href'), link.href]);\
+         if (links.length === 0) { done({ links, hash: null }); }\
+         else { fetch(links[0][3], { cache: 'no-store' })\
+           .then(response => response.arrayBuffer())\
+           .then(bytes => crypto.subtle.digest('SHA-256', bytes))\
+           .then(digest => done({ links, hash: Array.from(new Uint8Array(digest))\
+             .map(byte => byte.toString(16).padStart(2, '0')).join('') }),\
+             error => done({ links, hash: String(error) })); }",
+    )
 }
 
 /// The URLs of every resource the page loaded, from the page's own record of them, and the page.
@@ -256,8 +280,95 @@ fn the_app_starts_under_a_policy_that_admits_its_script_by_exact_url() {
 
 #[test]
 #[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn the_tab_icon_is_a_file_of_the_build() {
+    // The page links one icon, a PNG of the build named by the hash of its bytes; the host's
+    // header form of the policy admits it by its exact URL, and no image is refused.
+    covers!(W: "SEC-070", "SEC-071", "SEC-072");
+    let setup = Setup {
+        strict_header: true,
+        ..Setup::default()
+    };
+    let mut session = open_with(&setup).unwrap_or_else(|problem| panic!("{problem}"));
+    session
+        .check_started()
+        .unwrap_or_else(|problem| panic!("{problem}"));
+    let found = icon_from_page(&session.browser)
+        .unwrap_or_else(|problem| panic!("the page did not fetch its icon: {problem}"));
+    let links = found["links"].as_array().cloned().unwrap_or_default();
+    let [link] = links.as_slice() else {
+        panic!("the page must link one icon: {found}");
+    };
+    assert_eq!(link[0], "icon", "{found}");
+    assert_eq!(link[1], "image/png", "{found}");
+    let href = link[2].as_str().unwrap_or_default();
+    let origin = session.server.origin();
+    assert_eq!(
+        link[3].as_str(),
+        Some(format!("{origin}{href}").as_str()),
+        "the icon is not on the page's origin: {found}"
+    );
+    let environment = environment().unwrap_or_else(|problem| panic!("{problem}"));
+    let name = href.strip_prefix('/').unwrap_or_default();
+    let bytes = std::fs::read(environment.dist.join(name))
+        .unwrap_or_else(|problem| panic!("the icon {href} is not a file of the build: {problem}"));
+    let hash = sha256_hex(&bytes);
+    assert!(
+        name.ends_with(&format!("-{}.png", hash.get(..16).unwrap_or_default())),
+        "{name} does not carry the hash of its bytes ({hash})"
+    );
+    assert_eq!(
+        found["hash"].as_str(),
+        Some(hash.as_str()),
+        "the page did not get the build's icon"
+    );
+    let served: Vec<_> = session
+        .server
+        .served()
+        .into_iter()
+        .filter(|served| served.path == href)
+        .collect();
+    assert!(
+        !served.is_empty()
+            && served
+                .iter()
+                .all(|served| served.status == 200 && served.body == bytes),
+        "the server did not serve {href} with the build's bytes"
+    );
+    let image_reports: Vec<String> = session
+        .server
+        .reports()
+        .into_iter()
+        .filter(|report| report.contains("img-src") || report.contains("image"))
+        .collect();
+    assert_eq!(
+        image_reports,
+        Vec::<String>::new(),
+        "the browser reported an image refused by the policy"
+    );
+    // Firefox guesses `/favicon.ico` only for a page that has linked no tab icon
+    // (`LinkHandlerChild.sys.mjs`, `addRootIcon`); with the link it must not ask. Chromium was
+    // not seen to ask headless, and its rule was not confirmed in its source, so it is not held
+    // to this here.
+    if session.kind == Kind::Firefox {
+        let guessed: Vec<String> = session
+            .server
+            .served()
+            .into_iter()
+            .filter(|served| served.path.starts_with("/favicon.ico"))
+            .map(|served| format!("{} {}", served.path, served.status))
+            .collect();
+        assert_eq!(
+            guessed,
+            Vec::<String>::new(),
+            "Firefox asked for /favicon.ico although the page links its icon"
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs the finished web build and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn every_request_goes_to_the_pages_own_origin() {
-    covers!(W: "SEC-071");
+    covers!(W: "SEC-071", "PRD-004");
     let mut session = open().unwrap_or_else(|problem| panic!("{problem}"));
     session
         .check_started()
@@ -319,7 +430,28 @@ fn the_served_files_match_their_names_and_integrity_values() {
     let loader = page[1].as_str().unwrap_or_default();
     let map: Value = serde_json::from_str(page[2].as_str().unwrap_or_default())
         .unwrap_or_else(|problem| panic!("the import map is not JSON: {problem}: {page}"));
+    // A browser may not fetch the icon by itself (headless Chrome does not): the page fetches it,
+    // so that the server has served it at least once.
+    icon_from_page(&session.browser)
+        .unwrap_or_else(|problem| panic!("the page did not fetch its icon: {problem}"));
     let served = session.server.served();
+    // The icon: its name carries the first 16 hexadecimal digits of the SHA-256 of its bytes,
+    // however often it was fetched.
+    let icons: Vec<_> = served
+        .iter()
+        .filter(|served| served.status == 200 && served.path.ends_with(".png"))
+        .collect();
+    assert!(!icons.is_empty(), "the icon was not served");
+    for served in icons {
+        let hash = sha256_hex(&served.body);
+        assert!(
+            served
+                .path
+                .ends_with(&format!("-{}.png", hash.get(..16).unwrap_or_default())),
+            "{} does not carry the hash of its bytes ({hash})",
+            served.path
+        );
+    }
     let files: Vec<_> = served
         .iter()
         .filter(|served| {

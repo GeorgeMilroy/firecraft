@@ -142,8 +142,11 @@ fn host(token: &TokenTree, constant: &str) -> Result<String, String> {
 /// The policy for a page whose inline scripts (the import map and the loader) and inline style
 /// have these SHA-256 hashes (in base64).
 ///
-/// Everything not named falls back to `default-src 'none'`: no images, fonts, frames, plugins or
-/// media. Two kinds of directive do not reach `default-src` and are therefore named: `worker-src`
+/// Everything not named falls back to `default-src 'none'`: no fonts, frames, plugins or media.
+/// `img-src 'self'` admits the page's tab icon, a file of the build: a favicon is fetched as an
+/// image and is governed by `img-src`, and without the directive a browser that shows the icon
+/// reports a violation for it. No other image source is admitted (no `data:`, no other origin).
+/// Two kinds of directive do not reach `default-src` and are therefore named: `worker-src`
 /// falls back to `script-src` (through `child-src`), whose `'self'` would admit any script on the
 /// origin as a worker, so it is `'none'`; `base-uri` and `form-action` have no fallback at all. A
 /// policy in a `meta` element cannot carry `frame-ancestors` or `report-uri` (KC-094), so neither
@@ -157,9 +160,10 @@ fn host(token: &TokenTree, constant: &str) -> Result<String, String> {
 /// ignore both directives.
 ///
 /// A policy in the page cannot name its own origin, so `script-src` admits the generated script
-/// through `'self'`, which also admits any other script the host serves on that origin (KC-099).
-/// The stricter form, the script by its exact URL and no `'self'` (KC-107), belongs to the policy
-/// the host sends as a header; the web smoke tests serve the build with it.
+/// through `'self'`, which also admits any other script the host serves on that origin (KC-099),
+/// and `img-src` admits the icon the same way. The stricter form, the script and the icon each by
+/// its exact URL and no `'self'` in either directive (KC-107), belongs to the policy the host
+/// sends as a header; the web smoke tests serve the build with it.
 pub fn policy(hosts: &Hosts, scripts_sha256: &[&str], style_sha256: &str) -> String {
     let mut connect = vec![String::from("'self'")];
     connect.extend(hosts.fixed.iter().map(|host| format!("https://{host}")));
@@ -194,6 +198,8 @@ pub fn policy(hosts: &Hosts, scripts_sha256: &[&str], style_sha256: &str) -> Str
                 .collect::<Vec<_>>()
                 .join(" ")
         ),
+        // The tab icon, the build's one image; the header form names it by its URL.
+        String::from("img-src 'self'"),
         // `'self'` admits the module, which the loader fetches.
         format!("connect-src {}", connect.join(" ")),
         // No workers: not even a script of this origin.
@@ -207,23 +213,31 @@ pub fn policy(hosts: &Hosts, scripts_sha256: &[&str], style_sha256: &str) -> Str
 }
 
 /// The policy a host sends as a response header for a page that declares `page_policy`
-/// (REL-032, KC-107): the same policy, with the script admitted by its exact URL instead of
-/// `'self'` (which would admit any script the host serves on the origin, KC-099), and with
-/// `frame-ancestors 'none'`, which only a header can carry (KC-094). Nothing else changes, Trusted
-/// Types included (a page policy without them is refused); no address for violation reports is
-/// added. The web smoke tests serve the build with the same
-/// script-src change (`strict_policy` of the test kit), and the test below holds the two to the
-/// same example.
-pub fn header_policy(page_policy: &str, script_url: &str) -> Result<String, String> {
-    let url_is_plain = script_url.starts_with("https://")
-        && !script_url.contains([' ', ';', ',', '\'', '"'])
-        && script_url.ends_with(".js");
-    if !url_is_plain {
-        return Err(format!(
-            "`{script_url}` is not an https URL of a script that a policy can name"
-        ));
+/// (REL-032, KC-107): the same policy, with the script and the icon each admitted by its exact
+/// URL instead of `'self'` (which would admit any script or image the host serves on the origin,
+/// KC-099), and with `frame-ancestors 'none'`, which only a header can carry (KC-094). Nothing
+/// else changes, Trusted Types included (a page policy without them is refused); no address for
+/// violation reports is added. The web smoke tests serve the build with the same changes
+/// (`strict_policy` of the test kit), and the test below holds the two to the same example.
+pub fn header_policy(
+    page_policy: &str,
+    script_url: &str,
+    icon_url: &str,
+) -> Result<String, String> {
+    for (url, kind, suffix) in [
+        (script_url, "a script", ".js"),
+        (icon_url, "an icon", ".png"),
+    ] {
+        let url_is_plain = url.starts_with("https://")
+            && !url.contains([' ', ';', ',', '\'', '"'])
+            && url.ends_with(suffix);
+        if !url_is_plain {
+            return Err(format!(
+                "`{url}` is not an https URL of {kind} that a policy can name"
+            ));
+        }
     }
-    let mut replaced = false;
+    let (mut script_named, mut icon_named) = (false, false);
     let mut directives: Vec<String> = Vec::new();
     for directive in page_policy.split(';') {
         let words: Vec<&str> = directive.split_whitespace().collect();
@@ -234,7 +248,7 @@ pub fn header_policy(page_policy: &str, script_url: &str) -> Result<String, Stri
             return Err(format!("the page's policy already has `{name}`"));
         }
         if name == "script-src" && words.contains(&"'self'") {
-            replaced = true;
+            script_named = true;
             directives.push(
                 words
                     .iter()
@@ -242,12 +256,25 @@ pub fn header_policy(page_policy: &str, script_url: &str) -> Result<String, Stri
                     .collect::<Vec<_>>()
                     .join(" "),
             );
+        } else if name == "img-src" {
+            // The icon is the build's one image: `img-src` admits it and nothing else.
+            if words != ["img-src", "'self'"] {
+                return Err(format!(
+                    "the page's policy has `{}`, not `img-src 'self'`",
+                    words.join(" ")
+                ));
+            }
+            icon_named = true;
+            directives.push(format!("img-src {icon_url}"));
         } else {
             directives.push(words.join(" "));
         }
     }
-    if !replaced {
+    if !script_named {
         return Err(String::from("the page's policy has no `script-src 'self'`"));
+    }
+    if !icon_named {
+        return Err(String::from("the page's policy has no `img-src 'self'`"));
     }
     // The header must not be weaker than the page: Trusted Types stay on.
     for required in ["require-trusted-types-for 'script'", "trusted-types 'none'"] {
@@ -321,6 +348,7 @@ mod tests {
              style-src 'sha256-STYLE'; \
              style-src-attr 'unsafe-hashes' 'sha256-aMIHsXDhZE43g0AJTpwSiJBhfRGaZ8D6AZ/PGHInLIY=' \
              'sha256-biLFinpqYMtWHmXfkA1BPeCY0/fNt46SAZ+BBk5YUog='; \
+             img-src 'self'; \
              connect-src 'self' https://oauth2.googleapis.com https://firestore.googleapis.com \
              https://*.firebaseio.com http://127.0.0.1:* http://localhost:*; \
              worker-src 'none'; base-uri 'none'; form-action 'none'; \
@@ -329,27 +357,46 @@ mod tests {
     }
 
     #[test]
-    fn the_header_form_names_the_script_by_url_and_refuses_framing() {
+    fn the_header_form_names_the_script_and_the_icon_by_url_and_refuses_framing() {
         covers!("SEC-070", "REL-032");
-        // The example of the test kit's `admits_the_script_by_its_url_in_the_strict_policy`,
-        // with an https URL, gives the same directives, and `frame-ancestors 'none'` after them.
+        // The example of the test kit's `admits_the_script_and_the_icon_by_url_in_the_strict_policy`,
+        // with https URLs, gives the same directives, and `frame-ancestors 'none'` after them.
         let page = "default-src 'none'; script-src 'self' 'sha256-M' 'sha256-L' \
-                    'wasm-unsafe-eval'; style-src 'sha256-S'; connect-src 'self' \
+                    'wasm-unsafe-eval'; style-src 'sha256-S'; img-src 'self'; connect-src 'self' \
                     http://localhost:*; require-trusted-types-for 'script'; trusted-types 'none'";
+        let (script, icon) = (
+            "https://firecraft.example/app-1.js",
+            "https://firecraft.example/icon-1.png",
+        );
         assert_eq!(
-            header_policy(page, "https://firecraft.example/app-1.js").unwrap(),
+            header_policy(page, script, icon).unwrap(),
             "default-src 'none'; script-src https://firecraft.example/app-1.js 'sha256-M' \
-             'sha256-L' 'wasm-unsafe-eval'; style-src 'sha256-S'; connect-src 'self' \
+             'sha256-L' 'wasm-unsafe-eval'; style-src 'sha256-S'; \
+             img-src https://firecraft.example/icon-1.png; connect-src 'self' \
              http://localhost:*; require-trusted-types-for 'script'; trusted-types 'none'; \
              frame-ancestors 'none'"
         );
         // A page policy without Trusted Types is refused rather than copied weaker.
         let untyped = page.replace("; trusted-types 'none'", "");
-        assert!(header_policy(&untyped, "https://x.example/a.js").is_err());
-        assert!(header_policy("default-src 'none'", "https://x.example/a.js").is_err());
-        assert!(header_policy(page, "http://x.example/a.js").is_err());
-        assert!(header_policy(page, "https://x.example/a.js; script-src *").is_err());
+        assert!(header_policy(&untyped, script, icon).is_err());
+        assert!(header_policy("default-src 'none'", script, icon).is_err());
+        assert!(header_policy(page, "http://x.example/a.js", icon).is_err());
+        assert!(header_policy(page, "https://x.example/a.js; script-src *", icon).is_err());
         let framed = format!("{page}; frame-ancestors *");
-        assert!(header_policy(&framed, "https://x.example/a.js").is_err());
+        assert!(header_policy(&framed, script, icon).is_err());
+        // The icon: an https URL of a PNG, in place of exactly `img-src 'self'`.
+        for bad_icon in [
+            "http://x.example/i.png",
+            "https://x.example/i.png data:",
+            "https://x.example/i.png; img-src *",
+            "https://x.example/i.svg",
+            "data:image/png;base64,AA==",
+        ] {
+            assert!(header_policy(page, script, bad_icon).is_err(), "{bad_icon}");
+        }
+        let no_image = page.replace(" img-src 'self';", "");
+        assert!(header_policy(&no_image, script, icon).is_err());
+        let wider = page.replace("img-src 'self'", "img-src 'self' data:");
+        assert!(header_policy(&wider, script, icon).is_err());
     }
 }

@@ -13,6 +13,9 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; }
 .fc-assistive { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .fc-message { margin: 2rem; max-width: 40rem; font: 1rem/1.5 system-ui, sans-serif; }
 </style>
+<!-- The tab icon: the generated app icon at 32 pixels, copied as it is. `cargo xtask wasm` names
+     it by the hash of its bytes and writes this link again; the policy admits it by `img-src`. -->
+<link data-trunk rel="icon" type="image/png" href="../firecraft/assets/icon/firecraft-32.png" data-no-minify>
 <link data-trunk rel="rust" data-bin="firecraft-web" data-cargo-profile="release-web" data-wasm-opt="z" data-type="main" data-wasm-no-import>
 </head>
 <body>

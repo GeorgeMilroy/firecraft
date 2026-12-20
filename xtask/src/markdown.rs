@@ -172,6 +172,25 @@ pub fn is_separator(cells: &[String]) -> bool {
         })
 }
 
+/// The first line of every run of table rows that is not a table. GitHub draws a table only
+/// where a separator line stands under a header row, and ends it at the first line that is not
+/// a row. Rows written after a paragraph that was put between two rows are therefore shown as
+/// running text, which is easy to write and hard to see in the source; a requirement in such a
+/// row would still be read by these tools, and by nobody who reads the rendered page.
+pub fn rows_outside_a_table(lines: &[Line<'_>]) -> Vec<usize> {
+    let is_row = |line: &Line<'_>| !line.fenced && table_cells(line.text).is_some();
+    lines
+        .chunk_by(|a, b| is_row(a) == is_row(b))
+        .filter(|run| run.first().is_some_and(is_row))
+        .filter(|run| {
+            !run.get(1)
+                .and_then(|line| table_cells(line.text))
+                .is_some_and(|cells| is_separator(&cells))
+        })
+        .filter_map(|run| run.first().map(|line| line.number))
+        .collect()
+}
+
 /// Removes `**` and `*` emphasis around a whole cell, so that `**FS-001**` reads as `FS-001`.
 pub fn unemphasize(cell: &str) -> &str {
     let mut cell = cell.trim();
@@ -415,7 +434,10 @@ fn id_end(bytes: &[u8], start: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{anchors, cited_ids, is_separator, lines, link_targets, slug, table_cells};
+    use super::{
+        anchors, cited_ids, is_separator, lines, link_targets, rows_outside_a_table, slug,
+        table_cells,
+    };
     use firecraft_testkit::covers;
 
     #[test]
@@ -447,6 +469,26 @@ mod tests {
     }
 
     #[test]
+    fn finds_rows_that_a_line_of_text_cut_off_from_their_table() {
+        covers!("QA-036");
+        let whole = "| ID | Text |\n| --- | --- |\n| A-1 | a |\n| A-2 | b |\n\nA note.\n";
+        assert_eq!(rows_outside_a_table(&lines(whole)), Vec::<usize>::new());
+        // A paragraph between two rows ends the table: the rows after it are text.
+        let cut = "| ID | Text |\n| --- | --- |\n| A-1 | a |\n\nA note\nof two lines.\n| A-2 | b |\n| A-3 | c |\n";
+        assert_eq!(rows_outside_a_table(&lines(cut)), [7]);
+        // A row alone, a header without its separator, and a separator without a header.
+        assert_eq!(rows_outside_a_table(&lines("text\n\n| A-1 | a |\n")), [3]);
+        assert_eq!(
+            rows_outside_a_table(&lines("| ID | Text |\n| A-1 | a |\n")),
+            [1]
+        );
+        assert_eq!(rows_outside_a_table(&lines("| --- | --- |\n")), [1]);
+        // A row inside a code fence is an example, not a row.
+        let fenced = "```text\n| A-1 | a |\n```\n";
+        assert_eq!(rows_outside_a_table(&lines(fenced)), Vec::<usize>::new());
+    }
+
+    #[test]
     fn computes_github_anchors() {
         covers!("QA-036");
         assert_eq!(
@@ -473,8 +515,8 @@ mod tests {
     fn finds_link_targets_outside_code_spans() {
         covers!("QA-036");
         assert_eq!(
-            link_targets("See [a](x.md#y), `[b](no.md)` and [c d](https://e.org) [f] (g)."),
-            ["x.md#y", "https://e.org"]
+            link_targets("See [a](x.md#y), `[b](no.md)` and [c d](https://example.org) [f] (g)."),
+            ["x.md#y", "https://example.org"]
         );
         assert_eq!(link_targets("[a](has space.md)"), Vec::<&str>::new());
     }

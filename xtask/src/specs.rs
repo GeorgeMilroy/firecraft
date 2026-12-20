@@ -118,6 +118,15 @@ pub fn check(input: &Input) -> Report {
             ));
         }
         let lines = markdown::lines(text);
+        for number in markdown::rows_outside_a_table(&lines) {
+            problems.push(Problem::new(
+                path,
+                number,
+                "this line is written as a table row, but it is not in a table, so it is shown \
+                 as text: a table needs a header row with a separator line under it, and ends \
+                 at the first line that is not a row",
+            ));
+        }
         let mut labels: BTreeSet<String> = BTreeSet::new();
         for line in lines.iter().filter(|line| !line.fenced) {
             let mut targets = markdown::link_targets(line.text);
@@ -292,12 +301,13 @@ mod tests {
             ("docs/specs/007-firestore.md", SPEC),
             (
                 "docs/research/knowledge-register.md",
-                "| KC-001 | A fact | Verified | x |\n",
+                "| ID | Fact | Status | Source |\n| --- | --- | --- | --- |\n\
+                 | KC-001 | A fact | Verified | x |\n",
             ),
             (
                 "docs/decisions/0001-egui.md",
                 "# ADR-0001\n\nSee [browsing](../specs/007-firestore.md#2-browsing), \
-                 [the index](../specs/README.md), [this](#adr-0001), [web](https://e.org/x) \
+                 [the index](../specs/README.md), [this](#adr-0001), [web](https://example.org/x) \
                  and [the source](../../src/lib.rs).\n",
             ),
             ("src/lib.rs", ""),
@@ -305,6 +315,21 @@ mod tests {
         assert_eq!(report.problems, []);
         assert_eq!(report.requirements, 1);
         assert_eq!(report.links, 5);
+    }
+
+    #[test]
+    fn reports_a_row_that_stands_outside_its_table() {
+        covers!("QA-036");
+        let found: Vec<String> = problems(&[(
+            "docs/research/notes.md",
+            "| A | B |\n| --- | --- |\n| 1 | 2 |\nA note between the rows.\n| 3 | 4 |\n",
+        )]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].starts_with("docs/research/notes.md:5: "),
+            "{found:?}"
+        );
+        assert!(found[0].contains("not in a table"), "{found:?}");
     }
 
     #[test]

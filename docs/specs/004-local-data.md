@@ -41,16 +41,16 @@ sees, moves and erases it. The cryptographic design is justified in
 | Schema analyses | Field paths, types and counts found by a schema analysis, and schemas the user attached to a collection pattern (FS-291, FS-293) | Field names only; never values | Until deleted | No |
 | Index review marks | Which index review findings the user marked as reviewed, per database (FS-241) | Identifiers only | Until deleted | No |
 | Rules history | The last 50 Realtime Database rules texts read or published, per instance (RT-238) | **Yes** | Until deleted, or 50 per instance | No |
-
-The families added for stages M7 and later (rules history, schema analyses, index review marks,
-assistant conversations and the assistant request log among them) each pass the deep security
-review of LOC-001 when their stage is refined (REL-006), before anything is stored.
 | Usage history | Daily counts of reads, writes, deletes and bytes per connection, database, service, collection or path, and source (PRD-051, PRD-052) | Identifiers only | 30 days | No |
 | Script drafts | The content of open script editor tabs, per connection and database (SCR-063) | Possibly | Until the tab is closed | No |
 | Script library | Named scripts with description and kind (SCR-064) | Possibly | Until deleted | Yes |
 | Saved job definitions | Named job parameters and transforms, connections named by name and project ID (SCR-080) | Possibly | Until deleted | Yes, without credentials |
 | Masking rules | Detectors, field paths and excluded collections per connection (JOB-254) | Identifiers only | Until deleted | Yes |
 | Logs | Redacted diagnostic log ([ARC-080](002-architecture.md)) | No | 5 files of 2 MiB | No |
+
+The families added for stages M7 and later (rules history, schema analyses, index review marks,
+assistant conversations and the assistant request log among them) each pass the deep security
+review of LOC-001 when their stage is refined (REL-006), before anything is stored.
 
 **Never stored:** query results, documents, user records, file contents, access tokens, or anything
 the user did not change. These live in memory while a view is open and are gone when it closes

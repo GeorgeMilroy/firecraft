@@ -66,10 +66,10 @@ pub const PARAMS_DUPLICATE_KEY: ErrorCode = error_code!("command.params.duplicat
 /// # Errors
 ///
 /// `InvalidInput` with code `command.params.malformed` and the facts `line` and `column` of the
-/// first problem; or with code `command.params.duplicate_key`, the `line` and `column` where the
-/// repeated key ends, and one `path` fact per step to the object that holds it, outermost first:
-/// an array index as a number, an object key as `*`, because the key is the caller's text and
-/// this parser does not know the command's schema.
+/// first problem, both counted from 1; or with code `command.params.duplicate_key`, the `line`
+/// and `column` where the repeated key ends, and one `path` fact per step to the object that
+/// holds it, outermost first: an array index as a number, an object key as `*`, because the key
+/// is the caller's text and this parser does not know the command's schema.
 pub fn parse_json(text: &str) -> Result<Value, Error> {
     let tracker = RefCell::new(Tracker::default());
     let mut deserializer = serde_json::Deserializer::from_str(text);
@@ -82,7 +82,9 @@ pub fn parse_json(text: &str) -> Result<Value, Error> {
         };
         let mut refusal = Error::new(Category::InvalidInput, code)
             .with_fact(text!("line"), error.line())
-            .with_fact(text!("column"), error.column());
+            // serde_json gives column 0 for a problem at the very start of a line (a file cut
+            // off after a line break); columns count from 1 here as everywhere else.
+            .with_fact(text!("column"), error.column().max(1));
         for step in path {
             refusal = refusal.with_fact(text!("path"), step);
         }
@@ -896,6 +898,17 @@ mod tests {
         assert!(error.fact("column").is_some());
         assert!(!error.to_string().contains("ya29"));
         assert_eq!(parse_json(" {} ").unwrap(), json!({}));
+    }
+
+    #[test]
+    fn text_cut_off_after_a_line_break_is_refused_at_a_column_counted_from_1() {
+        covers!("ARC-035");
+        for text in ["{\n", "[1,\n", "{\"a\": 1,\r\n"] {
+            let error = parse_json(text).unwrap_err();
+            assert_eq!(error.code(), PARAMS_MALFORMED);
+            assert_eq!(error.fact("line"), Some(FactValue::Unsigned(2)));
+            assert_eq!(error.fact("column"), Some(FactValue::Unsigned(1)));
+        }
     }
 
     #[derive(Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]

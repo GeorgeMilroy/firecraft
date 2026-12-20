@@ -216,6 +216,11 @@ All notable changes to FireCraft are recorded here. The format follows
 
 - Redirects never carry a request body or an unlisted header to another origin, and never cross
   between a Google host and the local machine.
+### Fixed
+
+- A parameter file or a settings file that is cut off just after a line break is refused with a
+  column counted from 1, as every other position in a refusal is; it used to say column 0.
+
 - Independent security reviews of the network code and of the workflows, with their findings
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
 - The layering check follows the desktop networking libraries through other crates and refuses

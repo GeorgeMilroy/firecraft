@@ -502,6 +502,31 @@ mod tests {
         );
     }
 
+    /// A step with a colon inside a registry crate or the standard library is no folder of the
+    /// crate: on Windows `D:` starts a path of its own, so what follows a registry's layout can
+    /// be a second, absolute path of the machine. Such a path keeps its file name alone.
+    #[test]
+    fn a_crate_path_with_a_step_that_has_a_colon_keeps_its_file_name_alone() {
+        covers!("SEC-043");
+        assert_eq!(
+            shorten(r"C:\Users\b\.cargo\registry\src\i\serde-1.0.230\D:\Users\alice\de.rs"),
+            "de.rs"
+        );
+        assert_eq!(
+            shorten("/home/b/.cargo/registry/src/i/serde-1.0.230/src/x:y/de.rs"),
+            "de.rs"
+        );
+        assert_eq!(
+            shorten("/rustc/17067e9ac6d7e98f18d4a1a4c1a0b1e2d9f1c3a4/library/std/D:/x.rs"),
+            "x.rs"
+        );
+        // Without the colon, the same paths keep the crate and the path inside it.
+        assert_eq!(
+            shorten("/home/b/.cargo/registry/src/i/serde-1.0.230/src/xy/de.rs"),
+            "serde-1.0.230/src/xy/de.rs"
+        );
+    }
+
     /// Builds hostile paths from the folders of an imagined build machine, named `SECRET…`,
     /// mixed with names that look like parts of a crate, on both path styles, and checks that no
     /// such folder survives.

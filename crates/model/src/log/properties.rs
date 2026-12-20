@@ -88,7 +88,8 @@ fn crate_folder() -> impl Strategy<Value = (String, bool)> {
     })
 }
 
-/// The steps inside a crate: never a folder of the machine.
+/// The steps inside a crate: never a folder of the machine. A step with a colon (`D:`, `x:y`)
+/// is drawn as well: no crate's own folder has one, so a path with one is not kept.
 fn inside() -> impl Strategy<Value = Vec<String>> {
     prop::collection::vec(
         prop_oneof![
@@ -99,6 +100,7 @@ fn inside() -> impl Strategy<Value = Vec<String>> {
             1 => Just(String::from("src")),
             1 => Just(String::from("registry")),
             1 => Just(String::from("library")),
+            1 => "[a-zA-Z]{0,2}:[a-z0-9]{0,2}",
         ],
         0..5,
     )
@@ -155,7 +157,9 @@ fn recorded_path() -> impl Strategy<Value = (String, Option<String>)> {
                 path.push_str(separator);
             }
             path.push_str(&file);
-            let plain = inside.iter().all(|step| step != "." && step != "..");
+            let plain = inside
+                .iter()
+                .all(|step| step != "." && step != ".." && !step.contains(':'));
             let kept = krate.filter(|_| plain).map(|krate| {
                 std::iter::once(krate.as_str())
                     .chain(
@@ -200,7 +204,9 @@ fn library_path() -> impl Strategy<Value = (String, Option<String>)> {
                 path.push('/');
             }
             path.push_str(&file);
-            let plain = inside.iter().all(|step| step != "." && step != "..");
+            let plain = inside
+                .iter()
+                .all(|step| step != "." && step != ".." && !step.contains(':'));
             let kept = (commit_ok && krate_ok && plain).then(|| {
                 std::iter::once(krate.as_str())
                     .chain(
@@ -295,7 +301,7 @@ proptest! {
 
 /// The standard library paths reach both sides of every rule that decides whether a path is
 /// kept: commits of exactly seven and of six digits, each with a path that is kept otherwise,
-/// and paths kept and not kept.
+/// a step with a colon in a path that is kept otherwise, and paths kept and not kept.
 #[test]
 fn the_generated_library_paths_reach_both_sides_of_every_rule() {
     covers!("ARC-004");
@@ -306,6 +312,7 @@ fn the_generated_library_paths_reach_both_sides_of_every_rule() {
         let rest_kept = path.split('/').nth(4).is_some_and(|krate| {
             !krate.is_empty() && krate.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
         }) && !path.split('/').any(|step| step == "." || step == "..");
+        let colon = path.split('/').skip(5).any(|step| step.contains(':'));
         let mut hit = |shape: &'static str| {
             let count = counts.entry(shape).or_default();
             *count = count.saturating_add(1);
@@ -315,11 +322,14 @@ fn the_generated_library_paths_reach_both_sides_of_every_rule() {
         } else {
             "file name only"
         });
-        if hex && rest_kept && commit.len() == 7 {
+        if hex && rest_kept && !colon && commit.len() == 7 {
             hit("a seven-digit commit");
         }
-        if hex && rest_kept && commit.len() == 6 {
+        if hex && rest_kept && !colon && commit.len() == 6 {
             hit("a six-digit commit");
+        }
+        if hex && rest_kept && colon && commit.len() >= 7 {
+            hit("a step with a colon");
         }
     }
     for shape in [
@@ -327,6 +337,7 @@ fn the_generated_library_paths_reach_both_sides_of_every_rule() {
         "file name only",
         "a seven-digit commit",
         "a six-digit commit",
+        "a step with a colon",
     ] {
         assert!(
             counts.get(shape).copied().unwrap_or(0) >= 50,

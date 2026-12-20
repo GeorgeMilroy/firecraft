@@ -18,6 +18,7 @@ use firecraft_testkit::property::proptest::prelude::*;
 use firecraft_testkit::property::{config, hostile_char};
 
 use crate::literal::Escaped;
+use crate::outside::{ELLIPSIS, MARK, OutsideText, SHOWN_CHARACTERS};
 use crate::{UtcTime, must_escape};
 
 /// Whether `c` must be escaped, as `must_escape`'s documentation defines it and written here
@@ -210,6 +211,36 @@ proptest! {
             i128::from(later.millis_since_epoch()),
             exact.min(i128::from(i64::MAX))
         );
+    }
+}
+
+proptest! {
+    #![proptest_config(config(2_000))]
+
+    /// SEC-128: whatever a name, an address or a code from outside holds, what is shown holds no
+    /// character that must be escaped, at most 200 characters and the ellipsis, and is the start
+    /// of the details; the details are the value with exactly those characters marked.
+    #[test]
+    fn text_from_outside_is_shown_marked_and_cut(
+        text in prop::collection::vec(any_char(), 0..260)
+            .prop_map(|chars| chars.into_iter().collect::<String>()),
+    ) {
+        covers!(P: "SEC-128");
+        let cleaned = OutsideText::clean(&text);
+        let expected: String = text
+            .chars()
+            .map(|c| if must_be_escaped(c) { MARK } else { c })
+            .collect();
+        prop_assert_eq!(cleaned.details(), expected.as_str());
+        prop_assert!(!cleaned.shown().chars().any(must_escape));
+        let count = text.chars().count();
+        prop_assert_eq!(cleaned.was_cut(), count > SHOWN_CHARACTERS);
+        if cleaned.was_cut() {
+            let kept: String = expected.chars().take(SHOWN_CHARACTERS).collect();
+            prop_assert_eq!(cleaned.shown(), format!("{kept}{ELLIPSIS}"));
+        } else {
+            prop_assert_eq!(cleaned.shown(), cleaned.details());
+        }
     }
 }
 

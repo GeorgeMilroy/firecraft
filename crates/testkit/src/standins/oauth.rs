@@ -5,6 +5,9 @@
 //! and claims for the test to inspect ([`Assertion`]); it never keeps the signature or the body.
 //! Given a public key ([`OAuth::verify_with`]), it also verifies the RS256 signature, and answers
 //! a bad one as Google does (KC-263). Every answer cites the register entry it was taken from.
+//!
+//! The same host serves the Google sign-in of a Desktop client: the code exchange and the
+//! refresh on `/token`, and `/revoke` ([`super::signin`], reached through [`OAuth::sign_in`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +19,7 @@ use firecraft_ports::routing::RoutingTable;
 use serde_json::Value;
 
 use super::server::{Answer, ReceivedRequest, Server};
+use super::signin::{self, Desk, SignInDesk};
 
 /// The host this stand-in answers for.
 pub const HOST: &str = "oauth2.googleapis.com";
@@ -116,6 +120,7 @@ struct State {
 pub struct OAuth {
     server: Server,
     state: Arc<Mutex<State>>,
+    desk: Arc<Mutex<Desk>>,
 }
 
 impl OAuth {
@@ -137,11 +142,17 @@ impl OAuth {
             assertions: Vec::new(),
         }));
         let issued = Arc::new(AtomicU64::new(0));
+        let desk = Arc::new(Mutex::new(Desk::new()));
         let handler_state = Arc::clone(&state);
+        let handler_desk = Arc::clone(&desk);
         let server = Server::start(Arc::new(move |request, body| {
-            answer(&handler_state, &issued, request, body)
+            answer(&handler_state, &handler_desk, &issued, request, body)
         }))?;
-        Ok(Self { server, state })
+        Ok(Self {
+            server,
+            state,
+            desk,
+        })
     }
 
     /// The route of this stand-in's host to its address.
@@ -151,6 +162,13 @@ impl OAuth {
     /// None in practice: the host is on the allow list and the address on loopback.
     pub fn routing(&self) -> Result<RoutingTable, firecraft_model::Error> {
         RoutingTable::new().with_route(HOST, self.server.address())
+    }
+
+    /// The Google sign-in this stand-in serves: Google's page for the stand-in browser, and the
+    /// answers of the code exchange, the refresh and the revocation.
+    #[must_use]
+    pub fn sign_in(&self) -> SignInDesk {
+        SignInDesk(Arc::clone(&self.desk))
     }
 
     /// What the token endpoint answers from now on.
@@ -318,13 +336,16 @@ pub mod recorded {
 
 fn answer(
     state: &Mutex<State>,
+    desk: &Mutex<Desk>,
     issued: &AtomicU64,
     request: &ReceivedRequest,
     body: &[u8],
 ) -> Answer {
     let state = &mut *state.lock().unwrap_or_else(PoisonError::into_inner);
     let answer = match (request.method.as_str(), request.path()) {
-        ("POST", "/token") => token_answer(state, issued, body),
+        ("POST", "/token") => signin::token_answer(desk, &form_fields(body))
+            .unwrap_or_else(|| token_answer(state, issued, body)),
+        ("POST", "/revoke") => signin::revoke_answer(desk, &form_fields(body)),
         ("POST", "/tokeninfo") => token_info_answer(state, request),
         _ => Answer::json(404, "{}", "KC-268"),
     };

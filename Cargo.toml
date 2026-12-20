@@ -81,6 +81,9 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
 # Desktop task runtime (spec 002 section 3). Features are added per crate.
 tokio = { version = "1.54.2", default-features = false }
+# The loopback listener's socket (SEC-127): the version `tokio` already builds, with the `all`
+# feature `tokio` already turns on, which holds the Windows option for exclusive use of an address.
+socket2 = { version = "0.6.7", default-features = false, features = ["all"] }
 # The desktop key-value store (ADR-0006): one file, transactional, its commits durable when they
 # return (KC-334). Pure Rust, MIT OR Apache-2.0. Pinned exactly because the store's crash safety
 # rests on the documented behaviour of this version (LOC-030). `std` is its file backend and its

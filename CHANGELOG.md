@@ -154,6 +154,14 @@ All notable changes to FireCraft are recorded here. The format follows
   second is told so, and the hold ends with the process however it ends. Before a migration the
   store is copied into `premigration/`, and the migration does not start when the copy cannot be
   written. One set of conformance tests holds every store engine to the same rules.
+- Google sign-in, the parts below the interface: reading an OAuth client file or a typed client,
+  the authorization address with PKCE, a listener on `127.0.0.1` for the answer that serves two
+  fixed pages and counts requests that are not the answer, opening the system browser on
+  Windows, macOS and Linux, the code exchange, renewal with a rotated refresh token, and
+  revocation at sign-out. Test stand-ins play Google's page, its token and revocation
+  endpoints, and a hostile browser.
+- The store in the browser: IndexedDB with the same guarantees as the desktop store's port, and
+  the Web Locks API so that one tab writes at a time and a second can take over.
 
 ### Security
 

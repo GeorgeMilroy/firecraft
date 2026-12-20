@@ -11,6 +11,11 @@ publish.workspace = true
 [dependencies]
 firecraft-model.workspace = true
 firecraft-ports.workspace = true
+# The two fixed pages the redirect listener of a Google sign-in answers with (SEC-127), whose
+# text comes from the translation catalog like every text a user reads (ARC-070).
+firecraft-i18n.workspace = true
+# The S256 challenge of a Google sign-in's PKCE (SEC-012, KC-364).
+sha2.workspace = true
 
 [dev-dependencies]
 # `fakes`: the fake clock and `block_on` of ARC-020.

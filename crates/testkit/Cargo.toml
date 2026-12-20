@@ -49,7 +49,7 @@ property = ["dep:proptest", "dep:serde_json"]
 # table and the egress record the HTTP adapter shares; `serde_json` and `base64` read the token
 # endpoint's assertions; `rustls`, with the `aws-lc-rs` provider the workspace already builds,
 # verifies their RS256 signatures when a test gives a public key, so that the kit needs no RSA
-# library of its own.
+# library of its own; `sha2` checks a sign-in's code verifier against its challenge (SEC-012).
 standins = [
   "dep:firecraft-model",
   "dep:firecraft-ports",
@@ -57,6 +57,7 @@ standins = [
   "dep:serde_json",
   "dep:base64",
   "dep:rustls",
+  "dep:sha2",
 ]
 
 # A `Signer` that signs nothing: it records what it was asked to import and to sign and returns
@@ -125,6 +126,12 @@ required-features = ["kv"]
 # The stand-ins of QA-057, each driven through the routed desktop adapter.
 [[test]]
 name = "standins"
+required-features = ["standins"]
+
+# A Google sign-in through the desktop listener and HTTP adapter, against the stand-ins of the
+# token endpoint, Google's page and the browser (QA-057).
+[[test]]
+name = "google_signin"
 required-features = ["standins"]
 
 # The stand-in `gcloud` as a program (QA-057): copied by the tests under a folder they make, and

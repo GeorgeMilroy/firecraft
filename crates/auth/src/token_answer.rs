@@ -26,33 +26,24 @@ use std::time::Duration;
 
 use firecraft_model::{Category, Error, UtcTime, error_code, text};
 
-use crate::cache::MAX_TOKEN_LIFETIME;
-use crate::json::{self, Limits};
+use crate::json;
+use crate::oauth_answer::{LIMITS, read_error, take_bearer};
 use crate::token::AccessToken;
 
-/// The largest answer read from the token endpoint, in bytes (SEC-061).
-pub const MAX_TOKEN_ANSWER_BYTES: usize = 64 * 1024;
+pub use crate::oauth_answer::MAX_TOKEN_ANSWER_BYTES;
 
 /// How far the device clock may be from the server's `Date` before the clock is named as the
 /// cause of an `invalid_grant` (CON-015). How much skew the endpoint itself tolerates is not
 /// documented (KC-266, Open); this threshold is FireCraft's own choice, as the row states it.
 pub const CLOCK_TOLERANCE: Duration = Duration::from_secs(5 * 60);
 
-/// The nesting the reader accepts in an answer. The documented answers are flat objects.
-const MAX_ANSWER_DEPTH: usize = 16;
-
-const LIMITS: Limits = Limits {
-    max_bytes: MAX_TOKEN_ANSWER_BYTES,
-    max_depth: MAX_ANSWER_DEPTH,
-};
-
 /// A token the endpoint issued, with how long it lives from the moment the answer arrived.
 #[derive(Debug)]
 pub struct IssuedToken {
     /// The token.
     pub token: AccessToken,
-    /// `expires_in`: at least one second, and at most [`MAX_TOKEN_LIFETIME`] whatever the answer
-    /// named (CON-050).
+    /// `expires_in`: at least one second, and at most [`crate::cache::MAX_TOKEN_LIFETIME`]
+    /// whatever the answer named (CON-050).
     pub lifetime: Duration,
 }
 
@@ -178,32 +169,15 @@ pub fn read_token_answer(
 /// section 5.1, KC-001). Anything less is not a usable answer.
 fn success(body: &[u8]) -> Option<IssuedToken> {
     let mut answer = json::read(body, LIMITS).ok()?;
-    let token_type = answer.member("token_type")?.as_text()?;
-    if !token_type.as_str().eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    let seconds = answer.member("expires_in")?.as_whole_number()?;
-    if seconds == 0 {
-        return None;
-    }
-    let token = answer
-        .take_member("access_token")?
-        .into_text()?
-        .into_secret();
-    Some(IssuedToken {
-        token: AccessToken::from_secret(token)?,
-        lifetime: Duration::from_secs(seconds).min(MAX_TOKEN_LIFETIME),
-    })
+    let (token, lifetime) = take_bearer(&mut answer)?;
+    Some(IssuedToken { token, lifetime })
 }
 
 fn refusal(status: u16, body: &[u8], date: Option<&str>, device_now: UtcTime) -> TokenFailure {
-    let error = json::read(body, LIMITS).ok().and_then(|answer| {
-        let code = answer.member("error")?.as_text()?.as_str();
-        match code {
-            "invalid_grant" => Some(GrantError::InvalidGrant),
-            "disabled_client" => Some(GrantError::DisabledClient),
-            _ => None,
-        }
+    let error = read_error(body).and_then(|error| match error.code.as_str() {
+        "invalid_grant" => Some(GrantError::InvalidGrant),
+        "disabled_client" => Some(GrantError::DisabledClient),
+        _ => None,
     });
     match error {
         Some(GrantError::DisabledClient) => TokenFailure::CredentialRefused {

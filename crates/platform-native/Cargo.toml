@@ -34,9 +34,12 @@ redb.workspace = true
 reqwest.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
-# `rt` for spawning and yielding (the `Spawner` adapter); `net` for the name lookups of the HTTP
-# adapter's resolver.
-tokio = { workspace = true, features = ["rt", "net"] }
+# `rt` for spawning and yielding (the `Spawner` adapter) and for the opener's waiting thread;
+# `net` for the name lookups of the HTTP adapter's resolver and the loopback listener; `time` for
+# the listener's limit on each connection (SEC-127).
+tokio = { workspace = true, features = ["rt", "net", "time"] }
+# The loopback listener (SEC-127): its socket options are set before it is bound.
+socket2.workspace = true
 # The vault (ADR-0014): cryptography, the PEM reader of the signer, memory erasure and the
 # keychain's entry API; the keychain's store crate is declared per system below.
 aws-lc-rs.workspace = true
@@ -48,7 +51,8 @@ keyring-core.workspace = true
 # `UI_ViewManagement` holds `UISettings` (it turns on `UI` and `Foundation`, the namespaces its
 # types come from); nothing else of the bindings is compiled for it.
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { workspace = true, features = ["UI_ViewManagement"] }
+# `System` holds `Launcher`, which opens a Google sign-in's address in the default browser.
+windows = { workspace = true, features = ["UI_ViewManagement", "System"] }
 # The keychain on Windows: Credential Manager (KC-092, KC-328).
 windows-native-keyring-store.workspace = true
 # The `Process` adapter ends the whole process tree of `gcloud` (SEC-119, KC-224): the command

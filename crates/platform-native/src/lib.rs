@@ -11,7 +11,8 @@
 //! [`NativeProcess`], the rotating log, [`RotatingFileSink`] in the location [`log_directory`]
 //! gives, the vault: [`DesktopKeyProtector`] over the keychain (Windows and macOS) and
 //! [`DesktopSigner`], and the store's adapters in the location [`store_directory`] gives:
-//! [`RedbStore`] for `KvStore` and [`FileInstanceLock`] for `InstanceLock`. Beside the ports,
+//! [`RedbStore`] for `KvStore` and [`FileInstanceLock`] for `InstanceLock`, and for a Google
+//! sign-in [`NativeLocalListener`] and [`NativeOpener`]. Beside the ports,
 //! [`SystemMotion`] reads whether the operating system asks for reduced motion. The
 //! other ports arrive with the stages that need them; until then [`capabilities`] reports them
 //! as not built, and the apps wire them to `firecraft_ports::Unsupported`.
@@ -26,9 +27,13 @@ pub mod instance;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod kv;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod listener;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod log;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod motion;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod opener;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod paths;
 #[cfg(not(target_arch = "wasm32"))]
@@ -59,9 +64,13 @@ pub use instance::FileInstanceLock;
 #[cfg(not(target_arch = "wasm32"))]
 pub use kv::RedbStore;
 #[cfg(not(target_arch = "wasm32"))]
+pub use listener::NativeLocalListener;
+#[cfg(not(target_arch = "wasm32"))]
 pub use log::{RotatingFileSink, RotationPolicy, log_directory};
 #[cfg(not(target_arch = "wasm32"))]
 pub use motion::SystemMotion;
+#[cfg(not(target_arch = "wasm32"))]
+pub use opener::NativeOpener;
 #[cfg(not(target_arch = "wasm32"))]
 pub use paths::store_directory_for;
 #[cfg(not(target_arch = "wasm32"))]
@@ -145,15 +154,15 @@ pub fn capabilities_on(system: DesktopSystem) -> CapabilityReport {
             | PortKind::Process
             | PortKind::Signer
             | PortKind::KvStore
-            | PortKind::InstanceLock => Support::Supported,
+            | PortKind::InstanceLock
+            | PortKind::Opener
+            | PortKind::LocalListener => Support::Supported,
             // The keychain stores exist for Windows and macOS; Linux's is KC-178, in M11.
             PortKind::KeyProtector => match system {
                 DesktopSystem::Windows | DesktopSystem::MacOs => Support::Supported,
                 DesktopSystem::Linux => not_built,
             },
-            PortKind::Files | PortKind::FilePicker | PortKind::Opener | PortKind::LocalListener => {
-                not_built
-            }
+            PortKind::Files | PortKind::FilePicker => not_built,
         };
         report = report.with(port, None, support);
     }

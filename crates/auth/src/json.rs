@@ -65,6 +65,10 @@ pub(crate) enum ReadError {
     TooDeep(Location),
     /// Not JSON, at the first byte that cannot be read.
     NotJson(Location),
+    /// An object names a member twice, at the second use of the name. A key file treats this as
+    /// not JSON (CON-010); a Google sign-in's client file, token answer and ID token name it as a
+    /// reason of its own (SEC-061).
+    RepeatedName(Location),
 }
 
 /// A string from the document, decoded, in a buffer that erases itself.
@@ -198,6 +202,7 @@ pub(crate) fn read(input: &[u8], limits: Limits) -> Result<Node, ReadError> {
     result.map_err(|failure| match failure {
         Failure::TooDeep(at) => ReadError::TooDeep(Location::of(input, at)),
         Failure::Syntax(at) => ReadError::NotJson(Location::of(input, at)),
+        Failure::RepeatedName(at) => ReadError::RepeatedName(Location::of(input, at)),
     })
 }
 
@@ -240,6 +245,7 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
 enum Failure {
     TooDeep(usize),
     Syntax(usize),
+    RepeatedName(usize),
 }
 
 struct Parser<'a> {
@@ -327,7 +333,7 @@ impl Parser<'_> {
             let name_at = self.pos;
             let name = self.string()?;
             if names.seen_before(&members, name.bytes()) {
-                return Err(Failure::Syntax(name_at));
+                return Err(Failure::RepeatedName(name_at));
             }
             self.skip_space();
             if self.peek() != Some(b':') {
@@ -584,7 +590,7 @@ mod tests {
         let repeated = format!("{}, \"10\":1}}", text.trim_end_matches('}'));
         assert!(matches!(
             read(repeated.as_bytes(), limits).map(|_| ()),
-            Err(ReadError::NotJson(_))
+            Err(ReadError::RepeatedName(_))
         ));
         assert!(read(br#"{"a":{"a":1},"b":{"a":2}}"#, limits).is_ok());
         assert!(read(br#"{"a":{"b":1,"b":2}}"#, limits).is_err());
@@ -632,7 +638,6 @@ mod tests {
             ("{\"a\":\"\\udc00\"}", 1, 8),
             ("{\"a\":\"\n\"}", 1, 7),
             ("{\"a\":1}\n x", 2, 2),
-            ("{\"a\":1,\"a\":2}", 1, 8),
             ("{'a':1}", 1, 2),
             ("{\"\u{e9}\":1 x}", 1, 8),
         ];
@@ -646,6 +651,11 @@ mod tests {
                 "{input:?}"
             );
         }
+        // A repeated name is a reason of its own, placed at its second use.
+        assert_eq!(
+            read(b"{\"a\":1,\"a\":2}", LIMITS).map(|_| ()).unwrap_err(),
+            ReadError::RepeatedName(Location { line: 1, column: 8 })
+        );
         // Invalid UTF-8 inside a string is placed at the string.
         assert_eq!(
             read(b"{\"a\":\"\xff\"}", LIMITS).map(|_| ()).unwrap_err(),

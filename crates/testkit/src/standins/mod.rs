@@ -7,7 +7,11 @@
 //! a listed Google host then passes the egress policy and its destination class as in a release
 //! build, and reaches the stand-in in plain HTTP with its `Host` header kept.
 //!
-//! - [`oauth::OAuth`]: the token endpoint and token information of `oauth2.googleapis.com`;
+//! - [`oauth::OAuth`]: the token endpoint and token information of `oauth2.googleapis.com`, and
+//!   on the same host the code exchange, refresh and revocation of a Google sign-in, with
+//!   Google's page for the stand-in browser ([`signin`]);
+//! - [`browser::StandInBrowser`]: the `Opener` a sign-in hands Google's address to, which plays
+//!   the user and the browser, hostile requests included;
 //! - [`apis::GoogleApis`]: project listing, `projects.get` and the four probes of CON-002;
 //! - [`gcloud::FakeGcloud`]: a stand-in `gcloud` program;
 //! - [`ProxyRecorder`]: a server that records whatever reaches it, to show that no request goes
@@ -22,9 +26,11 @@
 //! or app process is read with [`read_record`].
 
 pub mod apis;
+pub mod browser;
 pub mod gcloud;
 pub mod oauth;
 pub mod server;
+pub mod signin;
 
 use std::path::Path;
 use std::sync::Arc;

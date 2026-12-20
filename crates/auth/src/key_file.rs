@@ -205,7 +205,8 @@ pub fn read_key_file(file: &SecretBytes) -> Result<KeyFileContents, KeyFileRefus
             field: None,
             location: Some(location),
         },
-        ReadError::NotJson(location) => KeyFileRefusal {
+        // CON-010: an object that names a member twice is not JSON for a key file.
+        ReadError::NotJson(location) | ReadError::RepeatedName(location) => KeyFileRefusal {
             problem: KeyFileProblem::NotJson,
             field: None,
             location: Some(location),

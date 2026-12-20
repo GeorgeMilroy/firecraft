@@ -82,14 +82,10 @@ fn the_capability_report_covers_every_port_and_never_claims_what_is_not_built() 
         PortKind::Process,
         PortKind::KvStore,
         PortKind::InstanceLock,
+        PortKind::Opener,
+        PortKind::LocalListener,
     ] {
         assert_eq!(report.support(port, None), Some(Support::Supported));
-    }
-    for port in [PortKind::Opener, PortKind::LocalListener] {
-        assert!(matches!(
-            report.support(port, None),
-            Some(Support::Unsupported(_))
-        ));
     }
     // The keychain stores exist for Windows and macOS only (KC-178).
     let keychain = report.support(PortKind::KeyProtector, None);

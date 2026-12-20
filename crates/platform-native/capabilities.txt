@@ -14,9 +14,9 @@ clock             supported                 supported                 supported
 random            supported                 supported                 supported
 files             capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
 file_picker       capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
-opener            capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
+opener            supported                 supported                 supported
 process           supported                 supported                 supported
-local_listener    capability.not_built_yet  capability.not_built_yet  capability.not_built_yet
+local_listener    supported                 supported                 supported
 spawner           supported                 supported                 supported
 instance_lock     supported                 supported                 supported
 log_sink          supported                 supported                 supported

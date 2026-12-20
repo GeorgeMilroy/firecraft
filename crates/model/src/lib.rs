@@ -12,6 +12,7 @@ pub mod command;
 pub mod error;
 pub mod literal;
 pub mod log;
+pub mod outside;
 pub mod secret;
 pub mod time;
 
@@ -25,5 +26,6 @@ pub use command::{
 pub use error::{Category, DeclaredName, Error, ErrorCode, Fact, FactValue, Retry};
 pub use literal::{Literal, StaticText, must_escape};
 pub use log::{Level, Record, SourceLocation};
+pub use outside::OutsideText;
 pub use secret::SecretBytes;
 pub use time::{CivilDate, CivilDateTime, MonotonicTime, UtcTime};

@@ -117,7 +117,8 @@ const fn standard_value(byte: u8) -> Option<u32> {
 /// as a PEM body is written. `None` for any other character, padding anywhere but at the end, a
 /// length that is not a whole number of groups, or a group whose padding hides bits that are not
 /// zero (RFC 4648 section 3.5): `QR==` is not another spelling of `QQ==`, so every key has one
-/// encoding only.
+/// encoding only. [`decode_url_safe`] is the crate's other decoder, for a byte string in a
+/// record (LOC-068) and for the payload of a Google sign-in's ID token (CON-131).
 pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
     let is_space = |byte: &u8| matches!(byte, b'\n' | b'\r' | b' ' | b'\t');
     let symbols = input.iter().filter(|byte| !is_space(byte)).count();
@@ -254,5 +255,29 @@ mod tests {
             decode_url_safe(b"Zm9").is_none(),
             "the last symbol hides a bit that is set"
         );
+    }
+
+    #[test]
+    fn decodes_url_safe_base64_without_padding_and_only_its_one_spelling() {
+        covers!("CON-131", "SEC-061");
+        for input in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foobar",
+            &[0xfb, 0xff, 0xfe],
+            &[0, 1, 2, 3, 4, 255],
+        ] {
+            assert_eq!(
+                decode_url_safe(url(input).as_bytes()).unwrap().expose(),
+                input
+            );
+        }
+        for input in [
+            "Z", "Zg==", "Zm8=", "Zm9v Yg", "Zm9v\nYg", "+/+/", "Zh", "Zm9", "Zm!v",
+        ] {
+            assert!(decode_url_safe(input.as_bytes()).is_none(), "{input:?}");
+        }
     }
 }

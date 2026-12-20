@@ -3,7 +3,8 @@
 //! Turns a credential (a service account key, a Google user sign-in, or the emulator's built-in
 //! admin access) into access tokens, and refreshes them before they expire.
 //!
-//! May depend only on `firecraft-model` and `firecraft-ports`. It must not depend on the other L2
+//! May depend only on `firecraft-model`, `firecraft-ports` and, for the pages a Google sign-in
+//! shows in the browser, `firecraft-i18n` (ARC-070). It must not depend on the other L2
 //! crate (`clients`), on any higher layer, on an adapter or on an interface library. Signing and
 //! network access go through ports, so that key material stays inside the adapters (ARC-023).
 //!
@@ -28,6 +29,10 @@
 //!   redirects (CON-050 to CON-052, ARC-037, SEC-023).
 //! - [`attach`]: what a request carries for a connection and a destination class (SEC-024,
 //!   CON-023, CON-024, CON-032).
+//! - [`google`]: a Google sign-in with an OAuth client of the user's (CON-080, CON-105, CON-106,
+//!   CON-129 to CON-135, SEC-012, SEC-127): the client file, the authorization address, the
+//!   loopback answer, the code exchange, renewal and revocation, and the sign-in sequence over
+//!   the ports.
 //!
 //! No type here that holds a key, a token or an assertion can be printed: each has a redacted
 //! `Debug` form, and errors are [`firecraft_model::Error`] values, which hold no run-time text.
@@ -38,9 +43,11 @@ pub mod base64;
 pub mod cache;
 pub mod driver;
 pub mod gcloud;
+pub mod google;
 mod http_date;
 mod json;
 pub mod key_file;
+mod oauth_answer;
 pub mod pasted;
 mod pkcs8;
 pub mod scopes;

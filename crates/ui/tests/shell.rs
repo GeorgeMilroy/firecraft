@@ -854,6 +854,78 @@ fn escape_with_a_menu_open_over_a_drawer_closes_the_menu_and_then_the_drawer() {
 }
 
 #[test]
+fn escape_that_closes_a_page_or_drawer_leaves_the_focus_on_a_control_outside_it() {
+    covers!(UI: "UX-121");
+    // Compact: the navigator's page opened with the pointer, the focus on the inspector's
+    // toggle in the top bar.
+    let mut harness = Rig::new().mount(400.0);
+    click(&mut harness, "Show navigator");
+    assert!(region_shown(&harness, Region::Navigator));
+    harness
+        .get_by_role_and_label(Role::Button, "Show inspector")
+        .focus();
+    harness.run_ok();
+    press(&mut harness, Key::Escape);
+    assert!(!region_shown(&harness, Region::Navigator), "Escape kept it");
+    assert!(
+        has_focus(&harness, Role::Button, "Show inspector"),
+        "the focus left the toggle"
+    );
+    assert!(a_node_has_focus(&harness));
+
+    // Medium: the drawer opened by its shortcut from the search field, then Tab out of it to
+    // the rail.
+    let mut harness = Rig::new().mount(800.0);
+    focus_search(&mut harness, "theme");
+    mod_key(&mut harness, Key::B);
+    assert!(has_focus(&harness, Role::Button, "Close navigator"));
+    for _ in 0..6 {
+        press(&mut harness, Key::Tab);
+    }
+    assert!(
+        has_focus(&harness, Role::Button, "Settings"),
+        "six Tabs did not reach the rail"
+    );
+    press(&mut harness, Key::Escape);
+    assert!(!region_shown(&harness, Region::Navigator), "Escape kept it");
+    assert!(
+        has_focus(&harness, Role::Button, "Settings"),
+        "the focus left the rail"
+    );
+    // And the next Tab moves on from there.
+    press(&mut harness, Key::Tab);
+    assert!(focused(&harness).is_some());
+    assert!(!has_focus(&harness, Role::Button, "Settings"));
+}
+
+#[test]
+fn escape_with_nothing_open_keeps_the_focus_where_it_is() {
+    covers!(UI: "UX-121");
+    for width in [400.0, 800.0, 1280.0] {
+        let mut harness = Rig::new().mount(width);
+        focus_search(&mut harness, "theme");
+        press(&mut harness, Key::Escape);
+        let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+        assert!(field.is_focused(), "{width}: the field lost the focus");
+        assert_eq!(field.value().as_deref(), Some("theme"), "{width}");
+        for (role, label) in [
+            (Role::Button, "Home"),
+            (Role::Button, "Menu"),
+            (Role::Button, "Show inspector"),
+        ] {
+            harness.get_by_role_and_label(role, label).focus();
+            harness.run_ok();
+            press(&mut harness, Key::Escape);
+            assert!(
+                has_focus(&harness, role, label),
+                "{width}: Escape took the focus from {label}"
+            );
+            assert!(a_node_has_focus(&harness), "{width}: {label}");
+        }
+    }
+}
+
+#[test]
 fn nothing_under_a_page_can_be_reached_or_read_and_its_state_is_kept() {
     covers!(UI: "UX-121", "UX-120", "UX-040");
     let mut harness = Rig::new().mount_at(400.0, 3000.0);
@@ -942,6 +1014,58 @@ fn typing_in_a_field_types_and_toggles_nothing_while_mod_shortcuts_still_work() 
     assert!(!region_shown(&harness, Region::Navigator));
     let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
     assert_eq!(field.value().as_deref(), Some("bi"), "the shortcut typed");
+}
+
+#[test]
+fn the_shell_shortcuts_act_only_with_their_own_modifiers() {
+    covers!(UI: "UX-002");
+    // As the hosts report Ctrl on Windows and Command on a Mac.
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    let command = Modifiers::MAC_CMD | Modifiers::COMMAND;
+    for (os, base, others) in [
+        (
+            OperatingSystem::Windows,
+            ctrl,
+            [
+                Modifiers::SHIFT,
+                Modifiers::ALT,
+                Modifiers::SHIFT | Modifiers::ALT,
+            ],
+        ),
+        (
+            OperatingSystem::Mac,
+            command,
+            [Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL],
+        ),
+    ] {
+        let mut harness = Rig::new().mount(1280.0);
+        harness.ctx.set_os(os);
+        for extra in others {
+            for key in [Key::B, Key::I, Key::Comma] {
+                press_with(&mut harness, base | extra, key);
+            }
+            assert!(
+                region_shown(&harness, Region::Navigator),
+                "{os:?} {extra:?}: B hid the navigator"
+            );
+            assert!(
+                !region_shown(&harness, Region::Inspector),
+                "{os:?} {extra:?}: I showed the inspector"
+            );
+            assert_eq!(
+                harness.state().0.destination(),
+                Destination::Start,
+                "{os:?} {extra:?}: Comma opened Settings"
+            );
+        }
+        // With their own modifiers alone they act.
+        for key in [Key::B, Key::I, Key::Comma] {
+            press_with(&mut harness, base, key);
+        }
+        assert!(!region_shown(&harness, Region::Navigator), "{os:?}");
+        assert!(region_shown(&harness, Region::Inspector), "{os:?}");
+        assert_eq!(harness.state().0.destination(), Destination::Settings);
+    }
 }
 
 #[test]
@@ -1089,7 +1213,8 @@ fn on_a_mac_command_m_minimizes_and_command_w_closes_the_window_once_each() {
         window_commands_after(&mut harness, command, Key::W),
         [ViewportCommand::Close]
     );
-    // The letters alone do nothing.
+    // The letters alone do nothing, nor do they with Shift, Option or Control held as well as
+    // Command, nor with Control alone.
     assert_eq!(
         window_commands_after(&mut harness, Modifiers::NONE, Key::M),
         []
@@ -1098,6 +1223,26 @@ fn on_a_mac_command_m_minimizes_and_command_w_closes_the_window_once_each() {
         window_commands_after(&mut harness, Modifiers::NONE, Key::W),
         []
     );
+    for (extra, name) in [
+        (Modifiers::SHIFT, "Shift"),
+        (Modifiers::ALT, "Option"),
+        (Modifiers::CTRL, "Control"),
+    ] {
+        for key in [Key::M, Key::W] {
+            assert_eq!(
+                window_commands_after(&mut harness, command | extra, key),
+                [],
+                "Command-{name}-{key:?}"
+            );
+        }
+    }
+    for key in [Key::M, Key::W] {
+        assert_eq!(
+            window_commands_after(&mut harness, Modifiers::CTRL, key),
+            [],
+            "Control-{key:?}"
+        );
+    }
     // With Settings open and its search field being edited, the keys still work and type
     // nothing.
     focus_search(&mut harness, "ab");

@@ -301,6 +301,7 @@ impl<'a> TextArea<'a> {
             });
             if let Some(gutter) = gutter {
                 line_numbers(ui, gutter, &output, &palette);
+                crate::focus::keep_tab(ui.ctx(), output.response.response.id);
             }
             let response = output.response.response.labelled_by(label_response.id);
             finish(

@@ -84,14 +84,40 @@ pub(crate) fn handle_window_keys(ctx: &egui::Context, platform: PlatformKind) {
     if platform != PlatformKind::Desktop || ctx.os() != egui::os::OperatingSystem::Mac {
         return;
     }
-    let pressed =
-        |shortcut: &KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(shortcut));
+    let pressed = |shortcut: &KeyboardShortcut| consume_exact(ctx, shortcut);
     if pressed(&shortcuts::MINIMIZE_WINDOW) {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
     if pressed(&shortcuts::CLOSE_WINDOW) {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
+}
+
+/// Consumes a press of `shortcut` made with its modifiers and no other, and returns whether
+/// there was one. egui's own matching ignores an extra Shift or Option, and Control held with
+/// Command, so Command-Shift-W would close the window and Ctrl+Shift+I, which opens a browser's
+/// developer tools, would toggle the inspector. Here Command and Control held together on a Mac
+/// are not Command alone.
+fn consume_exact(ctx: &egui::Context, shortcut: &KeyboardShortcut) -> bool {
+    let wanted = shortcut.modifiers;
+    let exact = |pressed: &Modifiers| {
+        pressed.alt == wanted.alt
+            && pressed.shift == wanted.shift
+            && pressed.command == wanted.command
+            && !(pressed.mac_cmd && pressed.ctrl)
+            && (wanted.command || !(pressed.ctrl || pressed.mac_cmd))
+    };
+    ctx.input_mut(|input| {
+        let before = input.events.len();
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                egui::Event::Key { key, modifiers, pressed: true, .. }
+                    if *key == shortcut.logical_key && exact(modifiers)
+            )
+        });
+        input.events.len() != before
+    })
 }
 
 /// Where the workspace is.
@@ -189,6 +215,9 @@ pub(crate) struct Shell {
     held: Option<Which>,
     /// The region that held the keyboard focus at the end of the last frame.
     focus_in: Option<Region>,
+    /// The control of a region that had the keyboard focus at the end of the last frame, which
+    /// gets it back after an Escape (UX-121).
+    last_focused: Option<Id>,
     /// A page or drawer whose first control takes the focus when it is next drawn.
     focus_into: Option<Which>,
     /// The layer the regions are drawn on; pages and drawers have layers of their own.
@@ -214,6 +243,7 @@ impl Default for Shell {
             toggles: BySide::default(),
             held: None,
             focus_in: None,
+            last_focused: None,
             focus_into: None,
             layer: None,
         }
@@ -302,10 +332,11 @@ impl Shell {
     }
 
     /// Handles the shell's shortcuts, and Escape on an open page or drawer, from this frame's
-    /// input. Each shortcut has the Command or Ctrl modifier, so typing never triggers one.
+    /// input. Each shortcut has the Command or Ctrl modifier, so typing never triggers one, and
+    /// acts only with its own modifiers.
     pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
-        let pressed =
-            |shortcut: &KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(shortcut));
+        self.keep_focus_after_escape(ctx);
+        let pressed = |shortcut: &KeyboardShortcut| consume_exact(ctx, shortcut);
         // What has the focus in a region now opens a side region by shortcut, and gets the
         // focus back.
         let opener = ctx
@@ -333,6 +364,32 @@ impl Shell {
             let sides = self.sides.get_mut(self.class);
             sides.navigator.open = false;
             sides.inspector.open = false;
+        }
+    }
+
+    /// Escape never leaves the focus on nothing (UX-121). egui drops the focus on Escape before
+    /// the frame starts, wherever it is; this gives it back to the control of a region that had
+    /// it at the end of the last frame. When that control is in a page or drawer that this
+    /// Escape closes, [`Shell::keep_focus`] then moves the focus on to what opened it, as for
+    /// any other way of closing it; anywhere else the control is still drawn, and keeps the
+    /// focus. A control in a menu or a dialog belongs to no region, and those give the focus
+    /// back themselves. A code field is left alone: there Escape, then Tab, is the way out.
+    fn keep_focus_after_escape(&self, ctx: &egui::Context) {
+        let escaped = ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { key: Key::Escape, pressed: true, modifiers, .. }
+                        if !modifiers.any()
+                )
+            })
+        });
+        if escaped
+            && ctx.memory(|memory| memory.focused()).is_none()
+            && let Some(last) = self.last_focused
+            && !crate::focus::keeps_tab(ctx, last)
+        {
+            ctx.memory_mut(|memory| memory.request_focus(last));
         }
     }
 
@@ -438,10 +495,11 @@ impl Shell {
 
     /// Notes which region holds the keyboard focus at the end of the frame.
     fn note_focus(&mut self, ctx: &egui::Context) {
-        self.focus_in = ctx
-            .memory(|memory| memory.focused())
+        let focused = ctx.memory(|memory| memory.focused());
+        self.focus_in = focused
             .and_then(|id| ctx.read_response(id))
             .and_then(|response| self.region_holding(&response));
+        self.last_focused = focused.filter(|_| self.focus_in.is_some());
     }
 
     /// The region that holds the control of `response`, if a region does (a menu does not).

@@ -9,7 +9,9 @@
 //! egui also drops keyboard focus on Escape, wherever it is, and the next Tab then starts again
 //! from the first control. The same plugin remembers the last focused control, so Tab and
 //! Shift+Tab after Escape move on from where the user was. That is also how a code field, where
-//! Tab indents, is left: Escape, then Tab.
+//! Tab indents, is left: Escape, then Tab. The shell puts the focus back after an Escape on a
+//! control of its regions that is still drawn (UX-121), so that Escape never leaves the focus on
+//! nothing there; it leaves a code field alone, since there Escape is the way out.
 
 use egui::{Context, CornerRadius, Id, Key, Modifiers, Painter, Rect, Stroke, StrokeKind, Ui};
 
@@ -124,6 +126,24 @@ pub fn give_back(ctx: &Context, target: Id) {
     ctx.data_mut(|data| data.insert_temp(give_back_id(), target));
     // One frame, to let the overlay go; the ring's plugin asks for at most a few more.
     ctx.request_repaint();
+}
+
+fn keeps_tab_id(id: Id) -> Id {
+    id.with(ident!("keeps-tab"))
+}
+
+/// Marks `id` as a control that keeps Tab for itself: a code field, where Tab indents. Escape
+/// is the way out of such a control (Escape, then Tab), so what gives the focus back after an
+/// Escape leaves it alone.
+pub fn keep_tab(ctx: &Context, id: Id) {
+    ctx.data_mut(|data| data.insert_temp(keeps_tab_id(id), true));
+}
+
+/// Whether `id` was marked by [`keep_tab`].
+#[must_use]
+pub fn keeps_tab(ctx: &Context, id: Id) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(keeps_tab_id(id)))
+        .unwrap_or(false)
 }
 
 /// Paints the focus ring around `rect`, outside it by the ring's offset.

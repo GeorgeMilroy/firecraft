@@ -18,7 +18,7 @@ use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{FakeClock, FakeLogSink, FakeSpawner};
 use firecraft_ports::{CapabilityReport, Logger, PlatformKind, PortKind, Support};
 use firecraft_testkit::ui::Mount;
-use firecraft_ui::app::{App, Host, Preferences, System};
+use firecraft_ui::app::{App, Host, Libraries, Preferences, System};
 use firecraft_ui::appearance::{Motion, ThemeChoice};
 
 /// The version the test build reports through `app.info`.
@@ -39,6 +39,8 @@ pub struct Rig {
     pub with_commands: bool,
     pub preferences: Preferences,
     pub system: System,
+    /// The list of Rust libraries About shows; without one, the list embedded in this build.
+    pub libraries: Option<Libraries>,
     context: Arc<OnceLock<egui::Context>>,
 }
 
@@ -56,6 +58,7 @@ impl Rig {
                 motion: Some(Motion::Reduced),
                 ..System::default()
             },
+            libraries: None,
             context: Arc::new(OnceLock::new()),
         }
     }
@@ -98,6 +101,9 @@ impl Rig {
             engine: Engine::new(registry, ports, Some(notify)),
         });
         app.set_preferences(self.preferences);
+        if let Some(libraries) = &self.libraries {
+            app = app.with_libraries(libraries.clone());
+        }
         app
     }
 

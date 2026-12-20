@@ -19,7 +19,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
-use firecraft_ui::app::Region;
+use firecraft_ui::app::{Libraries, Region};
 use firecraft_ui::appearance::ThemeChoice;
 use firecraft_ui::tokens::SNAPSHOT_WIDTHS;
 
@@ -28,6 +28,22 @@ const HEIGHT: f32 = 640.0;
 /// How tall the window is for a part of Settings taller than [`HEIGHT`] at the narrowest width:
 /// the four settings of Appearance, and the four sections without settings.
 const TALL: f32 = 1400.0;
+
+/// The list of Rust libraries the snapshots show: a fixed one, so that an image changes when the
+/// interface changes and not when a dependency does. That the list embedded in the build is read
+/// is proven in the Settings and About tests.
+const LIBRARIES: &str = "\
+    accesskit\t0.24.1\tMIT OR Apache-2.0\n\
+    bitflags\t2.11.1\tMIT OR Apache-2.0\n\
+    egui\t0.38.1\tMIT OR Apache-2.0\n\
+    epaint_default_fonts\t0.38.1\t(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0\n\
+    icu_plurals\t2.2.0\tUnicode-3.0\n\
+    miniz_oxide\t0.9.1\tMIT OR Zlib OR Apache-2.0\n\
+    serde\t1.0.230\tMIT OR Apache-2.0\n\
+    unicode-ident\t1.0.24\t(MIT OR Apache-2.0) AND Unicode-3.0\n\
+    wgpu\t30.0.2\tMIT OR Apache-2.0\n\
+    zerocopy\t0.8.48\tBSD-2-Clause OR Apache-2.0 OR MIT\n\
+    ";
 
 fn open_about(harness: &mut Shell) {
     click(harness, "Menu");
@@ -142,6 +158,7 @@ fn every_screen_and_state_in_both_themes_at_every_width() {
             for subject in &SUBJECTS {
                 let mut rig = Rig::new().theme(theme);
                 rig.with_commands = subject.name != "shell-about-failed";
+                rig.libraries = Some(Libraries::parse(LIBRARIES));
                 let mut harness = if subject.engine_ran {
                     rig.mount_at(width, subject.height)
                 } else {

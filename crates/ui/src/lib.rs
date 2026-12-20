@@ -138,4 +138,16 @@ pub(crate) use data;
 pub fn install(ctx: &egui::Context) {
     fonts::install(ctx);
     focus::install(ctx);
+    ctx.data_mut(|data| data.insert_temp(installed_id(), true));
+}
+
+/// Whether [`install`] has prepared `ctx`.
+#[must_use]
+pub fn is_installed(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(installed_id()))
+        .unwrap_or(false)
+}
+
+fn installed_id() -> egui::Id {
+    egui::Id::unique(ident!("firecraft-installed"))
 }

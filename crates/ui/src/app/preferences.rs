@@ -24,11 +24,15 @@ pub enum MotionChoice {
 }
 
 impl MotionChoice {
-    /// The motion to use, given what the system asks for.
+    /// The motion to use, given what the system asks for, or `None` when the platform cannot
+    /// tell: following a system that says nothing is full motion.
     #[must_use]
-    pub const fn resolve(self, system: Motion) -> Motion {
+    pub const fn resolve(self, system: Option<Motion>) -> Motion {
         match self {
-            Self::System => system,
+            Self::System => match system {
+                Some(motion) => motion,
+                None => Motion::Full,
+            },
             Self::Full => Motion::Full,
             Self::Reduced => Motion::Reduced,
         }

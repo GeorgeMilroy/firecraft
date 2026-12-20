@@ -10,7 +10,8 @@
 //! changing any host:
 //!
 //! - [`Host`]: values fixed for the life of the app (platform kind, capability report, engine).
-//! - [`System`]: values the platform may change while the app runs (reduced motion, pointer).
+//! - [`System`]: values the platform may change while the app runs (reduced motion, pointer),
+//!   with a way to say that the platform cannot tell.
 //!   The system theme is not among them: egui receives it with every frame's input from the
 //!   frame (`eframe` reads it from the window system and the browser), and the `System` theme
 //!   choice follows it live (UX-060). The user's settings ([`preferences`]) win over `System`.
@@ -32,14 +33,14 @@ pub mod layout;
 pub mod preferences;
 pub(crate) mod screens;
 pub(crate) mod settings;
-pub mod shell;
+pub(crate) mod shell;
 pub mod view;
 
 pub use about::{Libraries, Library, build_name, trademark_notice};
 pub use layout::LayoutClass;
 pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
 pub use settings::{Section, Setting};
-pub use shell::{Destination, Region, Which};
+pub use shell::{Destination, Region, Side, Which, shortcuts};
 
 use egui::{CentralPanel, Frame, Margin, Rect, ScrollArea, Ui, UiBuilder, Vec2, ViewportCommand};
 use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
@@ -54,9 +55,10 @@ use screens::Screens;
 use shell::Shell;
 use view::Load;
 
-/// The smallest window the desktop app allows, in points at an interface scale of 100%: it keeps
-/// the narrowest layout width of UX-042. At a larger interface scale the app raises the minimum
-/// with the scale ([`min_window_size`]).
+/// The smallest window the desktop app allows, in layout points: the narrowest layout width of
+/// UX-042, in both directions. A host gives it to the window builder before the first frame
+/// (at an interface scale of 100%); from then on the app keeps it under the current scale, so
+/// that in screen points it is [`min_window_size`].
 pub const MIN_WINDOW_SIZE: Vec2 = Vec2::splat(breakpoint::NARROWEST);
 
 /// The size of a new desktop window, in points: the lower bound of the Expanded class wide, and
@@ -64,7 +66,8 @@ pub const MIN_WINDOW_SIZE: Vec2 = Vec2::splat(breakpoint::NARROWEST);
 pub const DEFAULT_WINDOW_SIZE: Vec2 = Vec2::new(breakpoint::EXPANDED, breakpoint::MEDIUM);
 
 /// The smallest window, in screen points, at the interface `scale`: the narrowest layout width
-/// of UX-042 under that scale. The scale is taken within its range first.
+/// of UX-042 under that scale. The scale is taken within its range first. This is what the
+/// window's minimum comes to; the app asks for it in layout points ([`MIN_WINDOW_SIZE`]).
 #[must_use]
 pub fn min_window_size(scale: f32) -> Vec2 {
     let scale = Appearance {
@@ -93,8 +96,10 @@ pub struct Host {
 /// own settings win over it (see [`Preferences::appearance`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct System {
-    /// Whether the operating system or browser asks for reduced motion.
-    pub motion: Motion,
+    /// Whether the operating system or browser asks for reduced motion, or `None` when the host
+    /// cannot read that setting (the desktop app, whose toolkit does not report it). Then
+    /// "Follow the system" means full motion, and Settings says so (PRD-003).
+    pub motion: Option<Motion>,
     /// Whether the primary pointer is coarse (a touch screen).
     pub pointer: Pointer,
 }
@@ -111,8 +116,9 @@ pub struct App {
     engine: Engine,
     /// The appearance last written into the egui context, if any.
     applied: Option<Appearance>,
-    /// The interface scale for which the minimum window size was last set, if it was.
-    minimum_for_scale: Option<f32>,
+    /// The physical pixels per layout point (interface scale times the display's scale) for
+    /// which the minimum window size was last asked, if it was.
+    minimum_for: Option<f32>,
     following: Following,
     shell: Shell,
     screens: Screens,
@@ -140,25 +146,37 @@ impl App {
         Self {
             engine,
             applied: None,
-            minimum_for_scale: None,
+            minimum_for: None,
             following,
             shell: Shell::default(),
             screens: Screens {
                 platform,
                 capabilities,
+                system: System::default(),
                 info: Load::Loading,
                 preferences: store.load(),
                 store,
                 libraries: Libraries::embedded(),
                 search: String::new(),
                 about_requested: false,
+                about_opened: false,
                 asked_to_add: false,
             },
         }
     }
 
+    /// The app with `libraries` as the list of Rust libraries About shows, in place of the
+    /// list embedded in this build.
+    #[must_use]
+    pub fn with_libraries(mut self, libraries: Libraries) -> Self {
+        self.screens.libraries = libraries;
+        self
+    }
+
     /// Prepares `ctx` before the first frame: the fonts and focus ring ([`crate::install`]) and
-    /// the appearance. A host calls it once, when the frame gives it the context.
+    /// the appearance. A host calls it once, when the frame gives it the context. A host that
+    /// does not is not refused: the first [`App::frame`] does it then, and draws from the next
+    /// frame on, once the fonts are in place.
     pub fn start(&mut self, ctx: &egui::Context) {
         crate::install(ctx);
         self.apply(ctx, self.screens.preferences.appearance(System::default()));
@@ -208,7 +226,7 @@ impl App {
 
     /// Whether the navigator or the inspector is open in `class`, and how wide it is.
     #[must_use]
-    pub const fn side(&self, class: LayoutClass, which: Which) -> shell::Side {
+    pub const fn side(&self, class: LayoutClass, which: Which) -> Side {
         let sides = self.shell.sides.get(class);
         match which {
             Which::Navigator => sides.navigator,
@@ -230,9 +248,17 @@ impl App {
     /// Runs one frame: takes the platform's preferences and the engine's events, then draws.
     pub fn frame(&mut self, ui: &mut Ui, system: System) {
         let ctx = ui.ctx().clone();
+        if !crate::is_installed(&ctx) {
+            // Fonts given to egui take effect at the next frame: draw from then on.
+            self.start(&ctx);
+            ctx.request_repaint();
+            return;
+        }
+        self.screens.system = system;
         self.zoom_shortcuts(&ctx, system);
         self.follow(&ctx, system);
         self.keep_minimum_size(&ctx);
+        let before = self.shell.destination;
         self.shell.handle_keys(&ctx);
         self.follow_engine();
         // The shell owns the whole window, whatever margin the host's `Ui` has.
@@ -260,6 +286,22 @@ impl App {
                     });
             });
         let _ = ui.advance_cursor_after_rect(ui.max_rect());
+        let about_opened = core::mem::take(&mut self.screens.about_opened);
+        if self.shell.destination == Destination::Settings
+            && (before != Destination::Settings || about_opened)
+        {
+            self.retry_app_info(&ctx);
+        }
+    }
+
+    /// Asks the engine for `app.info` again when the last request failed or was cancelled:
+    /// opening Settings or About again retries, as their error panel says.
+    fn retry_app_info(&mut self, ctx: &egui::Context) {
+        if self.following.app_info.is_none() && matches!(self.screens.info, Load::Failed(_)) {
+            self.following.app_info = Some(self.engine.call::<AppInfo>(AppInfoParams {}));
+            self.screens.info = Load::Loading;
+            ctx.request_repaint();
+        }
     }
 
     /// The zoom shortcuts change the interface scale setting, as its buttons do (UX-068).
@@ -292,18 +334,24 @@ impl App {
     /// Keeps the minimum window size at the narrowest layout width under the current interface
     /// scale (UX-042), from the first frame on. Only a native window acts on the command; the
     /// browser ignores it.
+    ///
+    /// The command is in egui's points, which are layout points: the host multiplies it by the
+    /// zoom factor (the interface scale) and the display's own scale when the frame has ended
+    /// (`egui-winit`, `process_viewport_command`). So the app asks for the narrowest layout
+    /// width itself, and asks again whenever that product changes. A scale set during a frame
+    /// takes effect at the next one, and the host converts this frame's command with the scale
+    /// still in force; asking only once the new scale is in force keeps the two in step.
     fn keep_minimum_size(&mut self, ctx: &egui::Context) {
-        let scale = self
-            .applied
-            .map_or(crate::tokens::scale::DEFAULT, |applied| {
-                applied.clamped_scale()
-            });
+        let pixels_per_point = ctx.zoom_factor()
+            * ctx
+                .input(|input| input.viewport().native_pixels_per_point)
+                .unwrap_or(1.0);
         let changed = self
-            .minimum_for_scale
-            .is_none_or(|kept| (scale - kept).abs() > f32::EPSILON);
+            .minimum_for
+            .is_none_or(|kept| (pixels_per_point - kept).abs() > f32::EPSILON);
         if changed {
-            self.minimum_for_scale = Some(scale);
-            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(min_window_size(scale)));
+            self.minimum_for = Some(pixels_per_point);
+            ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(MIN_WINDOW_SIZE));
         }
     }
 

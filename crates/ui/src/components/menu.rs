@@ -215,17 +215,34 @@ pub fn context_menu(ui: &Ui, response: &Response, add_contents: impl FnOnce(&mut
 }
 
 /// Gives focus back to `opener` in the frame after the popup `popup_id` closes, unless the
-/// user has already moved focus elsewhere (UX-121).
+/// user has already moved focus elsewhere (UX-121), when the menu was used from the keyboard:
+/// opened from its focused control, or with the focus on one of its items. A menu used with the
+/// pointer alone leaves nothing focused, as a browser shows no focus ring after a click.
 pub fn return_focus_on_close(ui: &Ui, opener: &Response, popup_id: Id) {
     let was_open_id = popup_id.with(ident!("was-open"));
+    let keyboard_id = popup_id.with(ident!("used-from-keyboard"));
     let open = Popup::is_id_open(ui.ctx(), popup_id);
     let was_open = ui
         .data(|data| data.get_temp::<bool>(was_open_id))
         .unwrap_or(false);
+    let focused = ui.memory(|memory| memory.focused());
+    if open {
+        let in_menu = focused
+            .and_then(|id| ui.ctx().read_response(id))
+            .is_some_and(|response| response.layer_id.id == popup_id);
+        let from_opener = !was_open && focused == Some(opener.id);
+        if in_menu || from_opener {
+            ui.data_mut(|data| data.insert_temp(keyboard_id, true));
+        } else if !was_open {
+            ui.data_mut(|data| data.insert_temp(keyboard_id, false));
+        }
+    }
     if was_open && !open {
-        let focused = ui.memory(|memory| memory.focused());
+        let from_keyboard = ui
+            .data(|data| data.get_temp::<bool>(keyboard_id))
+            .unwrap_or(false);
         let focus_is_lost = focused.is_none_or(|id| ui.ctx().read_response(id).is_none());
-        if focus_is_lost {
+        if focus_is_lost && from_keyboard {
             opener.request_focus();
         }
     }

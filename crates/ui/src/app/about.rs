@@ -8,7 +8,10 @@
 //! `cargo xtask licenses --write` into `assets/rust-libraries.tsv` and embedded here; a line that
 //! cannot be read is left out and counted, never a reason to fail.
 
-use egui::{CollapsingHeader, Ui};
+use std::sync::Arc;
+
+use egui::accesskit::Role;
+use egui::{CollapsingHeader, Layout, Pos2, Rect, RichText, Sense, Ui, UiBuilder, Vec2};
 use firecraft_engine::BuildInfo;
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
@@ -16,18 +19,22 @@ use firecraft_ports::PlatformKind;
 use super::screens::Screens;
 use super::{capability, view};
 use crate::components::feedback;
-use crate::components::layout::key_value_list;
+use crate::components::layout::{Face, key_value_rows};
 use crate::fonts::{self, Type};
 use crate::ident;
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
-use crate::tokens::{shell, space};
+use crate::tokens::{shape, shell, space};
 
 /// The colors of About (UX-064).
-pub const INKS: &[Ink] = &[HEADING, BODY, LICENSE_TEXT];
+pub const INKS: &[Ink] = &[HEADING, BODY, LICENSE_TEXT, LIBRARY, LIBRARY_LICENSE];
 const HEADING: Ink = Ink::text(Token::Text, &[Token::Surface]);
 const BODY: Ink = Ink::text(Token::Text, &[Token::Surface]);
 const LICENSE_TEXT: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
+/// A library's name and version in the list of Rust libraries.
+const LIBRARY: Ink = Ink::text(Token::Text, &[Token::Surface]);
+/// Its license expression, under the name.
+const LIBRARY_LICENSE: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
 
 /// The generated list of Rust libraries compiled into the shipped apps.
 pub const RUST_LIBRARIES: &str = include_str!("../../assets/rust-libraries.tsv");
@@ -38,21 +45,27 @@ const INTER_LICENSE: &str = include_str!("../../assets/fonts/Inter-OFL.txt");
 const JETBRAINS_MONO_LICENSE: &str = include_str!("../../assets/fonts/JetBrainsMono-OFL.txt");
 const LUCIDE_LICENSE: &str = include_str!("../../assets/fonts/Lucide-LICENSE.txt");
 
+/// The name of the file of full license texts that comes with FireCraft: installed with the
+/// desktop app, and among each release's downloads (the third-party license bundle of spec 013,
+/// section 4). It is kept in `assets/license-bundle.txt`, the one
+/// place to change it: a file name is the same in every language, so it is not interface text.
+pub const LICENSE_BUNDLE: &str = include_str!("../../assets/license-bundle.txt").trim_ascii();
+
 /// One Rust library: name, version and license expression.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Library<'a> {
-    pub name: &'a str,
-    pub version: &'a str,
-    pub license: &'a str,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Library {
+    pub name: String,
+    pub version: String,
+    pub license: String,
 }
 
 /// The libraries of the generated list, and how many of its lines could not be read.
 #[derive(Clone, Debug, Default)]
 pub struct Libraries {
-    pub entries: Vec<Library<'static>>,
+    pub entries: Vec<Library>,
     pub unreadable: usize,
-    /// The entries as About lists them: "name version" and the license.
-    rows: Vec<(String, String)>,
+    /// Each entry as About names it: "name version".
+    names: Vec<String>,
 }
 
 impl Libraries {
@@ -62,58 +75,49 @@ impl Libraries {
         Self::parse(RUST_LIBRARIES)
     }
 
-    /// Reads `text`: one library a line, its name, version and license separated by tabs.
-    /// Empty lines and lines that begin with `#` are skipped; any other line without exactly
-    /// three non-empty fields is counted as unreadable and left out.
+    /// Reads `text`: one library a line, its name, version and license separated by tabs, and
+    /// any further columns, which are left aside. Empty lines and lines that begin with `#` are
+    /// skipped; any other line without three non-empty fields first is counted as unreadable and
+    /// left out.
     #[must_use]
-    pub fn parse(text: &'static str) -> Self {
-        let (entries, unreadable) = parse(text);
-        let rows = entries
+    pub fn parse(text: &str) -> Self {
+        let mut entries = Vec::new();
+        let mut unreadable = 0_usize;
+        for line in text.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.trim().is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let mut fields = line.split('\t').map(str::trim);
+            match (fields.next(), fields.next(), fields.next()) {
+                (Some(name), Some(version), Some(license))
+                    if !name.is_empty() && !version.is_empty() && !license.is_empty() =>
+                {
+                    entries.push(Library {
+                        name: name.to_owned(),
+                        version: version.to_owned(),
+                        license: license.to_owned(),
+                    });
+                }
+                _ => unreadable = unreadable.saturating_add(1),
+            }
+        }
+        let names = entries
             .iter()
             .map(|library| {
-                (
-                    tr!(
-                        "{name} {version}",
-                        name = library.name,
-                        version = library.version
-                    ),
-                    library.license.to_owned(),
+                tr!(
+                    "{name} {version}",
+                    name = library.name.as_str(),
+                    version = library.version.as_str()
                 )
             })
             .collect();
         Self {
             entries,
             unreadable,
-            rows,
+            names,
         }
     }
-}
-
-/// The libraries in `text` and the number of lines that could not be read.
-#[must_use]
-pub fn parse(text: &str) -> (Vec<Library<'_>>, usize) {
-    let mut entries = Vec::new();
-    let mut unreadable = 0_usize;
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r');
-        if line.trim().is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let mut fields = line.split('\t').map(str::trim);
-        match (fields.next(), fields.next(), fields.next(), fields.next()) {
-            (Some(name), Some(version), Some(license), None)
-                if !name.is_empty() && !version.is_empty() && !license.is_empty() =>
-            {
-                entries.push(Library {
-                    name,
-                    version,
-                    license,
-                });
-            }
-            _ => unreadable = unreadable.saturating_add(1),
-        }
-    }
-    (entries, unreadable)
 }
 
 /// The trademark notice of PRD-041, as the README carries it.
@@ -183,14 +187,19 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
                 PlatformKind::Web => tr!("Web"),
             };
             let mut rows = vec![
-                (tr!("Version"), info.version.to_owned()),
-                (tr!("Build"), build_name(info.commit)),
+                (tr!("Version"), info.version.to_owned(), Face::Data),
+                (tr!("Build"), build_name(info.commit), Face::Data),
             ];
             if info.build_date != BuildInfo::UNKNOWN {
-                rows.push((tr!("Build date"), info.build_date.to_owned()));
+                rows.push((tr!("Build date"), info.build_date.to_owned(), Face::Data));
             }
-            rows.push((tr!("Platform"), platform));
-            key_value_list(ui, &rows);
+            // The platform is a word, not data.
+            rows.push((tr!("Platform"), platform, Face::Words));
+            key_value_rows(
+                ui,
+                rows.iter()
+                    .map(|(key, value, face)| (key.as_str(), value.as_str(), *face)),
+            );
         },
     );
 
@@ -259,7 +268,24 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
     CollapsingHeader::new(tr!("Show the libraries"))
         .id_salt(ident!("rust-libraries"))
         .icon(feedback::disclosure_icon)
-        .show(ui, |ui| key_value_list(ui, &libraries.rows));
+        .show(ui, |ui| library_list(ui, libraries));
+    // The desktop app is installed with the file. The web app is a page: the file is among each
+    // release's downloads and in its archive, and is not served by the site.
+    body(
+        ui,
+        match screens.platform {
+            PlatformKind::Desktop => tr!(
+                "The full text of every license comes with FireCraft, in the file {file} that \
+                 is installed with the app.",
+                file = LICENSE_BUNDLE
+            ),
+            PlatformKind::Web => tr!(
+                "The full text of every license is in the file {file}, which comes with every \
+                 FireCraft release.",
+                file = LICENSE_BUNDLE
+            ),
+        },
+    );
 
     heading(ui, tr!("Trademarks"));
     body(ui, trademark_notice());
@@ -271,4 +297,138 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
             tr!("Everything FireCraft does so far works on this platform."),
         );
     }
+}
+
+/// Where each row of the library list lies at one width, measured once for that width and
+/// kept between frames.
+#[derive(Clone, Debug)]
+struct Measured {
+    width: f32,
+    pixels_per_point: f32,
+    count: usize,
+    /// The top of each row from the top of the list, and the list's height last.
+    tops: Arc<Vec<f32>>,
+}
+
+/// The list of Rust libraries: each row the library's name and version, with its license under
+/// it, wrapped to the width.
+///
+/// It lays out only the rows in view (UX-166, ARC-040): the list may hold hundreds of rows, and
+/// laying them all out every frame costs more than a frame may take. The rows' heights are
+/// measured once for a width and kept, so the list has its whole height in the page and scrolls
+/// with it. The accessibility tree holds the list, named, and the rows in view, each saying
+/// where it is in the whole list ("12 of 392"); a screen reader reaches the others by
+/// scrolling, as it does in any long list of a native app, and every row has the same text in
+/// the tree as on screen.
+fn library_list(ui: &mut Ui, libraries: &Libraries) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    let count = libraries.entries.len();
+    let width = ui.available_width();
+    let gap = ui.spacing().item_spacing.y;
+    let id = ui.make_persistent_id(ident!("rust-library-rows"));
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let kept = ui
+        .data(|data| data.get_temp::<Measured>(id))
+        .filter(|kept| {
+            (kept.width - width).abs() < shape::HALF
+                && (kept.pixels_per_point - pixels_per_point).abs() < f32::EPSILON
+                && kept.count == count
+        });
+    let tops = if let Some(kept) = kept {
+        kept.tops
+    } else {
+        // Laid out as the rows' labels lay them out, so the measure is theirs.
+        let measure = |text: RichText| {
+            egui::WidgetText::from(text)
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Wrap),
+                    width,
+                    egui::FontSelection::Default,
+                )
+                .size()
+                .y
+        };
+        let mut tops = Vec::with_capacity(count.saturating_add(1));
+        let mut top = 0.0;
+        for (name, library) in libraries.names.iter().zip(&libraries.entries) {
+            tops.push(top);
+            let name = measure(Type::Small.wrapped(name.as_str()));
+            let license = measure(Type::MonoSmall.wrapped(library.license.as_str()));
+            top += name + gap + license + gap + gap;
+        }
+        tops.push(top);
+        let tops = Arc::new(tops);
+        ui.data_mut(|data| {
+            data.insert_temp(
+                id,
+                Measured {
+                    width,
+                    pixels_per_point,
+                    count,
+                    tops: Arc::clone(&tops),
+                },
+            );
+        });
+        tops
+    };
+    let height = tops.last().copied().unwrap_or(0.0);
+    ui.scope_builder(
+        UiBuilder::new()
+            .accessibility_role(Role::List)
+            .accessibility_label(tr!("Rust libraries")),
+        |ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+            let view = ui.clip_rect().intersect(rect);
+            if !view.is_positive() {
+                return;
+            }
+            let from = view.top() - rect.top();
+            let to = view.bottom() - rect.top();
+            // The first row that ends below the top of the view, to the first that begins
+            // below its bottom.
+            let first = tops.get(1..).map_or(0, |bottoms| {
+                bottoms.partition_point(|bottom| *bottom <= from)
+            });
+            let end = tops.partition_point(|top| *top < to).min(count);
+            for index in first..end {
+                let (Some(top), Some(bottom), Some(library), Some(name)) = (
+                    tops.get(index),
+                    tops.get(index.saturating_add(1)),
+                    libraries.entries.get(index),
+                    libraries.names.get(index),
+                ) else {
+                    break;
+                };
+                let row = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.top() + *top),
+                    Pos2::new(rect.left() + width, rect.top() + *bottom),
+                );
+                let mut child = ui.new_child(
+                    UiBuilder::new()
+                        .id_salt(index)
+                        .max_rect(row)
+                        .layout(Layout::top_down(egui::Align::Min))
+                        .accessibility_role(Role::ListItem)
+                        .accessibility_label(name.as_str()),
+                );
+                child.spacing_mut().item_spacing.y = gap;
+                child.add(egui::Label::new(
+                    Type::Small
+                        .wrapped(name.as_str())
+                        .color(LIBRARY.color(&palette)),
+                ));
+                child.add(egui::Label::new(
+                    Type::MonoSmall
+                        .wrapped(library.license.as_str())
+                        .color(LIBRARY_LICENSE.color(&palette)),
+                ));
+                let position = index.saturating_add(1);
+                ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
+                    node.set_position_in_set(position);
+                    node.set_size_of_set(count);
+                });
+            }
+        },
+    );
 }

@@ -18,8 +18,8 @@
 
 use egui::accesskit::Role;
 use egui::{
-    Align, Area, CornerRadius, Id, Key, KeyboardShortcut, Layout, Modifiers, Order, Pos2, Rect,
-    RichText, ScrollArea, Stroke, Ui, UiBuilder, Vec2,
+    Align, Area, CornerRadius, Id, Key, KeyboardShortcut, LayerId, Layout, Modifiers, Order, Pos2,
+    Rect, RichText, ScrollArea, Stroke, Ui, UiBuilder, Vec2,
 };
 use firecraft_i18n::tr;
 
@@ -73,15 +73,17 @@ pub enum Destination {
 /// One side region: whether it is open, and how wide.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Side {
+    /// Whether it is shown.
     pub open: bool,
+    /// Its width in layout points, as the user left it.
     pub width: f32,
 }
 
 /// The navigator and the inspector of one layout class.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sides {
-    pub navigator: Side,
-    pub inspector: Side,
+pub(crate) struct Sides {
+    pub(crate) navigator: Side,
+    pub(crate) inspector: Side,
 }
 
 impl Sides {
@@ -106,19 +108,57 @@ pub enum Which {
     Inspector,
 }
 
+/// A value for each side region.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct BySide<T> {
+    navigator: T,
+    inspector: T,
+}
+
+impl<T> BySide<T> {
+    const fn get(&self, which: Which) -> &T {
+        match which {
+            Which::Navigator => &self.navigator,
+            Which::Inspector => &self.inspector,
+        }
+    }
+
+    const fn get_mut(&mut self, which: Which) -> &mut T {
+        match which {
+            Which::Navigator => &mut self.navigator,
+            Which::Inspector => &mut self.inspector,
+        }
+    }
+}
+
+/// A control that opened a side region, and the region it is in.
+type Opener = (Id, Region);
+
 /// The shell's own state.
 #[derive(Debug)]
-pub struct Shell {
+pub(crate) struct Shell {
     /// The side regions of each class, as the user left them.
-    pub sides: PerClass<Sides>,
+    pub(crate) sides: PerClass<Sides>,
     /// The class of the last frame.
-    pub class: LayoutClass,
-    pub destination: Destination,
+    pub(crate) class: LayoutClass,
+    pub(crate) destination: Destination,
     /// Where each region was drawn in the last frame.
-    pub drawn: Vec<(Region, Rect)>,
+    pub(crate) drawn: Vec<(Region, Rect)>,
     /// How wide the top bar's right-hand group was in the last frame, to place it at the end
     /// while keeping the focus order left to right.
     top_right: f32,
+    /// The control that opened each side region, which gets the focus back when the region
+    /// closes while it holds the focus (UX-121).
+    openers: BySide<Option<Opener>>,
+    /// The buttons in the top bar that show and hide each side region, as last drawn: the focus
+    /// goes there when a side region that holds it closes and its opener is not shown (UX-040).
+    toggles: BySide<Option<Id>>,
+    /// The region that held the keyboard focus at the end of the last frame.
+    focus_in: Option<Region>,
+    /// A page or drawer whose first control takes the focus when it is next drawn.
+    focus_into: Option<Which>,
+    /// The layer the regions are drawn on; pages and drawers have layers of their own.
+    layer: Option<LayerId>,
 }
 
 impl Default for Shell {
@@ -136,6 +176,11 @@ impl Default for Shell {
             destination: Destination::Start,
             drawn: Vec::new(),
             top_right: 0.0,
+            openers: BySide::default(),
+            toggles: BySide::default(),
+            focus_in: None,
+            focus_into: None,
+            layer: None,
         }
     }
 }
@@ -190,9 +235,10 @@ impl Region {
 }
 
 impl Shell {
-    /// Opens or closes a side region in the current class. In Compact and Medium only one side
-    /// is open at a time, as a page or a drawer over the workspace.
-    pub fn toggle(&mut self, which: Which) {
+    /// Opens or closes a side region in the current class, opened by `opener` when it opens.
+    /// In Compact and Medium only one side is open at a time, as a page or a drawer over the
+    /// workspace. Returns whether it is now open.
+    fn toggle(&mut self, which: Which, opener: Option<Opener>) -> bool {
         let class = self.class;
         let sides = self.sides.get_mut(class);
         let (side, other) = match which {
@@ -200,13 +246,18 @@ impl Shell {
             Which::Inspector => (&mut sides.inspector, &mut sides.navigator),
         };
         side.open = !side.open;
-        if side.open && overlays(class) {
+        let opened = side.open;
+        if opened && overlays(class) {
             other.open = false;
         }
+        if opened {
+            *self.openers.get_mut(which) = opener;
+        }
+        opened
     }
 
     /// Goes to `destination`, closing a side page or drawer that covers the workspace.
-    pub fn go(&mut self, destination: Destination) {
+    pub(crate) fn go(&mut self, destination: Destination) {
         self.destination = destination;
         if overlays(self.class) {
             let sides = self.sides.get_mut(self.class);
@@ -216,15 +267,19 @@ impl Shell {
     }
 
     /// Handles the shell's shortcuts, and Escape on an open page or drawer, from this frame's
-    /// input.
-    pub fn handle_keys(&mut self, ctx: &egui::Context) {
+    /// input. Each shortcut has the Command or Ctrl modifier, so typing never triggers one.
+    pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
         let pressed =
             |shortcut: &KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(shortcut));
-        if pressed(&shortcuts::TOGGLE_NAVIGATOR) {
-            self.toggle(Which::Navigator);
-        }
-        if pressed(&shortcuts::TOGGLE_INSPECTOR) {
-            self.toggle(Which::Inspector);
+        // What has the focus now opens a side region by shortcut, and gets the focus back.
+        let opener = ctx.memory(|memory| memory.focused()).zip(self.focus_in);
+        for (shortcut, which) in [
+            (shortcuts::TOGGLE_NAVIGATOR, Which::Navigator),
+            (shortcuts::TOGGLE_INSPECTOR, Which::Inspector),
+        ] {
+            if pressed(&shortcut) && self.toggle(which, opener) && overlays(self.class) {
+                self.focus_into = Some(which);
+            }
         }
         if pressed(&shortcuts::SETTINGS) {
             self.go(Destination::Settings);
@@ -243,10 +298,120 @@ impl Shell {
         }
     }
 
+    /// The side region shown as a page over the workspace, in Compact.
+    const fn page(&self) -> Option<Which> {
+        if !matches!(self.class, LayoutClass::Compact) {
+            return None;
+        }
+        let sides = self.sides.get(self.class);
+        if sides.navigator.open {
+            Some(Which::Navigator)
+        } else if sides.inspector.open {
+            Some(Which::Inspector)
+        } else {
+            None
+        }
+    }
+
+    /// Whether `region` is drawn, and reachable, in the current state.
+    const fn shows(&self, region: Region) -> bool {
+        match region {
+            Region::TopBar | Region::Rail | Region::StatusBar => true,
+            Region::Workspace => self.page().is_none(),
+            Region::Navigator => self.side(Which::Navigator).open,
+            Region::Inspector => self.side(Which::Inspector).open,
+        }
+    }
+
+    /// Keeps the keyboard focus somewhere defined when what held it is no longer shown
+    /// (UX-040, UX-121): a side region that held it has closed, by any way (Escape, Back, its
+    /// close button, its toggle, its shortcut, another destination or a class of its own), or a
+    /// page now covers the workspace that held it.
+    ///
+    /// A closed side region gives the focus to the control that opened it, or, when that is
+    /// not shown or nothing did, to its toggle in the top bar. A page that covers the focus
+    /// takes it, on its first control: nothing under a page is reachable.
+    fn keep_focus(&mut self, ctx: &egui::Context) {
+        let Some(region) = self.focus_in else {
+            return;
+        };
+        if self.shows(region) {
+            return;
+        }
+        let closed = match region {
+            Region::Navigator => Which::Navigator,
+            Region::Inspector => Which::Inspector,
+            Region::Workspace => {
+                self.focus_into = self.page();
+                return;
+            }
+            Region::TopBar | Region::Rail | Region::StatusBar => return,
+        };
+        let opener = self.openers.get_mut(closed).take();
+        let target = opener
+            .filter(|(_, held_by)| self.shows(*held_by))
+            .map(|(id, _)| id)
+            .or(*self.toggles.get(closed));
+        if let Some(target) = target {
+            ctx.memory_mut(|memory| memory.request_focus(target));
+        }
+        self.focus_in = None;
+    }
+
+    /// Notes which region holds the keyboard focus at the end of the frame.
+    fn note_focus(&mut self, ctx: &egui::Context) {
+        self.focus_in = ctx
+            .memory(|memory| memory.focused())
+            .and_then(|id| ctx.read_response(id))
+            .and_then(|response| self.region_holding(&response));
+    }
+
+    /// The region that holds the control of `response`, if a region does (a menu does not).
+    fn region_holding(&self, response: &egui::Response) -> Option<Region> {
+        for which in [Which::Navigator, Which::Inspector] {
+            if response.layer_id == overlay_layer(which) {
+                return Some(region_of(which));
+            }
+        }
+        if Some(response.layer_id) != self.layer {
+            return None;
+        }
+        let rect_of = |region: Region| {
+            self.drawn
+                .iter()
+                .find(|(drawn, _)| *drawn == region)
+                .map(|(_, rect)| *rect)
+        };
+        const MIDDLE: [Region; 3] = [Region::Navigator, Region::Inspector, Region::Workspace];
+        if response.interact_rect.is_positive() {
+            // The side regions first: a splitter sits on the line between a side region and
+            // the workspace, and belongs to the side region.
+            let center = response.interact_rect.center();
+            MIDDLE
+                .into_iter()
+                .chain([Region::TopBar, Region::Rail, Region::StatusBar])
+                .find(|region| rect_of(*region).is_some_and(|rect| rect.contains(center)))
+        } else {
+            // Scrolled out of its region's view: the column it is in says which region.
+            let x = response.rect.center().x;
+            MIDDLE
+                .into_iter()
+                .find(|region| rect_of(*region).is_some_and(|rect| rect.x_range().contains(x)))
+        }
+    }
+
     /// Lays out and draws every region in `rect`, the app's whole area, at least as wide as
     /// the narrowest layout width. `layout_width` decides the class.
-    pub fn show(&mut self, ui: &mut Ui, rect: Rect, layout_width: f32, screens: &mut Screens) {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        layout_width: f32,
+        screens: &mut Screens,
+    ) {
         self.class = LayoutClass::of_width(layout_width);
+        self.layer = Some(ui.layer_id());
+        self.keep_focus(ui.ctx());
         let class = self.class;
         let palette = *Palette::of(ui.visuals().dark_mode);
         let painter = ui.painter().clone();
@@ -292,6 +457,7 @@ impl Shell {
         for edge in [Edge::Bottom.of(top), Edge::Top.of(status), rail_edge] {
             painter.line_segment(edge, line);
         }
+        self.note_focus(ui.ctx());
     }
 
     fn middle(&mut self, ui: &mut Ui, area: Rect, layout_width: f32, screens: &mut Screens) {
@@ -302,19 +468,14 @@ impl Shell {
         let sides = *self.sides.get(class);
         match class {
             LayoutClass::Compact => {
-                // One region at a time: a side page covers the workspace, which keeps being
-                // drawn beneath it so that it keeps its state and focus.
-                workspace(ui, area, self.destination, screens);
-                self.drawn.push((Region::Workspace, area));
-                let page = if sides.navigator.open {
-                    Some(Which::Navigator)
-                } else if sides.inspector.open {
-                    Some(Which::Inspector)
-                } else {
-                    None
-                };
-                if let Some(which) = page {
+                // One region at a time. Under a page the workspace is not drawn, so nothing
+                // in it can be reached or read; its state lives in the screens and in egui's
+                // memory, and is there again when the page closes.
+                if let Some(which) = self.page() {
                     self.overlay(ui, area, which, screens, false);
+                } else {
+                    workspace(ui, area, self.destination, screens);
+                    self.drawn.push((Region::Workspace, area));
                 }
             }
             LayoutClass::Medium => {
@@ -355,7 +516,7 @@ impl Shell {
                     self.drawn.push((Region::Navigator, rect));
                     painter.rect_filled(rect, CornerRadius::ZERO, palette.surface);
                     painter.line_segment(Edge::Right.of(rect), line);
-                    side_region(ui, rect, Which::Navigator, screens, None);
+                    let _ = side_region(ui, rect, Which::Navigator, screens, None, false);
                     let mut width = rect.width();
                     if edge_splitter(
                         ui,
@@ -385,7 +546,7 @@ impl Shell {
                     ) {
                         self.sides.get_mut(class).inspector.width = width;
                     }
-                    side_region(ui, rect, Which::Inspector, screens, None);
+                    let _ = side_region(ui, rect, Which::Inspector, screens, None, false);
                 }
             }
         }
@@ -402,25 +563,20 @@ impl Shell {
     /// A side region over the workspace: a drawer (Medium) or a page (Compact).
     fn overlay(&mut self, ui: &Ui, rect: Rect, which: Which, screens: &mut Screens, drawer: bool) {
         let palette = *Palette::of(ui.visuals().dark_mode);
-        let area_id = region_id(region_of(which)).with(ident!("overlay"));
         let class = self.class;
         let mut close = false;
         let mut width = rect.width();
         let mut resized = false;
         let max_side =
             (ui.ctx().content_rect().width() * shell::SIDE_MAX_SHARE).max(shell::SIDE_MIN);
-        let _ = Area::new(area_id)
+        let focus_first = self.focus_into.take_if(|into| *into == which).is_some();
+        let _ = Area::new(overlay_layer(which).id)
             .order(Order::Foreground)
             .fixed_pos(rect.min)
             .constrain(false)
             .show(ui.ctx(), |ui| {
                 ui.set_min_size(rect.size());
                 ui.set_max_size(rect.size());
-                let fill = if drawer {
-                    palette.raised
-                } else {
-                    palette.surface
-                };
                 if drawer {
                     let shadow = egui::Shadow {
                         offset: tokens::elevation::POPOVER_OFFSET,
@@ -429,15 +585,20 @@ impl Shell {
                         color: palette.shadow,
                     };
                     ui.painter().add(shadow.as_shape(rect, CornerRadius::ZERO));
+                    ui.painter().rect(
+                        rect,
+                        CornerRadius::ZERO,
+                        palette.raised,
+                        Stroke::new(stroke::HAIRLINE, palette.border),
+                        egui::StrokeKind::Inside,
+                    );
+                } else {
+                    // A page fills the space between the bars, which draw the lines at its
+                    // edges: it has no border of its own against the window.
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::ZERO, palette.surface);
                 }
-                ui.painter().rect(
-                    rect,
-                    CornerRadius::ZERO,
-                    fill,
-                    Stroke::new(stroke::HAIRLINE, palette.border),
-                    egui::StrokeKind::Inside,
-                );
-                close = side_region(ui, rect, which, screens, Some(drawer));
+                close = side_region(ui, rect, which, screens, Some(drawer), focus_first);
                 if drawer {
                     let edge = match which {
                         Which::Navigator => rect.right(),
@@ -472,9 +633,11 @@ impl Shell {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.add_space(space::S);
         let sides = *self.sides.get(self.class);
-        let mut toggle = None;
+        // Which side region to show or hide, and the control that asked.
+        let mut toggle: Option<(Which, Option<Id>)> = None;
+        let mut from_menu = false;
         let mut go = None;
-        let _ = menu_button(ui, &tr!("Menu"), Some(Icon::Menu), |ui| {
+        let menu = menu_button(ui, &tr!("Menu"), Some(Icon::Menu), |ui| {
             if MenuItem::new(tr!("Home"))
                 .icon(Icon::House)
                 .show(ui)
@@ -499,6 +662,7 @@ impl Shell {
             {
                 go = Some(Destination::Settings);
                 screens.about_requested = true;
+                screens.about_opened = true;
                 ui.close();
             }
             ui.separator();
@@ -507,7 +671,8 @@ impl Shell {
                 .show(ui)
                 .clicked()
             {
-                toggle = Some(Which::Navigator);
+                toggle = Some((Which::Navigator, None));
+                from_menu = true;
                 ui.close();
             }
             if MenuItem::new(inspector_action(sides.inspector.open))
@@ -515,16 +680,20 @@ impl Shell {
                 .show(ui)
                 .clicked()
             {
-                toggle = Some(Which::Inspector);
+                toggle = Some((Which::Inspector, None));
+                from_menu = true;
                 ui.close();
             }
         });
-        if IconButton::new(Icon::Folder, navigator_action(sides.navigator.open))
+        if from_menu && let Some((_, opener)) = &mut toggle {
+            *opener = Some(menu.response.id);
+        }
+        let navigator = IconButton::new(Icon::Folder, navigator_action(sides.navigator.open))
             .selected(sides.navigator.open)
-            .show(ui)
-            .clicked()
-        {
-            toggle = Some(Which::Navigator);
+            .show(ui);
+        self.toggles.navigator = Some(navigator.id);
+        if navigator.clicked() {
+            toggle = Some((Which::Navigator, Some(navigator.id)));
         }
         ui.label(
             RichText::new(super::product_name())
@@ -538,20 +707,25 @@ impl Shell {
             ui.add_space(space_left);
         }
         let before = ui.cursor().left();
-        if IconButton::new(Icon::Info, inspector_action(sides.inspector.open))
+        let inspector = IconButton::new(Icon::PanelRight, inspector_action(sides.inspector.open))
             .selected(sides.inspector.open)
-            .show(ui)
-            .clicked()
-        {
-            toggle = Some(Which::Inspector);
+            .show(ui);
+        self.toggles.inspector = Some(inspector.id);
+        if inspector.clicked() {
+            toggle = Some((Which::Inspector, Some(inspector.id)));
         }
         let width = ui.min_rect().right() - before;
         if (width - self.top_right).abs() > shape::HALF {
             self.top_right = width;
             ui.ctx().request_repaint();
         }
-        if let Some(which) = toggle {
-            self.toggle(which);
+        if let Some((which, opener)) = toggle {
+            let opener = opener.map(|id| (id, Region::TopBar));
+            // From the menu, the page or drawer takes the focus, as from the shortcut; the
+            // button keeps it, as a button that shows and hides something does.
+            if self.toggle(which, opener) && from_menu && overlays(self.class) {
+                self.focus_into = Some(which);
+            }
         }
         if let Some(destination) = go {
             self.go(destination);
@@ -590,6 +764,14 @@ impl Shell {
 
 const fn overlays(class: LayoutClass) -> bool {
     matches!(class, LayoutClass::Compact | LayoutClass::Medium)
+}
+
+/// The layer of the page or drawer that shows `which`.
+fn overlay_layer(which: Which) -> LayerId {
+    LayerId::new(
+        Order::Foreground,
+        region_id(region_of(which)).with(ident!("overlay")),
+    )
 }
 
 const fn region_of(which: Which) -> Region {
@@ -660,21 +842,22 @@ fn column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 /// The navigator or the inspector in `rect`. `overlay` is `Some(true)` for a drawer and
-/// `Some(false)` for a page, which get a button that closes them. Returns whether it was
-/// pressed.
+/// `Some(false)` for a page, which get a button that closes them, first in their focus order;
+/// with `focus_first` that button takes the focus. Returns whether it was pressed.
 fn side_region(
     ui: &mut Ui,
     rect: Rect,
     which: Which,
     screens: &mut Screens,
     overlay: Option<bool>,
+    focus_first: bool,
 ) -> bool {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let region = region_of(which);
     let mut child = region_ui(ui, region, rect, Layout::top_down(Align::Min));
     let ui = &mut child;
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-    let mut close = false;
+    let mut close = None;
     let inner = rect.shrink(space::M);
     let mut content = ui.new_child(
         UiBuilder::new()
@@ -685,10 +868,7 @@ fn side_region(
     let ui = &mut content;
     ui.horizontal(|ui| {
         if overlay == Some(false) {
-            close = Button::quiet(tr!("Back"))
-                .icon(Icon::ChevronLeft)
-                .show(ui)
-                .clicked();
+            close = Some(Button::quiet(tr!("Back")).icon(Icon::ChevronLeft).show(ui));
         }
         ui.label(
             RichText::new(region.name())
@@ -701,10 +881,13 @@ fn side_region(
                 Which::Inspector => tr!("Close inspector"),
             };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                close = IconButton::new(Icon::X, name).show(ui).clicked();
+                close = Some(IconButton::new(Icon::X, name).show(ui));
             });
         }
     });
+    if focus_first && let Some(button) = &close {
+        button.request_focus();
+    }
     ui.add_space(space::S);
     ScrollArea::vertical()
         .id_salt(ident!("side-scroll"))
@@ -713,7 +896,7 @@ fn side_region(
             Which::Navigator => screens.navigator(ui),
             Which::Inspector => screens.inspector(ui),
         });
-    close
+    close.is_some_and(|button| button.clicked())
 }
 
 /// The splitter on the inner edge of a side region, at `edge` within `area`. Returns whether it

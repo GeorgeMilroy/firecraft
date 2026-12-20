@@ -18,8 +18,9 @@ egui.workspace = true
 [dev-dependencies]
 firecraft-testkit = { workspace = true, features = ["ui"] }
 # The hard-coded-text scan (ARC-070) and the token rule scan (UX-062) parse this crate's
-# sources with the same parser as the catalog checker.
-firecraft-i18n = { workspace = true, features = ["checker"] }
+# sources with the same parser as the catalog checker. The pseudo-language `en-XA` shows text that
+# does not go through the translation layer (ARC-070, PRD-003).
+firecraft-i18n = { workspace = true, features = ["checker", "pseudo"] }
 egui_kittest.workspace = true
 # The application tests build an engine over the fake spawner, clock and log (ARC-020).
 firecraft-ports = { workspace = true, features = ["fakes"] }

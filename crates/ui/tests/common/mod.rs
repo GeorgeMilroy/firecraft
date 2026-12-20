@@ -53,7 +53,7 @@ impl Rig {
             with_commands: true,
             preferences: Preferences::default(),
             system: System {
-                motion: Motion::Reduced,
+                motion: Some(Motion::Reduced),
                 ..System::default()
             },
             context: Arc::new(OnceLock::new()),
@@ -104,11 +104,24 @@ impl Rig {
     /// Mounts the app in a window `width` by `height` screen points, as a host does: one
     /// `frame` call per frame. The engine has not run yet.
     pub fn mount_sized(&self, width: f32, height: f32) -> Shell {
+        self.mount_built(width, height, self.app())
+    }
+
+    /// Mounts the app as [`Rig::mount_at`] does, built further by `build`, and runs the engine.
+    pub fn mount_with(&self, width: f32, height: f32, build: impl FnOnce(App) -> App) -> Shell {
+        let mut harness = self.mount_built(width, height, build(self.app()));
+        self.spawner.run_until_stalled();
+        harness.run_ok();
+        harness
+    }
+
+    fn mount_built(&self, width: f32, height: f32, app: App) -> Shell {
+        // The harness applies the appearance the app will apply itself, so that the two never
+        // disagree after the harness has set up its context.
         let mount = Mount::new(width)
             .height(height)
-            .scale(self.preferences.scale)
-            .theme(self.preferences.theme);
-        let harness = mount.build((self.app(), self.system), |ui, (app, system)| {
+            .appearance(self.preferences.appearance(self.system));
+        let harness = mount.build((app, self.system), |ui, (app, system)| {
             app.frame(ui, *system);
         });
         self.context.set(harness.ctx.clone()).unwrap();

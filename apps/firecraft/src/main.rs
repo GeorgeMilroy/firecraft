@@ -341,8 +341,14 @@ impl eframe::App for Desktop {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // The toolkit reports neither reduced motion nor the pointer kind on desktop; see the
-        // crate documentation.
-        self.app.frame(ui, System::default());
+        // crate documentation. The motion setting is unknown, and Settings says so.
+        self.app.frame(
+            ui,
+            System {
+                motion: None,
+                ..System::default()
+            },
+        );
         if let Some(test) = &mut self.self_test {
             test.paint(ui.ctx());
         }

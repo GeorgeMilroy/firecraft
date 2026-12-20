@@ -14,12 +14,12 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{Rig, Shell, click, has, resize, shows};
+use common::{Rig, Shell, activate, click, has, resize, shows};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2, Vec2, ViewportCommand, ViewportId};
 use egui_kittest::kittest::Queryable as _;
 use firecraft_testkit::covers;
-use firecraft_testkit::ui::keyboard::{focused, press_with, tab_through};
+use firecraft_testkit::ui::keyboard::{focused, press, press_with, tab_through};
 use firecraft_testkit::ui::tree;
 use firecraft_ui::app::{Destination, LayoutClass, Region, Which};
 use firecraft_ui::tokens::{breakpoint, shell};
@@ -351,23 +351,83 @@ fn minimum_asked(harness: &Shell) -> Option<Vec2> {
         })
 }
 
+/// Runs `frames` frames one at a time and applies each minimum-size command as a native host
+/// does. egui-winit 0.38.1 (`process_viewport_command`) turns `MinInnerSize(s)` into a minimum
+/// of `s · zoom factor · native pixels per point` physical pixels, with the zoom factor in
+/// force when the frame has ended: a zoom factor set during a frame takes effect only at the
+/// next one. In screen points (physical pixels over the native pixels per point) that is
+/// `s · zoom factor`. `host` keeps the last minimum, as the window does. Returns how many
+/// commands the frames sent. The test harness keeps the output of the last frame of a step
+/// only, so each step here runs one frame: input goes straight into it, never queued.
+fn frames_as_host(harness: &mut Shell, frames: usize, host: &mut Option<Vec2>) -> usize {
+    let mut sent = 0;
+    for _ in 0..frames {
+        harness.step();
+        if let Some(size) = minimum_asked(harness) {
+            *host = Some(size * harness.ctx.zoom_factor());
+            sent += 1;
+        }
+    }
+    sent
+}
+
 #[test]
 fn the_shell_keeps_the_window_at_least_360_layout_points_wide_at_any_scale() {
     covers!(UI: "UX-042");
     let rig = Rig::new();
     let mut harness = rig.mount_sized(1280.0, 720.0);
-    harness.state_mut().0.set_preferences(rig.preferences);
-    // The first frame asked for the minimum at 100%; a change of scale asks again.
+    click(&mut harness, "Settings");
+    let mut host = None;
+    // The minimum in screen points is the narrowest layout width under the scale, in both
+    // directions, after every step of the scale up and down and after a jump.
+    let expect = |host: Option<Vec2>, scale: f32, how: &str| {
+        let host = host.expect("the app asked for a minimum");
+        let want = 360.0 * scale;
+        assert!(
+            (host.x - want).abs() < 0.5 && (host.y - want).abs() < 0.5,
+            "{how}: the window's minimum is {host:?} screen points at {scale}, not {want}"
+        );
+    };
     let mut preferences = harness.state().0.preferences();
-    preferences.scale = 1.5;
+    preferences.scale = 1.0;
     harness.state_mut().0.set_preferences(preferences);
-    harness.step();
-    assert_eq!(minimum_asked(&harness), Some(Vec2::splat(540.0)));
-    harness.run_ok();
-    harness.step();
+    frames_as_host(&mut harness, 4, &mut host);
+    let mut scale: f32 = 1.0;
+    for _ in 0..10 {
+        harness
+            .get_by_role_and_label(Role::Button, "Larger interface")
+            .click_accesskit();
+        frames_as_host(&mut harness, 4, &mut host);
+        scale += 0.1;
+        expect(host, scale, "up one step");
+    }
+    for _ in 0..3 {
+        // Pressed and released within one frame, so that no frame's commands go unread.
+        for pressed in [true, false] {
+            harness.input_mut().events.push(egui::Event::Key {
+                key: Key::Minus,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::COMMAND,
+            });
+        }
+        frames_as_host(&mut harness, 4, &mut host);
+        scale -= 0.1;
+        expect(host, scale, "the zoom-out shortcut");
+    }
+    let mut preferences = harness.state().0.preferences();
+    preferences.scale = 1.0;
+    harness.state_mut().0.set_preferences(preferences);
+    frames_as_host(&mut harness, 4, &mut host);
+    expect(host, 1.0, "a jump back to 100%");
+    preferences.scale = 2.0;
+    harness.state_mut().0.set_preferences(preferences);
+    frames_as_host(&mut harness, 4, &mut host);
+    expect(host, 2.0, "a jump to 200%");
     assert_eq!(
-        minimum_asked(&harness),
-        None,
+        frames_as_host(&mut harness, 4, &mut host),
+        0,
         "asked again without a change"
     );
     assert_eq!(firecraft_ui::app::min_window_size(2.0), Vec2::splat(720.0));
@@ -442,4 +502,267 @@ fn the_keyboard_reaches_every_control_in_reading_order_with_its_ring_on_screen()
             }
         }
     }
+}
+
+/// Whether the control with `role` and `label` has the keyboard focus.
+fn has_focus(harness: &Shell, role: Role, label: &str) -> bool {
+    harness.get_by_role_and_label(role, label).is_focused()
+}
+
+/// Opens Settings and puts the focus in its search field, with `text` typed.
+fn focus_search(harness: &mut Shell, text: &str) {
+    click(harness, "Settings");
+    let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+    field.focus();
+    field.type_text(text);
+    harness.run_ok();
+}
+
+#[test]
+fn every_way_of_closing_a_drawer_or_a_page_gives_the_focus_back_to_what_opened_it() {
+    covers!(UI: "UX-121");
+    let search = |harness: &Shell| has_focus(harness, Role::TextInput, "Search settings");
+    // Medium: the shortcut opens the drawer and moves the focus into it, on its first control.
+    let mut harness = Rig::new().mount(800.0);
+    focus_search(&mut harness, "theme");
+    for close in [
+        "Escape",
+        "close button",
+        "shortcut",
+        "toggle",
+        "class change",
+    ] {
+        mod_key(&mut harness, Key::B);
+        assert!(region_shown(&harness, Region::Navigator), "{close}");
+        assert!(
+            has_focus(&harness, Role::Button, "Close navigator"),
+            "{close}: the drawer did not take the focus"
+        );
+        match close {
+            "Escape" => press(&mut harness, Key::Escape),
+            "close button" => press(&mut harness, Key::Enter),
+            "shortcut" => mod_key(&mut harness, Key::B),
+            "toggle" => activate(&mut harness, Role::Button, "Hide navigator"),
+            _ => resize(&mut harness, 400.0, 720.0),
+        }
+        assert!(!region_shown(&harness, Region::Navigator), "{close}");
+        assert!(search(&harness), "{close}: the focus did not go back");
+        if close == "class change" {
+            resize(&mut harness, 800.0, 720.0);
+        }
+    }
+
+    // Compact: the page's Back button, and Escape.
+    let mut harness = Rig::new().mount(400.0);
+    focus_search(&mut harness, "theme");
+    for close in ["Back", "Escape"] {
+        mod_key(&mut harness, Key::I);
+        assert!(has_focus(&harness, Role::Button, "Back"), "{close}");
+        match close {
+            "Back" => press(&mut harness, Key::Enter),
+            _ => press(&mut harness, Key::Escape),
+        }
+        assert!(!region_shown(&harness, Region::Inspector), "{close}");
+        assert!(search(&harness), "{close}: the focus did not go back");
+    }
+
+    // Opened by its button, the page leaves the focus on the button; closed from inside, it
+    // gives the focus back there.
+    harness
+        .get_by_role_and_label(Role::Button, "Show navigator")
+        .focus();
+    harness.run_ok();
+    press(&mut harness, Key::Enter);
+    assert!(region_shown(&harness, Region::Navigator));
+    assert!(has_focus(&harness, Role::Button, "Hide navigator"));
+    harness.get_by_role_and_label(Role::Button, "Back").focus();
+    harness.run_ok();
+    press(&mut harness, Key::Enter);
+    assert!(has_focus(&harness, Role::Button, "Show navigator"));
+
+    // Opened from the app menu, Escape gives the focus to the menu's button.
+    let mut harness = Rig::new().mount(800.0);
+    click(&mut harness, "Menu");
+    activate(&mut harness, Role::MenuItem, "Show inspector");
+    assert!(has_focus(&harness, Role::Button, "Close inspector"));
+    press(&mut harness, Key::Escape);
+    assert!(!region_shown(&harness, Region::Inspector));
+    assert!(has_focus(&harness, Role::Button, "Menu"));
+}
+
+#[test]
+fn nothing_under_a_page_can_be_reached_or_read_and_its_state_is_kept() {
+    covers!(UI: "UX-121", "UX-120", "UX-040");
+    let mut harness = Rig::new().mount_at(400.0, 3000.0);
+    focus_search(&mut harness, "scale");
+    mod_key(&mut harness, Key::B);
+    assert!(region_shown(&harness, Region::Navigator));
+    // Not in the tree, so not read and not reachable by Tab.
+    for (role, label) in [
+        (Role::TextInput, "Search settings"),
+        (Role::Button, "Larger interface"),
+        (Role::Main, "Workspace"),
+    ] {
+        assert!(
+            !has(&harness, role, label),
+            "{label} is exposed under the page"
+        );
+    }
+    let walk = tab_through(&mut harness, 100);
+    assert!(walk.wrapped, "Tab did not come round");
+    let workspace = region_rect(&harness, Region::Navigator);
+    for id in &walk.reached {
+        let response = harness.ctx.read_response(*id).unwrap();
+        let in_page = workspace.contains(response.rect.center());
+        let on_page = response.layer_id.order == egui::Order::Foreground;
+        assert!(
+            !in_page || on_page,
+            "Tab reached {:?} under the page",
+            response.rect
+        );
+    }
+    // Closed again, the workspace is as it was: the search and what it shows.
+    press(&mut harness, Key::Escape);
+    let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+    assert_eq!(field.value().as_deref(), Some("scale"));
+    assert!(shows(&harness, "Interface scale"));
+    assert!(!shows(&harness, "Density"));
+}
+
+#[test]
+fn a_region_that_hides_the_focus_hands_it_to_its_toggle() {
+    covers!(UI: "UX-040", "UX-121");
+    // The navigator's edge has the focus at 1280; at 800 the navigator is a closed drawer.
+    for hide in ["class change", "shortcut"] {
+        let mut harness = Rig::new().mount(1280.0);
+        harness
+            .get_by_role_and_label(Role::Splitter, "Navigator width")
+            .focus();
+        harness.run_ok();
+        assert!(focused(&harness).is_some());
+        match hide {
+            "class change" => resize(&mut harness, 800.0, 720.0),
+            _ => mod_key(&mut harness, Key::B),
+        }
+        assert!(!region_shown(&harness, Region::Navigator), "{hide}");
+        assert!(
+            has_focus(&harness, Role::Button, "Show navigator"),
+            "{hide}: the focus went nowhere"
+        );
+    }
+}
+
+#[test]
+fn typing_in_a_field_types_and_toggles_nothing_while_mod_shortcuts_still_work() {
+    covers!(UI: "UX-121", "UX-002");
+    let mut harness = Rig::new().mount(1280.0);
+    focus_search(&mut harness, "");
+    for key in [Key::B, Key::I, Key::Comma] {
+        press(&mut harness, key);
+    }
+    let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+    field.type_text("bi");
+    harness.run_ok();
+    let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+    assert_eq!(field.value().as_deref(), Some("bi"));
+    assert!(field.is_focused());
+    assert!(
+        region_shown(&harness, Region::Navigator),
+        "a plain B hid it"
+    );
+    assert!(
+        !region_shown(&harness, Region::Inspector),
+        "a plain I showed it"
+    );
+    // The shortcuts keep working with the focus in the field, as in comparable apps.
+    mod_key(&mut harness, Key::B);
+    assert!(!region_shown(&harness, Region::Navigator));
+    let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+    assert_eq!(field.value().as_deref(), Some("bi"), "the shortcut typed");
+}
+
+#[test]
+fn below_360_layout_points_the_window_scrolls_sideways_to_every_control_by_pointer() {
+    covers!(UI: "UX-042");
+    let mut rig = Rig::new();
+    rig.preferences.scale = 2.0;
+    // 600 screen points at 200%: a layout width of 300, narrower than the layout.
+    let mut harness = rig.mount(600.0);
+    let window = harness.ctx.content_rect();
+    assert!(window.width() < breakpoint::NARROWEST - 50.0);
+    assert!(region_rect(&harness, Region::TopBar).width() > window.width());
+    // The right-most control of the top bar starts out of sight.
+    let toggle = harness
+        .get_by_role_and_label(Role::Button, "Show inspector")
+        .rect();
+    assert!(toggle.right() > window.right(), "{toggle:?} is in sight");
+    // A sideways scroll over the top bar, as a trackpad sends it, brings it into sight.
+    let over = Pos2::new(
+        window.center().x,
+        region_rect(&harness, Region::TopBar).center().y,
+    );
+    harness.hover_at(over);
+    harness.run_ok();
+    for phase in [egui::TouchPhase::Start, egui::TouchPhase::Move] {
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(-200.0, 0.0),
+            phase,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+    }
+    harness.step();
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::ZERO,
+        phase: egui::TouchPhase::End,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    });
+    harness.run_ok();
+    let toggle = harness.get_by_role_and_label(Role::Button, "Show inspector");
+    assert!(
+        window.contains_rect(toggle.rect()),
+        "{:?} is still out of sight",
+        toggle.rect()
+    );
+    // And a pointer reaches it there.
+    toggle.click();
+    harness.run_ok();
+    assert!(region_shown(&harness, Region::Inspector));
+}
+
+#[test]
+fn the_app_menu_used_with_the_pointer_leaves_no_focus_ring_and_from_the_keyboard_returns_it() {
+    covers!(UI: "UX-121");
+    let mut harness = Rig::new().mount(1280.0);
+    harness.get_by_role_and_label(Role::Button, "Menu").click();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::MenuItem, "About FireCraft")
+        .click();
+    harness.run_ok();
+    assert_eq!(harness.state().0.destination(), Destination::Settings);
+    assert_eq!(focused(&harness), None, "a click left a focus ring");
+    // An item chosen without the focus ever entering the menu leaves none either.
+    harness.get_by_role_and_label(Role::Button, "Menu").click();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::MenuItem, "About FireCraft")
+        .click_accesskit();
+    harness.run_ok();
+    assert!(harness.query_by_role(Role::Menu).is_none());
+    assert_eq!(
+        focused(&harness),
+        None,
+        "choosing an item left a focus ring"
+    );
+    // From the keyboard, Escape closes it and the focus is back on its button.
+    harness.get_by_role_and_label(Role::Button, "Menu").focus();
+    harness.run_ok();
+    press(&mut harness, Key::Enter);
+    assert!(harness.query_by_role(Role::Menu).is_some());
+    press(&mut harness, Key::Escape);
+    assert!(has_focus(&harness, Role::Button, "Menu"));
 }

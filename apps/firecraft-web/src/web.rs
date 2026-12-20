@@ -84,12 +84,13 @@ struct Browser {
 
 impl eframe::App for Browser {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The browser reports reduced motion through `prefers-reduced-motion`, read here.
         let system = System {
-            motion: if self.preferences.reduced_motion() {
+            motion: Some(if self.preferences.reduced_motion() {
                 Motion::Reduced
             } else {
                 Motion::Full
-            },
+            }),
             pointer: if self.preferences.coarse_pointer() {
                 Pointer::Coarse
             } else {

@@ -26,9 +26,11 @@ const NAME: Ink = Ink::text(Token::Text, &[Token::Canvas]);
 const VERSION: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 
 /// Everything the screens show and change, apart from the shell's own state.
-pub struct Screens {
+pub(crate) struct Screens {
     pub platform: PlatformKind,
     pub capabilities: CapabilityReport,
+    /// What the platform reported with this frame.
+    pub system: super::System,
     /// What `app.info` answered.
     pub info: Load<AppInfoOutput>,
     /// The settings as the user chose them; written through `store` on every change.
@@ -40,6 +42,8 @@ pub struct Screens {
     pub search: String,
     /// About was asked for (from the app menu): Settings shows it at the next frame.
     pub about_requested: bool,
+    /// About was opened from the app menu in this frame, which retries what failed in it.
+    pub about_opened: bool,
     /// The user pressed "Add connection", which this version cannot do yet.
     pub asked_to_add: bool,
 }

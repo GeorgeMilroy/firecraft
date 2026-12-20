@@ -2,8 +2,8 @@
 //! Safety, Privacy, Data and About. Each setting shows its default and a reset.
 //!
 //! Only settings that work appear. A section with none yet says so; there are no placeholder
-//! controls. The search matches a setting's name, description and default, and a section's
-//! title, which shows the whole section.
+//! controls. The search matches, whatever the case, a setting's name, description, default and
+//! the names of its choices, and a section's title, which shows the whole section.
 
 use egui::{Align, Ui};
 use firecraft_i18n::tr;
@@ -13,7 +13,9 @@ use super::preferences::{MotionChoice, Preferences};
 use super::screens::Screens;
 use super::{about, capability, view};
 use crate::appearance::{Appearance, Density, ThemeChoice};
+use crate::components::chip::Status;
 use crate::components::choice::segmented;
+use crate::components::feedback;
 use crate::components::layout::card;
 use crate::components::{Button, IconButton, TextField};
 use crate::fonts::{self, Type};
@@ -166,14 +168,42 @@ impl Setting {
         }
     }
 
-    /// Whether the search `query` (in lower case) finds this setting.
+    /// The names of the setting's choices, as its control shows them.
+    fn choice_names(self) -> Vec<String> {
+        match self {
+            Self::Theme => THEMES.map(theme_name).to_vec(),
+            Self::Density => DENSITIES.map(density_name).to_vec(),
+            Self::Motion => MOTIONS.map(motion_name).to_vec(),
+            Self::Scale => vec![
+                tr!("Smaller interface"),
+                tr!("Larger interface"),
+                percent(tokens::scale::MIN),
+                percent(tokens::scale::DEFAULT),
+                percent(tokens::scale::MAX),
+            ],
+        }
+    }
+
+    /// Whether the search `query` (in lower case) finds this setting: in its name, its
+    /// description, its default or the name of any of its choices, whatever their case. A
+    /// section's title is matched by [`visible`].
     fn matches(self, query: &str) -> bool {
         let default = Preferences::default();
         [self.label(), self.description(), self.value_text(&default)]
-            .iter()
+            .into_iter()
+            .chain(self.choice_names())
             .any(|text| text.to_lowercase().contains(query))
     }
 }
+
+/// The choices of each setting with a fixed set of them, in the order their control shows them.
+const THEMES: [ThemeChoice; 3] = [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System];
+const DENSITIES: [Density; 2] = [Density::Comfortable, Density::Compact];
+const MOTIONS: [MotionChoice; 3] = [
+    MotionChoice::System,
+    MotionChoice::Full,
+    MotionChoice::Reduced,
+];
 
 const fn shape_half() -> f32 {
     tokens::shape::HALF
@@ -325,9 +355,24 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
             .wrapped(setting.description())
             .color(DESCRIPTION.color(&palette)),
     );
+    if setting == Setting::Motion && screens.system.motion.is_none() {
+        // The host cannot read the system's setting: say what following it means here.
+        feedback::banner(
+            ui,
+            Status::Info,
+            &capability::unavailable(
+                &tr!("Reading the system's reduced-motion setting"),
+                &tr!(
+                    "FireCraft cannot read it on this platform, so “Follow the system” means \
+                     full motion"
+                ),
+            ),
+            None,
+        );
+    }
     match setting {
         Setting::Theme => {
-            let choices = [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System];
+            let choices = THEMES;
             let names = choices.map(theme_name).to_vec();
             let mut index = choices
                 .iter()
@@ -339,7 +384,7 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
             }
         }
         Setting::Density => {
-            let choices = [Density::Comfortable, Density::Compact];
+            let choices = DENSITIES;
             let names = choices.map(density_name).to_vec();
             let mut index = choices
                 .iter()
@@ -351,11 +396,7 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
             }
         }
         Setting::Motion => {
-            let choices = [
-                MotionChoice::System,
-                MotionChoice::Full,
-                MotionChoice::Reduced,
-            ];
+            let choices = MOTIONS;
             let names = choices.map(motion_name).to_vec();
             let mut index = choices
                 .iter()

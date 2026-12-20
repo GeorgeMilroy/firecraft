@@ -9,7 +9,7 @@ use egui::accesskit::Role;
 use egui::{Ui, UiBuilder};
 use firecraft_i18n::tr;
 use firecraft_model::ErrorCode;
-use firecraft_ports::capability::reasons;
+use firecraft_ports::capability::{operations, reasons};
 use firecraft_ports::{CapabilityReport, PortKind, Support};
 
 use crate::components::chip::Status;
@@ -42,6 +42,18 @@ pub fn capability_name(port: PortKind) -> String {
         PortKind::Spawner => tr!("Background work"),
         PortKind::InstanceLock => tr!("Telling a second copy of FireCraft apart"),
         PortKind::LogSink => tr!("Diagnostic log"),
+    }
+}
+
+/// The name of one operation of a port that an adapter reports apart from the port, as a person
+/// would call it. Every operation of [`operations::ALL`] has its own; one that the interface does
+/// not know yet is named by its port, never by its code.
+#[must_use]
+pub fn operation_name(port: PortKind, operation: &str) -> String {
+    if port == PortKind::HttpClient && operation == operations::REDIRECT_TARGET {
+        tr!("Checking where a redirect leads before following it")
+    } else {
+        tr!("{capability}, in part", capability = capability_name(port))
     }
 }
 
@@ -106,6 +118,12 @@ pub fn notice(
     true
 }
 
+/// The accessible name of the list [`report_list`] draws.
+#[must_use]
+pub fn list_name() -> String {
+    tr!("What this platform cannot do")
+}
+
 /// Every capability the report says is absent, each with its reason; nothing when every one
 /// works. Returns how many it listed.
 pub fn report_list(ui: &mut Ui, report: &CapabilityReport) -> usize {
@@ -121,16 +139,12 @@ pub fn report_list(ui: &mut Ui, report: &CapabilityReport) -> usize {
     ui.scope_builder(
         UiBuilder::new()
             .accessibility_role(Role::List)
-            .accessibility_label(tr!("What this platform cannot do")),
+            .accessibility_label(list_name()),
         |ui| {
             for (port, operation, code) in &absent {
                 let name = match operation {
                     None => capability_name(*port),
-                    Some(operation) => tr!(
-                        "{capability} ({operation})",
-                        capability = capability_name(*port),
-                        operation = *operation
-                    ),
+                    Some(operation) => operation_name(*port, operation),
                 };
                 ui.label(
                     Type::Body

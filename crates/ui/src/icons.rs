@@ -45,6 +45,7 @@ pub enum Icon {
     LockOpen,
     Menu,
     Minus,
+    PanelRight,
     Pencil,
     Plus,
     RefreshCw,
@@ -59,7 +60,7 @@ pub enum Icon {
 
 impl Icon {
     /// Every icon, in declaration order.
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 43] = [
         Self::Bell,
         Self::Check,
         Self::ChevronDown,
@@ -92,6 +93,7 @@ impl Icon {
         Self::LockOpen,
         Self::Menu,
         Self::Minus,
+        Self::PanelRight,
         Self::Pencil,
         Self::Plus,
         Self::RefreshCw,
@@ -140,6 +142,7 @@ impl Icon {
             Self::LockOpen => '\u{e10c}',
             Self::Menu => '\u{e115}',
             Self::Minus => '\u{e11c}',
+            Self::PanelRight => '\u{e431}',
             Self::Pencil => '\u{e1f9}',
             Self::Plus => '\u{e13d}',
             Self::RefreshCw => '\u{e145}',

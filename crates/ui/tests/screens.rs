@@ -1,5 +1,9 @@
 //! Image snapshots of every screen and state of the application shell, in both themes at the
 //! four widths of UX-046 and the default density (QA-065).
+//!
+//! Each image is taken as a user would see it after getting there with the pointer: no control
+//! has the focus ring unless the keyboard put it there. A screen taller than the window is shown
+//! in several images, each scrolled to one part, or in a taller window.
 
 #![allow(
     clippy::unwrap_used,
@@ -10,40 +14,122 @@
 
 mod common;
 
-use common::{Rig, Shell, activate, click};
+use common::{Rig, Shell, activate, activate_label, click};
 use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
+use firecraft_ui::app::Region;
 use firecraft_ui::appearance::ThemeChoice;
 use firecraft_ui::tokens::SNAPSHOT_WIDTHS;
 
-/// How tall the window of every snapshot is, in points: a small laptop screen.
+/// How tall the window of most snapshots is, in points: a small laptop screen.
 const HEIGHT: f32 = 640.0;
+/// How tall the window is for a part of Settings taller than [`HEIGHT`] at the narrowest width:
+/// the four settings of Appearance, and the four sections without settings.
+const TALL: f32 = 1400.0;
 
 fn open_about(harness: &mut Shell) {
     click(harness, "Menu");
     activate(harness, Role::MenuItem, "About FireCraft");
 }
 
-/// The screens and states, each set up from a freshly mounted app.
-/// A screen or state's name and how to reach it.
-type Subject = (&'static str, fn(&mut Shell));
+/// Scrolls the workspace until the node labelled `label` is in view, as assistive technology
+/// or the scroll wheel would.
+fn scroll_to(harness: &mut Shell, label: &str) {
+    harness.get_by_label(label).scroll_to_me();
+    harness.run_ok();
+}
 
-const SUBJECTS: [Subject; 4] = [
-    ("shell-start", |_| {}),
-    ("shell-settings", |harness| click(harness, "Settings")),
-    ("shell-about", open_about),
-    // The inspector open: a page in Compact, a drawer in Medium, a side region above.
-    ("shell-inspector", |harness| {
-        if harness
-            .state()
-            .0
-            .region_rect(firecraft_ui::app::Region::Inspector)
-            .is_none()
-        {
-            click(harness, "Show inspector");
-        }
+/// Scrolls the workspace until the section titled `title` is in view.
+fn scroll_to_section(harness: &mut Shell, title: &str) {
+    harness
+        .get_by_role_and_label(Role::Group, title)
+        .scroll_to_me();
+    harness.run_ok();
+}
+
+/// Shows the side region `region` if it is not shown: a page in Compact, a drawer in Medium, a
+/// side region from Expanded up.
+fn show_side(harness: &mut Shell, region: Region, button: &str) {
+    if harness.state().0.region_rect(region).is_none() {
+        click(harness, button);
+    }
+}
+
+/// A screen or state: its name, how tall the window is, whether the engine has answered, and
+/// how to reach it from a freshly mounted app.
+struct Subject {
+    name: &'static str,
+    height: f32,
+    engine_ran: bool,
+    setup: fn(&mut Shell),
+}
+
+const fn subject(name: &'static str, setup: fn(&mut Shell)) -> Subject {
+    Subject {
+        name,
+        height: HEIGHT,
+        engine_ran: true,
+        setup,
+    }
+}
+
+const SUBJECTS: [Subject; 12] = [
+    subject("shell-start", |_| {}),
+    subject("shell-settings", |harness| click(harness, "Settings")),
+    // Every row of Appearance, Motion and the interface scale among them.
+    Subject {
+        height: TALL,
+        ..subject("shell-settings-appearance", |harness| {
+            click(harness, "Settings");
+        })
+    },
+    // The sections without settings yet: Behavior, Safety, Privacy and Data.
+    Subject {
+        height: TALL,
+        ..subject("shell-settings-sections", |harness| {
+            click(harness, "Settings");
+            scroll_to_section(harness, "Data");
+        })
+    },
+    // The search with no match: the empty state and its action.
+    subject("shell-settings-no-match", |harness| {
+        click(harness, "Settings");
+        let field = harness.get_by_role_and_label(Role::TextInput, "Search settings");
+        field.focus();
+        field.type_text("qqqq");
+        harness.run_ok();
     }),
+    subject("shell-about", open_about),
+    // The list of Rust libraries, open.
+    subject("shell-about-libraries", |harness| {
+        open_about(harness);
+        activate_label(harness, "Show the libraries");
+        scroll_to(harness, "Show the libraries");
+    }),
+    // What this platform cannot do, at the end of About.
+    subject("shell-about-platform", |harness| {
+        open_about(harness);
+        scroll_to(harness, "This platform");
+        scroll_to(harness, "What this platform cannot do");
+    }),
+    // The engine has not answered `app.info` yet.
+    Subject {
+        engine_ran: false,
+        ..subject("shell-about-loading", open_about)
+    },
+    // The navigator: a page in Compact, a drawer in Medium, a side region above.
+    subject("shell-navigator", |harness| {
+        show_side(harness, Region::Navigator, "Show navigator");
+    }),
+    // The inspector, the same way.
+    subject("shell-inspector", |harness| {
+        show_side(harness, Region::Inspector, "Show inspector");
+    }),
+    // The error state of a view, and the partial state of About: `app.info` failed. Set up by
+    // the test below, with an engine that lacks the command.
+    subject("shell-about-failed", open_about),
 ];
 
 #[test]
@@ -53,26 +139,32 @@ fn every_screen_and_state_in_both_themes_at_every_width() {
     let mut taken = 0_usize;
     for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
         for width in SNAPSHOT_WIDTHS {
-            for (subject, setup) in SUBJECTS {
-                let mut harness = Rig::new().theme(theme).mount_at(width, HEIGHT);
-                setup(&mut harness);
+            for subject in &SUBJECTS {
+                let mut rig = Rig::new().theme(theme);
+                rig.with_commands = subject.name != "shell-about-failed";
+                let mut harness = if subject.engine_ran {
+                    rig.mount_at(width, subject.height)
+                } else {
+                    rig.mount_sized(width, subject.height)
+                };
+                (subject.setup)(&mut harness);
                 harness.remove_cursor();
                 harness.run_ok();
-                failures.extend(take(&harness, subject, theme, width));
+                // Only the search field keeps the focus, where typing put it.
+                let focused = firecraft_testkit::ui::keyboard::focused(&harness);
+                let typing = subject.name == "shell-settings-no-match";
+                assert_eq!(
+                    focused.is_some(),
+                    typing,
+                    "{}: the focus is not where the user left it",
+                    subject.name
+                );
+                failures.extend(take(&harness, subject.name, theme, width));
                 taken += 1;
             }
-            // The error state of a view, and the partial state of About: `app.info` failed.
-            let mut rig = Rig::new().theme(theme);
-            rig.with_commands = false;
-            let mut harness = rig.mount_at(width, HEIGHT);
-            open_about(&mut harness);
-            harness.remove_cursor();
-            harness.run_ok();
-            failures.extend(take(&harness, "shell-about-failed", theme, width));
-            taken += 1;
         }
     }
-    assert_eq!(taken, 40);
+    assert_eq!(taken, SUBJECTS.len() * 8);
     assert!(
         failures.is_empty(),
         "snapshots differ:\n{}",

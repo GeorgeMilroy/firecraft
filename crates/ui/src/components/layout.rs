@@ -98,18 +98,38 @@ pub fn wrap_item<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     inner.inner
 }
 
+/// How a value of a key-value list is set: as data, in the monospace face and selectable, or as
+/// words (a platform's name, a state), in the text face.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Face {
+    #[default]
+    Data,
+    Words,
+}
+
 /// A key-value list: labels and values in two columns, as in the inspector. Values are data and
 /// use the monospace face; they can be selected and copied. The label column is
 /// [`shape::KEY_COLUMN`] wide (half the width on a narrow panel), and a value wraps only when it
 /// does not fit in the rest of the row.
 pub fn key_value_list(ui: &mut Ui, pairs: &[(String, String)]) {
+    key_value_rows(
+        ui,
+        pairs
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str(), Face::Data)),
+    );
+}
+
+/// A key-value list whose values each have their own [`Face`]: data as in [`key_value_list`],
+/// words in the text face, not selectable.
+pub fn key_value_rows<'a>(ui: &mut Ui, rows: impl IntoIterator<Item = (&'a str, &'a str, Face)>) {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let key_width = shape::KEY_COLUMN
         .min(ui.available_width() * shape::HALF)
         .max(0.0);
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(space::M, space::XS);
-        for (key, value) in pairs {
+        for (key, value, face) in rows {
             ui.horizontal_top(|ui| {
                 let key_response = ui
                     .allocate_ui_with_layout(
@@ -119,7 +139,7 @@ pub fn key_value_list(ui: &mut Ui, pairs: &[(String, String)]) {
                             ui.set_width(key_width);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(key.as_str())
+                                    RichText::new(key)
                                         .text_style(Type::Small.style())
                                         .color(KEY.color(&palette)),
                                 )
@@ -128,13 +148,17 @@ pub fn key_value_list(ui: &mut Ui, pairs: &[(String, String)]) {
                         },
                     )
                     .inner;
+                let style = match face {
+                    Face::Data => Type::Mono,
+                    Face::Words => Type::Body,
+                };
                 let value_response = ui.add(
                     egui::Label::new(
-                        RichText::new(value.as_str())
-                            .text_style(Type::Mono.style())
+                        RichText::new(value)
+                            .text_style(style.style())
                             .color(VALUE.color(&palette)),
                     )
-                    .selectable(true)
+                    .selectable(face == Face::Data)
                     .wrap(),
                 );
                 // Each value is named by its key, so it is read as "total: 42.50".

@@ -188,7 +188,7 @@ fn the_platforms_motion_and_pointer_preferences_reach_the_appearance() {
     assert_eq!(Look::of(&harness.ctx).pointer, Pointer::Fine);
 
     harness.state_mut().1 = System {
-        motion: Motion::Reduced,
+        motion: Some(Motion::Reduced),
         pointer: Pointer::Coarse,
     };
     harness.run_ok();
@@ -196,4 +196,24 @@ fn the_platforms_motion_and_pointer_preferences_reach_the_appearance() {
     assert_eq!(look.motion, Motion::Reduced);
     assert_eq!(look.pointer, Pointer::Coarse);
     assert_eq!(harness.ctx.global_style().animation_time, 0.0);
+}
+
+#[test]
+fn a_frame_before_start_prepares_the_context_instead_of_failing() {
+    covers!("ARC-043");
+    let rig = Rig::new();
+    let app = rig.app(PlatformKind::Desktop);
+    // A bare harness: nothing has installed the fonts or the appearance.
+    let mut harness = Harness::new_ui_state(
+        |ui, (app, system): &mut (App, System)| app.frame(ui, *system),
+        (app, System::default()),
+    );
+    harness.run_ok();
+    assert!(
+        harness
+            .query_all_by_label("No connections yet")
+            .next()
+            .is_some(),
+        "the app does not draw after preparing the context"
+    );
 }

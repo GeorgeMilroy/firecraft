@@ -13,7 +13,7 @@ mod common;
 
 use common::{Rig, Shell, activate, activate_label, click, has, shows};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_model::error_code;
 use firecraft_ports::capability::reasons;
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
@@ -125,7 +125,7 @@ fn a_motion_choice_wins_over_the_system_and_following_the_system_follows_it() {
     covers!(UI: "UX-164", "UX-125");
     let mut rig = Rig::new();
     rig.system = System {
-        motion: Motion::Reduced,
+        motion: Some(Motion::Reduced),
         ..System::default()
     };
     rig.preferences.motion = MotionChoice::Full;
@@ -136,9 +136,9 @@ fn a_motion_choice_wins_over_the_system_and_following_the_system_follows_it() {
         "the choice wins"
     );
     // The system changing does not overwrite the choice.
-    harness.state_mut().1.motion = Motion::Full;
+    harness.state_mut().1.motion = Some(Motion::Full);
     harness.run_ok();
-    harness.state_mut().1.motion = Motion::Reduced;
+    harness.state_mut().1.motion = Some(Motion::Reduced);
     harness.run_ok();
     assert_eq!(Look::of(&harness.ctx).motion, Motion::Full);
     assert_eq!(harness.state().0.preferences().motion, MotionChoice::Full);
@@ -200,12 +200,49 @@ fn about_shows_version_build_licenses_and_the_trademark_notice() {
             .is_some()
     );
     activate_label(&mut harness, "Show the libraries");
-    let egui = libraries
-        .entries
-        .iter()
-        .find(|library| library.name == "egui")
-        .expect("egui is listed");
-    assert!(shows(&harness, &format!("egui {}", egui.version)));
+    assert!(
+        libraries
+            .entries
+            .iter()
+            .any(|library| library.name == "egui")
+    );
+    // The rows in view are listed by name and version, with the license, out of the whole list.
+    harness.get_by_label("Show the libraries").scroll_to_me();
+    harness.run_ok();
+    let first = &libraries.entries[0];
+    let name = format!("{} {}", first.name, first.version);
+    let row = harness.get_by_role_and_label(Role::ListItem, &name);
+    assert_eq!(
+        row.accesskit_node().data().size_of_set(),
+        Some(libraries.entries.len())
+    );
+    assert!(shows(&harness, &first.license));
+    assert!(shows(
+        &harness,
+        "The full text of every license comes with FireCraft, in the file \
+         THIRD-PARTY-LICENSES.txt that is installed with the app."
+    ));
+}
+
+#[test]
+fn on_the_web_about_says_the_license_file_comes_with_each_release() {
+    // The web app is a page and installs nothing: the file is among a release's downloads.
+    covers!(UI: "UX-166");
+    let mut rig = Rig::new();
+    rig.platform = PlatformKind::Web;
+    let harness = settings(&rig, 1280.0);
+    assert!(shows(
+        &harness,
+        "The full text of every license is in the file THIRD-PARTY-LICENSES.txt, which comes \
+         with every FireCraft release."
+    ));
+    assert!(
+        harness
+            .query_all_by_label_contains("installed with the app")
+            .next()
+            .is_none(),
+        "the web app says a file is installed with it"
+    );
 }
 
 #[test]
@@ -224,19 +261,93 @@ fn a_build_without_a_commit_is_a_development_build() {
 #[test]
 fn the_list_of_libraries_is_read_without_panicking_on_a_bad_line() {
     covers!("UX-166");
-    let libraries = Libraries::parse(
+    // Borrowed text, not only text compiled in; a line with a column more than the three it
+    // needs is read, its extra column left aside.
+    let text = String::from(
         "# a comment\n\nserde\t1.0.0\tMIT OR Apache-2.0\nno tabs here\n\t1.0\tMIT\na\tb\tc\td\n\
-         x\t\tMIT\nlast\t2.0.0\tISC\r\n",
+         x\t\tMIT\nlast\t2.0.0\tISC\textra\tcolumns\r\n",
     );
-    let names: Vec<&str> = libraries.entries.iter().map(|entry| entry.name).collect();
-    assert_eq!(names, ["serde", "last"]);
-    assert_eq!(libraries.entries[1].license, "ISC");
-    assert_eq!(libraries.unreadable, 4);
+    let libraries = Libraries::parse(&text);
+    drop(text);
+    let names: Vec<&str> = libraries
+        .entries
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["serde", "a", "last"]);
+    assert_eq!(libraries.entries[1].license, "c");
+    assert_eq!(libraries.entries[2].license, "ISC");
+    assert_eq!(libraries.unreadable, 3);
     assert!(Libraries::parse("").entries.is_empty());
     // The generated list reads whole.
     let embedded = Libraries::embedded();
     assert_eq!(embedded.unreadable, 0);
     assert!(embedded.entries.len() > 100, "{}", embedded.entries.len());
+}
+
+/// A list of `count` synthetic libraries, every tenth with a license long enough to wrap.
+fn synthetic_libraries(count: usize) -> Libraries {
+    let mut text = String::new();
+    for index in 0..count {
+        let license = if index % 10 == 0 {
+            "(Apache-2.0 OR MIT) AND BSD-3-Clause AND ISC AND Unicode-3.0 AND Zlib AND MPL-2.0"
+        } else {
+            "MIT OR Apache-2.0"
+        };
+        text.push_str(&format!(
+            "synthetic-library-{index}\t1.{index}.0\t{license}\n"
+        ));
+    }
+    Libraries::parse(&text)
+}
+
+/// The rows of the library list in the accessibility tree.
+fn library_rows(harness: &Shell) -> Vec<String> {
+    harness
+        .query_all_by_role(Role::ListItem)
+        .filter_map(|node| node.accesskit_node().label())
+        .filter(|label| label.starts_with("synthetic-library-"))
+        .collect()
+}
+
+#[test]
+fn a_long_list_of_libraries_lays_out_only_the_rows_in_view() {
+    covers!(UI: "UX-166", "ARC-040", "UX-120");
+    let rig = Rig::new();
+    let mut harness = rig.mount_with(1280.0, 720.0, |app| {
+        app.with_libraries(synthetic_libraries(10_000))
+    });
+    click(&mut harness, "Settings");
+    activate_label(&mut harness, "Show the libraries");
+    // Scrolled to the list: a window's worth of rows is laid out, not ten thousand.
+    harness.get_by_label("Show the libraries").scroll_to_me();
+    harness.run_ok();
+    let rows = library_rows(&harness);
+    assert!(!rows.is_empty(), "no row of the list is shown");
+    assert!(rows.len() < 60, "{} rows laid out", rows.len());
+    // Each row says where it is in the whole list, so a screen reader announces "1 of 10000".
+    let first = harness
+        .query_all_by_role(Role::ListItem)
+        .find(|node| node.accesskit_node().label().as_deref() == Some(rows[0].as_str()))
+        .unwrap();
+    let data = first.accesskit_node();
+    assert_eq!(data.data().size_of_set(), Some(10_000));
+    assert!(data.data().position_in_set().is_some());
+    // Scrolled to the end of the list, as assistive technology scrolls to what follows it,
+    // the last rows are there to be read, and still only a window of them.
+    harness
+        .get_by_label_contains("The full text of every license comes with FireCraft")
+        .scroll_to_me();
+    harness.run_ok();
+    let rows = library_rows(&harness);
+    assert!(
+        rows.iter()
+            .any(|row| row.starts_with("synthetic-library-9999 ")),
+        "the last row is not reachable: {rows:?}"
+    );
+    assert!(rows.len() < 60, "{} rows laid out", rows.len());
+    let problems = firecraft_testkit::ui::tree::problems(&harness);
+    assert!(problems.is_empty(), "{problems:#?}");
 }
 
 #[test]
@@ -379,4 +490,191 @@ fn settings_and_about_have_no_node_without_a_role_or_a_name() {
         let problems = firecraft_testkit::ui::tree::problems(&harness);
         assert!(problems.is_empty(), "{width}: {problems:#?}");
     }
+}
+
+/// The text in `text` that did not go through the translation layer, under the pseudo-language
+/// `en-XA`, which accents every letter it can: a code (it has an underscore) or a run of three
+/// plain letters, which no translated word has.
+fn untranslated(text: &str) -> Option<String> {
+    if text.contains('_') {
+        return Some(text.to_owned());
+    }
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c.is_ascii_alphabetic() { run + 1 } else { 0 };
+        if run >= 3 {
+            return Some(text.to_owned());
+        }
+    }
+    None
+}
+
+#[test]
+fn every_line_an_adapter_can_report_is_in_words_in_any_language() {
+    covers!(UI: "ARC-022", "PRD-003", "ARC-070");
+    use firecraft_ports::capability::operations;
+    use firecraft_ui::app::capability::operation_name;
+    // Each reason and operation the adapters may give has words of its own, never its code.
+    for code in reasons::ALL {
+        let words = reason_text(code);
+        assert!(!words.contains(code.as_str()), "{words}");
+    }
+    for (port, operation) in operations::ALL {
+        let name = operation_name(port, operation);
+        assert!(!name.contains(operation), "{name}");
+        assert_ne!(name, operation_name(port, "something_new"), "{operation}");
+    }
+    // Every report the adapters can make (spec 002, section 8): each port, and each operation,
+    // absent for each reason. Shown under `en-XA`, no line keeps untranslated text. The
+    // adapters' own tests hold their reports to these two lists.
+    let pseudo = firecraft_i18n::language("en-XA").expect("the `pseudo` feature is on");
+    for code in reasons::ALL {
+        let mut report = CapabilityReport::new();
+        for port in PortKind::ALL {
+            report = report.with(port, None, Support::Unsupported(code));
+        }
+        for (port, operation) in operations::ALL {
+            report = report.with(port, Some(operation), Support::Unsupported(code));
+        }
+        let mut rig = Rig::new();
+        rig.platform = PlatformKind::Web;
+        rig.capabilities = report;
+        let mut harness = settings(&rig, 1280.0);
+        firecraft_i18n::with_language(pseudo, || {
+            harness.run_ok();
+            // Twice: the second frame is laid out with the first's widths.
+            harness.step();
+            let list = firecraft_ui::app::capability::list_name();
+            let list = harness.get_by_role_and_label(Role::List, &list);
+            let lines: Vec<String> = list
+                .children_recursive()
+                .filter_map(|node| {
+                    let node = node.accesskit_node();
+                    node.label().or_else(|| node.value())
+                })
+                .collect();
+            let expected = (PortKind::ALL.len() + operations::ALL.len()) * 2;
+            assert_eq!(lines.len(), expected, "{code}: {lines:#?}");
+            let left: Vec<String> = lines.iter().filter_map(|line| untranslated(line)).collect();
+            assert!(left.is_empty(), "{code}: untranslated {left:#?}");
+        });
+    }
+    // The check itself finds what the old list showed.
+    assert!(untranslated("Ñéţŵöŕķ ŕéqûéšţš (redirect_target)").is_some());
+    assert!(untranslated("[Ñéţŵöŕķ ŕéqûéšţš]").is_none());
+}
+
+#[test]
+fn where_the_system_cannot_say_settings_say_that_following_it_means_full_motion() {
+    covers!(UI: "UX-125", "UX-164", "PRD-003");
+    let notice = "Reading the system's reduced-motion setting is not available: FireCraft cannot \
+                  read it on this platform, so “Follow the system” means full motion.";
+    // The desktop host cannot read the setting: it says so, and "Follow the system" is full
+    // motion.
+    let unknown = || {
+        let mut rig = Rig::new();
+        rig.system = System {
+            motion: None,
+            ..System::default()
+        };
+        rig
+    };
+    let harness = settings(&unknown(), 1280.0);
+    assert!(has(&harness, Role::Status, notice), "no notice");
+    assert_eq!(harness.state().0.preferences().motion, MotionChoice::System);
+    assert_eq!(Look::of(&harness.ctx).motion, Motion::Full);
+    // The search finds it with the Motion setting.
+    let mut harness = settings(&unknown(), 1280.0);
+    search(&mut harness, "motion");
+    assert!(shows(&harness, notice));
+    // A platform that reads it says nothing of the kind.
+    let harness = settings(&Rig::new(), 1280.0);
+    assert!(!shows(&harness, notice));
+    assert_eq!(Look::of(&harness.ctx).motion, Motion::Reduced);
+}
+
+#[test]
+fn the_search_finds_a_setting_by_its_name_description_section_or_any_choice_in_any_case() {
+    covers!(UI: "UX-164");
+    for (query, found, not_found) in [
+        ("compact", "Density", "Theme"),
+        ("Comfortable", "Density", "Motion"),
+        ("REDUCED", "Motion", "Density"),
+        ("full", "Motion", "Theme"),
+        ("dark", "Theme", "Density"),
+        ("follow the SYSTEM", "Motion", "Density"),
+        ("larger interface", "Interface scale", "Theme"),
+        ("rows and controls", "Density", "Motion"),
+        ("Motion", "Motion", "Density"),
+        ("appearance", "Theme", "Trademarks"),
+    ] {
+        let mut harness = settings(&Rig::new(), 1280.0);
+        search(&mut harness, query);
+        assert!(shows(&harness, found), "{query}: no {found}");
+        assert!(!shows(&harness, not_found), "{query}: {not_found} too");
+    }
+}
+
+#[test]
+fn opening_about_again_retries_what_failed_or_was_cancelled() {
+    covers!(UI: "UX-160", "UX-166");
+    use firecraft_model::{Category, Error};
+    // A cancelled request tells the user to open the view again, which is now what retries.
+    let cancelled = firecraft_ui::app::view::cancelled("What failed");
+    assert_eq!(cancelled.next_step, "Open this view again to retry.");
+    let rig = Rig::new();
+    // The engine could not start the request, at start and when Settings first opens (which
+    // retries).
+    for _ in 0..2 {
+        rig.spawner.faults().fail_next(
+            firecraft_ports::fakes::FakeSpawner::SPAWN,
+            Error::new(Category::Cancelled, error_code!("test.cancelled")),
+        );
+    }
+    let mut harness = rig.mount(1280.0);
+    click(&mut harness, "Settings");
+    assert!(has(
+        &harness,
+        Role::Alert,
+        "The version and build of FireCraft could not be read."
+    ));
+    // Opening it again asks again; this time it works.
+    click(&mut harness, "Home");
+    click(&mut harness, "Settings");
+    assert!(has(
+        &harness,
+        Role::ProgressIndicator,
+        "Reading the version and build"
+    ));
+    rig.spawner.run_until_stalled();
+    harness.run_ok();
+    assert!(shows(&harness, "0123456789ab"), "not retried");
+    assert!(!has(
+        &harness,
+        Role::Alert,
+        "The version and build of FireCraft could not be read."
+    ));
+
+    // From the app menu, on Settings already, About retries too.
+    let rig = Rig::new();
+    for _ in 0..2 {
+        rig.spawner.faults().fail_next(
+            firecraft_ports::fakes::FakeSpawner::SPAWN,
+            Error::new(Category::Cancelled, error_code!("test.cancelled")),
+        );
+    }
+    let mut harness = rig.mount(1280.0);
+    click(&mut harness, "Settings");
+    rig.spawner.run_until_stalled();
+    harness.run_ok();
+    assert!(has(
+        &harness,
+        Role::Alert,
+        "The version and build of FireCraft could not be read."
+    ));
+    click(&mut harness, "Menu");
+    activate(&mut harness, Role::MenuItem, "About FireCraft");
+    rig.spawner.run_until_stalled();
+    harness.run_ok();
+    assert!(shows(&harness, "0123456789ab"), "not retried from the menu");
 }

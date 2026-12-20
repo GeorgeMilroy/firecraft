@@ -82,13 +82,18 @@ All notable changes to FireCraft are recorded here. The format follows
 - On macOS the menu bar reads About FireCraft, Hide FireCraft and Quit FireCraft, `Cmd+M`
   minimizes the window and `Cmd+W` closes it. The packaging workflow drives the packaged app's
   window, menu bar and these keys on a Mac on every commit.
+- A shortcut acts only with its own modifiers: `Cmd+Shift+W` does not close the window, and
+  `Ctrl+Shift+I`, which opens a browser's developer tools, does not toggle the inspector.
 - The desktop app follows the system's reduced-motion setting on Windows and macOS, and notices a
-  change while it runs. Where the setting cannot be read (Linux at this stage, a browser without
-  `matchMedia`), Settings says that following the system means full motion.
+  change while it runs. The first reading does not delay the first frame: motion stays reduced
+  until the setting is known, and a later reading that fails keeps the last good one. Where the
+  setting cannot be read (Linux at this stage, a browser without `matchMedia`), Settings says
+  that following the system means full motion.
 - When the web app cannot run, the page says why in one message: the app's own reason, or that
   FireCraft could not load. A browser with neither WebGPU nor WebGL 2 is told that it lacks them.
 - The desktop app's log keeps one whole line per entry, also after a crash or a full disk left a
-  line incomplete, stays within its size limit, and is closed before the app exits.
+  line incomplete and when the file cannot be read back, stays within its size limit, and is
+  closed before the app exits.
 - The Windows app and CLI need no Visual C++ Redistributable: the C runtime is linked in, and
   packaging refuses a program that imports a DLL that is not part of Windows itself.
 - The third-party license bundle lists the Rust standard library and, for a library offered
@@ -98,11 +103,12 @@ All notable changes to FireCraft are recorded here. The format follows
 - The keyboard focus never disappears after a change of window size: when the control that
   opened the navigator or the inspector is not shown in the new layout, the focus goes to the
   region's toggle. Opening either with Enter or Space on its button moves the focus into the
-  page or drawer, as its shortcut does.
+  page or drawer, as its shortcut does. Escape never leaves the focus on nothing: outside a
+  page or drawer that it closes, the focus stays where it was.
 - The list of Rust libraries in About can be read row by row from the keyboard and with a
-  screen reader (arrows, Page Up and Page Down, Home and End), however long it is. About says
-  that the list covers FireCraft's apps on all platforms, and that each app's license file
-  holds the texts for what that app contains.
+  screen reader (arrows, Page Up and Page Down, Home and End), however long it is, and each row
+  is announced with its license. About says that the list covers FireCraft's apps on all
+  platforms, and that each app's license file holds the texts for what that app contains.
 - The desktop window can be as low as 320 layout points, so that it fits a small screen at an
   interface scale of 200%.
 - On macOS, About FireCraft in the menu bar shows the trademark notice as well: the app bundle

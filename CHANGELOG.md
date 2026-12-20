@@ -115,6 +115,8 @@ All notable changes to FireCraft are recorded here. The format follows
   carries it as its credits, taken from the README.
 - The web archive's header samples send `Cache-Control` for the page and for the files named
   by their hash, and their README explains that the policy fits one origin only.
+- On macOS, a window minimized with Command-M works again when it is brought back from the
+  Dock. Before, it kept its last picture and answered no key and no click.
 - A shortcut acts once for each press: holding Ctrl+B or Command-B no longer opens and closes
   the navigator at the key-repeat rate.
 - When the system does not answer within five seconds whether motion should be reduced,

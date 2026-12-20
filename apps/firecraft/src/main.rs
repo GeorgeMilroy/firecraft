@@ -22,6 +22,10 @@
 //! - The window: a native title bar and native window controls (UX-007), a minimum size that
 //!   keeps the narrowest layout width of UX-042, and rendering through `wgpu` (ADR-0001), which
 //!   chooses Direct3D 12 or Vulkan on Windows and Metal on macOS.
+//! - A window the app minimized itself comes back to life (UX-007): on macOS `eframe` holds a
+//!   window minimized from the moment the app asks for it and never asks the window again
+//!   (KC-359), and it runs no interface for a minimized window. [`follow_minimized`] withdraws
+//!   that once the window has the keyboard focus again, or never lost it.
 //! - The theme follows the system live (UX-060): `eframe` passes the window system's theme to
 //!   egui with every frame.
 //! - Reduced motion follows the system (UX-125): `platform-native` reads the setting when the
@@ -257,6 +261,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 self_test,
                 clock: frame_clock,
                 motion,
+                minimized: Minimized::No,
             }))
         }),
     );
@@ -496,12 +501,96 @@ impl<R: FnMut() -> Option<bool>> FollowedMotion<R> {
     }
 }
 
+/// How long a window that the app told to minimize may keep the keyboard focus before the app
+/// takes it that the system did not minimize the window.
+const MINIMIZE_GRACE: Duration = Duration::from_secs(2);
+
+/// Where a window stands that the app minimized itself (Command-M on macOS, UX-007).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Minimized {
+    /// The toolkit does not hold the window to be minimized.
+    No,
+    /// Held to be minimized while it still has the keyboard focus, first seen so at `since`:
+    /// on its way to the Dock, or a window that did not go.
+    Leaving { since: MonotonicTime },
+    /// Held to be minimized and without the keyboard focus: in the Dock, as far as the app can
+    /// tell.
+    Away,
+}
+
+/// One step of following a window the app minimized itself: the next state, and whether to tell
+/// the toolkit now that the window is not minimized.
+///
+/// On macOS `eframe` 0.38.1 holds a window to be minimized from the moment the app sends
+/// `ViewportCommand::Minimized(true)`, and reads the window's own state at run time on other
+/// systems only (KC-359). While it holds that, it runs no egui pass and paints nothing: after
+/// Command-M and a click on the Dock icon the window would show its last frame for good and
+/// answer no key and no click. Only `App::logic` still runs, so this is called from there.
+///
+/// `held` is the toolkit's flag and `key` whether the window has the keyboard focus, which the
+/// toolkit does read from the window each time. The app takes it that a minimized window never
+/// has the focus, so a window that has it again after losing it is back on screen: the flag is
+/// withdrawn at once. A
+/// window that never loses it within [`MINIMIZE_GRACE`] did not minimize, and the flag is
+/// withdrawn then. Withdrawing it tells the window to restore, which does nothing to a window
+/// that is not minimized.
+const fn follow_minimized(
+    state: Minimized,
+    held: bool,
+    key: bool,
+    now: MonotonicTime,
+) -> (Minimized, bool) {
+    if !held {
+        return (Minimized::No, false);
+    }
+    if !key {
+        return (Minimized::Away, false);
+    }
+    match state {
+        Minimized::Away => (Minimized::No, true),
+        Minimized::No => (Minimized::Leaving { since: now }, false),
+        Minimized::Leaving { since } => {
+            if now.saturating_duration_since(since).as_nanos() >= MINIMIZE_GRACE.as_nanos() {
+                (Minimized::No, true)
+            } else {
+                (Minimized::Leaving { since }, false)
+            }
+        }
+    }
+}
+
 /// The desktop host: hands each frame to the app, with the system's reduced-motion setting.
 struct Desktop {
     app: App,
     self_test: Option<SelfTest>,
     clock: Arc<SystemClock>,
     motion: FollowedMotion<ReadMotion>,
+    minimized: Minimized,
+}
+
+impl Desktop {
+    /// [`follow_minimized`] for the app's window, on macOS; elsewhere the toolkit reads the
+    /// window's state itself, and a minimized window may still count as focused there.
+    fn follow_minimized(&mut self, ctx: &egui::Context) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let (held, key) = ctx.input(|input| {
+            let window = input.viewport();
+            (window.minimized == Some(true), window.focused == Some(true))
+        });
+        let now = self.clock.monotonic();
+        let (next, withdraw) = follow_minimized(self.minimized, held, key, now);
+        self.minimized = next;
+        if withdraw {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.request_repaint();
+        } else if let Minimized::Leaving { since } = next {
+            // Nothing else wakes a window that did not leave: look again when the grace ends.
+            let waited = now.saturating_duration_since(since);
+            ctx.request_repaint_after(MINIMIZE_GRACE.saturating_sub(waited));
+        }
+    }
 }
 
 /// Reads the system's reduced-motion setting: `platform-native`'s reader in the app.
@@ -509,6 +598,7 @@ type ReadMotion = Box<dyn FnMut() -> Option<bool> + Send>;
 
 impl eframe::App for Desktop {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.follow_minimized(ctx);
         if let Some(test) = &mut self.self_test {
             test.logic(ctx, frame);
         }
@@ -542,8 +632,9 @@ mod resources;
 mod tests {
     use super::resources::{Product, read16, read32, resources};
     use super::{
-        FIRST_READING_WAIT, FirstReading, FollowedMotion, MOTION_READ_INTERVAL, Mode, Usage,
-        Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, read_first_off_thread, self_test_code,
+        FIRST_READING_WAIT, FirstReading, FollowedMotion, MINIMIZE_GRACE, MOTION_READ_INTERVAL,
+        Minimized, Mode, Usage, Verdict, WINDOW_ICON, WINDOW_ICON_SIZE, exit, follow_minimized,
+        read_first_off_thread, self_test_code,
     };
     use firecraft_model::MonotonicTime;
     use firecraft_testkit::covers;
@@ -692,6 +783,63 @@ mod tests {
         assert_eq!(motion.at(at(5_000)), None);
         send.send((None, || None)).unwrap();
         assert_eq!(motion.at(at(6_000)), None);
+    }
+
+    /// The whole of Command-M on a Mac, as the toolkit reports it: the flag is set at once, the
+    /// window loses the keyboard focus on its way to the Dock, and has it again when the user
+    /// brings it back, with the flag still set.
+    #[test]
+    fn a_window_the_app_minimized_is_taken_as_back_once_it_has_the_focus_again() {
+        covers!("UX-007");
+        let state = Cell::new(Minimized::No);
+        let step = |held, key, millis| {
+            let (next, withdraw) = follow_minimized(state.get(), held, key, at(millis));
+            state.set(next);
+            withdraw
+        };
+        // Not minimized: nothing to do, focused or not.
+        assert!(!step(false, true, 0));
+        assert!(!step(false, false, 16));
+        // Command-M: still focused while it shrinks into the Dock, then gone.
+        assert!(!step(true, true, 1_000));
+        assert!(!step(true, true, 1_300));
+        assert!(!step(true, false, 1_500));
+        // In the Dock for as long as the user likes: the flag stays.
+        assert!(!step(true, false, 600_000));
+        // Back, with the keyboard focus: the flag is withdrawn at once, and only once.
+        assert!(step(true, true, 600_016));
+        assert_eq!(state.get(), Minimized::No);
+        assert!(!step(false, true, 600_032));
+        // The focus was lost before the first look after the key: the same.
+        assert!(!step(true, false, 700_000));
+        assert!(step(true, true, 700_500));
+    }
+
+    #[test]
+    fn a_window_that_did_not_minimize_is_taken_as_shown_after_two_seconds() {
+        covers!("UX-007");
+        let grace = u64::try_from(MINIMIZE_GRACE.as_millis()).unwrap();
+        assert_eq!(grace, 2_000);
+        let state = Cell::new(Minimized::No);
+        let step = |held, key, millis| {
+            let (next, withdraw) = follow_minimized(state.get(), held, key, at(millis));
+            state.set(next);
+            withdraw
+        };
+        // Told to minimize, and it keeps the focus: it never left.
+        assert!(!step(true, true, 5_000));
+        assert_eq!(state.get(), Minimized::Leaving { since: at(5_000) });
+        assert!(!step(true, true, 6_999));
+        assert_eq!(state.get(), Minimized::Leaving { since: at(5_000) });
+        assert!(step(true, true, 7_000));
+        assert_eq!(state.get(), Minimized::No);
+        // The toolkit took the word: nothing more.
+        assert!(!step(false, true, 7_016));
+        // A flag that goes away by itself while the window leaves is not withdrawn later.
+        assert!(!step(true, true, 8_000));
+        assert!(!step(false, true, 8_100));
+        assert!(!step(true, true, 20_000));
+        assert_eq!(state.get(), Minimized::Leaving { since: at(20_000) });
     }
 
     #[test]

@@ -87,8 +87,8 @@ Commands:
   licenses [--write]
                 Check that crates/ui/assets/rust-libraries.tsv lists every Rust library the
                 shipped apps compile in, with its license (UX-166); --write regenerates it
-  rules         Check the rules about the repository itself (ARC-003, ARC-005, PRD-005, QA-011,
-                QA-042, QA-071)
+  rules         Check the rules about the repository itself (ARC-003, ARC-005, ARC-081, PRD-005,
+                QA-011, QA-042, QA-071, QA-074)
   secrets [--since <revision>]
                 Scan every file, and the lines added by each commit of a range, for credentials
                 (SEC-086). Without --since, the range is the commits since the merge base with

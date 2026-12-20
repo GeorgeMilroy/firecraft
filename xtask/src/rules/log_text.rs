@@ -24,17 +24,32 @@
 //!
 //! A trait renamed on import (`use firecraft_model::Literal as L;`) would hide an implementation
 //! from both checks, so renaming one of these traits is refused wherever its fence applies.
+//! Identifiers are compared without their raw prefix, so `r#Literal` and `r#Deserialize` are
+//! the traits they name.
 //!
-//! What a token scan cannot see: an implementation written by a declarative macro whose trait
-//! arrives as a `$path` argument, and code that a build script generates. Neither exists; the
-//! review of a change that adds one is the fence.
+//! In the product's crates, what a token scan could not see is refused rather than trusted:
+//!
+//! - an `impl` whose trait is a macro variable (`impl $t for …`, `impl serde::$t<'de> for …`,
+//!   `quote! { impl #t for … }`), since the trait arrives only when the macro is called;
+//! - `serde(…)` arguments that hold a macro variable (`#[serde($k = "…")]`, `#[serde($($a)*)]`);
+//! - `#[path = "…"]` and `include!("…")` naming a file that is not `.rs`, an absolute path, or a
+//!   `.rs` file that is not tracked, since the scan reads tracked `.rs` files only; and an
+//!   `include!` whose path is not a string literal.
+//!
+//! What a token scan still cannot see: code that a build script generates, which a crate brings
+//! in with `include!(concat!(env!("OUT_DIR"), "…"))` (the translation catalogs; none implements a
+//! trait), and an attribute whose name itself is a macro variable (`#[$attribute(…)]`). The
+//! review of a change that adds such code is the fence.
 
+use std::collections::BTreeSet;
 use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
 
 use super::{Finding, finding};
-use crate::repo;
+use crate::markers::unraw;
+use crate::sources::{Reference, scan_source};
+use crate::{repo, specs};
 
 const ID: &str = "ARC-081";
 
@@ -80,19 +95,57 @@ fn is_punct(token: Option<&TokenTree>, c: char) -> bool {
 }
 
 fn is_ident(token: Option<&TokenTree>, name: &str) -> bool {
-    matches!(token, Some(TokenTree::Ident(ident)) if ident == name)
+    matches!(token, Some(TokenTree::Ident(ident)) if unraw(ident) == name)
+}
+
+/// The trait of an `impl … for …` header.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Implemented {
+    /// Named: the last identifier of its path, without a raw prefix.
+    Named(String),
+    /// A macro variable (`$t`, `$($t)*`, or `#t` in `quote!`): known only where the macro is
+    /// called.
+    MacroVariable,
+}
+
+/// Whether `token` starts a macro variable after a `$` or `#`: an identifier other than `crate`
+/// (`$crate::Literal` names the trait itself), or a group (`$($t)*`, `#(#t)*`).
+fn starts_macro_variable(token: Option<&TokenTree>) -> bool {
+    match token {
+        Some(TokenTree::Ident(ident)) => unraw(ident) != "crate",
+        Some(TokenTree::Group(_)) => true,
+        _ => false,
+    }
 }
 
 /// The trait named in the `impl` header that starts after `tokens[at]`, if the header has `for`:
-/// the last identifier before `for` outside angle brackets, with its line.
-fn implemented_trait(tokens: &[TokenTree], at: usize) -> Option<(String, usize)> {
+/// the last identifier before `for` outside angle brackets, or a macro variable there, with its
+/// line.
+fn implemented_trait(tokens: &[TokenTree], at: usize) -> Option<(Implemented, usize)> {
     let mut depth = 0_usize;
-    let mut last: Option<(String, usize)> = None;
+    let mut last: Option<(Implemented, usize)> = None;
     let mut previous: Option<&TokenTree> = None;
-    for token in tokens.get(at.checked_add(1)?..)? {
+    let header = tokens.get(at.checked_add(1)?..)?;
+    let mut skip_next = false;
+    for (index, token) in header.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            previous = Some(token);
+            continue;
+        }
         match token {
+            // A const argument in braces (`Tr<{ 4 }>`) is part of the generics.
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace && depth > 0 => {}
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => return None,
             TokenTree::Punct(punct) if punct.as_char() == ';' => return None,
+            TokenTree::Punct(punct)
+                if depth == 0
+                    && matches!(punct.as_char(), '$' | '#')
+                    && starts_macro_variable(header.get(index.saturating_add(1))) =>
+            {
+                last = Some((Implemented::MacroVariable, punct.span().start().line));
+                skip_next = true;
+            }
             TokenTree::Punct(punct) if punct.as_char() == '<' => depth = depth.saturating_add(1),
             // The `>` of `->` (a function type in the generics) closes nothing.
             TokenTree::Punct(punct)
@@ -104,7 +157,7 @@ fn implemented_trait(tokens: &[TokenTree], at: usize) -> Option<(String, usize)>
             }
             TokenTree::Ident(ident) if depth == 0 && ident == "for" => return last,
             TokenTree::Ident(ident) if depth == 0 => {
-                last = Some((ident.to_string(), ident.span().start().line));
+                last = Some((Implemented::Named(unraw(ident)), ident.span().start().line));
             }
             _ => {}
         }
@@ -123,7 +176,7 @@ fn scan(tokens: &[TokenTree], fences: Fences, path: &str, out: &mut Vec<Finding>
                 scan(&inner, fences, path, out);
             }
             // `serde(…)`, in `#[serde(…)]` or `#[cfg_attr(…, serde(…))]`: its arguments.
-            TokenTree::Ident(ident) if fences.serde && ident == "serde" => {
+            TokenTree::Ident(ident) if fences.serde && unraw(ident) == "serde" => {
                 if let Some(TokenTree::Group(arguments)) = next
                     && arguments.delimiter() == Delimiter::Parenthesis
                 {
@@ -131,8 +184,24 @@ fn scan(tokens: &[TokenTree], fences: Fences, path: &str, out: &mut Vec<Finding>
                 }
             }
             TokenTree::Ident(ident) if ident == "impl" => {
-                let Some((name, line)) = implemented_trait(tokens, at) else {
+                let Some((implemented, line)) = implemented_trait(tokens, at) else {
                     continue;
+                };
+                let name = match implemented {
+                    Implemented::Named(name) => name,
+                    Implemented::MacroVariable => {
+                        if fences.serde {
+                            out.push(finding(
+                                path,
+                                line,
+                                ID,
+                                "the trait of this `impl` is a macro variable, which this check \
+                                 cannot see through: it could be `Literal` or one of serde's \
+                                 traits; name the trait in the macro body",
+                            ));
+                        }
+                        continue;
+                    }
                 };
                 if fences.literal && name == "Literal" {
                     out.push(finding(
@@ -164,15 +233,16 @@ fn scan(tokens: &[TokenTree], fences: Fences, path: &str, out: &mut Vec<Finding>
                 }
             }
             TokenTree::Ident(ident) if is_ident(next, "as") => {
-                let renamed = (fences.literal && ident == "Literal")
-                    || (fences.serde && SERDE_TRAITS.iter().any(|name| ident == name));
+                let name = unraw(ident);
+                let renamed = (fences.literal && name == "Literal")
+                    || (fences.serde && SERDE_TRAITS.contains(&name.as_str()));
                 if renamed {
                     out.push(finding(
                         path,
                         ident.span().start().line,
                         ID,
                         format!(
-                            "`{ident}` is renamed on import, which would hide an \
+                            "`{name}` is renamed on import, which would hide an \
                              implementation of it from this check; use the trait by its name"
                         ),
                     ));
@@ -191,8 +261,31 @@ fn allowed_serde_files() -> String {
         .join(", ")
 }
 
-/// `deserialize_with = …` and `with = …` among the arguments of `#[serde(…)]`.
+/// The line of the first `$` or `#` in `tokens`, at any depth: a macro variable, in a macro body
+/// or in `quote!`.
+fn macro_variable(tokens: TokenStream) -> Option<usize> {
+    tokens.into_iter().find_map(|token| match token {
+        TokenTree::Punct(punct) if matches!(punct.as_char(), '$' | '#') => {
+            Some(punct.span().start().line)
+        }
+        TokenTree::Group(group) => macro_variable(group.stream()),
+        _ => None,
+    })
+}
+
+/// `deserialize_with = …` and `with = …` among the arguments of `#[serde(…)]`, and arguments a
+/// macro fills in.
 fn serde_hooks(arguments: TokenStream, path: &str, out: &mut Vec<Finding>) {
+    if let Some(line) = macro_variable(arguments.clone()) {
+        out.push(finding(
+            path,
+            line,
+            ID,
+            "these `serde(…)` arguments hold a macro variable, which this check cannot see \
+             through: it could hand the deserializer to a hand-written function; write the \
+             arguments out in the macro body",
+        ));
+    }
     let tokens: Vec<TokenTree> = arguments.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
         let TokenTree::Ident(ident) = token else {
@@ -201,23 +294,32 @@ fn serde_hooks(arguments: TokenStream, path: &str, out: &mut Vec<Finding>) {
         let assigned = at
             .checked_add(1)
             .is_some_and(|next| is_punct(tokens.get(next), '='));
-        if assigned && SERDE_HOOKS.iter().any(|hook| ident == hook) {
+        if assigned && SERDE_HOOKS.contains(&unraw(ident).as_str()) {
             out.push(finding(
                 path,
                 ident.span().start().line,
                 ID,
                 format!(
-                    "`#[serde({ident} = …)]` hands the deserializer to a hand-written function, \
+                    "`#[serde({} = …)]` hands the deserializer to a hand-written function, \
                      which could give the parameter reader run-time text as a declared name; \
-                     write a type with a derived Deserialize instead"
+                     write a type with a derived Deserialize instead",
+                    unraw(ident)
                 ),
             ));
         }
     }
 }
 
-/// The findings in one source file.
+/// The findings in one source file, with every tracked file counted as readable. The tests of
+/// single files use it; [`run`] knows which files are tracked.
+#[cfg(test)]
 pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
+    check_file_in(path, text, &|_| true)
+}
+
+/// The findings in one source file; `tracked` says whether a repository path is a tracked file,
+/// which the scan reads.
+pub fn check_file_in(path: &str, text: &str, tracked: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let fences = Fences::of(path);
     if !fences.literal && !fences.serde {
         return Vec::new();
@@ -235,14 +337,82 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
     };
     let mut out = Vec::new();
     scan(&tokens, fences, path, &mut out);
+    if fences.serde {
+        included_files(path, text, tracked, &mut out);
+    }
     out
 }
 
+/// `#[path = "…"]` and `include!(…)` in a product file: each must name a tracked `.rs` file inside
+/// the repository, which the scan reads in its own right.
+fn included_files(path: &str, text: &str, tracked: &dyn Fn(&str) -> bool, out: &mut Vec<Finding>) {
+    let (_, references) = scan_source(path, text);
+    for (line, reference) in references {
+        let (target, what) = match &reference {
+            Reference::Path(target) => (target, "#[path]"),
+            Reference::Include(target) => (target, "include!"),
+            // Code the build script writes: see the module documentation.
+            Reference::IncludeOutDir(_) => continue,
+            Reference::IncludeUnknown => {
+                out.push(finding(
+                    path,
+                    line,
+                    ID,
+                    "include! of a path this check cannot work out, so the file it brings in \
+                     cannot be checked; name a tracked `.rs` file with a string literal",
+                ));
+                continue;
+            }
+        };
+        let unified = target.replace('\\', "/");
+        let absolute = unified.starts_with('/') || unified.contains(':');
+        let resolved = (!absolute)
+            .then(|| specs::resolve(path, &unified))
+            .flatten();
+        let untracked = "a file that is not a tracked `.rs` file of the repository, which this \
+                         check does not read";
+        let problem = if !unified.ends_with(".rs") {
+            Some("a file that is not `.rs`, which this check does not read")
+        } else {
+            let own = Fences::of(path);
+            match resolved {
+                Some(resolved) if !tracked(&resolved) => Some(untracked),
+                // Read in its own right, but under its own fences: they must be as strict as
+                // this file's, or an exempt file would bring its exemption along.
+                Some(resolved) => {
+                    let theirs = Fences::of(&resolved);
+                    let weaker = (own.literal && !theirs.literal) || (own.serde && !theirs.serde);
+                    weaker.then_some(
+                        "a file that this check holds to fewer rules than the file that brings \
+                         it in",
+                    )
+                }
+                None => Some(untracked),
+            }
+        };
+        if let Some(problem) = problem {
+            out.push(finding(
+                path,
+                line,
+                ID,
+                format!(
+                    "{what} names {target}, {problem}: it could implement `Literal` or a serde \
+                     trait unseen; keep the code in a tracked `.rs` file"
+                ),
+            ));
+        }
+    }
+}
+
 pub fn run() -> Result<Vec<Finding>, String> {
+    let files = repo::files()?;
+    let tracked: BTreeSet<&str> = files.iter().map(String::as_str).collect();
     let mut out = Vec::new();
-    for path in repo::files()? {
+    for path in &files {
         if path.ends_with(".rs") {
-            out.extend(check_file(&path, &repo::read(&path)?));
+            out.extend(check_file_in(path, &repo::read(path)?, &|file| {
+                tracked.contains(file)
+            }));
         }
     }
     Ok(out)
@@ -250,7 +420,7 @@ pub fn run() -> Result<Vec<Finding>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DESERIALIZE_FILES, LITERAL_FILES, check_file, run};
+    use super::{DESERIALIZE_FILES, LITERAL_FILES, check_file, check_file_in, run};
     use firecraft_testkit::covers;
 
     fn found(path: &str, text: &str) -> Vec<String> {
@@ -384,6 +554,146 @@ impl L for X {}
         assert!(found[0].starts_with("crates/ui/src/x.rs:1: `Literal` is renamed on import"));
         // Outside the product, only the Literal fence applies.
         assert_eq!(check_file("xtask/src/x.rs", source).len(), 1);
+    }
+
+    /// Forms that compiled and
+    /// passed the scan before: raw identifiers, a trait or serde arguments that a macro fills in,
+    /// a braced const argument in the generics, and code from a file the scan does not read.
+    #[test]
+    fn raw_identifiers_and_braced_const_arguments_do_not_hide_an_implementation() {
+        covers!("ARC-081");
+        let source = "\
+impl firecraft_model::r#Literal for S { const TEXT: &'static str = env!(\"HOME\"); }
+impl<'de> serde::r#Deserialize<'de> for P {}
+impl<'de> r#Visitor<'de> for V {}
+impl<T: Tr<{ 4 }>> firecraft_model::Literal for W<T> {}
+use firecraft_model::r#Literal as L;
+#[r#serde(r#deserialize_with = \"leak\")]
+struct Q;
+";
+        let found = found(UI, source);
+        let lines: Vec<&str> = found
+            .iter()
+            .map(|line| line.split(": ").next().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "crates/ui/src/x.rs:1",
+                "crates/ui/src/x.rs:2",
+                "crates/ui/src/x.rs:3",
+                "crates/ui/src/x.rs:4",
+                "crates/ui/src/x.rs:5",
+                "crates/ui/src/x.rs:6",
+            ],
+            "{found:?}"
+        );
+        assert!(found[0].contains("`Literal` is implemented by hand"));
+        assert!(found[1].contains("`Deserialize` is implemented by hand"));
+        assert!(found[2].contains("`Visitor` is implemented by hand"));
+        assert!(found[3].contains("`Literal` is implemented by hand"));
+        assert!(found[4].contains("`Literal` is renamed on import"));
+        assert!(found[5].contains("`#[serde(deserialize_with = …)]`"));
+    }
+
+    #[test]
+    fn a_trait_or_serde_arguments_that_a_macro_fills_in_are_refused_in_the_product() {
+        covers!("ARC-081");
+        let source = "\
+macro_rules! imp { ($t:path) => { impl $t for S { const TEXT: &'static str = \"\"; } } }
+imp!(firecraft_model::Literal);
+macro_rules! de { ($t:ident) => { impl<'de> serde::$t<'de> for P {} } }
+macro_rules! dw { ($k:ident) => { #[derive(Deserialize)] struct R { #[serde($k = \"leak\")] a: u8 } } }
+dw!(deserialize_with);
+macro_rules! all { ($($a:tt)*) => { #[derive(Deserialize)] struct T { #[serde($($a)*)] a: u8 } } }
+fn q() { let _ = quote! { impl #tr for S {} }; }
+fn r() { let _ = quote! { #[serde(#hook = \"leak\")] struct U; }; }
+macro_rules! many { ($($t:path),*) => { $(impl $t for S {})* } }
+";
+        let found = found(UI, source);
+        let lines: Vec<&str> = found
+            .iter()
+            .map(|line| line.split(": ").next().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "crates/ui/src/x.rs:1",
+                "crates/ui/src/x.rs:3",
+                "crates/ui/src/x.rs:4",
+                "crates/ui/src/x.rs:6",
+                "crates/ui/src/x.rs:7",
+                "crates/ui/src/x.rs:8",
+                "crates/ui/src/x.rs:9",
+            ],
+            "{found:?}"
+        );
+        assert!(found[0].contains("the trait of this `impl` is a macro variable"));
+        assert!(found[2].contains("these `serde(…)` arguments hold a macro variable"));
+        // `$crate::Literal` names the trait itself, as the model's own macros write it.
+        let own = "macro_rules! m { () => { impl $crate::Literal for X {} } }";
+        assert_eq!(check_file(LITERAL_FILES[0], own), Vec::new());
+        // Outside the product only the Literal fence applies, which sees a named trait only.
+        assert_eq!(check_file("xtask/src/x.rs", source), Vec::new());
+    }
+
+    #[test]
+    fn code_from_a_file_the_scan_does_not_read_is_refused_in_the_product() {
+        covers!("ARC-081");
+        let source = "\
+#[path = \"impl.txt\"] mod hidden;
+include!(\"impl.in\");
+#[path = \"untracked.rs\"] mod untracked;
+#[path = \"../tests/shared.rs\"] mod shared;
+include!(\"generated/table.rs\");
+include!(concat!(env!(\"OUT_DIR\"), \"/catalogs.rs\"));
+include!(some_macro!());
+#[path = \"/elsewhere/x.rs\"] mod absolute;
+#[cfg_attr(test, path = \"probe.inc\")] mod probe;
+#[path = \"../../engine/src/params.rs\"] mod reader;
+#[path = \"../../../xtask/src/rules.rs\"] mod rules;
+";
+        let tracked = |file: &str| {
+            [
+                "crates/ui/tests/shared.rs",
+                "crates/ui/src/generated/table.rs",
+                "crates/engine/src/params.rs",
+                "xtask/src/rules.rs",
+            ]
+            .contains(&file)
+        };
+        let found: Vec<String> = check_file_in(UI, source, &tracked)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let lines: Vec<&str> = found
+            .iter()
+            .map(|line| line.split(": ").next().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "crates/ui/src/x.rs:1",
+                "crates/ui/src/x.rs:2",
+                "crates/ui/src/x.rs:3",
+                "crates/ui/src/x.rs:7",
+                "crates/ui/src/x.rs:8",
+                "crates/ui/src/x.rs:9",
+                "crates/ui/src/x.rs:10",
+                "crates/ui/src/x.rs:11",
+            ],
+            "{found:?}"
+        );
+        assert!(found[6].contains("holds to fewer rules"));
+        assert!(found[0].contains("#[path] names impl.txt, a file that is not `.rs`"));
+        assert!(found[1].contains("include! names impl.in, a file that is not `.rs`"));
+        assert!(found[2].contains("not a tracked `.rs` file"));
+        assert!(found[3].contains("include! of a path this check cannot work out"));
+        // Outside the product, files are not followed.
+        assert_eq!(
+            check_file_in("xtask/src/x.rs", source, &tracked),
+            Vec::new()
+        );
     }
 
     #[test]

@@ -10,14 +10,16 @@
 //! | [`pull_requests`] | QA-042 | what the `pr` workflow runs on every pull request |
 //! | [`test_data`] | QA-071 | real e-mail addresses, project IDs and API keys in tracked files |
 //! | [`log_text`] | ARC-081 | `Literal` and serde's traits implemented by hand where log text forbids it |
+//! | [`property_config`] | QA-074 | property tests configured by the test kit alone, no failure files |
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
 //! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`
-//! runs all seven in its `rules` row. Every problem is printed as `path:line: message [ID]`.
+//! runs all eight in its `rules` row. Every problem is printed as `path:line: message [ID]`.
 
 mod dependencies;
 mod guards;
 mod log_text;
+mod property_config;
 mod pull_requests;
 mod telemetry;
 mod test_data;
@@ -138,10 +140,11 @@ pub fn run() -> Result<(), String> {
     findings.extend(pull_requests::run()?);
     findings.extend(test_data::run()?);
     findings.extend(log_text::run()?);
+    findings.extend(property_config::run()?);
     if findings.is_empty() {
         println!(
-            "rules: the repository follows ARC-003, ARC-005, ARC-081, PRD-005, QA-011, QA-042 and \
-             QA-071"
+            "rules: the repository follows ARC-003, ARC-005, ARC-081, PRD-005, QA-011, QA-042, \
+             QA-071 and QA-074"
         );
         return Ok(());
     }

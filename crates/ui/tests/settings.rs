@@ -225,13 +225,22 @@ fn about_shows_version_build_licenses_and_the_trademark_notice() {
     harness.get_by_label("Show the libraries").scroll_to_me();
     harness.run_ok();
     let first = &libraries.entries[0];
-    let name = format!("{} {}", first.name, first.version);
+    // The row's name says the license as the row shows it, so a screen reader that follows the
+    // current row says it too; the words drawn in the row are hidden from it, so that nothing
+    // is read twice.
+    let name = format!("{} {}, {}", first.name, first.version, first.license);
     let row = harness.get_by_role_and_label(Role::ListItem, &name);
     assert_eq!(
         row.accesskit_node().data().size_of_set(),
         Some(libraries.entries.len())
     );
     assert!(shows(&harness, &first.license));
+    let under = row
+        .children_recursive()
+        .filter(|node| !node.accesskit_node().is_hidden())
+        .filter_map(|node| node.accesskit_node().label())
+        .collect::<Vec<String>>();
+    assert!(under.is_empty(), "read again under the row: {under:?}");
     assert!(shows(
         &harness,
         "The full texts of the licenses of everything this app contains are in the file \
@@ -434,7 +443,13 @@ fn the_keyboard_and_a_screen_reader_reach_every_row_of_a_long_list() {
     press(&mut harness, Key::Tab);
     assert_eq!(
         focused_row(&harness),
-        Some(("synthetic-library-0 1.0.0".to_owned(), 1, 2000))
+        Some((
+            "synthetic-library-0 1.0.0, (Apache-2.0 OR MIT) AND BSD-3-Clause AND ISC AND \
+             Unicode-3.0 AND Zlib AND MPL-2.0"
+                .to_owned(),
+            1,
+            2000
+        ))
     );
     assert_list_laid_out(&harness, "first row");
     let window = harness.ctx.content_rect();
@@ -450,7 +465,11 @@ fn the_keyboard_and_a_screen_reader_reach_every_row_of_a_long_list() {
     press(&mut harness, Key::End);
     assert_eq!(
         focused_row(&harness),
-        Some(("synthetic-library-1999 1.1999.0".to_owned(), 2000, 2000))
+        Some((
+            "synthetic-library-1999 1.1999.0, MIT OR Apache-2.0".to_owned(),
+            2000,
+            2000
+        ))
     );
     harness.step();
     assert!(
@@ -554,7 +573,10 @@ fn a_click_on_a_row_makes_it_current_without_a_focus_ring() {
     covers!(UI: "UX-121", "UX-166");
     let rig = Rig::new();
     let mut harness = open_list(&rig, 1280.0, synthetic_libraries(2000));
-    let row = harness.get_by_role_and_label(Role::ListItem, "synthetic-library-3 1.3.0");
+    let row = harness.get_by_role_and_label(
+        Role::ListItem,
+        "synthetic-library-3 1.3.0, MIT OR Apache-2.0",
+    );
     let target = row.accesskit_node().locate().0;
     row.click();
     harness.run_ok();
@@ -858,9 +880,8 @@ fn every_line_an_adapter_can_report_is_in_words_in_any_language() {
 }
 
 /// What Settings says where the system's reduced-motion setting could not be read.
-const MOTION_UNKNOWN: &str = "Reading the system's reduced-motion setting is not available: \
-                              FireCraft could not read it here, so “Follow the system” means \
-                              full motion.";
+const MOTION_UNKNOWN: &str = "FireCraft could not read your system's reduced-motion setting, so \
+                              “Follow the system” means full motion.";
 
 /// Settings on a host whose system reports `system`, with the motion choice `choice`: the motion
 /// the interface uses, and whether Settings says the system's setting could not be read.

@@ -356,15 +356,15 @@ fn row(ui: &mut Ui, screens: &mut Screens, setting: Setting) {
             .color(DESCRIPTION.color(&palette)),
     );
     if setting == Setting::Motion && screens.system.motion.is_none() {
-        // The host could not read the system's setting (a system whose setting it does not read
-        // yet, a browser without media queries, or a call that failed): say what following it
-        // means then. Where the setting is read, there is nothing to say.
+        // The host has never read the system's setting (a system whose setting it does not read
+        // yet, a browser without media queries, or calls that failed): say what following it
+        // means then. Where the setting is read, or not read yet, there is nothing to say.
         feedback::banner(
             ui,
             Status::Info,
-            &capability::unavailable(
-                &tr!("Reading the system's reduced-motion setting"),
-                &tr!("FireCraft could not read it here, so “Follow the system” means full motion"),
+            &tr!(
+                "FireCraft could not read your system's reduced-motion setting, so “Follow the \
+                 system” means full motion."
             ),
             None,
         );

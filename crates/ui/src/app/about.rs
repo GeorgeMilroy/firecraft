@@ -538,6 +538,13 @@ fn library_list(ui: &mut Ui, libraries: &Libraries) {
             break;
         };
         let row = row_rect(index);
+        // The row's name is all it shows, the license included: a screen reader that follows
+        // the list's current row reads that row's name and nothing under it.
+        let spoken = tr!(
+            "{library}, {license}",
+            library = name.as_str(),
+            license = library.license.as_str()
+        );
         let mut child = ui.new_child(
             UiBuilder::new()
                 .id_salt(index)
@@ -545,26 +552,22 @@ fn library_list(ui: &mut Ui, libraries: &Libraries) {
                 .layout(Layout::top_down(egui::Align::Min))
                 .accessibility_parent(focus_id)
                 .accessibility_role(Role::ListItem)
-                .accessibility_label(name.as_str()),
+                .accessibility_label(spoken),
         );
         child.spacing_mut().item_spacing.y = gap;
-        // Not selectable: a click on a row makes it current.
-        child.add(
-            egui::Label::new(
-                Type::Small
-                    .wrapped(name.as_str())
-                    .color(LIBRARY.color(&palette)),
-            )
-            .selectable(false),
-        );
-        child.add(
-            egui::Label::new(
-                Type::MonoSmall
-                    .wrapped(library.license.as_str())
-                    .color(LIBRARY_LICENSE.color(&palette)),
-            )
-            .selectable(false),
-        );
+        // Not selectable: a click on a row makes it current. Hidden from assistive technology,
+        // which reads the same words in the row's name, so that they are not read twice.
+        for (text, ink) in [
+            (Type::Small.wrapped(name.as_str()), LIBRARY),
+            (
+                Type::MonoSmall.wrapped(library.license.as_str()),
+                LIBRARY_LICENSE,
+            ),
+        ] {
+            let label =
+                child.add(egui::Label::new(text.color(ink.color(&palette))).selectable(false));
+            crate::a11y::node(&label, egui::accesskit::Node::set_hidden);
+        }
         let position = index.saturating_add(1);
         ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
             node.set_position_in_set(position);

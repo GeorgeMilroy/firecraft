@@ -438,10 +438,15 @@ pub fn run_all() -> Result<Ran, String> {
     measure()
 }
 
-/// `cargo xtask wasm smoke [--browser <chrome|edge|firefox>] [<nextest arguments>]`: the web
-/// smoke tests against the build on disk, with nextest's `web` profile (QA-053). They need a
+/// `cargo xtask wasm smoke [--browser <chrome|edge|firefox|safari>] [<nextest arguments>]`: the
+/// web smoke tests against the build on disk, with nextest's `web` profile (QA-053). They need a
 /// WebDriver that is already installed; none is ever downloaded. Without `--browser`, the first
-/// driver found is used. Every other argument goes to nextest, and so does everything after `--`.
+/// driver found is used, never Safari's, which runs only when named (see [`DRIVERS`]). Every
+/// other argument goes to nextest, and so does everything after `--`.
+///
+/// What the tests observed of the browser (its name and version, its user agent, whether it made
+/// a WebGL 2 context) is repeated as a notice, whether they passed or not, and so is every test
+/// left out of the browser's run as not applicable there ([`NOT_APPLICABLE`]).
 pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
     let (browser, extra) = smoke_arguments(extra)?;
     verify()?;
@@ -460,27 +465,132 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
         |path| path.is_file(),
     );
     let Some((driver, path)) = found else {
-        let wanted: Vec<&Driver> = DRIVERS
-            .iter()
-            .filter(|driver| browser.is_none_or(|name| driver.browser == name))
-            .collect();
-        return Ok(Ran::NotRun(format!(
-            "no WebDriver: none of {} names a directory with a driver, and no {} is on PATH. \
-             The web smoke tests have not run",
-            wanted
-                .iter()
-                .map(|driver| driver.variable)
-                .collect::<Vec<_>>()
-                .join(", "),
-            wanted
-                .iter()
-                .map(|driver| driver.program)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )));
+        return Ok(Ran::NotRun(no_driver(browser)));
     };
     println!("WebDriver for {}: {}", driver.browser, path.display());
-    let mut args = vec![
+    let observed = repo::path(OBSERVED_FILE)?;
+    if let Some(dir) = observed.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
+    }
+    // A record of an earlier run must not pass for this one's.
+    if observed.exists() {
+        std::fs::remove_file(&observed)
+            .map_err(|error| format!("cannot remove {OBSERVED_FILE}: {error}"))?;
+    }
+    let left_out = not_applicable(driver.browser);
+    for (test, reason) in &left_out {
+        println!(
+            "not applicable in {}, left out: {test}: {reason}",
+            driver.browser
+        );
+    }
+    if !left_out.is_empty() {
+        crate::annotations::defer_notice(
+            &format!("wasm smoke: not applicable in {}", driver.browser),
+            &left_out
+                .iter()
+                .map(|(test, reason)| format!("{test}: {reason}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        );
+    }
+    let args = nextest_arguments(driver.browser, &extra);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let status = process::cargo_command(&args)?
+        .env(SMOKE_DIST_VARIABLE, dist_path()?)
+        .env(SMOKE_DRIVER_VARIABLE, &path)
+        .env(SMOKE_BROWSER_VARIABLE, driver.browser)
+        .env(SMOKE_POLICY_VARIABLE, &policy)
+        .env(SMOKE_OBSERVED_VARIABLE, &observed)
+        .status()
+        .map_err(|error| format!("could not start the web smoke tests: {error}"))?;
+    report_observed(driver.browser, &observed);
+    if status.success() {
+        Ok(Ran::Passed)
+    } else {
+        Err(format!(
+            "the web smoke tests failed in {} ({status})",
+            driver.browser
+        ))
+    }
+}
+
+/// Where the tests write what they observed of the browser (`FIRECRAFT_WEB_OBSERVED`).
+const OBSERVED_FILE: &str = "target/web-smoke/observed.txt";
+
+/// Prints what the tests observed and repeats it as a notice. A file that is missing or empty is
+/// said too: no test that records got far enough to record.
+fn report_observed(browser: &str, observed: &Path) {
+    let text = std::fs::read_to_string(observed).unwrap_or_default();
+    let text = if text.trim().is_empty() {
+        format!("nothing was recorded in {OBSERVED_FILE}: no test that records got that far")
+    } else {
+        text.trim_end().to_owned()
+    };
+    println!("what {browser} showed:\n{text}");
+    crate::annotations::defer_notice(&format!("wasm smoke: what {browser} showed"), &text);
+}
+
+/// Why the tests did not run when no driver of `browser` (or of any browser) is installed.
+fn no_driver(browser: Option<&str>) -> String {
+    let wanted: Vec<&Driver> = DRIVERS
+        .iter()
+        .filter(|driver| match browser {
+            Some(name) => driver.browser == name,
+            None => !driver.by_name_only,
+        })
+        .collect();
+    let variables: Vec<&str> = wanted.iter().filter_map(|driver| driver.variable).collect();
+    let programs: Vec<String> = wanted
+        .iter()
+        .map(|driver| match driver.known {
+            Some(known) => format!("{} (on PATH or at {known})", driver.program),
+            None => format!("{} on PATH", driver.program),
+        })
+        .collect();
+    let variables = if variables.is_empty() {
+        String::from("no variable names its directory")
+    } else {
+        format!(
+            "none of {} names a directory with a driver",
+            variables.join(", ")
+        )
+    };
+    format!(
+        "no WebDriver: {variables}, and there is no {}. The web smoke tests have not run",
+        programs.join(", no ")
+    )
+}
+
+/// The tests of `tests/web.rs` that a browser cannot carry out, each with why: (browser, test,
+/// reason). Such a test refuses to pass in that browser (`cannot` in `crates/testkit/src/web.rs`
+/// gives the same reason), so its run leaves it out by name and says so in a notice; the other
+/// browsers run it. A test named here must exist, which a unit test checks.
+pub const NOT_APPLICABLE: &[(&str, &str, &str)] = &[(
+    "safari",
+    "without_a_graphics_interface_the_page_says_why_once",
+    "Safari takes no browser arguments or preferences through WebDriver, so WebGL and WebGPU \
+     cannot be withheld from it; the test runs in Chrome and Firefox",
+)];
+
+/// The tests left out of `browser`'s run, with why.
+fn not_applicable(browser: &str) -> Vec<(&'static str, &'static str)> {
+    NOT_APPLICABLE
+        .iter()
+        .filter(|(name, _, _)| *name == browser)
+        .map(|(_, test, reason)| (*test, *reason))
+        .collect()
+}
+
+/// The arguments of the nextest run for `browser`, then `extra` as given. A browser that admits
+/// one WebDriver session at a time (Safari) runs one test at a time, so that each test has ended
+/// its session and stopped its driver before the next starts one; the others keep the profile's
+/// parallelism. The tests of [`NOT_APPLICABLE`] are left out by a filter that also names the
+/// profile's own set, so that it means the same whether nextest adds the profile's filter to it
+/// or not.
+fn nextest_arguments(browser: &str, extra: &[&str]) -> Vec<String> {
+    let mut args: Vec<String> = [
         "nextest",
         "run",
         "--locked",
@@ -492,24 +602,34 @@ pub fn smoke(extra: &[&str]) -> Result<Ran, String> {
         "web",
         "--run-ignored",
         "only",
-    ];
-    args.extend_from_slice(&extra);
-    let status = process::cargo_command(&args)?
-        .env(SMOKE_DIST_VARIABLE, dist_path()?)
-        .env(SMOKE_DRIVER_VARIABLE, &path)
-        .env(SMOKE_BROWSER_VARIABLE, driver.browser)
-        .env(SMOKE_POLICY_VARIABLE, &policy)
-        .status()
-        .map_err(|error| format!("could not start the web smoke tests: {error}"))?;
-    if status.success() {
-        Ok(Ran::Passed)
-    } else {
-        Err(format!(
-            "the web smoke tests failed in {} ({status})",
-            driver.browser
-        ))
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect();
+    if ONE_SESSION_AT_A_TIME.contains(&browser) {
+        args.extend([String::from("--test-threads"), String::from("1")]);
     }
+    let left_out = not_applicable(browser);
+    if !left_out.is_empty() {
+        let tests: Vec<String> = left_out
+            .iter()
+            .map(|(test, _)| format!("test(={test})"))
+            .collect();
+        args.extend([
+            String::from("-E"),
+            format!(
+                "package(firecraft-testkit) & binary(web) & not ({})",
+                tests.join(" | ")
+            ),
+        ]);
+    }
+    args.extend(extra.iter().map(|arg| (*arg).to_owned()));
+    args
 }
+
+/// The browsers that admit one WebDriver session at a time, as `Kind::one_session_at_a_time` in
+/// `crates/testkit/src/web.rs` says (xtask may not depend on the test kit outside its tests).
+const ONE_SESSION_AT_A_TIME: &[&str] = &["safari"];
 
 /// Splits the arguments of `cargo xtask wasm smoke` into the browser asked for and the arguments
 /// for nextest. `--browser` is read only before a `--`; everything else is passed on as given.
@@ -524,7 +644,7 @@ fn smoke_arguments<'a>(extra: &[&'a str]) -> Result<(Option<&'static str>, Vec<&
             break;
         } else if argument == "--browser" {
             iter.next()
-                .ok_or("`--browser` needs a value: chrome, edge or firefox")?
+                .ok_or("`--browser` needs a value: chrome, edge, firefox or safari")?
         } else if let Some(value) = argument.strip_prefix("--browser=") {
             value
         } else {
@@ -534,7 +654,7 @@ fn smoke_arguments<'a>(extra: &[&'a str]) -> Result<(Option<&'static str>, Vec<&
         let known = DRIVERS
             .iter()
             .find(|driver| driver.browser == value)
-            .ok_or_else(|| format!("unknown browser `{value}`: chrome, edge or firefox"))?;
+            .ok_or_else(|| format!("unknown browser `{value}`: chrome, edge, firefox or safari"))?;
         if browser.replace(known.browser).is_some() {
             return Err(String::from("`--browser` is given twice"));
         }
@@ -549,35 +669,56 @@ const SMOKE_DIST_VARIABLE: &str = "FIRECRAFT_WEB_DIST";
 const SMOKE_DRIVER_VARIABLE: &str = "FIRECRAFT_WEBDRIVER";
 const SMOKE_BROWSER_VARIABLE: &str = "FIRECRAFT_WEB_BROWSER";
 const SMOKE_POLICY_VARIABLE: &str = "FIRECRAFT_WEB_POLICY";
+const SMOKE_OBSERVED_VARIABLE: &str = "FIRECRAFT_WEB_OBSERVED";
 
-/// A WebDriver: the browser it drives, the variable GitHub's runner images set to its directory,
-/// and its program name.
+/// A WebDriver: the browser it drives, the variable GitHub's runner images set to its directory
+/// (if any), its program name, where the system installs it (if it has a fixed place), and
+/// whether it is used only when `--browser` names it.
 struct Driver {
     browser: &'static str,
-    variable: &'static str,
+    variable: Option<&'static str>,
     program: &'static str,
+    known: Option<&'static str>,
+    by_name_only: bool,
 }
 
 const DRIVERS: &[Driver] = &[
     Driver {
         browser: "chrome",
-        variable: "CHROMEWEBDRIVER",
+        variable: Some("CHROMEWEBDRIVER"),
         program: "chromedriver",
+        known: None,
+        by_name_only: false,
     },
     Driver {
         browser: "edge",
-        variable: "EDGEWEBDRIVER",
+        variable: Some("EDGEWEBDRIVER"),
         program: "msedgedriver",
+        known: None,
+        by_name_only: false,
     },
     Driver {
         browser: "firefox",
-        variable: "GECKOWEBDRIVER",
+        variable: Some("GECKOWEBDRIVER"),
         program: "geckodriver",
+        known: None,
+        by_name_only: false,
+    },
+    // macOS ships Safari's driver at /usr/bin/safaridriver, and the runner image enables it; no
+    // variable names it. Only by name: Safari admits one session at a time, so its run is
+    // serial, and it cannot withhold graphics, so it is not the browser the gate should pick.
+    Driver {
+        browser: "safari",
+        variable: None,
+        program: "safaridriver",
+        known: Some("/usr/bin/safaridriver"),
+        by_name_only: true,
     },
 ];
 
-/// The installed WebDriver for `browser`, or without one the first found: from the variables
-/// above in their order, then from `path`.
+/// The installed WebDriver for `browser`, or without one the first found of those not
+/// [`Driver::by_name_only`]: from the variables above in their order, then from `path`, then at
+/// the driver's known place.
 fn webdriver(
     browser: Option<&str>,
     variable: impl Fn(&str) -> Option<std::ffi::OsString>,
@@ -586,30 +727,38 @@ fn webdriver(
 ) -> Option<(&'static Driver, PathBuf)> {
     let program = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let wanted = || {
-        DRIVERS
-            .iter()
-            .filter(move |driver| browser.is_none_or(|name| driver.browser == name))
+        DRIVERS.iter().filter(move |driver| match browser {
+            Some(name) => driver.browser == name,
+            None => !driver.by_name_only,
+        })
     };
     let from_variables = wanted().find_map(|driver| {
-        let dir = PathBuf::from(variable(driver.variable)?);
+        let dir = PathBuf::from(variable(driver.variable?)?);
         let candidate = dir.join(program(driver.program));
         is_file(&candidate).then_some((driver, candidate))
     });
-    from_variables.or_else(|| {
+    let from_path = || {
         std::env::split_paths(&path?).find_map(|dir| {
             wanted().find_map(|driver| {
                 let candidate = dir.join(program(driver.program));
                 is_file(&candidate).then_some((driver, candidate))
             })
         })
-    })
+    };
+    let from_known = || {
+        wanted().find_map(|driver| {
+            let candidate = PathBuf::from(driver.known?);
+            is_file(&candidate).then_some((driver, candidate))
+        })
+    };
+    from_variables.or_else(from_path).or_else(from_known)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        TOOLS, dist, locked_version, measure_files, module, pinned, searched, smoke_arguments,
-        webdriver,
+        NOT_APPLICABLE, TOOLS, dist, locked_version, measure_files, module, nextest_arguments,
+        no_driver, not_applicable, pinned, searched, smoke_arguments, webdriver,
     };
     use crate::ci::Ran;
     use crate::paths::Search;
@@ -667,9 +816,71 @@ mod tests {
             smoke_arguments(&["-E", "test(x)", "--browser=edge", "--", "--browser", "x"]).unwrap(),
             (Some("edge"), vec!["-E", "test(x)", "--", "--browser", "x"])
         );
-        assert!(smoke_arguments(&["--browser", "safari"]).is_err());
+        assert_eq!(
+            smoke_arguments(&["--browser", "safari"]).unwrap(),
+            (Some("safari"), vec![])
+        );
+        assert!(smoke_arguments(&["--browser", "opera"]).is_err());
         assert!(smoke_arguments(&["--browser"]).is_err());
         assert!(smoke_arguments(&["--browser=chrome", "--browser=edge"]).is_err());
+    }
+
+    #[test]
+    fn safari_runs_one_test_at_a_time_without_the_tests_it_cannot_carry_out() {
+        covers!("QA-053");
+        let firefox = nextest_arguments("firefox", &["--no-capture"]);
+        assert_eq!(
+            firefox.join(" "),
+            "nextest run --locked --package firecraft-testkit --features web --profile web \
+             --run-ignored only --no-capture"
+        );
+        // The other browsers keep the profile's parallelism and run every test.
+        for browser in ["chrome", "edge", "firefox"] {
+            let args = nextest_arguments(browser, &[]);
+            assert!(!args.iter().any(|arg| arg == "--test-threads"), "{browser}");
+            assert!(!args.iter().any(|arg| arg == "-E"), "{browser}");
+            assert!(not_applicable(browser).is_empty(), "{browser}");
+        }
+        let safari = nextest_arguments("safari", &["--no-capture"]);
+        let after = |flag: &str| {
+            safari
+                .iter()
+                .skip_while(|arg| *arg != flag)
+                .nth(1)
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(after("--test-threads"), "1");
+        assert_eq!(
+            after("-E"),
+            "package(firecraft-testkit) & binary(web) & not \
+             (test(=without_a_graphics_interface_the_page_says_why_once))"
+        );
+        // What the caller asked for comes last, as given.
+        assert_eq!(safari.last().unwrap(), "--no-capture");
+    }
+
+    #[test]
+    fn every_test_left_out_of_a_browser_exists_and_refuses_to_pass_there() {
+        covers!("QA-053");
+        let tests = include_str!("../../crates/testkit/tests/web.rs");
+        for (browser, test, reason) in NOT_APPLICABLE {
+            assert!(
+                super::DRIVERS
+                    .iter()
+                    .any(|driver| driver.browser == *browser),
+                "{browser}"
+            );
+            assert!(!reason.trim().is_empty(), "{test}");
+            let (_, from) = tests
+                .split_once(&format!("fn {test}() {{"))
+                .unwrap_or_else(|| panic!("tests/web.rs has no test {test}"));
+            // The test asks the harness whether the browser can carry it out, so that run
+            // anyway it fails rather than passes.
+            let body = from.split_once("\n}\n").map_or(from, |(body, _)| body);
+            assert!(body.contains("cannot("), "{test}");
+            assert!(body.contains("not applicable, so not passed"), "{test}");
+        }
     }
 
     #[test]
@@ -700,6 +911,49 @@ mod tests {
         assert_eq!(
             webdriver(Some("chrome"), |_| None, None, is_file).map(|(d, _)| d.browser),
             None
+        );
+    }
+
+    #[test]
+    fn finds_safaris_driver_only_when_it_is_named() {
+        covers!("QA-053");
+        let exe = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        // On PATH before any other driver, Safari's is still not picked unless named.
+        let on_path = [
+            PathBuf::from("usr-bin").join(exe("safaridriver")),
+            PathBuf::from("local-bin").join(exe("chromedriver")),
+        ];
+        let is_file = |path: &Path| on_path.iter().any(|file| file == path);
+        let path = || std::env::join_paths(["usr-bin", "local-bin"]).ok();
+        let found = |browser| {
+            webdriver(browser, |_| None, path(), is_file)
+                .map(|(driver, path)| (driver.browser, path))
+        };
+        assert_eq!(found(None), Some(("chrome", on_path[1].clone())));
+        assert_eq!(found(Some("safari")), Some(("safari", on_path[0].clone())));
+        // Not on PATH: at the place macOS installs it; no variable names it.
+        let known = Path::new("/usr/bin/safaridriver");
+        let only_known = |path: &Path| path == known;
+        assert_eq!(
+            webdriver(Some("safari"), |_| Some("x".into()), None, only_known)
+                .map(|(driver, path)| (driver.browser, path)),
+            Some(("safari", known.to_path_buf()))
+        );
+        assert_eq!(
+            webdriver(None, |_| None, None, only_known).map(|(driver, _)| driver.browser),
+            None
+        );
+        let reason = no_driver(Some("safari"));
+        assert!(
+            reason.contains("no variable names its directory")
+                && reason.contains("safaridriver (on PATH or at /usr/bin/safaridriver)"),
+            "{reason}"
+        );
+        let reason = no_driver(None);
+        assert!(
+            reason.contains("CHROMEWEBDRIVER, EDGEWEBDRIVER, GECKOWEBDRIVER")
+                && !reason.contains("safaridriver"),
+            "{reason}"
         );
     }
 

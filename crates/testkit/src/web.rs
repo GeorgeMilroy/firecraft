@@ -43,6 +43,28 @@
 //! out, or the answer's first bytes), then the driver's state (running, or its exit status, and
 //! how often it was started) and its last [`OUTPUT_LINES`] lines, so that a failure in continuous
 //! integration names its cause in its first lines.
+//!
+//! ## Safari
+//!
+//! Safari is driven only when `--browser safari` names it, through `safaridriver`, which macOS
+//! ships at `/usr/bin/safaridriver` and which the runner image has enabled; no variable names its
+//! directory. What is known of it, and what the first run in continuous integration is to show:
+//!
+//! - It takes its port as `--port <n>` ([`Kind::driver_arguments`]); a driver that refuses the
+//!   argument exits, and the failure shows its command line and its last output.
+//! - It admits one WebDriver session at a time, so `cargo xtask wasm smoke` runs the Safari tests
+//!   one after another, and each test ends its session and its driver when it ends
+//!   ([`Kind::one_session_at_a_time`]). A refused session says that a session may still be open.
+//! - It has no headless mode and takes no browser arguments or preferences through WebDriver, so
+//!   its window is always shown and graphics cannot be withheld from it ([`cannot`]): a test that
+//!   needs that is not applicable there, refuses to pass, and is left out of the Safari run by
+//!   name, with a notice that says so.
+//! - Its user agent gives its version after `Version/` ([`major_version`]).
+//! - The form of its violation reports is read by [`violation`], which names the form it found.
+//!
+//! What each run saw (the browser and its version from the session, the user agent, and whether
+//! a WebGL 2 context was made) is written to the file [`OBSERVED_VARIABLE`] names, which `cargo
+//! xtask wasm smoke` repeats as a notice, so that a passing run leaves a public record too.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -68,8 +90,11 @@ pub use firecraft_ui::app::page as texts;
 pub const DIST_VARIABLE: &str = "FIRECRAFT_WEB_DIST";
 /// The WebDriver program to start.
 pub const DRIVER_VARIABLE: &str = "FIRECRAFT_WEBDRIVER";
-/// The browser the driver drives: `chrome`, `edge` or `firefox`.
+/// The browser the driver drives: `chrome`, `edge`, `firefox` or `safari`.
 pub const BROWSER_VARIABLE: &str = "FIRECRAFT_WEB_BROWSER";
+/// A file to which the tests append what they observed of the browser, one line each, for
+/// `cargo xtask wasm smoke` to repeat as a public notice. Unset, nothing is written.
+pub const OBSERVED_VARIABLE: &str = "FIRECRAFT_WEB_OBSERVED";
 /// The page's content security policy, as `cargo xtask wasm` read it from the verified page.
 pub const POLICY_VARIABLE: &str = "FIRECRAFT_WEB_POLICY";
 /// Set to `1` when the tests run on a display (such as `xvfb-run`): the browser then starts with
@@ -113,6 +138,9 @@ const PAGE_LOAD_MS: u64 = 30_000;
 const SCRIPT_MS: u64 = 20_000;
 /// How long ending the session may take before the driver is stopped anyway.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The same for Safari, which admits one session at a time: a session left open would refuse the
+/// next test's, so ending it may take longer.
+const SAFARI_DELETE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How often a driver is started on a new port when it exits at once (a port taken between
 /// choosing it and the driver's start).
 const DRIVER_ATTEMPTS: usize = 3;
@@ -172,6 +200,24 @@ pub fn environment() -> Result<Environment, String> {
     })
 }
 
+/// Appends `line` to the file [`OBSERVED_VARIABLE`] names, if it is set: what a test saw of the
+/// browser, for the public notice of the run. Line breaks in `line` become spaces.
+pub fn observe(line: &str) -> Result<(), String> {
+    let Some(path) = std::env::var_os(OBSERVED_VARIABLE) else {
+        return Ok(());
+    };
+    let path = PathBuf::from(path);
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
+    // One write per line, so that tests running side by side do not interleave within a line.
+    let text = format!("{}\n", line.replace(['\r', '\n'], " "));
+    file.write_all(text.as_bytes())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
+}
+
 /// A request the server answered, with what it sent.
 #[derive(Debug, Clone)]
 pub struct Served {
@@ -181,10 +227,17 @@ pub struct Served {
     pub body: Vec<u8>,
 }
 
+/// A violation report the server received: the content type it was sent with, and its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    pub content_type: String,
+    pub body: String,
+}
+
 #[derive(Default)]
 struct Log {
     served: Vec<Served>,
-    reports: Vec<String>,
+    reports: Vec<Report>,
 }
 
 /// How the server serves the build.
@@ -320,12 +373,14 @@ pub enum Feature {
 }
 
 /// The browser's major version, from its user agent: the number after `Edg/` for Edge,
-/// `Chrome/` for Chrome, `Firefox/` for Firefox.
+/// `Chrome/` for Chrome, `Firefox/` for Firefox, and `Version/` for Safari (whose `Safari/` is
+/// the WebKit build, not its version, and which every Chromium user agent carries as well).
 pub fn major_version(kind: Kind, user_agent: &str) -> Option<u32> {
     let marker = match kind {
         Kind::Chrome => "Chrome/",
         Kind::Edge => "Edg/",
         Kind::Firefox => "Firefox/",
+        Kind::Safari => "Version/",
     };
     let (_, after) = user_agent.split_once(marker)?;
     let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
@@ -335,13 +390,17 @@ pub fn major_version(kind: Kind, user_agent: &str) -> Option<u32> {
 /// Why `feature` cannot be shown in a browser of `kind` at `user_agent`, if it cannot: the
 /// browser is older than the first version that has it. Chrome and Edge have both features from
 /// Chromium 127 (Trusted Types from 83), Firefox has import map integrity from 138 and Trusted
-/// Types from 148 (KC-231, KC-232); no browser kind these tests drive lacks either altogether.
+/// Types from 148 (KC-231, KC-232), Safari has Trusted Types from 26 (KC-232) and import map
+/// integrity from 18 (by the compatibility data; no release note read confirms it, so the Safari
+/// run is what shows it); no browser kind these tests drive lacks either altogether.
 pub fn lacks(kind: Kind, feature: Feature, user_agent: &str) -> Option<String> {
     let first = match (kind, feature) {
         (Kind::Chrome | Kind::Edge, Feature::TrustedTypes) => 83,
         (Kind::Chrome | Kind::Edge, Feature::ImportMapIntegrity) => 127,
         (Kind::Firefox, Feature::TrustedTypes) => 148,
         (Kind::Firefox, Feature::ImportMapIntegrity) => 138,
+        (Kind::Safari, Feature::TrustedTypes) => 26,
+        (Kind::Safari, Feature::ImportMapIntegrity) => 18,
     };
     match major_version(kind, user_agent) {
         Some(version) if version >= first => None,
@@ -352,6 +411,97 @@ pub fn lacks(kind: Kind, feature: Feature, user_agent: &str) -> Option<String> {
             "the version of {kind:?} cannot be read from its user agent {user_agent:?}"
         )),
     }
+}
+
+/// What a test may ask of a browser beyond showing the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// That it offer neither WebGL nor WebGPU ([`Graphics::Withheld`]).
+    WithheldGraphics,
+}
+
+/// Why a browser of `kind` cannot give what `need` asks, if it cannot: then a test that needs it
+/// is not applicable in that browser, and must refuse to pass rather than prove nothing.
+pub fn cannot(kind: Kind, need: Need) -> Option<String> {
+    match (kind, need) {
+        (Kind::Safari, Need::WithheldGraphics) => Some(String::from(
+            "Safari takes no browser arguments or preferences through WebDriver, so WebGL and \
+             WebGPU cannot be withheld from it",
+        )),
+        (Kind::Chrome | Kind::Edge | Kind::Firefox, Need::WithheldGraphics) => None,
+    }
+}
+
+/// What a violation report says: the form it was sent in, the URL that was blocked and the
+/// directive that blocked it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Violation {
+    /// `csp-report` for the form a `report-uri` receives in Chromium and Firefox (an object with
+    /// a `csp-report` member, fields in kebab case), or `reporting-api` for the form of the
+    /// Reporting API (a list of objects of `type` `csp-violation`, fields in camel case).
+    pub form: &'static str,
+    pub blocked: String,
+    pub directive: String,
+}
+
+/// The violations a report's body holds, or why it is in neither form [`Violation`] names. Which
+/// form Safari sends to a `report-uri` is to be seen in its first run: an error here quotes the
+/// body, so that the failure shows the form it does send.
+pub fn violation(body: &str) -> Result<Vec<Violation>, String> {
+    let quoted = || body.chars().take(500).collect::<String>();
+    let parsed: Value = serde_json::from_str(body)
+        .map_err(|error| format!("the report is not JSON ({error}): {}", quoted()))?;
+    let text = |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
+    if let Some(report) = parsed.get("csp-report") {
+        let blocked = text(report, "blocked-uri")
+            .ok_or_else(|| format!("the csp-report has no `blocked-uri`: {}", quoted()))?;
+        let directive = text(report, "effective-directive")
+            .or_else(|| text(report, "violated-directive"))
+            .ok_or_else(|| {
+                format!(
+                    "the csp-report has neither `effective-directive` nor `violated-directive`: {}",
+                    quoted()
+                )
+            })?;
+        return Ok(vec![Violation {
+            form: "csp-report",
+            blocked,
+            directive,
+        }]);
+    }
+    let entries = match &parsed {
+        Value::Array(entries) => entries.clone(),
+        Value::Object(_) if parsed.get("type").is_some() => vec![parsed.clone()],
+        _ => {
+            return Err(format!(
+                "the report is in neither the csp-report form nor the Reporting API's: {}",
+                quoted()
+            ));
+        }
+    };
+    entries
+        .iter()
+        .map(|entry| {
+            let kind = text(entry, "type").unwrap_or_default();
+            let body = entry
+                .get("body")
+                .filter(|_| kind == "csp-violation")
+                .ok_or_else(|| {
+                    format!(
+                        "a Reporting API entry is not a csp-violation with a body: {}",
+                        quoted()
+                    )
+                })?;
+            Ok(Violation {
+                form: "reporting-api",
+                blocked: text(body, "blockedURL")
+                    .ok_or_else(|| format!("a csp-violation has no `blockedURL`: {}", quoted()))?,
+                directive: text(body, "effectiveDirective").ok_or_else(|| {
+                    format!("a csp-violation has no `effectiveDirective`: {}", quoted())
+                })?,
+            })
+        })
+        .collect()
 }
 
 impl Server {
@@ -501,6 +651,14 @@ impl Server {
 
     /// The violation reports received, as their bodies.
     pub fn reports(&self) -> Vec<String> {
+        self.received()
+            .into_iter()
+            .map(|report| report.body)
+            .collect()
+    }
+
+    /// The violation reports received, with their content types.
+    pub fn received(&self) -> Vec<Report> {
         self.log
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -518,11 +676,13 @@ impl Drop for Server {
     }
 }
 
-/// A request: its method, its path as sent, and its body.
+/// A request: its method, its path as sent, its content type (empty when it has none), and its
+/// body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub method: String,
     pub path: String,
+    pub content_type: String,
     pub body: Vec<u8>,
 }
 
@@ -663,6 +823,9 @@ pub fn read_request(reader: &mut impl BufRead) -> Result<Request, String> {
     Ok(Request {
         method: method.to_owned(),
         path: path.to_owned(),
+        content_type: field(&fields, "content-type")
+            .unwrap_or_default()
+            .to_owned(),
         body,
     })
 }
@@ -756,8 +919,10 @@ fn answer(stream: TcpStream, content: &Content, log: &Mutex<Log>) {
         Route::Report => {
             let mut log = log.lock().unwrap_or_else(PoisonError::into_inner);
             if log.reports.len() < MAX_RECORDED {
-                log.reports
-                    .push(String::from_utf8_lossy(&request.body).into_owned());
+                log.reports.push(Report {
+                    content_type: request.content_type.clone(),
+                    body: String::from_utf8_lossy(&request.body).into_owned(),
+                });
             }
             (204, Vec::new())
         }
@@ -836,6 +1001,7 @@ pub enum Kind {
     Chrome,
     Edge,
     Firefox,
+    Safari,
 }
 
 impl Kind {
@@ -845,7 +1011,10 @@ impl Kind {
             "chrome" => Ok(Self::Chrome),
             "edge" => Ok(Self::Edge),
             "firefox" => Ok(Self::Firefox),
-            _ => Err(format!("unknown browser {name:?}: chrome, edge or firefox")),
+            "safari" => Ok(Self::Safari),
+            _ => Err(format!(
+                "unknown browser {name:?}: chrome, edge, firefox or safari"
+            )),
         }
     }
 
@@ -859,14 +1028,25 @@ impl Kind {
             Self::Firefox
         } else if name.starts_with("msedgedriver") {
             Self::Edge
+        } else if name.starts_with("safaridriver") {
+            Self::Safari
         } else {
             Self::Chrome
         }
     }
 
+    /// Whether the browser admits only one WebDriver session at a time, so that its tests must
+    /// run one after another. Safari is reported to refuse a second session while one is open;
+    /// the first run in continuous integration is to confirm it.
+    pub const fn one_session_at_a_time(self) -> bool {
+        matches!(self, Self::Safari)
+    }
+
     /// The driver's arguments: its port on loopback. A Chromium driver also passes the
     /// browser's own log to its output (`--enable-chrome-logs`), so that a browser that does not
-    /// start says why in the failure message.
+    /// start says why in the failure message. `safaridriver` is given only `--port` (its help gives
+    /// `-p, --port`), and is reached on 127.0.0.1 like the others: should it listen elsewhere,
+    /// the failure says that the connection to 127.0.0.1 was refused.
     pub fn driver_arguments(self, port: u16) -> Vec<String> {
         match self {
             Self::Firefox => vec![
@@ -879,6 +1059,15 @@ impl Kind {
                 format!("--port={port}"),
                 String::from("--enable-chrome-logs"),
             ],
+            Self::Safari => vec![String::from("--port"), port.to_string()],
+        }
+    }
+
+    /// How long ending a session may take before the driver is stopped anyway.
+    const fn delete_timeout(self) -> Duration {
+        match self {
+            Self::Safari => SAFARI_DELETE_TIMEOUT,
+            Self::Chrome | Self::Edge | Self::Firefox => DELETE_TIMEOUT,
         }
     }
 
@@ -907,6 +1096,11 @@ impl Kind {
     /// With [`Graphics::Withheld`], the browser offers neither WebGL nor WebGPU: Chromium with
     /// `--disable-3d-apis`, `--disable-gpu` and the Blink feature `WebGPU` turned off, Firefox with
     /// `webgl.disabled` and `dom.webgpu.enabled` off.
+    ///
+    /// Safari: only `browserName`. It has no headless mode, so its window is shown whatever
+    /// [`Session::headed`] says (the runner has a display), and it takes no browser arguments or
+    /// preferences, so [`Graphics::Withheld`] cannot be given to it; [`Browser::start_with`]
+    /// refuses that rather than start a session that would offer graphics after all.
     ///
     /// Every browser gets page-load and script timeouts shorter than the client's own wait, so
     /// that the driver reports a slow page itself.
@@ -950,6 +1144,7 @@ impl Kind {
                     "prefs": firefox_preferences,
                 },
             }),
+            Self::Safari => json!({ "browserName": "safari" }),
         };
         if let Some(map) = capabilities.as_object_mut() {
             map.insert(String::from("pageLoadStrategy"), json!("normal"));
@@ -1034,9 +1229,14 @@ fn keep(source: Option<impl Read + Send + 'static>, tail: &Arc<Mutex<Tail>>) {
 pub struct Browser {
     driver: Child,
     program: PathBuf,
+    /// The driver's arguments, as it was started with them.
+    arguments: Vec<String>,
     kind: Kind,
     port: u16,
     session: String,
+    /// The capabilities the driver answered the new session with: the browser's name, its
+    /// version and its platform among them.
+    capabilities: Value,
     output: Arc<Mutex<Tail>>,
     deadline: Instant,
     /// How many times the driver was started.
@@ -1052,6 +1252,15 @@ impl Browser {
 
     /// [`Browser::start`], with the browser's graphics as `graphics` says.
     pub fn start_with(environment: &Environment, graphics: Graphics) -> Result<Self, String> {
+        if graphics == Graphics::Withheld
+            && let Some(reason) = cannot(environment.kind, Need::WithheldGraphics)
+        {
+            return Err(format!(
+                "step `start a session`: not applicable, so not passed: the test needs graphics \
+                 withheld, and {reason}; `cargo xtask wasm smoke` leaves the test out of this \
+                 browser's run"
+            ));
+        }
         let options = Session {
             headed: environment.headed,
             graphics,
@@ -1086,25 +1295,33 @@ impl Browser {
             SESSION_TIMEOUT,
         );
         let session = created.and_then(|created| {
-            created
+            let session = created
                 .get("sessionId")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .ok_or_else(|| format!("the driver returned no session: {created}"))
+                .ok_or_else(|| format!("the driver returned no session: {created}"))?;
+            let capabilities = created.get("capabilities").cloned().unwrap_or(Value::Null);
+            Ok((session, capabilities))
         });
         match session {
-            Ok(session) => {
+            Ok((session, capabilities)) => {
                 browser.session = session;
+                browser.capabilities = capabilities;
                 Ok(browser)
             }
-            Err(problem) => Err(browser.failure(
-                &format!(
-                    "start a {} {:?} session",
-                    if options.headed { "headed" } else { "headless" },
-                    browser.kind
-                ),
-                &problem,
-            )),
+            Err(problem) => {
+                let step = session_step(browser.kind, options.headed);
+                let problem = if browser.kind.one_session_at_a_time() {
+                    format!(
+                        "{problem} (Safari admits one WebDriver session at a time: if it refused \
+                         this one as already in use, a session of an earlier test is still open, \
+                         such as one whose test was ended by its time limit)"
+                    )
+                } else {
+                    problem
+                };
+                Err(browser.failure(&step, &problem))
+            }
         }
     }
 
@@ -1117,8 +1334,9 @@ impl Browser {
             .and_then(|listener| listener.local_addr())
             .map(|address| address.port())
             .map_err(|error| format!("cannot find a free port: {error}"))?;
+        let arguments = environment.kind.driver_arguments(port);
         let mut driver = Command::new(&environment.driver)
-            .args(environment.kind.driver_arguments(port))
+            .args(&arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1135,9 +1353,11 @@ impl Browser {
         Ok(Self {
             driver,
             program: environment.driver.clone(),
+            arguments,
             kind: environment.kind,
             port,
             session: String::new(),
+            capabilities: Value::Null,
             output,
             deadline,
             attempts,
@@ -1190,8 +1410,9 @@ impl Browser {
             step,
             problem,
             &format!(
-                "{} on port {}, {state}, started {} times",
+                "{} {} on port {}, {state}, started {} times",
                 self.program.display(),
+                self.arguments.join(" "),
                 self.port,
                 self.attempts
             ),
@@ -1202,6 +1423,34 @@ impl Browser {
     /// The driver's state and last output, for a test's failure message.
     pub fn driver_report(&mut self) -> String {
         self.failure("(report)", "none")
+    }
+
+    /// What the session shows of the browser, in one line, for the run's public record: its
+    /// name, version and platform from the session's capabilities, whether a WebGL 2 context was
+    /// made, and what [`GRAPHICS_PROBE`] found, the user agent last.
+    pub fn observed(&self) -> String {
+        let probe = self.execute(GRAPHICS_PROBE);
+        let webgl2 = match &probe {
+            Ok(found)
+                if found
+                    .get("webgl2")
+                    .and_then(|webgl2| webgl2.get("context"))
+                    .and_then(Value::as_bool)
+                    == Some(true) =>
+            {
+                "made"
+            }
+            Ok(_) => "not made",
+            Err(_) => "unknown",
+        };
+        let graphics = probe.map_or_else(
+            |problem| format!("graphics not probed: {problem}"),
+            |found| graphics_line(&found),
+        );
+        format!(
+            "{}; WebGL 2 context {webgl2}; {graphics}",
+            capabilities_line(&self.capabilities)
+        )
     }
 
     /// Opens `url` in the session.
@@ -1313,6 +1562,7 @@ impl Browser {
                 })
                 .unwrap_or_else(|problem| format!("(not available: {problem})")),
             Kind::Firefox => String::from("(not available in Firefox)"),
+            Kind::Safari => String::from("(not available in Safari)"),
         };
         format!(
             "graphics: {graphics}\n  the page: {page}\n  its console:\n{}\n  {}",
@@ -1404,6 +1654,36 @@ pub fn graphics_line(found: &Value) -> String {
             "not offered"
         },
         found["userAgent"].as_str().unwrap_or("unknown browser")
+    )
+}
+
+/// The name of the step that starts a session of `kind`. Safari has no headless mode: its window
+/// is shown whatever the environment says.
+pub fn session_step(kind: Kind, headed: bool) -> String {
+    match kind {
+        Kind::Safari => String::from("start a Safari session (always with a window)"),
+        Kind::Chrome | Kind::Edge | Kind::Firefox => format!(
+            "start a {} {kind:?} session",
+            if headed { "headed" } else { "headless" }
+        ),
+    }
+}
+
+/// The browser a session runs, from the capabilities the driver answered it with: its name,
+/// version and platform, each as given or `?`.
+pub fn capabilities_line(capabilities: &Value) -> String {
+    let named = |key: &str| {
+        capabilities
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("?")
+            .to_owned()
+    };
+    format!(
+        "{} {} on {}",
+        named("browserName"),
+        named("browserVersion"),
+        named("platformName")
     )
 }
 
@@ -1508,12 +1788,16 @@ impl Drop for Browser {
     fn drop(&mut self) {
         if !self.session.is_empty() {
             let path = format!("/session/{}", self.session);
-            // Past the budget, ending the session still gets its few seconds.
+            // Past the budget, ending the session still gets its few seconds. For a browser that
+            // admits one session at a time this must finish before the next test starts one, and
+            // it does: run one at a time, nextest starts the next test only when this test's
+            // process has ended.
+            let timeout = self.kind.delete_timeout();
             let deadline = self.deadline;
-            if let Some(extended) = Instant::now().checked_add(DELETE_TIMEOUT) {
+            if let Some(extended) = Instant::now().checked_add(timeout) {
                 self.deadline = deadline.max(extended);
             }
-            let _ = self.call("DELETE", &path, None, DELETE_TIMEOUT);
+            let _ = self.call("DELETE", &path, None, timeout);
         }
         let _ = self.driver.kill();
         let _ = self.driver.wait();
@@ -1523,10 +1807,10 @@ impl Drop for Browser {
 #[cfg(test)]
 mod tests {
     use super::{
-        Feature, Graphics, Kind, MAX_ANSWER, MAX_REQUEST, OUTPUT_TAIL, Route, Session, Tail,
-        failure_message, graphics_line, lacks, last_lines, major_version, read_answer,
-        read_request, request, response_headers, route, tampered, tampered_script, value_of,
-        without_preload,
+        Feature, Graphics, Kind, MAX_ANSWER, MAX_REQUEST, Need, OUTPUT_TAIL, Route, Session, Tail,
+        Violation, cannot, capabilities_line, failure_message, graphics_line, lacks, last_lines,
+        major_version, read_answer, read_request, request, response_headers, route, session_step,
+        tampered, tampered_script, value_of, violation, without_preload,
     };
     use crate::covers;
     use crate::hosting::{Files, Origin, rules};
@@ -1722,10 +2006,137 @@ mod tests {
         );
         assert_eq!(Kind::Chrome.driver_arguments(9515)[0], "--port=9515");
         assert_eq!(Kind::named("edge").unwrap(), Kind::Edge);
-        assert!(Kind::named("safari").is_err());
+        assert_eq!(Kind::named("safari").unwrap(), Kind::Safari);
+        assert!(Kind::named("opera").is_err());
         assert_eq!(Kind::of(Path::new("/usr/bin/geckodriver")), Kind::Firefox);
         assert_eq!(Kind::of(Path::new("C:/x/msedgedriver.exe")), Kind::Edge);
         assert_eq!(Kind::of(Path::new("chromedriver")), Kind::Chrome);
+    }
+
+    #[test]
+    fn drives_safari_through_safaridriver_with_its_port_and_nothing_it_cannot_take() {
+        covers!("QA-053");
+        assert_eq!(Kind::Safari.driver_arguments(4445), ["--port", "4445"]);
+        assert_eq!(Kind::of(Path::new("/usr/bin/safaridriver")), Kind::Safari);
+        // Safari takes no arguments or preferences: the same capabilities whatever the session
+        // asks, the timeouts aside.
+        for session in [
+            Session::default(),
+            Session {
+                headed: true,
+                graphics: Graphics::Available,
+            },
+            Session {
+                headed: false,
+                graphics: Graphics::Withheld,
+            },
+        ] {
+            assert_eq!(
+                Kind::Safari.capabilities(session),
+                serde_json::json!({
+                    "browserName": "safari",
+                    "pageLoadStrategy": "normal",
+                    "timeouts": { "pageLoad": 30_000, "script": 20_000, "implicit": 0 },
+                })
+            );
+        }
+        assert_eq!(
+            session_step(Kind::Safari, false),
+            "start a Safari session (always with a window)"
+        );
+        assert_eq!(
+            session_step(Kind::Firefox, true),
+            "start a headed Firefox session"
+        );
+    }
+
+    #[test]
+    fn only_safari_runs_one_session_at_a_time_and_cannot_withhold_graphics() {
+        covers!("QA-053");
+        for kind in [Kind::Chrome, Kind::Edge, Kind::Firefox] {
+            assert!(!kind.one_session_at_a_time(), "{kind:?}");
+            assert_eq!(cannot(kind, Need::WithheldGraphics), None, "{kind:?}");
+        }
+        assert!(Kind::Safari.one_session_at_a_time());
+        let reason = cannot(Kind::Safari, Need::WithheldGraphics).unwrap();
+        assert!(reason.contains("no browser arguments"), "{reason}");
+        // A longer wait to end a Safari session, so that the next test's is not refused.
+        assert!(Kind::Safari.delete_timeout() > Kind::Chrome.delete_timeout());
+    }
+
+    #[test]
+    fn names_the_browser_of_a_session_from_its_capabilities() {
+        covers!("QA-053");
+        let capabilities = serde_json::json!({
+            "browserName": "Safari",
+            "browserVersion": "27.2",
+            "platformName": "mac",
+            "acceptInsecureCerts": false,
+        });
+        assert_eq!(capabilities_line(&capabilities), "Safari 27.2 on mac");
+        assert_eq!(capabilities_line(&serde_json::Value::Null), "? ? on ?");
+    }
+
+    #[test]
+    fn reads_the_content_type_of_a_report() {
+        covers!("QA-053");
+        let request = b"POST /csp-report HTTP/1.1\r\nContent-Type: application/csp-report\r\nContent-Length: 2\r\n\r\n{}";
+        let read = read_request(&mut open(request)).unwrap();
+        assert_eq!(read.content_type, "application/csp-report");
+        let bare = b"GET / HTTP/1.1\r\n\r\n";
+        assert_eq!(read_request(&mut open(bare)).unwrap().content_type, "");
+    }
+
+    #[test]
+    fn reads_a_violation_report_in_either_form_and_names_the_form() {
+        covers!("SEC-070", "QA-053");
+        // The csp-report form as Chromium and Firefox send it to a `report-uri`.
+        let chromium = r#"{"csp-report":{"document-uri":"http://127.0.0.1:5/","referrer":"","violated-directive":"script-src-elem","effective-directive":"script-src-elem","original-policy":"default-src 'none'; report-uri /csp-report","disposition":"enforce","blocked-uri":"http://127.0.0.1:5/__/other.js","status-code":200,"script-sample":""}}"#;
+        assert_eq!(
+            violation(chromium).unwrap(),
+            [Violation {
+                form: "csp-report",
+                blocked: String::from("http://127.0.0.1:5/__/other.js"),
+                directive: String::from("script-src-elem"),
+            }]
+        );
+        // The same form with only the directive as the policy wrote it, as a browser that sends
+        // no `effective-directive` would: the directive's name still leads.
+        let older = r#"{"csp-report":{"document-uri":"http://127.0.0.1:5/","violated-directive":"script-src http://127.0.0.1:5/app-1.js 'sha256-L'","original-policy":"x","blocked-uri":"http://127.0.0.1:5/__/other.js","status-code":0}}"#;
+        let found = violation(older).unwrap();
+        assert_eq!(found[0].form, "csp-report");
+        assert!(found[0].directive.starts_with("script-src"));
+        // The Reporting API's form: a list of entries, fields in camel case.
+        let reporting = r#"[{"age":0,"type":"csp-violation","url":"http://127.0.0.1:5/","user_agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15","body":{"documentURL":"http://127.0.0.1:5/","blockedURL":"http://127.0.0.1:5/__/other.js","effectiveDirective":"script-src-elem","originalPolicy":"x","disposition":"enforce","statusCode":200}}]"#;
+        assert_eq!(
+            violation(reporting).unwrap(),
+            [Violation {
+                form: "reporting-api",
+                blocked: String::from("http://127.0.0.1:5/__/other.js"),
+                directive: String::from("script-src-elem"),
+            }]
+        );
+        // Anything else is named as such, with the body quoted.
+        for (body, said) in [
+            ("not json", "is not JSON"),
+            (r#"{"other":1}"#, "neither the csp-report form"),
+            (
+                r#"{"csp-report":{"violated-directive":"x"}}"#,
+                "no `blocked-uri`",
+            ),
+            (
+                r#"[{"type":"deprecation","body":{}}]"#,
+                "not a csp-violation",
+            ),
+            (
+                r#"[{"type":"csp-violation","body":{"blockedURL":"x"}}]"#,
+                "no `effectiveDirective`",
+            ),
+        ] {
+            let problem = violation(body).unwrap_err();
+            assert!(problem.contains(said), "{problem}");
+            assert!(problem.contains(body), "{problem}");
+        }
     }
 
     #[test]
@@ -1903,6 +2314,32 @@ mod tests {
         let old_chrome = chrome.replace("Chrome/150", "Chrome/120");
         assert!(lacks(Kind::Chrome, Feature::ImportMapIntegrity, &old_chrome).is_some());
         assert!(lacks(Kind::Edge, Feature::TrustedTypes, "no version").is_some());
+        // Safari's version follows `Version/`; its `Safari/` is the WebKit build.
+        let safari = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 \
+                      (KHTML, like Gecko) Version/27.2 Safari/605.1.15";
+        assert_eq!(major_version(Kind::Safari, safari), Some(27));
+        assert_eq!(major_version(Kind::Safari, chrome), None);
+        for feature in [Feature::TrustedTypes, Feature::ImportMapIntegrity] {
+            assert_eq!(lacks(Kind::Safari, feature, safari), None, "{feature:?}");
+        }
+        // Safari 18, a supported previous version, has the import map's check but not Trusted
+        // Types (KC-232); 17 has neither.
+        let safari_18 = safari.replace("Version/27.2", "Version/18.6");
+        assert!(lacks(Kind::Safari, Feature::TrustedTypes, &safari_18).is_some());
+        assert_eq!(
+            lacks(Kind::Safari, Feature::ImportMapIntegrity, &safari_18),
+            None
+        );
+        let safari_17 = safari.replace("Version/27.2", "Version/17.6");
+        assert!(lacks(Kind::Safari, Feature::ImportMapIntegrity, &safari_17).is_some());
+        // A user agent without `Version/` says so, rather than passing for a version.
+        let unread = lacks(
+            Kind::Safari,
+            Feature::TrustedTypes,
+            "Mozilla/5.0 AppleWebKit/605.1.15",
+        )
+        .unwrap();
+        assert!(unread.contains("cannot be read"), "{unread}");
     }
 
     #[test]

@@ -123,12 +123,15 @@ Commands:
   wasm verify   Verify and measure the build in apps/firecraft-web/dist without rebuilding it
   wasm paths    Build the browser app and the desktop app for release, and fail if either holds
                 a path of this machine (SEC-089)
-  wasm smoke [--browser chrome|edge|firefox] [<nextest arguments>]
+  wasm smoke [--browser chrome|edge|firefox|safari] [<nextest arguments>]
                 Run the web smoke tests against apps/firecraft-web/dist (QA-053): `cargo nextest
                 run --locked --package firecraft-testkit --features web --profile web
                 --run-ignored only`, in the browser named, or in the first whose WebDriver is
                 installed (CHROMEWEBDRIVER, EDGEWEBDRIVER, GECKOWEBDRIVER or PATH); none is
-                downloaded, and without one the tests do not run (exit code 3)
+                downloaded, and without one the tests do not run (exit code 3). Safari runs only
+                when named (safaridriver on PATH or at /usr/bin/safaridriver), one test at a
+                time, without the tests it cannot carry out, which a notice names. What the
+                tests saw of the browser is printed, and in a workflow repeated as a notice
   workflows [--print-digests]
                 Check the workflow files, the composite actions and the nextest configuration
                 (SEC-083, SEC-081, QA-070, QA-090): pinned actions, least permissions, the

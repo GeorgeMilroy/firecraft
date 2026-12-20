@@ -8,14 +8,36 @@
 //! A test that cannot open the app fails with the step that failed (read the environment, serve
 //! the build, start the WebDriver, start a session, open the page, wait for the app), the
 //! driver's state and last output, and what the page and the browser said.
+//!
+//! A test that a browser cannot carry out (see `cannot` in `src/web.rs`) refuses to pass there;
+//! `cargo xtask wasm smoke` leaves it out of that browser's run by name and says so in a notice.
 
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
-    Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, REFUSED, SETTLE, START_TIMEOUT, STARTED,
-    STATUS_ID, Server, Setup, UNAVAILABLE_ID, environment, integrity, lacks, only_file, sha256_hex,
-    texts,
+    Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, Need, REFUSED, SETTLE, START_TIMEOUT,
+    STARTED, STATUS_ID, Server, Setup, UNAVAILABLE_ID, cannot, environment, integrity, lacks,
+    observe, only_file, sha256_hex, texts, violation,
 };
 use serde_json::Value;
+
+/// Records `line` for the run's public notice, as `test: line`. A test fails when its record
+/// cannot be written: the record is what a passing run leaves for others to read.
+fn record(test: &str, line: &str) -> Result<(), String> {
+    observe(&format!("{test}: {line}"))
+        .map_err(|problem| format!("the observation of {test} was not recorded: {problem}"))
+}
+
+/// The paths a browser asks for by itself, guessing that a site has an icon there, which the
+/// server answers 404 and a test does not hold against the page: `/favicon.ico` in every browser,
+/// and in Safari the two touch icons that Apple's guide to web content says Safari looks for at
+/// the root of a site whose page links none (the page links a tab icon, not a touch icon). Each
+/// one seen is recorded, so that what Safari asks for is on the record rather than passed over.
+fn guessed_by_the_browser(kind: Kind, path: &str) -> bool {
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    path == "/favicon.ico"
+        || (kind == Kind::Safari
+            && ["/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"].contains(&path))
+}
 
 /// The build served, a browser on its page, and the marks the page ended with.
 struct Session {
@@ -165,6 +187,10 @@ fn resources(browser: &Browser) -> Result<Vec<String>, String> {
 fn the_app_starts_in_the_browser() {
     covers!(W: "PRD-002");
     let mut session = open().unwrap_or_else(|problem| panic!("{problem}"));
+    // What the browser is and what it offers for drawing, recorded before the verdict, so that
+    // a run that fails here leaves the record too.
+    record("the_app_starts_in_the_browser", &session.browser.observed())
+        .unwrap_or_else(|problem| panic!("{problem}"));
     session
         .check_started()
         .unwrap_or_else(|problem| panic!("{problem}"));
@@ -339,21 +365,38 @@ fn the_app_starts_under_a_policy_that_admits_its_script_by_exact_url() {
     );
     // Refused for the right reason: the policy, which reported it under `script-src`, and not a
     // failed request.
-    let reports = wait_for_report(&session.server, "/__/other.js", SETTLE.saturating_mul(5));
-    let blocked_by_script_src = reports.iter().any(|report| {
-        let report: Value = serde_json::from_str(report).unwrap_or_default();
-        let body = &report["csp-report"];
-        let blocked = body["blocked-uri"].as_str().unwrap_or_default();
-        let directive = body["effective-directive"]
-            .as_str()
-            .or_else(|| body["violated-directive"].as_str())
-            .unwrap_or_default();
-        blocked.ends_with("/__/other.js") && directive.starts_with("script-src")
+    wait_for_report(&session.server, "/__/other.js", SETTLE.saturating_mul(5));
+    let received = session.server.received();
+    // Each report read in the form it came in; one that is in no known form is named with its
+    // body, so that the failure shows the form the browser sends.
+    let read: Vec<String> = received
+        .iter()
+        .map(|report| match violation(&report.body) {
+            Ok(found) => format!("{} ({}): {found:?}", report.content_type, found.len()),
+            Err(problem) => format!("{} (unread): {problem}", report.content_type),
+        })
+        .collect();
+    let refused = received.iter().find_map(|report| {
+        violation(&report.body).ok()?.into_iter().find_map(|found| {
+            (found.blocked.ends_with("/__/other.js") && found.directive.starts_with("script-src"))
+                .then(|| (report.content_type.clone(), found))
+        })
     });
-    assert!(
-        blocked_by_script_src,
-        "no violation report names the refused script under `script-src`: {reports:?}"
-    );
+    let Some((content_type, found)) = refused else {
+        panic!(
+            "no violation report names the refused script under `script-src`; the reports, as \
+             read: {read:#?}"
+        );
+    };
+    record(
+        "the_app_starts_under_a_policy_that_admits_its_script_by_exact_url",
+        &format!(
+            "{:?} refused another script on the app's origin and reported it to `report-uri` as \
+             {content_type:?} in the {} form, directive {:?}",
+            session.kind, found.form, found.directive
+        ),
+    )
+    .unwrap_or_else(|problem| panic!("{problem}"));
     assert_eq!(
         served_ok(&session.server, "/__/other.js"),
         0,
@@ -559,15 +602,29 @@ fn every_request_goes_to_the_pages_own_origin() {
     }
     // Nothing reached this origin that the page did not need, and nothing was refused. Violation
     // reports are kept apart (see `the_page_runs_with_no_policy_violation`).
+    let mut guessed = Vec::new();
     for served in session.server.served() {
+        if served.status != 200 && guessed_by_the_browser(session.kind, &served.path) {
+            guessed.push(format!("{} {}", served.path, served.status));
+            continue;
+        }
         assert!(
-            served.status == 200 || served.path == "/favicon.ico",
+            served.status == 200,
             "the page asked for {} {}, which the server answered with {}",
             served.method,
             served.path,
             served.status
         );
     }
+    record(
+        "every_request_goes_to_the_pages_own_origin",
+        &format!(
+            "{:?} loaded {} resources, all from the page's origin; it guessed {guessed:?} by itself",
+            session.kind,
+            loaded.len()
+        ),
+    )
+    .unwrap_or_else(|problem| panic!("{problem}"));
 }
 
 #[test]
@@ -942,6 +999,15 @@ fn without_a_graphics_interface_the_page_says_why_once() {
     // specification names them as what a supported browser has). The page must say why, once,
     // and not that it could not load: headless Firefox once showed both messages together.
     covers!(W: "PRD-002");
+    // A browser that cannot withhold graphics (Safari) would start the app and prove nothing:
+    // the test refuses to pass there, and `cargo xtask wasm smoke` leaves it out of that
+    // browser's run with a notice that names it.
+    let kind = environment()
+        .unwrap_or_else(|problem| panic!("step `read the environment`: {problem}"))
+        .kind;
+    if let Some(reason) = cannot(kind, Need::WithheldGraphics) {
+        panic!("not applicable, so not passed: {reason}");
+    }
     let mut session = open_in(&Setup::default(), Graphics::Withheld)
         .unwrap_or_else(|problem| panic!("{problem}"));
     if !session.marks.iter().any(|mark| mark == FAILED) || session.started() {

@@ -158,9 +158,10 @@ fn the_policy_in_the_page_is_enforced() {
     session
         .check_started()
         .unwrap_or_else(|problem| panic!("{problem}"));
-    // The server sends the policy only as report-only: an image (refused by `default-src 'none'`)
-    // is blocked only if the page's own policy is in force.
-    let seen = session
+    // The server sends the policy only as report-only, so something is blocked only if the
+    // page's own policy is in force. The probe is an image from a `data:` URL: the policy admits
+    // images from the page's own origin, for the tab icon, and from nowhere else.
+    let answer = session
         .browser
         .execute_async(
             "const done = arguments[arguments.length - 1];\
@@ -168,28 +169,27 @@ fn the_policy_in_the_page_is_enforced() {
              document.addEventListener('securitypolicyviolation', \
                event => seen.push([event.disposition, event.effectiveDirective]));\
              const image = new Image();\
-             const finish = () => setTimeout(() => done(seen), 500);\
-             image.onload = finish; image.onerror = finish;\
-             setTimeout(() => done(seen), 5000);\
-             image.src = '/index.html?policy-probe';",
+             const finish = outcome => setTimeout(() => done({seen, outcome}), 500);\
+             image.onload = () => finish('loaded'); image.onerror = () => finish('refused');\
+             setTimeout(() => done({seen, outcome: 'no answer'}), 5000);\
+             image.src = 'data:image/gif;base64,\
+             R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';",
         )
         .unwrap_or_else(|problem| panic!("the probe did not run: {problem}"));
-    let enforced = seen.as_array().is_some_and(|events| {
+    let enforced = answer["seen"].as_array().is_some_and(|events| {
         events
             .iter()
             .any(|event| event[0] == "enforce" && event[1] == "img-src")
     });
     assert!(
         enforced,
-        "no violation of the page's own policy was enforced for an image: {seen}"
+        "no violation of the page's own policy was enforced for an image: {answer}"
     );
-    assert!(
-        !session
-            .server
-            .served()
-            .iter()
-            .any(|served| served.path.contains("policy-probe")),
-        "the refused image was requested from the server"
+    // A browser may refuse the image with or without an error event on it: what must not
+    // happen is that it loads.
+    assert_ne!(
+        answer["outcome"], "loaded",
+        "the image from a data: URL was loaded: {answer}"
     );
 }
 

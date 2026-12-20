@@ -475,10 +475,21 @@ proptest! {
 
         // The entries on disk, oldest generation first: an unbroken run of the entries written,
         // ending with the last one.
-        let numbers: BTreeMap<&[u8], usize> = written
+        let mut numbers: BTreeMap<&[u8], usize> = written
             .iter()
             .map(|(index, line)| (line.as_bytes(), *index))
             .collect();
+        // A file that cannot be read is taken to end its last line (see `crate::log`): when it
+        // did not, the first entry written to it continues that line, and is on disk as the
+        // line's end. Nothing else may be joined to an entry.
+        let incomplete = initial.rsplit(|byte| *byte == b'\n').next().unwrap_or_default();
+        let continued: Option<(Vec<u8>, usize)> = written
+            .first()
+            .filter(|_| !readable && !incomplete.is_empty())
+            .map(|(index, line)| ([incomplete, line.as_bytes()].concat(), *index));
+        if let Some((line, index)) = &continued {
+            numbers.insert(line, *index);
+        }
         let mut on_disk: Vec<usize> = Vec::new();
         let order = std::iter::once(String::from(DOOMED_FILE))
             .chain((0..=SLOTS).rev().map(file_name));

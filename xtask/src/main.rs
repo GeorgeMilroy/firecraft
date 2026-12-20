@@ -171,7 +171,9 @@ Commands:
                                  variables PACKAGE_<JOB>_SHA256; check SHA256SUMS; scan every
                                  artifact for paths of this machine (SEC-089)
                   verify mac-app start the app from the disk image and drive its window, menu
-                                 bar and shortcuts through System Events (UX-007; macOS)
+                                 bar and shortcuts through System Events (UX-007; macOS);
+                                 outside a CI runner only with --on-this-machine, as its
+                                 keys go to whatever program is frontmost
                 Programs are built for release with build paths remapped, as `build paths` does
   release-notes <X.Y.Z|vX.Y.Z|unreleased>
                 Print the release notes: the changelog section of that version, what the

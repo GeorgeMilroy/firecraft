@@ -7,9 +7,16 @@
 //! 2. the menu bar of the Apple menu and the application menu, titled `FireCraft`, whose items
 //!    include About, Hide, Hide Others, Show All and Quit, with the product's name where they
 //!    carry one, and Command-H and Command-Q as the keys of Hide and Quit;
-//! 3. Command-M minimizes the window, which is then restored and raised, as a click on it in the
-//!    Dock does;
-//! 4. Command-W ends the app with exit status 0;
+//! 3. Command-M minimizes the window, which is then restored as a user does, by opening the
+//!    app's bundle again with `open`, and raised. When `open` cannot be shown to reach the
+//!    running app alone (the processes of the bundle, read by unix id before and after, show a
+//!    second instance), that instance is ended by the id read for it, and the window is restored
+//!    through `AXMinimized` instead; the record says which way was taken;
+//! 4. Command-W ends the app with exit status 0. Before the key, the window's `AXFocused` and the
+//!    title of the app's `AXFocusedWindow` are recorded. When the key does not end the app, the
+//!    step fails, and for the diagnosis only, the window is given the focus through
+//!    `AXFocused`, then clicked on its title bar, each followed by Command-W and a 10 s wait;
+//!    the record says which of them ended the app;
 //! 5. started again, Command-H hides the app, which is then shown again with its window; the
 //!    menu's About item opens the system's About panel, which shows the trademark notice of the
 //!    README (PRD-041); and Command-Q ends the app with exit status 0.
@@ -21,10 +28,14 @@
 //! from an app that cannot be hidden on that machine.
 //!
 //! The process is always named by its unix id, never by its name, so that no other program is
-//! read or pressed. Every wait is bounded. The app runs with a private home folder for what it
-//! writes (its log goes under `$HOME/Library/Logs`), and on every way out, failure, panic or
-//! timeout, it is ended through the handle of the process this command started, then the image
-//! is detached.
+//! read. A key, though, goes to whatever is frontmost when it is sent: the script presses it only
+//! while the app is frontmost and reads the frontmost process right after, which the record
+//! keeps with the step, but focus can still move in between. So the check runs by itself only on
+//! a continuous-integration runner (`GITHUB_ACTIONS=true`), and elsewhere only when started with
+//! `--on-this-machine`, on a machine left alone while it runs. Every wait is bounded. The app
+//! runs with a private home folder for what it writes (its log goes under `$HOME/Library/Logs`),
+//! and on every way out, failure, panic or timeout, it is ended through the handle of the process
+//! this command started, then the image is detached.
 //!
 //! A failure names the step, what `osascript` printed (both streams, the paths of this machine
 //! replaced) and what was expected, because in a workflow that message becomes the public
@@ -55,6 +66,14 @@ const SCRIPT_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(250);
 /// `osascript` itself, by its full path: the runner grants the Accessibility service to that file.
 const OSASCRIPT: &str = "/usr/bin/osascript";
+/// Opens the app's bundle as the Dock and the Finder do.
+const OPEN: &str = "/usr/bin/open";
+/// Ends a second instance of the app, by its unix id.
+const KILL: &str = "/bin/kill";
+/// How long after `open` a second instance is looked for.
+const REOPEN_SETTLE: Duration = Duration::from_secs(3);
+/// How long the app may take to end after each Command-W of the diagnosis.
+const DIAGNOSIS_WAIT: Duration = Duration::from_secs(10);
 
 /// The application menu's items that carry a name, in order, as the window toolkit builds them;
 /// `{}` stands for the product's name.
@@ -114,14 +133,54 @@ pub fn activate_script(pid: u32) -> String {
     )
 }
 
-/// Presses Command and `key`, only while the app is frontmost, so that the key never reaches
-/// another program; answers whether it was pressed.
+/// Presses Command and `key`, only while the app is frontmost; answers `false` when it was not,
+/// and otherwise the unix id of the process that is frontmost right after the key (`none` when
+/// no process is). The key goes to whatever is frontmost when it is sent, so a change of focus
+/// between the test and the key would send it to another program: reading the frontmost process
+/// in the same script, right after, at least records such a stray key.
 pub fn command_key_script(pid: u32, key: char) -> String {
     format!(
         "{}\tif frontmost of p is false then return false\n\tkeystroke \"{key}\" using command \
-         down\n\treturn true\nend tell",
+         down\n\ttry\n\t\treturn unix id of first process whose frontmost is true\n\ton error\n\t\t\
+         return \"none\"\n\tend try\nend tell",
         opening(pid)
     )
+}
+
+/// What [`command_key_script`] answered: `None` when the app was not frontmost, so that no key
+/// was pressed, or the unix id of the process that was frontmost right after the key, as printed
+/// (`none` when there was none).
+pub fn pressed(values: &[Value]) -> Option<String> {
+    match values {
+        [Value::Text(front)]
+            if front == "none"
+                || (!front.is_empty() && front.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            Some(front.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Where the check may run: on a continuous-integration runner, or where whoever starts it says
+/// that this machine may be used (`--on-this-machine`). It presses Command-M, Command-W, Command-H
+/// and Command-Q, which go to whatever program is frontmost at that moment; on a machine in use a
+/// change of focus would send them to another program, which could close or quit it.
+pub fn may_run_here(github_actions: Option<&str>, args: &[&str]) -> Result<(), String> {
+    match args {
+        [] if github_actions == Some("true") => Ok(()),
+        ["--on-this-machine"] => Ok(()),
+        [] => Err(format!(
+            "{STEP}: this check presses Command-M, Command-W, Command-H and Command-Q, which go to \
+             whatever program is frontmost at that moment, so on a machine in use a change of \
+             focus could close or quit another program. It runs by itself only on a \
+             continuous-integration runner (GITHUB_ACTIONS=true); to run it here, leave the \
+             machine alone while it runs and pass --on-this-machine"
+        )),
+        _ => Err(String::from(
+            "usage: cargo xtask package verify mac-app [--on-this-machine]",
+        )),
+    }
 }
 
 /// Whether the first window is minimized (`AXMinimized`).
@@ -196,6 +255,103 @@ pub fn item_enabled_script(pid: u32, position: usize) -> String {
          p\nend tell",
         opening(pid)
     )
+}
+
+/// The bundle identifier of the app, as packaging/macos/Info.plist gives it.
+pub const BUNDLE_ID: &str = "io.github.georgemilroy.firecraft";
+
+/// The unix ids of every process of the app's bundle, read to tell whether `open` started a
+/// second instance. Only ids are read, never a name.
+pub fn bundle_ids_script() -> String {
+    format!(
+        "tell application \"System Events\"\n\treturn unix id of every process whose bundle \
+         identifier is \"{BUNDLE_ID}\"\nend tell"
+    )
+}
+
+/// Whether the first window has the keyboard focus (`AXFocused`).
+pub fn focused_script(pid: u32) -> String {
+    format!(
+        "{}\treturn value of attribute \"AXFocused\" of window 1 of p\nend tell",
+        opening(pid)
+    )
+}
+
+/// The title of the window the app says has the keyboard focus (`AXFocusedWindow`), or `missing
+/// value` when it names none.
+pub fn focused_window_script(pid: u32) -> String {
+    format!(
+        "{}\ttry\n\t\treturn name of (value of attribute \"AXFocusedWindow\" of p)\n\ton \
+         error\n\t\treturn missing value\n\tend try\nend tell",
+        opening(pid)
+    )
+}
+
+/// Gives the first window the keyboard focus and answers whether it has it.
+pub fn focus_script(pid: u32) -> String {
+    format!(
+        "{}\tset value of attribute \"AXFocused\" of window 1 of p to true\n\treturn value of \
+         attribute \"AXFocused\" of window 1 of p\nend tell",
+        opening(pid)
+    )
+}
+
+/// The first window's position and size, in screen points: x, y, width, height.
+pub fn frame_script(pid: u32) -> String {
+    format!(
+        "{}\treturn (value of attribute \"AXPosition\" of window 1 of p) & (value of attribute \
+         \"AXSize\" of window 1 of p)\nend tell",
+        opening(pid)
+    )
+}
+
+/// A click at a point of the screen, as a mouse makes it.
+pub fn click_script(x: i64, y: i64) -> String {
+    format!("tell application \"System Events\"\n\tclick at {{{x}, {y}}}\n\treturn true\nend tell")
+}
+
+/// The unix ids [`bundle_ids_script`] answered, or `None` when the answer is not a list of ids.
+pub fn unix_ids(values: &[Value]) -> Option<Vec<u32>> {
+    values
+        .iter()
+        .map(|value| value.text().and_then(|text| text.parse::<u32>().ok()))
+        .collect()
+}
+
+/// The processes of the bundle that run after `open` and ran neither before it nor as the app
+/// this check started: the instance `open` started, if it started one.
+pub fn new_instances(before: &[u32], after: &[u32], pid: u32) -> Vec<u32> {
+    after
+        .iter()
+        .copied()
+        .filter(|id| *id != pid && !before.contains(id))
+        .collect()
+}
+
+/// The height of a window's title bar, in points, as macOS draws a standard window's.
+const TITLE_BAR: f64 = 28.0;
+
+/// The middle of the title bar of a window whose frame [`frame_script`] answered, or `None` when
+/// the answer is not four numbers or the window is too small to have one.
+pub fn title_bar_point(values: &[Value]) -> Option<(i64, i64)> {
+    let numbers: Vec<f64> = values
+        .iter()
+        .map(|value| value.text().and_then(|text| text.parse::<f64>().ok()))
+        .collect::<Option<_>>()?;
+    let [x, y, width, height] = numbers.as_slice() else {
+        return None;
+    };
+    if *width < 2.0 || *height <= TITLE_BAR {
+        return None;
+    }
+    let point = (x + width / 2.0, y + TITLE_BAR / 2.0);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "screen points, checked finite and far inside the range of i64"
+    )]
+    let rounded = |value: f64| value.round() as i64;
+    (point.0.is_finite() && point.1.is_finite() && point.0.abs() < 1e9 && point.1.abs() < 1e9)
+        .then(|| (rounded(point.0), rounded(point.1)))
 }
 
 /// Every text the app's windows show: their static texts and the text areas inside their scroll
@@ -540,6 +696,24 @@ fn osascript(script: &str) -> Result<Printed, String> {
     }
 }
 
+/// What is tried, in this order, after a Command-W that did not end the app.
+#[derive(Clone, Copy)]
+enum CloseTry {
+    /// `AXFocused` of the window set to true.
+    Focus,
+    /// A click in the middle of the window's title bar.
+    Click,
+}
+
+impl CloseTry {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Focus => "AXFocused of the window set to true",
+            Self::Click => "a click on the window's title bar",
+        }
+    }
+}
+
 /// The record of what was read, and the paths of this machine to keep out of it.
 struct Probe {
     seen: Vec<String>,
@@ -685,18 +859,23 @@ impl Probe {
             true,
             "`true`: the app frontmost",
         )?;
-        let printed = self.read(
-            &step,
-            &command_key_script(pid, key),
-            "`true`: the key pressed",
-        )?;
-        if parse(&printed.stdout) != [Value::Bool(true)] {
-            return Err(self.fail(
-                &step,
-                &printed.shown(),
-                "`true`: the app frontmost when the key was pressed",
-            ));
-        }
+        let expected = "the unix id of the frontmost process after the key: the app frontmost \
+                        when the key was pressed";
+        let printed = self.read(&step, &command_key_script(pid, key), expected)?;
+        let Some(front) = pressed(&parse(&printed.stdout)) else {
+            return Err(self.fail(&step, &printed.shown(), expected));
+        };
+        // Recorded with the step, so that a key that reached another program shows in the
+        // record. After Command-W, -H or -Q another process may rightly be in front.
+        let whose = if front == pid.to_string() {
+            "the app"
+        } else {
+            "not the app"
+        };
+        self.note(format!(
+            "{step}: right after the key, the frontmost process has unix id {front}, {whose} \
+             (the app has {pid})"
+        ));
         Ok(())
     }
 
@@ -735,6 +914,216 @@ impl Probe {
                 &format!("that the app still ran after {} s", EXIT_WAIT.as_secs()),
                 "that it ends with exit status 0",
             )),
+        }
+    }
+
+    /// The unix ids of the processes of the app's bundle, or `None` when they cannot be read.
+    fn bundle_ids(&self, step: &str) -> Option<Vec<u32>> {
+        let printed = self.ask(step, &bundle_ids_script()).ok()?;
+        if printed.ok {
+            unix_ids(&parse(&printed.stdout))
+        } else {
+            None
+        }
+    }
+
+    /// Restores the minimized window as a user does: by opening the app's bundle again, as a
+    /// click on its icon in the Dock or in the Finder does. When that cannot be shown to have
+    /// reached the running app alone, the window is restored through the Accessibility
+    /// interface instead, and the record says why.
+    fn restore(&mut self, app: &mut Running, bundle: &Path) -> Result<(), String> {
+        let pid = app.pid();
+        let reopened = self.reopen(app, bundle);
+        if !reopened {
+            self.read(
+                "restore the window",
+                &restore_script(pid),
+                "the window restored",
+            )?;
+        }
+        self.wait_bool(
+            app,
+            "restore the window",
+            &minimized_script(pid),
+            false,
+            "`false`: AXMinimized of the window",
+        )?;
+        let how = if reopened {
+            "by opening the bundle"
+        } else {
+            "through AXMinimized"
+        };
+        self.note(format!("restored {how}: AXMinimized false"));
+        Ok(())
+    }
+
+    /// Opens the bundle with `open` and answers whether the running app alone took it and
+    /// showed its window again. A second instance that `open` started is ended by the unix id
+    /// read for it, never by a name, so that the app under test is never touched.
+    fn reopen(&mut self, app: &mut Running, bundle: &Path) -> bool {
+        let pid = app.pid();
+        // Without the ids from before, a second instance could not be told from the app.
+        let Some(before) = self.bundle_ids("the app's processes before open") else {
+            self.note(String::from(
+                "restore: the app's processes could not be read before `open`; restored through \
+                 AXMinimized",
+            ));
+            return false;
+        };
+        let mut command = Command::new(OPEN);
+        process::remove_variables(&mut command);
+        let opened = command
+            .arg(bundle)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match opened {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                self.note(format!(
+                    "restore: `open` of the bundle ended with {status}; restored through \
+                     AXMinimized"
+                ));
+                return false;
+            }
+            Err(error) => {
+                self.note(format!(
+                    "restore: `open` could not start ({error}); restored through AXMinimized"
+                ));
+                return false;
+            }
+        }
+        // A second instance may take a moment to show up as a process.
+        let mut extra = Vec::new();
+        let start = Instant::now();
+        let mut read = false;
+        while start.elapsed() < REOPEN_SETTLE {
+            std::thread::sleep(POLL);
+            if let Some(after) = self.bundle_ids("the app's processes after open") {
+                read = true;
+                extra = new_instances(&before, &after, pid);
+                if !extra.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !extra.is_empty() {
+            for id in &extra {
+                self.end_instance(*id);
+            }
+            self.note(format!(
+                "restore: `open` started another instance (unix ids {extra:?}, the app has \
+                 {pid}), which was ended by its id; restored through AXMinimized"
+            ));
+            return false;
+        }
+        if !read {
+            self.note(String::from(
+                "restore: the app's processes could not be read after `open`; restored through \
+                 AXMinimized",
+            ));
+            return false;
+        }
+        self.note(format!(
+            "restore: after `open` of the bundle, one process of the app runs (unix id {pid})"
+        ));
+        // `open` reached the app; whether it showed the window is what the wait tells.
+        if let Err(problem) = self.wait_bool(
+            app,
+            "restore the window by opening the bundle",
+            &minimized_script(pid),
+            false,
+            "`false`: AXMinimized of the window",
+        ) {
+            let line = problem.lines().next().unwrap_or(&problem).to_owned();
+            self.note(format!(
+                "restore: `open` did not show the window again ({line}); restored through \
+                 AXMinimized"
+            ));
+            return false;
+        }
+        true
+    }
+
+    /// Ends a second instance of the app by the unix id read for it, and waits until it is gone
+    /// so that the disk image can be detached.
+    fn end_instance(&mut self, id: u32) {
+        for signal in ["-TERM", "-KILL"] {
+            let mut command = Command::new(KILL);
+            process::remove_variables(&mut command);
+            let _ = command
+                .arg(signal)
+                .arg(id.to_string())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+            let start = Instant::now();
+            while start.elapsed() < EXIT_WAIT {
+                if self
+                    .bundle_ids("the second instance")
+                    .is_some_and(|ids| !ids.contains(&id))
+                {
+                    self.note(format!("the second instance {id} ended after {signal}"));
+                    return;
+                }
+                std::thread::sleep(POLL);
+            }
+        }
+        self.note(format!("the second instance {id} still ran after -KILL"));
+    }
+
+    /// After a Command-W that did not end the app: tries what may give the window the keys,
+    /// each followed by Command-W, and records which one ended the app. The step has failed
+    /// already; these tries only say why.
+    fn diagnose_close(&mut self, app: &mut Running) {
+        let pid = app.pid();
+        for attempt in [CloseTry::Focus, CloseTry::Click] {
+            let name = attempt.name();
+            let done = match attempt {
+                CloseTry::Focus => self
+                    .ask(name, &focus_script(pid))
+                    .map(|printed| format!("it answered {}", printed.shown())),
+                CloseTry::Click => match self.ask(name, &frame_script(pid)) {
+                    Ok(frame) => match title_bar_point(&parse(&frame.stdout)) {
+                        Some((x, y)) => self.ask(name, &click_script(x, y)).map(|printed| {
+                            format!(
+                                "the frame was {}, the click at {x}, {y} answered {}",
+                                frame.shown(),
+                                printed.shown()
+                            )
+                        }),
+                        None => Err(format!("the frame {} names no title bar", frame.shown())),
+                    },
+                    Err(problem) => Err(problem),
+                },
+            };
+            match done {
+                Ok(what) => self.note(format!("diagnosis, {name}: {what}")),
+                Err(problem) => {
+                    let line = problem.lines().next().unwrap_or(&problem).to_owned();
+                    self.note(format!("diagnosis, {name}: could not be done ({line})"));
+                    continue;
+                }
+            }
+            if let Err(problem) = self.press(app, 'w') {
+                let line = problem.lines().next().unwrap_or(&problem).to_owned();
+                self.note(format!("diagnosis, {name}, then Command-W: {line}"));
+                return;
+            }
+            match app.wait_exit(DIAGNOSIS_WAIT) {
+                Some(status) => {
+                    self.note(format!(
+                        "diagnosis: after {name}, Command-W ended the app ({status})"
+                    ));
+                    return;
+                }
+                None => self.note(format!(
+                    "diagnosis: after {name}, the app still ran {} s after Command-W",
+                    DIAGNOSIS_WAIT.as_secs()
+                )),
+            }
         }
     }
 
@@ -784,19 +1173,12 @@ impl Probe {
             "`true`: AXMinimized of the window",
         )?;
         self.note(String::from("Command-M: AXMinimized true"));
-        self.read(
-            "restore the window",
-            &restore_script(pid),
-            "the window restored",
-        )?;
-        self.wait_bool(
-            &mut app,
-            "restore the window",
-            &minimized_script(pid),
-            false,
-            "`false`: AXMinimized of the window",
-        )?;
-        self.note(String::from("restored: AXMinimized false"));
+        // The bundle is three folders above the executable: FireCraft.app/Contents/MacOS.
+        let bundle = executable
+            .ancestors()
+            .nth(3)
+            .ok_or_else(|| format!("{STEP}: the executable is not inside an app bundle"))?;
+        self.restore(&mut app, bundle)?;
         // A window restored through the Accessibility interface was not shown to take the keys
         // again by itself, as one restored by a click in the Dock does (a key pressed right
         // after the restore reached nothing on the runner): raise it, as that click does, and
@@ -811,6 +1193,21 @@ impl Probe {
         ) {
             Ok(()) => self.note(String::from("raised: AXMain true")),
             Err(problem) => self.defer(&problem),
+        }
+
+        // Whether the window has the keyboard focus when the key is pressed: a window that is
+        // main but not key would let the key reach no window. Neither reading can fail the run.
+        if let Ok(focused) = self.ask("the window's focus", &focused_script(pid)) {
+            self.note(format!(
+                "before Command-W, AXFocused of the window: {}",
+                focused.shown()
+            ));
+        }
+        if let Ok(window) = self.ask("the focused window", &focused_window_script(pid)) {
+            self.note(format!(
+                "before Command-W, the title of the app's AXFocusedWindow: {}",
+                window.shown()
+            ));
         }
 
         self.press(&mut app, 'w')?;
@@ -830,6 +1227,7 @@ impl Probe {
                     main.shown()
                 ));
             }
+            self.diagnose_close(&mut app);
         }
         drop(app);
         if closed.is_err() {
@@ -945,8 +1343,9 @@ impl Probe {
 }
 
 /// `package verify mac-app`.
-pub fn verify(names: &Names) -> Result<(), String> {
+pub fn verify(names: &Names, args: &[&str]) -> Result<(), String> {
     macos::only_on_macos("`cargo xtask package verify mac-app`")?;
+    may_run_here(std::env::var("GITHUB_ACTIONS").ok().as_deref(), args)?;
     let work = super::fresh_work_dir("mac-app-test")?;
     let home = work.join("home");
     std::fs::create_dir_all(&home)
@@ -981,13 +1380,151 @@ pub fn verify(names: &Names) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
+        BUNDLE_ID, bundle_ids_script, click_script, focus_script, focused_script,
+        focused_window_script, frame_script, new_instances, title_bar_point, unix_ids,
+    };
+    use super::{
         Printed, Value, activate_script, app_menu_keys_script, app_menu_script, check_app_menu,
         check_menu_bar, check_window, choose_item_script, command_key_script, failure,
-        frontmost_id_script, holds_notice, item_enabled_script, main_script, menu_bar_script,
-        minimized_script, parse, raise_script, refusal, refused, restore_script, show_script,
-        visible_script, window_script, window_texts_script,
+        frontmost_id_script, holds_notice, item_enabled_script, main_script, may_run_here,
+        menu_bar_script, minimized_script, parse, pressed, raise_script, refusal, refused,
+        restore_script, show_script, visible_script, window_script, window_texts_script,
     };
     use firecraft_testkit::covers;
+
+    #[test]
+    fn the_keys_are_pressed_only_on_a_runner_or_where_this_machine_is_offered() {
+        covers!("UX-007");
+        assert!(may_run_here(Some("true"), &[]).is_ok());
+        assert!(may_run_here(None, &["--on-this-machine"]).is_ok());
+        assert!(may_run_here(Some("true"), &["--on-this-machine"]).is_ok());
+        for value in [None, Some(""), Some("false"), Some("1")] {
+            let problem = may_run_here(value, &[]).unwrap_err();
+            assert!(problem.contains("--on-this-machine"), "{problem}");
+            assert!(
+                problem.contains("whatever program is frontmost"),
+                "{problem}"
+            );
+        }
+        assert!(
+            may_run_here(Some("true"), &["--anywhere"])
+                .unwrap_err()
+                .contains("usage")
+        );
+    }
+
+    #[test]
+    fn the_process_in_front_right_after_a_key_is_read_back() {
+        covers!("UX-007");
+        assert_eq!(pressed(&parse("4242\n")), Some(String::from("4242")));
+        assert_eq!(pressed(&parse("none\n")), Some(String::from("none")));
+        // Not frontmost, so nothing pressed; or an answer that is no unix id.
+        assert_eq!(pressed(&parse("false\n")), None);
+        assert_eq!(pressed(&parse("true\n")), None);
+        assert_eq!(pressed(&parse("12, 13\n")), None);
+        assert_eq!(pressed(&parse("")), None);
+        assert_eq!(pressed(&parse("Finder\n")), None);
+    }
+
+    #[test]
+    fn the_processes_of_the_bundle_are_read_by_id_and_a_second_instance_is_told_apart() {
+        covers!("UX-007");
+        // The id the check looks for is the one the bundle is built with.
+        let plist = include_str!("../../../packaging/macos/Info.plist");
+        assert!(
+            plist.contains(&format!("<string>{BUNDLE_ID}</string>")),
+            "{plist}"
+        );
+        assert_eq!(
+            bundle_ids_script(),
+            "tell application \"System Events\"\n\treturn unix id of every process whose bundle \
+             identifier is \"io.github.georgemilroy.firecraft\"\nend tell"
+        );
+        assert_eq!(unix_ids(&parse("4242\n")), Some(vec![4242]));
+        assert_eq!(unix_ids(&parse("4242, 4300\n")), Some(vec![4242, 4300]));
+        // No process of the bundle prints nothing: an empty list, which is no failure to read.
+        assert_eq!(unix_ids(&parse("")), Some(Vec::new()));
+        for unreadable in [
+            "missing value\n",
+            "true\n",
+            "FireCraft\n",
+            "4242, x\n",
+            "-1\n",
+        ] {
+            assert_eq!(unix_ids(&parse(unreadable)), None, "{unreadable}");
+        }
+
+        // The app alone, before and after: nothing to end.
+        assert!(new_instances(&[4242], &[4242], 4242).is_empty());
+        // `open` started one more; one that ran before is never counted as new.
+        assert_eq!(
+            new_instances(&[4242, 77], &[77, 4242, 5000], 4242),
+            vec![5000]
+        );
+        // The app itself is never counted, even when it was missing from the first reading.
+        assert_eq!(new_instances(&[], &[4242, 5000], 4242), vec![5000]);
+        assert!(new_instances(&[4242], &[], 4242).is_empty());
+    }
+
+    #[test]
+    fn the_window_s_focus_and_title_bar_are_read_for_the_diagnosis_of_command_w() {
+        covers!("UX-007");
+        for (script, rest) in [
+            (
+                focused_script(4242),
+                "\treturn value of attribute \"AXFocused\" of window 1 of p\nend tell",
+            ),
+            (
+                focused_window_script(4242),
+                "\ttry\n\t\treturn name of (value of attribute \"AXFocusedWindow\" of p)\n\ton \
+                 error\n\t\treturn missing value\n\tend try\nend tell",
+            ),
+            (
+                focus_script(4242),
+                "\tset value of attribute \"AXFocused\" of window 1 of p to true\n\treturn value \
+                 of attribute \"AXFocused\" of window 1 of p\nend tell",
+            ),
+            (
+                frame_script(4242),
+                "\treturn (value of attribute \"AXPosition\" of window 1 of p) & (value of \
+                 attribute \"AXSize\" of window 1 of p)\nend tell",
+            ),
+        ] {
+            assert_eq!(script, format!("{OPEN}{rest}"));
+        }
+        assert_eq!(
+            click_script(640, 39),
+            "tell application \"System Events\"\n\tclick at {640, 39}\n\treturn true\nend tell"
+        );
+
+        // Position then size: the middle of the width, halfway down the title bar.
+        assert_eq!(
+            title_bar_point(&parse("100, 25, 1080, 720\n")),
+            Some((640, 39))
+        );
+        assert_eq!(
+            title_bar_point(&parse("-1280, 0, 800, 600\n")),
+            Some((-880, 14))
+        );
+        assert_eq!(
+            title_bar_point(&parse("10.5, 20.5, 101, 300\n")),
+            Some((61, 35))
+        );
+        for unreadable in [
+            "",
+            "100, 25, 1080\n",
+            "100, 25, 1080, 720, 1\n",
+            "100, 25, wide, 720\n",
+            "missing value\n",
+            // Too small to have a title bar.
+            "0, 0, 1080, 20\n",
+            "0, 0, 1, 720\n",
+            "NaN, 0, 1080, 720\n",
+            "1e300, 0, 1080, 720\n",
+        ] {
+            assert_eq!(title_bar_point(&parse(unreadable)), None, "{unreadable}");
+        }
+    }
 
     const OPEN: &str =
         "tell application \"System Events\"\n\tset p to first process whose unix id is 4242\n";
@@ -1023,7 +1560,8 @@ mod tests {
             (
                 command_key_script(4242, 'm'),
                 "\tif frontmost of p is false then return false\n\tkeystroke \"m\" using command \
-                 down\n\treturn true\nend tell",
+                 down\n\ttry\n\t\treturn unix id of first process whose frontmost is true\n\ton \
+                 error\n\t\treturn \"none\"\n\tend try\nend tell",
             ),
             (
                 minimized_script(4242),

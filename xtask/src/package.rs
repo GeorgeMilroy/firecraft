@@ -156,7 +156,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         ["verify", "portable"] => windows::verify_portable(&names()?),
         ["verify", "installer"] => windows::verify_installer(&names()?),
         ["verify", "dmg"] => macos::verify(&names()?),
-        ["verify", "mac-app"] => mac_app::verify(&names()?).map(|()| Ran::Passed),
+        ["verify", "mac-app", rest @ ..] => mac_app::verify(&names()?, rest).map(|()| Ran::Passed),
         ["verify", "web"] => web::verify(&names()?),
         ["verify", "sums"] => sums::verify().map(|()| Ran::Passed),
         ["verify", "digests"] => digests::verify(&names()?).map(|()| Ran::Passed),
@@ -164,7 +164,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         _ => Err(String::from(
             "usage: cargo xtask package <licenses|windows|macos|web [--origin <https://host>]|sums|digests \
              <web|windows|macos>> or cargo xtask package verify \
-             <portable|installer|dmg|mac-app|web|digests|sums|paths>",
+             <portable|installer|dmg|mac-app [--on-this-machine]|web|digests|sums|paths>",
         )),
     }
 }

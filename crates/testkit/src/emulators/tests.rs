@@ -253,8 +253,10 @@ impl Drop for Scratch {
 }
 
 /// A stand-in for the Emulator Hub: answers `GET /emulators` with every emulator on the port the
-/// suite's configuration gives it, but only once `ready_after` has passed since it started
-/// (`503` before).
+/// suite's configuration gives it, but only once `ready_after` has passed since the first
+/// request reached it (`503` before). The harness asks the hub only after the CLI has printed
+/// its ready line, so the wait is measured from that line and not from the start of the test:
+/// how long a loaded machine takes to start the stand-in CLI does not change the outcome.
 struct Hub {
     ports: Ports,
     stop: Arc<AtomicBool>,
@@ -281,11 +283,14 @@ impl Hub {
         let body = serde_json::Value::Object(listed).to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
-        let started = Instant::now();
         let thread = std::thread::spawn(move || {
+            let mut first_request = None;
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => answer(stream, &body, started.elapsed() >= ready_after),
+                    Ok((stream, _)) => {
+                        let since = first_request.get_or_insert_with(Instant::now);
+                        answer(stream, &body, since.elapsed() >= ready_after);
+                    }
                     Err(_) => std::thread::sleep(Duration::from_millis(20)),
                 }
             }

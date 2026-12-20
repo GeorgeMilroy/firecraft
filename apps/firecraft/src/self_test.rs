@@ -13,9 +13,11 @@
 //!   test painted into;
 //! - outside the marker, the frame shows the app's own drawing ([`app_frame`]): the canvas colour
 //!   of the active theme, which the shell paints behind its workspace, covers at least
-//!   [`MIN_CANVAS_PERMILLE`] of the pixels, and at least [`MIN_COLOURS`] colours appear (the
-//!   shell's regions, its borders, text and the accent). The test paints neither, and a window
-//!   the app drew nothing into holds only the clear colour, so the marker alone never passes.
+//!   [`MIN_CANVAS_PERMILLE`] of the pixels, and at least [`MIN_COLOURS`] other colours appear,
+//!   each farther than [`TOLERANCE`] from the canvas colour and from one another (the shell's
+//!   regions, its borders, text and the accent). The test paints neither, a window the app drew
+//!   nothing into holds only the clear colour, and the shades by which dithering varies one flat
+//!   colour count as that colour, so neither the marker alone nor a canvas-coloured fill passes.
 //!
 //! So a pass proves that `wgpu` drew a whole frame of the app, marker included, on the adapter
 //! it chose, and that the pixels came back from it. It does not prove that a frame reached the
@@ -54,7 +56,8 @@ pub const MARKER: Color32 = Color32::from_rgb(255, 0, 255);
 /// The side of the marker square, in points.
 const MARKER_SIDE: f32 = 16.0;
 
-/// How far a channel of the pixel read back may be from the marker's: egui-wgpu dithers colours
+/// How far a channel of a pixel read back may be from the colour painted there (the marker's,
+/// the canvas's, or any flat colour's) and still count as it: egui-wgpu dithers colours
 /// by less than one step, which rounding can turn into one.
 const TOLERANCE: u8 = 2;
 
@@ -63,10 +66,23 @@ const TOLERANCE: u8 = 2;
 /// window; a tenth leaves room for any screen drawn over it.
 pub const MIN_CANVAS_PERMILLE: u64 = 100;
 
-/// How many colours must appear outside the marker: the shell's canvas and surfaces, its
-/// borders, the text and the accent, each with the shades of their anti-aliased edges. A window
-/// that holds only a clear colour, or a fill, has one or two.
-pub const MIN_COLOURS: usize = 8;
+/// How many colours other than the canvas colour must appear outside the marker, each farther
+/// than [`TOLERANCE`] from the canvas colour and from every other one counted ([`distinct`]): the
+/// shell's surfaces, its borders, the text and the accent, with the shades of their anti-aliased
+/// edges. One screen shows only a handful of the palette's flat colours, so only the shades of
+/// anti-aliased text and borders reach this many; the shell's first screen gives several hundred
+/// (310 in the dark theme, measured through Vulkan on a discrete adapter on Windows), almost ten
+/// times this. Dithering only moves a colour within [`TOLERANCE`], so a canvas-coloured fill
+/// counts none (a frame of nothing else read back through Vulkan held four exact colours, all
+/// within it), and a window that holds only a clear colour, or one fill, counts one.
+pub const MIN_COLOURS: usize = 32;
+
+/// How many colours the evidence counts at most, so that its number in the log shows the margin
+/// above [`MIN_COLOURS`] without a frame of noise costing more than a bounded count.
+const COUNT_LIMIT: usize = 1_000;
+
+/// How many exact colours off the canvas the count looks at, at most.
+const MAX_SEEN: usize = 65_536;
 
 /// The outcome.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,7 +137,8 @@ pub struct Evidence {
     /// The share of the pixels outside the marker with the active theme's canvas colour, in
     /// thousandths.
     pub canvas_permille: u64,
-    /// How many colours appear outside the marker, counted up to [`MIN_COLOURS`].
+    /// How many colours other than the canvas colour appear outside the marker, as [`distinct`]
+    /// counts them, up to [`COUNT_LIMIT`].
     pub colours: usize,
 }
 
@@ -279,7 +296,7 @@ fn record(
         record = record
             .with_fact(text!("canvas_permille"), evidence.canvas_permille)
             .with_fact(
-                text!("colours"),
+                text!("colours_off_canvas"),
                 u64::try_from(evidence.colours).unwrap_or(u64::MAX),
             );
     }
@@ -322,7 +339,8 @@ fn judge(image: &ColorImage, pixels_per_point: f32, canvas: Color32) -> (Verdict
 
 /// The evidence of the app's own frame in a screenshot taken at `pixels_per_point`, looking only
 /// outside the marker's square: the share of the pixels with the colour `canvas` (within
-/// [`TOLERANCE`]), in thousandths, and how many colours appear, counted up to [`MIN_COLOURS`].
+/// [`TOLERANCE`]), in thousandths, and how many other colours appear, as [`distinct`] counts the
+/// first [`MAX_SEEN`] exact ones.
 fn app_frame(image: &ColorImage, pixels_per_point: f32, canvas: Color32) -> (u64, usize) {
     // The marker's square and one pixel more, for the edge its anti-aliasing blends.
     let side = (MARKER_SIDE * pixels_per_point).ceil() + 1.0;
@@ -349,8 +367,7 @@ fn app_frame(image: &ColorImage, pixels_per_point: f32, canvas: Color32) -> (u64
             outside = outside.saturating_add(1);
             if near(*pixel, canvas) {
                 on_canvas = on_canvas.saturating_add(1);
-            }
-            if seen.len() < MIN_COLOURS {
+            } else if seen.len() < MAX_SEEN {
                 let [red, green, blue, _] = pixel.to_array();
                 seen.insert([red, green, blue]);
             }
@@ -360,7 +377,25 @@ fn app_frame(image: &ColorImage, pixels_per_point: f32, canvas: Color32) -> (u64
         .saturating_mul(1000)
         .checked_div(outside)
         .unwrap_or(0);
-    (permille, seen.len())
+    (permille, distinct(&seen))
+}
+
+/// How many of `colours` differ from each other by more than [`TOLERANCE`] on some channel,
+/// counted up to [`COUNT_LIMIT`]: a colour counts only when it is not near one counted before.
+/// Dithering moves a flat colour by at most one step either way, so any two shades it makes of
+/// one colour are within [`TOLERANCE`] of each other, and a flat fill counts once.
+fn distinct(colours: &BTreeSet<[u8; 3]>) -> usize {
+    let mut counted: Vec<Color32> = Vec::new();
+    for &[red, green, blue] in colours {
+        if counted.len() >= COUNT_LIMIT {
+            break;
+        }
+        let colour = Color32::from_rgb(red, green, blue);
+        if !counted.iter().any(|known| near(colour, *known)) {
+            counted.push(colour);
+        }
+    }
+    counted.len()
 }
 
 /// The pixel at the centre of the marker in a screenshot taken at `pixels_per_point`, if the
@@ -425,8 +460,8 @@ const fn backend_name(backend: Backend) -> StaticText {
 #[cfg(test)]
 mod tests {
     use super::{
-        Color32, ColorImage, Evidence, MARKER, MIN_CANVAS_PERMILLE, MIN_COLOURS, Verdict,
-        app_frame, is_marker, judge, marker_pixel, record,
+        BTreeSet, COUNT_LIMIT, Color32, ColorImage, Evidence, MARKER, MIN_CANVAS_PERMILLE,
+        MIN_COLOURS, Verdict, app_frame, distinct, is_marker, judge, marker_pixel, record,
     };
     use firecraft_model::text;
     use firecraft_testkit::covers;
@@ -445,8 +480,8 @@ mod tests {
     }
 
     /// A frame of the app as the shell draws it, in miniature (200 pixels square): a canvas below
-    /// a surface bar, with a border and a few shades of text on the canvas, and the marker in
-    /// the corner.
+    /// a surface bar, with a border, the shades of anti-aliased text (51 greys, four steps apart)
+    /// and the accent on the canvas, and the marker in the corner.
     fn app(canvas: Color32, marker: usize) -> ColorImage {
         let mut image = shot(200, canvas, 0);
         for y in 0..25 {
@@ -457,7 +492,7 @@ mod tests {
         for x in 0..200 {
             image[(x, 25)] = DARK.border;
         }
-        for (x, shade) in (100..).zip([100, 125, 150, 175, 200, 225]) {
+        for (x, shade) in (100..).zip((40..=240).step_by(4)) {
             image[(x, 100)] = Color32::from_rgb(shade, shade, shade);
         }
         image[(100, 102)] = DARK.accent;
@@ -517,7 +552,7 @@ mod tests {
         // A frame in the canvas colour only, with nothing drawn on it, is not the shell either.
         let (verdict, evidence) = judge(&shot(200, DARK.canvas, 32), 2.0, DARK.canvas);
         assert_eq!(verdict, Verdict::NoAppFrame);
-        assert_eq!((evidence.canvas_permille, evidence.colours), (1000, 1));
+        assert_eq!((evidence.canvas_permille, evidence.colours), (1000, 0));
         // The shell drawn in the other theme's canvas is not the active theme's frame.
         let (verdict, _) = judge(&app(LIGHT.canvas, 32), 2.0, DARK.canvas);
         assert_eq!(verdict, Verdict::NoAppFrame);
@@ -525,21 +560,128 @@ mod tests {
         let (verdict, evidence) = judge(&app(LIGHT.canvas, 32), 2.0, LIGHT.canvas);
         assert_eq!(verdict, Verdict::Passed, "{evidence:?}");
         assert!(evidence.canvas_permille >= MIN_CANVAS_PERMILLE);
-        assert_eq!(evidence.colours, MIN_COLOURS);
+        assert!(evidence.colours >= MIN_COLOURS, "{evidence:?}");
+    }
+
+    /// `colour` moved by at most one step on each channel, as dithering moves it: the `pattern`th
+    /// of the 27 combinations of -1, 0 and +1 on the three channels.
+    fn dithered(colour: Color32, pattern: usize) -> Color32 {
+        let [red, green, blue, _] = colour.to_array();
+        let step = |value: u8, digit: usize| match digit % 3 {
+            0 => value.saturating_sub(1),
+            1 => value,
+            _ => value.saturating_add(1),
+        };
+        Color32::from_rgb(
+            step(red, pattern),
+            step(green, pattern / 3),
+            step(blue, pattern / 9),
+        )
+    }
+
+    /// `image` with every pixel outside the marker's colour dithered, the pixels in turn taking
+    /// each of the 27 patterns.
+    fn dither_all(mut image: ColorImage) -> ColorImage {
+        for (index, pixel) in image.pixels_mut().iter_mut().enumerate() {
+            if *pixel != MARKER {
+                *pixel = dithered(*pixel, index % 27);
+            }
+        }
+        image
+    }
+
+    /// The exact colours `image` holds outside the marker.
+    fn exact_colours(image: &ColorImage) -> usize {
+        let colours: BTreeSet<[u8; 3]> = image
+            .pixels()
+            .iter()
+            .filter(|pixel| **pixel != MARKER)
+            .map(|pixel| {
+                let [red, green, blue, _] = pixel.to_array();
+                [red, green, blue]
+            })
+            .collect();
+        colours.len()
+    }
+
+    #[test]
+    fn dithering_of_flat_colours_does_not_count_as_the_shells_colours() {
+        covers!("PRD-002");
+        // The canvas colour alone, dithered: every shade is within the tolerance of the canvas
+        // colour, so none counts, though the frame holds 27 exact colours.
+        let flat = dither_all(shot(200, DARK.canvas, 32));
+        assert_eq!(exact_colours(&flat), 27);
+        let (verdict, evidence) = judge(&flat, 2.0, DARK.canvas);
+        assert_eq!(verdict, Verdict::NoAppFrame);
+        assert_eq!((evidence.canvas_permille, evidence.colours), (1000, 0));
+        // The canvas and one surface, both dithered: more exact colours than the minimum, yet
+        // one colour besides the canvas.
+        let mut two = shot(200, DARK.canvas, 32);
+        for y in 100..200 {
+            for x in 0..200 {
+                two[(x, y)] = DARK.surface;
+            }
+        }
+        let two = dither_all(two);
+        assert!(
+            exact_colours(&two) >= MIN_COLOURS,
+            "{}",
+            exact_colours(&two)
+        );
+        let (verdict, evidence) = judge(&two, 2.0, DARK.canvas);
+        assert_eq!(verdict, Verdict::NoAppFrame);
+        assert!(
+            evidence.canvas_permille >= MIN_CANVAS_PERMILLE,
+            "{evidence:?}"
+        );
+        assert_eq!(evidence.colours, 1);
+        // The shell's regions, border, text and accent count, dithered or not.
+        for frame in [app(DARK.canvas, 32), dither_all(app(DARK.canvas, 32))] {
+            let (verdict, evidence) = judge(&frame, 2.0, DARK.canvas);
+            assert_eq!(verdict, Verdict::Passed, "{evidence:?}");
+            assert!(evidence.colours >= MIN_COLOURS, "{evidence:?}");
+        }
+    }
+
+    #[test]
+    fn colours_closer_than_the_tolerance_count_once_and_others_each() {
+        covers!("PRD-002");
+        let set = |colours: &[[u8; 3]]| colours.iter().copied().collect::<BTreeSet<_>>();
+        // One colour and its dithered shades.
+        assert_eq!(
+            distinct(&set(&[[50, 50, 50], [49, 51, 50], [51, 49, 51]])),
+            1
+        );
+        // Three steps apart on one channel is another colour.
+        assert_eq!(
+            distinct(&set(&[[50, 50, 50], [53, 50, 50], [50, 50, 47]])),
+            3
+        );
+        // A ramp of anti-aliased shades counts every shade at least the tolerance apart.
+        let ramp: Vec<[u8; 3]> = (0..=255).step_by(3).map(|v| [v, v, v]).collect();
+        assert_eq!(distinct(&set(&ramp)), ramp.len());
+        // The count stops at its limit.
+        let many: Vec<[u8; 3]> = (0..=255)
+            .step_by(3)
+            .flat_map(|r| (0..=255).step_by(3).map(move |g| [r, g, 0]))
+            .collect();
+        assert_eq!(distinct(&set(&many)), COUNT_LIMIT);
+        assert_eq!(distinct(&BTreeSet::new()), 0);
     }
 
     #[test]
     fn the_marker_is_left_out_of_the_evidence_of_the_apps_frame() {
         covers!("PRD-002");
-        // The marker's square (16 points, and its edge) is not counted: only the background is.
+        // The marker's square (16 points, and its edge) is not counted: only the background is,
+        // and it is the canvas colour, not another.
         let (permille, colours) = app_frame(&shot(40, Color32::BLACK, 17), 1.0, Color32::BLACK);
-        assert_eq!((permille, colours), (1000, 1));
+        assert_eq!((permille, colours), (1000, 0));
         // Beyond its square, a colour is the app's, even the marker's own.
         let (permille, colours) = app_frame(&shot(40, Color32::BLACK, 40), 1.0, Color32::BLACK);
         assert_eq!((permille, colours), (0, 1));
         // At a larger scale the marker covers more pixels, and still none of them count.
         let (permille, colours) = app_frame(&shot(100, DARK.canvas, 48), 3.0, DARK.canvas);
-        assert_eq!((permille, colours), (1000, 1));
+        assert_eq!((permille, colours), (1000, 0));
     }
 
     #[test]
@@ -593,13 +735,13 @@ mod tests {
         let evidence = Evidence {
             pixel: Some(MARKER),
             canvas_permille: 612,
-            colours: 8,
+            colours: 310,
         };
         let adapter = Some((text!("dx12"), text!("software")));
         assert_eq!(
             record(Verdict::Passed, Some(6), adapter, evidence).to_string(),
             "INFO self-test finished frames=6 renderer=wgpu backend=dx12 device=software \
-             canvas_permille=612 colours=8 result=app_frame_read_back"
+             canvas_permille=612 colours_off_canvas=310 result=app_frame_read_back"
         );
         let missing = Evidence {
             pixel: Some(Color32::from_rgb(1, 2, 3)),

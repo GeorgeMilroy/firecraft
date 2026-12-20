@@ -395,11 +395,21 @@ fn deny_entries(table: &toml::Table) -> BTreeMap<String, Entry> {
 
 /// Checks that `deny.toml` bans every crate of `required`, completely and with a reason.
 pub fn check_bans(deny: &str, required: &[Banned]) -> Vec<Finding> {
+    check_bans_for(deny, required, ID)
+}
+
+/// [`check_bans`] for the crates another requirement bans, its findings under `requirement`.
+pub fn check_bans_for(deny: &str, required: &[Banned], requirement: &'static str) -> Vec<Finding> {
     let mut out = Vec::new();
     let table: toml::Table = match deny.parse() {
         Ok(table) => table,
         Err(error) => {
-            out.push(finding(DENY, 1, ID, format!("not valid TOML: {error}")));
+            out.push(finding(
+                DENY,
+                1,
+                requirement,
+                format!("not valid TOML: {error}"),
+            ));
             return out;
         }
     };
@@ -411,7 +421,7 @@ pub fn check_bans(deny: &str, required: &[Banned]) -> Vec<Finding> {
             None => out.push(finding(
                 DENY,
                 bans_line,
-                ID,
+                requirement,
                 format!(
                     "`[bans] deny` does not ban `{}`, which {}; add `{{ crate = \"{}\", reason = \
                      \"…\" }}`",
@@ -421,7 +431,7 @@ pub fn check_bans(deny: &str, required: &[Banned]) -> Vec<Finding> {
             Some(entry) if entry.reason.is_empty() => out.push(finding(
                 DENY,
                 line_of(deny, &quoted),
-                ID,
+                requirement,
                 format!("the ban of `{}` gives no reason", banned.name),
             )),
             Some(Entry {
@@ -430,7 +440,7 @@ pub fn check_bans(deny: &str, required: &[Banned]) -> Vec<Finding> {
             }) => out.push(finding(
                 DENY,
                 line_of(deny, &quoted),
-                ID,
+                requirement,
                 format!("the ban of `{}` {how}", banned.name),
             )),
             Some(_) => {}

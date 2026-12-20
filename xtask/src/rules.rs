@@ -157,6 +157,24 @@ pub fn run() -> Result<(), String> {
     ))
 }
 
+/// The `failure files` row of `cargo xtask ci`: the QA-074 check for proptest failure files
+/// alone, which the row runs after the tests, so that a failure file a test wrote during the same
+/// run is reported by it.
+pub fn run_failure_files() -> Result<(), String> {
+    let findings = property_config::run_failure_files()?;
+    if findings.is_empty() {
+        println!("failure files: the tests left no proptest failure file (QA-074)");
+        return Ok(());
+    }
+    for found in &findings {
+        eprintln!("{found}");
+    }
+    Err(format!(
+        "failure files: {} proptest failure file(s) in the working tree",
+        findings.len()
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::line_of;

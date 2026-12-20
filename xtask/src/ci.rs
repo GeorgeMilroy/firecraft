@@ -3,8 +3,8 @@
 //!
 //! The order puts cheap, deterministic checks first, so that the common mistakes show in
 //! seconds: formatting, then the scans of the dependency graph, the sources and the documents,
-//! then the secret scan. Clippy and the tests follow, then the tests against the Firebase
-//! emulators (QA-058), which need Java and the Firebase CLI; then the WebAssembly build and the
+//! then the secret scan. Clippy and the tests follow, then the check that the tests left no
+//! proptest failure file (QA-074), then the tests against the Firebase emulators (QA-058), which need Java and the Firebase CLI; then the WebAssembly build and the
 //! release builds, the web smoke tests against that build (QA-053) and the desktop app's
 //! self-test against its release binary (PRD-002). The trace comes after every row that writes a
 //! test report, so that it judges every proof of this run; the supply-chain check, which may
@@ -178,6 +178,12 @@ const CHECKS: &[Check] = &[
         name: "doc tests",
         requirement: "QA-030",
         action: Action::Cargo(&["test", "--workspace", "--doc", "--all-features", "--locked"]),
+    },
+    Check {
+        // After the tests: `rules` runs before them, so it cannot see a file they write.
+        name: "failure files",
+        requirement: "QA-074",
+        action: Action::InProcess(|_| passed(crate::rules::run_failure_files())),
     },
     Check {
         // The same command as `cargo xtask e2e`. It writes the e2e report, from which the trace
@@ -507,6 +513,15 @@ mod tests {
         assert!(at("doc tests") < at("emulators"));
         assert!(at("emulators") < at("trace"));
         assert_eq!(CHECKS[at("emulators")].requirement, "QA-058");
+    }
+
+    #[test]
+    fn failure_files_are_looked_for_after_every_row_that_runs_property_tests() {
+        covers!("QA-093", "QA-074");
+        assert!(at("rules") < at("tests"));
+        assert!(at("tests") < at("failure files"));
+        assert!(at("doc tests") < at("failure files"));
+        assert_eq!(CHECKS[at("failure files")].requirement, "QA-074");
     }
 
     #[test]

@@ -164,6 +164,19 @@ deny = [
   { crate = "tokio-newrelic", reason = "PRD-005: an agent that sends telemetry to New Relic" },
   # Generic metrics senders.
   { crate = "cadence", reason = "PRD-005: sends metrics to a StatsD server over the network" },
+  # ARC-081: crates that assemble Rust items from pieces or hand serde's deserializer to code
+  # written by hand, which the log-text scan (xtask/src/rules/log_text.rs) cannot see through.
+  # Banned so that using one is a reviewed change to this file first. Kept in step with
+  # SCAN_BLIND_CRATES there, which fails when an entry is lost.
+  { crate = "paste", reason = "ARC-081: pastes identifiers into new ones, which can name a trait the log-text scan does not see" },
+  { crate = "pastey", reason = "ARC-081: a fork of paste, which pastes identifiers into new ones" },
+  { crate = "paste-impl", reason = "ARC-081: the procedural half of older paste releases" },
+  { crate = "concat-idents", reason = "ARC-081: concatenates identifiers into new ones" },
+  { crate = "with_builtin_macros", reason = "ARC-081: expands built-in macros such as concat! inside other macros' arguments" },
+  { crate = "macro_rules_attribute", reason = "ARC-081: applies a macro_rules! macro to an item as an attribute, out of sight of the scan" },
+  { crate = "serde_with", reason = "ARC-081: hands serde's deserializer to hand-written code through #[serde_as]" },
+  { crate = "serde_with_macros", reason = "ARC-081: the procedural half of serde_with" },
+  { crate = "serde-aux", reason = "ARC-081: deserialization helpers used through deserialize_with" },
 ]
 
 [sources]

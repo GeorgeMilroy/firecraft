@@ -64,10 +64,9 @@ pub trait Opener: MaybeSend + MaybeSync {
 /// The external programs FireCraft may run (SEC-011).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Program {
-    /// The Google Cloud CLI.
+    /// The Google Cloud CLI. It is the only program a command may run: the Firebase CLI is not
+    /// one, because it prints no short-lived token (CON-124).
     Gcloud,
-    /// The Firebase CLI, under CON-124 once KC-170 settles it.
-    FirebaseCli,
 }
 
 /// What a finished program returned.

@@ -115,6 +115,14 @@ All notable changes to FireCraft are recorded here. The format follows
   carries it as its credits, taken from the README.
 - The web archive's header samples send `Cache-Control` for the page and for the files named
   by their hash, and their README explains that the policy fits one origin only.
+- A shortcut acts once for each press: holding Ctrl+B or Command-B no longer opens and closes
+  the navigator at the key-repeat rate.
+- When the system does not answer within five seconds whether motion should be reduced,
+  Settings says that the setting could not be read; an answer that comes later is still used.
+- The log gains no blank line each time a rotation fails on a file that it may append to but
+  not read.
+- The check of the specifications reports a table whose separator line has another number of
+  cells than its header, which GitHub would draw as plain text.
 
 ### Security
 
@@ -122,6 +130,10 @@ All notable changes to FireCraft are recorded here. The format follows
   between a Google host and the local machine.
 - Independent security reviews of the network code and of the workflows, with their findings
   fixed; what the pipeline cannot enforce by itself is stated in the threat model.
+- The layering check follows the desktop networking libraries through other crates and refuses
+  the networking features of the `windows` crate, and the lint configuration bans Unix domain
+  sockets and named pipes outside the adapters. What neither check sees is stated in the
+  architecture specification.
 - The check of the workflows holds the order of every job's steps, so that a step which checks
   cannot be moved behind the step it guards, and the reader of release archives bounds its memory
   by the sizes the entries declare.

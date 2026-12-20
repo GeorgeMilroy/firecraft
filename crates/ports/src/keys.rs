@@ -4,8 +4,11 @@ use firecraft_model::{Error, SecretBytes};
 
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
-/// A record family: the name under which `KeyProtector` derives a separate key, so that a record
-/// sealed for one family cannot be opened as another (spec 004). The names are fixed in code.
+/// A record family, named by its identifier (LOC-020). Each generation of a family has a key of
+/// its own, derived on desktop with the label `firecraft/v1/family/<identifier>/g<generation>`
+/// (LOC-019, ADR-0013), so that a record sealed for one family cannot be opened as another. The
+/// names are fixed in code. Which generation's key a call uses, and the meta key that seals the
+/// store's own records (LOC-064), are not yet expressed by this port; M1 adds them with the store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct KeyFamily(&'static str);
 
@@ -34,7 +37,8 @@ impl KeyFamily {
 /// M1 extends this port with creating and erasing the device-bound key (SEC-002, SEC-007), and
 /// M13 with the passphrase wrapping of SEC-004 and SEC-078; those methods are not guessed here.
 pub trait KeyProtector: MaybeSend + MaybeSync {
-    /// Encrypts `plaintext` for `family`, bound to `associated_data`.
+    /// Encrypts `plaintext` for `family`, bound to `associated_data`, which the store builds as
+    /// LOC-011 says.
     fn seal(
         &self,
         family: KeyFamily,
@@ -50,9 +54,12 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
         associated_data: &[u8],
     ) -> BoxFuture<'_, Result<SecretBytes, Error>>;
 
-    /// A keyed hash of `data` under `family`'s key: equal inputs give equal outputs on this
-    /// device, and nothing about `data` can be learned without the key (used for lookups that
-    /// must not store the value, such as masking in spec 004).
+    /// HMAC-SHA-256 under the index key, not under `family`'s key, of `family`'s identifier
+    /// framed in front of `data`: the identifier's length in bytes as a 32-bit unsigned big-endian
+    /// integer, the identifier, then `data`, the record's natural key (LOC-013, LOC-063,
+    /// ADR-0013). Equal inputs give equal outputs on this device, the same `data` in two families
+    /// gives unrelated outputs, and nothing about `data` can be learned without the key. It forms
+    /// the store keys of records that must not reveal their natural key.
     fn keyed_hash(&self, family: KeyFamily, data: &[u8]) -> BoxFuture<'_, Result<[u8; 32], Error>>;
 }
 

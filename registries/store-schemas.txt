@@ -6,5 +6,5 @@
 # same version then collide in Git, at review time, instead of on a user's device. `cargo xtask
 # registries` checks the file against the merge base with origin/main.
 #
-# Lines starting with `#` are comments; blank lines are ignored. The identifier format is fixed by
-# the work package that introduces the store (docs/specs/004-local-data.md).
+# Lines starting with `#` are comments; blank lines are ignored. Each other line is
+# `<family id>/v<version>`, in the format that LOC-020 fixes (docs/specs/004-local-data.md).

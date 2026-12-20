@@ -41,9 +41,13 @@ What the register holds for the keychain:
 
 ## Decision
 
-1. **Signer on desktop: `aws-lc-rs`.** FireCraft declares it without default features, so that it
-   adds no feature to what `rustls` already turns on (KC-324), and it builds on Windows from the
-   prebuilt assembly objects of `aws-lc-sys`, as it does today (KC-209). Keys of 2048 to 8192 bits
+1. **Signer on desktop: `aws-lc-rs`.** FireCraft declares it without default features and names
+   the two features the signer needs, `aws-lc-sys` and `prebuilt-nasm`, explicitly. They are the
+   ones that `rustls` turns on today, so the signer adds no feature to the build (KC-324); named in
+   the signer's own declaration, they keep it building if `rustls` is removed or changes its
+   features, because without `aws-lc-sys` (or `non-fips` or `fips`) `aws-lc-rs` does not build at
+   all. It builds on Windows from the prebuilt assembly objects of `aws-lc-sys`, as it does today
+   (KC-209). Keys of 2048 to 8192 bits
    are accepted (KC-324); the PEM text of the key file is read through `rustls-pki-types` (KC-326).
 2. **Signer on the web: WebCrypto**, with the key imported as a signing key that script cannot
    read (KC-337, SEC-076).
@@ -76,6 +80,12 @@ that adds them (SEC-082).
 - The blinding of KC-325 was read from source and is checked again whenever `aws-lc-sys` changes.
 - The store crates contain `unsafe` code of their own, which is theirs, not FireCraft's (KC-328,
   ARC-002).
+- Apple's note TN3137, the source of KC-331, calls the file-based keychain "on the road to
+  deprecation". It is still the only keychain that an unsigned build and a bare CLI binary can use,
+  because the data protection keychain needs a provisioning profile (KC-332). The item therefore
+  stays in the file-based keychain for as long as builds are unsigned; once signing is in place
+  (OD-3), a later decision record moves the item to the data protection keychain, with a migration
+  of the existing item.
 - Linux is not covered here; its keychain backend is KC-178 (SEC-114, M11).
 
 ## Alternatives considered

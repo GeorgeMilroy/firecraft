@@ -30,8 +30,8 @@ marked "(claimed)". What a tool merely plans is not listed.
 | | Rows |
 | --- | --- |
 | Capabilities listed | 787 |
-| Same | 637 |
-| Differently | 106 |
+| Same | 636 |
+| Differently | 107 |
 | Decision needed | 26 |
 | Not applicable | 18 |
 
@@ -96,7 +96,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Work with several Firestore databases in a project, found automatically | FirePilot, Firelize, Firexport, Fuego | FS-001, FS-002, CON-040 | M2 | Differently: databases are listed when the user first opens Firestore for a connection, not at start, so adding a connection costs no requests |
 | Database picker beside the project, showing each database's mode and location, filtered by typing and opened by shortcut | Firelize, Fuego | CON-114, FS-001 | M2 | Same |
 | Refresh a project's databases and collections while the app runs | Firelize, Fuego | CON-111 | M2 | Same |
-| Add a project that has no Firestore database; its page says so and offers refresh, open console and create database | Fuego | CON-115 | M2 | Same |
+| Add a project that has no Firestore database; its page says so and offers refresh, open console and create database | Fuego | CON-115 | M2 | Differently: the console page opens after a confirmation that shows its address, or its address is shown to copy (SEC-011, SEC-032); creating a database arrives in M7 |
 | Switch the current tab between the remote project and its emulator | Firelize | CON-116, CON-036 | M3 | Same |
 
 ## Emulators

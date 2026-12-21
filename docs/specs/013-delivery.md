@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-19 |
+| Last updated | 2026-12-21 |
 
 ## 1. Purpose
 
@@ -60,12 +60,16 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | Delivers | Exit criteria |
 | --- | --- |
 | Database and collection navigation; table, tree and JSON views ([spec 007](007-firestore.md)) | Requirements of spec 007 due in M2 verified |
+| The shell's additions for the explorer: tabs, data views, editors, confirmations, shortcuts ([spec 006](006-app-shell-design-system.md)) | Requirements of spec 006 due in M2 verified |
 | The query builder, saved queries, history | Acceptance scenarios A1 to A9 of spec 007 pass |
 | Document create, edit and delete with every value type | Property tests on the codec pass (JOB-040, QA-061) |
 | The safety policy, activity log and undo ([spec 011](011-data-jobs.md)) | Requirements of spec 003, section 7, and of spec 011 due in M2 verified |
-| Saved credentials on the web, under a passphrase | SEC-078 verified |
-| The session cost meter | PRD-016 verified |
+| The record families of M2 and the store's first migration ([spec 004](004-local-data.md)) | Requirements of spec 004 due in M2 verified; a store written by the M1 release migrates (LOC-070) and its settings file is read (LOC-071) |
+| Saved credentials on the web, under a passphrase | SEC-078, SEC-079, SEC-129 and SEC-130 verified |
+| The session cost meter and the usage history | PRD-016, PRD-050 to PRD-053 and PRD-055 verified |
 | Performance of large tables | ARC-061, ARC-063 measured and met, or the budgets revised by decision |
+
+The project site (REL-038) waits for the owner's answer to OA-9 and is not an exit criterion of M2.
 
 ### M3 · Firestore data movement → release 0.3
 

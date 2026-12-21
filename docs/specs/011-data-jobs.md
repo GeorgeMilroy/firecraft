@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-19 |
+| Last updated | 2026-12-21 |
 
 ## 1. Purpose
 
@@ -53,6 +53,8 @@ queued → running ⇄ paused → completed
 | JOB-033 | The user MUST be able to cap a job's rate (operations per second) before and while it runs. | M3 | UI |
 | JOB-034 | A write in a resumable job MUST be safe to repeat, so that resuming cannot duplicate or corrupt data: it carries a precondition, or fully replaces the item, or has the same result however often it is applied (setting a field to a value, deleting). A change whose result depends on how often it is applied, such as adding to a number, always carries a precondition (JOB-092). | M3 | C, P |
 | JOB-035 | A write whose outcome is unknown, because the request was sent and no answer arrived, MUST be resolved by reading the item and comparing it with the intended result before it is counted as succeeded, failed or conflicting. It MUST NOT be counted from the answer to a retry alone, which would report a write that succeeded as a conflict. | M3 | C, E |
+| JOB-260 | From M2, before jobs exist, a write sent by a call (one document's write, or the one commit of JOB-261) whose outcome is unknown MUST be settled as JOB-035 says: each item it names is read and compared with the state the write intends (JOB-120); the write succeeded when every item is in that state, did not happen when every item is in its state before, and is otherwise reported as a conflict with both versions. The invocation, its activity entry and the meter (FS-141) take the settled outcome; when the read fails too, the outcome stays unknown and the entry says so (JOB-120). | M2 | C, E |
+| JOB-261 | Until jobs exist (M3), a call that changes several documents (FS-216, FS-218) MUST name each of them in the invocation and send them in one atomic `commit` (KC-031), so that it has one outcome: at most 500 documents and within the size limits of a commit (KC-031, KC-516). The register documents no maximum number of writes in a commit (KC-031, KC-133), so 500 is FireCraft's own limit until KC-133 is settled. A call beyond either limit is refused before anything is read or sent, with `command.too_many_items`, whose facts name the limit and the number given and whose message says that larger changes arrive with jobs. Its undo is one atomic commit as JOB-132 says; reporting per item and partial undo arrive with jobs (JOB-135). | M2 | U, C |
 
 ## 4. File formats
 
@@ -78,11 +80,12 @@ were written, even after the file has passed through an ordinary JSON tool.
 | Firestore type | Typed JSON |
 | --- | --- |
 | null, boolean, string | The JSON value |
-| integer within ±2⁵³ | A JSON number with no fraction or exponent: `42` |
-| integer outside ±2⁵³ | `{"$int": "9223372036854775807"}` |
-| double with a fractional part | A JSON number: `42.5` |
-| double with an integral value | `{"$double": 42}` |
-| NaN, +∞, −∞ | `{"$double": "NaN"}`, `{"$double": "Infinity"}`, `{"$double": "-Infinity"}` |
+| integer from −(2⁵³−1) to 2⁵³−1 | A JSON number with no fraction and no exponent: `42` |
+| any other integer | `{"$int": "9223372036854775807"}` |
+| finite double that is not a whole number | A JSON number with a fraction or an exponent: `42.5`, `1e-7` |
+| double with a whole-number value, other than −0.0 | `{"$double": 42}` |
+| −0.0 | `{"$double": "-0"}` |
+| NaN, +∞, −∞ | `{"$double": "NaN"}`, `{"$double": "Infinity"}`, `{"$double": "-Infinity"}`; every NaN is written as `"NaN"` |
 | timestamp | `{"$timestamp": "2026-12-19T10:15:30.123456Z"}` (UTC, up to microseconds) |
 | geopoint | `{"$geopoint": {"latitude": 37.42, "longitude": -122.08}}` |
 | reference inside the same database | `{"$reference": "users/abc"}` |
@@ -100,7 +103,10 @@ A document is an envelope:
  "updateTime": "2026-12-18T16:20:11.512000Z", "data": {"status": "paid", "total": 42.5}}
 ```
 
-A Typed JSON Lines file begins with one header line, then one envelope per line:
+A Typed JSON file (`.json`) is one JSON object that holds the members of the header below and
+`documents`, an array of envelopes. A file of one document, such as the document editor saves
+(FS-221), is such a file with one envelope. A Typed JSON Lines file begins with one header line,
+then one envelope per line:
 
 ```json
 {"firecraft": "export", "formatVersion": 1, "service": "firestore", "exportedAt": "2026-12-19T10:15:30Z", "readTime": "2026-12-19T10:15:00Z", "scope": {"collections": ["orders"], "subcollections": true}}
@@ -108,11 +114,12 @@ A Typed JSON Lines file begins with one header line, then one envelope per line:
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| JOB-040 | For every Firestore value `v`, decoding the Typed JSON encoding of `v` MUST yield a value equal to `v`, including after the JSON text has been re-serialized by a parser that treats all numbers as IEEE doubles. | M2 | P |
-| JOB-041 | Typed JSON MUST be versioned by `formatVersion`. A reader MUST refuse a newer version with a clear message and MUST read every older version. | M2 | U |
+| JOB-040 | For every Firestore value `v`, decoding the Typed JSON encoding of `v` MUST yield a value equal to `v`, including after the JSON text has been re-serialized by a parser that treats all numbers as IEEE doubles. Equal means the same type and the same value, where every NaN equals every NaN and −0.0 differs from +0.0. A reader takes a bare JSON number with a fraction or an exponent as a double and any other bare number as an integer; `$double` holds a JSON number or one of the strings `"NaN"`, `"Infinity"`, `"-Infinity"` and `"-0"`, and every NaN is read as the one NaN FireCraft writes. | M2 | P |
+| JOB-041 | Typed JSON MUST be versioned by `formatVersion`, which every file carries in its header: the header line of a Typed JSON Lines file, and the members of a Typed JSON file, a file of one document included. A header MUST hold `firecraft` (`"export"`), `formatVersion` (1) and `service` (`"firestore"`), and MAY hold `exportedAt`, `readTime` and `scope`. Typed JSON copied to the clipboard (FS-092) carries no header and is read as the current version. A reader MUST refuse a newer version with a clear message and MUST read every older version. | M2 | U |
 | JOB-042 | References MUST be stored relative to their database when they point inside it, so that data moved to another project points to the moved documents. References to another database keep that database's full name. | M3 | U, P |
 | JOB-043 | The header MUST NOT contain credentials. Whether it records the source project ID is the user's choice at export, off by default. | M3 | U |
-| JOB-044 | Plain JSON MUST map values to the nearest JSON form (timestamps to RFC 3339 strings, references to path strings, bytes to base64, geopoints to objects). Wherever it is offered, it is labeled as not preserving types. | M2 | U, UI |
+| JOB-044 | Plain JSON MUST map values to the nearest JSON form: timestamps to RFC 3339 strings in UTC with six digits of fraction (`2026-12-19T10:15:30.123456Z`); references to their path relative to the database, or to the full name of another database's document; bytes to standard base64 with padding (RFC 4648, section 4); geopoints to `{"latitude": …, "longitude": …}`; NaN and the infinities to the strings `"NaN"`, `"Infinity"` and `"-Infinity"`; integers outside −(2⁵³−1) to 2⁵³−1 to decimal strings; vectors to arrays of numbers; every other value as Typed JSON writes it, without a marker. Wherever it is offered, it is labeled as not preserving types. | M2 | U, UI |
+| JOB-262 | The **canonical form** of a Typed JSON value, which the activity log hashes (JOB-120), MUST be the text that the JSON Canonicalization Scheme of RFC 8785 makes of its Typed JSON encoding: members sorted by their names' UTF-16 code units, no white space, and numbers in the shortest form that reads back exactly. The canonical form of a document is that of its envelope without `createTime` and `updateTime`. Two values have the same canonical form exactly when they are equal in the sense of JOB-040. | M2 | U, P |
 | JOB-045 | CSV export MUST offer: delimiter, a byte-order mark for spreadsheet compatibility, nested values either as JSON text in one cell or flattened to dotted columns up to a chosen depth, timestamp format, inclusion of the document path and of create and update times, and formula neutralization (SEC-062, on by default). | M3 | U |
 | JOB-046 | Reading any format MUST be streamed and bounded in memory (ARC-066, SEC-061), report the line and column of a malformed record, and continue or stop according to the user's choice. | M3 | U, P |
 | JOB-047 | Gzip-compressed input and output MUST be supported for JSON Lines, detected by content and not only by file name. | M3 | U |
@@ -231,10 +238,10 @@ a user answers "what did I just do?" and how undo works.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| JOB-120 | Every command with effect `write` or `destructive` MUST create a log entry before its first request, holding: time, connection name, project and environment tag, principal, command and a summary of its parameters, and the targets. For an undoable operation the entry also records, for each item, the state the operation intends to leave, or a hash of it, beside the before-image. The entry is completed with the outcome and counts. An entry left incomplete by a crash is shown as "outcome unknown". | M2 | U, E |
-| JOB-121 | The Activity view MUST list entries newest first, filterable by connection, service, outcome and time, searchable by target path, and each entry MUST open to its full detail. | M2 | UI |
-| JOB-122 | The log MUST be stored only locally and encrypted ([spec 004](004-local-data.md)), and MUST be exportable by the user, without before-images unless they ask for them. | M2 | U |
-| JOB-123 | Log retention MUST default to 30 days or 500 MiB, whichever is reached first, be configurable, and be clearable at any time. | M2 | U, UI |
+| JOB-120 | Every invocation whose computed effect is `write` or `destructive` MUST create an entry in the family `activity` (section 2 of spec 004), at the step SEC-055 gives, holding: the time; the connection's name, project and environment tag; the principal as SEC-009 shows it, "Unknown" where it is not known (CON-021, CON-029); the command ID and the computed effect (ARC-032); its parameters with every field marked secret (ARC-095) left out, cut at 4 KiB; and its targets, at most 1,000 paths and beyond that their count. For an undoable invocation the entry also names the sequence numbers of its snapshots in the family `undo_snapshots` (JOB-130), and records for each item the SHA-256 of the canonical form (JOB-262) of the state the invocation intends to leave, or that it intends the item to be absent. The entry is completed with the outcome (succeeded; failed, with the error's category and code; cancelled; or unknown, JOB-260) and the counts of items changed, failed and skipped. An entry left incomplete by a crash is shown as "outcome unknown". | M2 | U, E |
+| JOB-121 | The Activity view MUST list entries newest first, filterable by connection, service, outcome and time, searchable by target path, and each entry MUST open to its full detail. The Activity view is a place of the shell opened from the rail, not a tab (UX-306). | M2 | UI |
+| JOB-122 | The log MUST be stored only locally and encrypted ([spec 004](004-local-data.md)), and MUST be exportable by the user (`activity.export`) to a file they choose, without before-images unless they ask for them. The export is one JSON Lines file: a header line `{"firecraft": "activity", "formatVersion": 1}`, then one entry per line with the members JOB-120 lists; a before-image, when asked for, is written inside its entry as Typed JSON (JOB-041). It is never part of a settings export. | M2 | U |
+| JOB-123 | Log retention MUST default to 30 days (`retention.activity_days`) or 500 MiB of entries with their undo snapshots (`retention.activity_mib`), whichever is reached first, with the ranges of LOC-032, and the log MUST be clearable at any time (`activity.clear`, which deletes every entry with its snapshots). | M2 | U, UI |
 
 ## 11. Undo
 
@@ -242,29 +249,30 @@ Undo restores what an operation changed, using state captured before the change.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| JOB-130 | For operations within the capture limit (default: 500 items and 32 MiB per operation), FireCraft MUST record the state of each item before changing it, so that the operation can be undone. Above the limit the user is told, before confirming, that the operation will not be undoable, and, once export exists (M3), is offered an export first (JOB-094). | M2 | E |
+| JOB-130 | For an invocation within the capture limit, `undo.capture_items` items (default 500, from 1 to 10,000) and `undo.capture_mib` MiB of before-images as Typed JSON (default 32, from 1 to 1,024), FireCraft MUST read and record the state of each item it will change before changing it (SEC-055), so that the invocation can be undone. What is recorded, per item, is its path and its whole before-image as Typed JSON with its update time, or that it did not exist, and nothing else; each item is one record of the family `undo_snapshots`, encrypted like every record (LOC-010), and is removed with its entry (LOC-032), earlier only by LOC-033, by turning capture off (JOB-136) or by clearing the family. Above the limit, or when a capture read fails, the invocation MUST first ask, on every connection, for a confirmation that says that it will not be undoable and why, before any change is sent; in the CLI this is a count confirmation (SEC-059). Once export exists (M3) that confirmation also offers an export first (JOB-094). | M2 | E |
 | JOB-131 | Every log entry MUST state whether it can be undone and, if not, why: not captured, expired, already undone, or not reversible for that service. | M2 | UI |
-| JOB-132 | Undo MUST restore each item only if it is still in the state the logged operation left it in, checked by a precondition on the server or, where the service offers none, by the re-read check of SEC-056. Items that have changed since are reported as conflicts with both versions shown, and are left alone unless the user decides otherwise per item. For an entry whose outcome is unknown, each item is first read and classified: equal to its before-image (the write did not happen, so there is nothing to undo), equal to the intended state (undo proceeds), or anything else (a conflict). | M2 | C, E |
+| JOB-132 | Undo MUST restore each item only if it is still in the state the logged operation left it in, checked by a precondition on the server (`currentDocument` for Firestore, KC-030) or, where the service offers none, by the re-read check of SEC-056. Items that have changed since are reported as conflicts with both versions shown, and are left alone unless the user decides otherwise per item. For an entry whose outcome is unknown, each item is first read and classified: equal to its before-image (the write did not happen, so there is nothing to undo), equal to the intended state, which is when its canonical form has the SHA-256 the entry recorded (JOB-120, JOB-262) (undo proceeds), or anything else (a conflict). The undo of an entry that changed several documents in one commit (JOB-261) is itself one atomic commit with a precondition for each document: when any of them changed since, it changes nothing, fails with `activity.undo_conflict` and names those documents, and the user may then choose, for each one after seeing both versions, to restore it anyway, which sends the undo again as one commit. | M2 | C, E |
 | JOB-133 | Undo of a deletion MUST recreate the item with its previous identifier and content. Undo of a creation MUST delete the item only if it is unchanged. Undo of an edit MUST restore the previous values of the changed fields only. | M2 | C |
 | JOB-134 | An undo MUST itself be a logged, undoable operation, which gives redo. | M2 | E |
 | JOB-135 | Undo of a multi-item operation MUST report per item and MAY partly succeed; the entry then shows which items were restored. | M3 | E |
-| JOB-136 | The user MUST be able to turn off the capture of before-images. Undo is then unavailable and the interface says so wherever Undo would appear. | M2 | UI |
+| JOB-136 | The user MUST be able to turn off the capture of before-images with the setting `undo.capture` (on by default). Undo is then unavailable and the interface says so wherever Undo would appear; the entries are still written (SEC-055) and say "not captured" (JOB-131). Turning it off asks whether to delete every snapshot already kept, at once, or to keep them until their entries expire (LOC-032); entries whose snapshots were deleted say so. | M2 | UI |
 | JOB-137 | Service specifications MUST list, for each of their write commands, whether it is undoable and what undo restores. Anything not restorable (for example a deleted user's password or a deleted file's content) is stated in the confirmation for that action. | M2 | R |
-| JOB-138 | The commands below MUST be registered with the effects shown (ARC-030). The job commands are due in M3, with the job engine. | M2 | U |
+| JOB-138 | The commands below MUST be registered with the effects shown (ARC-030), each from the stage its "From" cell gives. A command that changes remote data declares its strongest effect, and the engine computes each invocation's effect by the rule shown (ARC-032). | M2 | U |
 
-| Command | Effect | Runs as | Notes |
-| --- | --- | --- | --- |
-| `activity.list` / `activity.get` | local | call | JOB-121 |
-| `activity.export` | local | call | JOB-122 |
-| `activity.clear` | local, confirm required | call | Deletes entries and their snapshots (JOB-123) |
-| `activity.undo` | The effect of the requests it issues (ARC-032) | call or job | JOB-130 to JOB-136 |
-| `jobs.list` / `jobs.get` / `jobs.report` | local | call | JOB-005, JOB-008 |
-| `jobs.pause` / `jobs.resume` / `jobs.cancel` | local | call | Resuming passes the safety policy again (JOB-012) |
-| `jobs.retry_failed` | The effect of the original job | job | Passes the safety policy again (JOB-012) |
-| `jobs.rerun` | The effect of the original job | job | Opens a new plan with the same parameters and passes the safety policy again (JOB-201) |
-| `data.files.inspect` | local | call | Detects the format, import profile and encoding of a file the user chose, and returns a sample (JOB-210, JOB-227, JOB-234) |
-| `masking.rules.list` / `masking.rules.save` | local | call | JOB-254; due in M10 |
-| `masking.rules.delete` | local, confirm required | call | JOB-254; due in M10 |
+| Command | Effect | Runs as | From | Notes |
+| --- | --- | --- | --- | --- |
+| `activity.list` / `activity.get` | local | call | M2 | JOB-121 |
+| `activity.export` | local | call | M2 | JOB-122. `interactive_only` (ARC-039) |
+| `activity.clear` | local, confirm required | call | M2 | Deletes entries and their snapshots (JOB-123). `interactive_only`; the CLI's confirmation is `activity` (SEC-124) |
+| `activity.undo` | destructive; for an invocation, the effect of the requests its entry fixes (undoing a creation deletes; undoing an edit that only changed values writes) | call | M2 | Undoes one entry of a call, at most the 500 documents of JOB-261, as one request or one commit (JOB-130 to JOB-134). Not `interactive_only`: it passes the safety policy like any change |
+| `activity.undo_bulk` | destructive; computed as for `activity.undo` | job | M3 | Undoes an entry of a job, reporting per item (JOB-135) |
+| `jobs.list` / `jobs.get` / `jobs.report` | local | call | M3 | JOB-005, JOB-008 |
+| `jobs.pause` / `jobs.resume` / `jobs.cancel` | local | call | M3 | Resuming passes the safety policy again (JOB-012) |
+| `jobs.retry_failed` | destructive; for an invocation, the computed effect of the original job | job | M3 | Passes the safety policy again (JOB-012) |
+| `jobs.rerun` | destructive; for an invocation, the computed effect of the original job | job | M3 | Opens a new plan with the same parameters and passes the safety policy again (JOB-201) |
+| `data.files.inspect` | local | call | M3 | Detects the format, import profile and encoding of a file the user chose, and returns a sample (JOB-210, JOB-227, JOB-234) |
+| `masking.rules.list` / `masking.rules.save` | local | call | M10 | JOB-254 |
+| `masking.rules.delete` | local, confirm required | call | M10 | JOB-254 |
 
 ## 12. Open questions
 

@@ -3,7 +3,7 @@ use std::sync::Mutex;
 use firecraft_ports::{BoxFuture, Opener, Url};
 use firecraft_testkit::covers;
 
-use super::{LINUX_OPEN, MACOS_OPEN, NativeOpener, Plan, plan_for};
+use super::{LINUX_OPEN, MACOS_OPEN, NativeOpener, OPEN_ANSWERS_WITHIN, Plan, opened, plan_for};
 use crate::DesktopSystem;
 
 const ADDRESS: &str = "https://accounts.google.com/o/oauth2/v2/auth?client_id=demo&state=a%20b";
@@ -87,4 +87,19 @@ async fn the_opener_hands_its_plan_over_and_runs_nothing_for_a_refused_address()
             argument: String::from(ADDRESS)
         }]
     );
+}
+
+#[test]
+fn only_an_open_that_ended_and_failed_counts_as_a_browser_that_did_not_open() {
+    covers!("CON-080", "SEC-011");
+    // `open` ended with status zero: the system took the address.
+    assert!(opened(Some(true)).is_ok());
+    // It had not ended in time: FireCraft cannot tell, and the sign-in goes on waiting.
+    assert!(opened(None).is_ok());
+    // It ended with another status, or its status could not be read: nothing opened it.
+    let error = opened(Some(false)).unwrap_err();
+    assert_eq!(error.category(), firecraft_model::Category::Unsupported);
+    assert_eq!(error.code().as_str(), "opener.not_opened");
+    // The wait is short against the five minutes a sign-in waits (CON-080).
+    assert!(OPEN_ANSWERS_WITHIN <= std::time::Duration::from_secs(10));
 }

@@ -452,6 +452,9 @@ All notable changes to FireCraft are recorded here. The format follows
 
 - A parameter file or a settings file that is cut off just after a line break is refused with a
   column counted from 1, as every other position in a refusal is; it used to say column 0.
+- On macOS the Google sign-in says when the browser could not be opened: the result of the
+  system's `open` is read. Before, a failure there went unnoticed until the sign-in ran out of
+  time.
 
 ### Security
 

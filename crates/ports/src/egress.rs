@@ -1580,6 +1580,15 @@ mod tests {
             let url = format!("https://{}/", host.replace('*', "one"));
             assert!(policy.parse(&url).is_ok(), "{host} is named and refused");
         }
+        // A host is always written as code, or this test would not see it.
+        for prose in statement.split('`').step_by(2) {
+            for ending in [".com", ".app", ".net", ".org", ".dev", ".io"] {
+                assert!(
+                    !prose.contains(ending),
+                    "a host name outside code: {ending}"
+                );
+            }
+        }
         // What only the browser opens is named, and FireCraft itself can request none of it.
         let mut opened = hosts_named(statement, "What FireCraft opens in your browser\n");
         assert!(

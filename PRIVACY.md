@@ -18,8 +18,8 @@ Nothing passes through a server of FireCraft's.
 | Host | What is sent | When |
 | --- | --- | --- |
 | `oauth2.googleapis.com` | With a service account key: a request for an access token, signed with the key, that names the service account and the access asked for. The key itself never leaves your device | When you add or test a connection, and when a connection you use needs a new token |
-| `oauth2.googleapis.com` | With a Google sign-in: the exchange of the code your browser brought back, later renewals of the access token, and the revocation when you sign out. Each names the OAuth client you created, with its secret | When you sign in, when FireCraft lists that account's projects or you use a connection of it, and when you sign out |
-| `oauth2.googleapis.com` | With a `gcloud` connection only: one token-information call for each token that your `gcloud` printed, to learn when it expires and which account it belongs to. To get that token FireCraft runs your `gcloud`, which talks to Google by itself, as it does when you run it; those requests are `gcloud`'s, not FireCraft's | When that connection needs a token |
+| `oauth2.googleapis.com` | With a Google sign-in: the exchange of the code your browser brought back and later renewals of the access token, each naming the OAuth client you created, with its secret; and, when you sign out, the revocation of the account's token, which carries only that token | When you sign in, when FireCraft lists that account's projects or you use a connection of it, and when you sign out |
+| `oauth2.googleapis.com` | With a `gcloud` connection only: one token-information call for each token that your `gcloud` printed, to learn when it expires and which account it belongs to. To recognise your `gcloud` and to get each token, FireCraft runs it, and `gcloud` talks to Google by itself, as it does when you run it; those requests are `gcloud`'s, not FireCraft's | When you choose your `gcloud`, and when that connection needs a token |
 | `firebase.googleapis.com` | Your access token and a request for the list of projects it can reach, or for one project's number | Right after you sign in with a Google account, when you list an account's projects, and in the connection test |
 | `firestore.googleapis.com`, `identitytoolkit.googleapis.com`, `firebasedatabase.googleapis.com`, `firebasestorage.googleapis.com` | Your access token and one small read-only request per service. The answers are used only to say whether the service can be reached; they are not shown and not kept | In the connection test, which runs when you add a connection and when you ask for it |
 | `storage.googleapis.com`, `*.firebaseio.com`, `*.firebasedatabase.app` | Nothing in this version. These hosts are admitted for the Cloud Storage and Realtime Database screens, which later versions add | — |
@@ -27,10 +27,12 @@ Nothing passes through a server of FireCraft's.
 | An emulator host you added (desktop app only) | The same requests as to an emulator on this machine, over plain HTTP unless you gave an `https` address. The app marks such a connection as not encrypted | Only after you add that host yourself |
 
 Every request names the app as `FireCraft/<version>` and carries no identifier of your device or
-of your installation. A request made with a user's credential (a Google sign-in, a `gcloud`
-sign-in or a pasted token) also names a quota project in the `x-goog-user-project` header: the
-Google Cloud project that Google counts the request against, which is the connection's own
-project unless you choose another.
+of your installation. A connection's requests to the Firebase and Cloud services, made with a
+user's credential (a Google sign-in, a pasted token, or a `gcloud` sign-in of a person's
+account), also name a quota project in the `x-goog-user-project` header: the Google Cloud
+project that Google counts the request against, which is the connection's own project unless
+you choose another or, for a Google sign-in, choose to send none. The listing of an account's
+projects and the token requests name none.
 
 A token you paste is sent only to the Google services above with your requests, and never
 anywhere else to inspect it.
@@ -62,26 +64,30 @@ choose them. FireCraft itself never requests these hosts.
   and your network can see those names, as it can for any app.
 - The desktop app uses no proxy in this version, even one that your system or environment
   names.
-- In the web app your browser makes these choices. It also adds its own user agent and the
-  address of the page to each request, and asks Google's permission before a request, as
-  browsers do for every site.
+- In the web app your browser makes these choices. Once the web app sends requests, your
+  browser will add its own user agent and the address of the site to each, and ask the host's
+  permission first, as browsers do for every site.
 
 ## What stays on your device
 
 Your credentials, connections and settings are kept on your device in a store that is
 encrypted. In the desktop app the key that protects it is held by your operating-system account
-(Windows Credential Manager, the macOS keychain).
+(Windows Credential Manager, the macOS keychain). On Linux this version saves nothing, because
+it has no key store there yet.
 
-The desktop app's logs are plain text files in its data folder. They are not encrypted, which
-is why they hold nothing of yours: a log line records a request's method, host, path template,
-status, duration and sizes, and never a token, a key, or data read from a project. A crash
-leaves a note in the same place and sends nothing.
+The desktop app's logs are plain text files in a folder of their own
+(`%LOCALAPPDATA%\FireCraft\logs` on Windows, `~/Library/Logs/FireCraft` on macOS). They are not
+encrypted, which is why they hold nothing of yours: a line about a request records its method,
+host, path template, status, duration and sizes, every other line holds only fixed words and
+numbers, and no line holds a token, a key, an identifier of yours or data read from a project.
+A crash leaves a note in the same logs and sends nothing.
 
 The web app in this version saves nothing and sends no request: what you enter is gone when you
 close or reload the tab.
 
-**Settings → Data → Erase all data** removes the store, its key and the logs. It does not revoke
-a Google sign-in at Google; the confirmation names the page of your Google Account where you do
+**Settings → Data → Erase all data** removes the store, its key, the copy of the store kept
+before an upgrade, and the logs with any crash notes. It does not revoke a Google sign-in at
+Google; the confirmation names the page of your Google Account where you do
 that.
 
 ## The hosted web app

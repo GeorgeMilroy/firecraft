@@ -475,6 +475,102 @@ fn the_apps_statement_and_the_repositorys_name_the_same_hosts() {
     );
 }
 
+/// The repository's statement as the blocks the app shows: headings, paragraphs, list items and
+/// the cells of the table of hosts, in order, without Markdown's marks.
+fn repository_blocks(repository: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in repository.lines() {
+        if line.starts_with("# ") {
+            open = false;
+        } else if let Some(heading) = line.strip_prefix("## ") {
+            blocks.push(heading.to_owned());
+            open = false;
+        } else if line.starts_with('|') {
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+            let rule = cells.iter().all(|cell| cell.chars().all(|c| c == '-'));
+            if !rule && cells.first() != Some(&"Host") {
+                blocks.extend(cells.into_iter().map(str::to_owned));
+            }
+            open = false;
+        } else if let Some(item) = line.strip_prefix("- ") {
+            blocks.push(item.to_owned());
+            open = true;
+        } else if line.trim().is_empty() {
+            open = false;
+        } else if open && let Some(last) = blocks.last_mut() {
+            last.push(' ');
+            last.push_str(line.trim());
+        } else {
+            blocks.push(line.trim().to_owned());
+            open = true;
+        }
+    }
+    blocks
+}
+
+/// A block as it is compared: no Markdown marks, single spaces, no full stop at its end (a cell
+/// of the table has none in the file).
+fn compared(block: &str) -> String {
+    let plain = block.replace(['`'], "").replace("**", "");
+    let plain = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+    plain.trim_end_matches('.').to_owned()
+}
+
+#[test]
+fn the_apps_statement_says_what_the_repositorys_says_block_for_block() {
+    covers!("SEC-093");
+    // What the app words differently, each on purpose: it is a statement, not a page; it names
+    // a place in Settings in words; an empty cell is said; and it links to no file.
+    const DIFFERENCES: &[(&str, &str)] = &[
+        ("This page lists", "This statement lists"),
+        (
+            "unless this page says otherwise; before it is turned on, this page will say so",
+            "unless this statement says otherwise; before it is turned on, this statement will \
+             say so",
+        ),
+        (
+            "Settings → Data → Erase all data removes",
+            "Erase all data, under Data in Settings, removes",
+        ),
+        (
+            "Settings → Data shows the answer",
+            "Data in Settings shows the answer",
+        ),
+        (
+            ", and the specification behind this page is \
+             [docs/specs/003-security-privacy.md](docs/specs/003-security-privacy.md)",
+            "",
+        ),
+    ];
+    let repository: Vec<String> = repository_blocks(include_str!("../../../PRIVACY.md"))
+        .iter()
+        .map(|block| {
+            let mut block = compared(block);
+            for (theirs, ours) in DIFFERENCES {
+                block = block.replace(theirs, ours);
+            }
+            if block == "—" {
+                block = String::from("Never in this version");
+            }
+            block
+        })
+        .collect();
+    let app: Vec<String> = privacy::statement_texts()
+        .iter()
+        .map(|text| compared(text))
+        .collect();
+    for (index, (theirs, ours)) in repository.iter().zip(&app).enumerate() {
+        assert_eq!(ours, theirs, "block {index} of the statement differs");
+    }
+    assert_eq!(app.len(), repository.len(), "one statement is longer");
+    // Each difference above is one the file still has, or the list has gone stale.
+    let file = compared(include_str!("../../../PRIVACY.md"));
+    for (theirs, _) in DIFFERENCES {
+        assert!(file.contains(&compared(theirs)), "{theirs}");
+    }
+}
+
 // ----- snapshots -----------------------------------------------------------------------------
 
 #[test]

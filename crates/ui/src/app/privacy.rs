@@ -154,8 +154,9 @@ fn statement() -> Vec<Block> {
             ),
             tr!(
                 "In the desktop app once at start, to find running emulators, unless you turn \
-                 Find emulators at start off; and when you look for, add, test or use an \
-                 emulator."
+                 Find emulators at start off; when you open the emulators method of Add \
+                 connection, or ask to find emulators; and when you add, test or use an \
+                 emulator connection."
             ),
         ),
         host(
@@ -253,11 +254,11 @@ fn statement() -> Vec<Block> {
         Paragraph(tr!(
             "When you first save something in the web app, it asks your browser to keep that \
              data, and Data in Settings shows the answer. Without it, the browser may clear the \
-             data when it runs short of space, and Safari deletes a site's data after seven \
-             days of use in which you did not open the site. In a browser that offers no secure \
-             connection, IndexedDB, WebCrypto or Web Locks to the page, the web app saves \
-             nothing, says what is missing, and what you enter is gone when you close or reload \
-             the tab."
+             data when it runs short of space. Safari, whether or not it agreed, deletes a \
+             site's data after seven days of use in which you did not open the site. In a \
+             browser that offers no secure connection, IndexedDB, WebCrypto or Web Locks to the \
+             page, the web app saves nothing, says what is missing, and what you enter is gone \
+             when you close or reload the tab."
         )),
         Paragraph(tr!(
             "Erase all data, under Data in Settings, removes the store, its key, the copy of the \
@@ -341,8 +342,8 @@ pub fn browser_texts() -> Vec<String> {
     section_texts(&browser_heading())
 }
 
-/// The statement in short, for first run (UX-165): what leaves the device, and that nothing
-/// else does.
+/// The statement in short, for first run (UX-165): what FireCraft sends, what else happens
+/// without it sending anything, and that it sends nothing else.
 #[must_use]
 pub fn short_statement() -> Vec<String> {
     vec![
@@ -352,11 +353,17 @@ pub fn short_statement() -> Vec<String> {
         ),
         tr!(
             "It sends requests only to Google, for the projects you connect and the accounts \
-             you sign in with, and to the Firebase emulators you use, straight from your device."
+             you sign in with, and to Firebase emulators on this machine or on a host you \
+             added, straight from your device."
         ),
         tr!(
-            "Nothing else leaves your device: what FireCraft saves of your credentials, \
-             connections and settings stays on it, encrypted."
+            "The desktop app also looks for emulators on this machine when it starts, unless \
+             you turn that off, and the web app is loaded from the site that serves it, which \
+             sees your address as every web host does."
+        ),
+        tr!(
+            "FireCraft sends nothing else. What it saves of your connections and settings, and \
+             in the desktop app of your credentials, stays on your device, encrypted."
         ),
     ]
 }

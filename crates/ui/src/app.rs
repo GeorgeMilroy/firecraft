@@ -725,13 +725,30 @@ impl App {
         self.screens.workspace.model.session()
     }
 
-    /// Restores a workspace session (UX-024): every tab not loaded, each history empty.
-    pub fn restore_workspace(&mut self, session: &workspace::model::Session) {
-        self.screens.workspace.model = workspace::model::Workspace::from_session(session);
+    /// Restores a workspace session (UX-024) in place of the whole workspace: every tab not
+    /// loaded, each history empty, and the tabs it replaces gone with their contents, their
+    /// dialogs and any question about their unsaved edits.
+    ///
+    /// # Errors
+    ///
+    /// A session the app could never have written ([`workspace::model::Workspace::from_session`]
+    /// lists what is refused) restores nothing: the workspace is left without tabs, as UX-024
+    /// says of a record that cannot be read, and the refusal is returned for the caller to set
+    /// the record aside, say why (`workspace_session.unreadable`) and save no session.
+    pub fn restore_workspace(
+        &mut self,
+        session: &workspace::model::Session,
+    ) -> Result<(), workspace::model::Unreadable> {
+        let before = &self.screens.workspace.model;
+        let restored = workspace::model::Workspace::from_session(session, before);
+        let refused = restored.as_ref().err().copied();
+        let model = restored.unwrap_or_else(|_| before.cleared());
+        self.screens.workspace.replace(model);
         workspace::follow(&mut self.screens);
         if !self.screens.workspace.model.is_empty() {
             self.screens.opened = true;
         }
+        refused.map_or(Ok(()), Err)
     }
 
     /// Quitting with unsaved edits asks first (UX-365): the request to close is held until the

@@ -55,8 +55,8 @@ fn parity(action: &Action) -> Parity {
         | Action::ResetTabTitle(_)
         | Action::ChangeConnection(_)
         | Action::SetTabConnection(..)
-        | Action::SplitRight
-        | Action::SplitBelow
+        | Action::SplitRight(_)
+        | Action::SplitBelow(_)
         | Action::FocusNextPane
         | Action::FocusPreviousPane
         | Action::NextTab

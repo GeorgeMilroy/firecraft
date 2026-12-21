@@ -9,7 +9,14 @@
 //! the tab shows (its results, its edits) is its type's, outside the model.
 //!
 //! The whole workspace can be given as a [`Session`] and taken back from one, with exactly the
-//! members that the record of UX-024 holds; nothing here stores it.
+//! members that the record of UX-024 holds; nothing here stores it. Taking one back checks it
+//! first ([`Workspace::from_session`]): a session the app could never have written is refused
+//! whole, and what an older build or a removed connection explains is repaired.
+//!
+//! A tab, a pane and a split are named by a number that is never given twice in one run of the
+//! app: a workspace made from another ([`Workspace::from_session`], [`Workspace::cleared`])
+//! goes on counting from it, so an action, a dialog or a tab's content kept under an old number
+//! can never reach a new tab.
 
 use std::borrow::Cow;
 
@@ -591,14 +598,30 @@ impl Workspace {
     /// One pane, without tabs.
     #[must_use]
     pub fn new() -> Self {
-        let pane = PaneId(1);
-        Self {
-            layout: Layout::Pane(pane),
-            panes: vec![Pane::new(pane)],
-            focused: pane,
+        Self::counting_from(1)
+    }
+
+    /// One pane, without tabs, whose numbers start at `next`.
+    fn counting_from(next: u64) -> Self {
+        let mut workspace = Self {
+            layout: Layout::Pane(PaneId(0)),
+            panes: Vec::new(),
+            focused: PaneId(0),
             closed: Vec::new(),
-            next: pane.0.saturating_add(1),
-        }
+            next,
+        };
+        let pane = PaneId(workspace.fresh());
+        workspace.layout = Layout::Pane(pane);
+        workspace.panes.push(Pane::new(pane));
+        workspace.focused = pane;
+        workspace
+    }
+
+    /// One pane, without tabs and with nothing in **Recently closed**, that goes on counting
+    /// from this workspace: what replaces it when every tab is closed at once.
+    #[must_use]
+    pub fn cleared(&self) -> Self {
+        Self::counting_from(self.next)
     }
 
     fn fresh(&mut self) -> u64 {
@@ -1012,10 +1035,7 @@ impl Workspace {
     /// Gives `tab` the custom title `title`, or with `None` (or only spaces) its automatic title
     /// back (UX-307).
     pub fn rename(&mut self, tab: TabId, title: Option<&str>) -> bool {
-        let title = title
-            .map(str::trim)
-            .filter(|title| !title.is_empty())
-            .map(|title| title.chars().take(limits::TITLE_CHARACTERS).collect());
+        let title = custom_title(title);
         match self.tab_mut(tab) {
             Some(kept) => {
                 kept.title = title;
@@ -1089,22 +1109,41 @@ impl Workspace {
         }
     }
 
-    /// Whether a split of the focused pane in `direction` can be made where the workspace is
-    /// `area`, and if not, why (UX-022).
-    pub fn can_split(&self, direction: Direction, area: Area) -> Result<(), SplitRefusal> {
-        if self.focused_tab().is_none() {
+    /// Whether the pane of `tab` can be split in `direction` where the workspace is `area`, and
+    /// if not, why (UX-022). It cannot when any pane, the new one included, would be smaller
+    /// than the smallest a pane may be, whatever the ratios: the whole tree with the new split
+    /// must fit `area` at its minimum, and so must both halves of the pane split.
+    pub fn can_split(
+        &self,
+        tab: TabId,
+        direction: Direction,
+        area: Area,
+    ) -> Result<(), SplitRefusal> {
+        let Some((split, _)) = self.locate(tab) else {
             return Err(SplitRefusal::NothingToSplit);
-        }
+        };
         if self.panes.len() >= limits::MAX_PANES {
             return Err(SplitRefusal::TooMany);
         }
+        let mut after = self.layout.clone();
+        let mut replacement = Some(Layout::Split(Box::new(Split {
+            id: SplitId(0),
+            direction,
+            ratio: limits::SPLIT_RATIO,
+            first: Layout::Pane(split),
+            second: Layout::Pane(PaneId(0)),
+        })));
+        let (min_width, min_height) = if after.replace_pane(split, &mut replacement) {
+            after.min_size()
+        } else {
+            return Err(SplitRefusal::NothingToSplit);
+        };
+        if min_width > area.width || min_height > area.height {
+            return Err(SplitRefusal::TooSmall);
+        }
         let mut arrangement = Arrangement::default();
         self.layout.arrange(area, &mut arrangement);
-        let Some((_, pane)) = arrangement
-            .panes
-            .iter()
-            .find(|(pane, _)| *pane == self.focused)
-        else {
+        let Some((_, pane)) = arrangement.panes.iter().find(|(pane, _)| *pane == split) else {
             return Err(SplitRefusal::TooSmall);
         };
         // The pane is divided in the middle: both halves keep the smallest size, and so does
@@ -1126,18 +1165,22 @@ impl Workspace {
         }
     }
 
-    /// Splits the focused pane in `direction` (UX-022): the new pane shows a duplicate of the
-    /// focused tab, not loaded, and takes the focus. The size is not checked here: the caller
-    /// asks [`Workspace::can_split`] first. Returns the new pane and its tab.
-    pub fn split(&mut self, direction: Direction) -> Result<(PaneId, TabId), SplitRefusal> {
+    /// Splits the pane of `tab` in `direction` (UX-022): the new pane shows a duplicate of
+    /// `tab`, not loaded, and takes the focus. The size is not checked here: the caller asks
+    /// [`Workspace::can_split`] first. Returns the new pane and its tab.
+    pub fn split(
+        &mut self,
+        tab: TabId,
+        direction: Direction,
+    ) -> Result<(PaneId, TabId), SplitRefusal> {
+        let (old, _) = self.locate(tab).ok_or(SplitRefusal::NothingToSplit)?;
         let visit = self
-            .focused_tab()
-            .map(|tab| tab.visit.clone())
+            .tab(tab)
+            .map(|kept| kept.visit.clone())
             .ok_or(SplitRefusal::NothingToSplit)?;
         if self.panes.len() >= limits::MAX_PANES {
             return Err(SplitRefusal::TooMany);
         }
-        let old = self.focused;
         let new = PaneId(self.fresh());
         let split = SplitId(self.fresh());
         let tab = TabId(self.fresh());
@@ -1305,51 +1348,108 @@ impl Workspace {
         }
     }
 
-    /// The workspace that `session` gives back (UX-024): its panes, splits and tabs in order,
-    /// every tab not loaded and with an empty history, and nothing in **Recently closed**. A
-    /// pane without tabs gives its place to its neighbor; the focused pane shows the tab the
-    /// session names, every other pane its first.
-    #[must_use]
-    pub fn from_session(session: &Session) -> Self {
+    /// The workspace that `session` gives back (UX-024), in place of `before`: its panes,
+    /// splits and tabs in order, every tab not loaded and with an empty history, nothing in
+    /// **Recently closed**, and numbers that go on from `before`'s, so that no tab, pane or
+    /// split is ever given a number `before` gave (a content, a dialog or an action kept under
+    /// an old number reaches nothing).
+    ///
+    /// The session is checked before anything is built ([`Session::check`]). Refused whole, as
+    /// a record the app could never have written ([`Unreadable`]):
+    ///
+    /// - more than four panes (UX-022), empty ones included;
+    /// - a split tree deeper than four panes can make it (three splits).
+    ///
+    /// Two more cases cannot be written in this type and so need no check: a split always has
+    /// two parts, and a tab is named only by its place in its pane, never by a number of its
+    /// own, so no tab can be named twice.
+    ///
+    /// Repaired, because an older build, a removed connection (CON-136) or rounding explains
+    /// them:
+    ///
+    /// - a ratio that is not a number, or is outside 0 to 1, takes the default
+    ///   ([`limits::SPLIT_RATIO`]);
+    /// - a pane without tabs is removed, its place going to its neighbor;
+    /// - a custom title is taken as **Rename** takes one: trimmed, at most
+    ///   [`limits::TITLE_CHARACTERS`] characters, an empty one giving the automatic title;
+    /// - the focus names a tab by its place in the record, and stays on that tab when pinned
+    ///   tabs are moved first; a focus that names no tab goes to the first tab of its pane, or
+    ///   of the first pane when its pane names none.
+    ///
+    /// Every other pane shows its first tab.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable`] when the session is refused: the caller then starts without tabs, as
+    /// UX-024 says of a record that cannot be read.
+    pub fn from_session(session: &Session, before: &Self) -> Result<Self, Unreadable> {
+        session.check()?;
         let mut workspace = Self {
             layout: Layout::Pane(PaneId(0)),
             panes: Vec::new(),
             focused: PaneId(0),
             closed: Vec::new(),
-            next: 1,
+            next: before.next,
         };
-        let layout = workspace.take_layout(&session.layout);
-        let Some(layout) = layout else {
-            return Self::new();
+        // The numbers given to each pane's tabs of the record, in the record's order: what the
+        // session's focus names.
+        let mut named: Vec<Vec<TabId>> = Vec::new();
+        let Some(layout) = workspace.take_layout(&session.layout, &mut named) else {
+            return Ok(Self::counting_from(workspace.next));
         };
         workspace.layout = layout;
         let order = workspace.pane_order();
+        let first_tab = |workspace: &Self, pane: PaneId| {
+            workspace
+                .pane(pane)
+                .and_then(|kept| kept.tabs.first())
+                .map(|tab| tab.id)
+        };
+        let focus = session
+            .focused
+            .and_then(|focus| {
+                let tabs = named.get(focus.pane)?;
+                match tabs.get(focus.tab) {
+                    Some(tab) => Some(*tab),
+                    None => {
+                        let (pane, _) = workspace.locate(*tabs.first()?)?;
+                        first_tab(&workspace, pane)
+                    }
+                }
+            })
+            .or_else(|| order.first().and_then(|pane| first_tab(&workspace, *pane)));
         workspace.focused = order.first().copied().unwrap_or(PaneId(0));
-        if let Some(focus) = &session.focused
-            && let Some(pane) = order.get(focus.pane).copied()
-        {
-            workspace.focused = pane;
-            if let Some(kept) = workspace.pane_mut(pane)
-                && let Some(tab) = kept.tabs.get(focus.tab).map(|tab| tab.id)
-            {
-                kept.focused = Some(tab);
-            }
+        if let Some(tab) = focus {
+            workspace.focus(tab);
         }
-        workspace
+        Ok(workspace)
     }
 
-    fn take_layout(&mut self, layout: &SessionLayout) -> Option<Layout> {
+    /// Builds the part `layout` of a session that [`Session::check`] accepted, so at most
+    /// three splits deep: each pane's tabs in order, the pinned ones first. Notes in `named`,
+    /// for each pane of the record in reading order, the numbers given to its tabs in the
+    /// record's order. A part without tabs gives `None`.
+    fn take_layout(
+        &mut self,
+        layout: &SessionLayout,
+        named: &mut Vec<Vec<TabId>>,
+    ) -> Option<Layout> {
         match layout {
-            SessionLayout::Pane(tabs) if tabs.is_empty() => None,
             SessionLayout::Pane(tabs) => {
+                let mut ids = Vec::new();
                 let id = PaneId(self.fresh());
                 let mut pane = Pane::new(id);
                 for kept in tabs {
                     let tab = TabId(self.fresh());
                     let mut restored = Tab::new(tab, kept.visit());
-                    restored.title.clone_from(&kept.title);
+                    restored.title = custom_title(kept.title.as_deref());
                     restored.pinned = kept.pinned;
                     pane.insert(pane.tabs.len(), restored);
+                    ids.push(tab);
+                }
+                named.push(ids);
+                if pane.tabs.is_empty() {
+                    return None;
                 }
                 pane.focused = pane.tabs.first().map(|tab| tab.id);
                 self.panes.push(pane);
@@ -1361,14 +1461,14 @@ impl Workspace {
                 first,
                 second,
             } => {
-                let first = self.take_layout(first);
-                let second = self.take_layout(second);
+                let first = self.take_layout(first, named);
+                let second = self.take_layout(second, named);
                 match (first, second) {
                     (Some(first), Some(second)) => Some(Layout::Split(Box::new(Split {
                         id: SplitId(self.fresh()),
                         direction: *direction,
-                        ratio: if ratio.is_finite() {
-                            ratio.clamp(0.0, 1.0)
+                        ratio: if (0.0..=1.0).contains(ratio) {
+                            *ratio
                         } else {
                             limits::SPLIT_RATIO
                         },
@@ -1383,14 +1483,80 @@ impl Workspace {
     }
 }
 
+/// A custom title as **Rename** and a restored session take it (UX-307): trimmed, at most
+/// [`limits::TITLE_CHARACTERS`] characters; empty, or only spaces, gives the automatic title
+/// back (`None`).
+#[must_use]
+pub fn custom_title(title: Option<&str>) -> Option<String> {
+    title
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(|title| title.chars().take(limits::TITLE_CHARACTERS).collect())
+}
+
+/// Why a session is refused whole (UX-024): it holds what the app could never have written,
+/// so it is a record that cannot be read, and the app starts without tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreadable {
+    /// More panes than the window holds (UX-022).
+    TooManyPanes,
+    /// A split tree deeper than four panes can make it.
+    TooDeep,
+}
+
+/// The deepest a split tree of [`limits::MAX_PANES`] panes can be: one split fewer than panes.
+const MAX_DEPTH: usize = limits::MAX_PANES.saturating_sub(1);
+
 /// The workspace as the `workspace_session` record holds it (UX-024; spec 004, "Workspace
 /// session"): the panes as a split tree, each with its tabs in order, and the focused tab.
 /// Nothing else: not whether a tab is loaded, not its history, not **Recently closed**.
+///
+/// A session read from a record may be damaged or hostile. [`Workspace::from_session`] checks
+/// it with [`Session::check`] before it walks the tree, and dropping a [`SessionLayout`] never
+/// recurses, so no depth of tree overflows the stack there. The derived comparison, copy and
+/// `Debug` do recurse, one level of the tree at a time: use them on a session that
+/// [`Session::check`] accepted, or that [`Workspace::session`] gave. The package that reads
+/// the record bounds the depth of its text in the same way while it parses it, so that a tree
+/// deeper than [`Session::check`] accepts is refused before it is built.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
     pub layout: SessionLayout,
     /// The focused tab, by the place of its pane in reading order and its place in the pane.
     pub focused: Option<SessionFocus>,
+}
+
+impl Session {
+    /// Checks that the app could have written this session: at most [`limits::MAX_PANES`]
+    /// panes, empty ones included, and so at most three splits deep. The tree is walked with
+    /// a list of its own, never by recursion, and the walk stops at the first part past either
+    /// limit, so a tree of any depth is checked in little memory.
+    ///
+    /// # Errors
+    ///
+    /// [`Unreadable`] when it holds more panes or more depth than that.
+    pub fn check(&self) -> Result<(), Unreadable> {
+        let mut waiting = vec![(&self.layout, 0_usize)];
+        let mut panes = 0_usize;
+        while let Some((part, depth)) = waiting.pop() {
+            if depth > MAX_DEPTH {
+                return Err(Unreadable::TooDeep);
+            }
+            match part {
+                SessionLayout::Pane(_) => {
+                    panes = panes.saturating_add(1);
+                    if panes > limits::MAX_PANES {
+                        return Err(Unreadable::TooManyPanes);
+                    }
+                }
+                SessionLayout::Split { first, second, .. } => {
+                    let below = depth.saturating_add(1);
+                    waiting.push((second, below));
+                    waiting.push((first, below));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A part of the split tree of a session.
@@ -1405,6 +1571,34 @@ pub enum SessionLayout {
         first: Box<SessionLayout>,
         second: Box<SessionLayout>,
     },
+}
+
+/// Dropping a tree takes its parts apart one by one with a list of its own, so that a tree
+/// thousands of splits deep, as a damaged record may hold, is freed without recursion.
+impl Drop for SessionLayout {
+    fn drop(&mut self) {
+        let mut parts = Vec::new();
+        take_parts(self, &mut parts);
+        while let Some(mut part) = parts.pop() {
+            take_parts(&mut part, &mut parts);
+            // `part` is now a pane or a split of two empty panes: dropping it goes one level
+            // down at most.
+        }
+    }
+}
+
+/// Moves the two parts of `part`, when it is a split, to `into`, leaving empty panes behind.
+fn take_parts(part: &mut SessionLayout, into: &mut Vec<SessionLayout>) {
+    if let SessionLayout::Split { first, second, .. } = part {
+        into.push(core::mem::replace(
+            &mut **first,
+            SessionLayout::Pane(Vec::new()),
+        ));
+        into.push(core::mem::replace(
+            &mut **second,
+            SessionLayout::Pane(Vec::new()),
+        ));
+    }
 }
 
 /// Which tab is focused: the place of its pane in reading order, and its place in the pane.
@@ -1603,20 +1797,20 @@ mod tests {
         firecraft_testkit::covers!("UX-022");
         let mut workspace = Workspace::new();
         assert_eq!(
-            workspace.can_split(Direction::Right, WIDE),
+            workspace.can_split_focused(Direction::Right, WIDE),
             Err(SplitRefusal::NothingToSplit)
         );
         let tab = opened(&mut workspace, document("alpha", "a"), true);
-        assert_eq!(workspace.can_split(Direction::Right, WIDE), Ok(()));
-        let (pane, copy) = workspace.split(Direction::Right).unwrap();
+        assert_eq!(workspace.can_split_focused(Direction::Right, WIDE), Ok(()));
+        let (pane, copy) = workspace.split_focused(Direction::Right).unwrap();
         assert_ne!(copy, tab);
         assert_eq!(workspace.focused_pane(), pane);
         assert_eq!(workspace.pane_count(), 2);
-        workspace.split(Direction::Below).unwrap();
-        workspace.split(Direction::Right).unwrap();
+        workspace.split_focused(Direction::Below).unwrap();
+        workspace.split_focused(Direction::Right).unwrap();
         assert_eq!(workspace.pane_count(), 4);
         assert_eq!(
-            workspace.can_split(Direction::Right, WIDE),
+            workspace.can_split_focused(Direction::Right, WIDE),
             Err(SplitRefusal::TooMany)
         );
         // A narrow window refuses a split that would make a pane narrower than its minimum.
@@ -1624,11 +1818,11 @@ mod tests {
         opened(&mut narrow, document("alpha", "a"), true);
         let small = Area::new(0.0, 0.0, 400.0, 300.0);
         assert_eq!(
-            narrow.can_split(Direction::Right, small),
+            narrow.can_split_focused(Direction::Right, small),
             Err(SplitRefusal::TooSmall)
         );
         assert_eq!(
-            narrow.can_split(Direction::Below, small),
+            narrow.can_split_focused(Direction::Below, small),
             Err(SplitRefusal::TooSmall)
         );
     }
@@ -1639,7 +1833,7 @@ mod tests {
         let mut workspace = Workspace::new();
         let first_pane = workspace.focused_pane();
         let tab = opened(&mut workspace, document("alpha", "a"), true);
-        let (second_pane, copy) = workspace.split(Direction::Right).unwrap();
+        let (second_pane, copy) = workspace.split_focused(Direction::Right).unwrap();
         let arrangement = workspace.arrange(WIDE);
         assert_eq!(arrangement.panes.len(), 2);
         assert_eq!(arrangement.panes[0].0, first_pane);
@@ -1702,8 +1896,11 @@ mod tests {
         );
     }
 
+    /// UX-306: every tab has a type. The model keeps it with each entry of the history, so a
+    /// tab never shows a resource under another type's icon or name; the icon and the name in
+    /// the description are proven through the shell.
     #[test]
-    fn a_tab_shows_its_type_and_keeps_it_across_its_history() {
+    fn every_tab_keeps_its_type_across_its_history() {
         firecraft_testkit::covers!("UX-306");
         let mut workspace = Workspace::new();
         let tab = opened(
@@ -1819,7 +2016,7 @@ mod tests {
         assert!(!workspace.go_to_tab(Some(8)));
         assert!(workspace.go_to_tab(None));
         assert_eq!(workspace.focused_tab().unwrap().id(), c);
-        let (second_pane, _) = workspace.split(Direction::Right).unwrap();
+        let (second_pane, _) = workspace.split_focused(Direction::Right).unwrap();
         assert!(workspace.focus_next_pane(false));
         assert_eq!(workspace.focused_pane(), first_pane);
         assert!(workspace.focus_next_pane(true));
@@ -1850,15 +2047,15 @@ mod tests {
         workspace.rename(a, Some("Mine"));
         workspace.set_pinned(overview, true);
         workspace.set_loaded(a, true);
-        workspace.split(Direction::Right).unwrap();
+        workspace.split_focused(Direction::Right).unwrap();
         let b = opened(&mut workspace, document("beta", "b"), true);
-        workspace.split(Direction::Below).unwrap();
+        workspace.split_focused(Direction::Below).unwrap();
         workspace.focus(b);
         workspace.close(overview, "Alpha".to_owned());
         workspace.reopen(0);
         workspace.focus(b);
         let session = workspace.session();
-        let restored = Workspace::from_session(&session);
+        let restored = Workspace::from_session(&session, &Workspace::new()).unwrap();
         assert_eq!(restored.session(), session);
         assert_eq!(restored.pane_count(), workspace.pane_count());
         assert_eq!(
@@ -1896,19 +2093,25 @@ mod tests {
             },
             focused: Some(SessionFocus { pane: 4, tab: 9 }),
         };
-        let restored = Workspace::from_session(&session);
+        let restored = Workspace::from_session(&session, &Workspace::new()).unwrap();
         assert_eq!(restored.pane_count(), 1);
         assert_eq!(restored.tabs().len(), 1);
         assert!(restored.focused_tab().is_some());
-        let empty = Workspace::from_session(&Session {
-            layout: SessionLayout::Pane(Vec::new()),
-            focused: None,
-        });
+        let empty = Workspace::from_session(
+            &Session {
+                layout: SessionLayout::Pane(Vec::new()),
+                focused: None,
+            },
+            &Workspace::new(),
+        )
+        .unwrap();
         assert!(empty.is_empty());
     }
 
+    /// UX-365: unsaved edits are held in memory only and are not restored after a restart.
+    /// The mark itself, the dot and the description are proven through the shell.
     #[test]
-    fn the_unsaved_mark_is_kept_on_the_tab() {
+    fn unsaved_edits_are_not_restored_with_the_session() {
         firecraft_testkit::covers!("UX-365");
         let mut workspace = Workspace::new();
         let tab = opened(&mut workspace, document("alpha", "a"), true);
@@ -1916,14 +2119,550 @@ mod tests {
         assert!(workspace.tab(tab).unwrap().unsaved());
         let session = workspace.session();
         assert!(
-            !Workspace::from_session(&session).tab_ids_unsaved(),
+            !Workspace::from_session(&session, &Workspace::new())
+                .unwrap()
+                .tab_ids_unsaved(),
             "the session does not hold edits"
         );
+    }
+
+    // ----- a session that is damaged or hostile ------------------------------------------------
+
+    fn session_tab(path: &str) -> SessionTab {
+        SessionTab::of(&Tab::new(TabId(1), document("alpha", path)))
+    }
+
+    /// A chain of `depth` splits, each with an empty pane as its second part, around one pane
+    /// with one tab: every empty pane would collapse, so only the depth makes it wrong.
+    fn chain(depth: usize, ratio: f32) -> SessionLayout {
+        let mut layout = SessionLayout::Pane(vec![session_tab("deep")]);
+        for _ in 0..depth {
+            layout = SessionLayout::Split {
+                direction: Direction::Below,
+                ratio,
+                first: Box::new(layout),
+                second: Box::new(SessionLayout::Pane(Vec::new())),
+            };
+        }
+        layout
+    }
+
+    /// Restores a chain `depth` splits deep on a thread with a stack of `stack` bytes, then
+    /// drops the session there too. The stack is the size of a main thread, where the app
+    /// restores its session: the bound is the check, never a larger stack.
+    fn deep_restore(depth: usize, stack: usize, ratio: f32) -> Result<usize, Unreadable> {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || {
+                let session = Session {
+                    layout: chain(depth, ratio),
+                    focused: Some(SessionFocus { pane: 99, tab: 99 }),
+                };
+                let restored = Workspace::from_session(&session, &Workspace::new());
+                drop(session);
+                restored.map(|workspace| workspace.pane_count())
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// UX-022, UX-024: a session with more panes than the window holds could never have been
+    /// written; it is refused whole, empty panes counted, and the caller starts without tabs.
+    #[test]
+    fn a_session_with_more_than_four_panes_is_refused() {
+        firecraft_testkit::covers!("UX-024", "UX-022");
+        let mut layout = SessionLayout::Pane(vec![session_tab("p0")]);
+        for number in 1..8 {
+            layout = SessionLayout::Split {
+                direction: Direction::Right,
+                ratio: 0.5,
+                first: Box::new(layout),
+                second: Box::new(SessionLayout::Pane(vec![session_tab(&format!(
+                    "p{number}"
+                ))])),
+            };
+        }
+        let eight = Session {
+            layout,
+            focused: None,
+        };
+        // Seven splits in a chain are also deeper than four panes make: either reason refuses.
+        assert!(Workspace::from_session(&eight, &Workspace::new()).is_err());
+        let pane = |path: &str| Box::new(SessionLayout::Pane(vec![session_tab(path)]));
+        let split = |first, second| {
+            Box::new(SessionLayout::Split {
+                direction: Direction::Right,
+                ratio: 0.5,
+                first,
+                second,
+            })
+        };
+        // Eight panes only three splits deep.
+        let quarter = || split(split(pane("a"), pane("b")), split(pane("c"), pane("d")));
+        let balanced = Session {
+            layout: *split(quarter(), quarter()),
+            focused: None,
+        };
+        assert_eq!(
+            Workspace::from_session(&balanced, &Workspace::new()),
+            Err(Unreadable::TooManyPanes)
+        );
+        // Five panes of which one is empty: still more than the app could have written.
+        let five = Session {
+            layout: *split(
+                split(pane("a"), pane("b")),
+                split(
+                    split(pane("c"), pane("d")),
+                    Box::new(SessionLayout::Pane(Vec::new())),
+                ),
+            ),
+            focused: None,
+        };
+        assert_eq!(
+            Workspace::from_session(&five, &Workspace::new()),
+            Err(Unreadable::TooManyPanes)
+        );
+        // Four panes three splits deep, the deepest the app makes, are taken back.
+        let four = Session {
+            layout: *split(pane("a"), split(pane("b"), split(pane("c"), pane("d")))),
+            focused: None,
+        };
+        assert_eq!(
+            Workspace::from_session(&four, &Workspace::new())
+                .map(|workspace| workspace.pane_count()),
+            Ok(4)
+        );
+    }
+
+    /// UX-024: a split tree deeper than four panes can make is refused, however deep, before
+    /// it is walked, and dropping it never recurses: two thousand splits on the 1 MiB stack of
+    /// the Windows main thread.
+    #[test]
+    fn a_session_two_thousand_splits_deep_is_refused_on_a_small_stack() {
+        firecraft_testkit::covers!("UX-024");
+        assert_eq!(deep_restore(2_000, 1 << 20, 0.5), Err(Unreadable::TooDeep));
+        // Four splits, one more than four panes can make, are refused as well.
+        assert_eq!(deep_restore(4, 1 << 20, 0.5), Err(Unreadable::TooDeep));
+        assert_eq!(deep_restore(3, 1 << 20, 0.5), Ok(1));
+    }
+
+    /// The same, ten thousand deep with ratios that are not numbers and a focus out of range,
+    /// on 1 MiB.
+    #[test]
+    fn a_session_ten_thousand_splits_deep_is_refused_on_a_small_stack() {
+        firecraft_testkit::covers!("UX-024");
+        assert_eq!(
+            deep_restore(10_000, 1 << 20, f32::NAN),
+            Err(Unreadable::TooDeep)
+        );
+    }
+
+    /// The same, a hundred thousand deep, on the 8 MiB stack of a main thread on Linux and
+    /// macOS.
+    #[test]
+    fn a_session_a_hundred_thousand_splits_deep_is_refused_on_an_8_mib_stack() {
+        firecraft_testkit::covers!("UX-024");
+        assert_eq!(
+            deep_restore(100_000, 8 << 20, 0.5),
+            Err(Unreadable::TooDeep)
+        );
+    }
+
+    /// UX-024: what an older build or rounding explains is repaired: a ratio that is not a
+    /// number or is outside 0 to 1 takes the default, one within it is kept.
+    #[test]
+    fn a_session_ratio_out_of_range_takes_the_default() {
+        firecraft_testkit::covers!("UX-024", "UX-022");
+        for (written, restored) in [
+            (f32::NAN, limits::SPLIT_RATIO),
+            (f32::INFINITY, limits::SPLIT_RATIO),
+            (-0.25, limits::SPLIT_RATIO),
+            (1.5, limits::SPLIT_RATIO),
+            (0.25, 0.25),
+            (0.0, 0.0),
+            (1.0, 1.0),
+        ] {
+            let session = Session {
+                layout: SessionLayout::Split {
+                    direction: Direction::Right,
+                    ratio: written,
+                    first: Box::new(SessionLayout::Pane(vec![session_tab("a")])),
+                    second: Box::new(SessionLayout::Pane(vec![session_tab("b")])),
+                },
+                focused: None,
+            };
+            let workspace = Workspace::from_session(&session, &Workspace::new()).unwrap();
+            let Layout::Split(split) = workspace.layout() else {
+                panic!("the split was not restored for {written}");
+            };
+            assert_eq!(split.ratio.to_bits(), restored.to_bits(), "{written}");
+        }
+    }
+
+    /// UX-307, UX-024: a restored custom title obeys the rules of **Rename**: trimmed, at most
+    /// 120 characters, and a blank one gives the automatic title back.
+    #[test]
+    fn a_restored_custom_title_obeys_the_rules_of_rename() {
+        firecraft_testkit::covers!("UX-307", "UX-024");
+        let mut blank = session_tab("a");
+        blank.title = Some("   ".to_owned());
+        let mut huge = session_tab("b");
+        huge.title = Some("x".repeat(2 * 1024 * 1024));
+        let mut padded = session_tab("c");
+        padded.title = Some("  Orders ".to_owned());
+        let session = Session {
+            layout: SessionLayout::Pane(vec![blank, huge, padded]),
+            focused: None,
+        };
+        let workspace = Workspace::from_session(&session, &Workspace::new()).unwrap();
+        let tabs = workspace.tabs();
+        assert_eq!(tabs[0].custom_title(), None);
+        assert_eq!(
+            tabs[1].custom_title().map(|title| title.chars().count()),
+            Some(limits::TITLE_CHARACTERS)
+        );
+        assert_eq!(tabs[2].custom_title(), Some("Orders"));
+    }
+
+    /// UX-024: the focus names its tab by identity, so moving the pinned tabs first does not
+    /// move it; a focus that names no tab goes to the first tab of its pane, or of the first
+    /// pane when its pane is not there.
+    #[test]
+    fn a_restored_focus_stays_on_its_tab_or_goes_to_the_first_of_its_pane() {
+        firecraft_testkit::covers!("UX-024");
+        let mut pinned = session_tab("pinned");
+        pinned.pinned = true;
+        let focused = |focused: Option<SessionFocus>| {
+            let session = Session {
+                layout: SessionLayout::Split {
+                    direction: Direction::Right,
+                    ratio: 0.5,
+                    first: Box::new(SessionLayout::Pane(vec![session_tab("one")])),
+                    second: Box::new(SessionLayout::Pane(vec![
+                        session_tab("plain"),
+                        pinned.clone(),
+                    ])),
+                },
+                focused,
+            };
+            let workspace = Workspace::from_session(&session, &Workspace::new()).unwrap();
+            workspace
+                .focused_tab()
+                .and_then(|tab| tab.visit().place.path.clone())
+        };
+        let at = |pane, tab| Some(SessionFocus { pane, tab });
+        assert_eq!(focused(at(1, 0)).as_deref(), Some("plain"));
+        assert_eq!(focused(at(1, 1)).as_deref(), Some("pinned"));
+        // A tab out of range: the first of its pane, which is the pinned one now.
+        assert_eq!(focused(at(1, 7)).as_deref(), Some("pinned"));
+        // A pane out of range, or no focus at all: the first tab of the first pane.
+        assert_eq!(focused(at(5, 0)).as_deref(), Some("one"));
+        assert_eq!(focused(None).as_deref(), Some("one"));
+        // A focus on an empty pane, which is removed: the first pane's first tab.
+        let session = Session {
+            layout: SessionLayout::Split {
+                direction: Direction::Right,
+                ratio: 0.5,
+                first: Box::new(SessionLayout::Pane(vec![session_tab("one")])),
+                second: Box::new(SessionLayout::Pane(Vec::new())),
+            },
+            focused: at(1, 0),
+        };
+        let workspace = Workspace::from_session(&session, &Workspace::new()).unwrap();
+        assert_eq!(
+            workspace
+                .focused_tab()
+                .unwrap()
+                .visit()
+                .place
+                .path
+                .as_deref(),
+            Some("one")
+        );
+    }
+
+    /// UX-024: a restore never gives a tab, a pane or a split a number the workspace it
+    /// replaces gave, so nothing kept under an old number reaches a restored tab; nor does a
+    /// workspace emptied after all data was erased.
+    #[test]
+    fn a_restored_workspace_never_reuses_a_number() {
+        firecraft_testkit::covers!("UX-024");
+        let mut before = Workspace::new();
+        for path in ["a", "b", "c"] {
+            opened(&mut before, document("alpha", path), true);
+        }
+        before.split_focused(Direction::Right).unwrap();
+        let session = before.session();
+        let old: Vec<TabId> = before.tabs().iter().map(|tab| tab.id()).collect();
+        let old_panes = before.pane_order();
+        let restored = Workspace::from_session(&session, &before).unwrap();
+        for tab in restored.tabs() {
+            assert!(!old.contains(&tab.id()), "{:?} given twice", tab.id());
+        }
+        for pane in restored.pane_order() {
+            assert!(!old_panes.contains(&pane), "{pane:?} given twice");
+        }
+        let mut cleared = restored.cleared();
+        let fresh = opened(&mut cleared, document("alpha", "d"), true);
+        assert!(!old.contains(&fresh));
+        assert!(restored.tabs().iter().all(|tab| tab.id() != fresh));
+        assert!(!restored.pane_order().contains(&cleared.focused_pane()));
+    }
+
+    /// UX-022: a split is refused whenever a pane would be smaller than its minimum, whatever
+    /// pane is focused: here two panes side by side in a window too narrow for both, where the
+    /// first is drawn at its minimum and the tree no longer fits.
+    #[test]
+    fn a_split_is_refused_when_the_panes_would_not_keep_their_minimum() {
+        firecraft_testkit::covers!("UX-022");
+        let mut workspace = Workspace::new();
+        let first = opened(&mut workspace, document("alpha", "a"), true);
+        workspace.split_focused(Direction::Right).unwrap();
+        let small = Area::new(0.0, 0.0, 400.0, 900.0);
+        assert_eq!(
+            workspace.can_split(first, Direction::Below, small),
+            Err(SplitRefusal::TooSmall)
+        );
+        assert_eq!(
+            workspace.can_split(first, Direction::Right, small),
+            Err(SplitRefusal::TooSmall)
+        );
+        // Wide enough for the two, a split below of the first is allowed.
+        let fits = Area::new(0.0, 0.0, 480.0, 900.0);
+        assert_eq!(workspace.can_split(first, Direction::Below, fits), Ok(()));
+        // Three panes side by side need 720 points.
+        assert_eq!(
+            workspace.can_split(first, Direction::Right, Area::new(0.0, 0.0, 719.0, 900.0)),
+            Err(SplitRefusal::TooSmall)
+        );
+    }
+
+    /// UX-022, UX-028: a split acts on the pane of the tab it is asked for, and shows a copy of
+    /// that tab, whichever tab its pane shows.
+    #[test]
+    fn a_split_copies_the_tab_it_is_asked_for() {
+        firecraft_testkit::covers!("UX-022");
+        let mut workspace = Workspace::new();
+        let a = opened(&mut workspace, document("alpha", "a"), true);
+        let _c = opened(&mut workspace, document("alpha", "c"), true);
+        let (pane, copy) = workspace.split(a, Direction::Right).unwrap();
+        assert_eq!(workspace.focused_pane(), pane);
+        assert_eq!(
+            workspace.tab(copy).unwrap().visit().place.path.as_deref(),
+            Some("a")
+        );
+    }
+
+    // ----- the model, driven at random ---------------------------------------------------------
+
+    /// A small generator of the steps: the same seed gives the same steps.
+    struct Steps(u64);
+
+    impl Steps {
+        fn below(&mut self, n: usize) -> usize {
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            if n == 0 {
+                0
+            } else {
+                usize::try_from(x.checked_rem(u64::try_from(n).unwrap()).unwrap()).unwrap()
+            }
+        }
+    }
+
+    fn layout_depth(layout: &Layout) -> usize {
+        match layout {
+            Layout::Pane(_) => 0,
+            Layout::Split(split) => {
+                assert!(split.ratio.is_finite() && (0.0..=1.0).contains(&split.ratio));
+                layout_depth(&split.first)
+                    .max(layout_depth(&split.second))
+                    .saturating_add(1)
+            }
+        }
+    }
+
+    fn holds(workspace: &Workspace, context: &str) {
+        let order = workspace.pane_order();
+        assert!(workspace.pane_count() <= limits::MAX_PANES, "{context}");
+        assert_eq!(order.len(), workspace.pane_count(), "{context}");
+        assert!(layout_depth(workspace.layout()) <= MAX_DEPTH, "{context}");
+        assert!(
+            workspace.pane(workspace.focused_pane()).is_some(),
+            "{context}"
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        for id in &order {
+            let pane = workspace.pane(*id).unwrap();
+            if order.len() > 1 {
+                assert!(!pane.tabs().is_empty(), "an empty pane kept {context}");
+            }
+            match pane.focused() {
+                Some(shown) => assert!(pane.tabs().iter().any(|tab| tab.id() == shown)),
+                None => assert!(pane.tabs().is_empty(), "{context}"),
+            }
+            let pinned = pane.tabs().iter().take_while(|tab| tab.pinned()).count();
+            assert!(
+                pane.tabs()[pinned..].iter().all(|tab| !tab.pinned()),
+                "{context}"
+            );
+            for tab in pane.tabs() {
+                assert!(seen.insert(tab.id()), "a tab in two places {context}");
+                assert!(tab.history_len() <= limits::HISTORY, "{context}");
+            }
+        }
+        if !workspace.is_empty() {
+            assert!(workspace.focused_tab().is_some(), "{context}");
+        }
+        assert!(
+            workspace.closed().len() <= limits::RECENTLY_CLOSED,
+            "{context}"
+        );
+    }
+
+    /// UX-021 to UX-024, UX-308: whatever is done, in any order, the workspace keeps its
+    /// rules: at most four panes, no empty pane beside others, a focused tab while tabs are
+    /// open, no tab in two places, pinned tabs first, at most 50 entries of history and 20
+    /// closed tabs, ratios within range; and a session round trip keeps them.
+    #[test]
+    fn the_workspace_keeps_its_rules_whatever_is_done() {
+        firecraft_testkit::covers!("UX-021", "UX-022", "UX-023", "UX-024", "UX-308");
+        let area = Area::new(0.0, 0.0, 1920.0, 1080.0);
+        for seed in 1..=300_u64 {
+            let mut steps = Steps(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut workspace = Workspace::new();
+            for step in 0..400 {
+                let connection = ["alpha", "beta", "gamma"][steps.below(3)];
+                let tabs: Vec<TabId> = workspace.tabs().iter().map(|tab| tab.id()).collect();
+                let tab = (!tabs.is_empty()).then(|| tabs[steps.below(tabs.len())]);
+                let operation = steps.below(18);
+                match (operation, tab) {
+                    (0, _) => {
+                        let visit = if steps.below(8) == 0 {
+                            Visit::at(Place::overview(connection))
+                        } else {
+                            document(connection, &format!("p{}", steps.below(12)))
+                        };
+                        workspace.open(visit, steps.below(3) == 0);
+                    }
+                    (1 | 2, Some(tab)) => {
+                        workspace.close(tab, "t".to_owned());
+                    }
+                    (3, Some(tab)) => {
+                        let direction = [Direction::Right, Direction::Below][steps.below(2)];
+                        if workspace.can_split(tab, direction, area).is_ok() {
+                            workspace.split(tab, direction).unwrap();
+                        }
+                    }
+                    (4, Some(tab)) => {
+                        let direction = [Direction::Right, Direction::Below][steps.below(2)];
+                        let _ = workspace.split(tab, direction);
+                    }
+                    (5, Some(tab)) => {
+                        let order = workspace.pane_order();
+                        let pane = order[steps.below(order.len())];
+                        workspace.move_to(tab, pane, steps.below(10));
+                    }
+                    (6, Some(tab)) => {
+                        workspace.move_to_next_pane(tab);
+                    }
+                    (7, Some(tab)) => {
+                        workspace.set_pinned(tab, steps.below(2) == 0);
+                    }
+                    (8, Some(tab)) => {
+                        workspace.move_by(tab, steps.below(2) == 0);
+                    }
+                    (9, _) => {
+                        workspace.reopen(steps.below(25));
+                    }
+                    (10, Some(tab)) => {
+                        workspace.duplicate(tab);
+                    }
+                    (11, Some(tab)) => {
+                        if steps.below(2) == 0 {
+                            workspace.back(tab);
+                        } else {
+                            workspace.forward(tab);
+                        }
+                    }
+                    (12, _) => {
+                        workspace.focus_next_pane(steps.below(2) == 0);
+                    }
+                    (13, Some(tab)) => {
+                        workspace.focus(tab);
+                    }
+                    (14, _) => {
+                        workspace.cycle_tab(steps.below(2) == 0);
+                    }
+                    (15, _) => {
+                        if steps.below(6) == 0 {
+                            workspace.remove_connection(connection);
+                        }
+                    }
+                    (16, Some(tab)) => {
+                        workspace.change_connection(tab, connection);
+                    }
+                    (17, _) => {
+                        let session = workspace.session();
+                        workspace = Workspace::from_session(&session, &workspace).unwrap();
+                    }
+                    _ => {
+                        let number = steps.below(10);
+                        workspace.go_to_tab((number != 9).then_some(number));
+                    }
+                }
+                holds(
+                    &workspace,
+                    &format!("seed {seed}, step {step}, operation {operation}"),
+                );
+            }
+        }
+    }
+
+    /// UX-023: a visit after going back drops what lay ahead, and the history keeps 50.
+    #[test]
+    fn a_visit_after_going_back_drops_what_lay_ahead() {
+        firecraft_testkit::covers!("UX-023");
+        let mut workspace = Workspace::new();
+        let tab = opened(&mut workspace, document("a", "0"), true);
+        for number in 1..5 {
+            workspace.open(document("a", &number.to_string()), false);
+        }
+        assert!(workspace.back(tab));
+        assert!(workspace.back(tab));
+        workspace.open(document("a", "x"), false);
+        let shown = workspace.tab(tab).unwrap();
+        assert!(!shown.can_go_forward());
+        assert_eq!(shown.history_len(), 4);
+        assert!(workspace.back(tab));
+        assert_eq!(
+            workspace.tab(tab).unwrap().visit().place.path.as_deref(),
+            Some("2")
+        );
+        for number in 0..100 {
+            workspace.open(document("a", &format!("y{number}")), false);
+        }
+        assert_eq!(workspace.tab(tab).unwrap().history_len(), limits::HISTORY);
     }
 
     impl Workspace {
         fn tab_ids_unsaved(&self) -> bool {
             self.tabs().iter().any(|tab| tab.unsaved())
+        }
+
+        /// What the shell's split asks for: a split of the focused pane's shown tab.
+        fn can_split_focused(&self, direction: Direction, area: Area) -> Result<(), SplitRefusal> {
+            let tab = self.focused_tab().ok_or(SplitRefusal::NothingToSplit)?.id();
+            self.can_split(tab, direction, area)
+        }
+
+        fn split_focused(&mut self, direction: Direction) -> Result<(PaneId, TabId), SplitRefusal> {
+            let tab = self.focused_tab().ok_or(SplitRefusal::NothingToSplit)?.id();
+            self.split(tab, direction)
         }
     }
 }

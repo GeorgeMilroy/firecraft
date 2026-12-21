@@ -9,6 +9,9 @@
 //! characters, overrides of its direction, script and file addresses, and very long values and
 //! names, all of which must be drawn inert (FS-026); and the numbers of values and display
 //! settings that break formatting code.
+//!
+//! The workspace's tab titles are given the same hostile text, as custom titles and as paths
+//! read from a project, and must be shown inert wherever a title is shown (SEC-030, SEC-128).
 
 #![allow(
     clippy::unwrap_used,
@@ -16,6 +19,8 @@
     clippy::float_cmp,
     reason = "a failed unwrap or assertion is how a test reports"
 )]
+
+mod common;
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -711,4 +716,159 @@ mod json_editors_and_differences {
             assert_inert(&harness);
         }
     }
+}
+
+// ----- tab titles ------------------------------------------------------------------------------
+
+/// A note of `connection` at `path` as a session holds it, with the custom title `title`.
+fn titled_note(
+    connection: &str,
+    kind: &str,
+    path: &str,
+    title: Option<String>,
+) -> firecraft_ui::app::workspace::model::SessionTab {
+    firecraft_ui::app::workspace::model::SessionTab {
+        connection: connection.to_owned(),
+        database: Some(String::from("(default)")),
+        service: Some(String::from("notes")),
+        kind: kind.to_owned(),
+        path: Some(path.to_owned()),
+        page_size: None,
+        query: None,
+        view: None,
+        saved_view: None,
+        title,
+        pinned: false,
+    }
+}
+
+/// Every name, description and value of `roles` in the tree, checked for a control or format
+/// character drawn as it is.
+fn names_are_inert(harness: &common::Shell, roles: &[Role], place: &str) -> usize {
+    let mut seen = 0;
+    for node in harness.root().children_recursive() {
+        let node = node.accesskit_node();
+        if !roles.contains(&node.role()) {
+            continue;
+        }
+        for part in [node.label(), node.description(), node.value()]
+            .into_iter()
+            .flatten()
+        {
+            seen += 1;
+            assert!(
+                !part.chars().any(firecraft_model::must_escape),
+                "{place}: {:?} shows a control or format character: {part:?}",
+                node.role()
+            );
+        }
+    }
+    seen
+}
+
+/// SEC-030, SEC-128: a tab's title, whether a custom title from a restored session or the
+/// automatic title made from a path read from a project, is shown inert wherever it is shown:
+/// on the tab and in its accessible name, in its close button's name, in **All tabs**, in
+/// **Recently closed**, in the palette and in the rename dialog's sentence.
+#[test]
+fn hostile_tab_titles_are_shown_inert_everywhere() {
+    covers!(UI: "SEC-030", "SEC-128");
+    use common::home::{ACCOUNT, HomeRig};
+    use common::workspace::{NoteType, Shared};
+    use egui::{Key, Modifiers};
+    use firecraft_testkit::ui::keyboard::{press, press_with};
+    use firecraft_ui::app::workspace::model::{Session, SessionLayout};
+
+    let home = HomeRig::new();
+    let alpha = home.add_key(
+        "Alpha",
+        ACCOUNT,
+        3,
+        firecraft_engine::connections::view::Tag::Production,
+    );
+    let log = Shared::default();
+    let kept = std::rc::Rc::clone(&log);
+    let mut harness = home.mount_built(800.0, 900.0, move |app| {
+        app.with_tab_type(std::rc::Rc::new(NoteType(kept)))
+    });
+    let texts: Vec<String> = hostile_texts()
+        .into_iter()
+        .filter(|text| text.chars().any(firecraft_model::must_escape))
+        .collect();
+    assert!(texts.len() >= 5);
+    let mut tabs = Vec::new();
+    for text in &texts {
+        tabs.push(titled_note(&alpha, "test.note", "a", Some(text.clone())));
+        tabs.push(titled_note(&alpha, "test.note", text, None));
+        tabs.push(titled_note(&alpha, "later.kind", text, None));
+    }
+    harness
+        .state_mut()
+        .0
+        .restore_workspace(&Session {
+            layout: SessionLayout::Pane(tabs),
+            focused: None,
+        })
+        .unwrap();
+    common::settle(&home.rig, &mut harness);
+    let shown = names_are_inert(&harness, &[Role::Tab, Role::Button], "the tab bar");
+    assert!(shown > texts.len() * 3, "{shown}");
+    assert!(
+        harness
+            .query_all_by_role(Role::Button)
+            .filter_map(|node| node.accesskit_node().label())
+            .any(|label| label.starts_with("Close ") && label.contains('\u{25A1}')),
+        "no close button names a cleaned title"
+    );
+    // All tabs.
+    common::click(&mut harness, "All tabs");
+    common::settle(&home.rig, &mut harness);
+    assert!(names_are_inert(&harness, &[Role::MenuItem], "All tabs") > texts.len());
+    press(&mut harness, Key::Escape);
+    common::settle(&home.rig, &mut harness);
+    // The palette.
+    press_with(&mut harness, Modifiers::COMMAND, Key::K);
+    harness.run_ok();
+    assert!(names_are_inert(&harness, &[Role::ListBoxOption], "the palette") > texts.len());
+    press(&mut harness, Key::Escape);
+    common::settle(&home.rig, &mut harness);
+    // The rename dialog's sentence names the automatic title.
+    harness
+        .query_all_by_role(Role::Tab)
+        .find(|node| {
+            node.accesskit_node()
+                .label()
+                .is_some_and(|label| label.contains('\u{25A1}'))
+        })
+        .unwrap()
+        .focus();
+    harness.run_ok();
+    press_with(&mut harness, Modifiers::SHIFT, Key::F10);
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::MenuItem, "Rename…")
+        .focus();
+    harness.run_ok();
+    press(&mut harness, Key::Enter);
+    common::settle(&home.rig, &mut harness);
+    assert!(names_are_inert(&harness, &[Role::Label, Role::Dialog], "the rename dialog") > 0);
+    press(&mut harness, Key::Escape);
+    common::settle(&home.rig, &mut harness);
+    // Recently closed, after closing every tab but the last.
+    for _ in 1..texts.len() * 3 {
+        press_with(&mut harness, Modifiers::COMMAND, Key::W);
+        common::settle(&home.rig, &mut harness);
+    }
+    harness.query_all_by_role(Role::Tab).next().unwrap().focus();
+    harness.run_ok();
+    press_with(&mut harness, Modifiers::SHIFT, Key::F10);
+    harness.run_ok();
+    let at = harness
+        .get_by_role_and_label(Role::Button, "Recently closed")
+        .rect()
+        .center();
+    harness.hover_at(at);
+    harness.run_ok();
+    harness.run_ok();
+    assert!(names_are_inert(&harness, &[Role::MenuItem], "Recently closed") > texts.len());
 }

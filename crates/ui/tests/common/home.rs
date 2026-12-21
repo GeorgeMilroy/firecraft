@@ -136,12 +136,17 @@ fn synthetic_pem(seed: u8) -> String {
 /// ends in `seed` as four hexadecimal digits. The member names are put together here so that no
 /// source line looks like a real key file.
 pub fn key_file(account: &str, seed: u8) -> String {
+    key_file_in(account, seed, PROJECT)
+}
+
+/// The same key file, for the project `project`.
+pub fn key_file_in(account: &str, seed: u8, project: &str) -> String {
     let pem = synthetic_pem(seed).replace('\n', "\\n");
     let kind = ["service", "account"].join("_");
     let key_id = ["private", "key", "id"].join("_");
     let key = ["private", "key"].join("_");
     format!(
-        "{{\"type\":\"{kind}\",\"project_id\":\"{PROJECT}\",\"{key_id}\":\"0123456789abcdef{seed:04x}\",\
+        "{{\"type\":\"{kind}\",\"project_id\":\"{project}\",\"{key_id}\":\"0123456789abcdef{seed:04x}\",\
          \"{key}\":\"{pem}\",\"client_email\":\"{account}\",\"client_id\":\"100000000000000000001\",\
          \"auth_uri\":\"https://accounts.google.com/o/oauth2/auth\",\
          \"token_uri\":\"https://oauth2.googleapis.com/token\",\"universe_domain\":\"googleapis.com\"}}"
@@ -389,10 +394,23 @@ impl HomeRig {
     /// Saves a connection named `name` with a key of `account` and the tag `tag`, tested, and
     /// returns its ID.
     pub fn add_key(&self, name: &str, account: &str, seed: u8, tag: Tag) -> String {
+        self.add_key_in(name, account, seed, tag, PROJECT)
+    }
+
+    /// Saves a connection named `name` with a key of the project `project`, tagged `tag`, and
+    /// returns its ID.
+    pub fn add_key_in(
+        &self,
+        name: &str,
+        account: &str,
+        seed: u8,
+        tag: Tag,
+        project: &str,
+    ) -> String {
         let added = self
             .call::<AddServiceAccount>(
                 AddServiceAccountParams {
-                    key: SecretText::new(key_file(account, seed)),
+                    key: SecretText::new(key_file_in(account, seed, project)),
                     project_id: None,
                     name: Some(name.to_owned()),
                     environment: Some(tag),
@@ -403,6 +421,24 @@ impl HomeRig {
             )
             .unwrap();
         // What the test of the add sent is not what the test of Home is about.
+        self.network.forget_sent();
+        added.connection.unwrap().id
+    }
+
+    /// Saves a connection named `name` to the Firestore emulator of the project `project`,
+    /// which is tagged Local, and returns its ID.
+    pub fn add_emulator(&self, name: &str, project: &str) -> String {
+        let added = self
+            .call::<firecraft_engine::commands::connections::AddEmulator>(
+                firecraft_engine::commands::connections::AddEmulatorParams {
+                    project_id: Some(project.to_owned()),
+                    name: Some(name.to_owned()),
+                    firestore: Some(String::from("127.0.0.1:8080")),
+                    ..Default::default()
+                },
+                None,
+            )
+            .unwrap();
         self.network.forget_sent();
         added.connection.unwrap().id
     }

@@ -302,7 +302,7 @@ fn bar(
         Stroke::new(stroke::HAIRLINE, palette.border),
     );
     if in_workspace && let Some(pane) = pane {
-        drop_target(ui, rect, pane, &rects, queued);
+        drop_target(ui, rect, pane, &rects, screens, queued);
     }
 }
 
@@ -354,6 +354,13 @@ fn one_tab(
     }
     let _ = context_menu(ui, &drawn.tab, |ui| {
         if let Some(action) = tab_menu(ui, shown.id, screens) {
+            // Focusing the next or previous pane from a tab's menu goes from that tab's pane,
+            // as a secondary click on it, which focuses its pane, does (UX-028).
+            if matches!(action, Action::FocusNextPane | Action::FocusPreviousPane)
+                && let Some((pane, _)) = screens.workspace.model.locate(shown.id)
+            {
+                screens.workspace.model.focus_pane(pane);
+            }
             let keyboard = !ui.input(|input| input.pointer.any_released());
             queued.push((
                 action,
@@ -369,12 +376,16 @@ fn one_tab(
 }
 
 /// Where a tab dragged over the bar at `rect` goes: before the first tab whose middle is right
-/// of the pointer. Drawn as a mark, and done when the pointer is released.
+/// of the pointer, in that tab's pane, or after the last tab, in its pane; `pane` when the bar
+/// has no tab. A bar that shows the panes one at a time holds the tabs of several panes, so the
+/// place is always counted in the pane of the tab it is next to, never across panes (UX-021,
+/// UX-022). Drawn as a mark, and done when the pointer is released.
 fn drop_target(
     ui: &Ui,
     rect: Rect,
     pane: PaneId,
     rects: &[(TabId, Rect)],
+    screens: &Screens,
     queued: &mut Vec<(Action, Via)>,
 ) {
     let Some(Dragged(tab)) = DragAndDrop::payload::<Dragged>(ui.ctx()).map(|payload| *payload)
@@ -404,6 +415,15 @@ fn drop_target(
     );
     if ui.input(|input| input.pointer.any_released()) {
         let _ = DragAndDrop::take_payload::<Dragged>(ui.ctx());
+        let model = &screens.workspace.model;
+        let place = match rects.get(index) {
+            Some((before, _)) => model.locate(*before),
+            None => rects
+                .last()
+                .and_then(|(last, _)| model.locate(*last))
+                .map(|(pane, at)| (pane, at.saturating_add(1))),
+        };
+        let (pane, index) = place.unwrap_or((pane, index));
         queued.push((Action::MoveTabTo(tab, pane, index), Via::default()));
     }
 }
@@ -535,17 +555,18 @@ fn tab_menu(ui: &mut Ui, tab: TabId, screens: &Screens) -> Option<Action> {
             .then(|| tr!("There is no other saved connection")),
     );
     ui.separator();
+    // The pane actions act on this tab's pane, whichever tab is shown or focused (UX-028).
     item(
         ui,
         tr!("Split right"),
-        Action::SplitRight,
-        screens.workspace.split_refusal(Direction::Right),
+        Action::SplitRight(tab),
+        screens.workspace.split_refusal(tab, Direction::Right),
     );
     item(
         ui,
         tr!("Split below"),
-        Action::SplitBelow,
-        screens.workspace.split_refusal(Direction::Below),
+        Action::SplitBelow(tab),
+        screens.workspace.split_refusal(tab, Direction::Below),
     );
     let single = (model.pane_count() <= 1).then(|| tr!("There is no other pane"));
     item(

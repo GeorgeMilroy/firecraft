@@ -351,6 +351,10 @@ pub(crate) struct Shell {
     last_focused: Option<Id>,
     /// A page or drawer whose first control takes the focus when it is next drawn.
     focus_into: Option<Which>,
+    /// Whether the rail's button of the place shown takes the focus when it is next drawn: the
+    /// last tab was closed from the keyboard, and with it the control that held the focus
+    /// (UX-121).
+    focus_rail: bool,
     /// The layer the regions are drawn on; pages and drawers have layers of their own.
     layer: Option<LayerId>,
     /// The command palette (UX-025).
@@ -380,6 +384,7 @@ impl Default for Shell {
             focus_in: None,
             last_focused: None,
             focus_into: None,
+            focus_rail: false,
             layer: None,
             palette: palette::Palette::default(),
             queued: Vec::new(),
@@ -535,11 +540,11 @@ impl Shell {
             Action::ReopenClosedTab,
             Action::FocusNextPane,
             Action::FocusPreviousPane,
-            Action::SplitRight,
         ];
         actions.extend((1..=tokens::workspace::NUMBERED_TABS).map(Action::GoToTab));
         if let Some(tab) = focused {
             actions.extend([
+                Action::SplitRight(tab),
                 Action::CloseTab(tab),
                 Action::Back(tab),
                 Action::Forward(tab),
@@ -608,8 +613,8 @@ impl Shell {
             | Action::ResetTabTitle(_)
             | Action::ChangeConnection(_)
             | Action::SetTabConnection(..)
-            | Action::SplitRight
-            | Action::SplitBelow
+            | Action::SplitRight(_)
+            | Action::SplitBelow(_)
             | Action::FocusNextPane
             | Action::FocusPreviousPane
             | Action::NextTab
@@ -625,7 +630,13 @@ impl Shell {
             | Action::TabTypeAction(..)
             | Action::Open(..) => {
                 let was_empty = screens.workspace.model.is_empty();
-                match super::workspace::perform(ctx, action, screens, via) {
+                let went = super::workspace::perform(ctx, action, screens, via);
+                // The last tab closed from the keyboard took the focus with it: the rail's
+                // button of the place now shown takes it, never nothing (UX-121).
+                if via.keyboard && !was_empty && screens.workspace.model.is_empty() {
+                    self.focus_rail = true;
+                }
+                match went {
                     // Closing the last tab goes back to Home; with none open, nothing else
                     // moves the workspace.
                     Some(Destination::Start)
@@ -1352,11 +1363,14 @@ impl Shell {
         ))])
         .flatten()
         {
-            if IconButton::new(icon, name)
+            let button = IconButton::new(icon, name)
                 .selected(self.destination == destination)
-                .show(ui)
-                .clicked()
-            {
+                .show(ui);
+            if self.focus_rail && self.destination == destination {
+                self.focus_rail = false;
+                button.request_focus();
+            }
+            if button.clicked() {
                 go = Some(action);
             }
         }

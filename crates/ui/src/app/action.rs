@@ -79,10 +79,10 @@ pub enum Action {
     ChangeConnection(TabId),
     /// Moves a tab to another connection in place (UX-309).
     SetTabConnection(TabId, String),
-    /// Splits the focused pane to the right (UX-022).
-    SplitRight,
-    /// Splits the focused pane below.
-    SplitBelow,
+    /// Splits a tab's pane to the right, the new pane showing a copy of that tab (UX-022).
+    SplitRight(TabId),
+    /// Splits a tab's pane below.
+    SplitBelow(TabId),
     /// Focuses the next pane (UX-310).
     FocusNextPane,
     /// Focuses the previous pane.
@@ -232,8 +232,8 @@ impl Action {
             Self::ResetTabTitle(tab),
             Self::ChangeConnection(tab),
             Self::SetTabConnection(tab, sample()),
-            Self::SplitRight,
-            Self::SplitBelow,
+            Self::SplitRight(tab),
+            Self::SplitBelow(tab),
             Self::FocusNextPane,
             Self::FocusPreviousPane,
             Self::NextTab,
@@ -317,8 +317,8 @@ impl Action {
             Self::ResetTabTitle(_) => tr!("Use the automatic title"),
             Self::ChangeConnection(_) => tr!("Change connection…"),
             Self::SetTabConnection(..) => tr!("Change connection"),
-            Self::SplitRight => tr!("Split right"),
-            Self::SplitBelow => tr!("Split below"),
+            Self::SplitRight(_) => tr!("Split right"),
+            Self::SplitBelow(_) => tr!("Split below"),
             Self::FocusNextPane => tr!("Focus next pane"),
             Self::FocusPreviousPane => tr!("Focus previous pane"),
             Self::NextTab => tr!("Next tab"),
@@ -416,7 +416,7 @@ impl Action {
             Self::FocusNextPane => Some(shortcuts::FOCUS_NEXT_PANE),
             Self::FocusPreviousPane => Some(shortcuts::FOCUS_PREVIOUS_PANE),
             Self::MoveTabToNextPane(_) => Some(shortcuts::MOVE_TAB_TO_NEXT_PANE),
-            Self::SplitRight => Some(shortcuts::SPLIT),
+            Self::SplitRight(_) => Some(shortcuts::SPLIT),
             Self::ZoomIn => Some(zoom::ZOOM_IN),
             Self::ZoomOut => Some(zoom::ZOOM_OUT),
             Self::ZoomReset => Some(zoom::ZOOM_RESET),

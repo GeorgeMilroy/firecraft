@@ -185,9 +185,24 @@ impl Tabs {
         }
     }
 
-    /// Why a split in `direction` cannot be made now, in a sentence, or `None` when it can
-    /// (UX-022, UX-083).
-    pub(crate) fn split_refusal(&self, direction: Direction) -> Option<String> {
+    /// Puts `model` in place of the workspace, whole (UX-024): the contents, the dialogs and
+    /// the question about unsaved edits of the tabs it replaces are dropped with them, and no
+    /// tab is waiting for the keyboard focus. `model` numbers its tabs after the old ones
+    /// ([`Workspace::from_session`]), so nothing kept under an old number reaches a new tab.
+    pub(crate) fn replace(&mut self, model: Workspace) {
+        self.model = model;
+        self.contents.clear();
+        self.rename = dialogs::Rename::default();
+        self.chooser = dialogs::Chooser::default();
+        let quit = self.guard.quit;
+        self.guard = dialogs::Guard::default();
+        self.guard.quit = quit;
+        self.focus_tab = None;
+    }
+
+    /// Why the pane of `tab` cannot be split in `direction` now, in a sentence, or `None` when
+    /// it can (UX-022, UX-083).
+    pub(crate) fn split_refusal(&self, tab: TabId, direction: Direction) -> Option<String> {
         if matches!(self.class, LayoutClass::Compact) {
             return Some(tr!(
                 "The window is too narrow for panes side by side: make it wider to split"
@@ -195,7 +210,7 @@ impl Tabs {
         }
         let area = self.area?;
         self.model
-            .can_split(direction, area)
+            .can_split(tab, direction, area)
             .err()
             .map(|refusal| match refusal {
                 SplitRefusal::NothingToSplit => {
@@ -214,25 +229,38 @@ impl Tabs {
     }
 }
 
-/// The title `tab` shows: its custom title, or its type's automatic one (UX-307).
+/// The title `tab` shows: its custom title, or its type's automatic one (UX-307), made inert
+/// (SEC-030, SEC-128). Every place a title is shown takes it from here or from
+/// [`automatic_title`]: the tab and its accessible name, its close button's name, **All tabs**,
+/// **Recently closed**, the palette and the rename dialog's sentence. Only the rename field
+/// edits the custom title as it was typed.
 pub(crate) fn title(screens: &Screens, tab: &Tab) -> String {
     match tab.custom_title() {
-        Some(title) => title.to_owned(),
+        Some(title) => inert(title),
         None => automatic_title(screens, tab.visit()),
     }
 }
 
-/// The automatic title of a tab showing `visit` (UX-307).
+/// The automatic title of a tab showing `visit` (UX-307), made inert: a title is made from a
+/// path or a name that came from a project, which may hold control and format characters
+/// (SEC-030), so each of them is shown as the visible mark of SEC-128.
 pub(crate) fn automatic_title(screens: &Screens, visit: &Visit) -> String {
     let names = Names { screens };
-    match screens.workspace.type_of(&visit.place.kind) {
+    let title = match screens.workspace.type_of(&visit.place.kind) {
         Some(tab_type) => tab_type.title(visit, &names),
         None => visit
             .place
             .path
             .clone()
             .unwrap_or_else(|| visit.place.kind.as_str().to_owned()),
-    }
+    };
+    inert(&title)
+}
+
+/// `text` with every control and format character replaced by the visible mark, as the data
+/// views draw outside text (SEC-030).
+fn inert(text: &str) -> String {
+    crate::data_views::value::inert(text).0
 }
 
 /// The name of `tab`'s type, for its accessible description (UX-306).
@@ -369,8 +397,8 @@ pub(crate) fn remove_connection(screens: &mut Screens, id: &str) {
 
 /// Closes every tab, after all data was erased.
 pub(crate) fn clear(screens: &mut Screens) {
-    screens.workspace.model = Workspace::new();
-    screens.workspace.contents.clear();
+    let model = screens.workspace.model.cleared();
+    screens.workspace.replace(model);
     follow(screens);
 }
 
@@ -380,11 +408,12 @@ fn concerned(screens: &Screens, action: &Action) -> Vec<TabId> {
     let tabs = &screens.workspace;
     let model = &tabs.model;
     let candidates = match action {
-        Action::CloseTab(tab)
-        | Action::SetTabConnection(tab, _)
-        | Action::Back(tab)
-        | Action::Forward(tab)
-        | Action::ClearResults(tab) => vec![*tab],
+        Action::CloseTab(tab) | Action::SetTabConnection(tab, _) | Action::ClearResults(tab) => {
+            vec![*tab]
+        }
+        // Back and Forward with nowhere to go leave nothing, so they ask nothing (UX-023).
+        Action::Back(tab) if model.tab(*tab).is_some_and(Tab::can_go_back) => vec![*tab],
+        Action::Forward(tab) if model.tab(*tab).is_some_and(Tab::can_go_forward) => vec![*tab],
         Action::LoadTab(tab) if model.tab(*tab).is_some_and(Tab::loaded) => vec![*tab],
         Action::CloseOtherTabs(tab) => model.others(*tab),
         Action::CloseTabsToTheRight(tab) => model.to_the_right(*tab),
@@ -464,17 +493,24 @@ fn act(ctx: &Context, action: Action, screens: &mut Screens, via: Via) -> Option
             shown
         }
         Action::CloseTab(tab) => {
+            let pane = tabs.model.locate(tab).map(|(pane, _)| pane);
             close(screens, &[tab]);
+            // The closed tab held the focus: it goes to the tab that takes its place (UX-121).
+            if keyboard {
+                screens.workspace.focus_tab = taking_the_place(&screens.workspace.model, pane);
+            }
             None
         }
         Action::CloseOtherTabs(tab) => {
             let others = tabs.model.others(tab);
             close(screens, &others);
+            screens.workspace.focus_tab = keyboard.then_some(tab);
             None
         }
         Action::CloseTabsToTheRight(tab) => {
             let right = tabs.model.to_the_right(tab);
             close(screens, &right);
+            screens.workspace.focus_tab = keyboard.then_some(tab);
             None
         }
         Action::MoveTabLeft(tab) | Action::MoveTabRight(tab) => {
@@ -533,19 +569,17 @@ fn act(ctx: &Context, action: Action, screens: &mut Screens, via: Via) -> Option
             }
             shown
         }
-        Action::SplitRight | Action::SplitBelow => {
-            let direction = if action == Action::SplitRight {
+        Action::SplitRight(tab) | Action::SplitBelow(tab) => {
+            let direction = if matches!(action, Action::SplitRight(_)) {
                 Direction::Right
             } else {
                 Direction::Below
             };
-            if tabs.split_refusal(direction).is_none() {
-                if let Some(focused) = tabs.model.focused_tab().map(Tab::id) {
-                    tabs.keep_detail(focused);
-                }
-                if let Ok((_, tab)) = tabs.model.split(direction) {
-                    tabs.renew(tab);
-                    tabs.focus_tab = keyboard.then_some(tab);
+            if tabs.split_refusal(tab, direction).is_none() {
+                tabs.keep_detail(tab);
+                if let Ok((_, copy)) = tabs.model.split(tab, direction) {
+                    tabs.renew(copy);
+                    tabs.focus_tab = keyboard.then_some(copy);
                 }
             }
             shown
@@ -623,6 +657,14 @@ fn act(ctx: &Context, action: Action, screens: &mut Screens, via: Via) -> Option
     }
 }
 
+/// The tab that takes the place of a tab closed in `pane`: the one that pane shows now, or,
+/// when the pane closed with it, the focused tab. `None` when no tab is left.
+fn taking_the_place(model: &Workspace, pane: Option<model::PaneId>) -> Option<TabId> {
+    pane.and_then(|pane| model.pane(pane))
+        .and_then(model::Pane::focused)
+        .or_else(|| model.focused_tab().map(Tab::id))
+}
+
 /// Closes `tabs`, each joining **Recently closed** with the title it shows (UX-308).
 fn close(screens: &mut Screens, tabs: &[TabId]) {
     for tab in tabs {
@@ -675,15 +717,22 @@ pub(crate) fn commands(screens: &Screens) -> Vec<Action> {
         if screens.connections.listed().len() > 1 {
             commands.push(Action::ChangeConnection(id));
         }
-        if tabs.split_refusal(Direction::Right).is_none() {
-            commands.push(Action::SplitRight);
+        if tabs.split_refusal(id, Direction::Right).is_none() {
+            commands.push(Action::SplitRight(id));
         }
-        if tabs.split_refusal(Direction::Below).is_none() {
-            commands.push(Action::SplitBelow);
+        if tabs.split_refusal(id, Direction::Below).is_none() {
+            commands.push(Action::SplitBelow(id));
         }
-        if model.tabs().len() > 1 {
+        // These act within the focused pane: offered only where they would move the focus
+        // (UX-025, "available in the current context").
+        let in_pane = model
+            .pane(model.focused_pane())
+            .map_or(&[][..], model::Pane::tabs);
+        if in_pane.len() > 1 {
             commands.push(Action::NextTab);
             commands.push(Action::PreviousTab);
+        }
+        if in_pane.last().is_some_and(|last| last.id() != id) {
             commands.push(Action::GoToLastTab);
         }
         if tabs.navigates(tab) {

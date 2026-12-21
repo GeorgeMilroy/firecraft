@@ -355,7 +355,11 @@ Stated so that nobody assumes more protection than exists.
   raises the cost; it does not remove the risk.
 - **A secret in memory is not locked there, and some copies cannot be erased.** FireCraft reads a
   secret into buffers that erase themselves (CON-012), but it does not lock its memory, so a
-  secret in use can reach the disk through the page file, swap or hibernation. Copies made by
+  secret in use can reach the disk through the page file or swap, through hibernation and through
+  a memory dump (KC-421, KC-422, KC-424); on macOS the system encrypts what it swaps (KC-423).
+  Locking would keep a secret out of the page file and swap, not out of a hibernation file: Linux
+  says that suspending saves memory whatever is locked, and Windows promises of a locked page
+  only that it is not written to the page file (KC-421, KC-424). Copies made by
   others are freed or kept without being erased (SEC-005): the working copies of the JSON parser
   where a command's parameters arrive as JSON, as the CLI gives them, the toolkit's text field
   while a key or token is pasted, the operating system's file cache, and on the web the browser's
@@ -363,9 +367,12 @@ Stated so that nobody assumes more protection than exists.
 - **The sign-in address is an argument of the system's opener.** On macOS and Linux the address
   of Google's sign-in page, with its `state` and code challenge, is the one argument of the
   program that opens it (SEC-011), and on every system it may be the argument of a browser that
-  is started for it. Programs of the same user can read a program's arguments while it runs,
-  and on some systems programs of other accounts can too; which, the register does not settle.
-  Neither value lets them complete a sign-in: the code reaches only FireCraft's loopback
+  is started for it: a desktop browser on Windows is handed the address through its command
+  line as well, as far as its registration shows (KC-427). Programs of the same user can read a
+  program's arguments while it runs. Programs of other accounts can on Linux, unless the system
+  hides other accounts' processes (KC-417). On macOS the kernel refuses them (KC-418), but the
+  system's `ps` appears to show every account's arguments (KC-419). For Windows the register
+  does not settle it (KC-420). Neither value lets them complete a sign-in: the code reaches only FireCraft's loopback
   listener and is exchanged only with the verifier, which never leaves FireCraft (SEC-012,
   KC-364).
 - **On Windows the store's directory inherits the access list of the user's local application data
@@ -387,7 +394,8 @@ Stated so that nobody assumes more protection than exists.
   once; when it cannot make one, it reads no locator file and says that it could not. On Windows
   every locator file of the directory counts, whoever wrote it. The directory is the one the
   Firebase CLI names, by default the one `TEMP` names, else `temp` under the Windows directory
-  (KC-406); whether another account can write there is not in the register. A planted file can
+  (KC-406). The second lets every account create files, as far as is known (KC-425); for the
+  first, whether another account can write there is not settled (KC-426). A planted file can
   name only loopback or an emulator host the user added, and is used only when a hub there answers
   with the file's process ID (CON-030), so it reaches no host that the ports do not already
   expose. What protects the user is that an emulator connection is tagged Local and carries only

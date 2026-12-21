@@ -44,7 +44,7 @@ tool with production keys should be able to check how it works.
 | T15 | Data read from a project carries hidden instructions that steer the assistant | The assistant can act only through registered commands, its writes are off by default and each one is confirmed by the user, and no tool it has can send data anywhere ([spec 016](016-assistant.md)) |
 | T16 | Data leaves through a destination the user configured: an assistant's model provider, a host a script was allowed to reach, a settings sync target | Each destination is added by the user and named in the interface; what is sent is shown before it leaves; credentials are never among it (SEC-065, OD-12) |
 | T17 | A program planted on the search path, or a file left in a shared folder, poses as a tool FireCraft runs (`gcloud`) | `gcloud` is run only after a user action, by the real path, on a local drive, of a location that the user confirmed and that, on macOS and Linux, no other account owns and not everyone can write to (SEC-117, SEC-118, SEC-126, CON-125); constant arguments; output and errors treated as secrets (SEC-121); time limit and process-tree termination (SEC-119) |
-| T18 | A local process answers on an emulator's port, or writes a locator file, and poses as an emulator | Emulator connections are tagged Local and carry only the emulator admin token, never a real credential (CON-032, CON-033); destination classes keep real credentials off loopback and emulator connections off Google (SEC-054, ARC-093); discovery contacts only loopback and, on desktop, emulator hosts the user added, and never adds a host named in an answer (CON-030); answers are bounded and shown as inert text (SEC-061, SEC-030) |
+| T18 | A local process, of the user or of another account on the same machine, answers on an emulator's port, or writes a locator file, and poses as an emulator | Emulator connections are tagged Local and carry only the emulator admin token, never a real credential (CON-032, CON-033); destination classes keep real credentials off loopback and emulator connections off Google (SEC-054, ARC-093); discovery contacts only loopback and, on desktop, emulator hosts the user added, and never adds a host named in an answer (CON-030); answers are bounded and shown as inert text (SEC-061, SEC-030) |
 | T19 | Someone who can write FireCraft's files replaces, deletes or restores saved records | Authenticated encryption binds each record to its family, key and schema (LOC-011); a record that fails is set aside (LOC-015); rollback of a record to an older version and deletion are not detected (section 13) |
 | T20 | The user is given someone else's OAuth client file, or grants more than they meant when signing in with Google | The client's ID is shown before it is saved, with the advice to use a client of one's own (CON-129); the scopes are chosen and named before the browser opens (CON-105); read-only connections are enforced by the engine whatever was granted (SEC-050) |
 
@@ -309,6 +309,20 @@ Stated so that nobody assumes more protection than exists.
   its encryption (LOC-010), not the access list, and that protection ends where the device-bound
   key can be read: by a program running as the user, or by an administrator (below). Whether the
   directory should instead get an access list of its own is the owner's decision (OD-16).
+- **A typed confirmation guards against mistakes, not against a program.** The word or name that a
+  destructive command asks for (SEC-124), `--confirm` of the CLI included, stops a slip of the
+  hand. Any program running as the user can run the CLI with the confirmation and erase or remove
+  what the user could.
+- **Loopback and the shared temporary directory are open to every account of the machine.**
+  Another account can listen on an emulator's port, and where the temporary directory is shared,
+  as `/tmp` is on Linux, it can write locator files where the emulators write theirs, so emulator
+  discovery can be shown emulators that are another account's (T18). What protects the user
+  there is that an emulator connection is tagged Local and carries only the emulator admin token
+  (CON-032, CON-033).
+- **A save that is cut short can leave its partial file.** While a file is saved, its contents
+  are written to a temporary file beside the chosen path (LOC-005). If the process ends before
+  the save does, that file stays, with what had been written: settings or exported data, never a
+  credential.
 - **A Google sign-in is as powerful as its account.** Its refresh token reaches, within the
   scopes granted, every project the account can reach, and Google ends it only when it is revoked
   or left unused for six months (KC-369). FireCraft protects the stored copy as it protects a key

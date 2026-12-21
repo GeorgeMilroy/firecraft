@@ -41,3 +41,9 @@ Rust libraries
   About screen; `cargo xtask licenses` keeps the list current. Every license
   is one that deny.toml allows, and each crate's own source carries its
   license text and notices.
+
+Trademarks
+  FireCraft is an independent open-source project. It is not affiliated with,
+  endorsed by or sponsored by Google LLC. Firebase, Cloud Firestore and Google
+  Cloud are trademarks of Google LLC and are used only to describe the services
+  this tool works with.

@@ -63,6 +63,12 @@ The gates are defined in docs/specs/012-quality-engineering.md.
 
 Notes:
 
+New dependencies (SEC-082). For each crate this change adds, or "none":
+
+| Crate | Why it is needed | License | Maintenance state | Runs code at build time (build script or procedural macro) | Default features off, or why not |
+| --- | --- | --- | --- | --- | --- |
+|  |  |  |  |  |  |
+
 ## Tests
 
 <!-- What you added, and which suites ran. Do not report a check that did not run as passed. -->

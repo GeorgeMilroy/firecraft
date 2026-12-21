@@ -2,8 +2,9 @@
 
 | | |
 | --- | --- |
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-21 |
+| Accepted | 2026-12-22, by the project owner |
 
 ## Context
 

@@ -18,12 +18,12 @@ built this way*.
 | [0010](0010-embedded-interpreter-for-user-scripts.md) | An embedded interpreter, written in Rust, for user scripts | Proposed |
 | [0011](0011-translation-macro-with-standard-plural-rules.md) | A small translation macro with standard plural rules | Proposed |
 | [0012](0012-packaging-formats-and-tools.md) | Packaging formats and tools | Proposed |
-| [0013](0013-record-envelope-key-generations-and-store-key-layout.md) | Record envelope, key generations and store key layout | Proposed |
+| [0013](0013-record-envelope-key-generations-and-store-key-layout.md) | Record envelope, key generations and store key layout | Accepted |
 | [0014](0014-rsa-signing-and-the-keychain-on-desktop.md) | RSA signing and the keychain on desktop | Proposed |
 | [0015](0015-tools-for-fuzzing-the-bill-of-materials-and-coverage.md) | Tools for fuzzing, the bill of materials and coverage | Proposed |
-| [0016](0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md) | Direct pushes with recorded reviews while there is one maintainer | Proposed |
-| [0017](0017-store-format-2-sequence-numbers-and-the-web-passphrase-in-one-transaction.md) | Store format 2: sequence numbers that are never reused, and the web passphrase in one transaction | Proposed |
-| [0018](0018-the-stored-form-of-the-web-vault-and-store-format-2-for-every-store.md) | The stored form of the web vault, and store format 2 for every store | Proposed |
+| [0016](0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md) | Direct pushes with recorded reviews while there is one maintainer | Accepted |
+| [0017](0017-store-format-2-sequence-numbers-and-the-web-passphrase-in-one-transaction.md) | Store format 2: sequence numbers that are never reused, and the web passphrase in one transaction | Accepted |
+| [0018](0018-the-stored-form-of-the-web-vault-and-store-format-2-for-every-store.md) | The stored form of the web vault, and store format 2 for every store | Accepted |
 
 ## Rules
 

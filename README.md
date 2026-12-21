@@ -39,7 +39,8 @@ dark themes.
 
 **What "local" means.** The app and everything it saves are on your device, and there is no FireCraft
 server in between. Firebase itself is still online: FireCraft connects directly to your projects, or to
-the emulators on your machine.
+the emulators on your machine. [PRIVACY.md](PRIVACY.md) lists everything that leaves your device, to
+which host and when.
 
 ## Principles
 

@@ -264,6 +264,9 @@ All notable changes to FireCraft are recorded here. The format follows
   their projects not yet added: add one by choosing only its tag, or type a project ID. An
   account can be signed out after a confirmation that says what ends, and signed in again or
   granted a service from Home, from a connection's overview, or from a test's result.
+- A privacy statement, `PRIVACY.md`: everything that leaves your device, to which host and when,
+  what opens in your browser, and what the host of the web app records. A test fails when the
+  statement and the hosts the app can reach disagree.
 
 ### Fixed
 

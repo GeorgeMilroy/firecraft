@@ -1529,4 +1529,46 @@ mod tests {
         // The search must exercise acceptance as well as refusal.
         assert!(accepted > 1_000, "only {accepted} mutations were accepted");
     }
+
+    /// The privacy statement names exactly the hosts the policy can admit (SEC-093): a host that
+    /// joins the policy without a word to the user fails here, and so does a host the statement
+    /// names that the policy would refuse.
+    #[test]
+    fn the_privacy_statement_names_exactly_the_hosts_the_policy_can_admit() {
+        covers!("SEC-093", "SEC-020");
+        let statement = include_str!("../../../PRIVACY.md");
+        // Every piece of code in the statement that reads as a host name or an IPv4 address.
+        let named: std::collections::BTreeSet<&str> = statement
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|code| {
+                code.contains('.')
+                    && code
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".*-".contains(c))
+            })
+            .collect();
+        let wildcards: Vec<String> = WILDCARD_SUFFIXES
+            .iter()
+            .map(|suffix| format!("*.{suffix}"))
+            .collect();
+        let admitted: std::collections::BTreeSet<&str> = FIXED_HOSTS
+            .iter()
+            .copied()
+            .chain(wildcards.iter().map(String::as_str))
+            .chain([RELEASE_API_HOST, "127.0.0.1"])
+            .collect();
+        assert_eq!(named, admitted);
+        // The other two names of this machine are not host names with a dot.
+        for loopback in ["`::1`", "`localhost`"] {
+            assert!(statement.contains(loopback), "{loopback} is not named");
+        }
+        // And each is admitted as written, where a wildcard stands for one label.
+        for host in &admitted {
+            let url = format!("https://{}/", host.replace('*', "one"));
+            let policy = EgressPolicy::with_conditional(conditional(&[], true));
+            assert!(policy.parse(&url).is_ok(), "{host} is named and refused");
+        }
+    }
 }

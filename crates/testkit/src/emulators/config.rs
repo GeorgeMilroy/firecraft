@@ -133,6 +133,20 @@ service cloud.firestore {
   }
 }
 ";
+/// Rules for the named database of [`Dirs::write_files`] that allow reads and refuse writes:
+/// they differ from [`FIRESTORE_RULES`] and from the open rules the emulator falls back to, so
+/// which rules it holds can be seen.
+const NAMED_FIRESTORE_RULES: &str = "rules_version = '2';
+// The named database's own rules (experiment E1).
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read: if true;
+    }
+  }
+}
+";
+const NAMED_RULES_FILE: &str = "firestore-named.rules";
 const DATABASE_RULES: &str = "{ \"rules\": { \".read\": false, \".write\": false } }\n";
 const STORAGE_RULES: &str = "rules_version = '2';
 service firebase.storage {
@@ -227,11 +241,28 @@ impl Dirs {
         Ok(dirs)
     }
 
-    /// Writes `firebase.json`, the three rules files and the CLI's seeded configuration.
-    pub fn write_files(&self, ports: Ports) -> Result<(), HarnessError> {
+    /// Writes `firebase.json`, the three rules files and the CLI's seeded configuration. With
+    /// `named_database`, `firebase.json` has two `firestore` entries, `(default)` with the closed
+    /// rules and the named database with rules of its own, which allow reads only, in a fourth
+    /// file, `firestore-named.rules`.
+    pub fn write_files(
+        &self,
+        ports: Ports,
+        named_database: Option<&str>,
+    ) -> Result<(), HarnessError> {
         let host = "127.0.0.1";
+        let firestore = match named_database {
+            None => json!({ "rules": "firestore.rules" }),
+            Some(name) => json!([
+                { "database": "(default)", "rules": "firestore.rules" },
+                { "database": name, "rules": NAMED_RULES_FILE },
+            ]),
+        };
+        if named_database.is_some() {
+            write(&self.root.join(NAMED_RULES_FILE), NAMED_FIRESTORE_RULES)?;
+        }
         let config = json!({
-            "firestore": { "rules": "firestore.rules" },
+            "firestore": firestore,
             "database": { "rules": "database.rules.json" },
             "storage": { "rules": "storage.rules" },
             "emulators": {
@@ -301,7 +332,81 @@ fn write(path: &Path, text: &str) -> Result<(), HarnessError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ports, project_id};
+    use super::{Dirs, NAMED_FIRESTORE_RULES, Ports, project_id};
+
+    const PORTS: Ports = Ports {
+        hub: 4401,
+        firestore: 8081,
+        firestore_websocket: 9151,
+        auth: 9091,
+        database: 9001,
+        storage: 9191,
+        logging: 4501,
+    };
+
+    fn firebase_json(named_database: Option<&str>) -> (String, Vec<String>) {
+        let temp = crate::TempDir::new("firecraft-config").unwrap();
+        let dirs = Dirs::create(temp.path(), "demo-fc-config").unwrap();
+        dirs.write_files(PORTS, named_database).unwrap();
+        let text = std::fs::read_to_string(dirs.root.join("firebase.json")).unwrap();
+        let mut files: Vec<String> = std::fs::read_dir(&dirs.root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".rules") || name.ends_with(".rules.json"))
+            .collect();
+        files.sort();
+        if let Some(name) = named_database {
+            let rules = std::fs::read_to_string(dirs.root.join("firestore-named.rules")).unwrap();
+            assert_eq!(rules, NAMED_FIRESTORE_RULES, "{name}");
+        }
+        (text, files)
+    }
+
+    /// The configuration every suite but experiment E1's gets, byte for byte as before the
+    /// option for a named database existed.
+    #[test]
+    fn the_default_configuration_has_one_firestore_entry() {
+        crate::covers!("QA-050");
+        let (text, files) = firebase_json(None);
+        assert_eq!(
+            text,
+            r#"{"database":{"rules":"database.rules.json"},"emulators":{"auth":{"host":"127.0.0.1","port":9091},"database":{"host":"127.0.0.1","port":9001},"firestore":{"host":"127.0.0.1","port":8081,"websocketPort":9151},"hub":{"host":"127.0.0.1","port":4401},"logging":{"host":"127.0.0.1","port":4501},"singleProjectMode":true,"storage":{"host":"127.0.0.1","port":9191},"ui":{"enabled":false}},"firestore":{"rules":"firestore.rules"},"storage":{"rules":"storage.rules"}}"#
+        );
+        assert_eq!(
+            files,
+            ["database.rules.json", "firestore.rules", "storage.rules"]
+        );
+    }
+
+    /// With a named database, `firestore` is a list of two entries, each with its own rules file,
+    /// and nothing else changes.
+    #[test]
+    fn a_named_database_adds_a_second_firestore_entry_with_its_own_rules() {
+        crate::covers!("QA-050");
+        let (default, _) = firebase_json(None);
+        let (text, files) = firebase_json(Some("named-db"));
+        let mut config: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            config["firestore"],
+            serde_json::json!([
+                { "database": "(default)", "rules": "firestore.rules" },
+                { "database": "named-db", "rules": "firestore-named.rules" },
+            ])
+        );
+        let mut expected: serde_json::Value = serde_json::from_str(&default).unwrap();
+        config["firestore"] = serde_json::Value::Null;
+        expected["firestore"] = serde_json::Value::Null;
+        assert_eq!(config, expected);
+        assert_eq!(
+            files,
+            [
+                "database.rules.json",
+                "firestore-named.rules",
+                "firestore.rules",
+                "storage.rules"
+            ]
+        );
+    }
 
     #[test]
     fn project_ids_are_demo_ids_and_differ() {

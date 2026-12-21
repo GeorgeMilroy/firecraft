@@ -203,6 +203,11 @@ pub struct Options {
     /// How long the CLI has to stop the emulators cleanly before they are killed (macOS and
     /// Linux; Windows kills at once).
     pub stop_grace: Duration,
+    /// A named Firestore database to configure beside `(default)`, with rules of its own that
+    /// allow reads only. `firebase.json` then has two `firestore` entries (experiment E1 of
+    /// `docs/research/firestore-emulator-experiments.md`). `None`, the default, writes the
+    /// configuration every other test uses.
+    pub named_database: Option<&'static str>,
 }
 
 impl Default for Options {
@@ -210,6 +215,7 @@ impl Default for Options {
         Self {
             startup_timeout: Duration::from_secs(180),
             stop_grace: Duration::from_secs(10),
+            named_database: None,
         }
     }
 }
@@ -498,7 +504,9 @@ impl EmulatorSuite {
             tree: None,
         };
         // From here on, dropping `suite` removes the directory and stops whatever was started.
-        suite.dirs.write_files(suite.ports)?;
+        suite
+            .dirs
+            .write_files(suite.ports, options.named_database)?;
         let version = suite.run_version(launch)?;
         cli::check_version(&launch.program, &version, FIREBASE_CLI_VERSION)?;
 

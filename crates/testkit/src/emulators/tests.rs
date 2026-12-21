@@ -340,6 +340,7 @@ fn options(startup_timeout: Duration) -> Options {
     Options {
         startup_timeout,
         stop_grace: Duration::from_secs(1),
+        named_database: None,
     }
 }
 

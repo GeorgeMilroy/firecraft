@@ -33,6 +33,11 @@ use std::time::{Duration, Instant};
 #[path = "emulators/discovery.rs"]
 mod discovery;
 
+// The Firestore emulator experiments E1 to E19 of `docs/research/firestore-emulator-experiments.md`
+// (`emulators/firestore_facts.rs`).
+#[path = "emulators/firestore_facts.rs"]
+mod firestore_facts;
+
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,

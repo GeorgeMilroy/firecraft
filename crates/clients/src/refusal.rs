@@ -18,11 +18,17 @@
 //! Firestore's refused writes (KC-478, KC-541) are read the same way, by `error.status`: a stale
 //! `updateTime` is `FAILED_PRECONDITION` and an `exists: false` on a document that exists is
 //! `ALREADY_EXISTS`, both of the category `Conflict`; an `exists: true` on a missing document is
-//! `NOT_FOUND`. The kind says only what the server answered: whether a write was applied is
+//! `NOT_FOUND`; contention is `ABORTED`, a `Conflict` of its own. `FAILED_PRECONDITION` is a data
+//! conflict only when it answers a commit: answering any other request (a query that needs a
+//! missing index, KC-475; the emulator's refused descending key scan, KC-544, KC-565) it says
+//! that the request cannot be served as it stands, of the category `Unsupported`. A bare 409 is
+//! `ALREADY_EXISTS` only when the body names no status. The kind says only what the server answered: whether a write was applied is
 //! settled by reading when an earlier attempt of it went unanswered (ARC-053, JOB-260).
 //!
-//! `error.message` is never read: it decides nothing and is never returned as text to show. The
-//! older error shape of the Cloud Storage JSON API (`error.errors[]`) is not read, because the
+//! `error.message` decides nothing. It is kept apart, as received text within
+//! [`MAX_MESSAGE_LEN`], for the one place that shows the server's own words as inert text: a
+//! refused Firestore query (FS-051, SEC-030), whose message may name a missing index (KC-474).
+//! It is never in the [`Error`], a fact, a log line or the `Debug` form. The older error shape of the Cloud Storage JSON API (`error.errors[]`) is not read, because the
 //! register does not record it; such an answer is read by its status.
 //!
 //! What the answer named (the service, the permission, the project and the link that enables a
@@ -50,6 +56,10 @@ pub const ERROR_ANSWER_LIMITS: Limits = Limits {
 /// The longest value kept from an answer: far above any permission, service, project or link
 /// Google documents. A longer value is dropped rather than cut, since a cut name would be wrong.
 pub const MAX_DETAIL_LEN: usize = 512;
+
+/// The longest `error.message` kept: far above the messages the register records, a missing
+/// index's with its link included (KC-474). A longer message is dropped rather than cut.
+pub const MAX_MESSAGE_LEN: usize = 4096;
 
 /// The domain of the `ErrorInfo` reasons the register records (KC-182, KC-273, KC-275).
 const GOOGLEAPIS_DOMAIN: &str = "googleapis.com";
@@ -81,9 +91,15 @@ pub enum RefusalKind {
     RefusedUnnamed,
     /// The request was refused as malformed (400, `INVALID_ARGUMENT`).
     InvalidArgument,
-    /// A precondition of the request did not hold (`FAILED_PRECONDITION`): for a Firestore
-    /// write, an `updateTime` that is no longer the document's (KC-478, KC-541).
+    /// A precondition of a commit did not hold (`FAILED_PRECONDITION` answering a commit): an
+    /// `updateTime` that is no longer the document's (KC-478, KC-541).
     PreconditionFailed,
+    /// A request other than a commit was refused with `FAILED_PRECONDITION`: the system is not
+    /// in the state the request needs, such as a missing index (KC-475) or a descending scan of
+    /// the document name the emulator does not serve (KC-544, KC-565). Not a data conflict.
+    PreconditionNotMet,
+    /// The server gave up the request for contention (`ABORTED`).
+    Aborted,
     /// What the request would create exists already (409, `ALREADY_EXISTS`): for a Firestore
     /// write, `exists: false` on a document that exists (KC-478, KC-541).
     AlreadyExists,
@@ -124,6 +140,11 @@ impl RefusalKind {
                 error_code!("google.failed_precondition"),
             ),
             Self::AlreadyExists => (Category::Conflict, error_code!("google.already_exists")),
+            Self::PreconditionNotMet => (
+                Category::Unsupported,
+                error_code!("google.precondition_not_met"),
+            ),
+            Self::Aborted => (Category::Conflict, error_code!("google.aborted")),
             Self::ServerFailed => (Category::Network, error_code!("google.unavailable")),
             Self::Unexpected => (Category::Internal, error_code!("google.unexpected_status")),
         }
@@ -140,6 +161,7 @@ pub struct Refusal {
     service: Option<ReceivedText>,
     project: Option<ReceivedText>,
     enable_link: Option<Url>,
+    message: Option<ReceivedText>,
 }
 
 impl Refusal {
@@ -165,6 +187,7 @@ impl Refusal {
             service: None,
             project: None,
             enable_link: None,
+            message: None,
         }
     }
 
@@ -195,8 +218,15 @@ impl Refusal {
                 }
             })
             .or_else(|| (refused && permission.is_some()).then_some(RefusalKind::PermissionMissing))
-            .or_else(|| named_status.and_then(kind_of_status))
-            .unwrap_or_else(|| kind_of_http_status(status));
+            .or_else(|| named_status.and_then(|named| kind_of_status(request, named)))
+            .unwrap_or_else(|| {
+                // A 409 is ALREADY_EXISTS only when the body names no status at all.
+                if named_status.is_some() && status == 409 {
+                    RefusalKind::Unexpected
+                } else {
+                    kind_of_http_status(status)
+                }
+            });
         let service = kept(metadata.and_then(|m| m.get("service")));
         let consumer = kept(metadata.and_then(|m| m.get("consumer")));
         let enable_link = (kind == RefusalKind::ServiceDisabled)
@@ -212,6 +242,11 @@ impl Refusal {
             service,
             project: consumer.or_else(|| kept(metadata.and_then(|m| m.get("resource")))),
             enable_link,
+            message: error
+                .get("message")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty() && text.len() <= MAX_MESSAGE_LEN)
+                .map(|text| ReceivedText::new(text.to_owned())),
         }
     }
 
@@ -261,6 +296,13 @@ impl Refusal {
         self.enable_link.as_ref()
     }
 
+    /// The server's message (`error.message`), as it came: outside text, shown only as inert
+    /// text beside the error (FS-051, SEC-030), never decided on, logged or put in a fact.
+    #[must_use]
+    pub const fn message(&self) -> Option<&ReceivedText> {
+        self.message.as_ref()
+    }
+
     /// The error: its category and stable code (ARC-050), with the status and the request's name
     /// as facts, which are safe to show and to log.
     #[must_use]
@@ -284,6 +326,7 @@ impl fmt::Debug for Refusal {
             .field("service", &self.service.is_some())
             .field("project", &self.project.is_some())
             .field("enable_link", &self.enable_link.is_some())
+            .field("message", &self.message.is_some())
             .finish()
     }
 }
@@ -299,14 +342,18 @@ fn kind_of_reason(reason: &str) -> Option<RefusalKind> {
     })
 }
 
-fn kind_of_status(status: &str) -> Option<RefusalKind> {
+fn kind_of_status(request: Request, status: &str) -> Option<RefusalKind> {
     Some(match status {
         "UNAUTHENTICATED" => RefusalKind::Unauthenticated,
         "PERMISSION_DENIED" => RefusalKind::RefusedUnnamed,
         "NOT_FOUND" => RefusalKind::NotFound,
         "RESOURCE_EXHAUSTED" => RefusalKind::RateLimited,
         "INVALID_ARGUMENT" | "OUT_OF_RANGE" => RefusalKind::InvalidArgument,
-        "FAILED_PRECONDITION" => RefusalKind::PreconditionFailed,
+        "FAILED_PRECONDITION" if request == Request::FirestoreCommit => {
+            RefusalKind::PreconditionFailed
+        }
+        "FAILED_PRECONDITION" => RefusalKind::PreconditionNotMet,
+        "ABORTED" => RefusalKind::Aborted,
         "ALREADY_EXISTS" => RefusalKind::AlreadyExists,
         "UNAVAILABLE" | "DEADLINE_EXCEEDED" | "INTERNAL" | "UNKNOWN" | "CANCELLED" => {
             RefusalKind::ServerFailed

@@ -266,6 +266,8 @@ pub fn remedy(refusal: &Refusal) -> Remedy {
         | RefusalKind::InvalidArgument
         | RefusalKind::PreconditionFailed
         | RefusalKind::AlreadyExists
+        | RefusalKind::PreconditionNotMet
+        | RefusalKind::Aborted
         | RefusalKind::ServerFailed
         | RefusalKind::Unexpected => Remedy::Nothing,
     }

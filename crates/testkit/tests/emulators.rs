@@ -42,6 +42,11 @@ mod firestore_facts;
 #[path = "emulators/firestore_client.rs"]
 mod firestore_client;
 
+// The query calls of `firecraft-clients` against the suite, and the local filter and sort of the
+// query model compared with the emulator (`emulators/firestore_queries.rs`).
+#[path = "emulators/firestore_queries.rs"]
+mod firestore_queries;
+
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,

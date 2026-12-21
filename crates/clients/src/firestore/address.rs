@@ -38,7 +38,7 @@ pub const ADDRESS_INVALID: ErrorCode = error_code!("firestore.address_invalid");
 /// for a project, a database or one encoded ID (no `/`), and `{path}` for an encoded path of one
 /// or more IDs. The test of SEC-060 checks each against CON-128's list, and the client's tests
 /// check that every request it builds for an emulator is one of these.
-pub const EMULATOR_REQUESTS: [(Method, &str); 5] = [
+pub const EMULATOR_REQUESTS: [(Method, &str); 9] = [
     (
         Method::Post,
         "/v1/projects/{p}/databases/{d}/documents:listCollectionIds",
@@ -58,6 +58,22 @@ pub const EMULATOR_REQUESTS: [(Method, &str); 5] = [
     (
         Method::Post,
         "/v1/projects/{p}/databases/{d}/documents:commit",
+    ),
+    (
+        Method::Post,
+        "/v1/projects/{p}/databases/{d}/documents:runQuery",
+    ),
+    (
+        Method::Post,
+        "/v1/projects/{p}/databases/{d}/documents/{path}:runQuery",
+    ),
+    (
+        Method::Post,
+        "/v1/projects/{p}/databases/{d}/documents:runAggregationQuery",
+    ),
+    (
+        Method::Post,
+        "/v1/projects/{p}/databases/{d}/documents/{path}:runAggregationQuery",
     ),
 ];
 

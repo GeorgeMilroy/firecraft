@@ -15,7 +15,7 @@ use super::json::write_query;
 use super::local::field_value;
 use super::model::{
     Condition, Cursor, Direction, FieldOperator, Filter, Operand, Order, ParentSegment, Query,
-    Target, WhenEmpty, document_name_field, is_document_name,
+    Target, WhenEmpty, document_name_field, is_document_name, is_id_segment,
 };
 
 /// The code of a query that cannot be built or run as asked (FS-048's code, the one the rows
@@ -471,10 +471,9 @@ pub fn resolve(query: &Query, answers: &Answers) -> Result<Query, Error> {
                 let id = answers
                     .wildcards
                     .get(name)
-                    .and_then(|id| match ParentSegment::parse(id) {
-                        Some(ParentSegment::Id(id)) => Some(id),
-                        _ => None,
-                    })
+                    // The ID as the user entered it, never the text of a parent.
+                    .filter(|id| is_id_segment(id))
+                    .cloned()
                     .ok_or_else(|| {
                         invalid(crate::text!("wildcard_empty"))
                             .with_fact(crate::text!("position"), wildcard_number)

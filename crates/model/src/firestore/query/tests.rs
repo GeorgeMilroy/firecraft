@@ -16,7 +16,7 @@ use super::*;
 use crate::error::{Category, FactValue};
 use crate::firestore::{
     DatabaseName, Document, DocumentPath, Edition, FieldPath, GeoPoint, Kind, Map, Reference,
-    Timestamp, Value,
+    Timestamp, Value, rest,
 };
 use crate::json::{ReadError, Style};
 use crate::typed_json::Step;
@@ -256,25 +256,51 @@ fn the_json_shows_the_query_as_built_without_the_orders_and_cursors_of_paging() 
 }
 
 #[test]
-fn a_newer_version_is_refused_and_every_older_one_read() {
+fn a_newer_version_is_refused_as_unsupported_and_every_older_one_read() {
     covers!("FS-303");
     let text = write_query(&query("orders"), Style::Compact);
     let newer = text.replace(r#""formatVersion":1"#, r#""formatVersion":2"#);
     let error = read_query(newer.as_bytes()).unwrap_err();
     assert_eq!(error, QueryTextError::NewerVersion { found: 2 });
+    // Its own code and category, so that the message says a newer FireCraft wrote it.
     let shown = error.to_error();
-    assert_eq!(shown.category(), Category::InvalidInput);
-    assert_eq!(shown.code().as_str(), "queries.paste_invalid");
+    assert_eq!(shown.category(), Category::Unsupported);
+    assert_eq!(shown.code().as_str(), "queries.version_newer");
+    assert_eq!(fact(&shown, "found"), Some(FactValue::Unsigned(2)));
+    assert_eq!(fact(&shown, "supported"), Some(FactValue::Unsigned(1)));
+    assert_eq!(fact(&shown, "rule"), None);
+    // The same from a pasted text.
+    let pasted = read_pasted(newer.as_bytes(), &this())
+        .unwrap_err()
+        .to_error();
+    assert_eq!(pasted.code().as_str(), "queries.version_newer");
+    // Every other text that cannot be read stays `queries.paste_invalid` with its rule.
+    let zero = text.replace(r#""formatVersion":1"#, r#""formatVersion":0"#);
+    let refused = read_query(zero.as_bytes()).unwrap_err();
+    assert!(matches!(
+        &refused,
+        QueryTextError::Parts(parts) if parts[0].rule == PartRule::VersionInvalid
+    ));
+    let shown = refused.to_error();
+    assert_eq!(
+        (shown.category(), shown.code().as_str()),
+        (Category::InvalidInput, "queries.paste_invalid")
+    );
     assert_eq!(
         fact(&shown, "rule"),
-        Some(FactValue::Static(crate::text!("version_newer")))
+        Some(FactValue::Static(crate::text!("parts")))
     );
-    assert_eq!(fact(&shown, "supported"), Some(FactValue::Unsigned(1)));
-    let zero = text.replace(r#""formatVersion":1"#, r#""formatVersion":0"#);
-    assert!(matches!(
-        read_query(zero.as_bytes()),
-        Err(QueryTextError::Parts(parts)) if parts[0].rule == PartRule::VersionInvalid
-    ));
+    for (text, rule) in [
+        ("{", FactValue::Static(crate::text!("not_json"))),
+        (
+            r#"{"a":1,"a":2}"#,
+            FactValue::Static(crate::text!("repeated_name")),
+        ),
+    ] {
+        let shown = read_query(text.as_bytes()).unwrap_err().to_error();
+        assert_eq!(shown.code().as_str(), "queries.paste_invalid", "{text}");
+        assert_eq!(fact(&shown, "rule"), Some(rule), "{text}");
+    }
 }
 
 #[test]
@@ -416,11 +442,11 @@ fn the_rest_form_of_each_value_type_reads_back() {
         Value::Vector(vec![0.5, 1.0]),
     ];
     for value in values {
-        let json = rest::value_to_rest(&value);
-        assert_eq!(rest::value_from_rest(&json), Some(value));
+        let json = rest::write_value(&value);
+        assert_eq!(rest::read_value(&json).ok(), Some(value));
     }
     let read = |text: &str| {
-        rest::value_from_rest(&crate::json::read(text.as_bytes(), QUERY_LIMITS).unwrap())
+        rest::read_value(&crate::json::read(text.as_bytes(), QUERY_LIMITS).unwrap()).ok()
     };
     assert_eq!(read(r#"{"integerValue":"-12"}"#), Some(int(-12)));
     assert_eq!(read(r#"{"integerValue":"+12"}"#), None);
@@ -1578,4 +1604,211 @@ fn a_sort_of_several_columns_is_stable_and_puts_absent_first() {
     sort_documents(&mut sorted, &ascending, &this());
     let ids: Vec<&str> = sorted.iter().map(|row| row.path.id()).collect();
     assert_eq!(ids, vec!["3", "4", "2", "6", "1", "5"]);
+}
+
+#[test]
+fn an_id_shaped_like_a_wildcard_is_written_with_one_more_brace_and_read_back_without_it() {
+    covers!("FS-303");
+    let id = |text: &str| ParentSegment::Id(text.to_owned());
+    let wildcard = |name: &str| ParentSegment::Wildcard(name.to_owned());
+    let mut target = Target::collection("users/{uid}/orders").unwrap();
+    target.parent = vec![id("users"), id("{uid}"), id("{x}"), wildcard("uid")];
+    assert!(target.is_well_formed());
+    // The ID `{uid}` is written `{{uid}}`; the wildcard stays `{uid}`.
+    assert_eq!(target.parent_text(), "users/{{uid}}/{{x}}/{uid}");
+    let query = Query::new(target.clone());
+    let text = write_query(&query, Style::Compact);
+    assert!(
+        text.contains(r#""parent":"users/{{uid}}/{{x}}/{uid}""#),
+        "{text}"
+    );
+    let read = read_query(text.as_bytes()).unwrap();
+    assert_eq!(read.target.parent, target.parent);
+    assert_eq!(read.target.wildcards(), ["uid"]);
+    // Each form of a segment, one brace more or fewer.
+    for (text, segment) in [
+        ("{uid}", Some(wildcard("uid"))),
+        ("{{uid}}", Some(id("{uid}"))),
+        ("{{{uid}}}", Some(id("{{uid}}"))),
+        ("{{}}", Some(id("{}"))),
+        ("{}", None),
+        ("{{}", None),
+        ("{a b}", None),
+        ("{", Some(id("{"))),
+        ("a}", Some(id("a}"))),
+        ("", None),
+        ("a/b", None),
+    ] {
+        assert_eq!(ParentSegment::parse(text), segment, "{text}");
+        if let Some(segment) = segment {
+            assert_eq!(segment.format(), text);
+        }
+    }
+    // The request sends the ID itself, unescaped, as part of the parent's name.
+    let mut target = Target::collection("users/x/orders").unwrap();
+    target.parent = vec![id("users"), id("{uid}")];
+    let page = prepare_page(
+        &Query::new(target),
+        &this(),
+        &Page {
+            page_size: 10,
+            loaded: 0,
+            after: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        page.request.parent,
+        "projects/demo-project/databases/(default)/documents/users/{uid}"
+    );
+    // A wildcard's answer is an ID as the user entered it, braces and all.
+    let mut query = Query::new(Target::collection("users/{uid}/orders").unwrap());
+    query.target.parent = vec![id("users"), wildcard("uid")];
+    let mut answers = Answers::default();
+    answers
+        .wildcards
+        .insert("uid".to_owned(), "{uid}".to_owned());
+    let resolved = resolve(&query, &answers).unwrap();
+    assert_eq!(resolved.target.parent, [id("users"), id("{uid}")]);
+}
+
+#[test]
+fn a_refused_value_inside_a_query_text_names_its_place_down_to_the_value() {
+    covers!("FS-303", "FS-210");
+    let text = r#"{"firecraft":"query","formatVersion":1,"parent":"","structuredQuery":{
+        "from":[{"collectionId":"c"}],
+        "where":{"fieldFilter":{"field":{"fieldPath":"a"},"op":"EQUAL","value":
+            {"mapValue":{"fields":{"secretName":{"arrayValue":{"values":[
+                {"nullValue":null},{"integerValue":"+1"}]}}}}}}}}}"#;
+    let Err(QueryTextError::Parts(parts)) = read_query(text.as_bytes()) else {
+        panic!("not refused by its parts");
+    };
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].rule, PartRule::ValueInvalid);
+    let member = |name: &str| Step::Member(name.to_owned());
+    assert_eq!(
+        parts[0].place,
+        [
+            member("structuredQuery"),
+            member("where"),
+            member("fieldFilter"),
+            member("value"),
+            member("mapValue"),
+            member("fields"),
+            member("secretName"),
+            member("arrayValue"),
+            member("values"),
+            Step::Index(1),
+        ]
+    );
+    // The error and the debug form name neither the field nor the value.
+    let shown = format!(
+        "{:?} {:?}",
+        parts[0],
+        QueryTextError::Parts(parts.clone()).to_error()
+    );
+    assert!(!shown.contains("secretName"), "{shown}");
+}
+
+fn pasted_parent(parent: &str) -> String {
+    format!(r#"{{"parent":"{parent}","structuredQuery":{{"from":[{{"collectionId":"orders"}}]}}}}"#)
+}
+
+#[test]
+fn a_pasted_rest_parent_names_documents_by_their_ids_and_never_holds_a_wildcard() {
+    covers!("FS-210", "FS-303");
+    // A resource name: `{uid}` is the document's ID as it is, never a wildcard to ask for.
+    let body = pasted_parent("projects/demo-project/databases/(default)/documents/users/{uid}");
+    let query = read_pasted(body.as_bytes(), &this()).unwrap();
+    assert_eq!(
+        query.target.parent,
+        [
+            ParentSegment::Id("users".to_owned()),
+            ParentSegment::Id("{uid}".to_owned())
+        ]
+    );
+    assert!(query.target.wildcards().is_empty());
+    // Nor is `{{uid}}` read with a brace fewer: the doubling is the query JSON's alone.
+    let body = pasted_parent("projects/demo-project/databases/(default)/documents/users/{{uid}}");
+    let query = read_pasted(body.as_bytes(), &this()).unwrap();
+    assert_eq!(
+        query.target.parent[1],
+        ParentSegment::Id("{{uid}}".to_owned())
+    );
+    // Written as query JSON, it reads back as the same document.
+    let text = write_query(&query, Style::Compact);
+    assert_eq!(read_query(text.as_bytes()), Ok(query));
+}
+
+#[test]
+fn a_pasted_parent_whose_database_is_not_an_id_is_refused_at_the_parent() {
+    covers!("FS-210", "FS-303");
+    let body = pasted_parent("projects/demo-project/databases/Not A Database!/documents");
+    let Err(QueryTextError::Parts(parts)) = read_pasted(body.as_bytes(), &this()) else {
+        panic!("a database ID KC-522 refuses was read");
+    };
+    assert_eq!(parts[0].rule, PartRule::DatabaseInvalid);
+    assert_eq!(parts[0].place, [Step::Member("parent".to_owned())]);
+    // Another valid database of this project is kept as the query's `database`, and reads back.
+    let body = pasted_parent("projects/demo-project/databases/other-db/documents");
+    let query = read_pasted(body.as_bytes(), &this()).unwrap();
+    assert_eq!(query.database.as_deref(), Some("other-db"));
+    let text = write_query(&query, Style::Compact);
+    assert_eq!(read_query(text.as_bytes()), Ok(query));
+}
+
+#[test]
+fn an_id_kc_517_refuses_is_refused_in_a_parent_a_wildcard_answer_and_a_collection_id() {
+    covers!("FS-303", "FS-057");
+    let text = |parent: &str, collection: &str| {
+        format!(
+            r#"{{"firecraft":"query","formatVersion":1,"parent":"{parent}","structuredQuery":{{"from":[{{"collectionId":"{collection}"}}]}}}}"#
+        )
+    };
+    let long = "x".repeat(1501);
+    for parent in [
+        "users/..",
+        "users/.",
+        "users/__x__",
+        "../a",
+        &format!("users/{long}"),
+    ] {
+        let Err(QueryTextError::Parts(parts)) = read_query(text(parent, "orders").as_bytes())
+        else {
+            panic!("{parent} was read");
+        };
+        assert_eq!(parts[0].rule, PartRule::ParentInvalid, "{parent}");
+    }
+    // In a doubled-brace ID, the ID within is judged.
+    assert!(read_query(text("users/{{x}}", "orders").as_bytes()).is_ok());
+    for collection in ["..", ".", "__x__"] {
+        let Err(QueryTextError::Parts(parts)) = read_query(text("", collection).as_bytes()) else {
+            panic!("{collection} was read");
+        };
+        assert_eq!(parts[0].rule, PartRule::FromInvalid, "{collection}");
+    }
+    // A pasted REST parent likewise.
+    for id in ["..", "."] {
+        let body = pasted_parent(&format!(
+            "projects/demo-project/databases/(default)/documents/users/{id}"
+        ));
+        assert!(read_pasted(body.as_bytes(), &this()).is_err(), "{id}");
+    }
+    // A wildcard's answer of `..` or `.` is refused, so that the request's parent never ends
+    // in a step a URL would fold away.
+    let query = Query::new(Target::collection("users/{uid}/orders").unwrap());
+    for answer in ["..", ".", "", "a/b", "__x__"] {
+        let mut answers = Answers::default();
+        answers
+            .wildcards
+            .insert("uid".to_owned(), answer.to_owned());
+        let error = resolve(&query, &answers).unwrap_err();
+        assert_eq!(error.code().as_str(), "firestore.query_invalid", "{answer}");
+        assert_eq!(
+            fact(&error, "rule"),
+            Some(FactValue::Static(crate::text!("wildcard_empty"))),
+            "{answer}"
+        );
+    }
 }

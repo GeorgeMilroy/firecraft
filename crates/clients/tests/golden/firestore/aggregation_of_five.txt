@@ -1,0 +1,2 @@
+POST https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents:runAggregationQuery
+{"structuredAggregationQuery":{"structuredQuery":{"from":[{"collectionId":"c"}],"where":{"fieldFilter":{"field":{"fieldPath":"a"},"op":"GREATER_THAN","value":{"integerValue":"0"}}}},"aggregations":[{"alias":"n","count":{}},{"count":{"upTo":"1000"}},{"alias":"total","sum":{"field":{"fieldPath":"a"}}},{"alias":"mean","avg":{"field":{"fieldPath":"a"}}},{"alias":"bmean","avg":{"field":{"fieldPath":"b"}}}]},"readTime":"2026-12-19T10:15:30.000000Z"}

@@ -13,7 +13,7 @@
 //! ```
 //!
 //! `structuredQuery` is the REST form (KC-034, KC-035, KC-496), values in the REST JSON of
-//! [`super::rest`], a parameter in place of a value as `{"$parameter": "<name>"}`. The members
+//! [`crate::firestore::rest`], a parameter in place of a value as `{"$parameter": "<name>"}`. The members
 //! are written in the order above; `database`, `parameters` and `aggregations` only when they
 //! have a value. Reading refuses text above 1 MiB or nested deeper than 64 (SEC-061), a newer
 //! `formatVersion`, and every member it cannot represent, all of which it lists.
@@ -30,9 +30,9 @@ use crate::typed_json::Step;
 use super::model::{
     Aggregation, AggregationFunction, Condition, Cursor, Direction, FieldOperator, Filter,
     GroupOperator, Operand, Order, Parameter, ParentSegment, Query, Target, UnaryOperator,
-    WhenEmpty, is_parameter_name, kind_from_rest_name, kind_rest_name,
+    WhenEmpty, is_id_segment, is_parameter_name, kind_from_rest_name, kind_rest_name,
 };
-use super::rest::{value_from_rest, value_to_rest};
+use crate::firestore::rest::{PlaceStep, read_value, write_value};
 
 /// The version of the query JSON this build writes, and the newest it reads (FS-303).
 pub const QUERY_FORMAT_VERSION: u64 = 1;
@@ -54,6 +54,9 @@ pub const MAX_LIMIT: u32 = 1_000_000;
 
 /// The code of a query text refused (FS-210, UX-343).
 const PASTE_INVALID: ErrorCode = crate::error_code!("queries.paste_invalid");
+
+/// The code of a query text of a newer `formatVersion` than this build reads (FS-303).
+const VERSION_NEWER: ErrorCode = crate::error_code!("queries.version_newer");
 
 /// The rule a part of a query text breaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -188,10 +191,11 @@ impl fmt::Debug for QueryTextError {
 }
 
 impl QueryTextError {
-    /// `InvalidInput` with `queries.paste_invalid` (FS-210, UX-343), and the fact `rule`:
-    /// `too_large`, `too_deep`, `not_json` or `repeated_name` (with `line` and `column`),
-    /// `version_newer` (with `found` and `supported`), `parts` (with `count` and the `first`
-    /// part's rule), `other_project` or `console_address`. No name and no value.
+    /// A newer `formatVersion` is `Unsupported` with `queries.version_newer` and the facts
+    /// `found` and `supported` (FS-303). Every other text is `InvalidInput` with
+    /// `queries.paste_invalid` (FS-210, UX-343) and the fact `rule`: `too_large`, `too_deep`,
+    /// `not_json` or `repeated_name` (with `line` and `column`), `parts` (with `count` and the
+    /// `first` part's rule), `other_project` or `console_address`. No name and no value.
     #[must_use]
     pub fn to_error(&self) -> Error {
         let error = Error::new(Category::InvalidInput, PASTE_INVALID);
@@ -218,8 +222,7 @@ impl QueryTextError {
                 error.with_fact(crate::text!("rule"), crate::text!("repeated_name")),
                 *place,
             ),
-            Self::NewerVersion { found } => error
-                .with_fact(crate::text!("rule"), crate::text!("version_newer"))
+            Self::NewerVersion { found } => Error::new(Category::Unsupported, VERSION_NEWER)
                 .with_fact(crate::text!("found"), *found)
                 .with_fact(crate::text!("supported"), QUERY_FORMAT_VERSION),
             Self::Parts(parts) => {
@@ -263,7 +266,7 @@ fn field_reference(field: &FieldPath) -> json::Value {
 
 fn operand_json(operand: &Operand) -> json::Value {
     match operand {
-        Operand::Value(value) => value_to_rest(value),
+        Operand::Value(value) => write_value(value),
         Operand::Parameter(name) => object(vec![("$parameter", string(name))]),
     }
 }
@@ -553,9 +556,17 @@ impl Reader {
         if contains_parameter(json) {
             return self.fail(PartRule::ParameterNested);
         }
-        match value_from_rest(json) {
-            Some(value) => Some(Operand::Value(value)),
-            None => self.fail(PartRule::ValueInvalid),
+        match read_value(json) {
+            Ok(value) => Some(Operand::Value(value)),
+            Err(error) => {
+                // The place of the refused value inside the text: each step of the converter
+                // into a member of the REST form.
+                let depth = self.place.len();
+                self.place.extend(text_steps(&error.place));
+                self.fail::<()>(PartRule::ValueInvalid);
+                self.place.truncate(depth);
+                None
+            }
         }
     }
 
@@ -722,10 +733,12 @@ impl Reader {
             };
             let id = reader.required(selector, "collectionId")?;
             let id = reader.within(Step::Member("collectionId".to_owned()), |r| {
+                // An ID as the REST form holds it, never the text of a parent.
                 let id = r.text(id)?;
-                match ParentSegment::parse(id) {
-                    Some(ParentSegment::Id(id)) => Some(id),
-                    _ => r.fail(PartRule::FromInvalid),
+                if is_id_segment(id) {
+                    Some(id.to_owned())
+                } else {
+                    r.fail(PartRule::FromInvalid)
                 }
             });
             Some((id?, all?))
@@ -946,6 +959,29 @@ impl Reader {
     }
 }
 
+/// The steps of the text that lead from a value to the place the converter names: an element
+/// of an array is `arrayValue`, `values` and its index, a field of a map `mapValue`, `fields`
+/// and its name.
+fn text_steps(place: &[PlaceStep]) -> Vec<Step> {
+    let mut steps = Vec::with_capacity(place.len().saturating_mul(3));
+    for step in place {
+        match step {
+            PlaceStep::Element(index) => {
+                steps.push(Step::Member("arrayValue".to_owned()));
+                steps.push(Step::Member("values".to_owned()));
+                steps.push(Step::Index(*index));
+            }
+            PlaceStep::Field(name) => {
+                steps.push(Step::Member("mapValue".to_owned()));
+                steps.push(Step::Member("fields".to_owned()));
+                steps.push(Step::Member(name.clone()));
+            }
+            PlaceStep::Entry(index) => steps.push(Step::Index(*index)),
+        }
+    }
+    steps
+}
+
 /// Whether a REST value holds `{"$parameter": …}` in place of an element of a list or a value
 /// of a map; a map's field names are its data and are not looked at.
 fn contains_parameter(json: &json::Value) -> bool {
@@ -1133,6 +1169,12 @@ pub fn read_pasted(input: &[u8], connection: &DatabaseName) -> Result<Query, Que
                         project: project.to_owned(),
                     });
                 }
+                // The database becomes the query JSON's `database`, which must be an ID the
+                // reader of the query JSON reads back (KC-522).
+                Some((_, database, _)) if check_database_id(database).is_err() => (
+                    None,
+                    reader.fail_at(Step::Member("parent".to_owned()), PartRule::DatabaseInvalid),
+                ),
                 Some((_, database, segments)) => (
                     (database != connection.database()).then(|| database.to_owned()),
                     Some(segments),
@@ -1168,10 +1210,17 @@ fn split_parent(text: &str) -> Option<(&str, &str, Vec<ParentSegment>)> {
     if project.is_empty() || project.contains('/') || database.is_empty() {
         return None;
     }
+    // A REST parent is a resource name: every segment of it is an ID as it is, never a
+    // wildcard and never written with doubled braces (KC-496).
     let segments = if path == "documents" {
         Vec::new()
     } else {
-        parent_segments(path.strip_prefix("documents/")?)?
+        let segments: Vec<ParentSegment> = path
+            .strip_prefix("documents/")?
+            .split('/')
+            .map(|id| is_id_segment(id).then(|| ParentSegment::Id(id.to_owned())))
+            .collect::<Option<_>>()?;
+        segments.len().is_multiple_of(2).then_some(segments)?
     };
     Some((project, database, segments))
 }

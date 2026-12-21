@@ -63,7 +63,7 @@ fn time(text: &str) -> Timestamp {
 /// (JOB-041), whose round trip JOB-040's properties prove.
 #[test]
 fn each_type_is_written_as_the_table_of_typed_json_says() {
-    covers!("JOB-041");
+    covers!("JOB-040", "JOB-041");
     let cases = [
         (Value::Null, "null"),
         (Value::Boolean(true), "true"),
@@ -161,7 +161,7 @@ fn each_type_is_written_as_the_table_of_typed_json_says() {
 /// refused with the place and the rule (JOB-041).
 #[test]
 fn bare_numbers_and_markers_are_read_as_job_040_says() {
-    covers!("JOB-041");
+    covers!("JOB-040", "JOB-041");
     for (text, value) in [
         ("42", Value::Integer(42)),
         ("-0", Value::Integer(0)),

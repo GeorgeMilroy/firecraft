@@ -1,6 +1,22 @@
 //! A value's REST JSON (KC-035, KC-483) and the vector's map (KC-035a, KC-531, FS-025), both
-//! ways, over `firecraft_model::json`, whose numbers keep their tokens so that nothing is
-//! rounded.
+//! ways, over [`crate::json`], whose numbers keep their tokens so that nothing is rounded: the
+//! one converter of the Firestore client's requests and answers and of the `structuredQuery` a
+//! query JSON holds (FS-303, FS-210).
+//!
+//! | Value | REST JSON |
+//! | --- | --- |
+//! | null | `{"nullValue": "NULL_VALUE"}` (`null` read too) |
+//! | boolean | `{"booleanValue": true}` |
+//! | integer | `{"integerValue": "42"}` (a whole JSON number read too) |
+//! | double | `{"doubleValue": 2.5}`; `"NaN"`, `"Infinity"`, `"-Infinity"`; −0.0 as `-0` |
+//! | timestamp | `{"timestampValue": "2026-12-19T10:15:30.123456Z"}` |
+//! | string | `{"stringValue": "…"}` |
+//! | bytes | `{"bytesValue": "<base64>"}` (URL-safe read too) |
+//! | reference | `{"referenceValue": "projects/{p}/databases/{d}/documents/{path}"}` |
+//! | geopoint | `{"geoPointValue": {"latitude": …, "longitude": …}}` (an absent one read as 0) |
+//! | array | `{"arrayValue": {"values": […]}}` (`values` absent read as empty) |
+//! | map | `{"mapValue": {"fields": {…}}}` (`fields` absent read as empty) |
+//! | vector | the map of `__type__` = `"__vector__"` and `value`, an array of doubles (FS-025) |
 //!
 //! # Reading
 //!
@@ -14,10 +30,9 @@
 //! exactly `__type__` = `"__vector__"` and `value`, an array of doubles, is a vector. A value with
 //! no member, two members or a member this build does not know is refused ([`WireRule`]), with
 //! the place ([`PlaceStep`]) apart from the rule, never the value; so is a value nested deeper
-//! than 64 levels.
-//!
-//! This file depends on `firecraft_model` alone (`json`, `firestore`, `typed_json::base64`) and
-//! on nothing else of this crate, so that it can move into the model as it is.
+//! than [`MAX_VALUE_DEPTH`] levels of arrays and maps, counted as the model counts them (an
+//! array or map of scalars is one level, and a document's fields are the first), at the first
+//! container beyond them (SEC-061, JOB-041).
 //!
 //! # Writing
 //!
@@ -30,17 +45,14 @@
 
 use std::fmt;
 
-use firecraft_model::firestore::{
-    DatabaseName, Document, GeoPoint, Map, Reference, Timestamp, Value,
+use crate::firestore::{
+    DatabaseName, Document, DocumentPath, GeoPoint, MAX_VALUE_DEPTH, Map, Reference, Timestamp,
+    Value,
 };
-use firecraft_model::json::{self, Number};
-use firecraft_model::typed_json::base64;
-use firecraft_model::{StaticText, text};
-
-/// The most levels of maps and arrays a value read may have, a top-level field's value being
-/// level 1: far above the 20 a write may have (FS-083), so that every document a server holds is
-/// read, and low enough that reading is bounded.
-pub const MAX_VALUE_DEPTH: usize = 64;
+use crate::json::{self, Number};
+use crate::literal::StaticText;
+use crate::text;
+use crate::typed_json::base64;
 
 #[cfg(test)]
 mod properties;
@@ -108,7 +120,7 @@ pub enum WireRule {
     Name,
     /// A document's `createTime` or `updateTime` is not RFC 3339.
     DocumentTime,
-    /// The value is nested deeper than 64 levels.
+    /// The value is nested deeper than [`MAX_VALUE_DEPTH`] levels of arrays and maps.
     TooDeep,
 }
 
@@ -272,7 +284,7 @@ fn array(values: Vec<json::Value>) -> json::Value {
 
 // ----- reading ---------------------------------------------------------------------------------
 
-/// Where a reading stands: the steps from the fields down, and the level of nesting.
+/// Where a reading stands: the steps from the fields down.
 struct Reader {
     place: Vec<PlaceStep>,
 }
@@ -285,11 +297,8 @@ impl Reader {
         })
     }
 
-    /// The value `json`, at nesting `level` (a top-level field's value is level 1).
-    fn value(&mut self, json: &json::Value, level: usize) -> Result<Value, WireError> {
-        if level > MAX_VALUE_DEPTH {
-            return self.fail(WireRule::TooDeep);
-        }
+    /// The value `json`, inside `outer` levels of arrays and maps.
+    fn value(&mut self, json: &json::Value, outer: usize) -> Result<Value, WireError> {
         let Some(members) = json.as_object() else {
             return self.fail(WireRule::NotAnObject);
         };
@@ -342,13 +351,17 @@ impl Reader {
                 || self.fail(WireRule::GeoPoint),
                 |point| Ok(Value::GeoPoint(point)),
             ),
-            "arrayValue" => self.array(inner, level),
-            "mapValue" => self.map(inner, level),
+            "arrayValue" => self.array(inner, outer.saturating_add(1)),
+            "mapValue" => self.map(inner, outer.saturating_add(1)),
             _ => self.fail(WireRule::UnknownMember),
         }
     }
 
+    /// An array that is the `level`th level of arrays and maps.
     fn array(&mut self, inner: &json::Value, level: usize) -> Result<Value, WireError> {
+        if level > MAX_VALUE_DEPTH {
+            return self.fail(WireRule::TooDeep);
+        }
         let Some(items) = only_member(inner, "values") else {
             return self.fail(WireRule::Array);
         };
@@ -360,27 +373,30 @@ impl Reader {
         let mut values = Vec::with_capacity(items.len());
         for (index, item) in items.iter().enumerate() {
             self.place.push(PlaceStep::Element(index));
-            values.push(self.value(item, level.saturating_add(1))?);
+            values.push(self.value(item, level)?);
             self.place.pop();
         }
         Ok(Value::Array(values))
     }
 
+    /// A map that is the `level`th level of arrays and maps.
     fn map(&mut self, inner: &json::Value, level: usize) -> Result<Value, WireError> {
+        if level > MAX_VALUE_DEPTH {
+            return self.fail(WireRule::TooDeep);
+        }
         let Some(fields) = only_member(inner, "fields") else {
             return self.fail(WireRule::Map);
         };
         let map = match fields {
             None => Map::new(),
-            Some(fields @ json::Value::Object(_)) => {
-                self.fields(fields, level.saturating_add(1), WireRule::Map)?
-            }
+            Some(fields @ json::Value::Object(_)) => self.fields(fields, level, WireRule::Map)?,
             Some(_) => return self.fail(WireRule::Map),
         };
         Ok(as_vector(&map).map_or(Value::Map(map), Value::Vector))
     }
 
-    /// The object of name to value `json`, whose values are at `level`.
+    /// The object of name to value `json`, a map that is the `level`th level: its values are
+    /// inside `level` levels.
     fn fields(
         &mut self,
         json: &json::Value,
@@ -493,10 +509,11 @@ fn read_geopoint(json: &json::Value) -> Option<GeoPoint> {
 ///
 /// [`WireError`]: the rule broken and where.
 pub fn read_value(json: &json::Value) -> Result<Value, WireError> {
-    Reader { place: Vec::new() }.value(json, 1)
+    Reader { place: Vec::new() }.value(json, 0)
 }
 
-/// The fields of `json`, an object of name to value: a document's `fields`, or a map's.
+/// The fields of `json`, an object of name to value: a document's `fields`, or a map's, which
+/// is the first level of arrays and maps.
 ///
 /// # Errors
 ///
@@ -556,10 +573,8 @@ pub fn read_document(json: &json::Value, database: &DatabaseName) -> Result<Docu
 }
 
 /// The path of a document's full name in `json`, when it names a document of `database`.
-pub(crate) fn document_path(
-    json: &json::Value,
-    database: &DatabaseName,
-) -> Option<firecraft_model::firestore::DocumentPath> {
+#[must_use]
+pub fn document_path(json: &json::Value, database: &DatabaseName) -> Option<DocumentPath> {
     let (named, path) = DatabaseName::split_document_name(json.as_str()?)?;
     (named == *database).then_some(path)
 }

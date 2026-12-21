@@ -176,10 +176,9 @@ proptest! {
     #![proptest_config(config(512))]
 
     /// The property FS-084 asks for: arbitrary names round-trip through a field path and back.
-    /// FS-084's Verify cell lists contract and interface tests only, so the marker names QA-061.
     #[test]
     fn a_field_name_reads_back_from_its_quoted_path(names in prop::collection::vec(name(), 1..4)) {
-        covers!(P: "QA-061");
+        covers!(P: "FS-084", "QA-061");
         let path = FieldPath::new(names.clone()).unwrap();
         let text = path.format();
         // Read back whenever the path is within 1,500 bytes, measured without its quoting.
@@ -348,9 +347,6 @@ proptest! {
 
     /// FS-085: an exact conversion to string converts back to an equal value (JOB-040's
     /// equality) for a boolean, an integer, a double, a timestamp, a reference and a geopoint.
-    ///
-    /// FS-085's Verify cell lists unit and interface tests only, so the marker names QA-061,
-    /// whose property tests cover the round trips of text.
     #[test]
     fn a_value_converted_to_string_converts_back_equal(
         value in prop_oneof![
@@ -366,7 +362,7 @@ proptest! {
                 .prop_map(|(latitude, longitude)| Value::GeoPoint(GeoPoint { latitude, longitude })),
         ],
     ) {
-        covers!(P: "QA-061");
+        covers!(P: "FS-085", "QA-061");
         let this = this_database();
         let Ok(Conversion::Exact(text @ Value::String(_))) = convert(&value, Kind::String, &this)
         else {
@@ -378,11 +374,10 @@ proptest! {
     /// FS-085: integer to double is exact exactly within ±2⁵³, and double to integer exact
     /// exactly for a whole double in the 64-bit range, truncated toward zero otherwise.
     ///
-    /// The property FS-085 asks for; its Verify cell lists unit and interface tests only, so
-    /// the marker names QA-061.
+    /// The property FS-085 asks for.
     #[test]
     fn numbers_convert_exactly_within_their_bounds(integer in integer(), double in double()) {
-        covers!(P: "QA-061");
+        covers!(P: "FS-085", "QA-061");
         let this = this_database();
         let within = (-(1_i64 << 53)..=(1_i64 << 53)).contains(&integer);
         match convert(&Value::Integer(integer), Kind::Double, &this) {

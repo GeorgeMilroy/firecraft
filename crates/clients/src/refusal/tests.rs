@@ -591,3 +591,78 @@ fn a_refused_firestore_write_is_read_by_its_status_as_the_register_records_it() 
         RefusalKind::AlreadyExists
     );
 }
+
+#[test]
+fn a_failed_precondition_is_a_data_conflict_only_when_it_answers_a_commit() {
+    covers!("ARC-051", "FS-051");
+    let body = br#"{"error":{"code":400,"message":"Firestore does not support descending key scans","status":"FAILED_PRECONDITION"}}"#;
+    // A listing or a query refused so is a request that cannot be served as it stands (a
+    // missing index, KC-475; a descending key scan, KC-544, KC-565), never a changed document.
+    for request in [
+        Request::FirestoreDocumentsList,
+        Request::FirestoreRunQuery,
+        Request::FirestoreRunAggregationQuery,
+        Request::FirestoreBatchGet,
+    ] {
+        let refusal = Refusal::read(request, 400, body);
+        assert_eq!(
+            refusal.kind(),
+            RefusalKind::PreconditionNotMet,
+            "{request:?}"
+        );
+        let error = refusal.error();
+        assert_eq!(error.category(), Category::Unsupported, "{request:?}");
+        assert_eq!(error.code().as_str(), "google.precondition_not_met");
+        // The server's words are kept apart, as outside text, and never in the error.
+        assert_eq!(
+            refusal.message().map(|text| text.as_received()),
+            Some("Firestore does not support descending key scans")
+        );
+        assert!(!format!("{error:?} {refusal:?}").contains("descending"));
+        assert_eq!(remedy(&refusal), Remedy::Nothing);
+    }
+    let commit = Refusal::read(Request::FirestoreCommit, 400, body);
+    assert_eq!(commit.kind(), RefusalKind::PreconditionFailed);
+    assert_eq!(commit.error().category(), Category::Conflict);
+}
+
+#[test]
+fn an_aborted_answer_is_read_by_its_status_and_a_bare_409_only_without_one() {
+    covers!("ARC-051");
+    let body = br#"{"error":{"code":409,"message":"Too much contention on these documents. Please try again.","status":"ABORTED"}}"#;
+    let refusal = Refusal::read(Request::FirestoreCommit, 409, body);
+    assert_eq!(refusal.kind(), RefusalKind::Aborted);
+    let error = refusal.error();
+    assert_eq!(error.category(), Category::Conflict);
+    assert_eq!(error.code().as_str(), "google.aborted");
+    // A 409 that names a status this reader does not know is not taken for ALREADY_EXISTS.
+    let unknown = br#"{"error":{"code":409,"message":"m","status":"SOMETHING_NEW"}}"#;
+    assert_eq!(
+        Refusal::read(Request::FirestoreCommit, 409, unknown).kind(),
+        RefusalKind::Unexpected
+    );
+    // With no status named, the one 409 the register records.
+    let bare = br#"{"error":{"code":409,"message":"m"}}"#;
+    assert_eq!(
+        Refusal::read(Request::FirestoreCommit, 409, bare).kind(),
+        RefusalKind::AlreadyExists
+    );
+}
+
+#[test]
+fn a_message_longer_than_its_limit_is_dropped_rather_than_cut() {
+    covers!("FS-051", "SEC-061");
+    let long = "m".repeat(super::MAX_MESSAGE_LEN + 1);
+    let body =
+        format!(r#"{{"error":{{"code":400,"message":"{long}","status":"FAILED_PRECONDITION"}}}}"#);
+    let refusal = Refusal::read(Request::FirestoreRunQuery, 400, body.as_bytes());
+    assert_eq!(refusal.message(), None);
+    let fits = "m".repeat(super::MAX_MESSAGE_LEN);
+    let body =
+        format!(r#"{{"error":{{"code":400,"message":"{fits}","status":"FAILED_PRECONDITION"}}}}"#);
+    let refusal = Refusal::read(Request::FirestoreRunQuery, 400, body.as_bytes());
+    assert_eq!(
+        refusal.message().map(|text| text.as_received().len()),
+        Some(fits.len())
+    );
+}

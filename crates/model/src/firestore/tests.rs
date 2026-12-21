@@ -41,7 +41,7 @@ fn validate(edition: Edition, fields: &Map) -> Vec<WriteRule> {
 /// and −0.0 differs from +0.0.
 #[test]
 fn equality_is_that_of_job_040() {
-    covers!("FS-082");
+    covers!("JOB-040", "FS-082");
     let payload_nan = f64::from_bits(0x7ff8_0000_0000_0001);
     assert_eq!(Value::Double(f64::NAN), Value::Double(payload_nan));
     assert_eq!(Value::Double(f64::NAN), Value::Double(-f64::NAN));
@@ -134,7 +134,7 @@ fn an_integer_and_a_double_compare_exactly_by_value() {
 /// judge (FS-093).
 #[test]
 fn a_value_carried_unchanged_is_marked_as_not_editable() {
-    covers!("FS-093");
+    covers!("FS-094", "FS-093");
     assert!(Value::Vector(vec![1.0]).is_read_only());
     assert!(Value::Map(map(vec![("__type__", Value::Null)])).is_read_only());
     assert!(Value::Map(map(vec![("____", Value::Null)])).is_read_only());

@@ -1,0 +1,2 @@
+POST http://127.0.0.1:8080/v1/projects/demo-project/databases/(default)/documents:runQuery
+{"structuredQuery":{"from":[{"collectionId":"c"}],"orderBy":[{"field":{"fieldPath":"a"},"direction":"DESCENDING"},{"field":{"fieldPath":"__name__"},"direction":"DESCENDING"}],"startAt":{"values":[{"integerValue":"7"},{"referenceValue":"projects/demo-project/databases/(default)/documents/c/d1"}],"before":false},"limit":50},"readTime":"2026-12-19T10:15:30.500000Z"}

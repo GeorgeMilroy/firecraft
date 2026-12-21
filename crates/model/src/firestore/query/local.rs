@@ -96,7 +96,9 @@ fn compare_maps(left: &Map, right: &Map) -> Ordering {
 /// then value, then length.
 ///
 /// It is total, and two values compare equal exactly when the local filter takes them as
-/// equal (KC-616): the integer 1 and the double 1.0 are; 2⁵³+1 and the double 2⁵³ are not.
+/// equal (KC-616): the integer 1 and the double 1.0 are; 2⁵³+1 and the double 2⁵³ are not. The
+/// one exception is null and NaN, which sort as equal to themselves but which no condition takes
+/// as equal to anything ([`condition_matches`]).
 #[must_use]
 pub fn compare_values(left: &Value, right: &Value) -> Ordering {
     match (left, right) {
@@ -162,10 +164,27 @@ fn is_nan(value: &Value) -> bool {
     matches!(value, Value::Double(number) if number.is_nan())
 }
 
+fn is_null(value: &Value) -> bool {
+    matches!(value, Value::Null)
+}
+
+/// Whether `value`, as an operand or an element of a list operand, is equal to nothing in a
+/// condition: null and NaN, which the emulator's equality filters never match (KC-490 for null;
+/// for NaN as IEEE 754 has it). Only IS_NULL and IS_NAN find them.
+fn equals_nothing(value: &Value) -> bool {
+    is_null(value) || is_nan(value)
+}
+
+/// Whether `value` equals `operand` in a condition: as [`values_equal`], but null and NaN equal
+/// to nothing.
+fn condition_equal(value: &Value, operand: &Value) -> bool {
+    !equals_nothing(operand) && values_equal(value, operand)
+}
+
 fn field_condition_matches(value: &Value, op: FieldOperator, operand: &Value) -> bool {
     let order = || compare_values(value, operand);
     let in_list = |list: &Value| match list {
-        Value::Array(items) => items.iter().any(|item| values_equal(value, item)),
+        Value::Array(items) => items.iter().any(|item| condition_equal(value, item)),
         _ => false,
     };
     match op {
@@ -173,8 +192,11 @@ fn field_condition_matches(value: &Value, op: FieldOperator, operand: &Value) ->
         | FieldOperator::LessThanOrEqual
         | FieldOperator::GreaterThan
         | FieldOperator::GreaterThanOrEqual => {
-            // A range condition matches only values of its operand's type (KC-545).
-            type_order(value) == type_order(operand)
+            // A range condition matches only values of its operand's type (KC-545), never NaN,
+            // and nothing when its operand is null or NaN.
+            !equals_nothing(operand)
+                && !is_nan(value)
+                && type_order(value) == type_order(operand)
                 && match op {
                     FieldOperator::LessThan => order() == Ordering::Less,
                     FieldOperator::LessThanOrEqual => order() != Ordering::Greater,
@@ -182,19 +204,28 @@ fn field_condition_matches(value: &Value, op: FieldOperator, operand: &Value) ->
                     _ => order() != Ordering::Less,
                 }
         }
-        FieldOperator::Equal => order() == Ordering::Equal,
-        // `!=` never matches null (KC-490).
-        FieldOperator::NotEqual => !matches!(value, Value::Null) && order() != Ordering::Equal,
+        FieldOperator::Equal => condition_equal(value, operand),
+        // `!=` never matches null (KC-490) and matches nothing when its operand is null; NaN is
+        // unequal to every operand, NaN included.
+        FieldOperator::NotEqual => {
+            !is_null(value) && !is_null(operand) && !condition_equal(value, operand)
+        }
         FieldOperator::In => in_list(operand),
-        FieldOperator::NotIn => matches!(operand, Value::Array(_)) && !in_list(operand),
+        // `not-in` as `!=` of each element: never null, and nothing when the list holds null.
+        FieldOperator::NotIn => match operand {
+            Value::Array(items) => {
+                !is_null(value) && !items.iter().any(is_null) && !in_list(operand)
+            }
+            _ => false,
+        },
         FieldOperator::ArrayContains => match value {
-            Value::Array(items) => items.iter().any(|item| values_equal(item, operand)),
+            Value::Array(items) => items.iter().any(|item| condition_equal(item, operand)),
             _ => false,
         },
         FieldOperator::ArrayContainsAny => match (value, operand) {
             (Value::Array(items), Value::Array(wanted)) => items
                 .iter()
-                .any(|item| wanted.iter().any(|want| values_equal(item, want))),
+                .any(|item| wanted.iter().any(|want| condition_equal(item, want))),
             _ => false,
         },
     }
@@ -204,6 +235,12 @@ fn field_condition_matches(value: &Value, op: FieldOperator, operand: &Value) ->
 /// field matches no condition on it (KC-490); a condition whose value is still a parameter
 /// matches nothing; IS_NOT_NULL and IS_NOT_NAN count as `!=` and so never match null (KC-492,
 /// KC-490).
+///
+/// Null and NaN are equal to nothing, as the emulator's filters treat them: `==`, `in` and the
+/// array conditions never match through a null or NaN operand or list element; `!=` and
+/// `not-in` never match null, match nothing when the operand or the list holds null, and match
+/// NaN; a range condition never matches NaN and matches nothing when its operand is null or NaN.
+/// Only IS_NULL and IS_NAN find null and NaN.
 #[must_use]
 pub fn condition_matches(condition: &Condition, document: &Document, this: &DatabaseName) -> bool {
     let Some(value) = field_value(document, condition.field_path(), this) else {

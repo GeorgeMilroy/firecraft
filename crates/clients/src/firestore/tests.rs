@@ -200,6 +200,10 @@ fn every_request_to_an_emulator_is_one_of_the_listed_forms_of_its_class() {
         )
         .unwrap(),
     ];
+    let requests = requests
+        .into_iter()
+        .chain(query_requests(&db))
+        .collect::<Vec<_>>();
     for request in &requests {
         assert_eq!(request.class(), DestinationClass::Emulator);
         let path = request.url().path();
@@ -234,12 +238,38 @@ fn every_request_to_an_emulator_is_one_of_the_listed_forms_of_its_class() {
     );
 }
 
+/// A page and an aggregation, at the root and under a document, to `db`.
+fn query_requests(db: &FirestoreDatabase) -> Vec<firecraft_ports::HttpRequest> {
+    use firecraft_model::firestore::query::{
+        Aggregation, AggregationFunction, ParentSegment, Query, Target,
+    };
+
+    use super::query::tests::{aggregation_of, page_of};
+    use super::{run_aggregation_request, run_query_request};
+
+    let mut requests = Vec::new();
+    for parent in [Vec::new(), vec!["c", "what?", "e", "f"]] {
+        let mut query = Query::new(Target::collection("x").unwrap());
+        query.target.parent = parent
+            .into_iter()
+            .map(|id| ParentSegment::Id(id.to_owned()))
+            .collect();
+        requests.push(run_query_request(db, &page_of(&query, 10, None), None).unwrap());
+        query.aggregations = vec![Aggregation {
+            alias: None,
+            function: AggregationFunction::Count { up_to: None },
+        }];
+        requests.push(run_aggregation_request(db, &aggregation_of(&query), None).unwrap());
+    }
+    requests
+}
+
 proptest! {
     #![proptest_config(config(512))]
 
     #[test]
     fn an_encoded_id_holds_no_reserved_byte_and_decodes_to_the_id(id in hostile_text(24)) {
-        covers!(P: "ARC-004");
+        covers!(P: "FS-306", "ARC-004");
         let encoded = encode_id(&id);
         let mut bytes = Vec::new();
         let mut rest = encoded.as_bytes();
@@ -260,7 +290,7 @@ proptest! {
 
     #[test]
     fn every_id_kc_517_allows_is_addressed_as_one_segment(id in hostile_text(24)) {
-        covers!(P: "ARC-004");
+        covers!(P: "FS-306", "ARC-004");
         prop_assume!(check_id(&id).is_ok());
         let path = CollectionPath::from_segments(vec!["c".to_owned(), id.clone(), "s".to_owned()]).unwrap();
         let built = list_with_missing_request(&emulator(), &path, page_size(50), None).unwrap();

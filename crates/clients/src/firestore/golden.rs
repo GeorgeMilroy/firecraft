@@ -1,4 +1,5 @@
-//! The golden files of QA-062: every request form the client sends and the wire form of a
+//! The golden files of QA-062: every request form the client sends (the queries and the
+//! aggregation of five among them, each prepared by the query model) and the wire form of a
 //! document holding every type, compared byte for byte with the files under
 //! `crates/clients/tests/golden/firestore/`. A request is written as its method and URL on one
 //! line, then its body, if any, as sent; the document is written indented.
@@ -186,6 +187,201 @@ fn cases() -> Vec<(&'static str, String, &'static [u8])> {
         commit_request(&google(), &writes).unwrap(),
         include_bytes!("../../tests/golden/firestore/commit.txt"),
     );
+    for (file, request, expected) in query_cases() {
+        add(file, request, expected);
+    }
+    cases
+}
+
+/// The query requests of QA-062, each prepared by the query model as the engine will.
+fn query_cases() -> Vec<(&'static str, HttpRequest, &'static [u8])> {
+    use firecraft_model::firestore::query::{
+        Aggregation, AggregationFunction, Direction, FieldOperator, Filter, GroupOperator,
+        ParentSegment, Query, Target, UnaryOperator,
+    };
+
+    use super::query::tests::{
+        aggregation_of, cond, cursor, field, last_loaded, order, page_of, reference, unary,
+    };
+    use super::{run_aggregation_request, run_query_request};
+
+    let page = |query: &Query, after: Option<&firecraft_model::firestore::Document>| {
+        run_query_request(&google(), &page_of(query, 50, after), None).unwrap()
+    };
+    let mut cases: Vec<(&'static str, HttpRequest, &'static [u8])> = Vec::new();
+
+    // A collection's first page: ordered by the document name, limited to the page size.
+    let collection = Query::new(Target::collection("users").unwrap());
+    cases.push((
+        "query_collection_page.txt",
+        page(&collection, None),
+        include_bytes!("../../tests/golden/firestore/query_collection_page.txt"),
+    ));
+
+    // The page after a document, ordered by a field: its value and its name, read at a time.
+    let mut ordered = Query::new(Target::collection("c").unwrap());
+    ordered.orders = vec![order("a", Direction::Descending)];
+    let loaded = last_loaded();
+    cases.push((
+        "query_page_after_cursor.txt",
+        run_query_request(
+            &emulator(),
+            &page_of(&ordered, 50, Some(&loaded)),
+            Some(time("2026-12-19T10:15:30.5Z")),
+        )
+        .unwrap(),
+        include_bytes!("../../tests/golden/firestore/query_page_after_cursor.txt"),
+    ));
+
+    // A collection group below the root.
+    let group = Query::new(Target::group(Vec::new(), "posts").unwrap());
+    cases.push((
+        "query_collection_group.txt",
+        page(&group, None),
+        include_bytes!("../../tests/golden/firestore/query_collection_group.txt"),
+    ));
+
+    // A collection under a document whose IDs need encoding.
+    let mut under = Query::new(Target::collection("users/x/posts").unwrap());
+    under.target.parent = vec![
+        ParentSegment::Id("users".to_owned()),
+        ParentSegment::Id("a b+{c}".to_owned()),
+    ];
+    cases.push((
+        "query_under_document.txt",
+        page(&under, None),
+        include_bytes!("../../tests/golden/firestore/query_under_document.txt"),
+    ));
+
+    // Every operator of FS-040, with an OR nested in an AND.
+    let mut every = Query::new(Target::collection("c").unwrap());
+    let int = Value::Integer;
+    every.filter = Some(Filter::group(
+        GroupOperator::And,
+        vec![
+            cond("lt", FieldOperator::LessThan, int(1)),
+            cond("lt", FieldOperator::LessThanOrEqual, int(2)),
+            cond("gt", FieldOperator::GreaterThan, Value::Double(0.5)),
+            cond("gt", FieldOperator::GreaterThanOrEqual, Value::Double(-0.0)),
+            cond("eq", FieldOperator::Equal, Value::String("é".to_owned())),
+            cond("ne", FieldOperator::NotEqual, Value::Null),
+            cond("tags", FieldOperator::ArrayContains, int(3)),
+            cond(
+                "in",
+                FieldOperator::In,
+                Value::Array(vec![int(1), Value::Double(f64::NAN)]),
+            ),
+            cond(
+                "any",
+                FieldOperator::ArrayContainsAny,
+                Value::Array(vec![Value::Boolean(true)]),
+            ),
+            Filter::group(
+                GroupOperator::Or,
+                vec![
+                    unary("n", UnaryOperator::IsNan),
+                    unary("n", UnaryOperator::IsNull),
+                    unary("m", UnaryOperator::IsNotNan),
+                    unary("m", UnaryOperator::IsNotNull),
+                ],
+            ),
+        ],
+    ));
+    cases.push((
+        "query_every_operator.txt",
+        page(&every, None),
+        include_bytes!("../../tests/golden/firestore/query_every_operator.txt"),
+    ));
+    let mut not_in = Query::new(Target::collection("c").unwrap());
+    not_in.filter = Some(cond(
+        "ni",
+        FieldOperator::NotIn,
+        Value::Array(vec![int(1), int(2)]),
+    ));
+    cases.push((
+        "query_not_in.txt",
+        page(&not_in, None),
+        include_bytes!("../../tests/golden/firestore/query_not_in.txt"),
+    ));
+
+    // A projection, the field of the order added to it.
+    let mut projected = Query::new(Target::collection("c").unwrap());
+    projected.projection = Some(vec![field("name"), field("`a.b`")]);
+    projected.orders = vec![order("age", Direction::Ascending)];
+    cases.push((
+        "query_projection.txt",
+        page(&projected, None),
+        include_bytes!("../../tests/golden/firestore/query_projection.txt"),
+    ));
+
+    // The user's own cursors and offset on the first page.
+    let mut cursors = Query::new(Target::collection("c").unwrap());
+    cursors.orders = vec![
+        order("a", Direction::Ascending),
+        order("b", Direction::Descending),
+    ];
+    cursors.start_at = cursor(vec![Value::Integer(1)], true);
+    cursors.end_at = cursor(
+        vec![Value::Integer(9), Value::String("z".to_owned())],
+        false,
+    );
+    cursors.offset = Some(3);
+    cases.push((
+        "query_user_cursors.txt",
+        page(&cursors, None),
+        include_bytes!("../../tests/golden/firestore/query_user_cursors.txt"),
+    ));
+
+    // A condition and a cursor on the document name (FS-305), as references.
+    let mut by_name = Query::new(Target::collection("c").unwrap());
+    by_name.filter = Some(cond(
+        "__name__",
+        FieldOperator::GreaterThanOrEqual,
+        reference("c/per%cent"),
+    ));
+    by_name.orders = vec![order("__name__", Direction::Ascending)];
+    by_name.start_at = cursor(vec![reference("c/what?")], false);
+    cases.push((
+        "query_document_name.txt",
+        page(&by_name, None),
+        include_bytes!("../../tests/golden/firestore/query_document_name.txt"),
+    ));
+
+    // Five aggregations in one request.
+    let mut five = Query::new(Target::collection("c").unwrap());
+    five.filter = Some(cond("a", FieldOperator::GreaterThan, int(0)));
+    five.aggregations = vec![
+        Aggregation {
+            alias: Some("n".to_owned()),
+            function: AggregationFunction::Count { up_to: None },
+        },
+        Aggregation {
+            alias: None,
+            function: AggregationFunction::Count { up_to: Some(1000) },
+        },
+        Aggregation {
+            alias: Some("total".to_owned()),
+            function: AggregationFunction::Sum(field("a")),
+        },
+        Aggregation {
+            alias: Some("mean".to_owned()),
+            function: AggregationFunction::Average(field("a")),
+        },
+        Aggregation {
+            alias: Some("bmean".to_owned()),
+            function: AggregationFunction::Average(field("b")),
+        },
+    ];
+    cases.push((
+        "aggregation_of_five.txt",
+        run_aggregation_request(
+            &google(),
+            &aggregation_of(&five),
+            Some(time("2026-12-19T10:15:30Z")),
+        )
+        .unwrap(),
+        include_bytes!("../../tests/golden/firestore/aggregation_of_five.txt"),
+    ));
     cases
 }
 
@@ -193,7 +389,7 @@ fn cases() -> Vec<(&'static str, String, &'static [u8])> {
 fn every_request_form_is_sent_byte_for_byte_as_its_golden_file_holds() {
     covers!("QA-062", "FS-306");
     let cases = cases();
-    assert_eq!(cases.len(), 7);
+    assert_eq!(cases.len(), 17);
     for (file, actual, expected) in cases {
         assert_eq!(
             actual.as_bytes(),

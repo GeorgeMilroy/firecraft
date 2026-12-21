@@ -1,7 +1,9 @@
 //! The stand-in for what the Firestore emulator cannot answer (QA-057): the database listing of
 //! a real project, which the emulator does not serve (KC-526), and the refusals only a real
 //! project gives, for each request of the data API the client sends (permission, a disabled API,
-//! quota).
+//! quota); and for a query, a missing index (KC-474, KC-475, since the emulator checks none,
+//! KC-523), a stream that ends with an error after its documents (KC-468), and an aggregation
+//! the server did not finish in its 60 seconds (KC-193).
 //!
 //! It serves `firestore.googleapis.com`. Each request is answered by the [`FirestoreAnswer`] a
 //! test chose, success by default: success is the recorded database listing for the listing,
@@ -29,16 +31,22 @@ pub enum FirestoreRequest {
     BatchGet,
     /// `POST …/documents:commit`.
     Commit,
+    /// `POST …/documents:runQuery` or `…/documents/{path}:runQuery`.
+    RunQuery,
+    /// `POST …/documents:runAggregationQuery` or `…/documents/{path}:runAggregationQuery`.
+    RunAggregationQuery,
 }
 
 impl FirestoreRequest {
     /// Every request.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Databases,
         Self::CollectionIds,
         Self::List,
         Self::BatchGet,
         Self::Commit,
+        Self::RunQuery,
+        Self::RunAggregationQuery,
     ];
 
     /// The request `method` and `path` are, if any.
@@ -54,6 +62,10 @@ impl FirestoreRequest {
                     Some(Self::BatchGet)
                 } else if last == "documents:commit" {
                     Some(Self::Commit)
+                } else if last.ends_with(":runQuery") {
+                    Some(Self::RunQuery)
+                } else if last.ends_with(":runAggregationQuery") {
+                    Some(Self::RunAggregationQuery)
                 } else {
                     None
                 }
@@ -68,7 +80,9 @@ impl FirestoreRequest {
     pub const fn permission(self) -> &'static str {
         match self {
             Self::Databases => "datastore.databases.list",
-            Self::CollectionIds | Self::List => "datastore.entities.list",
+            Self::CollectionIds | Self::List | Self::RunQuery | Self::RunAggregationQuery => {
+                "datastore.entities.list"
+            }
             Self::BatchGet => "datastore.entities.get",
             Self::Commit => "datastore.entities.update",
         }
@@ -87,15 +101,26 @@ pub enum FirestoreAnswer {
     ServiceDisabled,
     /// 429 `RESOURCE_EXHAUSTED` (KC-274).
     Quota,
+    /// For a query or an aggregation, 400 `FAILED_PRECONDITION` for a missing composite index,
+    /// with a message that carries the link to create it (KC-474, KC-475).
+    IndexMissing,
+    /// For a query, 200 with two documents and then an error message inside the stream
+    /// (KC-468).
+    StreamError,
+    /// For an aggregation, 504 `DEADLINE_EXCEEDED`: not finished within 60 seconds (KC-193).
+    DeadlineExceeded,
 }
 
 impl FirestoreAnswer {
     /// Every answer.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 7] = [
         Self::Success,
         Self::PermissionDenied,
         Self::ServiceDisabled,
         Self::Quota,
+        Self::IndexMissing,
+        Self::StreamError,
+        Self::DeadlineExceeded,
     ];
 }
 
@@ -148,7 +173,34 @@ pub mod recorded {
                 r#"{"error":{"code":429,"message":"Quota exceeded.","status":"RESOURCE_EXHAUSTED"}}"#,
                 "KC-274",
             ),
+            FirestoreAnswer::IndexMissing => Answer::json(
+                400,
+                r#"{"error":{"code":400,"message":"The query requires an index. You can create it here: https://console.firebase.google.com/v1/r/project/demo-project/firestore/indexes?create_composite=example","status":"FAILED_PRECONDITION"}}"#,
+                "KC-475",
+            ),
+            FirestoreAnswer::StreamError => Answer::json(
+                200,
+                &format!(
+                    "[{},\n{},\n{}]",
+                    found("c/d0"),
+                    found("c/d1"),
+                    r#"{"error":{"code":503,"message":"The service is currently unavailable.","status":"UNAVAILABLE"}}"#
+                ),
+                "KC-468",
+            ),
+            FirestoreAnswer::DeadlineExceeded => Answer::json(
+                504,
+                r#"{"error":{"code":504,"message":"Aggregation query timed out.","status":"DEADLINE_EXCEEDED"}}"#,
+                "KC-193",
+            ),
         }
+    }
+
+    /// A message of a query's stream holding the document `path` of `(default)`.
+    fn found(path: &str) -> String {
+        format!(
+            r#"{{"document":{{"name":"projects/demo-project/databases/(default)/documents/{path}","fields":{{"a":{{"integerValue":"1"}}}},"createTime":"2026-12-19T10:00:00Z","updateTime":"2026-12-19T10:00:00Z"}},"readTime":"2026-12-19T10:00:01Z"}}"#
+        )
     }
 
     /// The answer to a request the stand-in does not play.

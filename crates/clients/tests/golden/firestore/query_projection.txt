@@ -1,0 +1,2 @@
+POST https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents:runQuery
+{"structuredQuery":{"select":{"fields":[{"fieldPath":"name"},{"fieldPath":"`a.b`"},{"fieldPath":"age"}]},"from":[{"collectionId":"c"}],"orderBy":[{"field":{"fieldPath":"age"},"direction":"ASCENDING"},{"field":{"fieldPath":"__name__"},"direction":"ASCENDING"}],"limit":50}}

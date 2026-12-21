@@ -21,7 +21,7 @@
 //! | [`StructuredAggregationQuery`] | `structuredQuery`, `aggregations` |
 //! | [`WireAggregation`] | `Aggregation`: `alias`, and one of `count` (`upTo`), `sum` (`field`), `avg` (`field`) |
 //!
-//! Every [`Value`] is written in the REST form of KC-483 (see [`super::rest`]).
+//! Every [`Value`] is written in the REST form of KC-483 (see [`crate::firestore::rest`]).
 
 use std::fmt;
 

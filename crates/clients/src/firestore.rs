@@ -23,9 +23,9 @@
 //! - [`commit`]: `commit` of typed writes ([`Write`]), each with its precondition (FS-087,
 //!   FS-088, FS-080, FS-091, FS-216), retried only as ARC-053 allows.
 //!
-//! Queries (`runQuery`, `runAggregationQuery`) are added beside these, in a module of their own
-//! that uses [`wire`] for values, [`address`] for the parent's address and the answer limit of
-//! a page of documents ([`DOCUMENTS_ANSWER_LIMIT`]).
+//! - [`run_query`]: one page of `runQuery` (KC-033, KC-468), sent as the query model prepared
+//!   it, each document handed on as its message is read (FS-052); [`run_aggregation`]: one to
+//!   five aggregations of `runAggregationQuery` (KC-460), each result typed (FS-047).
 //!
 //! # Addresses
 //!
@@ -37,8 +37,8 @@
 //!
 //! # Values
 //!
-//! [`wire`] reads and writes the REST JSON of a value (KC-035, KC-483, KC-531), through
-//! `firecraft_model::json` so that no number is rounded. A value FireCraft does not edit
+//! [`wire`], the model's converter, reads and writes the REST JSON of a value (KC-035, KC-483,
+//! KC-531), through `firecraft_model::json` so that no number is rounded. A value FireCraft does not edit
 //! (FS-094) reads and writes back to a value equal to it (JOB-040).
 //!
 //! # Errors
@@ -53,8 +53,12 @@ mod collections;
 mod commit;
 mod databases;
 mod listing;
+mod query;
 mod stream;
-pub mod wire;
+
+/// The REST JSON of a value, both ways: the model's one converter
+/// ([`firecraft_model::firestore::rest`]), which the query JSON uses too.
+pub use firecraft_model::firestore::rest as wire;
 
 #[cfg(test)]
 mod golden;
@@ -82,8 +86,14 @@ pub use databases::{
     Attribute, DATABASE_LIST_UNSUPPORTED, DataAccess, DatabaseListing, DatabaseMode,
     ListedDatabase, PointInTimeRecovery, list_databases, list_databases_request,
 };
+pub use firecraft_model::firestore::MAX_VALUE_DEPTH;
 pub use listing::{DocumentsPage, Entry, list_with_missing, list_with_missing_request};
-pub use wire::{MAX_VALUE_DEPTH, PlaceStep, WireError, WireRule};
+pub use query::{
+    AGGREGATION_ANSWER_LIMIT, AggregateResult, AggregateValue, Aggregated, PARENT_INVALID,
+    QueryFailure, QueryPage, run_aggregation, run_aggregation_request, run_query,
+    run_query_request, structured_query_json,
+};
+pub use wire::{PlaceStep, WireError, WireRule};
 
 use crate::emulators::address::EmulatorAddress;
 use crate::request::{ProjectId, Request};
@@ -243,6 +253,9 @@ pub enum FirestoreError {
     Failed(Failure),
     /// The answer was a success that is not what the API documents.
     Unreadable(Unreadable),
+    /// The answer was a success whose stream ended with an error message after what it had
+    /// sent (KC-468), read as a refusal.
+    StreamEnded(Box<crate::refusal::Refusal>),
 }
 
 impl FirestoreError {
@@ -253,6 +266,7 @@ impl FirestoreError {
             Self::NotSent(error) => error.clone(),
             Self::Failed(failure) => failure.error(),
             Self::Unreadable(unreadable) => unreadable.error.clone(),
+            Self::StreamEnded(refusal) => refusal.error(),
         }
     }
 
@@ -261,6 +275,7 @@ impl FirestoreError {
     pub const fn refusal(&self) -> Option<&crate::refusal::Refusal> {
         match self {
             Self::Failed(failure) => failure.refusal(),
+            Self::StreamEnded(refusal) => Some(refusal),
             Self::NotSent(_) | Self::Unreadable(_) => None,
         }
     }
@@ -270,7 +285,7 @@ impl FirestoreError {
     pub const fn failure(&self) -> Option<&Failure> {
         match self {
             Self::Failed(failure) => Some(failure),
-            Self::NotSent(_) | Self::Unreadable(_) => None,
+            Self::NotSent(_) | Self::Unreadable(_) | Self::StreamEnded(_) => None,
         }
     }
 }
@@ -281,6 +296,7 @@ impl fmt::Debug for FirestoreError {
             Self::NotSent(error) => f.debug_tuple("NotSent").field(error).finish(),
             Self::Failed(failure) => f.debug_tuple("Failed").field(failure).finish(),
             Self::Unreadable(unreadable) => f.debug_tuple("Unreadable").field(unreadable).finish(),
+            Self::StreamEnded(refusal) => f.debug_tuple("StreamEnded").field(refusal).finish(),
         }
     }
 }

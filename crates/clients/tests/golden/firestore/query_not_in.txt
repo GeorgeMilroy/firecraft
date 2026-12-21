@@ -1,0 +1,2 @@
+POST https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents:runQuery
+{"structuredQuery":{"from":[{"collectionId":"c"}],"where":{"fieldFilter":{"field":{"fieldPath":"ni"},"op":"NOT_IN","value":{"arrayValue":{"values":[{"integerValue":"1"},{"integerValue":"2"}]}}}},"orderBy":[{"field":{"fieldPath":"ni"},"direction":"ASCENDING"},{"field":{"fieldPath":"__name__"},"direction":"ASCENDING"}],"limit":50}}

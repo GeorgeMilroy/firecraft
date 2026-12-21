@@ -13,12 +13,18 @@
 
 use std::time::Duration;
 
+use std::ops::ControlFlow;
+
 use firecraft_clients::firestore::{
     Attribute, CommitOutcome, DataAccess, DatabaseMode, Destination, FirestoreDatabase,
     FirestoreError, Precondition, Write, batch_get, commit, list_collection_ids, list_databases,
-    list_with_missing,
+    list_with_missing, run_aggregation, run_query,
 };
 use firecraft_clients::{ProjectId, RefusalKind, Retrier, RetryAttempts, RetryWait};
+use firecraft_model::firestore::DatabaseName;
+use firecraft_model::firestore::query::{
+    Aggregation, AggregationFunction, Page, Query, Target, prepare_aggregation, prepare_page,
+};
 use firecraft_model::firestore::{CollectionPath, DocumentPath, Edition, Map};
 use firecraft_platform_native::{NativeHttpClient, OsRandom, SystemClock};
 use firecraft_ports::{Clock, EgressPolicy};
@@ -131,8 +137,126 @@ impl Rig {
                     other => panic!("a refused commit was {other:?}"),
                 }
             }
+            FirestoreRequest::RunQuery => {
+                run_query(&runner, &database, &page_request(), None, |_| {
+                    ControlFlow::Continue(())
+                })
+                .await
+                .unwrap_err()
+                .error
+            }
+            FirestoreRequest::RunAggregationQuery => {
+                run_aggregation(&runner, &database, &count_request(), None)
+                    .await
+                    .unwrap_err()
+            }
         }
     }
+}
+
+fn users() -> Query {
+    Query::new(Target::collection("users").unwrap())
+}
+
+/// The first page of `users`, as the engine prepares it.
+fn page_request() -> firecraft_model::firestore::query::wire::RunQueryRequest {
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    prepare_page(
+        &users(),
+        &this,
+        &Page {
+            page_size: 50,
+            loaded: 0,
+            after: None,
+        },
+    )
+    .unwrap()
+    .unwrap()
+    .request
+}
+
+/// A count of `users`, as the engine prepares it.
+fn count_request() -> firecraft_model::firestore::query::wire::RunAggregationQueryRequest {
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    let mut query = users();
+    query.aggregations = vec![Aggregation {
+        alias: None,
+        function: AggregationFunction::Count { up_to: None },
+    }];
+    prepare_aggregation(&query, &this).unwrap()
+}
+
+#[tokio::test]
+async fn a_query_that_needs_a_missing_index_is_refused_with_the_servers_message() {
+    covers!(C: "FS-051", "QA-057");
+    let rig = Rig::start();
+    rig.standin.answer(FirestoreAnswer::IndexMissing);
+    for request in [
+        FirestoreRequest::RunQuery,
+        FirestoreRequest::RunAggregationQuery,
+    ] {
+        let error = rig.refused(request).await;
+        let refusal = error.refusal().unwrap();
+        assert_eq!(
+            refusal.kind(),
+            RefusalKind::PreconditionNotMet,
+            "{request:?}"
+        );
+        // Not a data conflict: a request that cannot be served as it stands (ARC-050).
+        assert_eq!(
+            error.error().category(),
+            firecraft_model::Category::Unsupported
+        );
+        assert_eq!(error.error().code().as_str(), "google.precondition_not_met");
+        // The server's words, with the link to create the index, kept as outside text only.
+        let message = refusal.message().unwrap().as_received();
+        assert!(
+            message.starts_with("The query requires an index."),
+            "{message}"
+        );
+        assert!(message.contains("https://console.firebase.google.com/"));
+        assert!(!format!("{:?}", error.error()).contains("index"));
+    }
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_with_an_error_keeps_the_documents_before_it() {
+    covers!(C: "FS-052", "QA-057");
+    let rig = Rig::start();
+    rig.standin.answer(FirestoreAnswer::StreamError);
+    let mut seen = Vec::new();
+    let failure = run_query(
+        &rig.retrier(),
+        &database(),
+        &page_request(),
+        None,
+        |document| {
+            seen.push(document.path.format());
+            ControlFlow::Continue(())
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(seen, ["c/d0", "c/d1"]);
+    assert_eq!(failure.page.received, 2);
+    assert_eq!(failure.page.counts.reads, 2);
+    assert!(matches!(failure.error, FirestoreError::StreamEnded(_)));
+    assert_eq!(
+        failure.error.refusal().unwrap().kind(),
+        RefusalKind::ServerFailed
+    );
+    assert_eq!(rig.standin.received().len(), 1);
+}
+
+#[tokio::test]
+async fn an_aggregation_not_finished_in_its_sixty_seconds_is_shown_as_failed() {
+    covers!(C: "FS-010", "QA-057");
+    let rig = Rig::start();
+    rig.standin.answer(FirestoreAnswer::DeadlineExceeded);
+    let error = rig.refused(FirestoreRequest::RunAggregationQuery).await;
+    assert_eq!(error.refusal().unwrap().kind(), RefusalKind::ServerFailed);
+    assert_eq!(error.refusal().unwrap().status(), 504);
+    assert_eq!(error.error().code().as_str(), "google.unavailable");
 }
 
 #[tokio::test]

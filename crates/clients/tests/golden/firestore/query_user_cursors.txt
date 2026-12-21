@@ -1,0 +1,2 @@
+POST https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents:runQuery
+{"structuredQuery":{"from":[{"collectionId":"c"}],"orderBy":[{"field":{"fieldPath":"a"},"direction":"ASCENDING"},{"field":{"fieldPath":"b"},"direction":"DESCENDING"},{"field":{"fieldPath":"__name__"},"direction":"DESCENDING"}],"startAt":{"values":[{"integerValue":"1"}],"before":true},"endAt":{"values":[{"integerValue":"9"},{"stringValue":"z"}],"before":false},"offset":3,"limit":50}}

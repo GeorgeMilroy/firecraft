@@ -496,6 +496,10 @@ impl fmt::Debug for Cursor {
 
 /// One segment of the parent path: a document or collection ID, or a wildcard `{name}` that
 /// matches one document ID and is asked for when the query runs (FS-056, FS-057).
+///
+/// In the text of a parent (FS-303, FS-056) an ID that begins with `{` and ends with `}` is
+/// written with one more brace at each end, and read back without it, so that it is never
+/// taken for a wildcard: the ID `{uid}` is written `{{uid}}`, while `{uid}` is the wildcard.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub enum ParentSegment {
     /// An ID.
@@ -525,14 +529,35 @@ pub fn is_parameter_name(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
+/// Whether `text` can be one ID of a path: an ID KC-517 allows (not empty, no `/`, not `.` or
+/// `..`, not `__.*__`, at most 1,500 bytes), so that no ID can make an address name another
+/// path.
+pub(crate) fn is_id_segment(text: &str) -> bool {
+    crate::firestore::check_id(text).is_ok()
+}
+
+/// Whether the ID `id` is written with one more brace at each end in the text of a parent.
+fn needs_braces(id: &str) -> bool {
+    id.len() >= 2 && id.starts_with('{') && id.ends_with('}')
+}
+
 impl ParentSegment {
-    /// Reads one segment as FS-056 writes it: `{name}` is a wildcard, any other text without
-    /// `/` an ID. `None` for an empty segment, one holding `/`, or braces around a name that is
-    /// not a parameter name.
+    /// Reads one segment as FS-056 and FS-303 write it: `{{…}}` is the ID `{…}`, one brace
+    /// fewer at each end; `{name}` is a wildcard; any other text an ID. `None` for an ID that
+    /// KC-517 refuses (empty, holding `/`, `.`, `..`, `__.*__`, above 1,500 bytes), or single
+    /// braces around a name that is not a parameter name.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if text.is_empty() || text.contains('/') {
             return None;
+        }
+        if text.len() >= 4
+            && let Some(inner) = text
+                .strip_prefix('{')
+                .and_then(|rest| rest.strip_suffix('}'))
+            && needs_braces(inner)
+        {
+            return is_id_segment(inner).then(|| Self::Id(inner.to_owned()));
         }
         if let Some(inner) = text
             .strip_prefix('{')
@@ -543,13 +568,15 @@ impl ParentSegment {
         if text.starts_with('{') && text.ends_with('}') {
             return None;
         }
-        Some(Self::Id(text.to_owned()))
+        is_id_segment(text).then(|| Self::Id(text.to_owned()))
     }
 
-    /// The segment as FS-056 writes it.
+    /// The segment as FS-056 and FS-303 write it: an ID that begins with `{` and ends with `}`
+    /// with one more brace at each end.
     #[must_use]
     pub fn format(&self) -> String {
         match self {
+            Self::Id(id) if needs_braces(id) => format!("{{{id}}}"),
             Self::Id(id) => id.clone(),
             Self::Wildcard(name) => format!("{{{name}}}"),
         }
@@ -622,15 +649,10 @@ impl Target {
                 .iter()
                 .enumerate()
                 .all(|(index, segment)| match segment {
-                    ParentSegment::Id(id) => {
-                        ParentSegment::parse(id).is_some_and(|s| s == *segment)
-                    }
+                    ParentSegment::Id(id) => is_id_segment(id),
                     ParentSegment::Wildcard(name) => index % 2 == 1 && is_parameter_name(name),
                 })
-            && matches!(
-                ParentSegment::parse(&self.collection_id),
-                Some(ParentSegment::Id(_))
-            )
+            && is_id_segment(&self.collection_id)
     }
 
     /// The parent as FS-303 writes it: its segments joined by `/`, empty for the root.

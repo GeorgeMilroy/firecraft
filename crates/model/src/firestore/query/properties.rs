@@ -379,7 +379,11 @@ proptest! {
         let matched = matches_with(first, &row) && matches_with(second, &row);
         let same_type = type_order(&candidate) == type_order(&low)
             && type_order(&candidate) == type_order(&high);
+        // A range condition never matches null or NaN, nor anything through them.
+        let equals_nothing =
+            |value: &Value| matches!(value, Value::Null) || matches!(value, Value::Double(n) if n.is_nan());
         let direct = same_type
+            && ![&low, &high, &candidate].into_iter().any(equals_nothing)
             && compare_values(&low, &candidate).is_le()
             && compare_values(&candidate, &high).is_le();
         prop_assert_eq!(matched, direct);
@@ -519,8 +523,9 @@ proptest! {
         ]).prop_shuffle(),
     ) {
         covers!(P: "QA-061");
-        // KC-490: `!=` and `not-in` exclude documents without the field, and `!=` never
-        // matches null.
+        // KC-490: `!=` and `not-in` exclude documents without the field, and neither matches
+        // null; a `!=` or `not-in` whose operand holds null matches nothing, as the emulator
+        // answers.
         let documents: Vec<Document> = order
             .iter()
             .map(|value| match value {
@@ -541,8 +546,86 @@ proptest! {
         prop_assert_eq!(found(FieldOperator::NotEqual, Value::Integer(1)), vec![Value::Integer(2)]);
         prop_assert_eq!(
             found(FieldOperator::NotIn, Value::Array(vec![Value::Integer(1)])),
-            vec![Value::Null, Value::Integer(2)]
+            vec![Value::Integer(2)]
         );
+        prop_assert_eq!(found(FieldOperator::NotEqual, Value::Null), Vec::<Value>::new());
+        prop_assert_eq!(
+            found(FieldOperator::NotIn, Value::Array(vec![Value::Null, Value::Integer(5)])),
+            Vec::<Value>::new()
+        );
+    }
+
+    #[test]
+    fn null_and_nan_are_equal_to_nothing_in_a_condition(
+        order in Just(vec![
+            Value::Null,
+            Value::Double(f64::NAN),
+            Value::Integer(1),
+            Value::Array(vec![Value::Null]),
+            Value::Array(vec![Value::Double(f64::NAN)]),
+            Value::Array(vec![Value::Integer(1)]),
+        ]).prop_shuffle(),
+    ) {
+        covers!(P: "QA-061");
+        // As the emulator answers: only IS_NULL and IS_NAN find null and NaN; `!=` and
+        // `not-in` match NaN; a range condition never matches NaN.
+        let documents: Vec<Document> = order
+            .iter()
+            .map(|value| {
+                let mut row = holding("n", value.clone());
+                let id = match value {
+                    Value::Null => "null",
+                    Value::Double(_) => "nan",
+                    Value::Integer(_) => "one",
+                    Value::Array(items) => match items.as_slice() {
+                        [Value::Null] => "a_null",
+                        [Value::Double(_)] => "a_nan",
+                        _ => "a_one",
+                    },
+                    _ => "other",
+                };
+                row.path = DocumentPath::from_text(&format!("c/{id}")).unwrap();
+                row
+            })
+            .collect();
+        let this = this_database();
+        let ids = |op: FieldOperator, operand: Value| -> Vec<String> {
+            let filter = Filter::Condition(Condition::field(field("n"), op, operand));
+            let mut found: Vec<String> = filter_documents(&documents, &filter, &this)
+                .into_iter()
+                .map(|row| row.path.id().to_owned())
+                .collect();
+            found.sort();
+            found
+        };
+        let none: Vec<String> = Vec::new();
+        let nan = || Value::Double(f64::NAN);
+        let list = Value::Array;
+        for operand in [Value::Null, nan()] {
+            prop_assert_eq!(ids(FieldOperator::Equal, operand.clone()), none.clone());
+            prop_assert_eq!(ids(FieldOperator::In, list(vec![operand.clone()])), none.clone());
+            prop_assert_eq!(ids(FieldOperator::ArrayContains, operand.clone()), none.clone());
+            prop_assert_eq!(
+                ids(FieldOperator::ArrayContainsAny, list(vec![operand.clone()])),
+                none.clone()
+            );
+            for op in [
+                FieldOperator::LessThan,
+                FieldOperator::LessThanOrEqual,
+                FieldOperator::GreaterThan,
+                FieldOperator::GreaterThanOrEqual,
+            ] {
+                prop_assert_eq!(ids(op, operand.clone()), none.clone());
+            }
+        }
+        prop_assert_eq!(ids(FieldOperator::NotEqual, Value::Null), none.clone());
+        prop_assert_eq!(ids(FieldOperator::NotIn, list(vec![Value::Null])), none.clone());
+        let all_but_null = vec!["a_nan", "a_null", "a_one", "nan", "one"];
+        prop_assert_eq!(ids(FieldOperator::NotEqual, nan()), all_but_null.clone());
+        prop_assert_eq!(ids(FieldOperator::NotIn, list(vec![nan()])), all_but_null);
+        prop_assert_eq!(ids(FieldOperator::NotEqual, Value::Integer(1)), vec!["a_nan", "a_null", "a_one", "nan"]);
+        prop_assert_eq!(ids(FieldOperator::LessThanOrEqual, Value::Integer(1)), vec!["one"]);
+        prop_assert_eq!(ids(FieldOperator::GreaterThanOrEqual, Value::Integer(-5)), vec!["one"]);
     }
 
     #[test]
@@ -603,4 +686,63 @@ proptest! {
         let refused = query_violations(&query).iter().any(|v| v.rule == QueryRule::Disjunctions);
         prop_assert_eq!(refused, disjunction_count(&filter) > MAX_DISJUNCTIONS);
     }
+
+    #[test]
+    fn any_parent_of_ids_and_wildcards_reads_back_equal(parent in parent_with_brace_ids()) {
+        covers!(P: "FS-303");
+        let target = Target {
+            parent,
+            collection_id: "c".to_owned(),
+            all_descendants: false,
+        };
+        prop_assert!(target.is_well_formed());
+        // The text of the parent alone, and the whole query JSON.
+        let text = target.parent_text();
+        let read: Vec<ParentSegment> = if text.is_empty() {
+            Vec::new()
+        } else {
+            text.split('/').map(ParentSegment::parse).collect::<Option<_>>().unwrap()
+        };
+        prop_assert_eq!(&read, &target.parent);
+        let query = Query::new(target);
+        let written = write_query(&query, Style::Compact);
+        prop_assert_eq!(read_query(written.as_bytes()), Ok(query));
+    }
+}
+
+/// An ID shaped like a wildcard, `{name}`, or with braces at both ends around anything.
+fn brace_id() -> impl Strategy<Value = String> {
+    prop_oneof![
+        prop::sample::select(&["uid", "p0", "_", "x1"][..]).prop_map(|name| format!("{{{name}}}")),
+        hostile_text(4).prop_map(|inner| format!("{{{}}}", inner.replace('/', ""))),
+        prop::sample::select(
+            &[
+                "{}", "{{}}", "{{uid}}", "{{{a}}}", "{", "}", "}{", "{a", "a}"
+            ][..]
+        )
+        .prop_map(str::to_owned),
+    ]
+}
+
+/// A parent of collection IDs and document IDs or wildcards, the IDs among them shaped like
+/// wildcards or wrapped in braces.
+fn parent_with_brace_ids() -> impl Strategy<Value = Vec<ParentSegment>> {
+    let any_id = prop_oneof![2 => id(), 3 => brace_id()];
+    prop::collection::vec(
+        (
+            any_id.clone(),
+            prop_oneof![
+                2 => any_id.prop_map(ParentSegment::Id),
+                1 => prop::sample::select(&["uid", "p0", "_"][..])
+                    .prop_map(|name| ParentSegment::Wildcard(name.to_owned())),
+            ],
+        ),
+        0..4,
+    )
+    .prop_map(|pairs| {
+        pairs
+            .into_iter()
+            .flat_map(|(collection, document)| [ParentSegment::Id(collection), document])
+            .collect()
+    })
 }

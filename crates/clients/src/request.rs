@@ -62,11 +62,17 @@ pub enum Request {
     FirestoreBatchGet,
     /// `POST …/documents:commit` (KC-031, KC-476): every write (FS-087).
     FirestoreCommit,
+    /// `POST …/documents:runQuery` or `…/documents/{document}:runQuery` (KC-033, KC-468): one
+    /// page of a query.
+    FirestoreRunQuery,
+    /// `POST …/documents:runAggregationQuery` or `…/documents/{document}:runAggregationQuery`
+    /// (KC-460): the aggregations of a query.
+    FirestoreRunAggregationQuery,
 }
 
 impl Request {
     /// Every request.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::ProjectList,
         Self::ProjectGet,
         Self::FirestoreDatabases,
@@ -77,15 +83,19 @@ impl Request {
         Self::FirestoreDocumentsList,
         Self::FirestoreBatchGet,
         Self::FirestoreCommit,
+        Self::FirestoreRunQuery,
+        Self::FirestoreRunAggregationQuery,
     ];
 
     /// The requests of Firestore's data API (`crate::firestore`), each addressed to a database
     /// of a real project or of an emulator.
-    pub const FIRESTORE_DATA: [Self; 4] = [
+    pub const FIRESTORE_DATA: [Self; 6] = [
         Self::FirestoreCollectionIds,
         Self::FirestoreDocumentsList,
         Self::FirestoreBatchGet,
         Self::FirestoreCommit,
+        Self::FirestoreRunQuery,
+        Self::FirestoreRunAggregationQuery,
     ];
 
     /// The host the request goes to.
@@ -97,7 +107,9 @@ impl Request {
             | Self::FirestoreCollectionIds
             | Self::FirestoreDocumentsList
             | Self::FirestoreBatchGet
-            | Self::FirestoreCommit => FIRESTORE_HOST,
+            | Self::FirestoreCommit
+            | Self::FirestoreRunQuery
+            | Self::FirestoreRunAggregationQuery => FIRESTORE_HOST,
             Self::AuthUsers => IDENTITY_TOOLKIT_HOST,
             Self::LinkedBuckets => FIREBASE_STORAGE_HOST,
             Self::DatabaseInstances => DATABASE_MANAGEMENT_HOST,
@@ -121,6 +133,10 @@ impl Request {
             Self::FirestoreDocumentsList => text!("firestore.projects.databases.documents.list"),
             Self::FirestoreBatchGet => text!("firestore.projects.databases.documents.batchGet"),
             Self::FirestoreCommit => text!("firestore.projects.databases.documents.commit"),
+            Self::FirestoreRunQuery => text!("firestore.projects.databases.documents.runQuery"),
+            Self::FirestoreRunAggregationQuery => {
+                text!("firestore.projects.databases.documents.runAggregationQuery")
+            }
         }
     }
 }
@@ -235,7 +251,9 @@ pub(crate) fn project_path(request: Request, project: &ProjectId) -> String {
         | Request::FirestoreCollectionIds
         | Request::FirestoreDocumentsList
         | Request::FirestoreBatchGet
-        | Request::FirestoreCommit => format!("/v1/projects/{project}/databases"),
+        | Request::FirestoreCommit
+        | Request::FirestoreRunQuery
+        | Request::FirestoreRunAggregationQuery => format!("/v1/projects/{project}/databases"),
         Request::AuthUsers => format!("/v1/projects/{project}/accounts:batchGet"),
         Request::LinkedBuckets => format!("/v1beta/projects/{project}/buckets"),
         // KC-012: the instance listing is written with the project number; see `number_path`.

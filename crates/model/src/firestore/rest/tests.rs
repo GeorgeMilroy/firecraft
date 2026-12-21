@@ -6,16 +6,15 @@
     reason = "test code: the lengths and counts here are small and fixed by the test"
 )]
 
-use firecraft_model::firestore::{
-    DatabaseName, DocumentPath, GeoPoint, Map, Reference, Timestamp, Value,
-};
-use firecraft_model::json::{self, Limits, Style};
 use firecraft_testkit::covers;
 
 use super::{
-    MAX_VALUE_DEPTH, PlaceStep, WireRule, read_document, read_fields, read_value, write_double,
-    write_value,
+    PlaceStep, WireRule, read_document, read_fields, read_value, write_double, write_value,
 };
+use crate::firestore::{
+    DatabaseName, DocumentPath, GeoPoint, MAX_VALUE_DEPTH, Map, Reference, Timestamp, Value,
+};
+use crate::json::{self, Limits, Style};
 
 fn parse(text: &str) -> json::Value {
     json::read(
@@ -186,20 +185,44 @@ fn a_value_that_is_not_one_known_member_is_refused_with_its_place_and_never_its_
     assert!(!format!("{error:?}").contains("secret"), "{error:?}");
 }
 
-/// A value of `levels` nested arrays around a null.
+/// A value of `levels` nested arrays around a null: `levels` levels as the model counts them.
 fn nested(levels: usize) -> String {
     let mut text = String::from(r#"{"nullValue":null}"#);
-    for _ in 1..levels {
+    for _ in 0..levels {
         text = format!(r#"{{"arrayValue":{{"values":[{text}]}}}}"#);
     }
     text
 }
 
+/// A map of fields whose one field holds `levels` nested maps around a null: with the fields,
+/// `levels + 1` levels.
+fn nested_fields(levels: usize) -> String {
+    let mut text = String::from(r#"{"nullValue":null}"#);
+    for _ in 0..levels {
+        text = format!(r#"{{"mapValue":{{"fields":{{"m":{text}}}}}}}"#);
+    }
+    format!(r#"{{"f":{text}}}"#)
+}
+
 #[test]
-fn nesting_is_bounded_at_sixty_four_levels() {
-    covers!("SEC-061");
-    assert!(read(&nested(MAX_VALUE_DEPTH)).is_ok());
+fn nesting_is_bounded_at_sixty_four_levels_as_the_model_counts_them() {
+    covers!("SEC-061", "JOB-041");
+    // A value of 64 levels is read, as Typed JSON reads one (JOB-041); the 65th is refused at
+    // the container that opens it, before it is built.
+    assert_eq!(MAX_VALUE_DEPTH, 64);
+    let mut deepest = read(&nested(MAX_VALUE_DEPTH)).unwrap();
+    let mut levels = 0;
+    while let Value::Array(mut items) = deepest {
+        levels += 1;
+        deepest = items.pop().unwrap();
+    }
+    assert_eq!((levels, deepest), (MAX_VALUE_DEPTH, Value::Null));
     let error = read(&nested(MAX_VALUE_DEPTH + 1)).unwrap_err();
+    assert_eq!(error.rule, WireRule::TooDeep);
+    assert_eq!(error.place.len(), MAX_VALUE_DEPTH);
+    // A document's fields are the first level, so a field holds 63 more.
+    assert!(read_fields(&parse(&nested_fields(MAX_VALUE_DEPTH - 1))).is_ok());
+    let error = read_fields(&parse(&nested_fields(MAX_VALUE_DEPTH))).unwrap_err();
     assert_eq!(error.rule, WireRule::TooDeep);
     assert_eq!(error.place.len(), MAX_VALUE_DEPTH);
 }

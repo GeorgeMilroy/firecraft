@@ -24,7 +24,6 @@ mod checks;
 mod json;
 mod local;
 mod model;
-pub mod rest;
 pub mod wire;
 
 pub use builder::{

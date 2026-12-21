@@ -21,13 +21,9 @@
 //! may show (SEC-091): every type's `Debug` form names its kind and its size only, and the
 //! errors built here carry rules, positions and limits, never a name or a value.
 //!
-//! The REST form of a value (KC-483) is the Firestore client's: it maps `nullValue` to
-//! [`Value::Null`], `integerValue` to [`Value::Integer`] by parsing the decimal string,
-//! `doubleValue` to [`Value::Double`], `timestampValue` through [`Timestamp::parse_rfc3339`],
-//! `bytesValue` through [`crate::typed_json::base64`], `referenceValue` through
-//! [`DatabaseName::split_document_name`], `geoPointValue` to [`GeoPoint`], `arrayValue` and
-//! `mapValue` element by element, and a map of exactly `__type__` = `"__vector__"` and `value`
-//! (an array of doubles) to [`Value::Vector`] (FS-025).
+//! - [`rest`] is the REST JSON of a value (KC-035, KC-483, KC-531), both ways: the one converter
+//!   of the Firestore client's requests and answers and of the `structuredQuery` a query JSON
+//!   holds.
 
 mod convert;
 mod field;
@@ -35,6 +31,7 @@ mod id;
 mod limits;
 mod path;
 pub mod query;
+pub mod rest;
 mod time;
 mod value;
 

@@ -29,15 +29,13 @@ use super::{
     unreachable_in_harness,
 };
 
-/// JSON text of `value`, which [`json::read`] reads back as `value`: a number kept as a whole
-/// number is written as one, a number that was not is written as `0.5`, which reads back as a
-/// number without a value.
+/// JSON text of `value`, which [`json::read`] reads back as `value`: a number is written as the
+/// text of its token, which the reader keeps exactly.
 fn write(value: &Value, out: &mut String) {
     match value {
         Value::Null => out.push_str("null"),
         Value::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
-        Value::Number(Some(number)) => out.push_str(&number.to_string()),
-        Value::Number(None) => out.push_str("0.5"),
+        Value::Number(number) => out.push_str(number.as_text()),
         Value::String(text) => write_string(text, out),
         Value::Array(items) => {
             out.push('[');

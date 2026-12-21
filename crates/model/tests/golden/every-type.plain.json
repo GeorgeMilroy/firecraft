@@ -1,0 +1,42 @@
+{
+  "array": [
+    1,
+    "two",
+    null
+  ],
+  "boolean": true,
+  "bytes": "AAEC+/8=",
+  "double": 42.5,
+  "doubleInfinity": "Infinity",
+  "doubleLarge": 1e+21,
+  "doubleNaN": "NaN",
+  "doubleNegativeInfinity": "-Infinity",
+  "doubleNegativeZero": "-0",
+  "doubleSmall": 1e-7,
+  "doubleWhole": 42,
+  "geopoint": {
+    "latitude": 37.42,
+    "longitude": -122.08
+  },
+  "integer": 42,
+  "integerLarge": "9223372036854775807",
+  "integerNegative": "-9007199254740993",
+  "map": {
+    "nested": false,
+    "｡": 1,
+    "😀": 2
+  },
+  "mapWithDollar": {
+    "$int": "not an integer"
+  },
+  "null": null,
+  "reference": "users/abc",
+  "referenceOther": "projects/demo-project/databases/other-db/documents/users/abc",
+  "string": "Grüße \"quoted\" \\ \u0001\n😀",
+  "timestamp": "2026-12-19T10:15:30.123456Z",
+  "vector": [
+    0.1,
+    0.2,
+    1
+  ]
+}

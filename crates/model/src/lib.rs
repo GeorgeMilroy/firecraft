@@ -10,11 +10,14 @@
 
 pub mod command;
 pub mod error;
+pub mod firestore;
+pub mod json;
 pub mod literal;
 pub mod log;
 pub mod outside;
 pub mod secret;
 pub mod time;
+pub mod typed_json;
 
 #[cfg(test)]
 mod properties;

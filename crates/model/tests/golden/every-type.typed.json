@@ -1,0 +1,88 @@
+{
+  "firecraft": "export",
+  "formatVersion": 1,
+  "service": "firestore",
+  "exportedAt": "2026-12-19T10:15:30.000000Z",
+  "documents": [
+    {
+      "path": "orders/8HqT",
+      "createTime": "2026-12-01T09:00:00.000000Z",
+      "updateTime": "2026-12-18T16:20:11.512000Z",
+      "data": {
+        "array": [
+          1,
+          "two",
+          null
+        ],
+        "boolean": true,
+        "bytes": {
+          "$bytes": "AAEC+/8="
+        },
+        "double": 42.5,
+        "doubleInfinity": {
+          "$double": "Infinity"
+        },
+        "doubleLarge": {
+          "$double": 1e+21
+        },
+        "doubleNaN": {
+          "$double": "NaN"
+        },
+        "doubleNegativeInfinity": {
+          "$double": "-Infinity"
+        },
+        "doubleNegativeZero": {
+          "$double": "-0"
+        },
+        "doubleSmall": 1e-7,
+        "doubleWhole": {
+          "$double": 42
+        },
+        "geopoint": {
+          "$geopoint": {
+            "latitude": 37.42,
+            "longitude": -122.08
+          }
+        },
+        "integer": 42,
+        "integerLarge": {
+          "$int": "9223372036854775807"
+        },
+        "integerNegative": {
+          "$int": "-9007199254740993"
+        },
+        "map": {
+          "nested": false,
+          "｡": 1,
+          "😀": 2
+        },
+        "mapWithDollar": {
+          "$map": {
+            "$int": "not an integer"
+          }
+        },
+        "null": null,
+        "reference": {
+          "$reference": "users/abc"
+        },
+        "referenceOther": {
+          "$reference": {
+            "database": "projects/demo-project/databases/other-db",
+            "path": "users/abc"
+          }
+        },
+        "string": "Grüße \"quoted\" \\ \u0001\n😀",
+        "timestamp": {
+          "$timestamp": "2026-12-19T10:15:30.123456Z"
+        },
+        "vector": {
+          "$vector": [
+            0.1,
+            0.2,
+            1
+          ]
+        }
+      }
+    }
+  ]
+}

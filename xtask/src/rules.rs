@@ -4,7 +4,7 @@
 //! | Module | Requirement | What it checks |
 //! | --- | --- | --- |
 //! | [`toolchain`] | ARC-003 | the pinned toolchain, `rust-version`, and what every crate inherits |
-//! | [`dependencies`] | ARC-005 | where every dependency comes from, and the policy in `deny.toml` |
+//! | [`dependencies`] | ARC-005, ARC-001 | where every dependency comes from, the policy in `deny.toml`, and the `Renderer:` fact above every external dependency |
 //! | [`telemetry`] | PRD-005 | the telemetry crates `deny.toml` bans, and the egress allow list |
 //! | [`guards`] | QA-011 | that every Observed register entry names its test or its recheck |
 //! | [`pull_requests`] | QA-042 | what the `pr` workflow runs on every pull request |
@@ -139,6 +139,7 @@ pub fn run() -> Result<(), String> {
     let mut findings = Vec::new();
     findings.extend(toolchain::run()?);
     findings.extend(dependencies::run()?);
+    findings.extend(dependencies::run_renderer_facts()?);
     findings.extend(telemetry::run()?);
     findings.extend(guards::run()?);
     findings.extend(pull_requests::run()?);
@@ -149,8 +150,8 @@ pub fn run() -> Result<(), String> {
     findings.extend(web_storage::run()?);
     if findings.is_empty() {
         println!(
-            "rules: the repository follows ARC-003, ARC-005, ARC-039, ARC-081, CON-135, LOC-008, \
-             PRD-005, QA-011, QA-042, QA-071 and QA-074"
+            "rules: the repository follows ARC-001, ARC-003, ARC-005, ARC-039, ARC-081, CON-135, \
+             LOC-008, PRD-005, QA-011, QA-042, QA-071 and QA-074"
         );
         return Ok(());
     }

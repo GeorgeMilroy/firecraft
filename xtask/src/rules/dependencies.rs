@@ -16,6 +16,11 @@
 //! What it cannot show: that a license is the one the crate really carries, and that the pull
 //! request that added a dependency justified it. `cargo deny` reads the licenses; the review
 //! reads the justification (the R part of ARC-005).
+//!
+//! ARC-001 ([`check_renderer_facts`]): every external dependency a manifest declares has, in the
+//! comment block of facts above its entry, a statement starting `Renderer:` that says whether it
+//! or anything it pulls in embeds or binds a web-page renderer or a JavaScript engine. The check
+//! sees that the statement is there, not that it is true: the reading is the review's.
 
 use std::collections::BTreeSet;
 
@@ -293,6 +298,114 @@ pub fn check_manifest(manifest: &Manifest) -> Vec<Finding> {
     out
 }
 
+/// The requirement the renderer statement serves: no dependency embeds or binds a web-page
+/// renderer, and every dependency is read for it (ARC-001).
+const RENDERER_ID: &str = "ARC-001";
+
+/// The statement each external dependency's facts carry.
+const RENDERER: &str = "Renderer:";
+
+/// Whether a declaration names an external crate: neither `workspace = true` (the workspace's
+/// entry carries the facts) nor a `path` inside the repository.
+fn is_external(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Table(spec) => {
+            !spec.contains_key("path")
+                && spec.get("workspace").and_then(toml::Value::as_bool) != Some(true)
+        }
+        _ => true,
+    }
+}
+
+/// The comment lines that state the facts of the entry on `line` (from 1), top to bottom, without
+/// their `#`: the comment block directly above it, or above the entries just before it that share
+/// that block (`wasm-bindgen`, `js-sys` and `web-sys` share one). A blank line, a table header or
+/// another entry's own comment block ends it.
+fn facts_above(text: &str, line: usize) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut facts = Vec::new();
+    for above in lines
+        .get(..line.saturating_sub(1))
+        .unwrap_or_default()
+        .iter()
+        .rev()
+    {
+        let above = above.trim();
+        if let Some(comment) = above.strip_prefix('#') {
+            facts.push(comment.trim());
+        } else if above.is_empty() || above.starts_with('[') || !facts.is_empty() {
+            break;
+        }
+    }
+    facts.reverse();
+    facts
+}
+
+/// Whether the facts carry a `Renderer:` statement with something after it, at the start of a
+/// line or of a sentence.
+fn states_renderer(facts: &[&str]) -> bool {
+    facts.iter().enumerate().any(|(index, fact)| {
+        let mut starts = Vec::new();
+        if let Some(rest) = fact.strip_prefix(RENDERER) {
+            starts.push(rest);
+        }
+        starts.extend(
+            fact.match_indices(". ")
+                .filter_map(|(at, _)| fact.get(at.saturating_add(2)..))
+                .filter_map(|rest| rest.strip_prefix(RENDERER)),
+        );
+        starts.iter().any(|rest| {
+            !rest.trim().is_empty()
+                || facts
+                    .get(index.saturating_add(1))
+                    .is_some_and(|next| !next.is_empty())
+        })
+    })
+}
+
+/// ARC-001: every external dependency a manifest declares has the `Renderer:` statement in the
+/// facts above it, so that the reading for a web-page renderer or a JavaScript engine is recorded
+/// where the dependency is added and reviewed. Entries with `workspace = true` or a `path` are
+/// not judged: the workspace's entry carries the facts, and a path is the workspace's own code.
+pub fn check_renderer_facts(manifest: &Manifest) -> Vec<Finding> {
+    let Ok(table) = manifest.text.parse::<toml::Table>() else {
+        // `check_manifest` reports a manifest that is not valid TOML.
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, dependencies) in dependency_tables(&table) {
+        for (dependency, value) in dependencies {
+            if !is_external(value) {
+                continue;
+            }
+            let line = key_line(&manifest.text, dependency);
+            if !states_renderer(&facts_above(&manifest.text, line)) {
+                out.push(finding(
+                    &manifest.path,
+                    line,
+                    RENDERER_ID,
+                    format!(
+                        "{name}: {dependency} is an external dependency whose facts above it state \
+                         no `{RENDERER}`: read it, and what it pulls in, for a web-page renderer \
+                         or a JavaScript engine and write what was found"
+                    ),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// The ARC-001 part of the dependency rules: the renderer statement of every external
+/// dependency of the root manifest and of each member's.
+pub fn run_renderer_facts() -> Result<Vec<Finding>, String> {
+    let (root, members) = manifests()?;
+    Ok(std::iter::once(&root)
+        .chain(&members)
+        .flat_map(check_renderer_facts)
+        .collect())
+}
+
 pub fn check_deny(text: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     let Some(table) = parse(DENY, text, &mut out) else {
@@ -414,7 +527,8 @@ pub fn run() -> Result<Vec<Finding>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Manifest, PreRelease, check_deny, check_lock, check_manifest, inside_workspace, run,
+        Manifest, PreRelease, check_deny, check_lock, check_manifest, check_renderer_facts,
+        inside_workspace, run, run_renderer_facts,
     };
     use firecraft_testkit::covers;
     use std::collections::BTreeSet;
@@ -660,6 +774,129 @@ mod tests {
                 "{expected}: {found:?}"
             );
         }
+    }
+
+    const FACTS: &str = "[workspace.dependencies]\n\
+        firecraft-model = { path = \"crates/model\" }\n\
+        \n\
+        # Why it is needed.\n\
+        # License: MIT. Maintained: someone. Build time: no build script.\n\
+        # Renderer: none embedded or bound.\n\
+        serde = { version = \"1\" }\n\
+        # Three crates, one block of facts. License: MIT. Build time: none. Renderer: none\n\
+        # embedded or bound; it binds the page it runs in.\n\
+        wasm-bindgen = \"0.2\"\n\
+        js-sys = \"0.3\"\n";
+
+    #[test]
+    fn every_external_dependency_states_its_renderer_fact() {
+        covers!("ARC-001");
+        assert_eq!(
+            strings(&check_renderer_facts(&manifest("Cargo.toml", FACTS))),
+            Vec::<String>::new()
+        );
+        let member = manifest(
+            "crates/a/Cargo.toml",
+            "[package]\nname = \"a\"\n\n[dependencies]\nserde = { workspace = true }\n\
+             b = { path = \"../b\" }\n\n[target.'cfg(windows)'.dependencies]\n\
+             # Why. Renderer: none embedded or bound.\nx = \"1\"\n",
+        );
+        assert_eq!(
+            strings(&check_renderer_facts(&member)),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn an_external_dependency_without_its_renderer_fact_is_refused() {
+        covers!("ARC-001");
+        let cases = [
+            // No comment at all.
+            (
+                FACTS.replace(
+                    "# Why it is needed.\n# License: MIT. Maintained: someone. Build time: no build \
+                     script.\n# Renderer: none embedded or bound.\n",
+                    "",
+                ),
+                "Cargo.toml:4: workspace.dependencies: serde is",
+            ),
+            // Facts without the statement.
+            (
+                FACTS.replace("# Renderer: none embedded or bound.\n", ""),
+                "Cargo.toml:6: workspace.dependencies: serde is",
+            ),
+            // The statement in the middle of a sentence.
+            (
+                FACTS.replace(
+                    "# Renderer: none embedded or bound.\n",
+                    "# It names no Renderer: none.\n",
+                ),
+                "Cargo.toml:7: workspace.dependencies: serde is",
+            ),
+            // The statement with nothing after it.
+            (
+                FACTS.replace("# Renderer: none embedded or bound.\n", "# Renderer:\n"),
+                "Cargo.toml:7: workspace.dependencies: serde is",
+            ),
+            // Another entry's statement does not count: without their own, `wasm-bindgen` and
+            // `js-sys` do not borrow the one of `serde` above their block.
+            (
+                FACTS.replace(
+                    "Renderer: none\n# embedded or bound; it binds the page it runs in.\n",
+                    "\n",
+                ),
+                "workspace.dependencies: wasm-bindgen is",
+            ),
+            // A blank line ends a block.
+            (
+                FACTS.replace(
+                    "# Renderer: none embedded or bound.\nserde",
+                    "# Renderer: none embedded or bound.\n\nserde",
+                ),
+                "Cargo.toml:8: workspace.dependencies: serde is",
+            ),
+        ];
+        for (text, expected) in cases {
+            assert_ne!(text, FACTS, "{expected}");
+            let found = strings(&check_renderer_facts(&manifest("Cargo.toml", &text)));
+            assert!(!found.is_empty(), "{expected}: nothing found in\n{text}");
+            assert!(
+                found.iter().any(|f| f.contains(expected)),
+                "{expected}: {found:?}"
+            );
+            assert!(
+                found
+                    .iter()
+                    .all(|f| f.ends_with("[ARC-001]") && f.contains("state no `Renderer:`")),
+                "{found:?}"
+            );
+        }
+        // A member that names an external crate itself, in a target table, needs the statement too.
+        let member = manifest(
+            "crates/a/Cargo.toml",
+            "[package]\nname = \"a\"\n\n[target.'cfg(windows)'.dev-dependencies]\n\
+             # Why. License: MIT.\nx = { version = \"1\" }\n",
+        );
+        assert_eq!(
+            strings(&check_renderer_facts(&member)),
+            [
+                "crates/a/Cargo.toml:6: target.cfg(windows).dev-dependencies: x is an external \
+                 dependency whose facts above it state no `Renderer:`: read it, and what it pulls \
+                 in, for a web-page renderer or a JavaScript engine and write what was found \
+                 [ARC-001]"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_repository_states_the_renderer_fact_of_every_external_dependency() {
+        covers!("ARC-001");
+        let found: Vec<String> = run_renderer_facts()
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(found, Vec::<String>::new());
     }
 
     #[test]

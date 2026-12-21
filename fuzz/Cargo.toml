@@ -27,6 +27,8 @@ cargo-fuzz = true
 # organisation; last release 2026-06. Build time: a build script that compiles libFuzzer's C++
 # sources, shipped in the crate, with cc. Its one default feature, `link_libfuzzer`, is that build
 # and link, which every target needs.
+# Renderer: none embedded or bound: it links libFuzzer and the C++ standard library, and its
+# dependencies are `arbitrary` and `cc`.
 libfuzzer-sys = "0.4"
 # The harnesses.
 firecraft-testkit = { path = "../crates/testkit", features = ["fuzzing"] }

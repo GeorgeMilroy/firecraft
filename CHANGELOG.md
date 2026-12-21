@@ -520,6 +520,12 @@ All notable changes to FireCraft are recorded here. The format follows
   the networking features of the `windows` crate, and the lint configuration bans Unix domain
   sockets and named pipes outside the adapters. What neither check sees is stated in the
   architecture specification.
+- Every dependency was read for a web-page renderer and a JavaScript engine, and none embeds or
+  binds one; the facts of each now say so, `cargo xtask rules` refuses a new dependency whose facts
+  do not, and the pull request template asks it of each new dependency. `cargo xtask rust-only`
+  also refuses JavaScript bound into or evaluated from Rust code outside the test kit
+  (`inline_js`, `module` and `raw_module` in `#[wasm_bindgen]`, `link_to!`, `js_sys::eval` and the
+  `Function` constructors that take JavaScript text).
 - The check of the workflows holds the order of every job's steps, so that a step which checks
   cannot be moved behind the step it guards, and the reader of release archives bounds its memory
   by the sizes the entries declare.

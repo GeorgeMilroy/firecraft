@@ -28,7 +28,10 @@ publish = false
 
 # Every dependency is declared here once, so that versions and features are reviewed in one place
 # (SEC-082). Crates refer to an entry with `workspace = true`. Layering rules for internal crates
-# are enforced by `cargo xtask layers` (ARC-010), not by this table.
+# are enforced by `cargo xtask layers` (ARC-010), not by this table. The facts above each external
+# entry end with `Renderer:`, whether the crate or anything it pulls in embeds or binds a web-page
+# renderer or a JavaScript engine, read from what it links and calls (ARC-001); `cargo xtask rules`
+# refuses an external entry without it.
 [workspace.dependencies]
 firecraft-model = { path = "crates/model" }
 firecraft-i18n = { path = "crates/i18n" }
@@ -48,16 +51,19 @@ firecraft-testkit = { path = "crates/testkit" }
 # License: MIT OR Apache-2.0. Maintained: serde-rs organisation; last release 2026-12. Build time: a
 # build script that reads the compiler version and sets cfg flags; `derive` compiles the
 # `serde_derive` procedural macro; no C code.
+# Renderer: none embedded or bound.
 serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 # xtask reads the output of `cargo metadata` and writes the trace matrix with it; the engine
 # carries command parameters, results and schemas as JSON values.
 # License: MIT OR Apache-2.0. Maintained: serde-rs organisation; last release 2026-12. Build time: a
 # build script that only sets cfg flags; no C code.
+# Renderer: none embedded or bound.
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 # The JSON Schemas of command parameters and results, generated from the Rust types so that they
 # cannot drift (spec 002, section 3). Default features are `derive` and `std`, both needed.
 # License: MIT. Maintained: one person's repository (GREsau); last release 2026-10. Build time: no
 # build script; `derive` compiles the `schemars_derive` procedural macro; no C code.
+# Renderer: none embedded or bound.
 schemars = { version = "1.2.3", default-features = false, features = ["std", "derive"] }
 # The CLI's argument parser, through its builder interface so that no derive macro is compiled.
 # Without colour, suggestions or terminal-width wrapping: `help` and `usage` render `--help`;
@@ -66,12 +72,14 @@ schemars = { version = "1.2.3", default-features = false, features = ["std", "de
 # built at run time. None of these adds a dependency.
 # License: MIT OR Apache-2.0. Maintained: clap-rs organisation; last release 2026-11. Build time: no
 # build script and, without `derive`, no procedural macro; no C code.
+# Renderer: none embedded or bound.
 clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "string"] }
 # Tokenizes Rust sources: for `cargo xtask trace` and `target-cfg`, and for the i18n catalog
 # checker. The `proc-macro` feature is off because neither is a procedural macro;
 # `span-locations` gives the line numbers that problems are reported with.
 # License: MIT OR Apache-2.0. Maintained: dtolnay's repository; last release 2026-07. Build time: a
 # build script that reads the compiler version and sets cfg flags; no C code.
+# Renderer: none embedded or bound.
 proc-macro2 = { version = "1.0.107", default-features = false, features = ["span-locations"] }
 
 # The WHATWG URL parser. `reqwest` takes its requests as `url::Url`, and the browser's `fetch`
@@ -80,6 +88,8 @@ proc-macro2 = { version = "1.0.107", default-features = false, features = ["span
 # up.
 # License: MIT OR Apache-2.0. Maintained: servo organisation; last release 2026-11. Build time: no
 # build script; the IDNA data crates it pulls in compile derive macros; no C code.
+# Renderer: none embedded or bound; the servo organisation publishes it, but it is the URL
+# parser alone, with no part of the Servo engine.
 url = { version = "2.5.9", default-features = false, features = ["std"] }
 
 # Desktop HTTP (ARC-021, spec 002 section 3). `rustls-no-provider`: rustls with the platform
@@ -88,6 +98,8 @@ url = { version = "2.5.9", default-features = false, features = ["std"] }
 # charset support: see `crates/platform-native/src/http.rs`.
 # License: MIT OR Apache-2.0. Maintained: seanmonstar's repository; last release 2026-09. Build
 # time: no build script; its TLS is the `rustls` below, whose `aws-lc-sys` compiles C.
+# Renderer: none embedded or bound. On WebAssembly it would call the page's `fetch` through
+# `web-sys`, but `platform-native` builds it only outside WebAssembly.
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 # The same rustls that reqwest uses, with the `aws-lc-rs` provider and TLS 1.2 and 1.3 only
 # (SEC-021, KC-209): the `ring` provider is deprecated and has no post-quantum key exchange.
@@ -95,26 +107,32 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 # (0.24 in pre-release). Build time: a build script that does nothing on a stable compiler;
 # `aws_lc_rs` pulls in `aws-lc-sys`, whose build script compiles AWS-LC's C and assembly code (CMake
 # or cc; on Windows with the prebuilt NASM objects shipped in the crate). It downloads nothing.
+# Renderer: none embedded or bound.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 # Certificate validation against the operating system's trust store (SEC-021).
 # License: MIT OR Apache-2.0. Maintained: rustls organisation; last release 2026-09. Build time: no
 # build script; no C code of its own (the C of `aws-lc-sys` comes through `rustls`).
+# Renderer: none embedded or bound: it asks the system's certificate verifier (Windows
+# `windows-sys` crypto, macOS `security-framework`, a JNI call on Android).
 rustls-platform-verifier = { version = "0.7.1", default-features = false }
 # Desktop task runtime (spec 002 section 3). Features are added per crate.
 # License: MIT. Maintained: tokio-rs organisation; last release 2026-12 (1.55.0; the lock file has
 # 1.54.2). Build time: no build script; the `macros` feature that tests turn on compiles
 # `tokio-macros`; no C code.
+# Renderer: none embedded or bound.
 tokio = { version = "1.54.2", default-features = false }
 # The loopback listener's socket (SEC-127): the version `tokio` already builds, with the `all`
 # feature `tokio` already turns on, which holds the Windows option for exclusive use of an address.
 # License: MIT OR Apache-2.0. Maintained: rust-lang organisation; last release 2026-12. Build time:
 # no build script; no C code.
+# Renderer: none embedded or bound.
 socket2 = { version = "0.6.7", default-features = false, features = ["all"] }
 # The flags `O_NONBLOCK` and `O_NOFOLLOW` with which the desktop adapter opens a hub locator file on
 # macOS and Linux (CON-030, SEC-061): constants only, no function of it is called. The version
 # `tokio`, `socket2` and `getrandom` already build on those systems; nothing new is compiled.
 # License: MIT OR Apache-2.0. Maintained: rust-lang organisation; last release not checked here.
 # Build time: a build script that only sets cfg flags for the target; no C code.
+# Renderer: none embedded or bound.
 libc = { version = "0.2.191", default-features = false }
 # The desktop key-value store (ADR-0006): one file, transactional, its commits durable when they
 # return (KC-334). Pure Rust. Pinned exactly because the store's crash safety
@@ -122,11 +140,14 @@ libc = { version = "0.2.191", default-features = false }
 # only default feature; `logging` and `cache_metrics` stay off.
 # License: MIT OR Apache-2.0. Maintained: cberner's repository; last release 2026-12. Build time: a
 # build script that only sets a cfg flag and, when fuzzing on macOS, linker arguments; no C code.
+# Renderer: none embedded or bound.
 redb = { version = "=5.0.1", default-features = false, features = ["std"] }
 # The operating system's random generator. The version already in the build graph (`jobserver`
 # uses it while building `aws-lc-sys`), so no second copy is compiled.
 # License: MIT OR Apache-2.0. Maintained: rust-random organisation; last release 2026-12. Build
 # time: a build script that only sets a cfg flag under the memory sanitizer; no C code.
+# Renderer: none embedded or bound. Its `wasm_js` feature, which `ahash` turns on, reads
+# `crypto.getRandomValues` of the page a WebAssembly build runs in: the page, not an engine.
 getrandom = { version = "0.4.4", default-features = false }
 
 # The desktop vault (ADR-0014): AES-256-GCM, HMAC-SHA-256, HKDF-SHA-256 and RS256 from the library
@@ -137,31 +158,37 @@ getrandom = { version = "0.4.4", default-features = false }
 # License: ISC AND (Apache-2.0 OR ISC). Maintained: aws organisation; last release 2026-12. Build
 # time: a build script that checks the feature choice; `aws-lc-sys` (ISC AND (Apache-2.0 OR ISC) AND
 # Apache-2.0 AND MIT AND BSD-3-Clause AND ...) compiles C and assembly, from sources in the crate.
+# Renderer: none embedded or bound; AWS-LC is a cryptographic library only.
 aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 # The PEM text of a service account key, decoded in Rust (KC-326). Already in the build through
 # `rustls`; `alloc` for the owned DER, which erases itself (it brings `zeroize`).
 # License: MIT OR Apache-2.0. Maintained: rustls organisation; last release 2026-11. Build time: no
 # build script; no C code.
+# Renderer: none embedded or bound.
 rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"] }
 # Erases the device-bound key and the decoded signing key from memory when dropped (SEC-005).
 # Already in the build through `rustls-pki-types`. `alloc` for erasing a `Vec`.
 # License: Apache-2.0 OR MIT. Maintained: RustCrypto organisation; last release 2026-11. Build time:
 # no build script; no C code.
+# Renderer: none embedded or bound.
 zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 # The operating system's keychain (ADR-0014, KC-092): the store-neutral entry API and one store
 # crate per system, each declared for its own system in `platform-native`. Their `unsafe` calls
 # into the system are their own (KC-328, ARC-002).
 # License: MIT OR Apache-2.0. Maintained: open-source-cooperative organisation; last release
 # 2026-11. Build time: no build script; no C code.
+# Renderer: none embedded or bound.
 keyring-core = { version = "1.1.0", default-features = false }
 # Windows Credential Manager, written with local-machine persistence (KC-092, KC-327). Without
 # its default `search` feature, which only enumerates credentials and brings `regex`.
 # License: MIT OR Apache-2.0. Maintained: open-source-cooperative organisation; last release
 # 2026-05. Build time: no build script; no C code.
+# Renderer: none embedded or bound: Credential Manager through `windows-sys`.
 windows-native-keyring-store = { version = "1.1.0", default-features = false }
 # The file-based macOS keychain (KC-330, KC-331): only its `keychain` store, never `protected`.
 # License: MIT OR Apache-2.0. Maintained: open-source-cooperative organisation; last release
 # 2026-11. Build time: no build script; no C code.
+# Renderer: none embedded or bound: the Security framework through `security-framework`.
 apple-native-keyring-store = { version = "1.0.3", default-features = false, features = ["keychain"] }
 
 # The operating system's reduced-motion setting, read by `platform-native` (UX-125). Each is the
@@ -173,16 +200,32 @@ apple-native-keyring-store = { version = "1.0.3", default-features = false, feat
 # (0.101), but none of the 0.62 line used here since 0.62.2 in 2025-10, more than a year ago. Build
 # time: no build script; it pulls in the `windows-implement` and `windows-interface` procedural
 # macros; no C code.
+# Renderer: none embedded or bound. The namespaces enabled in the build are `Foundation`,
+# `Globalization` (with `DateTimeFormatting`), `System`, `UI` (with `ViewManagement`) and,
+# turned on by the window and graphics libraries, `Win32` parts for devices, graphics (Direct3D
+# 12, DXGI, DirectComposition, GDI, OpenGL), globalization, security, COM and OLE, diagnostics,
+# the kernel, library loading, performance counters, threading, accessibility, input, and windows
+# and messaging; none under `Web` or `Win32_Web`, and WebView2 is not in this crate. `System`'s
+# `Launcher` hands an address to the default browser, a separate program. The `windows` 0.101
+# that `process-wrap` brings enables only `Win32` foundation, security, I/O, job objects and
+# threading.
 windows = { version = "0.62.2", default-features = false }
 # - macOS: the AppKit bindings, for `NSWorkspace.accessibilityDisplayShouldReduceMotion` (declared
 #   `unsafe` in 0.2, safe from 0.3).
 # License: Zlib OR Apache-2.0 OR MIT. Maintained: madsmtm's repository; no release since 0.3.2 in
 # 2025-10, more than a year ago. Build time: no build script; no C code.
+# Renderer: none embedded or bound. AppKit has no web view (that is WebKit, bound by
+# `objc2-web-kit`, which is not in the build graph); the classes enabled are the window,
+# view, event, menu, image, pasteboard, panel and workspace ones of the window library,
+# `rfd` and this adapter.
 objc2-app-kit = { version = "0.3.2", default-features = false }
 # - macOS: the Foundation bindings, for the system's time zone and clock (ARC-072): `NSTimeZone`,
 #   `NSDateFormatter`, `NSLocale` and `NSDate`. Already in the build through the window library.
 # License: MIT. Maintained: madsmtm's repository, the same as `objc2-app-kit`; no release since
 # 0.3.2 in 2025-10, more than a year ago. Build time: no build script; no C code.
+# Renderer: none embedded or bound. The classes enabled (strings, dates, formatters,
+# collections, URLs, files, threads, notifications) bind Foundation alone, which has no
+# web view; `objc2-web-kit` is not in the build graph.
 objc2-foundation = { version = "0.3.2", default-features = false }
 
 # Browser bindings for `platform-web` (no handwritten JavaScript, ARC-001). `js-sys` without its
@@ -192,6 +235,13 @@ objc2-foundation = { version = "0.3.2", default-features = false }
 # License: MIT OR Apache-2.0 (all three). Maintained: wasm-bindgen organisation; last release
 # 2026-10. Build time: `wasm-bindgen` has a build script that only sets cfg flags and compiles the
 # `wasm-bindgen-macro` procedural macro; `js-sys` and `web-sys` have no build script; no C code.
+# Renderer: none embedded or bound. These three bind the page the web build runs in, inside
+# the browser that loaded it: that is not embedding a renderer or a JavaScript engine. The
+# `web-sys` interfaces enabled (by this workspace and by `eframe`, `winit`, `wgpu` and `glow`)
+# are the document, canvas, WebGL, events, clipboard, files, IndexedDB, fetch, crypto and
+# workers; no frame or script element. `js-sys`'s `unsafe-eval`, on in the web build, compiles
+# bindings to the page's `eval` and `Function` constructor, which the content security policy
+# forbids and `cargo xtask rust-only` refuses to see called outside the test kit.
 wasm-bindgen = { version = "0.2.130", default-features = false, features = ["std"] }
 js-sys = { version = "0.3.107", default-features = false, features = ["std"] }
 web-sys = { version = "0.3.107", default-features = false }
@@ -200,6 +250,7 @@ web-sys = { version = "0.3.107", default-features = false }
 # License: MIT OR Apache-2.0. Maintained: rustls organisation; last release 2026-12. Build time: no
 # build script; `aws_lc_rs` brings `aws-lc-sys`, which compiles C (as for TLS), and it pulls in
 # derive macros for its ASN.1 types.
+# Renderer: none embedded or bound.
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"] }
 # Test-only: Argon2id (RFC 9106) for the passphrase half of the browser key prototype of LOC-059,
 # which no browser offers in WebCrypto (KC-091), run by the browser probe compiled to WebAssembly
@@ -209,11 +260,13 @@ rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs"
 # derivation from the heap, and reports an allocation that fails rather than aborting.
 # License: MIT OR Apache-2.0. Maintained: RustCrypto organisation; last release 2026-08. Build time:
 # no build script; no C code.
+# Renderer: none embedded or bound.
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc"] }
 # Test-only: the `http` crate's URI parser, which `reqwest` uses below the `url` crate, so that a
 # test can show both parsers agree on the host of every URL the egress policy accepts.
 # License: MIT OR Apache-2.0. Maintained: hyperium organisation; last release 2026-12. Build time:
 # no build script; no C code.
+# Renderer: none embedded or bound.
 http = { version = "1.6.0", default-features = false, features = ["std"] }
 
 # i18n: the CLDR plural rules of ADR-0011, with their data compiled in, and the language tags
@@ -221,12 +274,14 @@ http = { version = "1.6.0", default-features = false, features = ["std"] }
 # License: Unicode-3.0 (both). Maintained: unicode-org organisation; last release 2026-10. Build
 # time: no build script; their data crates compile derive macros (`displaydoc`, `zerovec-derive`,
 # `yoke-derive`, `zerofrom-derive`); no C code.
+# Renderer: none embedded or bound.
 icu_plurals = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 icu_locale_core = { version = "2.4.0", default-features = false }
 # i18n, build time only: reads the TOML catalogs that the build script turns into static tables.
 # xtask reads `.config/nextest.toml` with it, to check that no profile retries a test (QA-070).
 # License: MIT OR Apache-2.0. Maintained: toml-rs organisation; last release 2026-11. Build time: no
 # build script; no procedural macro of its own; no C code.
+# Renderer: none embedded or bound.
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 # xtask reads the workflow files with it (SEC-083). An event parser rather than a loader, so that
 # anchors, aliases, tags, merge keys, duplicate keys and further documents are seen, and refused,
@@ -234,6 +289,7 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "parse"
 # dependencies (`arraydeque`, `thiserror`) run nothing at build time beyond `thiserror`'s derive.
 # License: MIT OR Apache-2.0. Maintained: saphyr-rs organisation; last release 2026-11. Build time:
 # no build script; `thiserror`'s derive is the only procedural macro; no C code.
+# Renderer: none embedded or bound.
 saphyr-parser = { version = "0.4.1", default-features = false }
 # The desktop `Process` adapter ends the whole process tree of `gcloud` with it (SEC-119): a job
 # object on Windows, a process group on macOS and Linux; `crates/platform-native/Cargo.toml` says
@@ -249,6 +305,7 @@ saphyr-parser = { version = "0.4.1", default-features = false }
 # every user takes. On Windows it adds the `windows` bindings.
 # License: Apache-2.0 OR MIT. Maintained: watchexec organisation; last release 2026-12. Build time:
 # no build script; on Windows its `windows` bindings pull in two procedural macros; no C code.
+# Renderer: none embedded or bound.
 process-wrap = { version = "11.1.0", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
 # The desktop file dialogs of the `FilePicker` adapter (`crates/platform-native/src/files.rs`,
 # KC-080). Pinned exactly because the adapter rests on how this version reports a cancel and
@@ -260,6 +317,8 @@ process-wrap = { version = "11.1.0", default-features = false, features = ["std"
 # License: MIT. Maintained: PolyMeilex's repository; last release 2026-11. Build time: a build
 # script that sets a cfg flag, links AppKit on macOS and checks that one Linux backend is chosen;
 # the portal backend pulls in derive macros; no C code.
+# Renderer: none embedded or bound: Windows' common item dialog (`windows-sys`), AppKit's panels
+# on macOS, the desktop portal over D-Bus on Linux; no GTK backend (its `gtk3` feature is off).
 rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"] }
 # xtask, for the web build (SEC-070, SEC-072): SHA-256 names the served files by their bytes and
 # admits the inline loader and style to the content security policy, SHA-384 gives the integrity
@@ -267,17 +326,20 @@ rfd = { version = "=0.18.0", default-features = false, features = ["xdg-portal"]
 # a digest is only ever computed into a fixed array, and no ASN.1 identifier is needed.
 # License: MIT OR Apache-2.0. Maintained: RustCrypto organisation; last release 2026-11 (0.11.3; the
 # lock file has 0.11.1). Build time: no build script; no C code.
+# Renderer: none embedded or bound.
 sha2 = { version = "0.11.1", default-features = false }
 # xtask writes the hashes above in the base64 form that integrity attributes and policy sources
 # use. The version already in the build graph. `alloc` for encoding into a `String`.
 # License: MIT OR Apache-2.0. Maintained: marshallpierce's repository; last release 2026-08. Build
 # time: no build script; no C code.
+# Renderer: none embedded or bound.
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 # xtask measures the WebAssembly module with Brotli compression against its budget (ARC-065).
 # Pure Rust. `std` for compressing from and into byte buffers through
 # `std::io`; the other features tune or expose the C interface and are not needed.
 # License: BSD-3-Clause AND MIT. Maintained: dropbox organisation; last release 2026-12 (9.1.6; the
 # lock file has 9.1.3). Build time: no build script; no C code.
+# Renderer: none embedded or bound.
 brotli = { version = "9.1.3", default-features = false, features = ["std"] }
 # xtask, for the release artifacts (REL-010): deflates the entries of the zip archives it writes
 # and inflates them again to verify them, and compresses the PNG images of the app icon. Pure Rust;
@@ -286,6 +348,7 @@ brotli = { version = "9.1.3", default-features = false, features = ["std"] }
 # time. `with-alloc` (its default) for compressing into and out of a `Vec`; nothing else.
 # License: MIT OR Zlib OR Apache-2.0. Maintained: repository Frommi/miniz_oxide, published by
 # oyvindln; last release 2026-03. Build time: no build script; no C code.
+# Renderer: none embedded or bound.
 miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 # Test-only, through the test kit's `property` feature: the property tests of ARC-004 (and later
 # QA-061). Default features are off: `fork` and `timeout` would run each case
@@ -294,10 +357,12 @@ miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-a
 # the fixed seed of `firecraft_testkit::property`, and `regex-syntax` for string patterns.
 # License: MIT OR Apache-2.0. Maintained: proptest-rs organisation; last release 2026-10. Build
 # time: no build script; no C code.
+# Renderer: none embedded or bound.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # i18n catalog checker (UX-348) and the hard-coded-text scan (ARC-070): test-time only.
 # License: MIT OR Apache-2.0. Maintained: dtolnay's repository; last release 2026-11. Build time: no
 # build script and not itself a procedural macro; no C code.
+# Renderer: none embedded or bound.
 syn = { version = "3.0.10", default-features = false, features = ["parsing", "full"] }
 
 # The interface toolkit (ADR-0001), for `ui` only (ARC-011). Default features are off: the
@@ -306,6 +371,7 @@ syn = { version = "3.0.10", default-features = false, features = ["parsing", "fu
 # License: MIT OR Apache-2.0. Maintained: emilk/egui repository, published by the rerunio account;
 # last release 2026-12. Build time: no build script; it pulls in derive macros (`bytemuck_derive`
 # and others); no C code.
+# Renderer: none embedded or bound; it only lays out and tessellates shapes for a painter.
 egui = { version = "0.38.1", default-features = false }
 # The application frame of the desktop and browser apps (ADR-0001), which only those two apps may
 # name (ARC-011): the native window or the page's canvas, the event loop, input, and rendering.
@@ -329,6 +395,11 @@ egui = { version = "0.38.1", default-features = false }
 # web (`objc-sys` and `wayland-backend` compile C only with features left off; `android-activity`
 # only for Android). With `clipboard`, the crates it adds on Windows and macOS have no build
 # script, no procedural macro and no C code.
+# Renderer: none embedded or bound. On the desktop it draws its own frames through wgpu in a
+# native window (`winit`; X11, Wayland, EGL, OpenGL and Vulkan are loaded at run time); its
+# Apple bindings enable no web view class (`objc2-ui-kit`'s `UIWebView` is off, and only for
+# iOS) and no `objc2-web-kit`. In the browser it draws on the page's canvas through `web-sys`,
+# which binds the page it runs in, not an embedded renderer.
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "x11", "wayland"] }
 
 # Test-only, for the test kit's interface harness (ARC-011, QA-065): drives an egui context
@@ -338,11 +409,13 @@ eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "ac
 # come out the same on every platform (see `crates/testkit/src/ui/render.rs`).
 # License: MIT OR Apache-2.0. Maintained: emilk/egui repository, published by the rerunio account;
 # last release 2026-12. Build time: no build script; no C code.
+# Renderer: none embedded or bound.
 egui_kittest = { version = "0.38.1", default-features = false }
 # Test-only: the image type for the test kit's snapshots. `png` reads the committed snapshots
 # and writes them with the best compression.
 # License: MIT OR Apache-2.0. Maintained: image-rs organisation; last release 2026-03. Build time:
 # no build script; it pulls in derive macros (`bytemuck_derive`, `zerocopy-derive`); no C code.
+# Renderer: none embedded or bound.
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [workspace.lints.cargo]

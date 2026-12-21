@@ -65,9 +65,9 @@ Notes:
 
 New dependencies (SEC-082). For each crate this change adds, or "none":
 
-| Crate | Why it is needed | License | Maintenance state | Runs code at build time (build script or procedural macro) | Default features off, or why not |
-| --- | --- | --- | --- | --- | --- |
-|  |  |  |  |  |  |
+| Crate | Why it is needed | License | Maintenance state | Runs code at build time (build script or procedural macro) | Default features off, or why not | Embeds or binds a web-page renderer or a JavaScript engine (ARC-001) |
+| --- | --- | --- | --- | --- | --- | --- |
+|  |  |  |  |  |  |  |
 
 ## Tests
 

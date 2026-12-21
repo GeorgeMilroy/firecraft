@@ -27,6 +27,10 @@ files of the draft release, never a build of your own.
    `docs/evidence/<requirement ID>/<date>.md`, in the form of the records already there (what was
    examined, the method, the result, by whom; QA-038). An entry that fails keeps the release from
    being published until it is fixed or the failure is accepted in writing.
+6. Keep the completed checklist itself with the release (REL-040): a copy of this file with what
+   each entry found written under it, attached to the release as
+   `release-checklist-<version>.md` before the draft is published. The entries that name no
+   requirement of their own are kept there and nowhere else.
 
 The words in **bold** are what FireCraft or the system shows. "The emulators" means the Firebase
 Local Emulator Suite, started on the same computer with `firebase emulators:start` in a folder of

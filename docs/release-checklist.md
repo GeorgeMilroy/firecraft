@@ -356,8 +356,9 @@ it.
 
 1. `cargo xtask trace` on the tagged commit shows every requirement of the milestone verified.
 2. The latest runs of the `main` and `nightly` workflows on that commit are green.
-3. The security review before the release (QA-044) is recorded under `docs/evidence/QA-044/`, with
-   no open finding of high or critical severity.
+3. The security review before the release (QA-044) is recorded under its section below, "The
+   review of everything since the previous release", and under `docs/evidence/QA-044/`, with no
+   open finding of high or critical severity.
 4. Every entry of this checklist was done on every system it names, and passed.
 5. The performance budgets due by this milestone hold, as their benchmarks report.
 
@@ -404,6 +405,31 @@ what the console did instead.
 
 Record the list as published, or `None known.`
 
+### The review of everything since the previous release (QA-044)
+
+Needed before every release. The result is written under this section of the completed checklist,
+which is kept with the release.
+
+**Systems:** none; read the commits of the release's range against the threat model, sections 2
+to 4 and 13 of [Security and privacy](specs/003-security-privacy.md).
+
+1. Name the range: from the previous release's tag to the commit the new tag points at
+   (`git log --oneline v<previous>..<commit>`). The first release has no previous release, so its
+   range is the whole history up to that commit (`git log --oneline <commit>`), not only the last
+   stage.
+2. Read every change of the range (`git diff v<previous>..<commit>`; for the first release, every
+   file at that commit) against the threats of section 3. For each threat of that table, write down
+   whether the range touches it and what was read for it.
+3. Write down each finding with its severity (low, medium, high or critical) and its state: fixed,
+   with the commit that fixes it, or open.
+4. No finding of high or critical severity is open. One that is open keeps the release from being
+   published (QA-110, step 3).
+
+**Record:** under this section of the completed checklist: the range (its first and last commit, or
+"the whole history up to" the tag's commit), who reviewed it, the threats looked at with what was
+read for each, and every finding with its severity and its state. Record the same as a dated review
+under `docs/evidence/QA-044/`, in the form of the records there.
+
 ### The threat model matches the release (SEC-100)
 
 Needed before every release that raises the minor version, and whenever a trust boundary, a
@@ -447,3 +473,58 @@ never deleted.
    start and keep data there.
 
 Record the headers as received and what step 3 showed.
+
+### The site serves the release's files and nothing else (REL-036)
+
+Needs the Firebase project and its Hosting site, which do not exist yet (OA-3). Until they do,
+this entry cannot be done, and the release is not deployed.
+
+**Systems:** the folder that was deployed and the deployed site, from any computer with `curl`;
+the site in Chrome and one other browser.
+
+1. List the files of the Hosting release: the folder `target/package/work/hosting/site` that
+   `cargo xtask package hosting --origin <canonical origin> --archive FireCraft-<version>-web.zip`
+   made from the draft's web archive, and that was deployed. It holds exactly the files of the
+   archive's `site/` folder and `canonical-origin.txt`, and nothing else.
+2. For each file of that list, `curl -s https://<site>.web.app/<file>` and compare its SHA-256 with
+   the file in the folder (on Linux or macOS, `curl -s <address> | shasum -a 256`). Every one is
+   the same. Fetch the page itself at `https://<site>.web.app/` too: it is the same as
+   `index.html`.
+3. Open the site in the browser, with the developer tools' **Network** tab open, and reload the
+   page. Every request the page makes is for a file of the list at step 1, at the site's own
+   origin. None goes to another host, and none to a path under `/__/`, where Hosting serves files
+   of its own on every site (KC-099).
+
+**Record:** the list of step 1, the result of the comparison at step 2, and the requests seen at
+step 3 in each browser.
+
+### The web checks on a preview channel before the release (REL-035, REL-032)
+
+Needs the Firebase project, its Hosting site and the deploy identity, which do not exist yet
+(OA-3). Until they do, this entry cannot be done.
+
+**Systems:** a preview channel of the app's site, from any computer with `curl`, in Chrome, Edge,
+Firefox and Safari.
+
+1. Create a preview channel of the site for this release, for example `rc-<version>`, and read its
+   address, of the form `https://<site>--<channel>-<hash>.web.app` (KC-101). A channel expires
+   after 7 days unless it is given another time (KC-101): finish this entry before then, or make
+   it again.
+2. Make the files for the channel's own origin, never for the live site's:
+   `cargo xtask package hosting --origin https://<site>--<channel>-<hash>.web.app --archive
+   FireCraft-<version>-web.zip`, with the draft's web archive. Check that
+   `target/package/work/hosting/site/canonical-origin.txt` holds the channel's address, not the
+   live site's (REL-035).
+3. Deploy that folder to the channel, and not to the live site, as the deploy identity of OA-3
+   (with the Firebase CLI, `firebase hosting:channel:deploy <channel> --project <project ID>`, run
+   in `target/package/work/hosting`, where the made `firebase.json` is).
+4. At the channel's address, do step 1 of "The deployed site's headers and its canonical origin"
+   with the channel's address in place of `https://<site>.web.app`: every header REL-032 names is
+   there, and the policy names the script at the channel's address. Do its step 2 too: the file
+   names the channel's address.
+5. At the channel's address, in each browser above, do steps 1 and 2 of REL-031, steps 1 to 3 of
+   SEC-073 and steps 2 and 3 of the entry for REL-036, each with the channel's address in place of
+   the site's. The app starts, keeps its data at that address, and sends no one to the live site.
+
+**Record:** the channel's address, the commit of the archive deployed to it, the headers as received
+at step 4, and the result of each check at step 5 in each browser.

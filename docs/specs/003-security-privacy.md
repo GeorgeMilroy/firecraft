@@ -383,7 +383,11 @@ Stated so that nobody assumes more protection than exists.
   others are freed or kept without being erased (SEC-005): the working copies of the JSON parser
   where a command's parameters arrive as JSON, as the CLI gives them, the toolkit's text field
   while a key or token is pasted, the operating system's file cache, and on the web the browser's
-  `File`, `Blob` and read buffers.
+  `File`, `Blob` and read buffers. The toolkit's copies are the text its field takes each frame,
+  the text of a paste event, the snapshots of its undo history and the buffers a growing text
+  left behind; they stay in the process's memory, on the web in the module's memory, until that
+  memory is used again, and FireCraft can only remove the field's own text and undo history when
+  the secret is taken (LOC-014).
 - **The sign-in address is an argument of the system's opener.** On macOS and Linux the address
   of Google's sign-in page, with its `state` and code challenge, is the one argument of the
   program that opens it (SEC-011), and on every system it may be the argument of a browser that

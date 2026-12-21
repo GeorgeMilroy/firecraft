@@ -34,7 +34,7 @@ data:
   a change to remote data, the passphrase would hold that change up behind a prompt.
 
 This record extends the three records and edits none. Once it is accepted it holds where they
-differ:
+differ, and these are all the places:
 
 - It fixes what ADR-0005's fourth decision leaves open in "a wrapping key is derived from the
   passphrase with Argon2id" and "exist at rest only wrapped under it". That decision's sentence
@@ -43,9 +43,20 @@ differ:
 - It adds two names to those of ADR-0013's eleventh decision for the object store `keys`
   (`passphrase` and `signer/<credential id>`), and replaces the value 1 that ADR-0013's fifth
   decision writes into a new store's `format` record by 2 in builds of the second stage.
+- It changes when a key is made on the web under a passphrase. ADR-0013's third decision makes
+  the key of a generation "when that generation is first written"; decision 5 below makes the key
+  of generation 1 of every family the build knows when a passphrase is set and at every unlock.
+  Without a passphrase the third decision stands.
+- It makes one exception to the clean-up of ADR-0013's eleventh decision, in which the next start
+  removes "a key without records": under a passphrase, the key of generation 1 of a family that
+  has no `current` record is kept (decision 5, LOC-067).
 - It widens ADR-0017's second decision, "A build of the second stage writes 2 into
   `_meta/g<m>/format` in the first batch of its migration", to every store such a build creates or
   opens, and adds to ADR-0017's fourth decision a condition under which setting is refused.
+- It adds a second case to ADR-0017's third decision, which calls setting, changing and removing
+  the passphrase "the one case in which keys and records are written together": on the web, a
+  deletion that must also remove the copy kept before a migration (LOC-073) is one transaction
+  over the records, the keys and the copy as well.
 
 The rows are [SEC-078](../specs/003-security-privacy.md),
 [SEC-129](../specs/003-security-privacy.md), [SEC-130](../specs/003-security-privacy.md),
@@ -56,7 +67,11 @@ The rows are [SEC-078](../specs/003-security-privacy.md),
 
 1. **The cost.** A passphrase is always set and changed with Argon2id version 0x13 (19), 65,536
    KiB of memory, 3 passes, 1 lane and 32 bytes of output. A stored cost below 65,536 KiB or below
-   3 passes is refused before anything is derived, as SEC-078 already says.
+   3 passes is refused before anything is derived, as SEC-078 already says. A stored cost above
+   262,144 KiB or above 12 passes is refused in the same way, with
+   `vault.passphrase.cost_too_high`: no build sets one, and a record changed by someone else
+   could otherwise keep a tab deriving for as long as its numbers say. A later build that sets a
+   cost above these bounds makes a store that this build refuses, as it refuses a newer format.
 2. **The `passphrase` record** is kept in the object store `keys` under the name `passphrase`, as
    the bytes of the UTF-8 JSON text
    `{"formatVersion": 1, "kdf": "argon2id", "version": 19, "memoryKiB": <n>, "passes": <n>, "lanes": <n>, "salt": "<salt>"}`,
@@ -72,7 +87,10 @@ The rows are [SEC-078](../specs/003-security-privacy.md),
 3. **A wrapped key** is kept in `keys` under the name ADR-0013 gives it (`family/<family
    id>/g<generation>`, `index`, `meta/g<m>`), as 12 bytes of IV from the `Random` port followed by
    the output of WebCrypto's `wrapKey` with the format `raw` and AES-GCM with a 128-bit tag under
-   the derived key: 60 bytes for a 256-bit key. The additional data is two parts framed as LOC-011
+   the derived key: 60 bytes, since every key it wraps is 256 bits long, the HMAC-SHA-256 index
+   key included, which is generated with the length 256 given and not with WebCrypto's default
+   for HMAC, the block size of the hash (512 bits, KC-600). The additional data is two parts
+   framed as LOC-011
    frames a part, each preceded by its length in bytes as a 32-bit unsigned big-endian integer: the
    ASCII label `firecraft/v1/wrapped-key` (24 bytes) and the key's name in `keys` (UTF-8). A wrapped
    key moved to another name fails to unwrap. The label's first length, 24, can never be the first
@@ -146,11 +164,16 @@ The rows are [SEC-078](../specs/003-security-privacy.md),
 - **A version byte before each wrapped key**, as the browser prototype of LOC-059 wrote. Rejected:
   the `passphrase` record already carries `formatVersion`, and every key in `keys` is wrapped by
   the same rule.
-- **The name alone as additional data.** Rejected: the label costs 28 bytes per key and keeps a
-  wrapped key from ever being read as a record under a key used for both.
+- **The name alone as additional data.** Rejected: the label adds 28 bytes of additional data,
+  which is not stored, so it costs no space, and it keeps a wrapped key from ever being read as a
+  record under a key used for both.
 - **A higher cost, or a cost measured on the device at set.** Rejected: a page derives on one
   thread, and the cost the prototype measured in each browser (KC-410) is the one known to work
-  there. A later build may raise it, since every derivation reads the cost from the record.
+  there. A later build may raise it within the bounds of decision 1, since every derivation reads
+  the cost from the record.
+- **No upper bound on the stored cost.** Rejected: the record is not sealed, so anything that can
+  write to the store could set a cost that no page finishes, and the user could not tell that
+  from a slow device.
 - **Ask for the passphrase whenever a family first needs a key.** Rejected: it would hold a change
   to remote data behind a prompt between its activity entry and its request.
 - **Seal again what can be read and leave the rest under the old keys.** Rejected: the store would

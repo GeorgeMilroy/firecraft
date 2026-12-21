@@ -1581,10 +1581,10 @@ mod tests {
             assert!(policy.parse(&url).is_ok(), "{host} is named and refused");
         }
         // A host is always written as code, or this test would not see it: outside code, no
-        // word is two or more lower-case labels joined by dots, but for a file's name.
+        // word is two or more labels joined by dots, in either case, but for a file's name.
         for prose in statement.split('`').step_by(2) {
             for word in prose.split(|c: char| c.is_whitespace() || "()[]/,;:".contains(c)) {
-                let word = word.trim_end_matches('.');
+                let word = word.trim_end_matches('.').to_lowercase();
                 let labels: Vec<&str> = word.split('.').collect();
                 let dotted = labels.len() > 1
                     && labels.iter().all(|label| {

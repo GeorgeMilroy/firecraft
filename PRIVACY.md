@@ -89,7 +89,9 @@ close or reload the tab.
 **Settings → Data → Erase all data** removes the store, its key, the copy of the store kept
 before an upgrade, and the logs with any crash notes. It does not revoke a Google sign-in at
 Google; the confirmation names the page of your Google Account where you do that. On Linux,
-where there is no store to erase yet, remove the logs by deleting their folder.
+where nothing is kept to erase yet, remove the logs by deleting their folder. The app also makes
+a store folder there that holds nothing of yours, `~/.local/share/firecraft/store` (or under
+`$XDG_DATA_HOME` when that is set), which you may delete as well.
 
 ## The hosted web app
 

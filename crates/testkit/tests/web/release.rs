@@ -209,7 +209,7 @@ fn the_built_site_carries_no_code_or_address_outside_the_release() {
     // addresses the build holds as text (licence notices, links the user opens, namespace
     // names). Not proven: what a host adds when it serves the files (its headers are tested by
     // REL-032), and code built from parts at run time, which the page's policy refuses anyway.
-    covers!(W: "REL-036");
+    covers!(W: "REL-036", "SEC-071");
     let environment = environment().unwrap_or_else(|problem| panic!("{problem}"));
     let mut found = Vec::new();
     let mut read = 0_usize;

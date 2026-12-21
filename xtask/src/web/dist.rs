@@ -829,13 +829,21 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
                      give {script_integrity}"
                 ));
             }
-            if let Some((_, loader)) = found
-                && link.start > loader.start
-            {
-                problems.push(format!(
-                    "the preload link for {script_name} comes after the loader, which may then \
-                     import the script without its integrity value"
-                ));
+            if let Some((map, loader)) = found {
+                if link.start > loader.start {
+                    problems.push(format!(
+                        "the preload link for {script_name} comes after the loader, which may \
+                         then import the script without its integrity value"
+                    ));
+                } else if link.start < map.start {
+                    // Only the preload between the import map and the loader, compared byte for
+                    // byte above, is the page as the build writes it.
+                    problems.push(format!(
+                        "{PAGE} has a modulepreload link for {script_name} before the import \
+                         map: the page preloads the script once, between the import map and \
+                         the loader"
+                    ));
+                }
             }
         } else {
             problems.push(format!(
@@ -936,6 +944,23 @@ pub fn verify(files: &Files, hosts: &Hosts) -> Vec<String> {
                 }
                 Some(_) => {}
             }
+        }
+    }
+    // SEC-071: an end tag can make an element too. In the body a browser reads `</br>` as a
+    // `<br>`, and `</p>` with no open `p` as an empty `<p>` (WHATWG HTML, the "in body" insertion
+    // mode); every other end tag closes an element or is ignored. An end tag passes only when its
+    // element is on the list, which holds each of these to the list as its start tag is held.
+    for token in &document.tokens {
+        if let html::Token::End { name, span } = token
+            && !ALLOWED_ELEMENTS
+                .iter()
+                .any(|(allowed, _)| *allowed == name.as_str())
+        {
+            problems.push(format!(
+                "</{name}> at byte {} is not admitted: the page has no <{name}> element, and a \
+                 browser makes an element of some end tags (`</br>` is a <br>)",
+                span.start
+            ));
         }
     }
     problems
@@ -1271,6 +1296,12 @@ mod tests {
                 .replace("</head>", &format!("{link}</head>"))
         });
         assert_found(&problems, "comes after the loader");
+        // A second preload of the script, with the right integrity value, before the import map.
+        let problems = verify_changed(|page| {
+            let link = element(&page, "<link rel=\"modulepreload\"");
+            page.replacen("<title>", &format!("{link}\n<title>"), 1)
+        });
+        assert_found(&problems, "before the import map");
         let problems =
             verify_changed(|page| page.replace(" integrity=\"sha384-", " data-x=\"sha384-"));
         assert_found(&problems, "the integrity value for");
@@ -1490,10 +1521,112 @@ mod tests {
                 "<body><button>x</button>",
                 "<button> is not admitted",
             ),
+            // An end tag of an element the page has no start tag for: a browser makes a <br>
+            // of `</br>`, in the body or after it.
+            ("<body>", "<body></br>", "</br> at byte"),
+            ("<body>", "<body></BR>", "</br> at byte"),
+            ("</html>\n", "</html>\n</br>", "</br> at byte"),
+            ("<body>", "<body><p>x</p></div>", "</div> at byte"),
         ] {
             let problems = verify_changed(|page| page.replacen(from, to, 1));
             assert_found(&problems, found);
         }
+        // `</p>` with no open `p` makes an empty <p>, an element on the list, as `<p></p>` is.
+        let problems = verify_changed(|page| page.replacen("<body>", "<body></p>", 1));
+        assert_eq!(problems, Vec::<String>::new());
+    }
+
+    #[test]
+    fn ways_past_the_page_check_that_no_test_fed_are_found() {
+        // Each way past the page check (SEC-071) that the code refused and no test fed.
+        covers!("SEC-071", "SEC-070");
+        for (from, to, found) in [
+            // A script address in the one URL attribute.
+            (
+                "<body>",
+                "<body><a href=\"javascript:alert(1)\">x</a>",
+                "<a href=\"javascript:alert(1)\"> is not a file of this build",
+            ),
+            // Links that fetch or connect, other than the icon and the script's preload.
+            (
+                "</head>",
+                "<link rel=\"dns-prefetch\" href=\"//evil.example\"></head>",
+                "has <link rel=\"dns-prefetch\" href=\"//evil.example\">",
+            ),
+            (
+                "</head>",
+                "<link rel=\"preconnect\" href=\"https://evil.example\"></head>",
+                "has <link rel=\"preconnect\" href=\"https://evil.example\">",
+            ),
+            (
+                "</head>",
+                "<link rel=\"manifest\" href=\"/index.html\"></head>",
+                "has <link rel=\"manifest\" href=\"/index.html\">",
+            ),
+            (
+                "</head>",
+                "<link rel=\"stylesheet\" href=\"/index.html\"></head>",
+                "has <link rel=\"stylesheet\" href=\"/index.html\">",
+            ),
+            // `http-equiv` values other than the policy.
+            (
+                "<title>",
+                "<meta http-equiv=\"default-style\" content=\"x\">\n<title>",
+                "<meta http-equiv=\"default-style\">: no other http-equiv",
+            ),
+            (
+                "<title>",
+                "<meta http-equiv=\"set-cookie\" content=\"a=b\">\n<title>",
+                "<meta http-equiv=\"set-cookie\">: no other http-equiv",
+            ),
+            (
+                "<title>",
+                "<meta http-equiv=\"x-dns-prefetch-control\" content=\"on\">\n<title>",
+                "<meta http-equiv=\"x-dns-prefetch-control\">: no other http-equiv",
+            ),
+            // After `</html>` a browser reads a start tag in the body: it is held to the list.
+            (
+                "</html>\n",
+                "</html>\n<img src=\"/index.html\">",
+                "the page has no <img> element",
+            ),
+            // A byte-order mark: bytes above ASCII.
+            ("<!DOCTYPE html>", "\u{feff}<!DOCTYPE html>", "above ASCII"),
+            // A second <html> or <body>, whose attributes a browser adds to the first.
+            (
+                "<body>",
+                "<body><html lang=\"fr\">",
+                "no second html, head or body element",
+            ),
+            (
+                "<body>",
+                "<body><body>",
+                "no second html, head or body element",
+            ),
+            // One attribute twice, in different case; a browser keeps the first.
+            (
+                "<p id=\"fc-unavailable\"",
+                "<p id=\"fc-unavailable\" ID=\"x\"",
+                "cannot be read safely",
+            ),
+            // A downlevel-revealed conditional comment, and a comment a browser ends at `<!--->`.
+            (
+                "<body>",
+                "<body><![if !IE]><p>x</p><![endif]>",
+                "cannot be read safely",
+            ),
+            (
+                "<body>",
+                "<body><!---><p onclick=\"go()\">x</p>-->",
+                "cannot be read safely",
+            ),
+        ] {
+            let problems = verify_changed(|page| page.replacen(from, to, 1));
+            assert_found(&problems, found);
+        }
+        // A start tag after `</html>` that is on the list passes, as it would in the body.
+        let problems = verify_changed(|page| page.replacen("</html>\n", "</html>\n<p>x</p>", 1));
+        assert_eq!(problems, Vec::<String>::new());
     }
 
     #[test]

@@ -23,6 +23,7 @@ built this way*.
 | [0015](0015-tools-for-fuzzing-the-bill-of-materials-and-coverage.md) | Tools for fuzzing, the bill of materials and coverage | Proposed |
 | [0016](0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md) | Direct pushes with recorded reviews while there is one maintainer | Proposed |
 | [0017](0017-store-format-2-sequence-numbers-and-the-web-passphrase-in-one-transaction.md) | Store format 2: sequence numbers that are never reused, and the web passphrase in one transaction | Proposed |
+| [0018](0018-the-stored-form-of-the-web-vault-and-store-format-2-for-every-store.md) | The stored form of the web vault, and store format 2 for every store | Proposed |
 
 ## Rules
 

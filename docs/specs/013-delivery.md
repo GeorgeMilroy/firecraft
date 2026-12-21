@@ -68,6 +68,7 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | Saved credentials on the web, under a passphrase | SEC-078, SEC-079, SEC-129 and SEC-130 verified |
 | The session cost meter and the usage history | PRD-016, PRD-050 to PRD-053 and PRD-055 verified |
 | Performance of large tables | ARC-061, ARC-063 measured and met, or the budgets revised by decision |
+| Everything else the stage's rows require | Every other requirement due in M2 verified, the project site's (REL-038) excepted |
 
 The project site (REL-038) waits for the owner's answer to OA-9 and is not an exit criterion of M2.
 
@@ -234,7 +235,7 @@ helper files on every site, and the host sees every visitor's address (KC-097 to
 | REL-035 | Deploys MUST run as an identity that can deploy this site and nothing else, without a long-lived key in the repository's secrets where the host allows it (KC-102). If the roles the host offers reach every site of a project, which KC-102 leaves to be settled, the app's site MUST be the only site of its project. Web tests before a release MUST run on a preview channel, whose origin is separate from the live site's (KC-101). A preview channel's files are made for the channel's own origin (`cargo xtask package hosting --origin`), never with the live site's `canonical-origin.txt`, which would send testers to the live site. | M1 | R |
 | REL-036 | The app's site MUST NOT serve analytics, tracking or any other code that is not part of the release, apart from the files the host serves under its reserved paths on every site (KC-099), which the page's policy never admits (SEC-070); and the page MUST NOT load any of them (SEC-071, PRD-005). | M1 | W, R |
 | REL-037 | Use of the hosted app MAY be measured only from the host's own request logs, which need no code in the page (KC-100). When the owner turns them on, the privacy statement (SEC-093) MUST say what is logged, including IP addresses, for how long, and who can read it. | M1 | R |
-| REL-038 | A project site that presents FireCraft, links to the downloads and to the web app, and carries the privacy statement SHOULD be published as a second Hosting site with an origin of its own, so that nothing on it can reach what the app stores. It MAY use Google Analytics, loaded only after the visitor agrees (KC-105, OD-11). | M2 | W, R |
+| REL-038 | A project site that presents FireCraft, links to the downloads and to the web app, and carries the privacy statement SHOULD be published as a Hosting site in a Firebase project other than the app's (REL-035), with an origin of its own, so that nothing on it can reach what the app stores. It MAY use Google Analytics, loaded only after the visitor agrees (KC-105, OD-11); the `W` check is that the site sends no request to an analytics host before the visitor agrees. | M2 | W, R |
 
 The project site is ordinary static HTML. The Rust-only rule of
 [ADR-0001](../decisions/0001-pure-rust-egui.md) concerns the app, not this site.

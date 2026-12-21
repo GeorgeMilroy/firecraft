@@ -66,7 +66,7 @@ proptest! {
         a in (family_id(), hostile_text(12), any::<u32>()),
         b in (family_id(), hostile_text(12), any::<u32>()),
     ) {
-        covers!(P: "LOC-060", "LOC-011");
+        covers!(P: "LOC-060", "LOC-011", "QA-061");
         let same_data = associated_data(&a.0, &a.1, a.2) == associated_data(&b.0, &b.1, b.2);
         prop_assert_eq!(same_data, a == b);
     }
@@ -91,7 +91,7 @@ proptest! {
         a in 1_u64..,
         b in 1_u64..,
     ) {
-        covers!(P: "LOC-063");
+        covers!(P: "LOC-063", "QA-061");
         let key = hashed_key(&family, generation, &hash);
         let parsed = parse_key(key.as_bytes());
         let is_family = matches!(
@@ -132,7 +132,7 @@ proptest! {
         flip in any::<prop::sample::Index>(),
         plaintext in prop::collection::vec(any::<u8>(), 0..40),
     ) {
-        covers!(P: "LOC-060", "LOC-011");
+        covers!(P: "LOC-060", "LOC-011", "QA-061");
         let keys = firecraft_ports::fakes::FakeKeyProtector::with_device_key(3).deriving();
         let nonce = [9_u8; 12];
         let sealed = run(keys.seal(from.key(), nonce, &plaintext, &from.data())).unwrap();

@@ -276,7 +276,7 @@ proptest! {
     fn any_text_gives_an_address_or_a_located_refusal_that_shows_none_of_it(
         text in hostile_text(40),
     ) {
-        covers!(P: "ARC-004", "CON-121");
+        covers!(P: "ARC-004", "CON-121", "QA-061");
         for platform in [Desktop, Web] {
             match EmulatorAddress::parse(&text, platform) {
                 Ok(address) => {
@@ -303,7 +303,7 @@ proptest! {
         port in 1_u16..,
         slash in any::<bool>(),
     ) {
-        covers!(P: "ARC-004", "CON-121");
+        covers!(P: "ARC-004", "CON-121", "QA-061");
         let text = written(scheme, &host, port, slash);
         let address = EmulatorAddress::parse(&text, Desktop).unwrap();
         prop_assert_eq!(address.port(), port);

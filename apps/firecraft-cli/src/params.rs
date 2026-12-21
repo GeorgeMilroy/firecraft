@@ -164,7 +164,7 @@ mod tests {
     /// standard input; the refusal quotes nothing of it (ARC-095, SEC-005).
     #[test]
     fn a_secret_parameter_is_refused_on_the_command_line() {
-        covers!("ARC-095", "SEC-005");
+        covers!("ARC-095", "SEC-005", "PRD-020");
         let registry = commands::registry(About {
             build: BuildInfo::this_build(),
             platform: PlatformKind::Desktop,

@@ -642,7 +642,7 @@ proptest! {
         renewal in prop_oneof![Just(Renewal::TokenEndpoint), Just(Renewal::Gcloud), Just(Renewal::Never)],
         steps in prop::collection::vec(step(), 0..60),
     ) {
-        covers!(P: "CON-050", "CON-051", "CON-052");
+        covers!(P: "CON-050", "CON-051", "CON-052", "QA-061");
         simulate(renewal, &steps)?;
     }
 }

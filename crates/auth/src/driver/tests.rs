@@ -815,7 +815,10 @@ fn a_redirect_to_another_origin_carries_no_credential_and_one_outside_the_rules_
     // Directly too, without the driver.
     http.respond(redirect(303, "https://firebase.googleapis.com/x"));
     http.respond(ScriptedResponse::new(204));
-    let request = probe().with_header("authorization", "Bearer x").unwrap();
+    let request = probe()
+        .with_header("authorization", "Bearer x")
+        .unwrap()
+        .with_scope(Arc::new(own_scope()));
     let response = drive(
         &rig.spawner,
         send_following(&http, &EgressPolicy::fixed(), request),

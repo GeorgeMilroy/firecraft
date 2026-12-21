@@ -663,12 +663,15 @@ impl FileConnection {
         if !(1..=MAX_REQUEST_CONCURRENCY).contains(&self.request_concurrency) {
             return Err(refused(text!("requestConcurrency")));
         }
-        let project_number = match &self.project_number {
-            Some(number) => {
-                Some(ProjectNumber::parse(number).ok_or_else(|| refused(text!("projectNumber")))?)
-            }
-            None => None,
-        };
+        // The file's number is checked for its form and never taken: a number admits requests
+        // that name the project by it (SEC-027), so a connection holds only the one its own
+        // `projects.get` returned (CON-040). An import keeps the saved connection's number while
+        // the project is the same.
+        if let Some(number) = &self.project_number
+            && ProjectNumber::parse(number).is_none()
+        {
+            return Err(refused(text!("projectNumber")));
+        }
         let added_resources =
             resources(&self.added_resources).ok_or_else(|| refused(text!("addedResources")))?;
         let read_only_resources = resources(&self.read_only_resources)
@@ -711,7 +714,7 @@ impl FileConnection {
         record.notes.clone_from(&self.notes);
         record.default_database.clone_from(&self.default_database);
         record.request_concurrency = self.request_concurrency;
-        record.project_number = project_number;
+        record.project_number = None;
         record.added_resources = added_resources;
         record.resource_set = resource_set;
         record.read_only_resources = read_only_resources;
@@ -1071,6 +1074,8 @@ pub fn differences(saved: &ConnectionRecord, incoming: &ConnectionRecord) -> Vec
     };
     Member::ALL
         .iter()
+        // A file's project number is never taken, so it is never a difference (CON-040).
+        .filter(|which| **which != Member::ProjectNumber)
         .filter_map(|which| {
             let before = member(&saved_form, which.in_file());
             let after = member(&file_form, which.in_file());

@@ -24,8 +24,8 @@ use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::fakes::{FakeClock, FakeLogSink};
 use firecraft_ports::http::limits;
 use firecraft_ports::{
-    DestinationClass, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger, Method, Url,
-    map_error_answer,
+    DestinationClass, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger, Method,
+    ResourceScope, Url, map_error_answer,
 };
 use firecraft_testkit::standins::apis::{GoogleApis, Probe, ProbeAnswer};
 use firecraft_testkit::standins::gcloud::{self, FakeGcloud};
@@ -109,6 +109,7 @@ fn probe_request(probe: Probe) -> HttpRequest {
     .unwrap()
     .with_header("authorization", "Bearer standin-access-0")
     .unwrap()
+    .with_scope(Arc::new(ResourceScope::project("demo-project")))
 }
 
 async fn json_of(response: HttpResponse, limit: usize) -> Value {

@@ -76,7 +76,9 @@ fn each_probe_sends_its_request_and_reads_nothing_of_a_success() {
 fn the_realtime_database_probe_reads_the_project_number_first() {
     covers!("CON-002");
     let http = FakeHttpClient::default();
-    http.respond(ok(r#"{"projectNumber":"123456789012"}"#));
+    http.respond(ok(
+        r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
+    ));
     http.respond(ok(r#"{"instances":[]}"#));
     let result = block_on(probe(
         &http,
@@ -116,7 +118,9 @@ fn with_a_pasted_or_gcloud_token_the_realtime_database_data_is_not_known() {
         (CredentialKind::GoogleSignIn, ServiceResult::Reachable),
     ] {
         let http = FakeHttpClient::default();
-        http.respond(ok(r#"{"projectNumber":"123456789012"}"#));
+        http.respond(ok(
+            r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
+        ));
         http.respond(ok("{}"));
         let result = block_on(probe(
             &http,
@@ -136,7 +140,9 @@ fn with_a_pasted_or_gcloud_token_the_realtime_database_data_is_not_known() {
     }
     // A refused listing stays a refusal: never "unknown".
     let http = FakeHttpClient::default();
-    http.respond(ok(r#"{"projectNumber":"123456789012"}"#));
+    http.respond(ok(
+        r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
+    ));
     http.respond(refused(
         403,
         "IAM_PERMISSION_DENIED",
@@ -212,7 +218,9 @@ impl HttpClient for ByHost {
                 "SERVICE_DISABLED",
                 r#"{"service":"identitytoolkit.googleapis.com"}"#,
             ),
-            "firebase.googleapis.com" => ok(r#"{"projectNumber":"123456789012"}"#),
+            "firebase.googleapis.com" => {
+                ok(r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#)
+            }
             _ => ok("[]"),
         };
         self.inner.respond(answer);

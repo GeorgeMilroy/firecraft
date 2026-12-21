@@ -3,7 +3,7 @@
 use firecraft_model::FactValue;
 use firecraft_store::records::{
     ConnectionRecord, EmulatorHost, EmulatorService as StoredService, Environment, Method,
-    RecordId, UserProject,
+    ProjectNumber, RecordId, UserProject,
 };
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
@@ -54,6 +54,49 @@ fn saved(method: Method) -> ConnectionRecord {
         }];
     }
     record
+}
+
+/// A file's project number is checked for its form and never taken: the connection read from the
+/// file holds none, so the scope of its credential admits no request that names a project by the
+/// file's number, and the number is never a difference to confirm (CON-040, SEC-027, LOC-071).
+#[test]
+fn the_project_number_of_a_file_is_never_taken() {
+    covers!("SEC-027", "LOC-071");
+    let saved = saved(Method::ServiceAccountKey);
+    let mut form = serde_json::to_value(FileConnection::of(&saved)).unwrap();
+    form["projectNumber"] = json!("999999999999");
+    let file: FileConnection = serde_json::from_value(form).unwrap();
+    let incoming = file.record(1).unwrap();
+    assert!(keeps_credential(&saved, &incoming), "the credential stays");
+    assert_eq!(incoming.project_number, None);
+
+    let mut numbered = saved.clone();
+    numbered.project_number = ProjectNumber::parse("123456789012");
+    for held in [&saved, &numbered] {
+        assert!(
+            differences(held, &incoming)
+                .iter()
+                .all(|difference| difference.member != Member::ProjectNumber)
+        );
+    }
+
+    let scope = crate::connections::resources::scope_of(&incoming);
+    let by_number = firecraft_ports::Url::parse(
+        "https://firestore.googleapis.com/v1/projects/999999999999/databases",
+    )
+    .unwrap();
+    assert!(scope.check(&by_number).is_err());
+    let by_id = firecraft_ports::Url::parse(
+        "https://firestore.googleapis.com/v1/projects/demo-project/databases",
+    )
+    .unwrap();
+    assert!(scope.check(&by_id).is_ok());
+
+    // A number that is not one is still refused where it stands.
+    form = serde_json::to_value(FileConnection::of(&saved)).unwrap();
+    form["projectNumber"] = json!("12x");
+    let file: FileConnection = serde_json::from_value(form).unwrap();
+    assert_eq!(file.record(1).unwrap_err().code(), FILE_INVALID_SECTION);
 }
 
 const METHODS: [Method; 5] = [
@@ -641,7 +684,8 @@ mod properties {
             covers!(P: "LOC-071", "LOC-070", "SEC-065");
             let value = serde_json::to_value(FileConnection::of(&record)).unwrap();
             let back = read_section(&json!([value]), 2).unwrap()[0].record(1).unwrap();
-            prop_assert_eq!(&back.project_number, &record.project_number);
+            // A file's number is checked and never taken (CON-040, SEC-027).
+            prop_assert_eq!(&back.project_number, &None);
             prop_assert_eq!(&back.added_resources, &record.added_resources);
             prop_assert_eq!(&back.read_only_resources, &record.read_only_resources);
             prop_assert_eq!(back.skip_single_confirmation, record.skip_single_confirmation);

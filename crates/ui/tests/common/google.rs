@@ -317,7 +317,7 @@ impl Google {
             });
         }
         if host == "firebase.googleapis.com" {
-            return Some(response(200, r#"{"projectNumber":"123456789012"}"#));
+            return Some(response(200, &project_answer(&path)));
         }
         Some(response(200, "{}"))
     }
@@ -662,4 +662,10 @@ fn engine(
         }),
         Some(notify),
     )
+}
+
+/// The answer of `projects.get` at `path`: it names the project asked for, as Google's does.
+fn project_answer(path: &str) -> String {
+    let project = path.rsplit('/').next().unwrap_or_default();
+    format!(r#"{{"projectId":"{project}","projectNumber":"123456789012"}}"#)
 }

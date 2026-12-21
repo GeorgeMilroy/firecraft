@@ -154,8 +154,8 @@ pub async fn list_projects<C: Fn() -> bool + MaybeSync + ?Sized>(
 ///
 /// # Errors
 ///
-/// As [`list_projects_page`]; a number that is not decimal digits is an answer that is not what
-/// the API documents.
+/// As [`list_projects_page`]; an answer that names another project than the one asked for, or
+/// whose number is not decimal digits, is an answer that is not what the API documents.
 pub async fn project_number(
     http: &dyn HttpClient,
     project: &ProjectId,
@@ -163,6 +163,11 @@ pub async fn project_number(
     let path = project_path(Request::ProjectGet, project);
     let built = get(Request::ProjectGet, &path, &[]).map_err(ClientError::Failed)?;
     let answer = fetch(http, Request::ProjectGet, built).await?;
+    // The number is kept and later admits requests that name the project by it (SEC-027), so it
+    // is taken only from an answer that names the project asked for.
+    if answer.get("projectId").and_then(Value::as_str) != Some(project.as_str()) {
+        return Err(unexpected_answer(Request::ProjectGet, None));
+    }
     answer
         .get("projectNumber")
         .and_then(Value::as_str)

@@ -90,7 +90,10 @@ fn routed(standin: &GoogleApis) -> (WithMadeUpToken, EgressRecord) {
         WithMadeUpToken {
             adapter,
             built_with: Mutex::default(),
-            scope: None,
+            // As the engine's connection test does: the number is learned from `projects.get`.
+            scope: Some(Arc::new(
+                ResourceScope::project("demo-project").learning_number(),
+            )),
         },
         record,
     )

@@ -597,6 +597,75 @@ fn the_project_number_is_read_once_with_the_read_only_scope_and_kept() {
     assert_eq!(rig.google.received().len(), before);
 }
 
+/// A settings file gives a connection no project number: a replace keeps the number this device
+/// read while the project is the same and shows no difference for it, and a copy made from the
+/// file has none until its own `projects.get` (CON-040, SEC-027, LOC-071).
+#[test]
+fn a_settings_file_gives_a_connection_no_project_number() {
+    covers!("SEC-027", "LOC-071");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let record_id = RecordId::parse(&id).unwrap();
+    run_number(&rig, &record_id).unwrap();
+    assert_eq!(rig.view(&id)["project_number"], "123456789012");
+
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    let mut file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    let index = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|connection| connection["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(file["connections"][index]["projectNumber"], "123456789012");
+    file["connections"][index]["projectNumber"] = json!("999999999999");
+    let contents = file.to_string();
+    let import = |apply: bool, connections: Value| {
+        rig.run(
+            "settings.import",
+            &json!({
+                "contents": contents,
+                "sections": ["connections"],
+                "apply": apply,
+                "connections": connections,
+            }),
+        )
+        .unwrap()
+    };
+
+    let replace = json!([{ "id": id, "choice": "replace" }]);
+    let preview = import(false, replace.clone());
+    let shown = preview["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| connection["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(
+        shown["differences"],
+        json!([]),
+        "the number is no difference"
+    );
+    assert_eq!(import(true, replace)["replaced"], 1);
+    assert_eq!(rig.view(&id)["project_number"], "123456789012");
+    assert_eq!(
+        rig.exported_connection(&id)["projectNumber"],
+        "123456789012"
+    );
+
+    let copied = import(
+        true,
+        json!([{ "id": id, "choice": "copy", "name": "Demo key (copy)" }]),
+    );
+    assert_eq!(copied["copied"], 1);
+    let copy = rig
+        .list()
+        .into_iter()
+        .find(|connection| connection["id"] != id.as_str())
+        .unwrap();
+    assert_eq!(copy["project_number"], Value::Null);
+}
+
 fn run_number(
     rig: &Rig,
     id: &RecordId,

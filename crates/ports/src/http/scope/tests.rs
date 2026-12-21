@@ -241,13 +241,138 @@ fn an_accounts_scope_reaches_no_project() {
 
 /// A request without a scope is judged as in M1; a scoped one is refused before it counts as
 /// sent, and a redirect hop keeps the scope and is judged again while it carries the credential.
+/// A copy or a rewrite names a second bucket after the source object: both are judged, so a
+/// credentialed write never lands in a bucket outside the set.
+#[test]
+fn every_bucket_a_storage_path_names_is_in_the_resource_set() {
+    covers!("SEC-027");
+    let scope = scope().with_bucket("demo-archive");
+    for url in [
+        "https://storage.googleapis.com/storage/v1/b/demo-project.firebasestorage.app/o/a/copyTo/b/demo-archive/o/a",
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/a/rewriteTo/b/demo-project.firebasestorage.app/o/b",
+        // An object may be named as a verb or as `b` is: its name is one segment.
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/copyTo",
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/b",
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/a%2Fb%2Fother-bucket/acl/allUsers",
+    ] {
+        judged(&scope, url).expect(url);
+    }
+    for url in [
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/a/copyTo/b/other-bucket/o/a",
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/a/rewriteTo/b/other-bucket/o/a",
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/a/rewriteTo/%62/other-bucket/o/a",
+        "https://storage.googleapis.com/upload/storage/v1/b/demo-archive/o/a/copyTo/b/other-bucket/o/a",
+        // A destination that is announced and not named.
+        "https://storage.googleapis.com/storage/v1/b/demo-archive/o/a/copyTo/b",
+    ] {
+        assert_refused(&scope, url, BUCKET_OUTSIDE_SCOPE);
+    }
+}
+
+/// A request to an instance host can name another database by `ns`: only the host's own
+/// instance is admitted there, however the parameter's name is spelled.
+#[test]
+fn an_instance_request_names_no_other_database_by_its_query() {
+    covers!("SEC-027");
+    let scope = scope();
+    for url in [
+        "https://demo-db.europe-west1.firebasedatabase.app/a.json?shallow=true",
+        "https://demo-db.europe-west1.firebasedatabase.app/a.json?ns=demo-db",
+    ] {
+        judged(&scope, url).expect(url);
+    }
+    for url in [
+        "https://demo-db.europe-west1.firebasedatabase.app/.json?ns=other-db",
+        "https://demo-db.europe-west1.firebasedatabase.app/.json?NS=other-db",
+        "https://demo-db.europe-west1.firebasedatabase.app/.json?%6Es=other-db",
+        "https://demo-db.europe-west1.firebasedatabase.app/.json?ns=demo-db&ns=other-db",
+        "https://demo-db.europe-west1.firebasedatabase.app/.json?ns=",
+    ] {
+        assert_refused(&scope, url, INSTANCE_OUTSIDE_SCOPE);
+    }
+}
+
+/// The management API names an instance in its path: it is one of the connection's, as a bucket
+/// named on the Firebase Storage host is.
+#[test]
+fn a_management_request_names_only_an_instance_of_the_resource_set() {
+    covers!("SEC-027");
+    let scope = scope();
+    for url in [
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/-/instances",
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/europe-west1/instances/demo-db",
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/europe-west1/instances/demo-db:disable",
+    ] {
+        judged(&scope, url).expect(url);
+    }
+    for url in [
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/-/instances/other-db",
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/-/instances/other-db:disable",
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/-/INSTANCES/other-db",
+        "https://firebasedatabase.googleapis.com/v1beta/projects/demo-project/locations/-/instances/demo-db.europe-west1",
+    ] {
+        assert_refused(&scope, url, INSTANCE_OUTSIDE_SCOPE);
+    }
+    // The scope of the connection test lists by a number, and names no instance by it.
+    let learning = ResourceScope::project("demo-project").learning_number();
+    assert_refused(
+        &learning,
+        &format!(
+            "https://firebasedatabase.googleapis.com/v1beta/projects/{NUMBER}/locations/-/instances/other-db"
+        ),
+        PROJECT_OUTSIDE_SCOPE,
+    );
+}
+
+/// A credential that goes to a real project without a scope is judged as one sent before any
+/// project is chosen: it reaches no project, instance or bucket, whoever attached it.
+#[test]
+fn a_credential_without_a_scope_reaches_no_resource() {
+    covers!("SEC-027");
+    for (url, code) in [
+        (
+            "https://firestore.googleapis.com/v1/projects/demo-project/databases",
+            PROJECT_OUTSIDE_SCOPE,
+        ),
+        (
+            "https://firebase.googleapis.com/v1beta1/projects/demo-project",
+            PROJECT_OUTSIDE_SCOPE,
+        ),
+        (
+            "https://storage.googleapis.com/storage/v1/b/demo-project.firebasestorage.app/o",
+            BUCKET_OUTSIDE_SCOPE,
+        ),
+        (
+            "https://demo-db.europe-west1.firebasedatabase.app/.json",
+            INSTANCE_OUTSIDE_SCOPE,
+        ),
+    ] {
+        let error = admit(&EgressPolicy::fixed(), &get(url)).expect_err(url);
+        assert_eq!(error.code(), code, "{url}");
+    }
+    // What names no resource still leaves: the token's own description, a listing of projects.
+    for url in [
+        "https://oauth2.googleapis.com/tokeninfo",
+        "https://firebase.googleapis.com/v1beta1/projects",
+    ] {
+        admit(&EgressPolicy::fixed(), &get(url)).expect(url);
+    }
+    // Without a credential there is nothing to keep in: the request is judged as any other.
+    let bare = HttpRequest::new(
+        DestinationClass::RealProject,
+        Method::Get,
+        Url::parse("https://firestore.googleapis.com/v1/projects/demo-other/databases").unwrap(),
+    )
+    .unwrap();
+    admit(&EgressPolicy::fixed(), &bare).unwrap();
+}
+
 /// A hop to another origin carries no credential (SEC-023): it is then no request made with the
 /// connection's credential, and is judged as any other.
 #[test]
 fn the_scope_goes_with_every_copy_and_redirect_hop() {
     covers!("SEC-027", "SEC-023");
     let other = "https://firestore.googleapis.com/v1/projects/demo-other/databases";
-    admit(&EgressPolicy::fixed(), &get(other)).unwrap();
     let without_credential = HttpRequest::new(
         DestinationClass::RealProject,
         Method::Get,

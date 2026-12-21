@@ -268,7 +268,7 @@ impl Network {
             )),
             Answer::Reachable | Answer::RefuseTokens | Answer::DisableClient => {
                 if host == "firebase.googleapis.com" {
-                    Ok(response(200, r#"{"projectNumber":"123456789012"}"#))
+                    Ok(response(200, &project_answer(&path)))
                 } else {
                     Ok(response(200, "{}"))
                 }
@@ -603,4 +603,10 @@ pub fn drop_files(harness: &mut Shell, names: &[&str]) {
             .push(Arc::new(DroppedFile(std::path::PathBuf::from(name))));
     }
     harness.run_ok();
+}
+
+/// The answer of `projects.get` at `path`: it names the project asked for, as Google's does.
+fn project_answer(path: &str) -> String {
+    let project = path.rsplit('/').next().unwrap_or_default();
+    format!(r#"{{"projectId":"{project}","projectNumber":"123456789012"}}"#)
 }

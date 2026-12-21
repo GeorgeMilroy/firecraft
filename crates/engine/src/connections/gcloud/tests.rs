@@ -158,7 +158,10 @@ impl Google {
         }
         if path.contains("/projects/demo-project") || path.contains("/projects/123456789012") {
             if host == "firebase.googleapis.com" {
-                return response(200, r#"{"projectNumber":"123456789012"}"#);
+                return response(
+                    200,
+                    r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
+                );
             }
             return response(200, "{}");
         }

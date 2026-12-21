@@ -237,6 +237,31 @@ fn the_project_number_is_read_from_projects_get() {
     assert_eq!(bad.error().code().as_str(), "clients.answer_unexpected");
 }
 
+/// The number later admits requests that name the project by it, so it is taken only from an
+/// answer that names the project asked for (CON-040, SEC-027).
+#[test]
+fn a_number_is_not_taken_from_an_answer_that_names_another_project() {
+    covers!("SEC-027");
+    let project = ProjectId::parse("demo-project").unwrap();
+    for answer in [
+        r#"{"projectId":"demo-other","projectNumber":"123456789012"}"#,
+        r#"{"projectId":"DEMO-PROJECT","projectNumber":"123456789012"}"#,
+        r#"{"projectId":7,"projectNumber":"123456789012"}"#,
+        r#"{"projectNumber":"123456789012"}"#,
+    ] {
+        let http = FakeHttpClient::default();
+        http.respond(ok(answer));
+        let refused = block_on(project_number(&http, &project))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(
+            refused.error().code().as_str(),
+            "clients.answer_unexpected",
+            "{answer}"
+        );
+    }
+}
+
 #[test]
 fn a_redirect_is_not_followed() {
     covers!("SEC-023", "CON-024");

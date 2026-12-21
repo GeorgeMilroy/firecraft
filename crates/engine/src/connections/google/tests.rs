@@ -313,7 +313,10 @@ impl Google {
             ));
         }
         if host == "firebase.googleapis.com" {
-            return Some(response(200, r#"{"projectNumber":"123456789012"}"#));
+            return Some(response(
+                200,
+                r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
+            ));
         }
         Some(response(200, "{}"))
     }

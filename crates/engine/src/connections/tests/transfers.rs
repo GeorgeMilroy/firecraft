@@ -1043,7 +1043,8 @@ fn a_connection_with_its_skip_or_automatic_counts_on_is_confirmed_item_by_item()
         .iter()
         .find(|connection| connection["id"] == VERSION_2_ID)
         .unwrap();
-    assert_eq!(saved["projectNumber"], "123456789012");
+    // The file's number is checked and never taken: only `projects.get` gives one (CON-040).
+    assert_eq!(saved["projectNumber"], Value::Null);
     assert_eq!(
         saved["addedResources"],
         file["connections"][0]["addedResources"]

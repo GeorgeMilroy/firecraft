@@ -460,7 +460,8 @@ fn a_file_of_version_2_is_confirmed_item_by_item_and_one_of_version_1_still_read
         saved["resourceSet"],
         json!([{ "kind": "bucket", "name": "demo-bucket", "mark": "fromFile" }])
     );
-    assert_eq!(saved["projectNumber"], "123456789012");
+    // The file's number is checked and never taken: only `projects.get` gives one (CON-040).
+    assert_eq!(saved["projectNumber"], Value::Null);
     assert_eq!(saved["skipSingleConfirmation"], true);
     assert_eq!(saved["automaticCounts"], true);
 

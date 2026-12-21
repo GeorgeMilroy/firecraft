@@ -916,7 +916,9 @@ pub trait HttpClient: MaybeSend + MaybeSync {
 /// The check every `HttpClient` runs first: the request's URL against `policy`, then the class of
 /// the host against the class the request carries (ARC-093, SEC-054), then, for a request made
 /// with a connection's credential (one that carries its scope and a header of
-/// [`CREDENTIAL_HEADERS`]), the URL against the connection's [`ResourceScope`] (SEC-027).
+/// [`CREDENTIAL_HEADERS`]), the URL against the connection's [`ResourceScope`] (SEC-027); a
+/// request to a real project that carries such a header and no scope is judged by
+/// [`ResourceScope::account`].
 /// It reads only the request,
 /// so it runs before any name is looked up. A request it admits has left: its [`Departures`], if
 /// it has any, count one more send (ARC-052), so an adapter calls it once per send, when it
@@ -936,11 +938,17 @@ pub fn admit(policy: &EgressPolicy, request: &HttpRequest) -> Result<Destination
         return Err(EgressRefusal::ClassMismatch.into());
     }
     // A request made with the connection's credential is judged by its scope. A hop to another
-    // origin no longer carries the credential (SEC-023), and is judged as any other request.
-    if let Some(scope) = &request.scope
-        && request.headers.iter().any(Header::is_credential)
-    {
-        scope.check(request.url())?;
+    // origin no longer carries the credential (SEC-023), and is judged as any other request. A
+    // credential that goes to a real project without a scope reaches no project, instance or
+    // bucket: it is judged as a request made before a project is chosen.
+    if request.headers.iter().any(Header::is_credential) {
+        match &request.scope {
+            Some(scope) => scope.check(request.url())?,
+            None if request.class() == DestinationClass::RealProject => {
+                ResourceScope::account().check(request.url())?;
+            }
+            None => {}
+        }
     }
     if let Some(departures) = &request.departures {
         departures.mark_sent()?;

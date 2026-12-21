@@ -298,7 +298,10 @@ impl Google {
             return response(404, NOT_FOUND);
         }
         if host == "firebase.googleapis.com" {
-            return response(200, r#"{"projectNumber":"123456789012"}"#);
+            return response(
+                200,
+                r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
+            );
         }
         response(200, "{}")
     }

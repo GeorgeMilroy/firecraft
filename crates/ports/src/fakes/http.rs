@@ -237,7 +237,7 @@ mod tests {
                 .with_chunk("")
                 .with_chunk("1}"),
         );
-        let response = block_on(client.send(get("https://firestore.googleapis.com/v1/x")))
+        let response = block_on(client.send(get("https://firebase.googleapis.com/v1/x")))
             .unwrap()
             .unwrap();
         assert_eq!(response.status, 200);

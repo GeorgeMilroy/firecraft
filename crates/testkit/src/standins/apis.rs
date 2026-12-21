@@ -230,6 +230,23 @@ pub mod recorded {
         }
     }
 
+    /// The answer of `projects.get` for the project `id`, which it names, with the number the
+    /// project has in the listing.
+    #[must_use]
+    pub fn project(id: &str) -> Answer {
+        let number = match id {
+            "demo-second" => "123456789013",
+            "demo-deleted" => "123456789014",
+            "demo-last" => "123456789015",
+            _ => "123456789012",
+        };
+        Answer::json(
+            200,
+            &serde_json::json!({ "projectId": id, "projectNumber": number }).to_string(),
+            "KC-293",
+        )
+    }
+
     fn success(probe: Probe) -> Answer {
         match probe {
             Probe::ProjectList => Answer::json(
@@ -237,11 +254,7 @@ pub mod recorded {
                 r#"{"results":[{"projectId":"demo-project","projectNumber":"123456789012"}]}"#,
                 "KC-010",
             ),
-            Probe::ProjectGet => Answer::json(
-                200,
-                r#"{"projectId":"demo-project","projectNumber":"123456789012"}"#,
-                "KC-293",
-            ),
+            Probe::ProjectGet => project("demo-project"),
             Probe::FirestoreDatabases => Answer::json(
                 200,
                 r#"{"databases":[{"name":"projects/demo-project/databases/(default)"}]}"#,
@@ -383,6 +396,10 @@ impl GoogleApis {
                 .unwrap_or(ProbeAnswer::Success);
             if probe == Probe::ProjectList && answer == ProbeAnswer::Paged {
                 return recorded::page(page_of(request));
+            }
+            if probe == Probe::ProjectGet && answer == ProbeAnswer::Success {
+                let project = request.path().rsplit('/').next().unwrap_or_default();
+                return recorded::project(project);
             }
             recorded::answer(probe, answer)
         }))?;

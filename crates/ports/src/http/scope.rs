@@ -15,26 +15,33 @@
 //!   connection knows it (CON-040), its project number. A Firestore path that names no project is
 //!   refused too: it cannot be shown to be the connection's.
 //! - **A Realtime Database instance** (a host under `firebaseio.com` or `firebasedatabase.app`):
-//!   the host MUST be one of the scope's instance hosts.
+//!   the host MUST be one of the scope's instance hosts, and a query parameter `ns`, by which a
+//!   request can name another database than its host does, MUST name the host's own instance,
+//!   its first label.
 //! - **Cloud Storage** (`storage.googleapis.com`): the path MUST name a bucket in the JSON API's
-//!   form (`/storage/v1/b/{bucket}`, with `/upload` or `/download` before it), and the bucket MUST
-//!   be one of the scope's buckets; any other path is refused.
+//!   form (`/storage/v1/b/{bucket}`, with `/upload` or `/download` before it), and every bucket
+//!   the path names MUST be one of the scope's buckets: the one it begins with and the
+//!   destination of a copy or a rewrite (`…/o/{object}/copyTo/b/{bucket}/o/{object}`); any
+//!   other path is refused.
 //! - **Cloud Storage for Firebase** (`firebasestorage.googleapis.com`): `/v0/b/{bucket}` names a
 //!   bucket, which MUST be one of the scope's; a path under `/{version}/projects/{project}` is
 //!   judged by the project rule, and the bucket after its `buckets` segment, when it names one, by
 //!   the bucket rule; any other path is refused.
-//! - **Every other host** (Firebase Management, Identity Toolkit, Realtime Database management,
-//!   the token endpoint): a path that names a project MUST name the connection's, as above. Their
-//!   requests of M1 name no database, instance or bucket. A project named by a number is
-//!   refused while the connection does not know its number, with one exception that a caller
-//!   must ask for: the scope of the connection test ([`ResourceScope::learning_number`]), which
-//!   reads the number from the project's own `projects.get` and lists the instances by it in one
-//!   run (KC-012), admits a number in the instance listing of the Realtime Database management
-//!   host, and in no other request.
+//! - **Realtime Database management** (`firebasedatabase.googleapis.com`): the project rule, and
+//!   an instance the path names after its `instances` segment MUST be the instance of one of the
+//!   scope's instance hosts, its first label. A project named by a number is refused while the
+//!   connection does not know its number, with one exception that a caller must ask for: the
+//!   scope of the connection test ([`ResourceScope::learning_number`]), which reads the number
+//!   from the project's own `projects.get` and lists the instances by it in one run (KC-012),
+//!   admits a number in the instance listing, and in no other request.
+//! - **Every other host** (Firebase Management, Identity Toolkit, the token endpoint): a path
+//!   that names a project MUST name the connection's, as above. Their requests name no
+//!   database, instance or bucket.
 //!
 //! A scope with no project, [`ResourceScope::account`], is that of a listing made before any
 //! project is chosen (CON-024): it admits only a request that names no project, instance or
-//! bucket.
+//! bucket. A request to a real project that carries a credential and no scope at all is judged
+//! by that scope, so that a credential attached outside the token client reaches no resource.
 //!
 //! Segments are compared as the server reads them: percent-decoded, then exactly, so neither a
 //! percent-encoded nor a case variant of another project's ID slips through, and a segment that
@@ -182,7 +189,7 @@ impl ResourceScope {
             .iter()
             .any(|suffix| host.ends_with(suffix))
         {
-            return if self.instance_hosts.contains(host) {
+            return if self.instance_hosts.contains(host) && names_own_namespace(url, host) {
                 Ok(())
             } else {
                 Err(refused(INSTANCE_OUTSIDE_SCOPE))
@@ -190,7 +197,9 @@ impl ResourceScope {
         }
         match host {
             FIRESTORE_HOST => self.project_rule(&segments, true, WhileUnknown::RefuseNumber),
-            STORAGE_HOST => self.bucket_rule(storage_bucket(&segments)?),
+            STORAGE_HOST => storage_buckets(&segments)?
+                .into_iter()
+                .try_for_each(|bucket| self.bucket_rule(bucket)),
             FIREBASE_STORAGE_HOST => self.firebase_storage_rule(&segments),
             DATABASE_MANAGEMENT_HOST => {
                 let while_unknown = if self.learning_number && is_instance_listing(&segments) {
@@ -198,7 +207,8 @@ impl ResourceScope {
                 } else {
                     WhileUnknown::RefuseNumber
                 };
-                self.project_rule(&segments, false, while_unknown)
+                self.project_rule(&segments, false, while_unknown)?;
+                self.managed_instance_rule(&segments)
             }
             _ => self.project_rule(&segments, false, WhileUnknown::RefuseNumber),
         }
@@ -246,6 +256,32 @@ impl ResourceScope {
             Ok(())
         } else {
             Err(refused(BUCKET_OUTSIDE_SCOPE))
+        }
+    }
+
+    /// The instance a Realtime Database management path names after its `instances` segment,
+    /// when it names one, is the instance of one of the scope's hosts: its first label. A custom
+    /// method follows the name after a colon, which an instance's name never holds.
+    fn managed_instance_rule(&self, segments: &[&str]) -> Result<(), Error> {
+        let decoded = decode_all(segments).map_err(|_| refused(INSTANCE_OUTSIDE_SCOPE))?;
+        let Some(at) = decoded
+            .iter()
+            .position(|segment| segment.eq_ignore_ascii_case("instances"))
+        else {
+            return Ok(());
+        };
+        let Some(named) = decoded.get(at.saturating_add(1)) else {
+            return Ok(());
+        };
+        let name = named.split(':').next().unwrap_or_default();
+        let own = self
+            .instance_hosts
+            .iter()
+            .any(|host| first_label(host).eq_ignore_ascii_case(name));
+        if own {
+            Ok(())
+        } else {
+            Err(refused(INSTANCE_OUTSIDE_SCOPE))
         }
     }
 
@@ -331,18 +367,57 @@ fn is_instance_listing(segments: &[&str]) -> bool {
     )
 }
 
-/// The bucket a Cloud Storage JSON API path names: `/storage/v1/b/{bucket}`, or the same after
-/// `/upload` or `/download`.
-fn storage_bucket(segments: &[&str]) -> Result<String, Error> {
+/// The first label of a host: the instance a Realtime Database host names.
+fn first_label(host: &str) -> &str {
+    host.split('.').next().unwrap_or_default()
+}
+
+/// Whether a request to the instance host `host` names no other database by a query parameter
+/// `ns` than the host itself names. The name of the parameter is compared after
+/// percent-decoding and in any letter case, and every `ns` the query holds is judged.
+fn names_own_namespace(url: &Url, host: &str) -> bool {
+    let own = first_label(host);
+    url.query_pairs()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("ns"))
+        .all(|(_, value)| value.eq_ignore_ascii_case(own))
+}
+
+/// Every bucket a Cloud Storage JSON API path names: the one after `/storage/v1/b`, or the same
+/// after `/upload` or `/download`, and each bucket named again further on, after the object, as
+/// the destination of a copy or a rewrite is (`…/o/{object}/copyTo/b/{bucket}/o/{object}`). An
+/// object's name is one segment, so a `b` segment after it can only introduce a bucket.
+fn storage_buckets(segments: &[&str]) -> Result<Vec<String>, Error> {
     let decoded = decode_all(segments).map_err(|_| refused(BUCKET_OUTSIDE_SCOPE))?;
     let rest = match decoded.first().map(String::as_str) {
         Some("upload" | "download") => decoded.get(1..).unwrap_or_default(),
         _ => decoded.as_slice(),
     };
-    match rest {
-        [storage, _, b, bucket, ..] if storage == "storage" && b == "b" => Ok(bucket.clone()),
-        _ => Err(refused(BUCKET_OUTSIDE_SCOPE)),
+    let [storage, _, b, bucket, tail @ ..] = rest else {
+        return Err(refused(BUCKET_OUTSIDE_SCOPE));
+    };
+    if storage != "storage" || b != "b" {
+        return Err(refused(BUCKET_OUTSIDE_SCOPE));
     }
+    let mut buckets = vec![bucket.clone()];
+    // `tail` is `o`, the object's name, and what follows it. A `b` there introduces a bucket,
+    // and an `o` after that bucket an object, whose name is passed over: it may be `b` itself.
+    let after_object = tail.get(2..).unwrap_or_default();
+    let mut at = 0_usize;
+    while let Some(segment) = after_object.get(at) {
+        at = at.saturating_add(1);
+        if segment != "b" {
+            continue;
+        }
+        let Some(named) = after_object.get(at) else {
+            return Err(refused(BUCKET_OUTSIDE_SCOPE));
+        };
+        buckets.push(named.clone());
+        at = at.saturating_add(1);
+        if after_object.get(at).is_some_and(|next| next == "o") {
+            at = at.saturating_add(2);
+        }
+    }
+    Ok(buckets)
 }
 
 fn decode_all(segments: &[&str]) -> Result<Vec<String>, Error> {

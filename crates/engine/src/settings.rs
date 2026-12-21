@@ -161,6 +161,9 @@ pub struct Settings {
     /// `network.retry_attempts` (ARC-052): how many attempts a request gets in all, from 1 (no
     /// retry) to 10.
     pub retry_attempts: RetryAttempts,
+    /// `behavior.firestore_page_size` (FS-009): how many documents a page of a listing or a
+    /// query asks for, from 10 to 1,000.
+    pub firestore_page_size: u32,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -181,6 +184,7 @@ impl Default for Settings {
             first_run_completed: false,
             switcher_grouping: SwitcherGrouping::default(),
             retry_attempts: RetryAttempts::DEFAULT,
+            firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
             other: BTreeMap::new(),
         }
     }
@@ -222,6 +226,7 @@ pub const TABLE: &[Setting] = &[
     setting("interface.switcher_grouping", Section::Interface),
     // Shown in Behavior with the proxy settings of SEC-123, whatever its key's first part.
     setting("network.retry_attempts", Section::Behavior),
+    setting("behavior.firestore_page_size", Section::Behavior),
 ];
 
 const fn setting(key: &'static str, section: Section) -> Setting {
@@ -278,6 +283,7 @@ fn key_text(key: &'static str) -> StaticText {
         "behavior.first_run_completed" => text!("behavior.first_run_completed"),
         "interface.switcher_grouping" => text!("interface.switcher_grouping"),
         "network.retry_attempts" => text!("network.retry_attempts"),
+        "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
         _ => text!("unknown"),
     }
 }
@@ -312,6 +318,7 @@ impl Settings {
             "behavior.first_run_completed" => Value::from(self.first_run_completed),
             "interface.switcher_grouping" => to_value(&self.switcher_grouping),
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
+            "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         };
         Ok(value)
@@ -356,6 +363,13 @@ impl Settings {
                 let attempts: u8 = read("network.retry_attempts", value)?;
                 self.retry_attempts = RetryAttempts::new(attempts)
                     .ok_or_else(|| invalid("network.retry_attempts"))?;
+            }
+            "behavior.firestore_page_size" => {
+                let size: u32 = read("behavior.firestore_page_size", value)?;
+                if !crate::firestore::PAGE_SIZES.contains(&size) {
+                    return Err(invalid("behavior.firestore_page_size"));
+                }
+                self.firestore_page_size = size;
             }
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         }
@@ -536,6 +550,11 @@ fn value_schema(key: &str) -> Value {
         "network.retry_attempts" => {
             integer(u16::from(RetryAttempts::MIN), u16::from(RetryAttempts::MAX))
         }
+        "behavior.firestore_page_size" => serde_json::json!({
+            "type": "integer",
+            "minimum": crate::firestore::PAGE_SIZES.start(),
+            "maximum": crate::firestore::PAGE_SIZES.end(),
+        }),
         // `behavior.find_emulators_at_start`, and the device-local flag no file holds.
         _ => serde_json::json!({ "type": "boolean" }),
     }

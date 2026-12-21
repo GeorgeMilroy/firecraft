@@ -256,6 +256,10 @@ pub(crate) struct Net {
     pub(crate) spawner: Arc<dyn Spawner>,
     /// Where a write of [`Net::uses`] that failed is logged.
     pub(crate) logger: Option<Logger>,
+    /// The session meter (PRD-016).
+    pub(crate) meter: crate::meter::Meter,
+    /// What the Firestore database listings of this session told (CON-111, FS-003).
+    pub(crate) firestore: crate::firestore::Session,
 }
 
 /// Why a connection cannot be used by this build.
@@ -290,6 +294,8 @@ impl Net {
             uses: shared(uses::Uses::default()),
             spawner,
             logger: None,
+            meter: crate::meter::Meter::default(),
+            firestore: crate::firestore::Session::default(),
         }
     }
 

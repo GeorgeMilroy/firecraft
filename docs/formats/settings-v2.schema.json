@@ -523,6 +523,11 @@
         "behavior.find_emulators_at_start": {
           "type": "boolean"
         },
+        "behavior.firestore_page_size": {
+          "maximum": 1000,
+          "minimum": 10,
+          "type": "integer"
+        },
         "interface.switcher_grouping": {
           "description": "How the connection switcher groups the connections (CON-108).",
           "oneOf": [

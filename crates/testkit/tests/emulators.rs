@@ -47,6 +47,11 @@ mod firestore_client;
 #[path = "emulators/firestore_queries.rs"]
 mod firestore_queries;
 
+// The engine's Firestore read commands and its meter against the suite
+// (`emulators/firestore_engine.rs`).
+#[path = "emulators/firestore_engine.rs"]
+mod firestore_engine;
+
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,

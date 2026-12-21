@@ -138,5 +138,11 @@ required-features = ["testkit"]
 name = "transfer"
 required-features = ["testkit"]
 
+# The Firestore reads and the session meter end to end, against a stand-in emulator on loopback
+# (QA-051, PRD-020).
+[[test]]
+name = "firestore"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

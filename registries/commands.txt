@@ -53,3 +53,9 @@ connections.switch_principal
 connections.resources.add
 connections.resources.remove
 connections.read_only_marks.set
+firestore.databases.list
+firestore.collections.list
+firestore.documents.list
+firestore.documents.get
+usage.session.get
+usage.session.reset

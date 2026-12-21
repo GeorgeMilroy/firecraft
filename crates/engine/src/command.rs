@@ -157,6 +157,8 @@ pub struct Context {
     events: Arc<dyn Emitter>,
     local: Arc<Local>,
     caller: Caller,
+    /// The tab the invocation came from, when the interface named one (PRD-050).
+    tab: Option<crate::meter::Tab>,
 }
 
 impl Context {
@@ -172,7 +174,21 @@ impl Context {
             events,
             local,
             caller,
+            tab: None,
         }
+    }
+
+    /// The same context, for an invocation from `tab`.
+    pub(crate) fn in_tab(mut self, tab: Option<crate::meter::Tab>) -> Self {
+        self.tab = tab;
+        self
+    }
+
+    /// The tab the invocation came from, when the interface named one: the meter counts its
+    /// requests for that tab too (PRD-050).
+    #[must_use]
+    pub const fn tab(&self) -> Option<&crate::meter::Tab> {
+        self.tab.as_ref()
     }
 
     /// Who called the command.

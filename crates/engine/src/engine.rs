@@ -12,6 +12,7 @@ use crate::connections::{Net, NetworkPorts};
 use crate::dispatch::{self, Options};
 use crate::invocation::{Channel, Emitter, Event, Invocation, Notify, Run, RunLog};
 use crate::local::{Changes, Local, StorePorts, StoreState};
+use crate::meter::Tab;
 use crate::registry::{Entry, Registry};
 use crate::safety::{Caller, ConnectionMarks};
 use crate::spec::CommandMeta;
@@ -150,6 +151,15 @@ impl Engine {
         &self.inner.local
     }
 
+    /// The counts the session meter added since the last take, for the usage history (PRD-051):
+    /// by connection, database, service, source and path, the emulators' apart (FS-144). The
+    /// history's writer takes them once a minute and when the program ends; the next take starts
+    /// from nothing.
+    #[must_use]
+    pub fn take_usage(&self) -> Vec<crate::meter::Taken> {
+        self.inner.local.net().meter.take()
+    }
+
     /// The logger the engine's commands log through, for the interface's session switch of
     /// verbose logging (SEC-041): [`set_verbose`](firecraft_ports::Logger::set_verbose) on it
     /// changes what every command logs. The interface sends no command for it, since it changes
@@ -173,12 +183,14 @@ impl Engine {
         Invoker {
             engine: self.clone(),
             caller,
+            tab: None,
         }
     }
 
     fn invoke_as(
         &self,
         caller: Caller,
+        tab: Option<Tab>,
         id: &str,
         params: &Value,
         options: Options,
@@ -189,7 +201,7 @@ impl Engine {
             return Invocation::new(channel);
         };
         let meta = *entry.meta();
-        let context = self.context(&channel, caller);
+        let context = self.context(&channel, caller).in_tab(tab);
         match entry.start_json(params, context, options, &self.inner.local.net().marks) {
             Ok(work) => self.spawn(&channel, work, &meta),
             Err(error) => self.refuse(&channel, Some(&meta), error),
@@ -200,6 +212,7 @@ impl Engine {
     fn call_as<C: Command>(
         &self,
         caller: Caller,
+        tab: Option<Tab>,
         params: C::Params,
         options: Options,
     ) -> Invocation<C::Output> {
@@ -214,7 +227,7 @@ impl Engine {
             self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
             return Invocation::new(channel);
         };
-        let context = self.context(&channel, caller);
+        let context = self.context(&channel, caller).in_tab(tab);
         match dispatch::admit(
             command,
             params,
@@ -301,6 +314,8 @@ impl std::fmt::Debug for Engine {
 pub struct Invoker {
     engine: Engine,
     caller: Caller,
+    /// The tab every invocation through this handle comes from (PRD-050).
+    tab: Option<Tab>,
 }
 
 impl Invoker {
@@ -308,6 +323,23 @@ impl Invoker {
     #[must_use]
     pub const fn caller(&self) -> Caller {
         self.caller
+    }
+
+    /// The same handle, whose invocations come from the interface's tab `tab`: the meter counts
+    /// their requests for that tab as well as for their connection (PRD-050). The engine reads
+    /// nothing in the name; the interface keeps it unique among its tabs.
+    #[must_use]
+    pub fn in_tab(&self, tab: impl Into<String>) -> Self {
+        Self {
+            tab: Some(Tab::new(tab)),
+            ..self.clone()
+        }
+    }
+
+    /// The tab every invocation through this handle comes from, when it names one.
+    #[must_use]
+    pub const fn tab(&self) -> Option<&Tab> {
+        self.tab.as_ref()
     }
 
     /// The engine behind this handle, for what is not an invocation: the store's state, the
@@ -341,7 +373,8 @@ impl Invoker {
     /// Invokes the command `id` as [`Invoker::invoke`] does, with the confirmation of `options`.
     #[must_use]
     pub fn invoke_with(&self, id: &str, params: &Value, options: Options) -> Invocation<Value> {
-        self.engine.invoke_as(self.caller, id, params, options)
+        self.engine
+            .invoke_as(self.caller, self.tab.clone(), id, params, options)
     }
 
     /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
@@ -359,6 +392,7 @@ impl Invoker {
         params: C::Params,
         options: Options,
     ) -> Invocation<C::Output> {
-        self.engine.call_as::<C>(self.caller, params, options)
+        self.engine
+            .call_as::<C>(self.caller, self.tab.clone(), params, options)
     }
 }

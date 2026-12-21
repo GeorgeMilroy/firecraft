@@ -1,0 +1,450 @@
+//! Firestore in the engine: the one way a command reaches Firestore for a connection, what the
+//! session keeps of the database listings, and the rules of spec 007 that are the engine's.
+//!
+//! - **The seam** ([`reach`]). For a saved connection it gives a [`Reach`]: the connection's
+//!   `HttpClient` (the token driver through the connection's gate for a real project, with its
+//!   quota project and access, as `projects.list` reaches Google; the connection's own emulator
+//!   transport with the admin token for an emulator connection, CON-032), the project, where its
+//!   databases are served, the `Retrier` with `network.retry_attempts` (ARC-052), the
+//!   invocation's cancellation (ARC-037) and progress, and the meter it reports to (FS-140).
+//!   Every Firestore command calls it; a database ID is checked against KC-522 by
+//!   [`Reach::database`] before anything is sent (FS-004).
+//! - **The session's listings** ([`Session`]): the databases each connection listed in this
+//!   session, so that one no longer listed is marked gone (CON-111), and the judgement of
+//!   FS-003 of each, so that a database that must not open is refused before any request.
+//! - **The rules** ([`databases`]): FS-003's judgement and CON-115's console address, pure.
+//! - **`known_names`** ([`remember_known_names`]): where the listings will write the names they
+//!   read, once that record family exists.
+
+pub mod databases;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use firecraft_clients::firestore::{
+    Counts, Destination, FirestoreDatabase, FirestoreError, PageToken,
+};
+use firecraft_clients::{
+    Cancellation, EmulatorService, ProjectId, Retrier, RetryAttempts, RetryProgress, RetryWait,
+};
+use firecraft_model::firestore::{CollectionPath, DocumentPath, IdRule, PathError, PathRule};
+use firecraft_model::{Category, Error, ErrorCode, error_code, text};
+use firecraft_ports::{Clock, HttpClient, Random};
+use firecraft_store::records::{ConnectionRecord, Method, RecordId, ResourceKind};
+
+use crate::command::Context;
+use crate::commands::connections::{network, open, saved, usable};
+use crate::connections::emulators::{EmulatorJoined, addresses};
+use crate::connections::join::{Joined, Quota};
+use crate::connections::resources::scope_of;
+use crate::connections::uses::UseNote;
+use crate::connections::view::{NOT_READY, parse_id, record_access};
+use crate::invocation::Progress;
+use crate::meter::{Caused, Figures, PathKey, Service, Source};
+use crate::settings::{INVALID_VALUE, Settings};
+
+use self::databases::Unsupported;
+
+/// A path refused by the model's rules (FS-007, FS-200, UX-026): the facts `rule` and `segment`
+/// (from 1; 0 for the whole path) name what is wrong, never the text.
+pub const PATH_INVALID: ErrorCode = error_code!("navigation.path_invalid");
+
+/// A request on a database that does not exist (FS-004): `NotFound`.
+pub const DATABASE_NOT_FOUND: ErrorCode = error_code!("firestore.database_not_found");
+
+/// An emulator connection without a Firestore emulator: nothing can be sent.
+pub const NO_EMULATOR: ErrorCode = error_code!("firestore.no_emulator");
+
+/// The page size of a listing of documents when neither the call nor the setting gives one
+/// (FS-009).
+pub const DEFAULT_PAGE_SIZE: u32 = 50;
+
+/// The page sizes a listing of documents may have (FS-009).
+pub const PAGE_SIZES: std::ops::RangeInclusive<u32> = 10..=1_000;
+
+/// The key of the page size setting (FS-009).
+pub const PAGE_SIZE_SETTING: &str = "behavior.firestore_page_size";
+
+/// The page size of a listing: the call's own when it gives one, the setting's otherwise; one
+/// outside 10 to 1,000 is refused with `settings.invalid_value` (FS-009).
+///
+/// # Errors
+///
+/// `InvalidInput` with [`INVALID_VALUE`] and the fact `setting`.
+pub fn page_size(given: Option<u32>, setting: u32) -> Result<std::num::NonZeroU32, Error> {
+    let size = given.unwrap_or(setting);
+    std::num::NonZeroU32::new(size)
+        .filter(|_| PAGE_SIZES.contains(&size))
+        .ok_or_else(|| {
+            Error::new(Category::InvalidInput, INVALID_VALUE)
+                .with_fact(text!("setting"), text!("behavior.firestore_page_size"))
+        })
+}
+
+/// The refusal of a path that breaks `error`'s rule.
+#[must_use]
+pub fn path_invalid(error: PathError) -> Error {
+    Error::new(Category::InvalidInput, PATH_INVALID)
+        .with_fact(text!("rule"), error.rule.name())
+        .with_fact(text!("segment"), error.segment)
+}
+
+/// The first thing wrong with the structure of `text` as a path of `segments` parity: an empty
+/// segment, or a number of segments that is not the kind asked for.
+fn structure_error(text: &str, document: bool) -> PathError {
+    let mut count = 0_usize;
+    for segment in text.split('/') {
+        count = count.saturating_add(1);
+        if segment.is_empty() {
+            return PathError {
+                rule: PathRule::Id(IdRule::Empty),
+                segment: count,
+            };
+        }
+    }
+    PathError {
+        rule: if document {
+            PathRule::NotDocument
+        } else {
+            PathRule::NotCollection
+        },
+        segment: count,
+    }
+}
+
+/// `text` read as a document path by its structure alone: segments separated by `/`, none
+/// empty, even in number. A command that reads takes a path so, because it also opens what a
+/// listing or a query named, whatever its IDs and the length of its name (FS-007); the rules of
+/// KC-517 and the limits of the whole name are applied where a path is typed (Go to path,
+/// UX-026) and where one is written ([`firecraft_model::firestore::validate_write`]).
+///
+/// # Errors
+///
+/// [`PATH_INVALID`].
+pub fn document_path(text: &str) -> Result<DocumentPath, Error> {
+    DocumentPath::from_text(text).ok_or_else(|| path_invalid(structure_error(text, true)))
+}
+
+/// `text` read as a collection path, as [`document_path`] reads a document's: odd in number.
+///
+/// # Errors
+///
+/// [`PATH_INVALID`].
+pub fn collection_path(text: &str) -> Result<CollectionPath, Error> {
+    CollectionPath::from_text(text).ok_or_else(|| path_invalid(structure_error(text, false)))
+}
+
+/// Writes `names`, read by a listing of `connection` (the database IDs of `firestore.databases.list`
+/// with `database` `None`; the collection paths of `firestore.collections.list` in `database`), to
+/// the record family `known_names` (UX-026, FS-001, FS-005), from which Go to path completes.
+///
+/// That family is added by another package; until it is, this writes nothing. It is called where
+/// the names are read, with the names, so that only its body changes then.
+pub(crate) fn remember_known_names(
+    _context: &Context,
+    _connection: &RecordId,
+    _database: Option<&str>,
+    _names: &[String],
+) {
+}
+
+// ----- the session's listings ------------------------------------------------------------------
+
+/// What one connection's database listings told in this session.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Listings {
+    /// Every database ID a listing of this session named.
+    pub(crate) seen: BTreeSet<String>,
+    /// The last complete listing: each database ID with FS-003's refusal, when it must not open.
+    pub(crate) last: BTreeMap<String, Option<Unsupported>>,
+}
+
+/// The database listings of the session, per connection (CON-111, FS-003).
+#[derive(Debug, Default)]
+pub(crate) struct Session {
+    listings: Mutex<BTreeMap<RecordId, Listings>>,
+}
+
+impl Session {
+    /// Records the listing of `connection` that named `listed`, and returns the IDs of the
+    /// databases a listing of this session named that this one no longer names (CON-111).
+    pub(crate) fn listed(
+        &self,
+        connection: &RecordId,
+        listed: BTreeMap<String, Option<Unsupported>>,
+    ) -> Vec<String> {
+        let mut all = self.listings.lock().unwrap_or_else(PoisonError::into_inner);
+        let entry = all.entry(connection.clone()).or_default();
+        entry.seen.extend(listed.keys().cloned());
+        let gone = entry
+            .seen
+            .iter()
+            .filter(|id| !listed.contains_key(*id))
+            .cloned()
+            .collect();
+        entry.last = listed;
+        gone
+    }
+
+    /// FS-003's refusal of `database` of `connection`, when its last listing judged that it must
+    /// not open.
+    pub(crate) fn refusal(&self, connection: &RecordId, database: &str) -> Option<Unsupported> {
+        self.listings
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(connection)
+            .and_then(|listings| listings.last.get(database).cloned().flatten())
+    }
+}
+
+// ----- the seam --------------------------------------------------------------------------------
+
+/// The invocation's cancellation, as the runner asks it (ARC-037).
+struct Watch(Context);
+
+impl Cancellation for Watch {
+    fn cancelled(&self) -> bool {
+        self.0.is_cancelled()
+    }
+}
+
+/// Where the runner's waits before a retry go: the invocation's progress, as the retry waited
+/// for out of the retries the setting allows (ARC-036, ARC-052).
+struct Waits {
+    context: Context,
+    retries: u64,
+}
+
+impl RetryProgress for Waits {
+    fn waiting(&self, wait: &RetryWait) {
+        self.context.progress(Progress {
+            done: u64::from(wait.retry),
+            total: Some(self.retries),
+        });
+    }
+}
+
+/// What a command needs to call `firecraft_clients::firestore` for one connection: made by
+/// [`reach`].
+pub(crate) struct Reach {
+    context: Context,
+    connection: RecordId,
+    record: ConnectionRecord,
+    project: ProjectId,
+    destination: Destination,
+    http: Box<dyn HttpClient>,
+    clock: Arc<dyn Clock>,
+    random: Arc<dyn Random>,
+    settings: Settings,
+    watch: Watch,
+    waits: Waits,
+}
+
+impl std::fmt::Debug for Reach {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reach")
+            .field("destination", &self.destination)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reaches the saved connection `connection` (its ID as a parameter gives it) for Firestore.
+///
+/// # Errors
+///
+/// The connection's ID or record (`connections.unknown`), the store's error, a connection that
+/// cannot be used now ([`NOT_READY`]), a program without network ports, a project ID the clients
+/// refuse, an emulator connection without a Firestore emulator ([`NO_EMULATOR`]).
+pub(crate) async fn reach(context: &Context, connection: &str) -> Result<Reach, Error> {
+    let id = parse_id(connection)?;
+    let net = context.local().net();
+    let ports = network(net)?;
+    let (held, settings) = {
+        let mut slot = open(context).await?;
+        let held = saved(&mut slot, &id)?;
+        let (settings, _) = crate::commands::settings::load(slot.store()?).await?;
+        (held, settings)
+    };
+    if !usable(held.holding) {
+        return Err(Error::new(Category::InvalidInput, NOT_READY));
+    }
+    let record = held.record;
+    let project = ProjectId::parse(&record.project_id)?;
+    let gate = net.gates.of(&id, record.request_concurrency);
+    let (destination, http): (Destination, Box<dyn HttpClient>) =
+        if record.method == Method::Emulator {
+            let emulators = addresses(&record);
+            let firestore = emulators
+                .iter()
+                .find(|(service, _)| *service == EmulatorService::Firestore)
+                .map(|(_, address)| address.clone())
+                .ok_or_else(|| Error::new(Category::Unsupported, NO_EMULATOR))?;
+            (
+                Destination::Emulator(firestore),
+                Box::new(EmulatorJoined {
+                    http: ports.http,
+                    emulators,
+                    gate: Some(gate),
+                }),
+            )
+        } else {
+            (
+                Destination::Google,
+                Box::new(Joined {
+                    driver: net.driver.clone(),
+                    http: ports.http,
+                    connection: id.clone(),
+                    access: record_access(&record),
+                    quota: Quota::of(&record),
+                    gate,
+                    uses: Some(UseNote::of(net)),
+                    scope: scope_of(&record),
+                }),
+            )
+        };
+    let retries = u64::from(settings.retry_attempts.get().saturating_sub(1));
+    Ok(Reach {
+        context: context.clone(),
+        connection: id,
+        record,
+        project,
+        destination,
+        http,
+        clock: Arc::clone(&context.ports().clock),
+        random: context.local().random()?,
+        settings,
+        watch: Watch(context.clone()),
+        waits: Waits {
+            context: context.clone(),
+            retries,
+        },
+    })
+}
+
+impl Reach {
+    /// The runner every request goes through (ARC-052, ARC-053), with the setting
+    /// `network.retry_attempts`, the invocation's cancellation and its progress.
+    pub(crate) fn retrier(&self) -> Retrier<'_> {
+        Retrier {
+            http: &*self.http,
+            clock: &*self.clock,
+            random: &*self.random,
+            attempts: self.attempts(),
+            cancellation: &self.watch,
+            progress: &self.waits,
+        }
+    }
+
+    /// The setting `network.retry_attempts`.
+    pub(crate) const fn attempts(&self) -> RetryAttempts {
+        self.settings.retry_attempts
+    }
+
+    /// The settings read when the connection was reached.
+    pub(crate) const fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
+    /// The connection's ID.
+    pub(crate) const fn connection(&self) -> &RecordId {
+        &self.connection
+    }
+
+    /// The connection's record.
+    pub(crate) const fn record(&self) -> &ConnectionRecord {
+        &self.record
+    }
+
+    /// The project.
+    pub(crate) const fn project(&self) -> &ProjectId {
+        &self.project
+    }
+
+    /// Where the connection's databases are served.
+    pub(crate) const fn destination(&self) -> &Destination {
+        &self.destination
+    }
+
+    /// Whether the connection is an emulator's.
+    pub(crate) const fn is_emulator(&self) -> bool {
+        self.destination.is_emulator()
+    }
+
+    /// The database IDs added to the connection by hand (CON-104), in the record's order.
+    pub(crate) fn added_databases(&self) -> Vec<String> {
+        self.record
+            .added_resources
+            .iter()
+            .filter(|resource| resource.kind == ResourceKind::FirestoreDatabase)
+            .map(|resource| resource.name.clone())
+            .collect()
+    }
+
+    /// The database `id`, the connection's default database when `None`: checked against KC-522
+    /// (FS-004) and refused when the session's last listing judged that it must not open (FS-003),
+    /// before anything is sent.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` with `firestore.database_id_invalid` and the fact `rule`; `Unsupported`
+    /// with `firestore.database_unsupported`.
+    pub(crate) fn database(&self, id: Option<&str>) -> Result<FirestoreDatabase, Error> {
+        let id = id.unwrap_or(&self.record.default_database);
+        let database = FirestoreDatabase::new(&self.project, id, self.destination.clone())?;
+        if let Some(refusal) = self
+            .context
+            .local()
+            .net()
+            .firestore
+            .refusal(&self.connection, id)
+        {
+            return Err(refusal.error());
+        }
+        Ok(database)
+    }
+
+    /// Reports `counts` of a call on `database` that named `path` to the meter (FS-140).
+    pub(crate) fn report(&self, database: &str, path: PathKey, counts: &Counts) {
+        self.report_figures(database, path, &Figures::of_counts(counts));
+    }
+
+    /// Reports `figures` of a call on `database` that named `path` to the meter.
+    pub(crate) fn report_figures(&self, database: &str, path: PathKey, figures: &Figures) {
+        let caused = Caused {
+            connection: self.connection.as_str().to_owned(),
+            database: database.to_owned(),
+            service: Service::Firestore,
+            emulator: self.is_emulator(),
+            tab: self.context.tab().cloned(),
+            source: Source::of(self.context.caller()),
+            path,
+        };
+        self.context.local().net().meter.report(&caused, figures);
+    }
+
+    /// The error of a call that failed: a `NotFound` refusal of a data request is the database's
+    /// absence (FS-004), every other failure its own error.
+    pub(crate) fn failed(error: &FirestoreError) -> Error {
+        let failure = error.error();
+        match error.refusal() {
+            Some(refusal) if failure.category() == Category::NotFound => {
+                Error::new(Category::NotFound, DATABASE_NOT_FOUND)
+                    .with_fact(text!("request"), refusal.request().name())
+            }
+            _ => failure,
+        }
+    }
+}
+
+/// A page token given back by the caller.
+pub(crate) fn token(given: Option<&String>) -> Option<PageToken> {
+    given.map(|token| PageToken::new(token.clone()))
+}
+
+/// The path key of a collection or document path, for the meter (PRD-052).
+pub(crate) fn path_key(segments: &[String]) -> PathKey {
+    PathKey::Path(segments.join("/"))
+}

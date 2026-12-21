@@ -7,6 +7,7 @@
 mod app_info;
 pub mod connections;
 pub mod data;
+pub mod firestore;
 pub mod gcloud;
 pub mod google;
 #[cfg(any(test, feature = "testkit"))]
@@ -14,6 +15,7 @@ pub mod probe;
 pub mod projects;
 pub mod settings;
 pub mod store;
+pub mod usage;
 
 pub use app_info::{AppInfo, AppInfoOutput, AppInfoParams, CapabilityInfo};
 
@@ -90,6 +92,13 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(connections::AddResource)?;
     registry.register(connections::RemoveResource)?;
     registry.register(connections::SetReadOnlyMark)?;
+    // Firestore's reads and the session meter (M2: FS-160, PRD-016).
+    registry.register(firestore::ListDatabases)?;
+    registry.register(firestore::ListCollections)?;
+    registry.register(firestore::ListDocuments)?;
+    registry.register(firestore::GetDocument)?;
+    registry.register(usage::GetSession)?;
+    registry.register(usage::ResetSession)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

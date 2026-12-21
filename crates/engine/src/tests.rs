@@ -324,6 +324,10 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "data.clear",
             "data.erase_all",
             "data.summary",
+            "firestore.collections.list",
+            "firestore.databases.list",
+            "firestore.documents.get",
+            "firestore.documents.list",
             "projects.list",
             "settings.export",
             "settings.get",
@@ -334,7 +338,9 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "test.numbers.count",
             "test.things.fail",
             "test.things.slow",
-            "testkit.probes.write"
+            "testkit.probes.write",
+            "usage.session.get",
+            "usage.session.reset"
         ]
     );
     let spec = h.engine.registry().spec("test.numbers.count").unwrap();
@@ -358,7 +364,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 48);
+    assert_eq!(h.engine.registry().len(), 54);
     assert!(!h.engine.registry().is_empty());
 }
 
@@ -1978,8 +1984,9 @@ fn no_command_reaches_an_emulators_wiping_operations() {
             assert_eq!(meta.effect, Effect::Local, "{id}");
             assert_eq!(meta.scope, Scope::App, "{id}");
             assert!(!meta.external, "{id}");
+            // `usage.session.reset` clears the session's meter, which lives in memory only.
             assert!(
-                id.starts_with("data.") || id.starts_with("settings."),
+                id.starts_with("data.") || id.starts_with("settings.") || id.starts_with("usage."),
                 "{id} names a wiping operation outside the local store"
             );
         }

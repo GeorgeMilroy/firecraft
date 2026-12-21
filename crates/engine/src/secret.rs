@@ -180,11 +180,17 @@ mod tests {
         .map(str::to_owned)
         .collect();
         assert_eq!(marked, expected);
-        // Named like a credential and not one: the key of a setting.
-        let not_secret: BTreeSet<String> = ["settings.get key", "settings.set key"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        // Named like a credential and not one: the key of a setting, and the token of a
+        // listing's next page, which is the server's place in the listing (KC-465).
+        let not_secret: BTreeSet<String> = [
+            "settings.get key",
+            "settings.set key",
+            "firestore.collections.list page_token",
+            "firestore.documents.list page_token",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
         let unmarked: Vec<&String> = named_like_credentials
             .difference(&marked)
             .filter(|field| !not_secret.contains(*field))

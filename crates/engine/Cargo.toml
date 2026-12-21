@@ -35,7 +35,9 @@ firecraft-model.workspace = true
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`).
-firecraft-testkit = { workspace = true, features = ["property"] }
+# `standins`: the recorded answers of the Firestore API (QA-057) the Firestore commands are tested
+# with (`src/firestore/tests.rs`).
+firecraft-testkit = { workspace = true, features = ["property", "standins"] }
 
 [features]
 # The test-only `write` command of QA-057, which proves the safety policy (ARC-033): only test

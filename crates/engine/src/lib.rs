@@ -50,6 +50,14 @@
 //!   and the join that hands the clients an `HttpClient` for a connection; the connection
 //!   commands and `projects.list` ([`commands::connections`], [`commands::projects`]).
 //!
+//! ## Added in M2
+//!
+//! - [`firestore`]: the one way a command reaches Firestore for a connection, and the Firestore
+//!   read commands ([`commands::firestore`]).
+//! - [`meter`]: the session meter every Firestore call reports to, read and reset by
+//!   `usage.session.*` ([`commands::usage`]); an invocation names its tab through
+//!   [`Invoker::in_tab`] (PRD-050).
+//!
 //! The engine uses no runtime directly: tasks go to the `Spawner` port, time comes from the
 //! `Clock` port, so the same code runs on desktop, in the browser and under the fakes.
 
@@ -59,8 +67,10 @@ pub mod commands;
 pub mod connections;
 mod dispatch;
 mod engine;
+pub mod firestore;
 mod invocation;
 mod local;
+pub mod meter;
 pub mod params;
 mod registry;
 pub mod safety;

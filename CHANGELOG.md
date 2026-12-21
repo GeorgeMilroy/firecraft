@@ -452,6 +452,18 @@ All notable changes to FireCraft are recorded here. The format follows
   read-only (`connections.read_only_marks.set`): a command that would change it is refused before
   anything is sent, and the mark is removed only once the resource's name is typed. The
   connection's details list its resources, their marks and the project number once read.
+- Firestore reads from the command line: `firestore.databases.list` lists a project's databases
+  with each one's edition, mode, access, location and point-in-time recovery, says which cannot be
+  opened and why, marks those no longer listed, and gives the console's address when there are
+  none; `firestore.collections.list` lists collections a hundred at a time;
+  `firestore.documents.list` lists a collection's documents a page at a time, optionally with the
+  paths that hold no document; and `firestore.documents.get` reads one document. Documents are
+  printed in Typed JSON. An emulator connection reads its own emulator.
+- The setting `behavior.firestore_page_size` (50 by default, from 10 to 1000): how many documents
+  a page of a collection holds. A command can ask for its own page size in the same range.
+- A meter of what this session read, per connection, database, tab and path, with exact counts
+  and estimates apart and emulators apart: `usage.session.get` shows it and `usage.session.reset`
+  sets one connection's figures, or all, back to zero. It holds no document data.
 
 ### Changed
 

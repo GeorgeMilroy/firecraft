@@ -619,7 +619,7 @@ impl firecraft_engine::StoreSource for Folder {
 
 /// An engine as the desktop app makes it, with the CLI's temporary directory of `suite` as the
 /// folder of locator files.
-fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine {
+pub(super) fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine {
     use std::sync::Arc;
 
     use firecraft_engine::connections::emulators::EmulatorReach;

@@ -166,7 +166,8 @@ impl FakeGcloud {
     fn branching(&self, script: &str, status: u8) -> io::Result<String> {
         let (stdout, stderr) = self.version_paths();
         let branch = format!(
-            "if [ \"$1\" = version ]; then cat {stdout}; cat {stderr} >&2; exit {status}; fi\n",
+            "if [ \"$1\" = version ]; then /bin/cat {stdout}; /bin/cat {stderr} >&2; \
+             exit {status}; fi\n",
             stdout = shell_path(&stdout)?,
             stderr = shell_path(&stderr)?,
         );
@@ -203,11 +204,14 @@ impl FakeGcloud {
         ))
     }
 
+    // `cat` is named by its full path: a test may give the program a `PATH` that holds only the
+    // stand-in's own folder, so that the real `gcloud` is never found, and the shell would then
+    // find no `cat` either and print nothing. Everything else here is built into the shell.
     #[cfg(not(windows))]
     fn script(&self, status: u8) -> io::Result<String> {
         Ok(format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {starts}\ncat {stdout}\ncat {stderr} >&2\n\
-             exit {status}\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {starts}\n/bin/cat {stdout}\n\
+             /bin/cat {stderr} >&2\nexit {status}\n",
             starts = shell_path(&self.starts)?,
             stdout = shell_path(&self.stdout)?,
             stderr = shell_path(&self.stderr)?,

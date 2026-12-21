@@ -10,11 +10,15 @@
 //!
 //! 1. the read-only rule of SEC-050: a connection marked read-only refuses every `write` and
 //!    `destructive` invocation; a connection the engine does not know refuses them as well,
-//!    because whether it is read-only cannot be told.
+//!    because whether it is read-only cannot be told. The engine knows the saved connections
+//!    once it has read them from the store: an invocation that arrives before that (the one
+//!    command of a CLI run, a command sent while the store is still opening) is judged after
+//!    they are read, and still before its confirmation and its body.
 //!
 //! The other rules of spec 003 section 7 join this list in the milestones that spec gives them.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use firecraft_model::{Category, Effect, Error, ErrorCode, error_code, text};
@@ -74,9 +78,23 @@ pub struct ConnectionMarks {
 #[derive(Debug, Default)]
 pub(crate) struct Marks {
     connections: Mutex<BTreeMap<String, ConnectionMarks>>,
+    /// Whether the saved connections are read into the marks. Until they are, a connection
+    /// the marks do not know may be a saved one.
+    saved_read: AtomicBool,
 }
 
 impl Marks {
+    /// Whether the saved connections are read into the marks.
+    pub(crate) fn saved_read(&self) -> bool {
+        self.saved_read.load(Ordering::Acquire)
+    }
+
+    /// Says whether the saved connections are read: when the store's connections are attached,
+    /// and when they are forgotten.
+    pub(crate) fn set_saved_read(&self, read: bool) {
+        self.saved_read.store(read, Ordering::Release);
+    }
+
     pub(crate) fn get(&self, connection: &str) -> Option<ConnectionMarks> {
         self.connections
             .lock()

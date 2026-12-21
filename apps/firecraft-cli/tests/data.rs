@@ -388,7 +388,9 @@ fn a_command_fails_at_once_while_another_instance_holds_the_store() {
 }
 
 /// The test-only write command is refused by the safety policy before its body runs (ARC-033,
-/// QA-057): the connection it names is not known, so whether it is read-only cannot be told.
+/// QA-057): the connection it names is not a saved one, so whether it is read-only cannot be
+/// told. The policy reads the saved connections to learn that, as every command that needs the
+/// store does, so the run leaves the store it opened and nothing else.
 #[test]
 fn the_safety_policy_refuses_the_test_write_command_in_the_binary() {
     covers!(E: "ARC-033");
@@ -401,5 +403,18 @@ fn the_safety_policy_refuses_the_test_write_command_in_the_binary() {
     ));
     assert_eq!(error["code"], "safety.unknown_connection");
     assert_eq!(fact(&error, "rule"), Some(&json!("read_only")));
-    assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
+    let read = failed(&run(
+        home.path(),
+        "testkit.probes.write",
+        &json!({"connection": "demo"}),
+        None,
+    ));
+    assert_eq!(
+        read["code"], "safety.unknown_connection",
+        "the same from an existing store"
+    );
+    let summary = ok(&run(home.path(), "data.summary", &json!({}), None));
+    for family in summary["families"].as_array().unwrap() {
+        assert_eq!(family["records"], 0, "{family}");
+    }
 }

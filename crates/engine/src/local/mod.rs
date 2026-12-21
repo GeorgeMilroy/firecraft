@@ -323,6 +323,11 @@ impl Local {
             .ok_or_else(|| StoreState::Absent.unavailable())
     }
 
+    /// Whether this program has a store at all: without one no connection is ever saved.
+    pub(crate) fn has_store(&self) -> bool {
+        self.ports.is_some()
+    }
+
     /// Reads the saved connections into `slot` if they are not read yet, and attaches each to
     /// the driver and the safety policy.
     ///
@@ -339,6 +344,8 @@ impl Local {
         };
         let book = connections::load(store, keeper, &self.net).await?;
         slot.book = Some(book);
+        // From here the safety policy knows every saved connection (SEC-050).
+        self.net.marks.set_saved_read(true);
         self.changed(|changes| changes.connections.reloaded = true);
         Ok(())
     }
@@ -349,6 +356,7 @@ impl Local {
         // The accounts' own entries and a decision that waits go with the store (CON-132).
         self.net.forget_google();
         self.net.forget_gcloud();
+        self.net.marks.set_saved_read(false);
         if let Some(book) = slot.book.take() {
             for id in book.entries.keys() {
                 self.net.detach(id);

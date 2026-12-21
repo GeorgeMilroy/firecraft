@@ -969,8 +969,9 @@ fn interactive_only_commands_are_refused_to_other_callers() {
 }
 
 /// The test-only write command proves the gate: on a read-only connection its body never runs
-/// and nothing is spawned; on a connection the engine does not know it is refused as well; on a
-/// writable one it runs (ARC-033, SEC-050, QA-057).
+/// and nothing is spawned; on a connection the engine does not know it is refused as well, once
+/// on its task while the saved connections are still to be read and before anything is spawned
+/// from then on; on a writable one it runs (ARC-033, SEC-050, QA-057).
 #[test]
 fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs() {
     covers!("ARC-033", "SEC-050", "QA-057");
@@ -984,6 +985,14 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
         rig.spawner.run_until_stalled();
         (spawned, block_on(invocation.outcome()).unwrap())
     };
+    // The saved connections are not read yet, and the ID may be one of them: the invocation's
+    // task reads them and passes the gate there, before the body.
+    let (spawned, unknown) = probe(Caller::Cli);
+    assert_eq!(spawned, 1, "judged on its task, after the store is read");
+    assert_eq!(
+        unknown.unwrap_err().code(),
+        crate::safety::UNKNOWN_CONNECTION
+    );
     let (spawned, unknown) = probe(Caller::Cli);
     assert_eq!(spawned, 0, "refused before anything is spawned");
     assert_eq!(
@@ -1021,6 +1030,53 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
     rig.engine
         .set_connection_marks("demo", Some(ConnectionMarks { read_only: true }));
     assert!(rig.run("settings.get", &json!({})).is_ok());
+}
+
+/// A write that comes before the saved connections are read ends with the store's own error
+/// when the store cannot be opened, and its body never runs: nothing can then be told of the
+/// connection (SEC-050, ARC-033). A program without a store refuses at once, as unknown.
+#[test]
+fn a_write_before_the_store_is_read_fails_with_the_stores_error_when_it_cannot_open() {
+    covers!("SEC-050", "ARC-033");
+    let rig = rig();
+    let other = block_on(rig.source.lock.try_acquire()).unwrap().unwrap();
+    let write = json!({"connection": "demo"});
+    let refused = rig.run("testkit.probes.write", &write).unwrap_err();
+    assert_eq!(refused.code(), STORE_UNAVAILABLE);
+    assert_eq!(text_fact(&refused, "state"), Some("held_elsewhere"));
+    drop(other);
+    // Once the other instance lets go and the store is tried again, it opens and holds no such
+    // connection.
+    assert!(block_on(rig.engine.open_store()).is_some_and(|state| state.is_open()));
+    let unknown = rig.run("testkit.probes.write", &write).unwrap_err();
+    assert_eq!(unknown.code(), crate::safety::UNKNOWN_CONNECTION);
+    rig.engine
+        .set_connection_marks("demo", Some(ConnectionMarks { read_only: false }));
+    // The first run of the body: neither refusal reached it.
+    assert_eq!(
+        rig.run("testkit.probes.write", &write).unwrap(),
+        json!({"runs": 1})
+    );
+
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(0));
+    let engine = Engine::new(
+        commands::registry(about()).unwrap(),
+        Ports {
+            spawner: Arc::new(spawner.clone()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+        },
+        None,
+    );
+    let mut invocation = engine
+        .by(Caller::Cli)
+        .invoke("testkit.probes.write", &write);
+    assert_eq!(spawner.pending(), 0, "no store: refused at once");
+    assert_eq!(
+        block_on(invocation.outcome()).unwrap().unwrap_err().code(),
+        crate::safety::UNKNOWN_CONNECTION
+    );
 }
 
 /// The interface is told what changed: a setting, the store's state, a cleared family.

@@ -839,15 +839,47 @@ fn the_gate_refuses_writes_to_read_only_and_unknown_connections() {
     );
     // After a restart the marks are set again from the store.
     let rig = rig.restarted(&WITH_VAULT);
-    assert_eq!(
-        code(rig.write_probe(&writable)),
-        crate::safety::UNKNOWN_CONNECTION.as_str(),
-        "nothing is known before the store is open"
-    );
     rig.list();
     assert_eq!(
         code(rig.write_probe(&writable)),
         crate::safety::READ_ONLY.as_str()
+    );
+}
+
+/// A write that is the first command of a run, as every command of the CLI is, is judged with
+/// the saved connections' marks: the gate reads them from the store before it judges, so a
+/// read-only connection refuses as read-only, a writable one lets the body run, and an ID that
+/// is not saved is unknown (SEC-050, ARC-033).
+#[test]
+fn the_first_command_of_a_run_is_judged_with_the_saved_connections() {
+    covers!("SEC-050", "ARC-033");
+    let rig = rig();
+    let read_only = id_of(&rig.add_key(&json!({ "read_only": true })));
+    let writable = id_of(&rig.add_key(&json!({ "project_id": "demo-other" })));
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(
+        code(rig.write_probe(&read_only)),
+        crate::safety::READ_ONLY.as_str(),
+        "read from the store, not refused as unknown"
+    );
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(rig.write_probe(&writable).unwrap(), json!({"runs": 1}));
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(
+        code(rig.write_probe("33333333-0000-4000-8000-000000000009")),
+        crate::safety::UNKNOWN_CONNECTION.as_str()
+    );
+    // Once the saved connections are forgotten (all data erased), the next write reads again
+    // and finds none.
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(
+        code(rig.write_probe(&writable)),
+        crate::safety::UNKNOWN_CONNECTION.as_str()
+    );
+    assert_eq!(
+        rig.write_probe(&writable).unwrap_err().category(),
+        Category::NotFound
     );
 }
 

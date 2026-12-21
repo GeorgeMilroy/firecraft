@@ -50,3 +50,6 @@ connections.check_emulator_addresses
 connections.check_credential
 connections.credential_users
 connections.switch_principal
+connections.resources.add
+connections.resources.remove
+connections.read_only_marks.set

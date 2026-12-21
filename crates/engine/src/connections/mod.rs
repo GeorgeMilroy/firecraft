@@ -25,6 +25,7 @@ pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
 pub(crate) mod limit;
+pub(crate) mod resources;
 pub mod transfer;
 pub(crate) mod uses;
 pub mod view;
@@ -377,8 +378,13 @@ impl Net {
         }
     }
 
-    /// Sets the safety policy's marks from the record (SEC-050).
+    /// Sets the safety policy's marks from the record: the connection's (SEC-050) and its
+    /// resources' (SEC-110).
     pub(crate) fn mark(&self, record: &ConnectionRecord) {
+        self.marks.set_resources(
+            record.id.as_str(),
+            Some(record.read_only_resources.iter().cloned().collect()),
+        );
         self.marks.set(
             record.id.as_str(),
             Some(ConnectionMarks {
@@ -395,6 +401,7 @@ impl Net {
         self.gcloud.forget(id);
         self.uses.forget(id);
         self.marks.set(id.as_str(), None);
+        self.marks.set_resources(id.as_str(), None);
     }
 
     /// The error that put the connection's tokens into "needs attention", for any scope set its

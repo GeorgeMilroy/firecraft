@@ -2010,6 +2010,9 @@ fn changing_connections_is_interactive_only() {
         "connections.confirm_principal",
         "connections.switch_principal",
         "connections.add_emulator",
+        "connections.resources.add",
+        "connections.resources.remove",
+        "connections.read_only_marks.set",
     ];
     for spec in rig.engine.registry().specs() {
         let meta = spec.meta();
@@ -2138,6 +2141,15 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
             Some(credential_id),
         );
         record.read_only = access == Access::ReadOnly;
+        // The bucket its objects are read from is in its resource set: a credentialed request to
+        // a bucket outside it is refused at the port (SEC-027).
+        record
+            .resource_set
+            .push(firecraft_store::records::ResourceSetEntry {
+                kind: firecraft_store::records::ResourceSetKind::Bucket,
+                name: String::from("demo-bucket"),
+                mark: firecraft_store::records::ResourceMark::Discovered,
+            });
         let credential = CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&key));
         net.attach(&record, Some(&credential));
         let joined = Joined {
@@ -2148,6 +2160,7 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
             quota: Quota::of(&record),
             gate: super::limit::Gate::new(record.request_concurrency),
             uses: None,
+            scope: super::resources::scope_of(&record),
         };
         let request = |url: &str| {
             HttpRequest::new(
@@ -2307,3 +2320,5 @@ fn erasing_all_data_forgets_every_connection_and_its_token() {
 mod followups;
 
 mod transfers;
+
+mod resources;

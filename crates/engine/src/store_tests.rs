@@ -1345,6 +1345,7 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
         .by(Caller::Interface)
         .call::<commands::probe::WriteProbe>(commands::probe::WriteProbeParams {
             connection: String::from("demo"),
+            resource: None,
         });
     assert_eq!(rig.spawner.pending(), 0);
     assert_eq!(

@@ -12,6 +12,12 @@ use url::Url;
 use crate::egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
+pub mod scope;
+
+pub use scope::{
+    BUCKET_OUTSIDE_SCOPE, INSTANCE_OUTSIDE_SCOPE, PROJECT_OUTSIDE_SCOPE, ResourceScope,
+};
+
 /// The only client identification FireCraft sends (SEC-026): `FireCraft/<version>`.
 pub const USER_AGENT: &str = concat!("FireCraft/", env!("CARGO_PKG_VERSION"));
 
@@ -256,6 +262,11 @@ fn is_token_byte(byte: u8) -> bool {
 /// [`Departures`], which counts the sends of the request, and [`RetryCutoff`], the latest moment
 /// the retry after a token renewal of a request that changes remote data may start. Neither is
 /// sent; copies share the first and keep the second.
+///
+/// A request made with a connection's credential carries the connection's [`ResourceScope`]
+/// (SEC-027), set by the token client in the step that attaches the credential; [`admit`] refuses
+/// the request, and every redirect hop of it that still carries the credential, outside that
+/// scope. Copies and hops keep it.
 pub struct HttpRequest {
     class: DestinationClass,
     method: Method,
@@ -265,6 +276,7 @@ pub struct HttpRequest {
     redirects: u8,
     departures: Option<Departures>,
     retry_cutoff: Option<RetryCutoff>,
+    scope: Option<Arc<ResourceScope>>,
 }
 
 impl HttpRequest {
@@ -285,6 +297,7 @@ impl HttpRequest {
             redirects: 0,
             departures: None,
             retry_cutoff: None,
+            scope: None,
         })
     }
 
@@ -302,7 +315,26 @@ impl HttpRequest {
             redirects: self.redirects,
             departures: self.departures.clone(),
             retry_cutoff: self.retry_cutoff,
+            scope: self.scope.clone(),
         }
+    }
+
+    /// The same request, limited to what `scope` admits (SEC-027): [`admit`] refuses it, and
+    /// every redirect hop of it that still carries a credential, outside the scope. A scope given
+    /// earlier is replaced: the token
+    /// client sets the connection's own in the step that attaches its credential, whatever a
+    /// caller set before.
+    #[must_use]
+    pub fn with_scope(mut self, scope: Arc<ResourceScope>) -> Self {
+        self.scope = Some(scope);
+        self
+    }
+
+    /// The scope the request is limited to; `None` for a request that carries no connection's
+    /// credential.
+    #[must_use]
+    pub fn scope(&self) -> Option<&ResourceScope> {
+        self.scope.as_deref()
     }
 
     /// The same request, its sends counted by `departures` (ARC-052): every copy made with
@@ -480,6 +512,7 @@ impl HttpRequest {
                 redirects,
                 departures: self.departures,
                 retry_cutoff: self.retry_cutoff,
+                scope: self.scope,
             });
         }
         let becomes_get = match redirect.status() {
@@ -873,15 +906,18 @@ impl fmt::Debug for HttpResponse {
 /// It **must not** use a proxy the policy does not know of, send cookies or cached credentials,
 /// or retry by itself (retries are the engine's, ARC-052).
 ///
-/// The resource set of SEC-027 (M2) will narrow the policy per connection; it will arrive as a
-/// per-request argument, not as a change to the adapters.
+/// The resource set of SEC-027 narrows the policy per connection: it arrives on the request
+/// ([`HttpRequest::scope`]) and is judged by [`admit`], so no adapter changes for it.
 pub trait HttpClient: MaybeSend + MaybeSync {
     /// Sends `request` and returns the response once its headers have arrived.
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>>;
 }
 
 /// The check every `HttpClient` runs first: the request's URL against `policy`, then the class of
-/// the host against the class the request carries (ARC-093, SEC-054). It reads only the request,
+/// the host against the class the request carries (ARC-093, SEC-054), then, for a request made
+/// with a connection's credential (one that carries its scope and a header of
+/// [`CREDENTIAL_HEADERS`]), the URL against the connection's [`ResourceScope`] (SEC-027).
+/// It reads only the request,
 /// so it runs before any name is looked up. A request it admits has left: its [`Departures`], if
 /// it has any, count one more send (ARC-052), so an adapter calls it once per send, when it
 /// begins to send, and nothing else calls it before the request is handed to an adapter. A
@@ -891,12 +927,20 @@ pub trait HttpClient: MaybeSend + MaybeSync {
 /// # Errors
 ///
 /// The policy's refusal, as an `InvalidInput` error; `egress.class_mismatch` for a host of
-/// another class; [`REQUEST_WITHDRAWN`], of the category `Cancelled`, for a request given up
-/// before it left.
+/// another class; the scope's refusal, an `InvalidInput` error with
+/// [`PROJECT_OUTSIDE_SCOPE`], [`INSTANCE_OUTSIDE_SCOPE`] or [`BUCKET_OUTSIDE_SCOPE`];
+/// [`REQUEST_WITHDRAWN`], of the category `Cancelled`, for a request given up before it left.
 pub fn admit(policy: &EgressPolicy, request: &HttpRequest) -> Result<Destination, Error> {
     let destination = policy.check(request.url()).map_err(Error::from)?;
     if destination.class() != request.class() {
         return Err(EgressRefusal::ClassMismatch.into());
+    }
+    // A request made with the connection's credential is judged by its scope. A hop to another
+    // origin no longer carries the credential (SEC-023), and is judged as any other request.
+    if let Some(scope) = &request.scope
+        && request.headers.iter().any(Header::is_credential)
+    {
+        scope.check(request.url())?;
     }
     if let Some(departures) = &request.departures {
         departures.mark_sent()?;

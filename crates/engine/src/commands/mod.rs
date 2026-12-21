@@ -86,6 +86,10 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(connections::CheckCredential)?;
     registry.register(connections::CredentialUsers)?;
     registry.register(gcloud::SwitchPrincipal)?;
+    // A connection's resources and their read-only marks (CON-042, CON-104, SEC-110).
+    registry.register(connections::AddResource)?;
+    registry.register(connections::RemoveResource)?;
+    registry.register(connections::SetReadOnlyMark)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

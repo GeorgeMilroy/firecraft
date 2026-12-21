@@ -413,6 +413,7 @@ fn each_join_adapter_refuses_a_host_of_the_other_class_before_anything_is_sent()
         quota: crate::connections::join::Quota::NotChosen,
         gate: crate::connections::limit::Gate::new(8),
         uses: None,
+        scope: firecraft_ports::ResourceScope::account(),
     };
     let refused = block_on(joined.send(request(
         DestinationClass::Emulator,

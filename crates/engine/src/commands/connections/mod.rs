@@ -11,6 +11,7 @@ pub mod add;
 pub mod edit;
 pub mod emulators;
 pub mod remove;
+pub mod resources;
 pub mod test;
 
 pub use add::{
@@ -29,6 +30,10 @@ pub use emulators::{
 pub use remove::{
     CredentialUsers, CredentialUsersOutput, Remove, RemoveCredential, RemoveCredentialOutput,
     RemoveCredentialParams, RemoveOutput, RemoveParams, RemovedKind,
+};
+pub use resources::{
+    AddResource, AddResourceParams, RemoveResource, RemoveResourceParams, ResourceOutput,
+    SetReadOnlyMark, SetReadOnlyMarkParams,
 };
 pub use test::{Test, TestOutput, TestParams};
 
@@ -128,6 +133,8 @@ pub(crate) async fn run_test(
         quota: quota.clone(),
         gate: net.gates.of(&record.id, record.request_concurrency),
         uses: Some(crate::connections::uses::UseNote::of(net)),
+        // The test reads the project's number and lists the instances by it in one run.
+        scope: crate::connections::resources::scope_of(record).learning_number(),
     };
     let test = test_connection(&joined, &project, kind).await;
     let quota_project = match &quota {

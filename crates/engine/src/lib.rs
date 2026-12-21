@@ -86,7 +86,7 @@ pub use invocation::{
 };
 pub use local::{Changes, STORE_UNAVAILABLE, StorePorts, StoreSource, StoreState};
 pub use registry::Registry;
-pub use safety::{Caller, ConnectionMarks};
+pub use safety::{Caller, ConnectionMarks, NamedResource};
 pub use secret::SecretText;
 pub use spec::{CommandMeta, CommandSpec, StoreNeed};
 

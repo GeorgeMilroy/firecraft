@@ -145,6 +145,10 @@ impl HttpClient for Stand {
     }
 }
 
+/// A path of the connection's own database: a Firestore request made with its credential names
+/// its project (SEC-027).
+const DATABASE_PATH: &str = "/v1/projects/demo-project/databases/(default)/documents:commit";
+
 fn request(path: &str) -> HttpRequest {
     HttpRequest::new(
         DestinationClass::RealProject,
@@ -486,6 +490,7 @@ fn connection(gate: &Gate) -> Connection {
         quota: super::super::join::Quota::Project(String::from("demo-project")),
         gate: gate.clone(),
         uses: None,
+        scope: firecraft_ports::ResourceScope::project("demo-project"),
     };
     Connection {
         clock,
@@ -582,7 +587,8 @@ fn a_change_waiting_in_the_gate_at_its_start_deadline_is_not_sent() {
     assert!(poll(&mut ahead, Waker::noop()).is_pending());
     assert_eq!(gate.in_flight(), 1);
     let runner = retrier(&on);
-    let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change(&on)));
+    let mut write =
+        std::pin::pin!(runner.change(DATABASES, request(DATABASE_PATH), 1024, change(&on)));
     assert!(run_for(&on, write.as_mut(), 0).is_none());
     assert_eq!(gate.waiting(), 1);
     // The runner looks at the cancellation every half second: sixty looks to the deadline.
@@ -607,7 +613,8 @@ fn a_change_waiting_for_its_token_at_its_start_deadline_is_not_sent() {
     let gate = Gate::new(8);
     let on = connection(&gate);
     let runner = retrier(&on);
-    let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change(&on)));
+    let mut write =
+        std::pin::pin!(runner.change(DATABASES, request(DATABASE_PATH), 1024, change(&on)));
     assert!(run_for(&on, write.as_mut(), 0).is_none());
     assert_eq!(
         gate.in_flight(),
@@ -633,7 +640,7 @@ fn a_read_waiting_for_its_token_is_given_no_deadline() {
     on.http
         .respond(firecraft_ports::fakes::ScriptedResponse::new(200).with_chunk("{}"));
     let runner = retrier(&on);
-    let mut read = std::pin::pin!(runner.read(DATABASES, request("/v1/x"), 1024));
+    let mut read = std::pin::pin!(runner.read(DATABASES, request(DATABASE_PATH), 1024));
     assert!(run_for(&on, read.as_mut(), 10).is_none());
     // Nothing on the clock but the next look at the cancellation.
     assert_eq!(on.clock.sleepers(), 1);
@@ -757,6 +764,7 @@ fn over(on: &Connection, service: Arc<TimedService>) -> super::super::join::Join
         quota: super::super::join::Quota::Project(String::from("demo-project")),
         gate: on.joined.gate.clone(),
         uses: None,
+        scope: firecraft_ports::ResourceScope::project("demo-project"),
     }
 }
 
@@ -806,8 +814,12 @@ fn a_rejection_whose_body_stalls_ends_the_attempt_of_a_change_by_its_sixty_secon
         let joined = over(&on, Arc::clone(&service));
         let runner = retrier_over(&on, &joined);
         let start = firecraft_ports::Clock::monotonic(&on.clock);
-        let mut write =
-            std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, not_idempotent(&on)));
+        let mut write = std::pin::pin!(runner.change(
+            DATABASES,
+            request(DATABASE_PATH),
+            1024,
+            not_idempotent(&on)
+        ));
         // The first token comes, the change leaves; the renewal after the rejection waits.
         assert!(run_for(&on, write.as_mut(), 0).is_none());
         on.door.close();
@@ -836,7 +848,10 @@ fn a_redirect_hop_through_the_token_client_does_not_restart_the_sixty_seconds() 
             Timed::Answer(
                 std::time::Duration::from_secs(50),
                 307,
-                vec![("location", "https://firestore.googleapis.com/v1/y")],
+                vec![(
+                    "location",
+                    "https://firestore.googleapis.com/v1/projects/demo-project/databases/y",
+                )],
             ),
             Timed::Hang,
         ],
@@ -845,7 +860,7 @@ fn a_redirect_hop_through_the_token_client_does_not_restart_the_sixty_seconds() 
     let runner = retrier_over(&on, &joined);
     let start = firecraft_ports::Clock::monotonic(&on.clock);
     let mut write =
-        std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, not_idempotent(&on)));
+        std::pin::pin!(runner.change(DATABASES, request(DATABASE_PATH), 1024, not_idempotent(&on)));
     let failure = run_for(&on, write.as_mut(), 1000)
         .expect("the change ends")
         .unwrap_err();
@@ -873,7 +888,7 @@ fn a_change_first_polled_after_its_start_deadline_is_not_sent_through_the_gate()
     let runner = retrier_over(&on, &joined);
     let change = change(&on);
     on.clock.advance(std::time::Duration::from_secs(31));
-    let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change));
+    let mut write = std::pin::pin!(runner.change(DATABASES, request(DATABASE_PATH), 1024, change));
     let failure = run_for(&on, write.as_mut(), 10).unwrap().unwrap_err();
     assert_eq!(
         failure.error().code(),
@@ -901,7 +916,7 @@ fn the_retry_after_a_renewal_polled_after_the_cutoff_is_not_sent() {
     let joined = over(&on, Arc::clone(&service));
     let runner = retrier_over(&on, &joined);
     let mut write =
-        std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, not_idempotent(&on)));
+        std::pin::pin!(runner.change(DATABASES, request(DATABASE_PATH), 1024, not_idempotent(&on)));
     // The first token.
     assert!(
         write

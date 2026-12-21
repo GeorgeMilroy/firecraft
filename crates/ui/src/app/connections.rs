@@ -582,6 +582,9 @@ mod tests {
             emulators: Vec::new(),
             added: None,
             last_used: None,
+            project_number: None,
+            resources: Vec::new(),
+            resource_set: Vec::new(),
         }
     }
 

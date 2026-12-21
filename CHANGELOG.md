@@ -445,6 +445,13 @@ All notable changes to FireCraft are recorded here. The format follows
   it, and **Recently closed** reopens the last 20 tabs closed. A tab that is not loaded says what
   **Load** will request; a tab with unsaved changes shows a dot, and leaving or quitting asks
   once. Below the Medium width the panes show one at a time in one tab bar.
+- A connection's resources: a Firestore database, a Realtime Database instance or a Cloud Storage
+  bucket can be added by hand (`connections.resources.add`) and removed
+  (`connections.resources.remove`); an instance or a bucket is added only once its address or
+  name is typed back, since it may belong to another project. Each resource can be marked
+  read-only (`connections.read_only_marks.set`): a command that would change it is refused before
+  anything is sent, and the mark is removed only once the resource's name is typed. The
+  connection's details list its resources, their marks and the project number once read.
 
 ### Changed
 
@@ -542,6 +549,10 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
+- A request made with a connection's credential carries that connection's project, project
+  number and resources, and the adapter that sends it refuses a Firestore path of another project,
+  a Realtime Database instance or a Cloud Storage bucket that is not one of the connection's;
+  each redirect is judged again.
 - `firecraft-cli run` refuses a private key, a token or a client secret given in `--params` on
   the command line, where other programs can read it; give it with `--params-file` or on
   standard input. Each such parameter is marked in its command's schema.

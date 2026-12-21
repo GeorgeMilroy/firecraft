@@ -9,6 +9,13 @@
 //! request of the real-project class (SEC-020 to SEC-028, SEC-054), `x-goog-user-project` only
 //! where the kind of credential asks for it (CON-023), and one retry after a 401 (CON-052).
 //! A request to a host of no row of the table is refused before any token is obtained.
+//!
+//! [`Joined::scope`] is the connection's scope (SEC-027): its project, its number once known and
+//! its resource set, made by [`resources::scope_of`](super::resources::scope_of) from the record,
+//! or [`ResourceScope::account`] for a listing made before any project is chosen (CON-024). The
+//! driver attaches it in the step that attaches the token, so every request a client sends
+//! through a `Joined`, and every redirect hop of it that still carries the token, is refused by
+//! the HTTP port outside the connection's project and resource set.
 
 use std::sync::Arc;
 
@@ -20,7 +27,9 @@ use firecraft_clients::request::{
     IDENTITY_TOOLKIT_HOST,
 };
 use firecraft_model::{Category, Error, ErrorCode, error_code};
-use firecraft_ports::{BoxFuture, DestinationClass, HttpClient, HttpRequest, HttpResponse};
+use firecraft_ports::{
+    BoxFuture, DestinationClass, HttpClient, HttpRequest, HttpResponse, ResourceScope,
+};
 use firecraft_store::records::{ConnectionRecord, RecordId, UserProject};
 
 use super::limit::Gate;
@@ -97,6 +106,9 @@ pub(crate) struct Joined {
     /// Where each request that reached the service notes the connection's use (SEC-009); `None`
     /// where nothing is noted.
     pub(crate) uses: Option<UseNote>,
+    /// What the connection's credential may reach (SEC-027): `resources::scope_of(&record)` for a
+    /// saved connection, [`ResourceScope::account`] for a listing before any project is chosen.
+    pub(crate) scope: ResourceScope,
 }
 
 impl HttpClient for Joined {
@@ -118,6 +130,7 @@ impl HttpClient for Joined {
                     &self.connection,
                     scopes,
                     self.quota.attached(),
+                    &self.scope,
                     request,
                 ))
                 .await?;

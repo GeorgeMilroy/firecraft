@@ -59,6 +59,8 @@ pub(crate) async fn list_with(
         quota: Quota::NotChosen,
         gate,
         uses,
+        // The listing names no project (CON-024), so it reaches none (SEC-027).
+        scope: firecraft_ports::ResourceScope::account(),
     };
     let mut listing = ProjectListing {
         projects: Vec::new(),

@@ -21,6 +21,9 @@
 //!   cut-off the request carries (ARC-052); when it cannot, the rejection is the answer. The
 //!   deadline by which such a request must first start is not the driver's: the caller drops a
 //!   request still waiting for its token then, which is a cancellation (ARC-037).
+//! - The token goes with the connection's [`ResourceScope`] (SEC-027): the request the token is
+//!   attached to is limited to it in the same step, so the HTTP port refuses it, and every
+//!   redirect hop of it, outside the connection's project and resource set.
 //! - Redirects are followed only as the egress policy and `HttpRequest::follow` allow
 //!   ([`send_following`]): a redirect to another origin keeps none of the request's credentials
 //!   (SEC-023).
@@ -45,7 +48,7 @@ use firecraft_model::{Category, Error, MonotonicTime, SecretBytes, error_code, t
 use firecraft_ports::http::limits;
 use firecraft_ports::{
     BodyStream, BoxFuture, Clock, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse,
-    MaybeSend, MaybeSync, Spawner,
+    MaybeSend, MaybeSync, ResourceScope, Spawner,
 };
 
 use crate::attach::{Credential, QuotaProject, attach, attachment};
@@ -405,6 +408,10 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// unauthenticated is retried once with a renewed token; a second rejection is an `Auth`
     /// error (CON-052).
     ///
+    /// The request is limited to `scope`, the connection's project and resource set (SEC-027),
+    /// in the step that attaches the token: whatever scope it carried before is replaced, and the
+    /// HTTP port refuses it, and every redirect hop of it, outside the scope.
+    ///
     /// A request that carries a [`RetryCutoff`](firecraft_ports::RetryCutoff), one that changes
     /// remote data (ARC-052), is retried after its rejection only when the retry can start before
     /// the cut-off, counted from this method's first send of it. The body of its first rejection
@@ -426,8 +433,10 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
         connection: &C,
         scopes: ScopeSet,
         quota: QuotaProject<'_>,
+        scope: &ResourceScope,
         request: HttpRequest,
     ) -> Result<HttpResponse, Error> {
+        let scope = Arc::new(scope.clone());
         // Refused before any token is obtained: a token never goes with a request of another
         // class (SEC-054, CON-032).
         {
@@ -474,8 +483,9 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                     quota,
                     request.class(),
                 )?;
-                attach(request.duplicate(), &attached, Some(token))
-                    .map(|request| (request, generation))
+                // The credential goes only with the connection's scope (SEC-027).
+                let scoped = request.duplicate().with_scope(Arc::clone(&scope));
+                attach(scoped, &attached, Some(token)).map(|request| (request, generation))
             });
             let (authorized, generation) = match limit {
                 // The renewal, raced against the cut-off: when the cut-off comes first, the

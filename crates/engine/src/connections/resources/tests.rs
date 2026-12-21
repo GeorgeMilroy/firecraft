@@ -1,0 +1,175 @@
+//! The rules of a connection's resources as plain functions: the scope a record gives its
+//! credential (SEC-027, LOC-070), and what an added resource may be (CON-042, FS-004).
+
+use std::sync::Arc;
+
+use firecraft_model::Category;
+use firecraft_ports::{DestinationClass, EgressPolicy, HttpRequest, Method, Url};
+use firecraft_store::records::{
+    ConnectionRecord, Environment, Method as Kind, ProjectNumber, RecordId, ResourceMark,
+    ResourceSetEntry, ResourceSetKind,
+};
+use firecraft_testkit::covers;
+
+use super::{
+    NAME_INVALID, NOT_AN_INSTANCE, check_bucket, check_database, check_instance_name,
+    instance_host, instance_name, scope_of,
+};
+
+fn record() -> ConnectionRecord {
+    ConnectionRecord::new(
+        RecordId::parse("44444444-0000-4000-8000-000000000004").unwrap(),
+        String::from("Demo"),
+        String::from("demo-project"),
+        Kind::PastedToken,
+        Environment::Development,
+        None,
+        None,
+    )
+}
+
+fn entry(kind: ResourceSetKind, name: &str, mark: ResourceMark) -> ResourceSetEntry {
+    ResourceSetEntry {
+        kind,
+        name: name.to_owned(),
+        mark,
+    }
+}
+
+/// Whether a request made with the credential of `record` to `url` is admitted by the port.
+fn admitted(record: &ConnectionRecord, url: &str) -> bool {
+    let request = HttpRequest::new(
+        DestinationClass::RealProject,
+        Method::Get,
+        Url::parse(url).unwrap(),
+    )
+    .unwrap()
+    .with_header("authorization", "Bearer synthetic-token")
+    .unwrap()
+    .with_scope(Arc::new(scope_of(record)));
+    firecraft_ports::http::admit(&EgressPolicy::fixed(), &request).is_ok()
+}
+
+/// The scope holds the project, its number once known, and the entries found by discovery or
+/// confirmed by the user; an entry from a file reaches nothing until its mark changes.
+#[test]
+fn a_records_scope_holds_its_project_and_its_usable_resource_set() {
+    covers!("SEC-027", "LOC-070");
+    let mut record = record();
+    record.resource_set = vec![
+        entry(
+            ResourceSetKind::DatabaseInstance,
+            "found-db.firebaseio.com",
+            ResourceMark::Discovered,
+        ),
+        entry(
+            ResourceSetKind::Bucket,
+            "confirmed-bucket",
+            ResourceMark::Confirmed,
+        ),
+        entry(
+            ResourceSetKind::DatabaseInstance,
+            "filed-db.firebaseio.com",
+            ResourceMark::FromFile,
+        ),
+        entry(
+            ResourceSetKind::Bucket,
+            "filed-bucket",
+            ResourceMark::FromFile,
+        ),
+    ];
+    assert!(admitted(
+        &record,
+        "https://firestore.googleapis.com/v1/projects/demo-project/databases"
+    ));
+    assert!(admitted(&record, "https://found-db.firebaseio.com/a.json"));
+    assert!(admitted(
+        &record,
+        "https://storage.googleapis.com/storage/v1/b/confirmed-bucket/o"
+    ));
+    assert!(!admitted(&record, "https://filed-db.firebaseio.com/a.json"));
+    assert!(!admitted(
+        &record,
+        "https://storage.googleapis.com/storage/v1/b/filed-bucket/o"
+    ));
+    let by_number = "https://firestore.googleapis.com/v1/projects/123456789012/databases";
+    assert!(
+        !admitted(&record, by_number),
+        "not before the number is known"
+    );
+    record.project_number = ProjectNumber::parse("123456789012");
+    assert!(admitted(&record, by_number));
+    // Confirming the entry from a file by name changes its mark, and it reaches its host.
+    record.resource_set[2].mark = ResourceMark::Confirmed;
+    assert!(admitted(&record, "https://filed-db.firebaseio.com/a.json"));
+}
+
+#[test]
+fn an_instance_is_an_https_address_of_an_instance_host_on_the_allow_list() {
+    covers!("CON-042");
+    for (address, host) in [
+        (
+            "https://demo-db.europe-west1.firebasedatabase.app",
+            "demo-db.europe-west1.firebasedatabase.app",
+        ),
+        ("https://demo-db.firebaseio.com/", "demo-db.firebaseio.com"),
+        ("https://DEMO-DB.firebaseio.com", "demo-db.firebaseio.com"),
+    ] {
+        assert_eq!(instance_host(address).unwrap(), host, "{address}");
+    }
+    for address in [
+        "http://demo-db.firebaseio.com",
+        "https://demo-db.firebaseio.com/path",
+        "https://demo-db.firebaseio.com/?ns=other",
+        "https://demo-db.firebaseio.com/#x",
+        "https://demo-db.firebaseio.com:8443",
+        "https://user@demo-db.firebaseio.com",
+        "https://firebaseio.com",
+        "https://firestore.googleapis.com",
+        "https://demo-db.firebaseio.com.example.com",
+        "https://localhost:9000",
+        "demo-db.firebaseio.com",
+        "",
+    ] {
+        let error = instance_host(address).unwrap_err();
+        assert_eq!(error.code(), NOT_AN_INSTANCE, "{address}");
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert!(error.facts().is_empty(), "nothing of the text: {address}");
+    }
+    assert_eq!(
+        instance_name("demo-db.europe-west1.firebasedatabase.app"),
+        "demo-db"
+    );
+}
+
+#[test]
+fn a_name_that_cannot_be_one_is_refused() {
+    covers!("CON-042", "SEC-110");
+    check_instance_name("demo-db").unwrap();
+    for name in ["", "Demo", "demo.db", "-demo", "demo-", "demo db"] {
+        assert_eq!(
+            check_instance_name(name).unwrap_err().code(),
+            NAME_INVALID,
+            "{name:?}"
+        );
+    }
+    check_bucket("demo-project.firebasestorage.app").unwrap();
+    for name in ["", "a b", "a/b", "a\nb", &"b".repeat(223)] {
+        assert_eq!(
+            check_bucket(name).unwrap_err().code(),
+            NAME_INVALID,
+            "{name:?}"
+        );
+    }
+    let record = record();
+    check_database(&record, "(default)").unwrap();
+    check_database(&record, "orders-eu").unwrap();
+    for id in ["Orders", "ab", "1orders", "orders-", "../x"] {
+        let error = check_database(&record, id).unwrap_err();
+        assert_eq!(
+            error.code().as_str(),
+            "firestore.database_id_invalid",
+            "{id}"
+        );
+    }
+}

@@ -15,7 +15,10 @@ use firecraft_model::{
     Category, Error, ErrorCode, FactValue, OutsideText, StaticText, UtcTime, error_code, text,
 };
 use firecraft_store::keeping::CredentialHome;
-use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
+use firecraft_store::records::{
+    ConnectionRecord, Environment, Method, RecordId, Resource, ResourceKind, ResourceMark,
+    ResourceSetKind, UserProject,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -317,6 +320,130 @@ pub struct ConnectionView {
     #[serde(serialize_with = "maybe_rfc3339")]
     #[schemars(with = "Option<String>")]
     pub last_used: Option<UtcTime>,
+    /// The project number, once it has been read (CON-040); `None` until then, and always for an
+    /// emulator connection.
+    pub project_number: Option<String>,
+    /// The resources the user added by hand (CON-104) and those marked read-only (SEC-110), in
+    /// the order of their kind and name, each with both marks.
+    pub resources: Vec<ResourceView>,
+    /// The instance hosts and bucket names its credential may reach (SEC-027), each with how it
+    /// came there: an entry from a file reaches nothing until it is confirmed (SEC-065).
+    pub resource_set: Vec<ResourceSetView>,
+}
+
+/// The kind of a resource of a connection (CON-042, SEC-110), as the parameters name it.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceKindName {
+    /// A Firestore database, by its ID.
+    FirestoreDatabase,
+    /// A Realtime Database instance, by its name.
+    DatabaseInstance,
+    /// A Cloud Storage bucket, by its name.
+    Bucket,
+}
+
+impl From<ResourceKindName> for ResourceKind {
+    fn from(kind: ResourceKindName) -> Self {
+        match kind {
+            ResourceKindName::FirestoreDatabase => Self::FirestoreDatabase,
+            ResourceKindName::DatabaseInstance => Self::DatabaseInstance,
+            ResourceKindName::Bucket => Self::Bucket,
+        }
+    }
+}
+
+impl From<ResourceKind> for ResourceKindName {
+    fn from(kind: ResourceKind) -> Self {
+        match kind {
+            ResourceKind::FirestoreDatabase => Self::FirestoreDatabase,
+            ResourceKind::DatabaseInstance => Self::DatabaseInstance,
+            ResourceKind::Bucket => Self::Bucket,
+        }
+    }
+}
+
+/// A resource of a connection that the user added by hand or marked read-only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ResourceView {
+    /// The kind.
+    pub kind: ResourceKindName,
+    /// The database ID, the instance's name or the bucket's name.
+    pub name: String,
+    /// Added by hand (CON-104): listed beside the discovered ones with this mark.
+    pub added_by_hand: bool,
+    /// Marked read-only (SEC-110): its writes are refused.
+    pub read_only: bool,
+}
+
+/// The kind of an entry of a resource set (SEC-027).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceSetKindName {
+    /// A Realtime Database instance, by its host.
+    DatabaseInstance,
+    /// A bucket, by its name.
+    Bucket,
+}
+
+/// How an entry came into a resource set (LOC-070).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceSetMark {
+    /// Found by discovery.
+    Discovered,
+    /// Added and confirmed by the user (CON-042).
+    Confirmed,
+    /// From a settings file (SEC-065): it reaches nothing until discovery returns it or the user
+    /// confirms it by name.
+    FromFile,
+}
+
+/// An entry of a connection's resource set (SEC-027).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ResourceSetView {
+    /// The kind.
+    pub kind: ResourceSetKindName,
+    /// The instance's host or the bucket's name.
+    pub name: String,
+    /// How it came there.
+    pub mark: ResourceSetMark,
+}
+
+/// The resources of `record` that were added by hand or marked read-only, each once.
+fn resources_of(record: &ConnectionRecord) -> Vec<ResourceView> {
+    let mut all: std::collections::BTreeSet<&Resource> = record.added_resources.iter().collect();
+    all.extend(record.read_only_resources.iter());
+    all.into_iter()
+        .map(|resource| ResourceView {
+            kind: resource.kind.into(),
+            name: resource.name.clone(),
+            added_by_hand: record.added_resources.contains(resource),
+            read_only: record.read_only_resources.contains(resource),
+        })
+        .collect()
+}
+
+/// The resource set of `record`, as it is kept.
+fn resource_set_of(record: &ConnectionRecord) -> Vec<ResourceSetView> {
+    record
+        .resource_set
+        .iter()
+        .map(|entry| ResourceSetView {
+            kind: match entry.kind {
+                ResourceSetKind::DatabaseInstance => ResourceSetKindName::DatabaseInstance,
+                ResourceSetKind::Bucket => ResourceSetKindName::Bucket,
+            },
+            name: entry.name.clone(),
+            mark: match entry.mark {
+                ResourceMark::Discovered => ResourceSetMark::Discovered,
+                ResourceMark::Confirmed => ResourceSetMark::Confirmed,
+                ResourceMark::FromFile => ResourceSetMark::FromFile,
+            },
+        })
+        .collect()
 }
 
 /// `at`, when there is one, as RFC 3339 in UTC.
@@ -488,6 +615,12 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
             (None, seen) => seen,
             (held, _) => held,
         },
+        project_number: record
+            .project_number
+            .as_ref()
+            .map(|number| number.as_str().to_owned()),
+        resources: resources_of(record),
+        resource_set: resource_set_of(record),
     }
 }
 

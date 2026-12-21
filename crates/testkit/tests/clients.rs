@@ -18,8 +18,8 @@
 )]
 
 use std::collections::BTreeSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use firecraft_clients::refusal::RefusalKind;
 use firecraft_clients::remedy::Remedy;
@@ -31,7 +31,9 @@ use firecraft_clients::{
 use firecraft_model::{Category, Error, SecretBytes};
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::routing::EgressRecord;
-use firecraft_ports::{BoxFuture, EgressPolicy, HttpClient, HttpRequest, HttpResponse};
+use firecraft_ports::{
+    BoxFuture, EgressPolicy, HttpClient, HttpRequest, HttpResponse, ResourceScope,
+};
 use firecraft_testkit::covers;
 use firecraft_testkit::standins::apis::{GoogleApis, Probe, ProbeAnswer};
 use firecraft_testkit::standins::{assert_only_allowed_hosts, assert_only_allowed_names};
@@ -42,6 +44,8 @@ struct WithMadeUpToken {
     adapter: NativeHttpClient,
     /// The header names of each request as the clients built it.
     built_with: Mutex<Vec<Vec<String>>>,
+    /// The connection's scope, attached with the token the way the engine's driver does.
+    scope: Option<Arc<ResourceScope>>,
 }
 
 impl HttpClient for WithMadeUpToken {
@@ -53,6 +57,10 @@ impl HttpClient for WithMadeUpToken {
                 .map(|header| header.name().to_owned())
                 .collect(),
         );
+        let request = match &self.scope {
+            Some(scope) => request.with_scope(Arc::clone(scope)),
+            None => request,
+        };
         let request = request
             .with_secret_header(
                 "authorization",
@@ -82,6 +90,7 @@ fn routed(standin: &GoogleApis) -> (WithMadeUpToken, EgressRecord) {
         WithMadeUpToken {
             adapter,
             built_with: Mutex::default(),
+            scope: None,
         },
         record,
     )
@@ -226,6 +235,28 @@ async fn the_project_number_is_read_through_the_adapter() {
         standin.received()[0].path(),
         "/v1beta1/projects/demo-project"
     );
+}
+
+/// The project number is read with the connection's scope on the request, and the adapter
+/// admits it for the connection's own project only: a scope of another project is refused at
+/// the adapter and nothing reaches the stand-in (CON-040).
+#[tokio::test]
+async fn the_project_number_is_read_within_the_connections_scope() {
+    covers!(C: "CON-040");
+    let standin = GoogleApis::start().unwrap();
+    let (mut http, _) = routed(&standin);
+    http.scope = Some(Arc::new(ResourceScope::project("other-project")));
+    let refused = project_number(&http, &project()).await.unwrap_err();
+    assert_eq!(
+        refused.error().code().as_str(),
+        "http.project_outside_scope"
+    );
+    assert!(standin.received().is_empty(), "nothing left");
+
+    http.scope = Some(Arc::new(ResourceScope::project("demo-project")));
+    let number = project_number(&http, &project()).await.unwrap();
+    assert_eq!(number.as_str(), "123456789012");
+    assert_eq!(standin.received().len(), 1);
 }
 
 #[tokio::test]

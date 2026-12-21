@@ -51,6 +51,7 @@ pub(crate) fn admit<C: Command>(
         meta: &C::META,
         caller: context.caller(),
         connection: C::connection(&params),
+        resource: C::resource(&params),
     };
     safety::admit_caller(&check)?;
     // A connection the policy does not know is refused here once the saved connections are
@@ -95,6 +96,7 @@ async fn gate_with_saved_connections<C: Command>(
         meta: &C::META,
         caller: context.caller(),
         connection: C::connection(params),
+        resource: C::resource(params),
     };
     safety::gate(&check, &local.net().marks)
 }

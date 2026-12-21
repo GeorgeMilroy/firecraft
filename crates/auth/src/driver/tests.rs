@@ -21,7 +21,7 @@ use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeSpawner, ScriptedRes
 use firecraft_ports::http::admit;
 use firecraft_ports::{
     BodyStream, BoxFuture, Clock, Departures, DestinationClass, EgressPolicy, HttpClient,
-    HttpRequest, HttpResponse, Method, RetryCutoff, Url,
+    HttpRequest, HttpResponse, Method, ResourceScope, RetryCutoff, Url,
 };
 use firecraft_testkit::covers;
 
@@ -397,6 +397,11 @@ fn probe() -> HttpRequest {
     .unwrap()
 }
 
+/// The scope of the connection of these tests: its own project, `demo-project`.
+fn own_scope() -> ResourceScope {
+    ResourceScope::project("demo-project")
+}
+
 fn send(rig: &Rig, http: &FakeHttpClient, connection: &'static str) -> Result<HttpResponse, Error> {
     drive(&rig.spawner, async move {
         rig.driver
@@ -405,6 +410,7 @@ fn send(rig: &Rig, http: &FakeHttpClient, connection: &'static str) -> Result<Ht
                 &connection,
                 scopes(),
                 QuotaProject::Project("demo-project"),
+                &own_scope(),
                 probe(),
             )
             .await
@@ -477,8 +483,14 @@ fn a_request_of_another_class_is_refused_before_any_token_is_obtained() {
     .unwrap();
     let error = drive(
         &rig.spawner,
-        rig.driver
-            .send(&http, &"demo", scopes(), QuotaProject::NotChosen, emulator),
+        rig.driver.send(
+            &http,
+            &"demo",
+            scopes(),
+            QuotaProject::NotChosen,
+            &own_scope(),
+            emulator,
+        ),
     )
     .unwrap_err();
     assert_eq!(error.code(), WRONG_CLASS);
@@ -812,6 +824,55 @@ fn a_redirect_to_another_origin_carries_no_credential_and_one_outside_the_rules_
     assert!(authorization(http.sent().last().unwrap()).is_none());
 }
 
+/// The token goes only with the connection's scope (SEC-027): the driver limits the request in
+/// the step that attaches the token, replacing any scope the caller set, so a request for another
+/// project, and a redirect to one, is refused by the port before it leaves, with no token sent.
+#[test]
+fn the_token_goes_only_with_the_connections_scope() {
+    covers!("SEC-027");
+    let rig = rig();
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    let source = TestSource::new(Renewal::Never, CredentialKind::PastedToken, &rig.clock);
+    rig.driver.add("pasted", source);
+    rig.driver
+        .supply_pasted(&"pasted", SecretBytes::new(b"pasted-1".to_vec()))
+        .unwrap();
+    let other = || {
+        HttpRequest::new(
+            DestinationClass::RealProject,
+            Method::Get,
+            Url::parse("https://firestore.googleapis.com/v1/projects/demo-other/databases")
+                .unwrap(),
+        )
+        .unwrap()
+        // A scope the caller set is not the one the token goes with.
+        .with_scope(Arc::new(ResourceScope::project("demo-other")))
+    };
+    let refused = drive(
+        &rig.spawner,
+        rig.driver.send(
+            &http,
+            &"pasted",
+            scopes(),
+            QuotaProject::Project("demo-project"),
+            &own_scope(),
+            other(),
+        ),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code().as_str(), "http.project_outside_scope");
+    assert!(http.sent().is_empty(), "nothing left");
+    // The connection's own project goes, with the scope attached; a redirect to another project
+    // keeps it, and its hop is refused before it leaves.
+    http.respond(redirect(307, "/v1/projects/demo-other/databases"));
+    let refused = send(&rig, &http, "pasted").unwrap_err();
+    assert_eq!(refused.code().as_str(), "http.project_outside_scope");
+    let sent = http.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].scope(), Some(&own_scope()));
+    assert!(authorization(&sent[0]).is_some());
+}
+
 /// A renewal that finishes after its connection was removed, or given another source, stores
 /// nothing: the new refresh token is dropped, erased, and never written back after a sign-out or
 /// removal (CON-054, CON-135, SEC-007).
@@ -880,6 +941,7 @@ fn start<'a>(
                 &"demo",
                 scopes(),
                 QuotaProject::Project("demo-project"),
+                &own_scope(),
                 request,
             )
             .await
@@ -1101,6 +1163,7 @@ fn start_on<'a>(
                 &"demo",
                 scopes(),
                 QuotaProject::Project("demo-project"),
+                &own_scope(),
                 request,
             )
             .await

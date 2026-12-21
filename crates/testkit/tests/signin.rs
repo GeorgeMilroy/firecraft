@@ -37,7 +37,8 @@ use firecraft_ports::kv::Table;
 use firecraft_ports::routing::{EgressEntry, EgressRecord, RoutingTable};
 use firecraft_ports::system::process::SearchInputs;
 use firecraft_ports::{
-    DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, ProgramLocation, Url,
+    DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, ProgramLocation,
+    ResourceScope, Url,
 };
 use firecraft_store::keeping::{CredentialHome, Keeper, families_for};
 use firecraft_store::records::{
@@ -62,6 +63,12 @@ const TEN_MINUTES_LATER_HTTP: &str = "Fri, 25 Dec 2026 12:10:00 GMT";
 
 fn scopes() -> ScopeSet {
     scopes_for(ScopeNeed::Firestore, Access::ReadWrite)
+}
+
+/// The scope of the connection of these tests (SEC-027): its project and the instance its
+/// requests reach.
+fn connection_scope() -> ResourceScope {
+    ResourceScope::project("demo-project").with_instance_host("demo-db.firebaseio.com")
 }
 
 fn clock() -> FakeClock {
@@ -184,6 +191,7 @@ async fn probe(rig: &SignedIn, probe: Probe) -> Result<u16, firecraft_model::Err
             &String::from("demo"),
             scopes(),
             QuotaProject::NotChosen,
+            &connection_scope(),
             probe_request(probe),
         )
         .await
@@ -554,6 +562,7 @@ async fn a_redirect_to_another_origin_carries_no_token() {
             &String::from("demo"),
             scopes(),
             QuotaProject::Project("demo-project"),
+            &connection_scope(),
             request("/data.json"),
         )
         .await
@@ -573,6 +582,7 @@ async fn a_redirect_to_another_origin_carries_no_token() {
             &String::from("demo"),
             scopes(),
             QuotaProject::NotChosen,
+            &connection_scope(),
             request("/elsewhere"),
         )
         .await
@@ -610,6 +620,7 @@ async fn an_emulator_gets_its_own_token_and_never_a_real_one() {
             &String::from("demo"),
             scopes(),
             QuotaProject::NotChosen,
+            &connection_scope(),
             request(),
         )
         .await

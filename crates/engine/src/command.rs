@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 
 use crate::invocation::{Emitter, PartialResult, Progress};
 use crate::local::{Held, Local, Slot};
-use crate::safety::Caller;
+use crate::safety::{Caller, NamedResource};
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// A command: a type with typed parameters and output and an asynchronous `run`.
@@ -47,6 +47,15 @@ pub trait Command: MaybeSend + MaybeSync + 'static {
     /// (ARC-033). A command of scope `connection` or `resource` names it; the default names
     /// none.
     fn connection(_params: &Self::Params) -> Option<&str> {
+        None
+    }
+
+    /// The resource of that connection the invocation acts on, as its parameters alone name it
+    /// (ARC-032), for the read-only marks of SEC-110: a command that writes to a Firestore
+    /// database, a Realtime Database instance or a bucket names it here, the instance by its
+    /// name and never a host, and the safety policy refuses a `write` or `destructive`
+    /// invocation on a marked resource before anything is sent. The default names none.
+    fn resource(_params: &Self::Params) -> Option<NamedResource<'_>> {
         None
     }
 

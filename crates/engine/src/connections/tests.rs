@@ -362,11 +362,14 @@ struct Rig {
 struct Made {
     home: CredentialHome,
     network: bool,
+    /// Without `network`: the program's network could not be set up.
+    network_failed: bool,
 }
 
 const WITH_VAULT: Made = Made {
     home: CredentialHome::Vault,
     network: true,
+    network_failed: false,
 };
 
 fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
@@ -400,14 +403,13 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
     let notify: Arc<dyn crate::Notify> = Arc::new(move || {
         counter.fetch_add(1, Ordering::SeqCst);
     });
+    let registry = commands::registry(about()).unwrap();
     Rig {
-        engine: Engine::with_network(
-            commands::registry(about()).unwrap(),
-            ports,
-            Some(store),
-            network,
-            Some(notify),
-        ),
+        engine: if made.network_failed {
+            Engine::with_network_failure(registry, ports, Some(store), Some(notify))
+        } else {
+            Engine::with_network(registry, ports, Some(store), network, Some(notify))
+        },
         spawner,
         source: source.clone(),
         google: google.clone(),
@@ -574,12 +576,46 @@ fn a_service_account_key_is_imported_tested_and_saved() {
     assert!(rig.notified.load(Ordering::SeqCst) > 0);
 }
 
+/// The limit the interface shows is the one the engine applies to a key file and to a client
+/// file (CON-010, CON-129, SEC-061).
+#[test]
+fn the_key_file_limit_is_the_engines_own() {
+    covers!("CON-010", "SEC-061");
+    assert_eq!(crate::MAX_KEY_FILE_BYTES, 64 * 1024);
+    let rig = rig();
+    let too_large = " ".repeat(crate::MAX_KEY_FILE_BYTES + 1);
+    for (command, params) in [
+        (
+            "connections.add_service_account",
+            json!({ "key": too_large.clone() }),
+        ),
+        (
+            "connections.google_client.check",
+            json!({ "file": too_large.clone() }),
+        ),
+    ] {
+        let refused = rig.run(command, &params).unwrap_err();
+        assert_eq!(
+            refused.fact("limit_bytes"),
+            Some(u64::try_from(crate::MAX_KEY_FILE_BYTES).unwrap().into()),
+            "{command}"
+        );
+    }
+    // A file of exactly the limit is not refused for its size.
+    let mut padded = key_file(ACCOUNT, 11);
+    padded.push_str(&" ".repeat(crate::MAX_KEY_FILE_BYTES - padded.len()));
+    let read = rig
+        .run("connections.add_service_account", &json!({ "key": padded }))
+        .unwrap();
+    assert_eq!(read["not_saved"], "environment_needed");
+}
+
 /// Without a tag the key is checked, nothing is sent and nothing is saved; a project Google does
 /// not know is not saved either; Local is the emulators' tag. Nothing is left in the driver or
 /// the store, and a write to the connection is refused as unknown (CON-003, CON-102, CON-033).
 #[test]
 fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
-    covers!("CON-033");
+    covers!("CON-033", "CON-003", "CON-010", "SEC-128");
     let rig = rig();
     let untagged = rig
         .run(
@@ -590,6 +626,27 @@ fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
     assert_eq!(untagged["not_saved"], "environment_needed");
     assert!(untagged["connection"].is_null());
     assert!(untagged["test"].is_null(), "no test without a tag");
+    // What the key names, for the screen to show before a tag is chosen (CON-003, CON-010).
+    assert_eq!(
+        untagged["key"],
+        json!({
+            "project_id": crate::connections::view::Shown::of("demo-project"),
+            "principal": crate::connections::view::Shown::of(ACCOUNT),
+        })
+    );
+    // An address with a hidden character is named cleaned (SEC-128).
+    let hostile = "fc\u{202e}test@demo-project.iam.gserviceaccount.com";
+    let named = rig
+        .run(
+            "connections.add_service_account",
+            &json!({ "key": key_file(hostile, 11) }),
+        )
+        .unwrap();
+    assert_eq!(
+        named["key"]["principal"],
+        json!(crate::connections::view::Shown::of(hostile))
+    );
+    assert_ne!(named["key"]["principal"]["details"], hostile);
     assert!(rig.google.received().is_empty(), "nothing was sent");
     let unknown = rig
         .run(
@@ -602,6 +659,7 @@ fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
         )
         .unwrap();
     assert_eq!(unknown["not_saved"], "project_unknown");
+    assert!(unknown["key"].is_null());
     assert_eq!(unknown["test"]["project_unknown"], true);
     let local = rig.run(
         "connections.add_service_account",
@@ -675,6 +733,7 @@ fn a_key_that_is_not_one_and_a_program_without_network_are_refused() {
         &Made {
             home: CredentialHome::Vault,
             network: false,
+            network_failed: false,
         },
     );
     let refused = offline.run(
@@ -683,6 +742,44 @@ fn a_key_that_is_not_one_and_a_program_without_network_are_refused() {
     );
     assert_eq!(code(refused), "connections.network_unavailable");
     assert!(offline.list().is_empty());
+}
+
+/// A network that could not be set up is not shown as a build without a network: the saved
+/// connections say that their network failed, and a request is refused with that reason
+/// (CON-002, ARC-051).
+#[test]
+fn a_network_that_failed_to_start_is_said_as_such() {
+    covers!("CON-002");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let reason_in = |rig: &Rig| rig.list()[0]["state"].clone();
+    let offline = Made {
+        home: CredentialHome::Vault,
+        network: false,
+        network_failed: false,
+    };
+    let rig = rig.restarted(&offline);
+    assert_eq!(
+        reason_in(&rig),
+        json!({ "state": "unavailable", "reason": "no_network" })
+    );
+    let failed = Made {
+        network_failed: true,
+        ..offline
+    };
+    let rig = rig.restarted(&failed);
+    assert_eq!(
+        reason_in(&rig),
+        json!({ "state": "unavailable", "reason": "network_setup_failed" })
+    );
+    let refused = rig
+        .run("projects.list", &json!({ "connection": id }))
+        .unwrap_err();
+    assert_eq!(refused.code().as_str(), "connections.network_unavailable");
+    assert_eq!(
+        refused.fact("reason"),
+        Some(firecraft_model::text!("network_setup_failed").into())
+    );
 }
 
 // ----- the safety gate -------------------------------------------------------------------------
@@ -902,6 +999,7 @@ fn in_session_mode_the_credential_ends_with_the_run() {
     let session = Made {
         home: CredentialHome::Session,
         network: true,
+        network_failed: false,
     };
     let rig = rig_with(&new_source(), &Google::knowing(&["demo-project"]), &session);
     let added = rig.add_key(&json!({}));
@@ -1461,6 +1559,7 @@ fn seed_google_sign_in(source: &Source) -> String {
         let sign_in = CredentialRecord::GoogleSignIn(GoogleSignInRecord {
             id: credential.clone(),
             client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
+            client_id: String::new(),
             sub: String::from("1"),
             email: String::from("someone@example.com"),
             scopes: Vec::new(),

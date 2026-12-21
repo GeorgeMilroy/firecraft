@@ -9,7 +9,7 @@
 //! | [`guards`] | QA-011 | that every Observed register entry names its test or its recheck |
 //! | [`pull_requests`] | QA-042 | what the `pr` workflow runs on every pull request |
 //! | [`test_data`] | QA-071 | real e-mail addresses, project IDs and API keys in tracked files |
-//! | [`log_text`] | ARC-081 | `Literal` and serde's traits implemented by hand where log text forbids it |
+//! | [`log_text`] | ARC-081, CON-135 | `Literal` and serde's traits implemented by hand where log text forbids it, and `Kept` outside the store's keeping module, auth's test support and the test kit |
 //! | [`property_config`] | QA-074 | property tests configured by the test kit alone, no failure files |
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |
 //!
@@ -146,7 +146,7 @@ pub fn run() -> Result<(), String> {
     findings.extend(callers::run()?);
     if findings.is_empty() {
         println!(
-            "rules: the repository follows ARC-003, ARC-005, ARC-039, ARC-081, PRD-005, QA-011, \
+            "rules: the repository follows ARC-003, ARC-005, ARC-039, ARC-081, CON-135, PRD-005, QA-011, \
              QA-042, QA-071 and QA-074"
         );
         return Ok(());

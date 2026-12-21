@@ -75,6 +75,35 @@ impl Engine {
             Arc::clone(&ports.spawner),
             network,
         );
+        Self::with_net(registry, ports, store, net, notify)
+    }
+
+    /// An engine as [`Engine::with_network`] makes it without network ports, for a program
+    /// whose network could not be set up, such as an HTTP adapter whose trust store cannot be
+    /// read. The program logs why. The saved connections are listed as unavailable with the
+    /// reason `network_setup_failed` rather than `no_network`, which says that the build has no
+    /// network, and a command that would send a request fails with
+    /// [`NETWORK_UNAVAILABLE`](crate::connections::view::NETWORK_UNAVAILABLE) and the fact
+    /// `reason: network_setup_failed`.
+    #[must_use]
+    pub fn with_network_failure(
+        registry: Registry,
+        ports: Ports,
+        store: Option<StorePorts>,
+        notify: Option<Arc<dyn Notify>>,
+    ) -> Self {
+        let mut net = Net::new(Arc::clone(&ports.clock), Arc::clone(&ports.spawner), None);
+        net.without_network = crate::connections::NETWORK_SETUP_FAILED;
+        Self::with_net(registry, ports, store, net, notify)
+    }
+
+    fn with_net(
+        registry: Registry,
+        ports: Ports,
+        store: Option<StorePorts>,
+        net: Net,
+        notify: Option<Arc<dyn Notify>>,
+    ) -> Self {
         let local = shared(Local::new(store, net, notify.clone()));
         Self {
             inner: shared(Inner {

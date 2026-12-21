@@ -476,6 +476,7 @@ fn adding_follows_its_fixed_order() {
     let added = rig.run("connections.add_gcloud", &json!({})).unwrap();
     let decision = added["decision"].clone();
     assert_eq!(decision["asks"], "confirm_location");
+    assert_eq!(decision["expires_in_minutes"], 10);
     assert_eq!(decision["location"]["shown"], GCLOUD);
     assert!(decision["real_path"].is_null());
     assert!(rig.process.runs().is_empty(), "examined, not started");
@@ -500,6 +501,7 @@ fn adding_follows_its_fixed_order() {
         .unwrap();
     assert_eq!(shown["outcome"], "account_shown");
     assert_eq!(shown["decision"]["asks"], "keep_account");
+    assert_eq!(shown["decision"]["expires_in_minutes"], 10);
     assert_eq!(shown["decision"]["account"]["address"]["shown"], USER);
     assert_eq!(shown["decision"]["account"]["service_account"], false);
     assert_eq!(

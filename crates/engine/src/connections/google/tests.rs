@@ -109,8 +109,15 @@ struct GoogleState {
     rotates: bool,
     /// Renewals are answered `invalid_grant`.
     ends_grants: bool,
+    /// Renewals are answered only once the gate is released.
+    holds_renewals: bool,
+    /// Renewals with this client secret are answered `invalid_client`: the client was deleted
+    /// or its secret reset in Google Cloud.
+    refused_secret: Option<String>,
     revoke: Revoke,
     projects: Vec<String>,
+    /// The display name of every project, as JSON text.
+    display_name: String,
     issued: u32,
     received: Vec<Received>,
 }
@@ -119,6 +126,38 @@ struct GoogleState {
 struct Google {
     state: Arc<Mutex<GoogleState>>,
     source: Source,
+    /// Renewals wait here, answered, until the test releases them.
+    gate: Gate,
+}
+
+/// Where answers wait until the test lets them go.
+#[derive(Clone, Default)]
+struct Gate(Arc<Mutex<(bool, Vec<std::task::Waker>)>>);
+
+impl Gate {
+    fn wait(&self) -> impl std::future::Future<Output = ()> + Send + use<> {
+        let gate = self.clone();
+        std::future::poll_fn(move |context| {
+            let mut state = gate.0.lock().unwrap();
+            if state.0 {
+                std::task::Poll::Ready(())
+            } else {
+                state.1.push(context.waker().clone());
+                std::task::Poll::Pending
+            }
+        })
+    }
+
+    fn release(&self) {
+        let wakers = {
+            let mut state = self.0.lock().unwrap();
+            state.0 = true;
+            std::mem::take(&mut state.1)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
+    }
 }
 
 struct Body(Option<Vec<u8>>);
@@ -158,13 +197,24 @@ impl Google {
                 gives_refresh_token: true,
                 rotates: false,
                 ends_grants: false,
+                holds_renewals: false,
+                refused_secret: None,
                 revoke: Revoke::Confirms,
                 projects: vec![String::from("demo-project"), String::from("demo-other")],
+                display_name: String::from("Name"),
                 issued: 0,
                 received: Vec::new(),
             })),
             source: source.clone(),
+            gate: Gate::default(),
         }
+    }
+
+    /// Whether `request` is a renewal that waits for the gate.
+    fn holds(&self, request: &HttpRequest) -> bool {
+        self.state.lock().unwrap().holds_renewals
+            && request.url().path() == "/token"
+            && String::from_utf8_lossy(request.body()).contains("grant_type=refresh_token")
     }
 
     fn set(&self, change: impl FnOnce(&mut GoogleState)) {
@@ -228,6 +278,12 @@ impl Google {
             if state.ends_grants {
                 return Some(response(400, r#"{"error":"invalid_grant"}"#));
             }
+            if state.refused_secret.as_ref().is_some_and(|secret| {
+                body.split('&')
+                    .any(|pair| pair == format!("client_secret={secret}"))
+            }) {
+                return Some(response(401, r#"{"error":"invalid_client"}"#));
+            }
             let rotated = if state.rotates {
                 state.rotates = false;
                 format!(r#","refresh_token":"synthetic-rotated-{issued}""#)
@@ -243,11 +299,12 @@ impl Google {
             ));
         }
         if host == "firebase.googleapis.com" && path == "/v1beta1/projects" {
+            let name = state.display_name.clone();
             let results: Vec<String> = state
                 .projects
                 .iter()
                 .map(|id| {
-                    format!(r#"{{"projectId":"{id}","displayName":"Name","state":"ACTIVE"}}"#)
+                    format!(r#"{{"projectId":"{id}","displayName":"{name}","state":"ACTIVE"}}"#)
                 })
                 .collect();
             return Some(response(
@@ -266,10 +323,18 @@ impl HttpClient for Google {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
         match firecraft_ports::http::admit(&EgressPolicy::fixed(), &request) {
             Err(error) => Box::pin(async move { Err(error) }),
-            Ok(_) => match self.answer(&request) {
-                Some(answered) => Box::pin(async move { Ok(answered) }),
-                None => Box::pin(std::future::pending()),
-            },
+            Ok(_) => {
+                let held = self.holds(&request).then(|| self.gate.wait());
+                match self.answer(&request) {
+                    Some(answered) => Box::pin(async move {
+                        if let Some(held) = held {
+                            held.await;
+                        }
+                        Ok(answered)
+                    }),
+                    None => Box::pin(std::future::pending()),
+                }
+            }
         }
     }
 }
@@ -285,6 +350,8 @@ enum Browsing {
     HostileFirst,
     /// Nothing at all: the user never finishes.
     Silent,
+    /// Google's page answers with an error code that holds a control character.
+    HostileError,
 }
 
 struct Connection(Vec<u8>);
@@ -366,6 +433,11 @@ impl Opener for Browser {
                 browser.pending.push_back(answer);
             }
             Browsing::Silent => {}
+            Browsing::HostileError => {
+                browser.pending.push_back(get(&format!(
+                    "state={state}&error=access%07denied%E2%80%AE"
+                )));
+            }
         }
         Box::pin(async { Ok(()) })
     }
@@ -465,6 +537,23 @@ fn rig() -> Rig {
     rig_with(&source, &google, &Browser::new(), &DESKTOP)
 }
 
+/// The store of `source`, opened outside the engine, as another run of the program would.
+fn outside(source: &Source) -> firecraft_store::Store {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(firecraft_store::Store::open(
+        ports,
+        &firecraft_store::M1_FAMILIES,
+        Fencing::Exclusive,
+    ))
+    .unwrap()
+    .unwrap()
+}
+
 impl Rig {
     /// The same store, Google and browser, as the next run of the program finds them.
     fn restarted(self) -> Self {
@@ -477,21 +566,88 @@ impl Rig {
         rig_with(&source, &google, &browser, &DESKTOP)
     }
 
+    /// The same, after the user deleted the credentials the store cannot read (LOC-015).
+    fn with_unreadable_deleted(self) -> Self {
+        let (source, google, browser) = (
+            self.source.clone(),
+            self.google.clone(),
+            self.browser.clone(),
+        );
+        drop(self);
+        let mut store = outside(&source);
+        block_on(async {
+            let unreadable = store
+                .unreadable::<firecraft_store::records::Credentials>()
+                .await
+                .unwrap();
+            assert_eq!(unreadable.len(), 1);
+            for record in &unreadable {
+                store
+                    .delete_unreadable::<firecraft_store::records::Credentials>(record)
+                    .await
+                    .unwrap();
+            }
+        })
+        .unwrap();
+        drop(store);
+        rig_with(&source, &google, &browser, &DESKTOP)
+    }
+
+    /// The same, after the Google sign-in `id` was rewritten with `change`, as an earlier build
+    /// may have written it.
+    fn with_sign_in_rewritten(
+        self,
+        id: &str,
+        change: impl FnOnce(&mut firecraft_store::records::GoogleSignInRecord),
+    ) -> Self {
+        let (source, google, browser) = (
+            self.source.clone(),
+            self.google.clone(),
+            self.browser.clone(),
+        );
+        drop(self);
+        let mut store = outside(&source);
+        let keeper = firecraft_store::keeping::Keeper::new(&store, CredentialHome::Vault).unwrap();
+        let id = firecraft_store::records::RecordId::parse(id).unwrap();
+        block_on(async {
+            let Some(firecraft_store::records::CredentialRecord::GoogleSignIn(mut sign_in)) =
+                keeper.credential(&store, &id).await.unwrap()
+            else {
+                panic!("not a sign-in");
+            };
+            change(&mut sign_in);
+            let _written = keeper
+                .keep_credential(
+                    &mut store,
+                    firecraft_store::records::CredentialRecord::GoogleSignIn(sign_in),
+                )
+                .await
+                .unwrap();
+        })
+        .unwrap();
+        drop(store);
+        rig_with(&source, &google, &browser, &DESKTOP)
+    }
+
     fn run_confirmed(
         &self,
         id: &str,
         params: &Value,
         confirm: Option<&str>,
     ) -> Result<Value, Error> {
+        let mut invocation = self.start(id, params, confirm);
+        self.spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the invocation ends")
+    }
+
+    /// Starts `id` as the interface does, and leaves it running.
+    fn start(&self, id: &str, params: &Value, confirm: Option<&str>) -> crate::Invocation<Value> {
         let options = Options {
             confirm: confirm.map(str::to_owned),
         };
-        let mut invocation = self
-            .engine
+        self.engine
             .by(Caller::Interface)
-            .invoke_with(id, params, options);
-        self.spawner.run_until_stalled();
-        block_on(invocation.outcome()).expect("the invocation ends")
+            .invoke_with(id, params, options)
     }
 
     fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {
@@ -595,7 +751,7 @@ fn a_client_in_use_is_neither_replaced_nor_removed() {
     let replaced = rig
         .run(
             "connections.google_client.set",
-            &json!({ "name": "Again", "client_id": CLIENT_ID, "secret": "x", "client": client }),
+            &json!({ "name": "Again", "client_id": "789-other.apps.googleusercontent.com", "secret": "x", "client": client }),
         )
         .unwrap_err();
     assert_eq!(replaced.code(), super::CLIENT_IN_USE);
@@ -636,6 +792,242 @@ fn a_client_in_use_is_neither_replaced_nor_removed() {
             .len(),
         1
     );
+}
+
+/// A client is checked as saving it would check it, and the check answers the client ID in full
+/// and the chooser's label, saves nothing and sends nothing (CON-129, SEC-061).
+#[test]
+fn a_client_is_checked_without_being_saved() {
+    covers!("CON-129", "CON-133", "SEC-061");
+    let rig = rig();
+    let before = rig.snapshot();
+    let file = json!({ "installed": {
+        "client_id": "456-file.apps.googleusercontent.com",
+        "client_secret": "standin-file-secret",
+    }})
+    .to_string();
+    let checked = rig
+        .run("connections.google_client.check", &json!({ "file": file }))
+        .unwrap();
+    assert_eq!(
+        checked,
+        json!({
+            "client_id": "456-file.apps.googleusercontent.com",
+            "chooser_label": "456-file",
+        })
+    );
+    let typed = rig
+        .run(
+            "connections.google_client.check",
+            &json!({ "name": "Mine", "client_id": CLIENT_ID, "secret": CLIENT_SECRET }),
+        )
+        .unwrap();
+    assert_eq!(typed["client_id"], CLIENT_ID);
+    assert!(!typed.to_string().contains(CLIENT_SECRET));
+
+    // Every refusal of saving is the check's too.
+    let refused = [
+        json!({ "name": " ", "client_id": CLIENT_ID, "secret": CLIENT_SECRET }),
+        json!({ "name": "Mine", "file": json!({ "web": { "client_id": CLIENT_ID, "client_secret": "s" } }).to_string() }),
+        json!({ "name": "Mine", "file": json!({ "type": "service_account" }).to_string() }),
+        json!({ "name": "Mine", "file": json!({ "installed": { "client_id": CLIENT_ID } }).to_string() }),
+        json!({ "name": "Mine", "file": "{\"installed\": " }),
+        json!({ "name": "Mine", "client_id": "not an id", "secret": CLIENT_SECRET }),
+        json!({ "name": "Mine", "client_id": CLIENT_ID, "secret": "has space" }),
+        json!({ "name": "Mine", "client_id": CLIENT_ID }),
+    ];
+    for params in &refused {
+        let saved = rig
+            .run("connections.google_client.set", params)
+            .unwrap_err();
+        let checked = rig
+            .run("connections.google_client.check", params)
+            .unwrap_err();
+        assert_eq!(checked.code(), saved.code(), "{params}");
+        assert_eq!(checked.to_string(), saved.to_string(), "{params}");
+    }
+    assert_eq!(rig.snapshot(), before);
+    assert!(rig.google.received().is_empty());
+    assert_eq!(rig.browser.opened(), 0);
+}
+
+/// The keys of the store's records.
+fn keys(rig: &Rig) -> Vec<Vec<u8>> {
+    rig.snapshot().into_iter().map(|(key, _)| key).collect()
+}
+
+/// An account's client that Google refused, or that is gone, is supplied again under the same
+/// client ID: the account keeps its grant and its connections, the next renewal uses the new
+/// secret, and another client ID is refused as before (CON-133, CON-130).
+#[test]
+fn an_accounts_client_is_supplied_again() {
+    covers!("CON-133", "CON-130", "SEC-007");
+    let rig = rig();
+    let before = keys(&rig);
+    let client = rig.set_client();
+    // The client's record is the one the save wrote.
+    let client_key = keys(&rig)
+        .into_iter()
+        .find(|key| key.starts_with(b"credentials/") && !before.contains(key))
+        .unwrap();
+    let account = rig.keep_account();
+    let connection = rig.add_project(&account, "demo-project")["connection"]["id"].clone();
+
+    // Google refuses the client: the account needs it supplied again.
+    rig.google
+        .set(|google| google.refused_secret = Some(CLIENT_SECRET.to_owned()));
+    let rig = rig.restarted();
+    let _ = rig.run("projects.list", &json!({ "account": account }));
+    assert_eq!(rig.accounts()[0]["state"]["next"], "supply_client");
+    let other = rig
+        .run(
+            "connections.google_client.set",
+            &json!({ "name": "Other", "client_id": "789-other.apps.googleusercontent.com",
+                     "secret": "standin-other", "client": client }),
+        )
+        .unwrap_err();
+    assert_eq!(other.code(), super::CLIENT_IN_USE);
+    let again = rig
+        .run(
+            "connections.google_client.set",
+            &json!({ "name": "Mine again", "client_id": CLIENT_ID,
+                     "secret": "standin-secret-2", "client": client }),
+        )
+        .unwrap();
+    assert_eq!(again["client"]["id"], client.as_str());
+    assert_eq!(again["client"]["accounts"][0]["id"], account.as_str());
+    let accounts = rig.accounts();
+    assert_eq!(accounts[0]["id"], account.as_str());
+    assert_eq!(accounts[0]["state"]["state"], "ready");
+    assert_eq!(accounts[0]["connections"], json!([connection]));
+    let listed = rig
+        .run("projects.list", &json!({ "account": account }))
+        .unwrap();
+    assert_eq!(listed["projects"].as_array().unwrap().len(), 2, "{listed}");
+    let renewals = rig.google.to("/token");
+    assert!(
+        renewals
+            .last()
+            .unwrap()
+            .body
+            .contains("client_secret=standin-secret-2")
+    );
+    assert_eq!(rig.stored("credentials"), 2);
+
+    // The client's record cannot be read any more: the store keeps it until the user deletes
+    // it (LOC-015), and then the client is gone. It is supplied again only as the same client.
+    let mut sealed = rig
+        .snapshot()
+        .into_iter()
+        .find(|(key, _)| *key == client_key)
+        .unwrap()
+        .1;
+    *sealed.last_mut().unwrap() ^= 1;
+    rig.source.kv.tamper(RECORDS, client_key, sealed);
+    let rig = rig.restarted();
+    assert_eq!(rig.accounts()[0]["state"]["next"], "supply_client");
+    let unreadable = rig.snapshot();
+    let kept = rig
+        .run(
+            "connections.google_client.set",
+            &json!({ "name": "Mine", "client_id": CLIENT_ID,
+                     "secret": "standin-secret-3", "client": client }),
+        )
+        .unwrap_err();
+    assert_eq!(kept.code().as_str(), "store.record.unreadable");
+    assert_eq!(rig.snapshot(), unreadable);
+    let rig = rig.with_unreadable_deleted();
+    let gone = rig.snapshot();
+    assert_eq!(rig.accounts()[0]["state"]["next"], "supply_client");
+    let other = rig
+        .run(
+            "connections.google_client.set",
+            &json!({ "name": "Other", "client_id": "789-other.apps.googleusercontent.com",
+                     "secret": "standin-other", "client": client }),
+        )
+        .unwrap_err();
+    assert_eq!(other.code(), super::NO_SUCH_CLIENT);
+    assert_eq!(rig.snapshot(), gone);
+    rig.run(
+        "connections.google_client.set",
+        &json!({ "name": "Mine", "client_id": CLIENT_ID,
+                 "secret": "standin-secret-3", "client": client }),
+    )
+    .unwrap();
+    assert_eq!(rig.accounts()[0]["state"]["state"], "ready");
+    assert_eq!(rig.stored("credentials"), 2);
+    assert_eq!(rig.stored("connections"), 1);
+    rig.run("projects.list", &json!({ "account": account }))
+        .unwrap();
+    assert!(
+        rig.google
+            .to("/token")
+            .last()
+            .unwrap()
+            .body
+            .contains("client_secret=standin-secret-3")
+    );
+
+    // A client ID that no client and no account has is still unknown.
+    let unknown = rig
+        .run(
+            "connections.google_client.set",
+            &json!({ "name": "None", "client_id": CLIENT_ID, "secret": "s",
+                     "client": "99999999-0000-4000-8000-000000000001" }),
+        )
+        .unwrap_err();
+    assert_eq!(unknown.code(), super::NO_SUCH_CLIENT);
+}
+
+/// Each service carries its scopes by name, from the engine's own scope table, wherever the
+/// engine says what a service was granted, and before any sign-in (CON-105).
+#[test]
+fn each_service_names_its_scopes() {
+    covers!("CON-105");
+    let listed: Vec<super::ServiceName> = SignInService::ALL
+        .into_iter()
+        .map(super::ServiceName::from)
+        .collect();
+    assert_eq!(listed, super::ServiceName::ALL);
+    let firestore = super::ServiceName::Firestore.scopes();
+    assert!(
+        firestore
+            .iter()
+            .any(|scope| scope.ends_with("/auth/datastore")),
+        "{firestore:?}"
+    );
+    assert!(
+        super::ServiceName::Projects
+            .scopes()
+            .iter()
+            .any(|scope| scope.ends_with("/auth/firebase.readonly"))
+    );
+
+    let rig = rig();
+    rig.set_client();
+    rig.keep_account();
+    let services = rig.accounts()[0]["services"].clone();
+    assert_eq!(services.as_array().unwrap().len(), SignInService::ALL.len());
+    for (shown, service) in services.as_array().unwrap().iter().zip(SignInService::ALL) {
+        assert_eq!(shown["scopes"], json!(service.scopes()), "{shown}");
+    }
+}
+
+/// A decision's lifetime in whole minutes is rounded up, so that the interface never says it
+/// waits longer than it does (CON-080).
+#[test]
+fn a_lifetime_is_shown_in_whole_minutes_rounded_up() {
+    covers!("CON-080");
+    use crate::connections::view::whole_minutes;
+    assert_eq!(whole_minutes(Duration::ZERO), 0);
+    assert_eq!(whole_minutes(Duration::from_millis(1)), 1);
+    assert_eq!(whole_minutes(Duration::from_secs(60)), 1);
+    assert_eq!(
+        whole_minutes(Duration::from_secs(60) + Duration::from_nanos(1)),
+        2
+    );
+    assert_eq!(whole_minutes(Duration::from_secs(599)), 10);
+    assert_eq!(whole_minutes(super::DECISION_LIFETIME), 10);
 }
 
 /// A client is a credential: never part of a settings export (CON-133, SEC-061).
@@ -717,6 +1109,8 @@ fn a_new_account_waits_for_the_users_answer_and_is_kept_only_then() {
     assert_eq!(signed["decision"]["asks"], "keep_new_account");
     assert_eq!(signed["decision"]["address"]["shown"], ADDRESS);
     assert_eq!(signed["decision"]["answers"], json!(["keep", "decline"]));
+    assert_eq!(signed["decision"]["expires_in_ms"], 600_000);
+    assert_eq!(signed["decision"]["expires_in_minutes"], 10);
     assert_eq!(signed["unexpected_requests"], 0);
     assert_eq!(rig.browser.opened(), 1);
     assert_eq!(rig.browser.listeners_open(), 0);
@@ -1178,6 +1572,327 @@ fn signing_out_revokes_first_then_deletes_whatever_the_answer() {
         assert_eq!(rig.stored("connections"), 0);
         assert!(rig.accounts().is_empty());
     }
+}
+
+/// An address with a control and a bidirectional character is confirmed by the cleaned form the
+/// listing shows, and never by the raw address or by a look-alike (SEC-124, SEC-128).
+#[test]
+fn a_hostile_address_is_signed_out_with_the_text_the_listing_shows() {
+    covers!("SEC-124", "SEC-128", "CON-106");
+    // In the token's JSON the control character is escaped; the bidirectional one is not.
+    let raw = "us\u{7}er\u{202e}@example.com";
+    let rig = rig();
+    rig.set_client();
+    rig.google
+        .set(|google| google.email = String::from("us\\u0007er\u{202e}@example.com"));
+    let account = rig.keep_account();
+    let cleaned = crate::connections::view::Shown::of(raw).details;
+    assert_ne!(cleaned, raw);
+    assert_eq!(rig.accounts()[0]["address"]["details"], cleaned.as_str());
+    // The address as Google gave it, with its hidden characters, as a record may hold it: the
+    // listing still shows it cleaned, and only that text confirms.
+    let rig = rig.with_sign_in_rewritten(&account, |sign_in| sign_in.email = raw.to_owned());
+    assert_eq!(rig.accounts()[0]["address"]["details"], cleaned.as_str());
+
+    let look_alikes = [
+        raw.to_owned(),
+        String::from("user@example.com"),
+        cleaned.replace('@', "\u{ff20}"),
+        format!("{cleaned} "),
+    ];
+    for given in &look_alikes {
+        let refused = rig
+            .run_confirmed(
+                "connections.remove_credential",
+                &json!({ "account": account }),
+                Some(given),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{given:?}");
+        assert_eq!(
+            refused.fact("confirm_with"),
+            Some(firecraft_model::text!("account_address").into())
+        );
+    }
+    assert_eq!(rig.stored("credentials"), 2);
+    assert!(rig.google.to("/revoke").is_empty());
+
+    let out = rig
+        .run_confirmed(
+            "connections.remove_credential",
+            &json!({ "account": account }),
+            Some(&cleaned),
+        )
+        .unwrap();
+    assert_eq!(out["revocation"], "confirmed");
+    assert!(rig.accounts().is_empty());
+}
+
+/// A change of an account's state is announced, as a connection's is: when it is kept, when a
+/// listing finds that it needs attention, when it is signed in again and well, and when it is
+/// signed out; a listing that changes nothing announces nothing (CON-130, CON-132, UX-363).
+#[test]
+fn an_accounts_change_is_announced() {
+    covers!("CON-130", "CON-132", "UX-363");
+    let announced = |rig: &Rig| rig.engine.take_changes().connections.accounts;
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    let only = std::collections::BTreeSet::from([account.clone()]);
+    assert_eq!(announced(&rig), only);
+    rig.run("projects.list", &json!({ "account": account }))
+        .unwrap();
+    assert!(announced(&rig).is_empty(), "a listing that changes nothing");
+
+    rig.google.set(|google| google.ends_grants = true);
+    let rig = rig.restarted();
+    let _ = rig.engine.take_changes();
+    assert!(
+        rig.run("projects.list", &json!({ "account": account }))
+            .is_err()
+    );
+    assert_eq!(announced(&rig), only, "it needs attention");
+    let _ = rig.run("projects.list", &json!({ "account": account }));
+    assert!(announced(&rig).is_empty(), "it still needs attention");
+
+    rig.google.set(|google| google.ends_grants = false);
+    let again = rig
+        .run("connections.add_google", &json!({ "account": account }))
+        .unwrap();
+    assert_eq!(again["outcome"], "replaced", "{again}");
+    assert_eq!(announced(&rig), only, "it is well again");
+    assert_eq!(rig.accounts()[0]["state"]["state"], "ready");
+
+    rig.run_confirmed(
+        "connections.remove_credential",
+        &json!({ "account": account }),
+        Some(ADDRESS),
+    )
+    .unwrap();
+    assert_eq!(announced(&rig), only, "it went");
+}
+
+/// A renewal that was already running when the account was signed out writes nothing back,
+/// although Google rotated the refresh token, and leaves no credential behind (CON-106,
+/// SEC-007, CON-135).
+#[test]
+fn a_renewal_running_at_sign_out_writes_nothing() {
+    covers!("CON-106", "SEC-007", "CON-135");
+    let rig = rig();
+    rig.set_client();
+    let account = rig.keep_account();
+    rig.add_project(&account, "demo-project");
+    rig.google.set(|google| {
+        google.rotates = true;
+        google.holds_renewals = true;
+    });
+    let rig = rig.restarted();
+    let mut listing = rig.start("projects.list", &json!({ "account": account }), None);
+    rig.spawner.run_until_stalled();
+    assert!(!listing.is_ended(), "the renewal waits for Google");
+    let renewals = rig.google.to("/token").len();
+
+    let out = rig
+        .run_confirmed(
+            "connections.remove_credential",
+            &json!({ "account": account }),
+            Some(ADDRESS),
+        )
+        .unwrap();
+    assert_eq!(out["revocation"], "confirmed");
+    let signed_out = rig.snapshot();
+    assert_eq!(rig.stored("credentials"), 1, "the client alone");
+
+    // Google answers the renewal now, with a new refresh token.
+    rig.google.gate.release();
+    rig.spawner.run_until_stalled();
+    let listed = block_on(listing.outcome()).expect("the listing ends");
+    assert!(listed.is_err(), "{listed:?}");
+    assert_eq!(rig.google.to("/token").len(), renewals);
+    assert_eq!(rig.snapshot(), signed_out, "nothing was written back");
+    assert_eq!(rig.stored("credentials"), 1);
+    assert_eq!(rig.stored("connections"), 0);
+    assert!(rig.accounts().is_empty());
+}
+
+/// One account signed in with two clients is two credentials: each is listed naming the other,
+/// renews with its own client and refresh token, and is signed out alone, with the confirmation
+/// naming the other (CON-133, CON-106, CON-108).
+#[test]
+fn an_account_with_two_clients_is_two_credentials_each_used_with_its_own() {
+    covers!("CON-133", "CON-106");
+    const SECOND_ID: &str = "456-second.apps.googleusercontent.com";
+    let rig = rig();
+    let first_client = rig.set_client();
+    let first = rig.keep_account();
+    let second_client = rig
+        .run(
+            "connections.google_client.set",
+            &json!({ "name": "Second", "client_id": SECOND_ID, "secret": "standin-second" }),
+        )
+        .unwrap()["client"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let signed = rig
+        .run(
+            "connections.add_google",
+            &json!({ "client": second_client }),
+        )
+        .unwrap();
+    assert_eq!(signed["decision"]["asks"], "keep_new_account", "{signed}");
+    let second = rig
+        .run(
+            "connections.answer_sign_in",
+            &json!({ "decision": signed["decision"]["id"], "answer": "keep" }),
+        )
+        .unwrap()["account"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first, second);
+
+    // Listing: each names its own client and the other credential.
+    let accounts = rig.accounts();
+    assert_eq!(accounts.len(), 2);
+    for (account, client, other) in [
+        (&first, &first_client, &second),
+        (&second, &second_client, &first),
+    ] {
+        let shown = accounts
+            .iter()
+            .find(|shown| shown["id"] == **account)
+            .unwrap();
+        assert_eq!(shown["client"]["id"], client.as_str());
+        assert_eq!(shown["other_credentials"], json!([other]));
+    }
+
+    // Renewal: each with its own client and its own refresh token.
+    let rig = rig.restarted();
+    let refresh_of = |rig: &Rig| {
+        let renewal = rig.google.to("/token").last().cloned().unwrap();
+        assert!(renewal.body.contains("grant_type=refresh_token"));
+        renewal.body
+    };
+    rig.run("projects.list", &json!({ "account": second }))
+        .unwrap();
+    let body = refresh_of(&rig);
+    assert!(body.contains("client_id=456-second."), "{body}");
+    assert!(body.contains("client_secret=standin-second"));
+    let second_token = body
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("refresh_token="))
+        .unwrap()
+        .to_owned();
+    rig.run("projects.list", &json!({ "account": first }))
+        .unwrap();
+    let body = refresh_of(&rig);
+    assert!(body.contains("client_id=123-standin."), "{body}");
+    assert!(!body.contains(&format!("refresh_token={second_token}")));
+
+    // Sign-out: the second alone, its own token revoked; the confirmation names the other.
+    let asked = rig
+        .run(
+            "connections.remove_credential",
+            &json!({ "account": second }),
+        )
+        .unwrap_err();
+    assert_eq!(asked.fact("other_credentials"), Some(1_u64.into()));
+    rig.run_confirmed(
+        "connections.remove_credential",
+        &json!({ "account": second }),
+        Some(ADDRESS),
+    )
+    .unwrap();
+    let revoked = rig.google.to("/revoke");
+    assert_eq!(revoked.len(), 1);
+    assert_eq!(revoked[0].body, format!("token={second_token}"));
+    let accounts = rig.accounts();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["id"], first.as_str());
+    assert_eq!(accounts[0]["other_credentials"], json!([]));
+    rig.run("projects.list", &json!({ "account": first }))
+        .unwrap();
+}
+
+/// Every string of `value`, at any depth, holds no control, format or separator character: what
+/// SEC-128 asks of everything shown that came from outside.
+fn assert_cleaned(value: &Value) {
+    match value {
+        Value::String(text) => assert!(
+            !text.chars().any(|c| c.is_control()
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}')),
+            "{text:?}"
+        ),
+        Value::Array(items) => items.iter().for_each(assert_cleaned),
+        Value::Object(members) => members.values().for_each(assert_cleaned),
+        _ => {}
+    }
+}
+
+/// A project's display name, an account's address and an error code that hold control and
+/// bidirectional characters reach every output cleaned: the decision, the account and client
+/// listings, the account's projects, the connection added from them and its listing, and the
+/// error code of Google's page (SEC-128).
+#[test]
+fn outside_text_reaches_every_output_cleaned() {
+    covers!("SEC-128");
+    let rig = rig();
+    rig.set_client();
+    rig.google.set(|google| {
+        google.email = String::from("us\\u0007er\u{202e}@example.com");
+        google.display_name = String::from("Na\\u0007me\u{202e}\u{2028}");
+    });
+    let mut outputs = Vec::new();
+    let signed = rig.run("connections.add_google", &json!({})).unwrap();
+    outputs.push(signed.clone());
+    let kept = rig
+        .run(
+            "connections.answer_sign_in",
+            &json!({ "decision": signed["decision"]["id"], "answer": "keep" }),
+        )
+        .unwrap();
+    outputs.push(kept.clone());
+    let account = kept["account"]["id"].as_str().unwrap().to_owned();
+    let listed = rig
+        .run("projects.list", &json!({ "account": account }))
+        .unwrap();
+    assert!(
+        listed["projects"][0]["display_name"]["details"]
+            .as_str()
+            .unwrap()
+            .starts_with("Na")
+    );
+    outputs.push(listed);
+    let added = rig.add_project(&account, "demo-project");
+    let connection = added["connection"]["id"].as_str().unwrap().to_owned();
+    outputs.push(added);
+    outputs.push(
+        rig.run("projects.list", &json!({ "connection": connection }))
+            .unwrap(),
+    );
+    outputs.push(rig.run("connections.list", &json!({})).unwrap());
+    outputs.push(
+        rig.run("connections.google_account.list", &json!({}))
+            .unwrap(),
+    );
+    outputs.push(
+        rig.run("connections.google_client.list", &json!({}))
+            .unwrap(),
+    );
+    rig.browser.browse(Browsing::HostileError);
+    let refused = rig.run("connections.add_google", &json!({})).unwrap();
+    assert_eq!(refused["outcome"], "google_error", "{refused}");
+    outputs.push(refused);
+    for output in &outputs {
+        assert_cleaned(output);
+    }
+    assert!(
+        outputs
+            .iter()
+            .any(|output| output.to_string().contains("us"))
+    );
 }
 
 /// An account whose grant Google already ended is deleted without revoking (CON-106).

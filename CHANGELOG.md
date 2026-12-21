@@ -267,14 +267,32 @@ All notable changes to FireCraft are recorded here. The format follows
 - A privacy statement, `PRIVACY.md`: everything that leaves your device, to which host and when,
   what opens in your browser, and what the host of the web app records. A test fails when the
   statement and the hosts the app can reach disagree.
+- An OAuth client file, or a typed client ID and secret, can be checked without saving it:
+  `connections.google_client.check` gives the client ID in full with every refusal saving would
+  give. The client of a signed-in account that Google refused, or whose record is gone, can be
+  supplied again under the same client ID: the account keeps its grant and its connections, and
+  its next renewal uses the new secret. Each service the sign-in offers names its scopes, a
+  waiting decision says how many minutes it waits, a key read before a tag is chosen names its
+  project and service account, and the change notice names the accounts that were kept, signed
+  in again, signed out, or that need attention or are well again.
 
 ### Fixed
+
+- A program whose network could not be set up, such as one whose trust store cannot be read,
+  logs why and lists its connections as unavailable because the network failed, rather than as
+  a build that has no network.
 
 - A parameter file or a settings file that is cut off just after a line break is refused with a
   column counted from 1, as every other position in a refusal is; it used to say column 0.
 
 ### Security
 
+- Signing out a Google account named by its address is confirmed with the address as every
+  listing shows it, cleaned of control and bidirectional characters, and with nothing else: the
+  address as Google sent it, or one that only looks like it, confirms nothing.
+- Only the store's own write of a rotated refresh token can release the access token that waits
+  for it: a check of the sources refuses any other implementation of that proof outside the
+  test kit.
 - The confirmed location of `gcloud` is kept on this device only, sealed with the credentials:
   it is never in an exported or synced file, never set by an import, cleared with the
   credentials, and a program changed since it was confirmed is not started until you confirm it

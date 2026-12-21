@@ -303,6 +303,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "connections.discover_emulators",
             "connections.duplicate",
             "connections.google_account.list",
+            "connections.google_client.check",
             "connections.google_client.list",
             "connections.google_client.remove",
             "connections.google_client.set",
@@ -350,7 +351,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 40);
+    assert_eq!(h.engine.registry().len(), 41);
     assert!(!h.engine.registry().is_empty());
 }
 

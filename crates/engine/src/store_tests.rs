@@ -198,6 +198,7 @@ fn google_sign_in() -> Value {
     serde_json::to_value(CredentialRecord::GoogleSignIn(GoogleSignInRecord {
         id: RecordId::parse("22222222-0000-4000-8000-000000000003").unwrap(),
         client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
+        client_id: String::new(),
         sub: String::from("1"),
         email: String::from("someone@example.com"),
         scopes: Vec::new(),
@@ -1023,7 +1024,10 @@ fn each_command_says_what_it_needs_of_the_store() {
     for spec in rig.engine.registry().specs() {
         let meta = spec.meta();
         let expected = match meta.id.as_str() {
-            "app.info" | "testkit.probes.write" | "store.open" => StoreNeed::None,
+            "app.info"
+            | "testkit.probes.write"
+            | "store.open"
+            | "connections.google_client.check" => StoreNeed::None,
             "data.erase_all" => StoreNeed::Ports,
             _ => StoreNeed::Open,
         };

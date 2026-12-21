@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use crate::command::{Command, Context};
 use crate::commands::connections::{network, open, saved, usable};
+use crate::commands::google::{account_standing, announce_if_changed};
 use crate::connections::google::{NO_SUCH_ACCOUNT, granted_of, sign_in_of};
 use crate::connections::join::{Joined, Quota};
 use crate::connections::view::{
@@ -309,6 +310,14 @@ impl Command for List {
                 _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
             };
             let id = target.entry.clone();
+            // An account's renewal during the listing may change its state (CON-130).
+            let account = match &target.credential {
+                Some(credential) if target.google_sign_in => Some((
+                    credential.clone(),
+                    account_standing(&context, credential).await?,
+                )),
+                _ => None,
+            };
             let watched = context.clone();
             let listed = list_with(
                 net.driver.clone(),
@@ -318,6 +327,9 @@ impl Command for List {
                 move || watched.is_cancelled(),
             )
             .await;
+            if let Some((credential, before)) = &account {
+                announce_if_changed(&context, credential, *before).await;
+            }
             let listing = match listed {
                 Ok(listing) => listing,
                 Err(ClientError::Refused(refusal)) => {

@@ -23,7 +23,16 @@
 //!   on the engine can implement `Command`, and a parameter type's fields can be types of any
 //!   crate it depends on.
 //!
-//! The traits these fences protect are `Literal` (everywhere outside [`LITERAL_FILES`]) and
+//! - **`Kept` is implemented only where the proof comes from** (CON-135). A rotated refresh
+//!   token's access token is released only for a value of `firecraft_auth::google::Kept`, which
+//!   the store hands out once it wrote the new token. The trait cannot be sealed across crates
+//!   (the store depends on auth), so an `impl … Kept for …` may appear in the product only in
+//!   [`KEPT_FILES`] (the store's keeping module and auth's test support) and in the test kit
+//!   ([`KEPT_DIRS`]), which is never in a release build. It is refused under the rule's ID of its
+//!   own, CON-135, with the same scan as the two fences above.
+//!
+//! The traits these fences protect are `Literal` (everywhere outside [`LITERAL_FILES`]), `Kept`
+//! (in the product outside [`KEPT_FILES`] and [`KEPT_DIRS`]) and
 //! serde's `Deserialize`, `DeserializeSeed` and `Visitor` (in the product outside
 //! [`DESERIALIZE_FILES`]). Identifiers are compared without their raw prefix, so `r#Literal` and
 //! `r#Deserialize` are the traits they name. Wherever a fence applies, a protected trait may not be renamed on
@@ -91,6 +100,21 @@ const ID: &str = "ARC-081";
 
 /// The files that may implement `Literal`: the macros that build compile-time text.
 pub const LITERAL_FILES: &[&str] = &["crates/model/src/literal.rs", "crates/model/src/error.rs"];
+
+/// The files of the product that may implement `firecraft_auth::google::Kept`, the proof that a
+/// rotated refresh token was stored before its access token is released (CON-135): the store's
+/// keeping module, whose `Written` is the proof, and auth's own test support. The test kit, which
+/// is never in a release build, may too ([`KEPT_DIRS`]).
+pub const KEPT_FILES: &[&str] = &[
+    "crates/store/src/keeping.rs",
+    "crates/auth/src/test_support.rs",
+];
+
+/// The directories whose files may implement `Kept`: the test kit's.
+pub const KEPT_DIRS: &[&str] = &["crates/testkit/"];
+
+/// The requirement of the `Kept` fence.
+const KEPT_ID: &str = "CON-135";
 
 /// The directories of the product's crates, whose files the parameter fence covers. `xtask` is
 /// not part of the product: it is never linked into an app and runs no command.
@@ -178,6 +202,8 @@ const SENSITIVE_ATTRIBUTES: &[&str] = &["path", "cfg_attr", "derive", "doc", "se
 struct Fences {
     literal: bool,
     serde: bool,
+    /// `Kept` may not be implemented here.
+    kept: bool,
     /// A file of the product's crates, where what the scan could not see is refused.
     product: bool,
 }
@@ -188,13 +214,18 @@ impl Fences {
         Self {
             literal: !LITERAL_FILES.contains(&path),
             serde: product && !DESERIALIZE_FILES.iter().any(|(file, _)| *file == path),
+            kept: product
+                && !KEPT_FILES.contains(&path)
+                && !KEPT_DIRS.iter().any(|dir| path.starts_with(dir)),
             product,
         }
     }
 
     /// Whether `name` is a trait one of the file's fences protects.
     fn protects(self, name: &str) -> bool {
-        (self.literal && name == "Literal") || (self.serde && SERDE_TRAITS.contains(&name))
+        (self.literal && name == "Literal")
+            || (self.serde && SERDE_TRAITS.contains(&name))
+            || (self.kept && name == "Kept")
     }
 }
 
@@ -321,6 +352,19 @@ fn scan(tokens: &[TokenTree], fences: Fences, path: &str, out: &mut Vec<Finding>
                              implement it (text!, error_code!, package_version!), so that log \
                              text comes from source literals only",
                             LITERAL_FILES.join(" and ")
+                        ),
+                    ));
+                }
+                if fences.kept && name == "Kept" {
+                    out.push(finding(
+                        path,
+                        line,
+                        KEPT_ID,
+                        format!(
+                            "`Kept` is implemented by hand; only {} and the test kit may \
+                             implement it, so that the only proof a rotated refresh token was \
+                             stored is the store's own write",
+                            KEPT_FILES.join(", ")
                         ),
                     ));
                 }
@@ -980,7 +1024,7 @@ pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
 /// which the scan reads.
 pub fn check_file_in(path: &str, text: &str, tracked: &dyn Fn(&str) -> bool) -> Vec<Finding> {
     let fences = Fences::of(path);
-    if !fences.literal && !fences.serde {
+    if !fences.literal && !fences.serde && !fences.kept {
         return Vec::new();
     }
     let tokens: Vec<TokenTree> = match TokenStream::from_str(text) {
@@ -1110,8 +1154,8 @@ pub fn run() -> Result<Vec<Finding>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        DESERIALIZE_FILES, LITERAL_FILES, OUT_DIR_INCLUDES, SCAN_BLIND_CRATES, check_bans_for,
-        check_file, check_file_in, run,
+        DESERIALIZE_FILES, KEPT_FILES, LITERAL_FILES, OUT_DIR_INCLUDES, SCAN_BLIND_CRATES,
+        check_bans_for, check_file, check_file_in, run,
     };
     use firecraft_testkit::covers;
 
@@ -1149,6 +1193,38 @@ impl<T: Fn() -> u8 + for<'a> Tr<'a>> Literal for Z<T> {}
 ";
         assert_eq!(found(UI, nested).len(), 3, "{:?}", found(UI, nested));
         for path in LITERAL_FILES {
+            assert_eq!(found(path, source), Vec::<String>::new(), "{path}");
+        }
+    }
+
+    #[test]
+    fn kept_is_implemented_only_by_the_store_auths_test_support_and_the_test_kit() {
+        covers!("CON-135");
+        let source = "\
+struct Forged;
+impl firecraft_auth::google::Kept for Forged {}
+";
+        for path in [
+            UI,
+            "crates/engine/src/x.rs",
+            "crates/auth/src/google/kept.rs",
+        ] {
+            let found = found(path, source);
+            assert_eq!(found.len(), 1, "{path}: {found:?}");
+            assert!(
+                found[0].starts_with(&format!("{path}:2: `Kept` is implemented by hand")),
+                "{found:?}"
+            );
+            assert!(found[0].ends_with("[CON-135]"), "{found:?}");
+        }
+        // Renamed on import, it is still the trait.
+        let renamed = "use firecraft_auth::google::Kept as Proof;\n";
+        assert_eq!(found(UI, renamed).len(), 1, "{:?}", found(UI, renamed));
+        for path in KEPT_FILES
+            .iter()
+            .copied()
+            .chain(["crates/testkit/src/fuzzing/auth.rs", "xtask/src/x.rs"])
+        {
             assert_eq!(found(path, source), Vec::<String>::new(), "{path}");
         }
     }
@@ -1633,7 +1709,7 @@ macro_rules! text { ($text:literal) => {{ struct Text; impl $crate::Literal for 
 
     #[test]
     fn the_repository_implements_literal_and_serde_traits_only_where_allowed() {
-        covers!("ARC-081");
+        covers!("ARC-081", "CON-135");
         let found: Vec<String> = run().unwrap().iter().map(ToString::to_string).collect();
         assert_eq!(found, Vec::<String>::new());
     }

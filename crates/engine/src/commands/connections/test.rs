@@ -3,11 +3,13 @@
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::BoxFuture;
+use firecraft_store::records::Method;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{open, run_test, saved, shown, usable};
 use crate::command::{Command, Context};
+use crate::commands::google::{account_standing, announce_if_changed};
 use crate::connections::view::{ConnectionView, LastTest, NOT_READY, TestReport, parse_id};
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -73,9 +75,22 @@ impl Command for Test {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));
             }
             let net = context.local().net();
+            // The test renews a Google account's token, which may change the account's state
+            // (CON-130).
+            let account = match &held.record.credential {
+                Some(credential) if held.record.method == Method::GoogleSignIn => Some((
+                    credential.clone(),
+                    account_standing(&context, credential).await?,
+                )),
+                _ => None,
+            };
             // Only the user's own test ends the pause after a failed renewal (CON-051).
             let renew = context.caller().is_interactive();
-            let test = run_test(net, &held.record, renew).await?;
+            let tested = run_test(net, &held.record, renew).await;
+            if let Some((credential, before)) = &account {
+                announce_if_changed(&context, credential, *before).await;
+            }
+            let test = tested?;
             let ended = net.clock.now_utc();
             // Kept as the connection's last test (UX-361), unless the connection went or its
             // credential was replaced while the probes ran: this test is not of that one.

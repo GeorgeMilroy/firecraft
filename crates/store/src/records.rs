@@ -462,6 +462,11 @@ pub struct GoogleSignInRecord {
     pub id: RecordId,
     /// The OAuth client it was issued to, by the ID of its credential record (CON-133).
     pub client: RecordId,
+    /// That client's client ID, so that a client supplied again for this sign-in can be checked
+    /// to be the same one when the client's own record is gone (CON-133). Empty in a record
+    /// written before it was kept.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_id: String,
     /// The account's `sub`, which identifies it (KC-375).
     pub sub: String,
     /// The account's e-mail address, which names it and can change (KC-375).
@@ -561,6 +566,7 @@ impl CredentialRecord {
             Self::GoogleSignIn(sign_in) => Self::GoogleSignIn(GoogleSignInRecord {
                 id: sign_in.id.clone(),
                 client: sign_in.client.clone(),
+                client_id: sign_in.client_id.clone(),
                 sub: sign_in.sub.clone(),
                 email: sign_in.email.clone(),
                 scopes: sign_in.scopes.clone(),

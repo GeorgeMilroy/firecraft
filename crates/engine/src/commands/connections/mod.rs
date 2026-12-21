@@ -67,9 +67,10 @@ pub(crate) fn saved(slot: &mut Slot, id: &RecordId) -> Result<Held, Error> {
 
 /// The network ports, or the refusal of a program that has none.
 pub(crate) fn network(net: &Net) -> Result<NetworkPorts, Error> {
-    net.network
-        .clone()
-        .ok_or_else(|| Error::new(Category::Unsupported, NETWORK_UNAVAILABLE))
+    net.network.clone().ok_or_else(|| {
+        Error::new(Category::Unsupported, NETWORK_UNAVAILABLE)
+            .with_fact(text!("reason"), net.without_network)
+    })
 }
 
 /// The view of `held`.

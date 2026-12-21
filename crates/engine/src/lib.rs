@@ -73,6 +73,9 @@ pub use command::{Command, ConfirmText, Confirmation, Context, Ports};
 pub use connections::{ConnectionChanges, NetworkPorts};
 pub use dispatch::{CONFIRMATION_REQUIRED, Options};
 pub use engine::{Engine, Invoker, NOT_FOUND};
+/// The most bytes a service account key file or an OAuth client file may hold (CON-010,
+/// CON-129, SEC-061): a larger one is refused before it is read.
+pub use firecraft_auth::MAX_KEY_FILE_BYTES;
 /// How the store keeps a second instance from writing, for [`StorePorts`].
 pub use firecraft_store::Fencing;
 /// Where credentials are kept, for [`StorePorts`].

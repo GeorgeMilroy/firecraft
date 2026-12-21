@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::{
     MAX_PAGE_TOKEN_LEN, MAX_PAGES, ProjectState, list_projects, list_projects_page, project_number,
@@ -91,11 +91,8 @@ fn the_listing_can_be_cancelled_between_pages() {
     let http = FakeHttpClient::default();
     http.respond(ok(&page(&["demo-a"], Some("t2"))));
     http.respond(ok(&page(&["demo-b"], Some("t3"))));
-    let asked = Cell::new(0_u32);
-    let cancelled = || {
-        asked.set(asked.get().saturating_add(1));
-        asked.get() > 1
-    };
+    let asked = AtomicU32::new(0);
+    let cancelled = || asked.fetch_add(1, Ordering::SeqCst) >= 1;
     let error = block_on(list_projects(&http, &cancelled))
         .unwrap()
         .unwrap_err();
@@ -290,4 +287,20 @@ proptest! {
             }
         }
     }
+}
+
+/// The listing's future can be sent to another thread on desktop, as the engine's spawner needs,
+/// with a cancellation the engine can share; in the browser nothing more is asked (ARC-041).
+#[test]
+fn the_listing_can_run_on_another_thread() {
+    covers!("ARC-041");
+    fn sendable<T: firecraft_ports::MaybeSend>(_: &T) {}
+    let http = FakeHttpClient::default();
+    http.respond(ok(&page(&["demo-a"], None)));
+    let stop = AtomicBool::new(false);
+    let cancelled = || stop.load(Ordering::SeqCst);
+    let listing = list_projects(&http, &cancelled);
+    sendable(&listing);
+    let listing = block_on(listing).unwrap().unwrap();
+    assert_eq!(listing.projects.len(), 1);
 }

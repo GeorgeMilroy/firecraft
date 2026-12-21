@@ -7,7 +7,7 @@ use firecraft_engine::connections::emulators::EmulatorReach;
 use firecraft_engine::connections::gcloud::GcloudPorts;
 use firecraft_engine::connections::google::GooglePorts;
 use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
-use firecraft_model::Error;
+use firecraft_model::{Error, Level, Record, text};
 use firecraft_platform_native::{
     DesktopSigner, NativeHttpClient, NativeHubLocators, NativeLocalListener, NativeOpener,
     NativeProcess, OsRandom, StoreSetup, SystemClock,
@@ -58,16 +58,26 @@ pub fn ports(logger: Logger) -> StorePorts {
 /// emulator hosts the engine fills from the saved emulator connections (CON-035), logging each
 /// exchange (SEC-042), the signer of service account keys (CON-012), the listener and browser of
 /// a Google sign-in (CON-080), the `Process` port that finds and runs `gcloud` (SEC-011), and the
-/// hub locator files of emulator discovery (CON-030). `None`
-/// when the HTTP adapter cannot be set up, which leaves the saved connections listed and every
-/// request refused.
-pub fn network(logger: &Logger) -> Option<NetworkPorts> {
+/// hub locator files of emulator discovery (CON-030).
+///
+/// # Errors
+///
+/// The HTTP adapter's, when it cannot be set up (such as a trust store that cannot be read),
+/// which is logged here; the program then gives the engine no network and says why
+/// ([`firecraft_engine::Engine::with_network_failure`]), so that the saved connections are
+/// listed with that reason and every request is refused.
+pub fn network(logger: &Logger) -> Result<NetworkPorts, Error> {
     // One policy for the adapter and the engine: the hosts the engine sets, the adapter admits.
     let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
     let http = NativeHttpClient::new(policy.clone())
-        .ok()?
+        .inspect_err(|error| {
+            logger.log(
+                Record::new(Level::Error, text!("the network could not be set up"))
+                    .with_error(error),
+            );
+        })?
         .with_logger(logger.clone());
-    Some(NetworkPorts {
+    Ok(NetworkPorts {
         http: Arc::new(http),
         signer: Arc::new(DesktopSigner::new()),
         policy,

@@ -13,7 +13,7 @@
 use std::fmt;
 
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::HttpClient;
+use firecraft_ports::{HttpClient, MaybeSync};
 
 use crate::exchange::{ClientError, fetch, unexpected_answer};
 use crate::json::Value;
@@ -111,15 +111,16 @@ pub async fn list_projects_page(
 
 /// Reads the whole listing, following the page token until there is none or [`MAX_PAGES`] pages
 /// were read. `cancelled` is asked before each page; once it says yes, no further request is
-/// sent.
+/// sent. It is [`MaybeSync`], so that the listing's future can be sent to another thread on
+/// desktop (ARC-041), and asks nothing more of it in the browser, which has no threads.
 ///
 /// # Errors
 ///
 /// As [`list_projects_page`], for the first page that fails; `Cancelled` with code
 /// `clients.cancelled` when `cancelled` said yes.
-pub async fn list_projects(
+pub async fn list_projects<C: Fn() -> bool + MaybeSync + ?Sized>(
     http: &dyn HttpClient,
-    cancelled: &dyn Fn() -> bool,
+    cancelled: &C,
 ) -> Result<ProjectListing, ClientError> {
     let mut listing = ProjectListing {
         projects: Vec::new(),

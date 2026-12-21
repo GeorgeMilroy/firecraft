@@ -42,7 +42,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::view::Shown;
-use super::{Held, Holding, NO_NETWORK, Net, NetworkPorts};
+use super::{Held, Holding, Net, NetworkPorts};
 
 /// The program has no `Process` port: connecting through `gcloud` needs the desktop app, since
 /// a browser cannot run programs (spec 002 section 8).
@@ -299,7 +299,7 @@ impl Net {
     ) -> Result<Arc<dyn TokenSource>, Holding> {
         self.gcloud.forget(&record.id);
         let Some(network) = &self.network else {
-            return Err(Holding::Unavailable(NO_NETWORK));
+            return Err(Holding::Unavailable(self.without_network));
         };
         let Some(ports) = &network.gcloud else {
             return Err(Holding::Unavailable(NO_PROCESS));

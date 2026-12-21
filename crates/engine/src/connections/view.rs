@@ -33,8 +33,6 @@ pub const LOCAL_IS_FOR_EMULATORS: ErrorCode = error_code!("connections.local_is_
 pub const SETTING_INVALID: ErrorCode = error_code!("connections.setting_invalid");
 /// The command does not apply to this kind of connection or credential.
 pub const WRONG_KIND: ErrorCode = error_code!("connections.wrong_kind");
-/// Signing a Google account out (CON-106) arrives with the Google sign-in package.
-pub const SIGN_OUT_UNAVAILABLE: ErrorCode = error_code!("connections.sign_out_unavailable");
 /// `connections.arrange` must name every connection exactly once.
 pub const ARRANGEMENT_INCOMPLETE: ErrorCode = error_code!("connections.arrangement_incomplete");
 /// The connection cannot be used by this build yet, or has no credential to use.
@@ -50,6 +48,14 @@ pub struct Shown {
     pub details: String,
     /// Whether `shown` was cut.
     pub cut: bool,
+}
+
+/// `duration` in whole minutes, rounded up: how long a decision that waits is shown to wait, so
+/// that the interface says no more than it keeps (CON-080).
+#[must_use]
+pub fn whole_minutes(duration: std::time::Duration) -> u64 {
+    const MINUTE_NANOS: u128 = 60_000_000_000;
+    u64::try_from(duration.as_nanos().div_ceil(MINUTE_NANOS)).unwrap_or(u64::MAX)
 }
 
 impl Shown {
@@ -343,7 +349,7 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
             reason: CredentialNeed::PasteToken,
         },
         Holding::Emulator if net.network.is_none() => ConnectionState::Unavailable {
-            reason: super::NO_NETWORK.as_str(),
+            reason: net.without_network.as_str(),
         },
         Holding::Emulator => ConnectionState::Ready,
         Holding::Pasted { token: Some(_) } | Holding::Source => {

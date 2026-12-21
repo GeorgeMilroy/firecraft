@@ -391,6 +391,7 @@ async fn sign_out(
     }
     drop(slot);
     net.detach_account(credential);
+    crate::commands::google::announce_account(context, credential);
     let removed: Vec<String> = removed.iter().map(|id| id.as_str().to_owned()).collect();
     if !removed.is_empty() {
         context.local().changed(|changes| {

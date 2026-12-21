@@ -45,3 +45,4 @@ connections.answer_gcloud
 connections.confirm_principal
 connections.discover_emulators
 connections.add_emulator
+connections.google_client.check

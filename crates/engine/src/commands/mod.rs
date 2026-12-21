@@ -70,6 +70,7 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(connections::AddEmulator)?;
     registry.register(projects::List)?;
     registry.register(google::SetClient)?;
+    registry.register(google::CheckClient)?;
     registry.register(google::RemoveClient)?;
     registry.register(google::ListClients)?;
     registry.register(google::ListAccounts)?;

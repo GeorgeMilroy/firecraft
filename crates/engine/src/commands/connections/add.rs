@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::{open, real_project_tag, run_test, saved, shown, usable};
 use crate::command::{Command, Context};
 use crate::connections::view::{
-    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Tag, TestReport,
+    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport,
 };
 use crate::connections::{Held, Holding, Net};
 use crate::secret::SecretText;
@@ -75,11 +75,26 @@ pub struct AddOutput {
     pub test: Option<TestReport>,
     /// What to tell the user.
     pub notices: Vec<Notice>,
+    /// What the service account key names, cleaned (SEC-128), so that the screen can show it
+    /// before the user chooses a tag: given with `not_saved: environment_needed` for a key, and
+    /// `None` otherwise (CON-003, CON-010).
+    pub key: Option<KeyNames>,
+}
+
+/// What a service account key names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct KeyNames {
+    /// The project the key file names (`project_id`).
+    pub project_id: Shown,
+    /// The service account's address (`client_email`).
+    pub principal: Shown,
 }
 
 /// The settings every new connection is given.
 pub(crate) struct Settings {
     pub(crate) environment: Option<Tag>,
+    /// What the key names, for an answer that saved nothing for want of a tag.
+    pub(crate) key: Option<KeyNames>,
 }
 
 /// The name of a new connection: the one given, or the project ID (spec 005 section 9).
@@ -114,6 +129,7 @@ pub(crate) async fn test_and_save(
                 not_saved: Some(NotSaved::EnvironmentNeeded),
                 test: None,
                 notices: notices.clone(),
+                key: settings.key.clone(),
             });
         };
         let test = run_test(net, &record, false).await?;
@@ -125,6 +141,7 @@ pub(crate) async fn test_and_save(
                 not_saved: Some(NotSaved::ProjectUnknown),
                 test: Some(test),
                 notices: notices.clone(),
+                key: None,
             });
         }
         let mut slot = open(context).await?;
@@ -156,6 +173,7 @@ pub(crate) async fn test_and_save(
             not_saved: None,
             test: Some(test),
             notices: notices.clone(),
+            key: None,
         })
     }
     .await;
@@ -288,6 +306,10 @@ impl Command for AddServiceAccount {
                 params.read_only,
             )?;
             let credential = CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord::of(&key));
+            let names = KeyNames {
+                project_id: Shown::of(key.project_id()),
+                principal: Shown::of(key.client_email()),
+            };
             drop(key);
             let holding = net.attach(&record, Some(&credential));
             let mut notices = vec![Notice::KeyIsLongLived];
@@ -297,6 +319,7 @@ impl Command for AddServiceAccount {
             session_notice(&context, &mut notices);
             let settings = Settings {
                 environment: params.environment,
+                key: Some(names),
             };
             test_and_save(
                 &context,
@@ -397,6 +420,7 @@ impl Command for AddAccessToken {
             }
             let settings = Settings {
                 environment: params.environment,
+                key: None,
             };
             test_and_save(
                 &context,
@@ -544,6 +568,7 @@ async fn add_from_account(
     session_notice(context, &mut notices);
     let settings = Settings {
         environment: params.environment,
+        key: None,
     };
     test_and_save(context, record, None, holding, &settings, notices).await
 }
@@ -617,6 +642,7 @@ impl Command for AddProject {
             session_notice(&context, &mut notices);
             let settings = Settings {
                 environment: params.environment,
+                key: None,
             };
             test_and_save(&context, record, None, holding, &settings, notices).await
         })

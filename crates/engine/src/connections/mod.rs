@@ -87,6 +87,11 @@ pub struct ConnectionChanges {
     /// The emulators found by discovery changed, or whether one runs (CON-123, CON-034): read
     /// `connections.list` again.
     pub emulators: bool,
+    /// Signed-in Google accounts, by credential ID, that were kept, signed out, signed in again,
+    /// given their client again, or whose state changed with a listing or a test (they need
+    /// attention, or are well again): read `connections.google_account.list` again (CON-130,
+    /// CON-132, UX-363).
+    pub accounts: BTreeSet<String>,
 }
 
 impl ConnectionChanges {
@@ -202,10 +207,16 @@ pub(crate) struct Net {
     pasted: AtomicU64,
     /// The emulators found and seen in this run (CON-123).
     pub(crate) emulators: emulators::Emulators,
+    /// Why there are no network ports, when there are none: [`NO_NETWORK`], or
+    /// [`NETWORK_SETUP_FAILED`].
+    pub(crate) without_network: StaticText,
 }
 
 /// Why a connection cannot be used by this build.
 pub(crate) const NO_NETWORK: StaticText = text!("no_network");
+/// Why a connection cannot be used in this run: the program's network could not be set up, such
+/// as a trust store that cannot be read. Unlike [`NO_NETWORK`], this build has a network.
+pub(crate) const NETWORK_SETUP_FAILED: StaticText = text!("network_setup_failed");
 /// A credential of another kind than the connection's method.
 pub(crate) const CREDENTIAL_OF_ANOTHER_KIND: StaticText = text!("credential_of_another_kind");
 
@@ -228,6 +239,7 @@ impl Net {
             gcloud: gcloud::Gcloud::default(),
             pasted: AtomicU64::new(1),
             emulators: emulators::Emulators::default(),
+            without_network: NO_NETWORK,
         }
     }
 
@@ -246,7 +258,7 @@ impl Net {
         match record.method {
             Method::ServiceAccountKey => {
                 let Some(network) = &self.network else {
-                    return Err(Holding::Unavailable(NO_NETWORK));
+                    return Err(Holding::Unavailable(self.without_network));
                 };
                 match credential {
                     Some(CredentialRecord::ServiceAccountKey(key)) => {
@@ -268,7 +280,7 @@ impl Net {
                 (Some(CredentialRecord::GoogleSignIn(_)), Some(id)) => self
                     .google_source(id)
                     .map(|source| shared(source) as Arc<dyn TokenSource>)
-                    .ok_or(Holding::Unavailable(NO_NETWORK)),
+                    .ok_or(Holding::Unavailable(self.without_network)),
                 (Some(_), _) => Err(Holding::Unavailable(CREDENTIAL_OF_ANOTHER_KIND)),
                 (None, _) => Err(Holding::Missing),
             },

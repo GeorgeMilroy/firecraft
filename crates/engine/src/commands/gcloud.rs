@@ -209,10 +209,13 @@ pub struct GcloudDecision {
     pub again: bool,
     /// How long it waits, in milliseconds.
     pub expires_in_ms: u64,
+    /// The same, in whole minutes, rounded up.
+    pub expires_in_minutes: u64,
 }
 
 fn decision_view(pending: &Pending) -> GcloudDecision {
     let expires_in_ms = u64::try_from(DECISION_LIFETIME.as_millis()).unwrap_or(u64::MAX);
+    let expires_in_minutes = crate::connections::view::whole_minutes(DECISION_LIFETIME);
     match &pending.stage {
         Stage::Location { examined } => GcloudDecision {
             id: pending.id.as_str().to_owned(),
@@ -225,6 +228,7 @@ fn decision_view(pending: &Pending) -> GcloudDecision {
             account: None,
             again: pending.again.is_some(),
             expires_in_ms,
+            expires_in_minutes,
         },
         Stage::Account { confirmed, account } => GcloudDecision {
             id: pending.id.as_str().to_owned(),
@@ -236,6 +240,7 @@ fn decision_view(pending: &Pending) -> GcloudDecision {
             account: Some(account_shown(account)),
             again: false,
             expires_in_ms,
+            expires_in_minutes,
         },
     }
 }
@@ -667,6 +672,7 @@ async fn save_account(
     }
     let settings = Settings {
         environment: keep.environment,
+        key: None,
     };
     test_and_save(
         context,

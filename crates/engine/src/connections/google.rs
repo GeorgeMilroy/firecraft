@@ -370,6 +370,8 @@ pub(crate) struct Pending {
     pub(crate) asks: Asks,
     pub(crate) client: RecordId,
     pub(crate) client_name: String,
+    /// The client's client ID, kept with the account (CON-133).
+    pub(crate) client_id: String,
     pub(crate) account: AccountIdentity,
     pub(crate) granted: GrantedScopes,
     pub(crate) refresh: RefreshToken,
@@ -540,6 +542,25 @@ pub enum ServiceName {
     StorageBuckets,
 }
 
+impl ServiceName {
+    /// Every service M1 offers, in the order the services step lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Projects,
+        Self::Firestore,
+        Self::Authentication,
+        Self::RealtimeDatabaseInstances,
+        Self::StorageBuckets,
+    ];
+
+    /// The scopes a sign-in asks for this service, as Google names them, from the engine's scope
+    /// table (CON-105, spec 005 section 4): what the services step shows before the browser
+    /// opens.
+    #[must_use]
+    pub fn scopes(self) -> &'static [&'static str] {
+        SignInService::from(self).scopes()
+    }
+}
+
 impl From<SignInService> for ServiceName {
     fn from(service: SignInService) -> Self {
         match service {
@@ -571,6 +592,8 @@ pub struct ServiceGrant {
     pub service: ServiceName,
     /// Whether every scope it needs was granted.
     pub granted: bool,
+    /// The scopes it needs, as Google names them ([`ServiceName::scopes`]).
+    pub scopes: &'static [&'static str],
 }
 
 /// Each service M1 offers, with whether `granted` covers it.
@@ -581,6 +604,7 @@ pub(crate) fn services_of(granted: &GrantedScopes) -> Vec<ServiceGrant> {
         .map(|(service, granted)| ServiceGrant {
             service: service.into(),
             granted,
+            scopes: service.scopes(),
         })
         .collect()
 }

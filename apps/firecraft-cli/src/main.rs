@@ -192,14 +192,12 @@ pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
     };
     // The store is opened by the engine only for a command that needs it (LOC-017); no request
     // is sent until a command asks for one.
-    let network = store::network(&logger);
-    Ok(Engine::with_network(
-        registry,
-        ports,
-        Some(store::ports(logger)),
-        network,
-        None,
-    ))
+    let store = Some(store::ports(logger.clone()));
+    Ok(match store::network(&logger) {
+        Ok(network) => Engine::with_network(registry, ports, store, Some(network), None),
+        // Logged by `network`; the connections say why they are unavailable.
+        Err(_) => Engine::with_network_failure(registry, ports, store, None),
+    })
 }
 
 fn list_json(engine: &Engine) -> u8 {

@@ -34,10 +34,10 @@ use crate::commands::connections::open;
 use crate::connections::google::{
     ANSWER_INVALID, ARRIVES_LATER, AccountView, Asks, CLIENT_IN_USE, CLIENT_MISSING, ClientView,
     DECISION_LIFETIME, GooglePorts, MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, NO_SUCH_CLIENT,
-    Pending, ServiceGrant, ServiceName, account_view, client_of, client_record_of, client_view,
-    granted_of, secret_copy, services_of, sign_in_of,
+    Pending, ServiceGrant, ServiceName, account_view, address_of, attention_of, client_of,
+    client_record_of, client_view, granted_of, secret_copy, services_of, sign_in_of,
 };
-use crate::connections::view::{SETTING_INVALID, Shown, parse_id};
+use crate::connections::view::{SETTING_INVALID, Shown, parse_id, whole_minutes};
 use crate::connections::{Net, NetworkPorts};
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -87,6 +87,44 @@ fn users_of_client<'a>(
 /// `accounts`; `connections.google_client.list` names them.
 fn in_use(accounts: u64) -> Error {
     Error::new(Category::InvalidInput, CLIENT_IN_USE).with_fact(text!("accounts"), accounts)
+}
+
+/// The state of the account `credential` now, as a change notice compares it: the code that puts
+/// it or one of its connections into "needs attention", or `None`.
+pub(crate) async fn account_standing(
+    context: &Context,
+    credential: &RecordId,
+) -> Result<Option<&'static str>, Error> {
+    let mut slot = open(context).await?;
+    let (_, _, book) = slot.connections()?;
+    let users = book.users_of(credential);
+    drop(slot);
+    Ok(attention_of(context.local().net(), credential, &users).map(|error| error.code().as_str()))
+}
+
+/// Tells the interface that the account `credential` changed.
+pub(crate) fn announce_account(context: &Context, credential: &RecordId) {
+    context.local().changed(|changes| {
+        changes
+            .connections
+            .accounts
+            .insert(credential.as_str().to_owned());
+    });
+}
+
+/// Tells the interface about the account `credential` if its state is no longer `before`, as a
+/// listing or a test that renewed its token may leave it (CON-130).
+pub(crate) async fn announce_if_changed(
+    context: &Context,
+    credential: &RecordId,
+    before: Option<&'static str>,
+) {
+    // A store that cannot be read now announces nothing: the listing of accounts says why.
+    if let Ok(now) = account_standing(context, credential).await
+        && now != before
+    {
+        announce_account(context, credential);
+    }
 }
 
 /// The view of the account `id`, read now with its connections.
@@ -140,17 +178,20 @@ pub struct SetClientOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SetClient;
 
-/// The client the parameters describe, read and checked; the secrets given are erased.
-fn client_from(params: &mut SetClientParams) -> Result<OAuthClient, Error> {
-    if params.name.trim().is_empty() {
+/// The client a file or a typed ID and secret describe, read and checked with every refusal
+/// CON-129 names; the secrets given are erased. `name` is the name the user gives it, refused
+/// when blank; `None` for a check that names nothing.
+fn read_client(
+    name: Option<String>,
+    file: Option<SecretText>,
+    client_id: Option<String>,
+    secret: Option<SecretText>,
+) -> Result<OAuthClient, Error> {
+    if name.as_deref().is_some_and(|name| name.trim().is_empty()) {
         return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
     }
-    let name = params.name.clone();
-    match (
-        params.file.take(),
-        params.client_id.take(),
-        params.secret.take(),
-    ) {
+    let name = name.unwrap_or_default();
+    match (file, client_id, secret) {
         (Some(mut file), None, None) => {
             let bytes = file.take();
             let (id, secret) = read_client_file(&bytes).map_err(|refusal| refusal.to_error())?;
@@ -160,6 +201,44 @@ fn client_from(params: &mut SetClientParams) -> Result<OAuthClient, Error> {
             OAuthClient::typed(name, &id, secret.take()).map_err(|refusal| refusal.to_error())
         }
         _ => Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
+    }
+}
+
+/// The client the parameters describe, read and checked; the secrets given are erased.
+fn client_from(params: &mut SetClientParams) -> Result<OAuthClient, Error> {
+    read_client(
+        Some(params.name.clone()),
+        params.file.take(),
+        params.client_id.take(),
+        params.secret.take(),
+    )
+}
+
+/// The accounts of the saved client `id` that `client_id` is supplied again for, checked
+/// (CON-133). A client no account uses is replaced by any client. A client accounts use is
+/// supplied again only as the same client, with its secret and name new, whether its record is
+/// kept (Google refused the client) or gone: the account keeps its grant, which only that client
+/// can renew.
+///
+/// # Errors
+///
+/// [`NO_SUCH_CLIENT`] when no client is kept under `id` and no account names it, or when the
+/// client is gone and `client_id` is not the one its accounts were issued to (or one of them
+/// does not record it); [`CLIENT_IN_USE`] when accounts use the client kept and `client_id` is
+/// another.
+fn supplied_again(
+    credentials: &[CredentialRecord],
+    id: &RecordId,
+    client_id: &str,
+) -> Result<Vec<RecordId>, Error> {
+    let users: Vec<&GoogleSignInRecord> = users_of_client(credentials, id).collect();
+    let same = users.iter().all(|user| user.client_id == client_id);
+    match client_record_of(credentials, id) {
+        None if users.is_empty() || !same => Err(Error::new(Category::NotFound, NO_SUCH_CLIENT)),
+        Some(kept) if !users.is_empty() && kept.client_id != client_id => {
+            Err(in_use(u64::try_from(users.len()).unwrap_or(u64::MAX)))
+        }
+        _ => Ok(users.iter().map(|user| user.id.clone()).collect()),
     }
 }
 
@@ -195,18 +274,12 @@ impl Command for SetClient {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let (store, keeper) = slot.keeper()?;
             let credentials = keeper.credentials(store).await?;
-            let id = match replaced {
+            let (id, accounts) = match replaced {
                 Some(id) => {
-                    if client_record_of(&credentials, &id).is_none() {
-                        return Err(Error::new(Category::NotFound, NO_SUCH_CLIENT));
-                    }
-                    let users = users_of_client(&credentials, &id).count();
-                    if users > 0 {
-                        return Err(in_use(u64::try_from(users).unwrap_or(u64::MAX)));
-                    }
-                    id
+                    let accounts = supplied_again(&credentials, &id, client.id().as_str())?;
+                    (id, accounts)
                 }
-                None => RecordId::new(&*context.local().random()?)?,
+                None => (RecordId::new(&*context.local().random()?)?, Vec::new()),
             };
             let record = OAuthClientRecord {
                 id,
@@ -216,11 +289,99 @@ impl Command for SetClient {
             };
             drop(client);
             let view = client_view(&record, &credentials);
-            // A client is a credential: nothing is released by this write.
+            // A client is a credential: nothing is released by this write. It is one write under
+            // the ID the accounts name, so that no account is ever without its client.
             let _written = keeper
                 .keep_credential(store, CredentialRecord::OAuthClient(record))
                 .await?;
+            drop(slot);
+            // The accounts' renewals that the old secret failed start again with the new one
+            // (CON-130, CON-133).
+            for account in &accounts {
+                reattach(&context, account).await?;
+            }
             Ok(SetClientOutput { client: view })
+        })
+    }
+}
+
+// ----- connections.google_client.check ---------------------------------------------------------
+
+/// `connections.google_client.check`: the parameters of `connections.google_client.set` without
+/// `client`, and with `name` optional.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckClientParams {
+    /// The name the user gives it; refused when blank, as saving refuses it.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The text of the client file Google Cloud gave: an `installed` client (CON-129).
+    #[serde(default)]
+    pub file: Option<SecretText>,
+    /// The client ID, typed; with `secret`, instead of `file`.
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// The client secret, typed.
+    #[serde(default)]
+    pub secret: Option<SecretText>,
+}
+
+/// What `connections.google_client.check` read: what the screen shows before the client is
+/// saved (CON-129, CON-133). Never the secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CheckClientOutput {
+    /// The client ID in full.
+    pub client_id: String,
+    /// The start of the client ID up to the first `.`, as the chooser would show it.
+    pub chooser_label: String,
+}
+
+/// `connections.google_client.check` (CON-129, SEC-061): reads a client file, or a typed ID and
+/// secret, with every refusal `connections.google_client.set` gives, and answers the client ID.
+/// It is a command of its own rather than a flag of `set` because it needs neither the store nor
+/// the sign-in ports, and its answer is not a saved client: it saves nothing, keeps nothing in
+/// memory once it answers, and sends nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CheckClient;
+
+impl Command for CheckClient {
+    type Params = CheckClientParams;
+    type Output = CheckClientOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.google_client.check"),
+        title: key!("Check an OAuth client"),
+        summary: key!("Reads an OAuth client file, or a typed client, without saving it."),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        interactive_only: false,
+        store: StoreNeed::None,
+    };
+
+    fn run<'a>(
+        &'a self,
+        params: CheckClientParams,
+        _context: Context,
+    ) -> BoxFuture<'a, Result<CheckClientOutput, Error>> {
+        Box::pin(async move {
+            let CheckClientParams {
+                name,
+                file,
+                client_id,
+                secret,
+            } = params;
+            let client = read_client(name, file, client_id, secret)?;
+            let output = CheckClientOutput {
+                client_id: client.id().as_str().to_owned(),
+                chooser_label: client.id().chooser_label().to_owned(),
+            };
+            // The secret goes with the client, erased.
+            drop(client);
+            Ok(output)
         })
     }
 }
@@ -487,6 +648,8 @@ pub struct DecisionView {
     pub losing: Vec<ServiceName>,
     /// How long the decision waits, in milliseconds; then what the sign-in brought is dropped.
     pub expires_in_ms: u64,
+    /// The same, in whole minutes, rounded up.
+    pub expires_in_minutes: u64,
     /// The answers it takes.
     pub answers: Vec<Answer>,
 }
@@ -696,7 +859,13 @@ async fn run_sign_in(context: &Context, plan: Plan) -> Result<SignInOutput, Erro
     };
     let asks = match (standing, held_id) {
         (AccountStanding::Held(HeldGrantDecision::Replace), Some(held)) => {
-            let record = sign_in_record(held.clone(), client_id, &account, &granted, &refresh);
+            let record = sign_in_record(
+                held.clone(),
+                (client_id, client.id().as_str().to_owned()),
+                &account,
+                &granted,
+                &refresh,
+            );
             drop(refresh);
             keep_and_release(context, record, access).await?;
             reattach(context, &held).await?;
@@ -715,6 +884,7 @@ async fn run_sign_in(context: &Context, plan: Plan) -> Result<SignInOutput, Erro
         _ => Asks::KeepNew,
     };
     let client_name = client.name().to_owned();
+    let oauth_client_id = client.id().as_str().to_owned();
     drop(client);
     let id = RecordId::new(&*random)?;
     let pending = Pending {
@@ -722,6 +892,7 @@ async fn run_sign_in(context: &Context, plan: Plan) -> Result<SignInOutput, Erro
         asks: asks.clone(),
         client: client_id,
         client_name: client_name.clone(),
+        client_id: oauth_client_id,
         account,
         granted,
         refresh,
@@ -757,6 +928,7 @@ fn decision_view(pending: &Pending) -> DecisionView {
         services: services_of(&pending.granted),
         losing,
         expires_in_ms: u64::try_from(DECISION_LIFETIME.as_millis()).unwrap_or(u64::MAX),
+        expires_in_minutes: whole_minutes(DECISION_LIFETIME),
         answers,
     }
 }
@@ -764,7 +936,7 @@ fn decision_view(pending: &Pending) -> DecisionView {
 /// The credential of a sign-in, to keep under `id`.
 fn sign_in_record(
     id: RecordId,
-    client: RecordId,
+    (client, client_id): (RecordId, String),
     account: &firecraft_auth::google::AccountIdentity,
     granted: &GrantedScopes,
     refresh: &firecraft_auth::google::RefreshToken,
@@ -772,6 +944,7 @@ fn sign_in_record(
     CredentialRecord::GoogleSignIn(GoogleSignInRecord {
         id,
         client,
+        client_id,
         sub: account.sub().stored_form().to_owned(),
         email: account
             .address()
@@ -813,6 +986,7 @@ async fn reattach(context: &Context, credential: &RecordId) -> Result<(), Error>
     }
     drop(slot);
     net.renew_account(credential);
+    announce_account(context, credential);
     if !users.is_empty() {
         context.local().changed(|changes| {
             changes
@@ -1074,17 +1248,24 @@ impl Command for AnswerSignIn {
                     let credential = RecordId::new(&*context.local().random()?)?;
                     let Pending {
                         client,
+                        client_id,
                         account,
                         granted,
                         refresh,
                         access,
                         ..
                     } = pending;
-                    let record =
-                        sign_in_record(credential.clone(), client, &account, &granted, &refresh);
+                    let record = sign_in_record(
+                        credential.clone(),
+                        (client, client_id),
+                        &account,
+                        &granted,
+                        &refresh,
+                    );
                     drop(refresh);
                     keep_and_release(&context, record, access).await?;
                     net.attach_account(&credential);
+                    announce_account(&context, &credential);
                     Ok(AnswerOutput::Kept {
                         account: view_of_account(&context, &credential).await?,
                     })
@@ -1093,14 +1274,20 @@ impl Command for AnswerSignIn {
                     let credential = credential.clone();
                     let Pending {
                         client,
+                        client_id,
                         account,
                         granted,
                         refresh,
                         access,
                         ..
                     } = pending;
-                    let record =
-                        sign_in_record(credential.clone(), client, &account, &granted, &refresh);
+                    let record = sign_in_record(
+                        credential.clone(),
+                        (client, client_id),
+                        &account,
+                        &granted,
+                        &refresh,
+                    );
                     drop(refresh);
                     keep_and_release(&context, record, access).await?;
                     reattach(&context, &credential).await?;
@@ -1134,16 +1321,21 @@ impl Command for AnswerSignIn {
 
 /// The confirmation words of signing out an account that no connection uses (SEC-124): its
 /// address, or its credential's ID when Google named none.
+///
+/// The address is the one every listing shows: cleaned (SEC-128), in full, as the `details` of
+/// [`AccountView::address`]. It is compared exactly, so that a control or bidirectional
+/// character Google's answer held is confirmed only by the visible mark that replaced it, and a
+/// text that only looks like the address (the raw one with its hidden characters, or one without
+/// the mark) confirms nothing.
 pub(crate) fn account_confirmation(sign_in: &GoogleSignInRecord) -> ConfirmText {
-    if sign_in.email.is_empty() {
-        ConfirmText::Typed {
+    match address_of(sign_in) {
+        None => ConfirmText::Typed {
             kind: text!("account_id"),
             text: sign_in.id.as_str().to_owned(),
-        }
-    } else {
-        ConfirmText::Typed {
+        },
+        Some(address) => ConfirmText::Typed {
             kind: text!("account_address"),
-            text: sign_in.email.clone(),
-        }
+            text: address.details,
+        },
     }
 }

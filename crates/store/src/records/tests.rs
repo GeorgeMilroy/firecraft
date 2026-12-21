@@ -57,6 +57,7 @@ pub fn google_sign_in(client: RecordId) -> CredentialRecord {
     CredentialRecord::GoogleSignIn(GoogleSignInRecord {
         id: RecordId::parse("33333333-0000-4000-8000-000000000011").unwrap(),
         client,
+        client_id: String::from("123-abc.apps.googleusercontent.com"),
         sub: String::from("1234567890"),
         email: String::from("someone@example.com"),
         scopes: vec![String::from(

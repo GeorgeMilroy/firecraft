@@ -1,0 +1,2 @@
+POST http://127.0.0.1:8080/v1/projects/demo-project/databases/(default)/documents:batchGet
+{"documents":["projects/demo-project/databases/(default)/documents/users/a","projects/demo-project/databases/(default)/documents/users/per%cent"],"readTime":"2026-12-19T10:15:30.500000Z"}

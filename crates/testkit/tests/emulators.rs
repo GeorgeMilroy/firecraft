@@ -38,6 +38,10 @@ mod discovery;
 #[path = "emulators/firestore_facts.rs"]
 mod firestore_facts;
 
+// The Firestore client of `firecraft-clients` against the suite (`emulators/firestore_client.rs`).
+#[path = "emulators/firestore_client.rs"]
+mod firestore_client;
+
 use firecraft_platform_native::NativeHttpClient;
 use firecraft_ports::{
     Destination, DestinationClass, EgressPolicy, HttpClient, HttpRequest, Method, Url,

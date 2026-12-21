@@ -15,6 +15,12 @@
 //! 3. `error.status`, the `google.rpc.Code` name (KC-274);
 //! 4. the HTTP status, for an answer without either.
 //!
+//! Firestore's refused writes (KC-478, KC-541) are read the same way, by `error.status`: a stale
+//! `updateTime` is `FAILED_PRECONDITION` and an `exists: false` on a document that exists is
+//! `ALREADY_EXISTS`, both of the category `Conflict`; an `exists: true` on a missing document is
+//! `NOT_FOUND`. The kind says only what the server answered: whether a write was applied is
+//! settled by reading when an earlier attempt of it went unanswered (ARC-053, JOB-260).
+//!
 //! `error.message` is never read: it decides nothing and is never returned as text to show. The
 //! older error shape of the Cloud Storage JSON API (`error.errors[]`) is not read, because the
 //! register does not record it; such an answer is read by its status.
@@ -75,6 +81,12 @@ pub enum RefusalKind {
     RefusedUnnamed,
     /// The request was refused as malformed (400, `INVALID_ARGUMENT`).
     InvalidArgument,
+    /// A precondition of the request did not hold (`FAILED_PRECONDITION`): for a Firestore
+    /// write, an `updateTime` that is no longer the document's (KC-478, KC-541).
+    PreconditionFailed,
+    /// What the request would create exists already (409, `ALREADY_EXISTS`): for a Firestore
+    /// write, `exists: false` on a document that exists (KC-478, KC-541).
+    AlreadyExists,
     /// Google failed to answer (5xx, `UNAVAILABLE`, `INTERNAL` and their kin).
     ServerFailed,
     /// Any other status.
@@ -107,6 +119,11 @@ impl RefusalKind {
                 Category::InvalidInput,
                 error_code!("google.invalid_argument"),
             ),
+            Self::PreconditionFailed => (
+                Category::Conflict,
+                error_code!("google.failed_precondition"),
+            ),
+            Self::AlreadyExists => (Category::Conflict, error_code!("google.already_exists")),
             Self::ServerFailed => (Category::Network, error_code!("google.unavailable")),
             Self::Unexpected => (Category::Internal, error_code!("google.unexpected_status")),
         }
@@ -289,6 +306,8 @@ fn kind_of_status(status: &str) -> Option<RefusalKind> {
         "NOT_FOUND" => RefusalKind::NotFound,
         "RESOURCE_EXHAUSTED" => RefusalKind::RateLimited,
         "INVALID_ARGUMENT" | "OUT_OF_RANGE" => RefusalKind::InvalidArgument,
+        "FAILED_PRECONDITION" => RefusalKind::PreconditionFailed,
+        "ALREADY_EXISTS" => RefusalKind::AlreadyExists,
         "UNAVAILABLE" | "DEADLINE_EXCEEDED" | "INTERNAL" | "UNKNOWN" | "CANCELLED" => {
             RefusalKind::ServerFailed
         }
@@ -302,6 +321,8 @@ const fn kind_of_http_status(status: u16) -> RefusalKind {
         401 => RefusalKind::Unauthenticated,
         403 => RefusalKind::RefusedUnnamed,
         404 => RefusalKind::NotFound,
+        // The one 409 the register records is ALREADY_EXISTS (KC-478, KC-541).
+        409 => RefusalKind::AlreadyExists,
         429 => RefusalKind::RateLimited,
         500..=599 => RefusalKind::ServerFailed,
         _ => RefusalKind::Unexpected,

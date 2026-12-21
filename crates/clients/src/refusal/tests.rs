@@ -545,3 +545,49 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_refused_firestore_write_is_read_by_its_status_as_the_register_records_it() {
+    covers!("ARC-051", "FS-080", "ARC-053");
+    // The answers of KC-541 (the emulator) and KC-478, with messages that name a document, which
+    // the reader never reads.
+    for (http, status, kind, category, code) in [
+        (
+            400,
+            "FAILED_PRECONDITION",
+            RefusalKind::PreconditionFailed,
+            Category::Conflict,
+            "google.failed_precondition",
+        ),
+        (
+            409,
+            "ALREADY_EXISTS",
+            RefusalKind::AlreadyExists,
+            Category::Conflict,
+            "google.already_exists",
+        ),
+        (
+            404,
+            "NOT_FOUND",
+            RefusalKind::NotFound,
+            Category::NotFound,
+            "google.not_found",
+        ),
+    ] {
+        let body = format!(
+            r#"{{"error":{{"code":{http},"message":"entity already exists: EntityRef{{path=/c/secret-name}}","status":"{status}"}}}}"#
+        );
+        let refusal = Refusal::read(Request::FirestoreCommit, http, body.as_bytes());
+        assert_eq!(refusal.kind(), kind, "{body}");
+        let error = refusal.error();
+        assert_eq!(error.category(), category);
+        assert_eq!(error.code().as_str(), code);
+        assert!(!format!("{error:?} {refusal:?}").contains("secret-name"));
+        assert_eq!(remedy(&refusal), Remedy::Nothing);
+    }
+    // A 409 without Google's error body: the one 409 the register records.
+    assert_eq!(
+        Refusal::read(Request::FirestoreCommit, 409, b"Conflict").kind(),
+        RefusalKind::AlreadyExists
+    );
+}

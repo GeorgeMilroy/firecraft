@@ -4,6 +4,11 @@
 //! Every request is a `GET` of the real-project class (SEC-054, ARC-093) to a host of the egress
 //! allow list. None carries a header: the token and the quota project are added by the
 //! `HttpClient` the engine hands over (`firecraft_auth::driver`), never here.
+//!
+//! From M2 the requests of Firestore's data API ([`Request::FIRESTORE_DATA`]) are named here as
+//! well, so that their refusals and failures name them; they are built by `crate::firestore`,
+//! which addresses them to a database of a real project or of an emulator, with a JSON body where
+//! the method takes one.
 
 use std::fmt;
 
@@ -48,17 +53,39 @@ pub enum Request {
     /// `GET https://firebasedatabase.googleapis.com/v1beta/projects/{number}/locations/-/instances`
     /// (KC-012).
     DatabaseInstances,
+    /// `POST …/documents:listCollectionIds` or `…/documents/{document}:listCollectionIds`
+    /// (KC-466): the IDs of the collections under the database root or a document.
+    FirestoreCollectionIds,
+    /// `GET …/documents/{collection}?showMissing=true` (KC-110, KC-465).
+    FirestoreDocumentsList,
+    /// `POST …/documents:batchGet` (KC-494): every read of a document by its name (FS-306).
+    FirestoreBatchGet,
+    /// `POST …/documents:commit` (KC-031, KC-476): every write (FS-087).
+    FirestoreCommit,
 }
 
 impl Request {
     /// Every request.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::ProjectList,
         Self::ProjectGet,
         Self::FirestoreDatabases,
         Self::AuthUsers,
         Self::LinkedBuckets,
         Self::DatabaseInstances,
+        Self::FirestoreCollectionIds,
+        Self::FirestoreDocumentsList,
+        Self::FirestoreBatchGet,
+        Self::FirestoreCommit,
+    ];
+
+    /// The requests of Firestore's data API (`crate::firestore`), each addressed to a database
+    /// of a real project or of an emulator.
+    pub const FIRESTORE_DATA: [Self; 4] = [
+        Self::FirestoreCollectionIds,
+        Self::FirestoreDocumentsList,
+        Self::FirestoreBatchGet,
+        Self::FirestoreCommit,
     ];
 
     /// The host the request goes to.
@@ -66,7 +93,11 @@ impl Request {
     pub const fn host(self) -> &'static str {
         match self {
             Self::ProjectList | Self::ProjectGet => FIREBASE_MANAGEMENT_HOST,
-            Self::FirestoreDatabases => FIRESTORE_HOST,
+            Self::FirestoreDatabases
+            | Self::FirestoreCollectionIds
+            | Self::FirestoreDocumentsList
+            | Self::FirestoreBatchGet
+            | Self::FirestoreCommit => FIRESTORE_HOST,
             Self::AuthUsers => IDENTITY_TOOLKIT_HOST,
             Self::LinkedBuckets => FIREBASE_STORAGE_HOST,
             Self::DatabaseInstances => DATABASE_MANAGEMENT_HOST,
@@ -84,6 +115,12 @@ impl Request {
             Self::AuthUsers => text!("identitytoolkit.projects.accounts.batchGet"),
             Self::LinkedBuckets => text!("firebasestorage.projects.buckets.list"),
             Self::DatabaseInstances => text!("firebasedatabase.projects.locations.instances.list"),
+            Self::FirestoreCollectionIds => {
+                text!("firestore.projects.databases.documents.listCollectionIds")
+            }
+            Self::FirestoreDocumentsList => text!("firestore.projects.databases.documents.list"),
+            Self::FirestoreBatchGet => text!("firestore.projects.databases.documents.batchGet"),
+            Self::FirestoreCommit => text!("firestore.projects.databases.documents.commit"),
         }
     }
 }
@@ -192,7 +229,13 @@ pub(crate) fn project_path(request: Request, project: &ProjectId) -> String {
     match request {
         Request::ProjectList => String::from("/v1beta1/projects"),
         Request::ProjectGet => format!("/v1beta1/projects/{project}"),
-        Request::FirestoreDatabases => format!("/v1/projects/{project}/databases"),
+        // The data requests are addressed by `crate::firestore`, which adds the database and the
+        // path below it to this, their common root.
+        Request::FirestoreDatabases
+        | Request::FirestoreCollectionIds
+        | Request::FirestoreDocumentsList
+        | Request::FirestoreBatchGet
+        | Request::FirestoreCommit => format!("/v1/projects/{project}/databases"),
         Request::AuthUsers => format!("/v1/projects/{project}/accounts:batchGet"),
         Request::LinkedBuckets => format!("/v1beta/projects/{project}/buckets"),
         // KC-012: the instance listing is written with the project number; see `number_path`.

@@ -13,6 +13,8 @@
 //! - [`browser::StandInBrowser`]: the `Opener` a sign-in hands Google's address to, which plays
 //!   the user and the browser, hostile requests included;
 //! - [`apis::GoogleApis`]: project listing, `projects.get` and the four probes of CON-002;
+//! - [`firestore::FirestoreApi`]: the Firestore database listing, and the refusals only a real
+//!   project gives to each request of the Firestore client;
 //! - [`gcloud::FakeGcloud`]: a stand-in `gcloud` program;
 //! - [`ProxyRecorder`]: a server that records whatever reaches it, to show that no request goes
 //!   through a proxy (SEC-028).
@@ -27,6 +29,7 @@
 
 pub mod apis;
 pub mod browser;
+pub mod firestore;
 pub mod gcloud;
 pub mod oauth;
 pub mod server;

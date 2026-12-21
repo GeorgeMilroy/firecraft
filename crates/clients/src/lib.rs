@@ -28,10 +28,14 @@
 //! - [`retry`]: the request discipline of ARC-052 and ARC-053 that every client runs its requests
 //!   through: retries with full-jitter backoff, the limits on attempts and time, and for a
 //!   request that changes remote data the limit of each attempt and the deadline of its start;
-//!   and which Firestore writes may be retried.
+//!   and which Firestore writes may be retried;
+//! - [`firestore`]: the typed Firestore client: values on the wire, the database listing, the IDs
+//!   of collections, the listing of paths without documents, every read of a document by name
+//!   (`batchGet`) and every write (`commit`), each sent through [`retry`].
 
 pub mod emulators;
 pub mod exchange;
+pub mod firestore;
 mod join;
 pub mod json;
 pub mod probes;

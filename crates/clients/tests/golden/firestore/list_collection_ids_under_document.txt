@@ -1,0 +1,2 @@
+POST http://127.0.0.1:8080/v1/projects/demo-project/databases/(default)/documents/users/a%20b/posts/%231:listCollectionIds
+{"pageSize":1,"pageToken":"token+/="}

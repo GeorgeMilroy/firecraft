@@ -1,0 +1,2 @@
+POST https://firestore.googleapis.com/v1/projects/demo-project/databases/(default)/documents:batchGet
+{"documents":["projects/demo-project/databases/(default)/documents/users/a","projects/demo-project/databases/(default)/documents/users/per%cent"]}

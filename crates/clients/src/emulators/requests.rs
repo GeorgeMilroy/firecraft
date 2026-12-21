@@ -297,4 +297,43 @@ mod tests {
             assert_eq!(destination.class(), DestinationClass::Emulator);
         }
     }
+
+    #[test]
+    fn no_firestore_request_to_an_emulator_is_among_the_forbidden_endpoints() {
+        covers!("SEC-060", "CON-128");
+        // CON-128 and the forbidden list above: what the Firestore emulator must never be sent.
+        let forbidden = [
+            (
+                "DELETE",
+                "/emulator/v1/projects/{p}/databases/(default)/documents",
+            ),
+            ("POST", "/emulator/v1/projects/{p}:export"),
+            ("PUT", "/emulator/v1/projects/{p}:securityRules"),
+            ("POST", "/shutdown"),
+        ];
+        let forms = crate::firestore::EMULATOR_REQUESTS;
+        assert!(!forms.is_empty());
+        for (method, form) in forms {
+            // Each form with a project, a database and a path of every depth put in.
+            for path in ["c", "c/d", "c/d/e", "c/d/e/f"] {
+                let sent = form
+                    .replace("{p}", "demo-x")
+                    .replace("{d}", "(default)")
+                    .replace("{path}", path);
+                for (bad_method, pattern) in forbidden {
+                    assert!(
+                        !(method.as_str() == bad_method && matches(pattern, &sent)),
+                        "{method:?} {sent} is {bad_method} {pattern}"
+                    );
+                }
+                assert!(!sent.starts_with("/emulator/"), "{sent}");
+                assert!(!sent.contains('?'), "{sent}");
+            }
+            // The data API reads and commits; it never deletes, replaces or patches a resource.
+            assert!(
+                matches!(method, Method::Get | Method::Post),
+                "{method:?} {form}"
+            );
+        }
+    }
 }

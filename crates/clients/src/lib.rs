@@ -22,6 +22,13 @@
 //! - [`emulators`]: finding running emulators and testing an emulator connection (CON-030,
 //!   CON-117 to CON-120, CON-002), the admin token of a request to an emulator (CON-032), and the
 //!   address of an emulator the user types (CON-031, CON-035, CON-121, CON-122).
+//!
+//! From M2:
+//!
+//! - [`retry`]: the request discipline of ARC-052 and ARC-053 that every client runs its requests
+//!   through: retries with full-jitter backoff, the limits on attempts and time, and for a
+//!   request that changes remote data the limit of each attempt and the deadline of its start;
+//!   and which Firestore writes may be retried.
 
 pub mod emulators;
 pub mod exchange;
@@ -33,6 +40,7 @@ pub mod received;
 pub mod refusal;
 pub mod remedy;
 pub mod request;
+pub mod retry;
 
 pub use emulators::address::{
     AddedHosts, EmulatorAddress, EmulatorHost, Scheme, usable_address, usable_host,
@@ -54,3 +62,6 @@ pub use received::ReceivedText;
 pub use refusal::{Refusal, RefusalKind};
 pub use remedy::{Principal, Remedy, Role, ServiceName, command, remedy, role_for};
 pub use request::{ProjectId, ProjectNumber, Request};
+pub use retry::{
+    Answered, Change, Failure, Idempotence, Retrier, RetryAttempts, RetryProgress, RetryWait,
+};

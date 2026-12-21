@@ -30,12 +30,19 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
     keys.dedup();
     assert_eq!(keys.len(), TABLE.len(), "keys are unique");
     for setting in TABLE {
-        let section = match setting.section {
-            Section::Appearance => "appearance.",
-            Section::Behavior => "behavior.",
-            Section::Interface => "interface.",
+        // Behavior shows the network settings too (ARC-052, SEC-123).
+        let sections: &[&str] = match setting.section {
+            Section::Appearance => &["appearance."],
+            Section::Behavior => &["behavior.", "network."],
+            Section::Interface => &["interface."],
         };
-        assert!(setting.key.starts_with(section), "{}", setting.key);
+        assert!(
+            sections
+                .iter()
+                .any(|section| setting.key.starts_with(section)),
+            "{}",
+            setting.key
+        );
         let value = defaults.get(setting.key).unwrap();
         let mut copy = defaults.clone();
         copy.set(setting.key, &value).unwrap();
@@ -61,6 +68,41 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
         defaults.get("appearance.nothing").unwrap_err().code(),
         UNKNOWN_SETTING
     );
+}
+
+/// How many attempts a request gets in all (ARC-052): 5 by default, from 1, which means no
+/// retry, to 10; reset with Behavior, and carried by a settings file as the others are.
+#[test]
+fn the_retry_attempts_go_from_one_to_ten_and_default_to_five() {
+    covers!("ARC-052", "LOC-046");
+    let defaults = Settings::default();
+    assert_eq!(defaults.get("network.retry_attempts").unwrap(), json!(5));
+    let mut settings = Settings::default();
+    for attempts in [1_u8, 10] {
+        settings
+            .set("network.retry_attempts", &json!(attempts))
+            .unwrap();
+        assert_eq!(settings.retry_attempts.get(), attempts);
+    }
+    let row = TABLE
+        .iter()
+        .find(|setting| setting.key == "network.retry_attempts")
+        .unwrap();
+    assert_eq!(row.section, Section::Behavior);
+    assert!(!row.device_local);
+    // Exported, and taken from a file.
+    let text = export(&settings, &[]);
+    assert!(text.contains("\"network.retry_attempts\": 10"), "{text}");
+    let planned = plan(
+        &Settings::default(),
+        &map(json!({"network.retry_attempts": 2})),
+        TABLE,
+    )
+    .unwrap();
+    assert_eq!(planned.after.retry_attempts.get(), 2);
+    // A reset of Behavior brings the default back.
+    settings.reset(Some(Section::Behavior));
+    assert_eq!(settings.retry_attempts.get(), 5);
 }
 
 /// Whether first run was left is a fact about this device (UX-165): off by default, never
@@ -131,6 +173,9 @@ fn a_value_that_does_not_fit_is_refused_and_changes_nothing() {
         ("behavior.emulator_hub_port", json!(0)),
         ("behavior.emulator_hub_port", json!(70_000)),
         ("behavior.find_emulators_at_start", json!("yes")),
+        ("network.retry_attempts", json!(0)),
+        ("network.retry_attempts", json!(11)),
+        ("network.retry_attempts", json!("5")),
     ] {
         let error = settings.set(key, &value).unwrap_err();
         assert_eq!(error.code(), INVALID_VALUE, "{key} {value}");

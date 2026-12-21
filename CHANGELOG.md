@@ -431,6 +431,12 @@ All notable changes to FireCraft are recorded here. The format follows
   cross-origin requests: `cargo xtask canary` sends each host one preflight without any
   credential, for the method and headers the web app's request needs, and names any host whose
   answer no longer allows them.
+- The setting `network.retry_attempts` (5 by default, from 1, which means no retry, to 10), set
+  with `settings.set` and carried by a settings file like the others: how many attempts a request
+  of the Firestore explorer will get in all. Its requests are retried after a rate limit or a
+  network failure with a growing random delay, or the longer wait Google's answer asks for, never
+  later than a minute after the first attempt; one that changes data is retried only when sending
+  it twice cannot change anything twice.
 
 ### Changed
 

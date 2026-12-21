@@ -108,15 +108,21 @@ pub(crate) async fn fetch(
         };
         Err(ClientError::Refused(Box::new(refusal)))
     } else {
-        let code = if response.is_redirect() {
-            error_code!("clients.redirect_not_followed")
-        } else {
-            error_code!("clients.status_unexpected")
-        };
-        Err(ClientError::Failed(
-            Error::new(Category::Internal, code)
-                .with_fact(text!("status"), status)
-                .with_fact(text!("request"), request.name()),
-        ))
+        Err(status_unexpected(request, status, response.is_redirect()))
     }
+}
+
+/// The failure of an answer that is neither a success nor an error: a redirect, which the
+/// requests of this crate never follow, or another status.
+pub(crate) fn status_unexpected(request: Request, status: u16, redirect: bool) -> ClientError {
+    let code = if redirect {
+        error_code!("clients.redirect_not_followed")
+    } else {
+        error_code!("clients.status_unexpected")
+    };
+    ClientError::Failed(
+        Error::new(Category::Internal, code)
+            .with_fact(text!("status"), status)
+            .with_fact(text!("request"), request.name()),
+    )
 }

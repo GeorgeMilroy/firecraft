@@ -374,3 +374,265 @@ fn the_requests_of_one_connection_share_one_gate_set_from_its_setting() {
     assert!(poll(&mut b, noop).is_pending());
     assert_eq!(stand.started(), [0, 2, 1]);
 }
+
+// ----- ARC-052: the start deadline of a change, through the gate and the token client --------
+
+/// A door the token source waits at.
+#[derive(Default)]
+struct Door {
+    open: std::sync::atomic::AtomicBool,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl Door {
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+        for waker in std::mem::take(&mut *self.wakers.lock().unwrap()) {
+            waker.wake();
+        }
+    }
+}
+
+/// A service account's tokens, each obtained once the door is open.
+struct Held {
+    door: Arc<Door>,
+    clock: firecraft_ports::fakes::FakeClock,
+}
+
+impl firecraft_auth::source::TokenSource for Held {
+    fn renewal(&self) -> firecraft_auth::cache::Renewal {
+        firecraft_auth::cache::Renewal::TokenEndpoint
+    }
+
+    fn kind(&self) -> firecraft_auth::token_info::CredentialKind {
+        firecraft_auth::token_info::CredentialKind::ServiceAccountKey
+    }
+
+    fn obtain(
+        &self,
+        _scopes: firecraft_auth::ScopeSet,
+    ) -> BoxFuture<
+        '_,
+        Result<firecraft_auth::source::Obtained, firecraft_auth::cache::RenewalFailure>,
+    > {
+        Box::pin(async move {
+            std::future::poll_fn(|context| {
+                if self.door.open.load(Ordering::SeqCst) {
+                    return Poll::Ready(());
+                }
+                self.door
+                    .wakers
+                    .lock()
+                    .unwrap()
+                    .push(context.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            let token = firecraft_auth::AccessToken::from_secret(
+                firecraft_model::SecretBytes::new(b"synthetic-token".to_vec()),
+            )
+            .unwrap();
+            Ok(firecraft_auth::source::Obtained::token(
+                firecraft_auth::cache::Renewed {
+                    token,
+                    deadline: firecraft_ports::Clock::monotonic(&self.clock)
+                        .saturating_add(std::time::Duration::from_secs(3600)),
+                },
+            ))
+        })
+    }
+}
+
+/// A connection's client as the engine builds it: its gate, the token driver with a source
+/// that waits at `door`, and the fake HTTP client behind them.
+struct Connection {
+    clock: firecraft_ports::fakes::FakeClock,
+    spawner: firecraft_ports::fakes::FakeSpawner,
+    http: Arc<firecraft_ports::fakes::FakeHttpClient>,
+    door: Arc<Door>,
+    random: firecraft_ports::fakes::FakeRandom,
+    joined: super::super::join::Joined,
+}
+
+fn connection(gate: &Gate) -> Connection {
+    use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeSpawner};
+    let clock = FakeClock::default();
+    let spawner = FakeSpawner::new();
+    let driver = firecraft_auth::driver::TokenDriver::new(
+        Arc::new(clock.clone()),
+        Arc::new(spawner.clone()),
+        firecraft_ports::EgressPolicy::fixed(),
+    );
+    let id =
+        firecraft_store::records::RecordId::parse("33333333-0000-4000-8000-000000000003").unwrap();
+    let door = Arc::new(Door::default());
+    driver.add(
+        id.clone(),
+        Arc::new(Held {
+            door: Arc::clone(&door),
+            clock: clock.clone(),
+        }),
+    );
+    let http = Arc::new(FakeHttpClient::default());
+    let joined = super::super::join::Joined {
+        driver,
+        http: Arc::clone(&http) as Arc<dyn HttpClient>,
+        connection: id,
+        access: firecraft_auth::Access::ReadWrite,
+        quota: super::super::join::Quota::Project(String::from("demo-project")),
+        gate: gate.clone(),
+        uses: None,
+    };
+    Connection {
+        clock,
+        spawner,
+        http,
+        door,
+        random: firecraft_ports::fakes::FakeRandom::with_seed(5),
+        joined,
+    }
+}
+
+/// Runs `future`, letting the spawner's tasks run and moving the clock to its nearest sleep
+/// whenever nothing else can happen, at most `advances` times; `None` when it still waits.
+fn run_for<F: Future>(on: &Connection, future: Pin<&mut F>, advances: usize) -> Option<F::Output> {
+    let mut future = future;
+    let mut advanced = 0;
+    loop {
+        let count = Arc::new(Count::default());
+        let waker = Waker::from(Arc::clone(&count));
+        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return Some(output);
+        }
+        let ran = on.spawner.run_until_stalled();
+        if ran > 0 || count.0.load(Ordering::SeqCst) > 0 {
+            continue;
+        }
+        let nearest = on.clock.nearest_sleeper()?;
+        if advanced == advances {
+            return None;
+        }
+        advanced += 1;
+        on.clock.advance(nearest);
+    }
+}
+
+fn no_progress(_: &firecraft_clients::RetryWait) {}
+
+fn not_cancelled() -> bool {
+    false
+}
+
+fn retrier(on: &Connection) -> firecraft_clients::Retrier<'_> {
+    firecraft_clients::Retrier {
+        http: &on.joined,
+        clock: &on.clock,
+        random: &on.random,
+        attempts: firecraft_clients::RetryAttempts::DEFAULT,
+        cancellation: &not_cancelled,
+        progress: &no_progress,
+    }
+}
+
+const DATABASES: firecraft_clients::Request = firecraft_clients::Request::FirestoreDatabases;
+
+fn change(on: &Connection) -> firecraft_clients::Change {
+    firecraft_clients::Change {
+        idempotence: firecraft_clients::Idempotence::Idempotent,
+        start_by: firecraft_ports::Clock::monotonic(&on.clock)
+            .saturating_add(std::time::Duration::from_secs(30)),
+    }
+}
+
+fn expect_start_deadline(
+    on: &Connection,
+    ended: Result<firecraft_clients::Answered, firecraft_clients::Failure>,
+) {
+    let failure = ended.unwrap_err();
+    let error = failure.error();
+    assert_eq!(error.category(), Category::Network);
+    assert_eq!(error.code().as_str(), "network.start_deadline");
+    assert_eq!(
+        error
+            .fact("waited_ms")
+            .map(|value| value.to_string())
+            .as_deref(),
+        Some("30000")
+    );
+    assert!(!failure.outcome_unknown());
+    assert!(on.http.sent().is_empty(), "nothing was sent");
+}
+
+/// A change still waiting for its place in the connection's gate at its deadline is not sent,
+/// fails with `network.start_deadline`, and leaves the queue; the request ahead of it is not
+/// disturbed.
+#[test]
+fn a_change_waiting_in_the_gate_at_its_start_deadline_is_not_sent() {
+    covers!("ARC-052", "ARC-044");
+    let gate = Gate::new(1);
+    let on = connection(&gate);
+    on.door.open();
+    // The one place is held by a request whose answer has not come.
+    let stand = Stand::default();
+    let mut ahead = sending(&gate, &stand, "/r/0");
+    assert!(poll(&mut ahead, Waker::noop()).is_pending());
+    assert_eq!(gate.in_flight(), 1);
+    let runner = retrier(&on);
+    let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change(&on)));
+    assert!(run_for(&on, write.as_mut(), 0).is_none());
+    assert_eq!(gate.waiting(), 1);
+    let ended = run_for(&on, write.as_mut(), 1).unwrap();
+    expect_start_deadline(&on, ended);
+    assert_eq!(gate.waiting(), 0, "it left the queue");
+    // The request ahead goes on and gives its place back.
+    stand.open(0);
+    let Poll::Ready(Ok(response)) = poll(&mut ahead, Waker::noop()) else {
+        panic!("the request ahead is answered");
+    };
+    read_to_end(response);
+    assert_eq!(gate.in_flight(), 0);
+    assert!(on.http.sent().is_empty());
+}
+
+/// A change still waiting for its token at its deadline is not sent and fails with
+/// `network.start_deadline`; the renewal goes on, and when it ends nothing is sent.
+#[test]
+fn a_change_waiting_for_its_token_at_its_start_deadline_is_not_sent() {
+    covers!("ARC-052", "CON-050");
+    let gate = Gate::new(8);
+    let on = connection(&gate);
+    let runner = retrier(&on);
+    let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change(&on)));
+    assert!(run_for(&on, write.as_mut(), 0).is_none());
+    assert_eq!(
+        gate.in_flight(),
+        1,
+        "it holds its place while it waits for the token"
+    );
+    let ended = run_for(&on, write.as_mut(), 1).unwrap();
+    expect_start_deadline(&on, ended);
+    assert_eq!(gate.in_flight(), 0, "its place is given back");
+    on.door.open();
+    on.spawner.run_until_stalled();
+    assert!(on.http.sent().is_empty());
+}
+
+/// A read waits for its place and its token as long as it takes: none of the limits of a change
+/// applies to it.
+#[test]
+fn a_read_waiting_for_its_token_is_given_no_deadline() {
+    covers!("ARC-052", "CON-050");
+    let gate = Gate::new(8);
+    let on = connection(&gate);
+    on.http
+        .respond(firecraft_ports::fakes::ScriptedResponse::new(200).with_chunk("{}"));
+    let runner = retrier(&on);
+    let mut read = std::pin::pin!(runner.read(DATABASES, request("/v1/x"), 1024));
+    assert!(run_for(&on, read.as_mut(), 10).is_none());
+    assert_eq!(on.clock.sleepers(), 0, "nothing on the clock");
+    on.clock.advance(std::time::Duration::from_secs(600));
+    on.door.open();
+    let answered = run_for(&on, read.as_mut(), 0).unwrap().unwrap();
+    assert_eq!(answered.status, 200);
+    assert_eq!(on.http.sent().len(), 1);
+}

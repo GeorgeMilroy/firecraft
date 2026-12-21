@@ -383,6 +383,11 @@
               "type": "string"
             }
           ]
+        },
+        "network.retry_attempts": {
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "type": "object"

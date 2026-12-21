@@ -19,7 +19,8 @@ use std::time::Duration;
 use firecraft_model::{Category, Error, FactValue, SecretBytes, UtcTime, error_code};
 use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeSpawner, ScriptedResponse};
 use firecraft_ports::{
-    BoxFuture, Clock, DestinationClass, EgressPolicy, HttpRequest, HttpResponse, Method, Url,
+    BoxFuture, Clock, Departures, DestinationClass, EgressPolicy, HttpRequest, HttpResponse,
+    Method, RetryCutoff, Url,
 };
 use firecraft_testkit::covers;
 
@@ -854,4 +855,159 @@ fn a_renewal_that_finishes_after_its_connection_went_stores_nothing() {
         };
         assert_eq!(error.code().as_str(), "auth.token.renewal_discarded");
     }
+}
+
+const REJECTION: &str = r#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#;
+
+/// A request that changes remote data, its sends counted, its retry after a renewal cut off
+/// sixty seconds after its first send (ARC-052).
+fn change(departures: &Departures, cutoff: RetryCutoff) -> HttpRequest {
+    probe()
+        .with_departures(departures.clone())
+        .with_retry_cutoff(cutoff)
+}
+
+fn start<'a>(
+    rig: &'a Rig,
+    http: &'a FakeHttpClient,
+    request: HttpRequest,
+) -> Pending<'a, Result<HttpResponse, Error>> {
+    Box::pin(async move {
+        rig.driver
+            .send(
+                http,
+                &"demo",
+                scopes(),
+                QuotaProject::Project("demo-project"),
+                request,
+            )
+            .await
+    })
+}
+
+/// A source whose first token is at hand and whose renewal waits at its gate.
+fn renewal_held(rig: &Rig) -> Arc<TestSource> {
+    let source = TestSource::new(
+        Renewal::TokenEndpoint,
+        CredentialKind::ServiceAccountKey,
+        &rig.clock,
+    );
+    rig.driver
+        .add("demo", Arc::clone(&source) as Arc<dyn TokenSource>);
+    // The first token, then the gate closes on the renewal.
+    drive(&rig.spawner, using(rig, "demo")).unwrap();
+    source.gate.close();
+    source
+}
+
+/// The retry after a renewal of a change starts no later than sixty seconds after its first
+/// send: when the renewal takes longer, the rejection is the answer, the retry is never sent, and
+/// the time of the renewal was counted as no send's.
+#[test]
+fn the_retry_of_a_change_after_a_rejection_is_not_started_after_its_cutoff() {
+    covers!("ARC-052", "CON-052");
+    let rig = rig();
+    let source = renewal_held(&rig);
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    http.respond(ScriptedResponse::new(401).with_chunk(REJECTION));
+    http.respond(ScriptedResponse::new(200));
+    let departures = Departures::new();
+    let request = change(
+        &departures,
+        RetryCutoff::AfterFirstSend(Duration::from_secs(60)),
+    );
+    let mut sending = start(&rig, &http, request);
+    assert!(poll(&mut sending).is_pending());
+    rig.spawner.run_until_stalled();
+    assert!(poll(&mut sending).is_pending());
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!((departures.sent(), departures.answered()), (1, 1));
+    // Waiting for the renewal, raced against the cut-off.
+    assert_eq!(rig.clock.nearest_sleeper(), Some(Duration::from_secs(60)));
+    rig.clock.advance(Duration::from_secs(59));
+    assert!(poll(&mut sending).is_pending());
+    rig.clock.advance(Duration::from_secs(1));
+    let Poll::Ready(Ok(answer)) = poll(&mut sending) else {
+        panic!("the rejection is the answer");
+    };
+    assert_eq!(answer.status, 401);
+    let body = drive(&rig.spawner, answer.read_to_end(1024)).unwrap();
+    assert_eq!(
+        body,
+        REJECTION.as_bytes(),
+        "kept whole, for the client to read"
+    );
+    // The renewal ends later: nothing more is sent.
+    source.gate.open();
+    rig.spawner.run_until_stalled();
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(departures.sent(), 1);
+    assert_eq!(rig.clock.sleepers(), 0);
+}
+
+/// A renewal that ends in time lets the retry go, and a cut-off already past when the rejection
+/// comes ends the request at once, without waiting for any renewal.
+#[test]
+fn the_retry_of_a_change_goes_when_it_can_start_in_time() {
+    covers!("ARC-052", "CON-052");
+    let rig = rig();
+    let source = renewal_held(&rig);
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    http.respond(ScriptedResponse::new(401).with_chunk(REJECTION));
+    http.respond(ScriptedResponse::new(200));
+    let departures = Departures::new();
+    let request = change(
+        &departures,
+        RetryCutoff::AfterFirstSend(Duration::from_secs(60)),
+    );
+    let mut sending = start(&rig, &http, request);
+    assert!(poll(&mut sending).is_pending());
+    rig.spawner.run_until_stalled();
+    rig.clock.advance(Duration::from_secs(30));
+    source.gate.open();
+    let answer = drive(&rig.spawner, sending).unwrap();
+    assert_eq!(answer.status, 200);
+    assert_eq!((departures.sent(), departures.answered()), (2, 1));
+    assert_eq!(rig.clock.sleepers(), 0);
+
+    // A later attempt whose cut-off has passed by the time of its rejection.
+    let rig = self::rig();
+    let source = renewal_held(&rig);
+    source.gate.open();
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    http.respond(ScriptedResponse::new(401).with_chunk(REJECTION));
+    http.respond(ScriptedResponse::new(200));
+    let cutoff = rig.clock.monotonic();
+    rig.clock.advance(Duration::from_secs(1));
+    let departures = Departures::new();
+    let answer = drive(
+        &rig.spawner,
+        start(&rig, &http, change(&departures, RetryCutoff::At(cutoff))),
+    )
+    .unwrap();
+    assert_eq!(answer.status, 401);
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(source.calls(), 1, "no renewal was waited for");
+}
+
+/// A request without a cut-off, a read, waits for its renewal however long it takes, and is
+/// retried as CON-052 says.
+#[test]
+fn a_read_waits_for_its_renewal_without_a_cutoff() {
+    covers!("ARC-052", "CON-052");
+    let rig = rig();
+    let source = renewal_held(&rig);
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    http.respond(ScriptedResponse::new(401));
+    http.respond(ScriptedResponse::new(200));
+    let departures = Departures::new();
+    let mut sending = start(&rig, &http, probe().with_departures(departures.clone()));
+    assert!(poll(&mut sending).is_pending());
+    rig.spawner.run_until_stalled();
+    assert_eq!(rig.clock.sleepers(), 0, "no limit on the clock");
+    rig.clock.advance(Duration::from_secs(600));
+    assert!(poll(&mut sending).is_pending());
+    source.gate.open();
+    assert_eq!(drive(&rig.spawner, sending).unwrap().status, 200);
+    assert_eq!((departures.sent(), departures.answered()), (2, 1));
 }

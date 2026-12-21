@@ -1,9 +1,12 @@
 //! The `HttpClient` port: the only way any crate sends a request to another machine (ARC-021).
 
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
 
 use firecraft_model::secret::erase;
-use firecraft_model::{Category, Error, ErrorCode, SecretBytes, error_code};
+use firecraft_model::{Category, Error, ErrorCode, MonotonicTime, SecretBytes, error_code};
 use url::Url;
 
 use crate::egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
@@ -247,6 +250,12 @@ fn is_token_byte(byte: u8) -> bool {
 /// [`HttpRequest::with_secret_body`]) and taken without a copy. A request cannot be cloned:
 /// [`HttpRequest::follow`] consumes it, and [`HttpRequest::duplicate`] is the one, explicit way to
 /// copy it, every copy erasing itself in turn.
+///
+/// Two marks let the retry discipline of ARC-052 see through the layers that wait before a
+/// request leaves (the connection's gate, the token client), which hand the request on unchanged:
+/// [`Departures`], which counts the sends of the request, and [`RetryCutoff`], the latest moment
+/// the retry after a token renewal of a request that changes remote data may start. Neither is
+/// sent; copies share the first and keep the second.
 pub struct HttpRequest {
     class: DestinationClass,
     method: Method,
@@ -254,6 +263,8 @@ pub struct HttpRequest {
     headers: Vec<Header>,
     body: SecretBytes,
     redirects: u8,
+    departures: Option<Departures>,
+    retry_cutoff: Option<RetryCutoff>,
 }
 
 impl HttpRequest {
@@ -272,6 +283,8 @@ impl HttpRequest {
             headers: Vec::new(),
             body: SecretBytes::new(Vec::new()),
             redirects: 0,
+            departures: None,
+            retry_cutoff: None,
         })
     }
 
@@ -287,7 +300,39 @@ impl HttpRequest {
             headers: self.headers.iter().map(Header::duplicate).collect(),
             body: self.body.duplicate(),
             redirects: self.redirects,
+            departures: self.departures.clone(),
+            retry_cutoff: self.retry_cutoff,
         }
+    }
+
+    /// The same request, its sends counted by `departures` (ARC-052): every copy made with
+    /// [`HttpRequest::duplicate`] and every hop of [`HttpRequest::follow`] counts into it, and
+    /// [`admit`] counts a send each time it admits one.
+    #[must_use]
+    pub fn with_departures(mut self, departures: Departures) -> Self {
+        self.departures = Some(departures);
+        self
+    }
+
+    /// What counts the request's sends, if anything does.
+    #[must_use]
+    pub const fn departures(&self) -> Option<&Departures> {
+        self.departures.as_ref()
+    }
+
+    /// The same request, marked as one that changes remote data whose retry after a token
+    /// renewal (CON-052) starts no later than `cutoff` (ARC-052).
+    #[must_use]
+    pub const fn with_retry_cutoff(mut self, cutoff: RetryCutoff) -> Self {
+        self.retry_cutoff = Some(cutoff);
+        self
+    }
+
+    /// The latest moment the retry after a token renewal may start, for a request that changes
+    /// remote data; `None` for every other request, whose retry has no such limit.
+    #[must_use]
+    pub const fn retry_cutoff(&self) -> Option<RetryCutoff> {
+        self.retry_cutoff
     }
 
     /// The destination class the request was made for.
@@ -433,6 +478,8 @@ impl HttpRequest {
                     .collect(),
                 body: SecretBytes::new(Vec::new()),
                 redirects,
+                departures: self.departures,
+                retry_cutoff: self.retry_cutoff,
             });
         }
         let becomes_get = match redirect.status() {
@@ -455,6 +502,105 @@ impl HttpRequest {
 
 fn refuse_redirect(code: ErrorCode) -> Error {
     Error::new(Category::InvalidInput, code)
+}
+
+/// How many times a request has left for the network, and how many of those sends were answered
+/// and the answer used up before the request was handed back (ARC-052).
+///
+/// A request leaves when an adapter's [`admit`] admits it: the moment before a name is looked up
+/// or a connection opened, so that everything after it, connecting included, belongs to the
+/// attempt. Until then the request is only waiting (for its place in the connection's gate, for a
+/// token), and dropping it sends nothing. The token client marks a send answered when it reads a
+/// rejection and sends the request again after a renewal (CON-052), so that the time between the
+/// two is counted as neither send's. Clones share the counts.
+#[derive(Clone, Default)]
+pub struct Departures(Arc<DepartureCounts>);
+
+#[derive(Default)]
+struct DepartureCounts {
+    sent: AtomicU32,
+    answered: AtomicU32,
+}
+
+impl Departures {
+    /// Counts that start at zero.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// How many sends were admitted.
+    #[must_use]
+    pub fn sent(&self) -> u32 {
+        self.0.sent.load(Ordering::SeqCst)
+    }
+
+    /// How many sends were answered and their answers used up by the layer that sends again.
+    #[must_use]
+    pub fn answered(&self) -> u32 {
+        self.0.answered.load(Ordering::SeqCst)
+    }
+
+    /// Whether a send is out: admitted and not yet marked answered.
+    #[must_use]
+    pub fn in_flight(&self) -> bool {
+        self.sent() > self.answered()
+    }
+
+    /// Marks the latest send answered: its answer was read by the layer that sends again.
+    pub fn mark_answered(&self) {
+        let sent = self.sent();
+        // Never more answers than sends.
+        let _ = self
+            .0
+            .answered
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |answered| {
+                (answered < sent).then(|| answered.saturating_add(1))
+            });
+    }
+
+    fn mark_sent(&self) {
+        let _ = self
+            .0
+            .sent
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |sent| {
+                Some(sent.saturating_add(1))
+            });
+    }
+}
+
+/// Shows the counts, which say nothing about the request.
+impl fmt::Debug for Departures {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Departures")
+            .field("sent", &self.sent())
+            .field("answered", &self.answered())
+            .finish()
+    }
+}
+
+/// The latest moment the retry that follows a token renewal (CON-052) of a request that changes
+/// remote data may start: no later than 60 seconds after the request's first attempt started
+/// (ARC-052). The token client that renews honours it; when the retry would start later, the
+/// request ends with the rejection it got, which wrote nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryCutoff {
+    /// This long after the token client first sends the request: the first attempt, whose start
+    /// is that send.
+    AfterFirstSend(Duration),
+    /// At this instant: a later attempt, whose first attempt started earlier.
+    At(MonotonicTime),
+}
+
+impl RetryCutoff {
+    /// The instant, for a request the token client first sent at `first_send`.
+    #[must_use]
+    pub fn instant(self, first_send: MonotonicTime) -> MonotonicTime {
+        match self {
+            Self::AfterFirstSend(within) => first_send.saturating_add(within),
+            Self::At(at) => at,
+        }
+    }
 }
 
 /// SEC-024: no credential travels in a URL. The names are compared after percent-decoding, as
@@ -655,7 +801,9 @@ pub trait HttpClient: MaybeSend + MaybeSync {
 
 /// The check every `HttpClient` runs first: the request's URL against `policy`, then the class of
 /// the host against the class the request carries (ARC-093, SEC-054). It reads only the request,
-/// so it runs before any name is looked up.
+/// so it runs before any name is looked up. A request it admits has left: its [`Departures`], if
+/// it has any, count one more send (ARC-052), so an adapter calls it once per send, when it
+/// begins to send, and nothing else calls it before the request is handed to an adapter.
 ///
 /// # Errors
 ///
@@ -665,6 +813,9 @@ pub fn admit(policy: &EgressPolicy, request: &HttpRequest) -> Result<Destination
     let destination = policy.check(request.url()).map_err(Error::from)?;
     if destination.class() != request.class() {
         return Err(EgressRefusal::ClassMismatch.into());
+    }
+    if let Some(departures) = &request.departures {
+        departures.mark_sent();
     }
     Ok(destination)
 }
@@ -1317,6 +1468,62 @@ mod tests {
         assert_eq!(
             error.fact("limit").map(|v| v.to_string()),
             Some(String::from("16"))
+        );
+    }
+
+    /// The sends of a request are counted where it is admitted, by every copy and redirect hop,
+    /// and only there: a request refused by the policy, or one never handed to an adapter, has
+    /// not left.
+    #[test]
+    fn a_request_leaves_when_it_is_admitted_and_copies_share_the_count() {
+        covers!("ARC-052");
+        use super::{Departures, RetryCutoff};
+        use firecraft_model::MonotonicTime;
+        use std::time::Duration;
+        let departures = Departures::new();
+        let request = to(
+            Method::Get,
+            Url::parse("https://firestore.googleapis.com/v1/x").unwrap(),
+        )
+        .with_departures(departures.clone())
+        .with_retry_cutoff(RetryCutoff::AfterFirstSend(Duration::from_secs(60)));
+        let copy = request.duplicate();
+        assert_eq!(departures.sent(), 0, "building and copying is not sending");
+        assert!(!departures.in_flight());
+        admit(&EgressPolicy::fixed(), &copy).unwrap();
+        assert_eq!(departures.sent(), 1);
+        assert!(departures.in_flight());
+        departures.mark_answered();
+        departures.mark_answered();
+        assert_eq!(departures.answered(), 1, "never more answers than sends");
+        assert!(!departures.in_flight());
+        let followed = follow(&request, 307, "https://firestore.googleapis.com/v1/y").unwrap();
+        assert_eq!(
+            followed.retry_cutoff(),
+            Some(RetryCutoff::AfterFirstSend(Duration::from_secs(60)))
+        );
+        admit(&EgressPolicy::fixed(), &followed).unwrap();
+        assert_eq!(departures.sent(), 2, "a hop counts into the same request");
+        // A request the policy refuses has not left.
+        let refused = HttpRequest::new(
+            DestinationClass::RealProject,
+            Method::Get,
+            Url::parse("https://example.com/").unwrap(),
+        )
+        .unwrap()
+        .with_departures(departures.clone());
+        assert!(admit(&EgressPolicy::fixed(), &refused).is_err());
+        assert_eq!(departures.sent(), 2);
+        // The cut-off of a first attempt counts from its first send.
+        let first = MonotonicTime::from_nanos(5_000_000_000);
+        assert_eq!(
+            RetryCutoff::AfterFirstSend(Duration::from_secs(60)).instant(first),
+            MonotonicTime::from_nanos(65_000_000_000)
+        );
+        assert_eq!(RetryCutoff::At(first).instant(MonotonicTime::ORIGIN), first);
+        assert_eq!(
+            format!("{departures:?}"),
+            "Departures { sent: 2, answered: 1 }"
         );
     }
 }

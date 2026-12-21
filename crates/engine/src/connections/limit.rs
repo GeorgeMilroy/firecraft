@@ -9,6 +9,11 @@
 //! - **A cancelled waiter gives its place up.** A command is cancelled by dropping its future
 //!   (ARC-037): a request dropped while it waits leaves the queue at once, and the one behind it
 //!   moves up. A place taken and not yet used is given back the same way.
+//! - **A deadline is the caller's.** A request that must start by an instant (ARC-052: the first
+//!   attempt of a change, or a retry) is raced against it by the retry runner
+//!   (`firecraft_clients::retry`), which drops it when the instant comes first: it then leaves
+//!   the queue as a cancelled waiter does, and nothing of it is sent. The gate itself knows no
+//!   clock.
 //! - **A change applies to requests not yet started.** [`Gate::set_limit`] changes the limit for
 //!   the requests that wait and those to come; requests already sent keep their places, and when
 //!   the limit was lowered, no new one starts until fewer than the new limit are in flight.

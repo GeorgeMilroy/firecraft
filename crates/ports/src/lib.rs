@@ -57,7 +57,10 @@ pub use egress::{
 };
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
 pub use google_error::{ApiError, ApiErrorDetails, map_error_answer};
-pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};
+pub use http::{
+    BodyStream, Departures, Header, HttpClient, HttpRequest, HttpResponse, Method, RetryCutoff,
+    USER_AGENT,
+};
 pub use keys::{
     DeviceKeyState, KEY_NOT_HELD, KeyFamily, KeyId, KeyProtector, KeyUnavailable, SealedSigningKey,
     Signer,

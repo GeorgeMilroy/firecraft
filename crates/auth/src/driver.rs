@@ -17,6 +17,10 @@
 //! - A request rejected as unauthenticated is retried once with a renewed token; a second
 //!   rejection is the cache's `Auth` error (CON-052). How often a rejection may renew, and the
 //!   pause after a failed renewal, are the cache's rules (CON-051), not the driver's.
+//! - The retry after a rejection of a request that changes remote data starts no later than the
+//!   cut-off the request carries (ARC-052); when it cannot, the rejection is the answer. The
+//!   deadline by which such a request must first start is not the driver's: the caller drops a
+//!   request still waiting for its token then, which is a cancellation (ARC-037).
 //! - Redirects are followed only as the egress policy and `HttpRequest::follow` allow
 //!   ([`send_following`]): a redirect to another origin keeps none of the request's credentials
 //!   (SEC-023).
@@ -38,9 +42,10 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, MonotonicTime, SecretBytes, error_code, text};
+use firecraft_ports::http::limits;
 use firecraft_ports::{
-    BoxFuture, Clock, EgressPolicy, HttpClient, HttpRequest, HttpResponse, MaybeSend, MaybeSync,
-    Spawner,
+    BodyStream, BoxFuture, Clock, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse,
+    MaybeSend, MaybeSync, Spawner,
 };
 
 use crate::attach::{Credential, QuotaProject, attach, attachment};
@@ -400,6 +405,14 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// unauthenticated is retried once with a renewed token; a second rejection is an `Auth`
     /// error (CON-052).
     ///
+    /// A request that carries a [`RetryCutoff`](firecraft_ports::RetryCutoff), one that changes
+    /// remote data (ARC-052), is retried after its rejection only when the retry can start by the
+    /// cut-off, counted from this method's first send of it: the renewal is raced against it, and
+    /// when the cut-off comes first the rejection itself is returned, so that the caller reads
+    /// the rejected attempt's `Auth` error, which wrote nothing. A rejection marks the request's
+    /// [`Departures`](firecraft_ports::Departures) answered before the renewal, so that the
+    /// renewal's time is counted as no send's.
+    ///
     /// # Errors
     ///
     /// As [`TokenDriver::with_token`]; `auth.attach.wrong_class` for a request that is not of the
@@ -431,28 +444,60 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                 request.class(),
             )?;
         }
+        // A request that changes remote data carries the latest moment its retry after a renewal
+        // may start (ARC-052); its first rejection is kept whole, since it is the answer when the
+        // retry cannot start in time.
+        let cutoff = request.retry_cutoff();
+        let mut first_send: Option<MonotonicTime> = None;
+        let mut kept: Option<HttpResponse> = None;
         let mut rejected = None;
         for retried in [false, true] {
-            let (authorized, generation) = self
-                .rounds(connection, scopes, rejected, |token, generation, source| {
-                    let account = source.account();
-                    let attached = attachment(
-                        Credential::Token {
-                            kind: source.kind(),
-                            account: &account,
-                        },
-                        quota,
-                        request.class(),
-                    )?;
-                    attach(request.duplicate(), &attached, Some(token))
-                        .map(|request| (request, generation))
-                })
-                .await??;
+            let limit = cutoff
+                .zip(first_send)
+                .filter(|_| retried)
+                .map(|(cutoff, first)| cutoff.instant(first));
+            if let Some(limit) = limit
+                && self.inner.clock.monotonic() > limit
+            {
+                return kept.ok_or_else(|| Error::new(Category::Internal, NO_PROGRESS));
+            }
+            let tokened = self.rounds(connection, scopes, rejected, |token, generation, source| {
+                let account = source.account();
+                let attached = attachment(
+                    Credential::Token {
+                        kind: source.kind(),
+                        account: &account,
+                    },
+                    quota,
+                    request.class(),
+                )?;
+                attach(request.duplicate(), &attached, Some(token))
+                    .map(|request| (request, generation))
+            });
+            let (authorized, generation) = match limit {
+                // The renewal, raced against the cut-off: when the cut-off comes first, the
+                // retry is not sent and the rejection is the answer, which wrote nothing.
+                Some(limit) => match before(&*self.inner.clock, limit, tokened).await {
+                    Some(tokened) => tokened??,
+                    None => return kept.ok_or_else(|| Error::new(Category::Internal, NO_PROGRESS)),
+                },
+                None => tokened.await??,
+            };
+            first_send.get_or_insert_with(|| self.inner.clock.monotonic());
             let response = send_following(http, &self.inner.policy, authorized).await?;
             if response.status != UNAUTHENTICATED {
                 return Ok(response);
             }
-            drop(response);
+            // This send was answered; what follows until the retry leaves is the renewal's time,
+            // not the send's (ARC-052).
+            if let Some(departures) = request.departures() {
+                departures.mark_answered();
+            }
+            if cutoff.is_some() && !retried {
+                kept = Some(keep(response).await);
+            } else {
+                drop(response);
+            }
             rejected = Some((generation, retried));
         }
         // The retry was rejected too: the cache's answer is the error (CON-052).
@@ -636,6 +681,52 @@ fn renew_later(now: MonotonicTime, at: MonotonicTime) -> Error {
         text!("wait_ms"),
         u64::try_from(wait.as_millis()).unwrap_or(u64::MAX),
     )
+}
+
+/// The output of `work`, or `None` when `limit` passes first by `clock`.
+async fn before<T>(
+    clock: &dyn Clock,
+    limit: MonotonicTime,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut sleep = clock.sleep(limit.saturating_duration_since(clock.monotonic()));
+    std::future::poll_fn(|context| {
+        if let Poll::Ready(output) = work.as_mut().poll(context) {
+            return Poll::Ready(Some(output));
+        }
+        if sleep.as_mut().poll(context).is_ready() {
+            return Poll::Ready(None);
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// A rejection kept whole, its body read within the limit of an error answer: when it cannot be
+/// read, the status alone says what it is.
+async fn keep(response: HttpResponse) -> HttpResponse {
+    let status = response.status;
+    let headers = response.headers.iter().map(Header::duplicate).collect();
+    let body = response
+        .read_to_end(limits::PROBE_ANSWER)
+        .await
+        .unwrap_or_default();
+    HttpResponse {
+        status,
+        headers,
+        body: Box::new(Kept(Some(body))),
+    }
+}
+
+/// The body of a kept rejection.
+struct Kept(Option<Vec<u8>>);
+
+impl BodyStream for Kept {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        let chunk = self.0.take().filter(|chunk| !chunk.is_empty());
+        Box::pin(async move { Ok(chunk) })
+    }
 }
 
 /// Sends `request` and follows the redirects that `policy` and [`HttpRequest::follow`] allow

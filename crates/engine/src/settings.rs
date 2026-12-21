@@ -1,9 +1,10 @@
 //! The user's settings: the typed record, the table that names each setting by a stable key, and
 //! the settings file (ARC-090, LOC-040, LOC-045, LOC-051, SEC-065).
 //!
-//! Only the settings that rows of M0 and M1 name exist: the appearance of UX-060, UX-063,
+//! Only the settings that rows of M0, M1 and M2 name exist: the appearance of UX-060, UX-063,
 //! UX-068 and UX-125, the date and time presentation of ARC-072, emulator discovery of CON-117
-//! and CON-118, and how the connection switcher groups connections (CON-108). Each is named by a stable key (`appearance.theme`) for `settings.get`,
+//! and CON-118, how the connection switcher groups connections (CON-108), and how many attempts
+//! a request gets (ARC-052). Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
 //! One setting is device-local: `behavior.first_run_completed`, which records that first run
@@ -20,6 +21,7 @@
 
 use std::collections::BTreeMap;
 
+use firecraft_clients::RetryAttempts;
 use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use firecraft_store::{Family, FamilySpec, SETTINGS};
 use schemars::{JsonSchema, SchemaGenerator};
@@ -156,6 +158,9 @@ pub struct Settings {
     /// `interface.switcher_grouping` (CON-108): how the connection switcher groups the
     /// connections.
     pub switcher_grouping: SwitcherGrouping,
+    /// `network.retry_attempts` (ARC-052): how many attempts a request gets in all, from 1 (no
+    /// retry) to 10.
+    pub retry_attempts: RetryAttempts,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -175,6 +180,7 @@ impl Default for Settings {
             emulator_ui_port: DEFAULT_UI_PORT,
             first_run_completed: false,
             switcher_grouping: SwitcherGrouping::default(),
+            retry_attempts: RetryAttempts::DEFAULT,
             other: BTreeMap::new(),
         }
     }
@@ -214,6 +220,8 @@ pub const TABLE: &[Setting] = &[
     setting("behavior.emulator_ui_port", Section::Behavior),
     device_local("behavior.first_run_completed", Section::Behavior),
     setting("interface.switcher_grouping", Section::Interface),
+    // Shown in Behavior with the proxy settings of SEC-123, whatever its key's first part.
+    setting("network.retry_attempts", Section::Behavior),
 ];
 
 const fn setting(key: &'static str, section: Section) -> Setting {
@@ -269,6 +277,7 @@ fn key_text(key: &'static str) -> StaticText {
         "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
         "behavior.first_run_completed" => text!("behavior.first_run_completed"),
         "interface.switcher_grouping" => text!("interface.switcher_grouping"),
+        "network.retry_attempts" => text!("network.retry_attempts"),
         _ => text!("unknown"),
     }
 }
@@ -302,6 +311,7 @@ impl Settings {
             "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
             "behavior.first_run_completed" => Value::from(self.first_run_completed),
             "interface.switcher_grouping" => to_value(&self.switcher_grouping),
+            "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         };
         Ok(value)
@@ -341,6 +351,11 @@ impl Settings {
             }
             "interface.switcher_grouping" => {
                 self.switcher_grouping = read("interface.switcher_grouping", value)?;
+            }
+            "network.retry_attempts" => {
+                let attempts: u8 = read("network.retry_attempts", value)?;
+                self.retry_attempts = RetryAttempts::new(attempts)
+                    .ok_or_else(|| invalid("network.retry_attempts"))?;
             }
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         }
@@ -517,6 +532,9 @@ fn value_schema(key: &str) -> Value {
         "appearance.clock" => of::<ClockFormat>(),
         "behavior.emulator_hub_port" | "behavior.emulator_ui_port" => integer(1, u16::MAX),
         "interface.switcher_grouping" => of::<SwitcherGrouping>(),
+        "network.retry_attempts" => {
+            integer(u16::from(RetryAttempts::MIN), u16::from(RetryAttempts::MAX))
+        }
         // `behavior.find_emulators_at_start`, and the device-local flag no file holds.
         _ => serde_json::json!({ "type": "boolean" }),
     }

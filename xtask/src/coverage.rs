@@ -17,8 +17,9 @@
 //!
 //! Every figure is repeated in a public notice. Which kinds of figure are enforced is written in
 //! the baseline (`enforce: lines branches`); a kind not listed there is reported, not enforced.
-//! The baseline starts with nothing enforced and no figure, because the first real figures come
-//! from a run in continuous integration; the notice of that run prints the lines to record.
+//! The baseline started with nothing enforced and no figure, because the first real figures come
+//! from a run in continuous integration; the notice of each run prints the lines to record. Lines
+//! are recorded and enforced since that first run; branches wait for a report that holds them.
 //!
 //! Branch coverage: whether the report holds branch data depends on the toolchain
 //! ([`branch_option`]). A report without it reports the branch areas as not measured, with the
@@ -869,12 +870,25 @@ mod tests {
                 );
             }
         }
+        // Lines are enforced, with a figure recorded for every layer at or above its floor.
+        // Branches are neither: no report has held branch counts yet (KC-413).
         let recorded = parse_baseline(&crate::repo::read(BASELINE).unwrap()).unwrap();
-        assert!(
-            recorded.enforced.is_empty(),
-            "enforcement starts after the first run"
+        assert_eq!(recorded.enforced, [Kind::Lines]);
+        for area in AREAS {
+            let figure = recorded.figures.get(&(area.name.to_owned(), area.kind));
+            match area.kind {
+                Kind::Lines => assert!(
+                    figure.is_some_and(|figure| *figure >= area.floor),
+                    "{} has no recorded figure at or above its floor",
+                    area.name
+                ),
+                Kind::Branches => assert_eq!(figure, None, "{}", area.name),
+            }
+        }
+        assert_eq!(
+            recorded.figures.len(),
+            AREAS.iter().filter(|area| area.kind == Kind::Lines).count()
         );
-        assert!(recorded.figures.is_empty());
         assert_eq!(
             measure_args(),
             [

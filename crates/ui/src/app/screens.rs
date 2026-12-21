@@ -64,6 +64,8 @@ pub(crate) struct Screens {
     pub saved: Option<String>,
     /// The saved connections (UX-360).
     pub connections: Connections,
+    /// The signed-in Google accounts and their listings (UX-363).
+    pub accounts: super::google::Accounts,
     /// What Home keeps between frames.
     pub home: Home,
     /// The active connection's ID (UX-361): the switcher, the rail and the status bar show it.
@@ -112,6 +114,8 @@ impl Screens {
             self.drafts.clear();
         }
         self.connections
+            .follow(&self.engine, state, changes, &previous);
+        self.accounts
             .follow(&self.engine, state, changes, &previous);
         self.home.follow();
         self.overview.follow(&self.connections);

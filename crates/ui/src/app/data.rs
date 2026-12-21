@@ -741,6 +741,8 @@ pub fn filter_label(key: &str) -> String {
         firecraft_i18n::translate(SETTINGS_FILES)
     } else if key == super::add::KEY_FILES.english() {
         firecraft_i18n::translate(super::add::KEY_FILES)
+    } else if key == super::add::CLIENT_FILES.english() {
+        firecraft_i18n::translate(super::add::CLIENT_FILES)
     } else {
         key.to_owned()
     }

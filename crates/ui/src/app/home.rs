@@ -25,7 +25,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::PlatformKind;
 
-use super::add::{Add, Start};
+use super::add::{Add, Begin, Start};
 use super::connections::{self, Listed};
 use super::kept::ended;
 use super::screens::Screens;
@@ -407,7 +407,10 @@ fn list(
         );
         ui.add_space(space::S);
     }
-    if listed.connections.is_empty() {
+    // What signing an account out ended in, said even when nothing is left (CON-106).
+    super::google::outcome(ui, screens);
+    // With an account and no connection, Home is not empty (UX-362).
+    if listed.connections.is_empty() && screens.accounts.listed().is_empty() {
         view::nothing_yet(
             ui,
             Icon::Database,
@@ -432,19 +435,26 @@ fn list(
         );
         ui.add_space(space::S);
     }
-    if listed.connections.len() > tokens::SEARCH_ABOVE {
+    // The accounts and the projects listed under them are entries too (UX-364).
+    let count = listed
+        .connections
+        .len()
+        .saturating_add(super::google::entry_count(screens));
+    if count > tokens::SEARCH_ABOVE {
         let _ = TextField::search(tr!("Search projects"), &mut screens.home.search).show(ui);
         ui.add_space(space::S);
     }
-    let search = screens.home.search.clone();
+    let search = if count > tokens::SEARCH_ABOVE {
+        screens.home.search.clone()
+    } else {
+        String::new()
+    };
     let shown: Vec<&ConnectionView> = listed
         .connections
         .iter()
-        .filter(|view| {
-            listed.connections.len() <= tokens::SEARCH_ABOVE || connections::matches(view, &search)
-        })
+        .filter(|view| connections::matches(view, &search))
         .collect();
-    if shown.is_empty() {
+    if shown.is_empty() && !super::google::any_match(screens, &search) {
         view::nothing_yet(
             ui,
             Icon::Search,
@@ -480,6 +490,8 @@ fn list(
             ui.add_space(space::XS);
         }
     }
+    let accounts = super::google::section(ui, screens, &search, blocked, palette);
+    entries.extend(accounts.into_iter().map(|response| (response, usize::MAX)));
     arrow_keys(ui, &entries);
     if let Some((index, action, response)) = chosen
         && let Some(view) = shown.get(index)
@@ -693,6 +705,8 @@ fn menu_items(ui: &mut Ui, view: &ConnectionView, blocked: Option<&str>) -> Opti
         );
         let credential = if view.method == MethodName::PastedToken {
             tr!("Paste token")
+        } else if view.method == MethodName::GoogleSignIn {
+            tr!("Sign in again")
         } else {
             tr!("Replace credential")
         };
@@ -728,7 +742,14 @@ fn act(ui: &Ui, screens: &mut Screens, view: &ConnectionView, action: Action, en
             screens.adding = Some(Add::new(Start::Project(Box::new(view.clone()))));
         }
         Action::Credential => {
-            screens.adding = Some(Add::new(Start::Credential(Box::new(view.clone()))));
+            // A Google sign-in is mended by signing the account in again (CON-130).
+            let start = match (&view.method, &view.credential) {
+                (MethodName::GoogleSignIn, Some(account)) => Start::Google(Begin::Again {
+                    account: account.clone(),
+                }),
+                _ => Start::Credential(Box::new(view.clone())),
+            };
+            screens.adding = Some(Add::new(start));
         }
         Action::Duplicate => {
             screens.home.outcome = None;

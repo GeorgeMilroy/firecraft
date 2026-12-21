@@ -256,6 +256,14 @@ All notable changes to FireCraft are recorded here. The format follows
   connection's requests carry only the emulators' own admin token and never go to Google; a
   real connection's never go to an emulator. Locator files of another account are skipped, and
   one that is not a regular file is refused without waiting.
+- Google sign-in in the desktop app: Add connection shows how to create an OAuth client and takes
+  one as a file (chosen, dropped or pasted) or as a typed ID and secret, shows its client ID in
+  full before saving it, and lets you choose among the saved clients. You choose the services to
+  grant, continue in your browser, and then keep the account or not; each way a sign-in can end
+  is said in words of its own. Home lists the signed-in accounts after the connections, with
+  their projects not yet added: add one by choosing only its tag, or type a project ID. An
+  account can be signed out after a confirmation that says what ends, and signed in again or
+  granted a service from Home, from a connection's overview, or from a test's result.
 
 ### Fixed
 

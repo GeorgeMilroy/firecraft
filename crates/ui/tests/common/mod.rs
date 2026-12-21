@@ -9,6 +9,7 @@
 )]
 
 pub mod adding;
+pub mod google;
 pub mod home;
 
 use std::sync::{Arc, Mutex, OnceLock};

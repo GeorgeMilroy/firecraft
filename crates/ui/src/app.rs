@@ -32,6 +32,7 @@ pub(crate) mod add;
 pub mod capability;
 pub(crate) mod connections;
 pub(crate) mod data;
+pub(crate) mod google;
 pub(crate) mod home;
 pub(crate) mod kept;
 pub mod layout;
@@ -45,7 +46,7 @@ pub(crate) mod switcher;
 pub mod view;
 
 pub use about::{Libraries, Library, build_name, trademark_notice};
-pub use add::secret_fields;
+pub use add::{client_secret_fields, secret_fields};
 pub use data::{filter_label, google_permissions_page};
 pub use layout::LayoutClass;
 pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
@@ -209,6 +210,7 @@ impl App {
                 adding: None,
                 saved: None,
                 connections: connections::Connections::default(),
+                accounts: google::Accounts::default(),
                 home: home::Home::default(),
                 active: None,
                 overview: overview::Overview::default(),
@@ -346,6 +348,7 @@ impl App {
         let _ = ui.advance_cursor_after_rect(ui.max_rect());
         data::dialogs(&ctx, &mut self.screens);
         home::dialogs(&ctx, &mut self.screens);
+        google::dialogs(&ctx, &mut self.screens);
         // Add connection (CON-001), over whatever the workspace shows.
         if let Some(mut add) = self.screens.adding.take() {
             match add.show(&ctx, &mut self.screens) {

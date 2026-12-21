@@ -11,6 +11,7 @@
 use egui::{RichText, Ui};
 use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{Test, TestOutput, TestParams};
+use firecraft_engine::connections::google::ServiceName as GrantedService;
 use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, CredentialNeed, LastTest, MethodName, Outcome, RemedyReport,
     ServiceName, ServiceReport,
@@ -18,7 +19,7 @@ use firecraft_engine::connections::view::{
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
-use super::add::{Add, Start};
+use super::add::{Add, Begin, Start};
 use super::connections::{self, Connections};
 use super::kept::ended;
 use super::screens::Screens;
@@ -189,8 +190,11 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
                 next_step = said.next_step
             ),
             action.as_deref(),
-        ) {
-            screens.adding = Some(Add::new(Start::Credential(Box::new(view.clone()))));
+        ) && screens.adding.is_none()
+        {
+            let start = google_start(screens, &view)
+                .unwrap_or_else(|| Start::Credential(Box::new(view.clone())));
+            screens.adding = Some(Add::new(start));
         }
         ui.add_space(space::S);
         if connections::usable(&view) {
@@ -206,7 +210,20 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         ui.add_space(space::S);
     }
     match &view.last_test {
-        Some(last) if !screens.overview.running(&id) => results(ui, last, &palette),
+        Some(last) if !screens.overview.running(&id) => {
+            let google = (view.method == MethodName::GoogleSignIn)
+                .then_some(view.credential.as_deref())
+                .flatten();
+            if let Some(service) = results(ui, last, &palette, google.is_some())
+                && let Some(account) = google
+                && screens.adding.is_none()
+            {
+                screens.adding = Some(Add::new(Start::Google(Begin::Grant {
+                    account: account.to_owned(),
+                    service: Some(granted_service(service)),
+                })));
+            }
+        }
         Some(_) => {}
         None => {
             ui.label(
@@ -232,6 +249,17 @@ fn credential_action(view: &ConnectionView) -> Option<String> {
     };
     if !mended_by_credential || view.method == MethodName::Emulator {
         return None;
+    }
+    if view.method == MethodName::GoogleSignIn {
+        // CON-130, CON-133: the engine names the next step of a Google sign-in.
+        return Some(match &view.state {
+            ConnectionState::NeedsAttention { next, .. }
+                if *next == Some(wire!("supply_client")) =>
+            {
+                tr!("Supply the client")
+            }
+            _ => tr!("Sign in again"),
+        });
     }
     let paste = view.method == MethodName::PastedToken
         || matches!(
@@ -296,8 +324,38 @@ fn tested_at(last: &LastTest) -> String {
     )
 }
 
-/// The last test's results, one service at a time.
-fn results(ui: &mut Ui, last: &LastTest, palette: &Palette) {
+/// What a Google sign-in connection's state leads to: signing in again, or supplying its client
+/// again (CON-130, CON-133); `None` for another kind of connection.
+fn google_start(screens: &Screens, view: &ConnectionView) -> Option<Start> {
+    let account = view.credential.clone()?;
+    if view.method != MethodName::GoogleSignIn {
+        return None;
+    }
+    let supply = matches!(
+        &view.state,
+        ConnectionState::NeedsAttention { next, .. } if *next == Some(wire!("supply_client"))
+    );
+    Some(Start::Google(match screens.accounts.account(&account) {
+        Some(found) if supply => Begin::SupplyClient {
+            client: found.client.id.clone(),
+        },
+        _ => Begin::Again { account },
+    }))
+}
+
+/// The service a connection test's service needs granted to a Google sign-in (CON-105).
+const fn granted_service(service: ServiceName) -> GrantedService {
+    match service {
+        ServiceName::Firestore => GrantedService::Firestore,
+        ServiceName::Authentication => GrantedService::Authentication,
+        ServiceName::CloudStorage => GrantedService::StorageBuckets,
+        ServiceName::RealtimeDatabase => GrantedService::RealtimeDatabaseInstances,
+    }
+}
+
+/// The last test's results, one service at a time. Returns the service whose **Grant access**
+/// was chosen, offered for a Google sign-in (`grants`) whose test found it not granted.
+fn results(ui: &mut Ui, last: &LastTest, palette: &Palette, grants: bool) -> Option<ServiceName> {
     ui.label(
         Type::Small
             .wrapped(tested_at(last))
@@ -331,10 +389,23 @@ fn results(ui: &mut Ui, last: &LastTest, palette: &Palette) {
         );
         ui.add_space(space::S);
     }
+    let mut grant = None;
     for service in &last.test.services {
         service_row(ui, service, palette);
+        if grants
+            && service.outcome == Outcome::NotGranted
+            && Button::new(tr!(
+                "Grant access to {service}",
+                service = service_name(service.service)
+            ))
+            .show(ui)
+            .clicked()
+        {
+            grant = Some(service.service);
+        }
         ui.add_space(space::S);
     }
+    grant
 }
 
 fn service_name(service: ServiceName) -> String {

@@ -104,10 +104,20 @@ pub(crate) fn availability(
 ) -> Availability {
     match (method, platform) {
         (Method::ServiceAccountKey | Method::PastedToken, _) => Availability::Available,
-        // The engine has no command for these yet (spec 005 section 10).
-        (Method::GoogleAccount | Method::Gcloud | Method::Emulator, PlatformKind::Desktop) => {
-            Availability::NotInThisBuild
+        // Google sign-in needs the loopback listener and the system browser (CON-080): a desktop
+        // build whose adapters have both offers it.
+        (Method::GoogleAccount, PlatformKind::Desktop) => {
+            let has = |port| {
+                capabilities.support(port, None) == Some(firecraft_ports::Support::Supported)
+            };
+            if has(PortKind::LocalListener) && has(PortKind::Opener) {
+                Availability::Available
+            } else {
+                Availability::NotInThisBuild
+            }
         }
+        // The engine has no command for these yet (spec 005 section 10).
+        (Method::Gcloud | Method::Emulator, PlatformKind::Desktop) => Availability::NotInThisBuild,
         // Google sign-in reaches the web in M11, emulators on loopback in a later package of
         // M1 (spec 005 section 3).
         (Method::GoogleAccount | Method::Emulator, PlatformKind::Web) => Availability::ArrivesLater,

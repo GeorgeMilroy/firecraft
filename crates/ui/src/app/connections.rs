@@ -222,6 +222,12 @@ pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
                         "Its token stopped working ({problem}). Paste a new token, from its menu.",
                         problem = problem
                     )
+                } else if view.method == MethodName::GoogleSignIn {
+                    tr!(
+                        "Google ended or refused its sign-in ({problem}). Its settings are kept: \
+                         sign in again, from its menu or its overview.",
+                        problem = problem
+                    )
                 } else {
                     tr!(
                         "Its credential stopped working ({problem}). Test it again once it is \

@@ -20,12 +20,15 @@
 //! erases them all.
 
 mod file;
+mod google;
 mod links;
 mod methods;
 mod report;
 mod secret;
 mod words;
 
+pub use google::client_secret_fields;
+pub(crate) use google::{Begin, CLIENT_FILES};
 pub(crate) use links::{Links, address};
 
 use std::cell::RefCell;
@@ -106,6 +109,9 @@ pub(crate) enum Start {
     /// A new credential for this connection (CON-101), or the token a pasted-token connection
     /// asks for again (CON-028).
     Credential(Box<ConnectionView>),
+    /// Google sign-in (CON-080): a new account, an account again, one more service, or a
+    /// client supplied again.
+    Google(Begin),
 }
 
 /// How a frame of Add connection ended.
@@ -130,6 +136,8 @@ enum Flow {
     Project(Box<ConnectionView>),
     /// A new credential for this connection.
     Credential(Box<ConnectionView>),
+    /// Signing in with a Google account.
+    Google(Box<google::Flow>),
 }
 
 /// Where the flow is.
@@ -279,6 +287,9 @@ impl Add {
             }
         }
         self.follow(screens);
+        if let Flow::Google(flow) = &mut self.flow {
+            flow.follow(screens);
+        }
         self.take_drops(ctx, screens);
 
         let mut overlay = self.overlay;
@@ -304,7 +315,7 @@ impl Add {
         self.confirmation(ctx, screens);
 
         let action = answer.unwrap_or(Act::Nothing);
-        if !self.overlay.is_open() || action == Act::Cancel {
+        if !self.overlay.is_open() || matches!(action, Act::Cancel | Act::Close) {
             self.end(ctx);
             return End::Cancelled;
         }
@@ -336,6 +347,9 @@ impl Add {
             checking.cancel();
         }
         self.reading = None;
+        if let Flow::Google(flow) = &mut self.flow {
+            flow.end(ctx);
+        }
         self.key.clear(ctx);
         self.token.clear(ctx);
         self.kept = None;
@@ -362,6 +376,9 @@ impl Add {
                 self.flow = Flow::Credential(connection);
                 self.stage = Stage::Supply;
             }
+            Start::Google(begin) => {
+                self.flow = Flow::Google(Box::new(google::Flow::new(begin, screens)));
+            }
         }
     }
 
@@ -373,7 +390,7 @@ impl Add {
             Flow::Credential(connection) => {
                 connection.method != MethodName::PastedToken && self.stage == Stage::Supply
             }
-            Flow::Token | Flow::Project(_) => false,
+            Flow::Token | Flow::Project(_) | Flow::Google(_) => false,
         }
     }
 
@@ -386,6 +403,16 @@ impl Add {
         }
         if dropped.len() > 1 {
             self.problem = Some(tr!("Drop one key file at a time."));
+            return;
+        }
+        if let Flow::Google(flow) = &mut self.flow {
+            // A client file, while the client step asks for one (CON-129).
+            if flow.takes_file()
+                && !flow.busy()
+                && let Some(file) = dropped.pop()
+            {
+                flow.read_drop(file, ctx, screens);
+            }
             return;
         }
         if !self.takes_key() || self.busy() {
@@ -584,7 +611,21 @@ impl Add {
     /// to the engine, which judges it.
     fn judge(&mut self, read: file::Read, screens: &Screens) {
         if file::is_oauth_client(read.bytes.expose()) {
-            self.problem = Some(oauth_client(&read.name, screens.platform));
+            let signs_in = methods::availability(
+                Method::GoogleAccount,
+                screens.platform,
+                &screens.capabilities,
+            ) == Availability::Available;
+            if signs_in && !matches!(self.flow, Flow::Credential(_)) {
+                // The client step of Google sign-in, with this file (CON-129, UX-362).
+                self.problem = None;
+                self.flow = Flow::Google(Box::new(google::Flow::new(
+                    Begin::ClientFile(read),
+                    screens,
+                )));
+            } else {
+                self.problem = Some(oauth_client(&read.name, screens.platform));
+            }
             return;
         }
         self.pasted = false;
@@ -677,7 +718,7 @@ impl Add {
                         read_only: self.form.read_only,
                     }))
                 }
-                Flow::Choose | Flow::Credential(_) => return,
+                Flow::Choose | Flow::Credential(_) | Flow::Google(_) => return,
             };
         self.outcome = None;
         self.pending = Some(invocation);
@@ -726,6 +767,10 @@ impl Add {
             feedback::banner(ui, Status::Danger, &problem, None);
             ui.add_space(space::S);
         }
+        if let Flow::Google(flow) = &mut self.flow {
+            flow.body(ui, screens);
+            return;
+        }
         match (&self.flow, self.stage) {
             (Flow::Choose, _) => self.methods(ui, screens),
             (_, Stage::Running) => running(ui),
@@ -735,6 +780,7 @@ impl Add {
             (Flow::Token, _) => self.token_details(ui, screens),
             (Flow::Project(_), _) => self.project_details(ui),
             (Flow::Credential(_), _) => self.credential_supply(ui, screens),
+            (Flow::Google(_), _) => {}
         }
     }
 
@@ -785,7 +831,11 @@ impl Add {
                         self.flow = Flow::Token;
                         self.stage = Stage::Details;
                     }
-                    Method::GoogleAccount | Method::Gcloud | Method::Emulator => {}
+                    Method::GoogleAccount => {
+                        self.flow =
+                            Flow::Google(Box::new(google::Flow::new(Begin::Method, screens)));
+                    }
+                    Method::Gcloud | Method::Emulator => {}
                 }
             }
         }
@@ -1132,6 +1182,12 @@ impl Add {
         if cancel.clicked() {
             return Act::Cancel;
         }
+        if let Flow::Google(flow) = &mut self.flow {
+            return match flow.actions(ui, screens) {
+                google::Act::Nothing => Act::Nothing,
+                google::Act::Close => Act::Close,
+            };
+        }
         let store = words::store_reason(screens.store.state(), screens.platform);
         match (&self.flow, self.stage) {
             (Flow::Choose, _) | (Flow::Key, Stage::Supply) => {}
@@ -1165,6 +1221,7 @@ impl Add {
                     }
                 }
             }
+            (Flow::Google(_), _) => {}
             (Flow::Key | Flow::Token | Flow::Project(_), _) => {
                 let missing = self.missing();
                 let add = Button::primary(tr!("Add and test"))
@@ -1277,6 +1334,8 @@ enum Act {
     Nothing,
     Cancel,
     Done,
+    /// A flow that saves no connection has ended: Add connection closes.
+    Close,
 }
 
 /// Whether the store is open for writing: nothing is sent otherwise.

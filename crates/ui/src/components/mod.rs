@@ -58,6 +58,7 @@ pub const INKS: &[&[Ink]] = &[
     tabs::INKS,
     crate::gallery::INKS,
     crate::app::home::INKS,
+    crate::app::google::INKS,
     crate::app::overview::INKS,
     crate::app::switcher::INKS,
     crate::app::shell::INKS,

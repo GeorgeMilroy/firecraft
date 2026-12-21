@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A file of FireCraft's settings (LOC-040, LOC-045). Generated from the code; a test fails when this file differs from what the code generates.",
+  "not": {
+    "required": [
+      "manifest"
+    ]
+  },
+  "properties": {
+    "firecraft": {
+      "const": "settings"
+    },
+    "formatVersion": {
+      "const": 1
+    },
+    "settings": {
+      "additionalProperties": true,
+      "description": "The settings, each by its stable key. A key this build does not know is skipped on import.",
+      "properties": {
+        "appearance.clock": {
+          "description": "The clock dates and times are shown with (ARC-072).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "As the system shows it.",
+              "type": "string"
+            },
+            {
+              "const": "12h",
+              "description": "12-hour.",
+              "type": "string"
+            },
+            {
+              "const": "24h",
+              "description": "24-hour.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.density": {
+          "description": "Row and control heights (UX-063).",
+          "oneOf": [
+            {
+              "const": "comfortable",
+              "description": "Comfortable.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Compact.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.motion": {
+          "description": "Whether transitions run (UX-125).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "As the system asks.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Always.",
+              "type": "string"
+            },
+            {
+              "const": "reduced",
+              "description": "Never.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.scale_percent": {
+          "maximum": 200,
+          "minimum": 80,
+          "type": "integer"
+        },
+        "appearance.theme": {
+          "description": "Light, Dark, or follow the system (UX-060).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "Follow the operating system or browser.",
+              "type": "string"
+            },
+            {
+              "const": "light",
+              "description": "Light.",
+              "type": "string"
+            },
+            {
+              "const": "dark",
+              "description": "Dark.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.time_zone": {
+          "description": "The time zone dates and times are shown in (ARC-072).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "The system's.",
+              "type": "string"
+            },
+            {
+              "const": "utc",
+              "description": "Coordinated Universal Time.",
+              "type": "string"
+            }
+          ]
+        },
+        "behavior.emulator_hub_port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "behavior.emulator_ui_port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "behavior.find_emulators_at_start": {
+          "type": "boolean"
+        },
+        "interface.switcher_grouping": {
+          "description": "How the connection switcher groups the connections (CON-108).",
+          "oneOf": [
+            {
+              "const": "groups",
+              "description": "By the groups the user made.",
+              "type": "string"
+            },
+            {
+              "const": "credential",
+              "description": "By the credential the connections share.",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "firecraft",
+    "formatVersion"
+  ],
+  "title": "FireCraft settings file, format version 1",
+  "type": "object"
+}

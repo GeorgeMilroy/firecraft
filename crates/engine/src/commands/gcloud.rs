@@ -1,6 +1,7 @@
 //! The `gcloud` commands (CON-020 to CON-024, CON-101, CON-125, CON-126, SEC-010, SEC-011,
 //! SEC-117 to SEC-121, SEC-124, SEC-126): what is found on the device, the adding of a `gcloud`
-//! connection in its fixed order, and the confirmation of a principal learned later. The
+//! connection in its fixed order, the confirmation of a principal learned later, and the switch
+//! to the account a connection's token now names when it differs from the one confirmed. The
 //! listing of the account's projects before any of them is a connection is `projects.list` with
 //! the decision named (CON-024).
 //!
@@ -28,6 +29,7 @@
 
 use std::sync::Arc;
 
+use firecraft_auth::ScopeSet;
 use firecraft_auth::gcloud::outcome::GcloudFailure;
 use firecraft_auth::gcloud::run::{
     ConfirmedLocation, PrintFailure, confirm, examine, find, print_token,
@@ -49,8 +51,8 @@ use crate::commands::connections::add::{
 };
 use crate::commands::connections::{open, real_project_tag, saved, shown, usable};
 use crate::connections::gcloud::{
-    ANSWER_INVALID, AccountShown, DECISION_LIFETIME, GcloudPorts, NO_PRINCIPAL_OFFERED, Pending,
-    Stage, account_shown, failure_error, record_of,
+    ANSWER_INVALID, AccountShown, DECISION_LIFETIME, GcloudPorts, NO_PRINCIPAL_OFFERED,
+    NO_SWITCH_OFFERED, Pending, Stage, account_shown, failure_error, record_of,
 };
 use crate::connections::view::{
     ConnectionView, NOT_READY, SETTING_INVALID, Shown, Tag, WRONG_KIND, parse_id,
@@ -920,6 +922,171 @@ impl Command for ConfirmPrincipal {
                 changes.connections.changed.insert(id.as_str().to_owned());
             });
             Ok(ConfirmPrincipalOutput { connection: view })
+        })
+    }
+}
+
+// ----- connections.switch_principal ------------------------------------------------------------
+
+/// `connections.switch_principal`: `{"connection": "<ID>"}` to see both accounts, then
+/// `{"connection": "<ID>", "address": "<account now>", "replaces": "<principal>"}` to switch.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchPrincipalParams {
+    /// A `gcloud` connection whose principal is known.
+    pub connection: String,
+    /// The account the connection's token names now, as shown (`account` of the first answer, or
+    /// `gcloud.mismatch.account` of `connections.list`). Given with `replaces`, the switch is
+    /// made; without both, nothing is saved.
+    #[serde(default)]
+    pub address: Option<String>,
+    /// The connection's principal, as shown (`principal` of the first answer): the account the
+    /// user saw being replaced.
+    #[serde(default)]
+    pub replaces: Option<String>,
+}
+
+/// What `connections.switch_principal` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum SwitchPrincipalOutput {
+    /// Nothing was saved: the two accounts, for the user to confirm the switch by naming both.
+    ConfirmNeeded {
+        /// The connection's principal, cleaned.
+        principal: Shown,
+        /// The account its token names now, cleaned.
+        account: Shown,
+    },
+    /// The connection's principal is now the account its token names; its token source starts
+    /// again with an empty cache (CON-101).
+    Switched {
+        /// The principal it replaced, cleaned.
+        replaced: Shown,
+        /// The connection, with its new principal.
+        connection: Box<ConnectionView>,
+    },
+}
+
+/// Whether `given`, as the user typed or copied it, names `address`: as it is, or as shown.
+fn names(given: Option<&str>, address: &str) -> bool {
+    given.is_some_and(|given| given == address || Shown::of(address).details == given)
+}
+
+/// `connections.switch_principal` (CON-021, CON-101): the user accepts, as the principal of a
+/// `gcloud` connection, the account its token now names when that differs from the principal
+/// confirmed before. A separate command rather than a parameter of
+/// `connections.confirm_principal`, which only ever sets a principal that was unknown: this one
+/// replaces an account the user confirmed, so it first answers with both accounts and saves
+/// nothing, and switches only when the next call names both. When this run has not learned the
+/// token's account yet (a new CLI run), it runs the confirmed location once and asks token
+/// information once to learn it, as a renewal does.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SwitchPrincipal;
+
+impl Command for SwitchPrincipal {
+    type Params = SwitchPrincipalParams;
+    type Output = SwitchPrincipalOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.switch_principal"),
+        title: key!("Switch the account of a connection"),
+        summary: key!(
+            "Makes the account a Google Cloud CLI connection's token now names its principal, in \
+             place of the one confirmed before."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        // It changes what protects the user: which account a connection's tokens must name.
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn connection(params: &SwitchPrincipalParams) -> Option<&str> {
+        Some(params.connection.as_str())
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: SwitchPrincipalParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<SwitchPrincipalOutput, Error>> {
+        Box::pin(async move {
+            let net = context.local().net();
+            let id = parse_id(&params.connection)?;
+            let held = {
+                let mut slot = open(&context).await?;
+                saved(&mut slot, &id)?
+            };
+            if held.record.method != Method::Gcloud {
+                return Err(Error::new(Category::InvalidInput, WRONG_KIND));
+            }
+            let not_offered = || Error::new(Category::InvalidInput, NO_SWITCH_OFFERED);
+            let Some(principal) = held.record.principal.clone() else {
+                // An unknown principal is confirmed with `connections.confirm_principal`.
+                return Err(not_offered());
+            };
+            let source = net.gcloud_source_of(&id).ok_or_else(not_offered)?;
+            if source.mismatch().is_none() {
+                // Not learned in this run: one renewal says whose token it is. Its failure, a
+                // mismatch included, is what is looked at next, not an error of this command.
+                let _ = net.driver.renewal_requested(&id, ScopeSet::NONE);
+                let _ = net
+                    .driver
+                    .with_token(&id, ScopeSet::NONE, |_, _, _| ())
+                    .await;
+            }
+            let account = source
+                .mismatch()
+                .filter(|(held_principal, _)| *held_principal == principal)
+                .map(|(_, account)| account)
+                .ok_or_else(not_offered)?;
+            if params.address.is_none() && params.replaces.is_none() {
+                return Ok(SwitchPrincipalOutput::ConfirmNeeded {
+                    principal: Shown::of(&principal),
+                    account: Shown::of(&account),
+                });
+            }
+            if !names(params.address.as_deref(), &account)
+                || !names(params.replaces.as_deref(), &principal)
+            {
+                return Err(not_offered());
+            }
+            let mut slot = open(&context).await?;
+            let (store, keeper, book) = slot.connections()?;
+            let Some(entry) = book.entries.get_mut(&id) else {
+                return Err(Error::new(
+                    Category::NotFound,
+                    crate::connections::view::UNKNOWN,
+                ));
+            };
+            if entry.record.principal.as_deref() != Some(principal.as_str()) {
+                // Changed by another command while the token was asked for.
+                return Err(not_offered());
+            }
+            let mut record = entry.record.clone();
+            record.principal = Some(account);
+            keeper.save(store, &id, record.clone(), None).await?;
+            let credential = match &record.credential {
+                Some(credential) => keeper.credential(store, credential).await?,
+                None => None,
+            };
+            // A new source, which expects the new principal, with an empty cache (CON-101).
+            entry.holding = net.attach(&record, credential.as_ref());
+            entry.record = record;
+            entry.last_test = None;
+            let view = shown(&context, entry);
+            drop(slot);
+            context.local().changed(|changes| {
+                changes.connections.changed.insert(id.as_str().to_owned());
+            });
+            Ok(SwitchPrincipalOutput::Switched {
+                replaced: Shown::of(&principal),
+                connection: Box::new(view),
+            })
         })
     }
 }

@@ -127,6 +127,7 @@ pub(crate) async fn run_test(
         access: access(record),
         quota: quota.clone(),
         gate: net.gates.of(&record.id, record.request_concurrency),
+        uses: Some(crate::connections::uses::UseNote::of(net)),
     };
     let test = test_connection(&joined, &project, kind).await;
     let quota_project = match &quota {

@@ -18,13 +18,18 @@
 //! - What the endpoint answers for a deleted or disabled service account is not documented
 //!   (KC-267, Open): until it is, every `invalid_grant` and `disabled_client` that is not a clock
 //!   fault means the credential needs attention (CON-053), which is what this module returns.
+//! - Each failure that the user can act on carries the fact `next`, the step to offer
+//!   ([`NEXT_SET_CLOCK`] and the others below). Where the answer cannot tell two causes apart,
+//!   the step names both: Google answers a deleted key and an account that does not exist with the
+//!   same `invalid_grant`, told apart only by `error_description` (KC-263, KC-265), which is never
+//!   read.
 //! - A server error (5xx) or a rate limit (429) is transient. Anything else, including another
 //!   OAuth error such as `invalid_scope` (KC-264), is an unexpected answer: a fault of the
 //!   request, not of the credential.
 
 use std::time::Duration;
 
-use firecraft_model::{Category, Error, UtcTime, error_code, text};
+use firecraft_model::{Category, Error, StaticText, UtcTime, error_code, text};
 
 use crate::json;
 use crate::oauth_answer::{LIMITS, read_error, take_bearer};
@@ -46,6 +51,22 @@ pub struct IssuedToken {
     /// whatever the answer named (CON-050).
     pub lifetime: Duration,
 }
+
+/// The step after a clock the token endpoint's `Date` shows to be wrong (CON-015): set the
+/// device's clock right, then test again.
+pub const NEXT_SET_CLOCK: StaticText = text!("set_clock");
+/// The step after an `invalid_grant` whose answer carries no time (CON-015): the device's clock or
+/// the key may be the cause, so the step names both, setting the clock right and giving the
+/// connection a new key.
+pub const NEXT_SET_CLOCK_OR_REPLACE_KEY: StaticText = text!("set_clock_or_replace_key");
+/// The step after an `invalid_grant` from a server that agrees with the device's clock (CON-053):
+/// the key was deleted, disabled or expired, or the service account was deleted (KC-263, KC-265,
+/// KC-267). The answer does not tell these apart, so the step names both: a new key of the
+/// service account, or a key of another service account where this one was deleted.
+pub const NEXT_REPLACE_KEY_OR_ACCOUNT: StaticText = text!("replace_key_or_account");
+/// The step after `disabled_client`, a disabled key (KC-263): enable the key in the Google Cloud
+/// console, or give the connection a new key.
+pub const NEXT_ENABLE_OR_REPLACE_KEY: StaticText = text!("enable_or_replace_key");
 
 /// The OAuth error codes that mean the credential stopped working (CON-053).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,8 +123,9 @@ impl TokenFailure {
         )
     }
 
-    /// The failure as the application's error. A refused credential or a clock fault is `Auth`;
-    /// a rate limit `Quota`; a server error `Network`; an unexpected answer `Internal`.
+    /// The failure as the application's error. A refused credential or a clock fault is `Auth`,
+    /// with the step to offer as the fact `next`; a rate limit `Quota`; a server error
+    /// `Network`; an unexpected answer `Internal`.
     #[must_use]
     pub fn to_error(&self) -> Error {
         match *self {
@@ -111,18 +133,25 @@ impl TokenFailure {
                 Error::new(Category::Auth, error_code!("auth.token.clock_wrong"))
                     .with_fact(text!("device_time_ms"), device.millis_since_epoch())
                     .with_fact(text!("server_time_ms"), server.millis_since_epoch())
+                    .with_fact(text!("next"), NEXT_SET_CLOCK)
             }
             Self::ClockOrKey { device } => {
                 Error::new(Category::Auth, error_code!("auth.token.clock_or_key"))
                     .with_fact(text!("device_time_ms"), device.millis_since_epoch())
+                    .with_fact(text!("next"), NEXT_SET_CLOCK_OR_REPLACE_KEY)
             }
             Self::CredentialRefused { error } => {
-                let name = match error {
-                    GrantError::InvalidGrant => text!("invalid_grant"),
-                    GrantError::DisabledClient => text!("disabled_client"),
+                let (name, next) = match error {
+                    GrantError::InvalidGrant => {
+                        (text!("invalid_grant"), NEXT_REPLACE_KEY_OR_ACCOUNT)
+                    }
+                    GrantError::DisabledClient => {
+                        (text!("disabled_client"), NEXT_ENABLE_OR_REPLACE_KEY)
+                    }
                 };
                 Error::new(Category::Auth, error_code!("auth.token.credential_refused"))
                     .with_fact(text!("error"), name)
+                    .with_fact(text!("next"), next)
             }
             Self::Unavailable { status } if status == 429 => {
                 Error::new(Category::Quota, error_code!("auth.token.rate_limited"))

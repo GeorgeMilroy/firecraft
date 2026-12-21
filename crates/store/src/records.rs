@@ -334,6 +334,12 @@ pub struct ConnectionRecord {
     /// engine's clock (SEC-009); `None` in a record written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<i64>,
+    /// When its credential was last used to send a request, in milliseconds since the Unix
+    /// epoch, by the engine's clock (SEC-009): written when it is added or tested, and otherwise
+    /// at most once an hour while it is used. `None` until then, and in a record written before
+    /// it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<i64>,
 }
 
 /// The default database of a new connection (spec 005 section 9).
@@ -375,6 +381,7 @@ impl ConnectionRecord {
             default_database: String::from(DEFAULT_DATABASE),
             request_concurrency: DEFAULT_REQUEST_CONCURRENCY,
             added: None,
+            last_used: None,
         }
     }
 }
@@ -407,6 +414,7 @@ impl fmt::Debug for ConnectionRecord {
             .field("default_database", &"<identifier>")
             .field("request_concurrency", &self.request_concurrency)
             .field("added", &self.added)
+            .field("last_used", &self.last_used)
             .finish()
     }
 }

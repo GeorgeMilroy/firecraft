@@ -3,6 +3,7 @@
 //! ```text
 //! firecraft-cli commands list [--json]
 //! firecraft-cli run <command id> [--params <json> | --params-file <path or ->] [--confirm <text>]
+//!                   [--answer <keep|decline|replace|keep_held>]
 //! firecraft-cli --version
 //! ```
 //!
@@ -38,6 +39,9 @@ pub enum Request {
         /// The confirmation a command that deletes saved data requires (SEC-124): the name of
         /// the record family for `data.clear`, the word `erase` for `data.erase_all`.
         confirm: Option<String>,
+        /// The answer to the decision a Google sign-in leaves, given in the same run (CON-132):
+        /// one of [`ANSWERS`].
+        answer: Option<String>,
     },
     /// Print the version facts of `app.info`.
     Version,
@@ -55,6 +59,9 @@ pub enum ParamsSource {
     /// Standard input, named by `--params-file -`.
     Stdin,
 }
+
+/// The answers `--answer` takes: those of `connections.answer_sign_in`.
+pub const ANSWERS: [&str; 4] = ["keep", "decline", "replace", "keep_held"];
 
 /// What parsing produced instead of a request.
 #[derive(Debug)]
@@ -105,10 +112,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Request, NotARe
                 ParamsSource::Empty
             };
             let confirm = run.get_one::<String>("confirm").cloned();
+            let answer = run.get_one::<String>("answer").cloned();
             Ok(Request::Run {
                 id,
                 params,
                 confirm,
+                answer,
             })
         }
         _ => Err(NotARequest::Invalid(missing_what_to_do())),
@@ -259,7 +268,7 @@ fn command() -> Command {
             Command::new("run")
                 .override_usage(tr!(
                     "firecraft-cli run <COMMAND_ID> [--params <JSON> | --params-file <PATH>] \
-                     [--confirm <TEXT>]"
+                     [--confirm <TEXT>] [--answer <ANSWER>]"
                 ))
                 .about(tr!("Run a command and print its result as JSON"))
                 .help_template(tr!(
@@ -298,6 +307,18 @@ fn command() -> Command {
                         .help(tr!(
                             "Confirms a command that deletes saved data: the name of the kind \
                              of data for data.clear, the word erase for data.erase_all"
+                        )),
+                )
+                .arg(
+                    Arg::new("answer")
+                        .long("answer")
+                        .value_name(tr!("ANSWER"))
+                        .value_parser(ANSWERS)
+                        .hide_possible_values(true)
+                        .help(tr!(
+                            "Answers the decision a Google sign-in leaves, in the same run: keep \
+                             or decline a new account, replace or keep_held for an account held. \
+                             Only for connections.add_google and connections.grant_scopes"
                         )),
                 ),
         )
@@ -340,7 +361,8 @@ mod tests {
             Request::Run {
                 id: String::from("app.info"),
                 params: ParamsSource::Empty,
-                confirm: None
+                confirm: None,
+                answer: None
             }
         );
         assert_eq!(
@@ -348,7 +370,8 @@ mod tests {
             Request::Run {
                 id: String::from("app.info"),
                 params: ParamsSource::Text(String::from("{}")),
-                confirm: None
+                confirm: None,
+                answer: None
             }
         );
         assert_eq!(
@@ -356,7 +379,8 @@ mod tests {
             Request::Run {
                 id: String::from("x.y"),
                 params: ParamsSource::File(PathBuf::from("p.json")),
-                confirm: None
+                confirm: None,
+                answer: None
             }
         );
         assert_eq!(
@@ -364,7 +388,8 @@ mod tests {
             Request::Run {
                 id: String::from("x.y"),
                 params: ParamsSource::Stdin,
-                confirm: None
+                confirm: None,
+                answer: None
             }
         );
         assert_eq!(
@@ -372,9 +397,21 @@ mod tests {
             Request::Run {
                 id: String::from("data.erase_all"),
                 params: ParamsSource::Empty,
-                confirm: Some(String::from("erase"))
+                confirm: Some(String::from("erase")),
+                answer: None
             }
         );
+        for answer in super::ANSWERS {
+            assert_eq!(
+                parse(args(&["run", "connections.add_google", "--answer", answer])).unwrap(),
+                Request::Run {
+                    id: String::from("connections.add_google"),
+                    params: ParamsSource::Empty,
+                    confirm: None,
+                    answer: Some(answer.to_owned())
+                }
+            );
+        }
         assert_eq!(parse(args(&["--version"])).unwrap(), Request::Version);
     }
 
@@ -440,6 +477,11 @@ mod tests {
         let both = invalid(&["run", "a.b", "--params", "{}", "--params-file", "p"]);
         assert!(both.contains("cannot be used with"), "{both}");
         assert!(both.ends_with("Run \"firecraft-cli --help\" to see how to use it."));
+        // CON-132: an answer that no decision takes is a mistake of the command line.
+        assert!(
+            invalid(&["run", "connections.add_google", "--answer", "maybe"])
+                .starts_with("The value given for --answer"),
+        );
         match parse(args(&["--help"])) {
             Err(NotARequest::Help(text)) => {
                 assert!(text.contains("Usage: firecraft-cli"), "{text}");

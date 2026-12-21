@@ -48,6 +48,7 @@ pub(crate) async fn list_with(
     connection: RecordId,
     access: Access,
     gate: Gate,
+    uses: Option<crate::connections::uses::UseNote>,
     cancelled: impl Fn() -> bool + MaybeSend + MaybeSync,
 ) -> Result<ProjectListing, ClientError> {
     let joined = Joined {
@@ -57,6 +58,7 @@ pub(crate) async fn list_with(
         access,
         quota: Quota::NotChosen,
         gate,
+        uses,
     };
     let mut listing = ProjectListing {
         projects: Vec::new(),
@@ -332,12 +334,18 @@ impl Command for List {
                 Some(limit) => net.gates.of(&id, limit),
                 None => net.gates.of_entry(&id),
             };
+            // Only a connection's use is kept (SEC-009); an account's or a decision's is not.
+            let uses = target
+                .concurrency
+                .is_some()
+                .then(|| crate::connections::uses::UseNote::of(net));
             let listed = list_with(
                 net.driver.clone(),
                 ports.http,
                 id.clone(),
                 target.access,
                 gate,
+                uses,
                 move || watched.is_cancelled(),
             )
             .await;

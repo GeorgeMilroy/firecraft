@@ -1,4 +1,4 @@
-//! Fakes of `Opener`, `Process`, `LocalListener` and `InstanceLock`.
+//! Fakes of `LocalTimeFormat`, `Opener`, `Process`, `LocalListener` and `InstanceLock`.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
-use firecraft_model::{Category, Error, SecretBytes, error_code};
+use firecraft_model::{Category, Error, SecretBytes, UtcTime, error_code};
 use url::Url;
 
 use super::{Faults, lock};
@@ -15,9 +15,42 @@ use crate::system::process::{
     HostSystem, LocationFacts, ProgramLocation, Run, SearchInputs, SignInFiles, check_run, codes,
 };
 use crate::system::{
-    InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener, Process,
-    ProcessOutput,
+    ClockHours, InstanceGuard, InstanceLock, LocalListener, LocalTimeFormat, LoopbackListener,
+    LoopbackStream, Opener, Process, ProcessOutput,
 };
+
+/// A [`LocalTimeFormat`] whose readings the test sets: the same offset at every instant, and a
+/// clock. Clones share the readings, so a test can change them while the code under test holds
+/// another handle.
+#[derive(Clone, Debug, Default)]
+pub struct FakeTimeFormat {
+    readings: Arc<Mutex<(Option<i32>, Option<ClockHours>)>>,
+}
+
+impl FakeTimeFormat {
+    /// A system at `offset_minutes` east of UTC that shows `clock`.
+    #[must_use]
+    pub fn new(offset_minutes: Option<i32>, clock: Option<ClockHours>) -> Self {
+        Self {
+            readings: Arc::new(Mutex::new((offset_minutes, clock))),
+        }
+    }
+
+    /// The system's readings from now on.
+    pub fn set(&self, offset_minutes: Option<i32>, clock: Option<ClockHours>) {
+        *lock(&self.readings) = (offset_minutes, clock);
+    }
+}
+
+impl LocalTimeFormat for FakeTimeFormat {
+    fn offset_minutes(&self, _at: UtcTime) -> Option<i32> {
+        lock(&self.readings).0
+    }
+
+    fn clock_hours(&self) -> Option<ClockHours> {
+        lock(&self.readings).1
+    }
+}
 
 /// An [`Opener`] that records what it was asked to open, and refuses schemes other than `http`
 /// and `https` as a real opener must (SEC-032).

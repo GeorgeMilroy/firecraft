@@ -1,7 +1,7 @@
 //! `connections.test` (CON-002, CON-051, CON-102, CON-103).
 
 use firecraft_i18n::key;
-use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
+use firecraft_model::{Category, Confirm, Effect, Error, Level, Record, RunsAs, Scope, Undo, text};
 use firecraft_ports::BoxFuture;
 use firecraft_store::records::Method;
 use schemars::JsonSchema;
@@ -96,7 +96,7 @@ impl Command for Test {
             // credential was replaced while the probes ran: this test is not of that one.
             let connection = {
                 let mut slot = open(&context).await?;
-                let (_, _, book) = slot.connections()?;
+                let (store, keeper, book) = slot.connections()?;
                 match book.entries.get_mut(&id) {
                     Some(now)
                         if now.record.credential == held.record.credential
@@ -107,6 +107,21 @@ impl Command for Test {
                             test: test.clone(),
                         });
                         now.last_used = Some(ended);
+                        // A test's use is saved with the connection at once (SEC-009). A write
+                        // that fails is logged and fails nothing: the test was run.
+                        let mut record = now.record.clone();
+                        record.last_used = Some(ended.millis_since_epoch());
+                        match keeper.save(store, &id, record.clone(), None).await {
+                            Ok(_) => {
+                                now.record = record;
+                                net.uses.written(&id, ended);
+                            }
+                            Err(error) => context.ports().logger.log(
+                                Record::new(Level::Warn, text!("last use not saved"))
+                                    .with_code(error.code())
+                                    .with_fact(text!("category"), error.category().text()),
+                            ),
+                        }
                         shown(&context, now)
                     }
                     Some(now) => shown(&context, now),

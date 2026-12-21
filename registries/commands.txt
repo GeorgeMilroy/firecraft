@@ -49,3 +49,4 @@ connections.google_client.check
 connections.check_emulator_addresses
 connections.check_credential
 connections.credential_users
+connections.switch_principal

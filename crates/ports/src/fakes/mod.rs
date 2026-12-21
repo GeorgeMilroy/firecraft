@@ -37,7 +37,9 @@ pub use kv::FakeKvStore;
 pub use locators::FakeHubLocators;
 pub use log::FakeLogSink;
 pub use spawner::FakeSpawner;
-pub use system::{FakeConnection, FakeInstanceLock, FakeLocalListener, FakeOpener, FakeProcess};
+pub use system::{
+    FakeConnection, FakeInstanceLock, FakeLocalListener, FakeOpener, FakeProcess, FakeTimeFormat,
+};
 
 /// Errors queued for named operations of a fake.
 #[derive(Clone, Debug, Default)]

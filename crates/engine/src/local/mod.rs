@@ -288,6 +288,12 @@ impl Local {
         let slot = shared(AsyncLock::new(slot));
         // A Google sign-in's renewal reads and writes its credential in the slot (CON-135).
         net.slot = Some(Arc::clone(&slot));
+        // The last use of a connection is written in the slot, on a task of its own (SEC-009).
+        net.uses.set_writer(
+            Arc::clone(&slot),
+            Arc::clone(&net.spawner),
+            net.logger.clone(),
+        );
         Self {
             ports,
             net,

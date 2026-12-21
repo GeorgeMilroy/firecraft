@@ -391,6 +391,19 @@ All notable changes to FireCraft are recorded here. The format follows
   app for that address: the site, `canonical-origin.txt` and a `firebase.json` with the headers
   for it. It refuses an address the web app would not read as exactly itself, and a configuration
   that would not serve `canonical-origin.txt` as it is. It deploys nothing.
+- `firecraft-cli run` answers the decision a Google sign-in leaves in the same run with
+  `--answer keep`, `decline`, `replace` or `keep_held`, and prints the sign-in's result and the
+  answer's together; an answer the decision does not offer is refused naming those it offers.
+- A Google Cloud CLI connection whose token now names another account can be switched to that
+  account with `connections.switch_principal`, which names both accounts and saves nothing until
+  the user confirms with both.
+- When a connection was last used is kept with it, so it is still shown after a restart. It is
+  written when the connection is added or tested and at most once an hour while it is used; a
+  failed write is logged and never fails the request.
+- The settings file has a JSON Schema, `docs/formats/settings-v1.schema.json`, generated from the
+  settings the program defines.
+- The desktop on Windows and the browser can tell the program the system's offset from UTC and
+  whether it shows a 12- or 24-hour clock.
 
 ### Changed
 
@@ -400,6 +413,12 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- A service account key that Google refuses says what to do: set the clock, replace the key
+  (which also covers a deleted service account, as Google's answer is the same), enable the key
+  or account, or, when the clock cannot be told from the key, both. Before, a deleted service
+  account offered no next step.
+- In the browser, a request to an emulator on this machine names the loopback address space, as
+  Chrome's Local Network Access asks.
 - Settings, Data shows what is kept even when the store was open before the window was built;
   before, the section stayed empty.
 - A program whose network could not be set up, such as one whose trust store cannot be read,

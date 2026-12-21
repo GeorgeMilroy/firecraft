@@ -25,6 +25,7 @@ pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
 pub(crate) mod limit;
+pub(crate) mod uses;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +36,7 @@ use firecraft_auth::driver::TokenDriver;
 use firecraft_auth::source::{PastedSource, ServiceAccountSource, TokenSource};
 use firecraft_auth::{Access, ScopeNeed, ScopeSet, scopes_for};
 use firecraft_model::{Error, StaticText, text};
-use firecraft_ports::{Clock, EgressPolicy, HttpClient, Signer, Spawner, shared};
+use firecraft_ports::{Clock, EgressPolicy, HttpClient, Logger, Signer, Spawner, shared};
 use firecraft_store::Store;
 use firecraft_store::keeping::Keeper;
 use firecraft_store::records::{ConnectionRecord, Connections, CredentialRecord, Method, RecordId};
@@ -147,8 +148,9 @@ pub(crate) struct Held {
     /// The last connection test in this run (UX-361): kept in memory only, and forgotten with
     /// the connection or when its credential is replaced.
     pub(crate) last_test: Option<view::LastTest>,
-    /// When its credential was last used to send a request in this run: a connection test or a
-    /// listing of its projects (SEC-009). Kept in memory only.
+    /// When its credential was last used to send a request: a connection test or a listing of
+    /// its projects, in this run or as the record keeps it (SEC-009). The record is written as
+    /// [`uses`] says; the requests of this run add theirs through [`Net::uses`].
     pub(crate) last_used: Option<firecraft_model::UtcTime>,
 }
 
@@ -216,6 +218,12 @@ pub(crate) struct Net {
     /// Why there are no network ports, when there are none: [`NO_NETWORK`], or
     /// [`NETWORK_SETUP_FAILED`].
     pub(crate) without_network: StaticText,
+    /// The last use of each connection, and its writes to the store (SEC-009).
+    pub(crate) uses: Arc<uses::Uses>,
+    /// Runs the writes of [`Net::uses`].
+    pub(crate) spawner: Arc<dyn Spawner>,
+    /// Where a write of [`Net::uses`] that failed is logged.
+    pub(crate) logger: Option<Logger>,
 }
 
 /// Why a connection cannot be used by this build.
@@ -236,7 +244,7 @@ impl Net {
             .as_ref()
             .map_or_else(EgressPolicy::fixed, |network| network.policy.clone());
         Self {
-            driver: TokenDriver::new(Arc::clone(&clock), spawner, policy),
+            driver: TokenDriver::new(Arc::clone(&clock), Arc::clone(&spawner), policy),
             marks: Arc::new(Marks::default()),
             network,
             clock,
@@ -247,6 +255,9 @@ impl Net {
             emulators: emulators::Emulators::default(),
             gates: limit::Gates::default(),
             without_network: NO_NETWORK,
+            uses: shared(uses::Uses::default()),
+            spawner,
+            logger: None,
         }
     }
 
@@ -345,6 +356,7 @@ impl Net {
         self.driver.remove(id);
         self.gates.forget(id);
         self.gcloud.forget(id);
+        self.uses.forget(id);
         self.marks.set(id.as_str(), None);
     }
 
@@ -387,6 +399,11 @@ pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Bo
         // A credential the session held is gone with it (SEC-076): the connection is then
         // `Missing`, as one whose credential record cannot be read.
         let holding = net.attach(&record, credential.as_ref());
+        // The last use the record keeps (SEC-009); the hour before the next write counts from it.
+        let last_used = record
+            .last_used
+            .map(firecraft_model::UtcTime::from_millis_since_epoch);
+        net.uses.loaded(&record.id, last_used);
         entries.insert(
             record.id.clone(),
             Held {
@@ -394,7 +411,7 @@ pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Bo
                 holding,
                 project_gone: false,
                 last_test: None,
-                last_used: None,
+                last_used,
             },
         );
     }

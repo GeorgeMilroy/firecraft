@@ -4382,7 +4382,8 @@ mod session {
         url: String,
         /// Whether its `Authorization` header named the bearer given to [`Fetch::install`].
         bearer: bool,
-        /// The `targetAddressSpace` the request carried, or `absent` (KC-303).
+        /// The `targetAddressSpace` the request or its `fetch` options carried, or `absent`
+        /// (KC-303).
         space: String,
         /// What became of it.
         outcome: Rc<RefCell<String>>,
@@ -4491,7 +4492,10 @@ mod session {
                         .unwrap_or_default();
                     let method =
                         text_member(&input, "method").unwrap_or_else(|| String::from("GET"));
-                    let space = text_member(&input, "targetAddressSpace")
+                    // The adapter gives the option beside the request; a browser that knows it
+                    // may also show it on the request itself.
+                    let space = text_member(&init, "targetAddressSpace")
+                        .or_else(|| text_member(&input, "targetAddressSpace"))
                         .unwrap_or_else(|| String::from("absent"));
                     let bearer = header(&input, "authorization").is_some_and(|v| v == expected);
                     let outcome = Rc::new(RefCell::new(String::from("pending")));
@@ -5152,6 +5156,12 @@ mod session {
             if !elsewhere.is_empty() {
                 return Err(format!("discovery asked beyond loopback: {elsewhere:?}"));
             }
+            // KC-303: every loopback request names its address space.
+            if spaces.iter().any(|space| space != "loopback") {
+                return Err(format!(
+                    "a loopback request did not name its address space: {spaces:?}"
+                ));
+            }
             let mut refusals = Vec::new();
             for address in ["https://emulators.example.test:8443", "192.0.2.10:8080"] {
                 let before = fetch.urls().len();
@@ -5178,8 +5188,8 @@ mod session {
             drop(engine);
             let _ = IndexedDbStore::delete_named(DATABASE).await;
             Ok(format!(
-                "discovery (ran {}, hubs {}, probed {}) asked {} addresses, all on loopback, \
-                 targetAddressSpace {spaces:?}; what the browser did, not judged (KC-306): \
+                "discovery (ran {}, hubs {}, probed {}) asked {} addresses, all on loopback \
+                 with targetAddressSpace {spaces:?}; what the browser did, not judged (KC-306): \
                  {lines:?}; refused before fetch: {}",
                 field(&found, "ran"),
                 field(&found, "hubs"),

@@ -217,8 +217,10 @@ pub enum ConnectionState {
         category: &'static str,
         /// The code of the error, such as `auth.token.invalid_grant`.
         code: &'static str,
-        /// For a Google sign-in, the action to offer: `sign_in_again` or `supply_client`
-        /// (CON-130, CON-133).
+        /// The step to offer, when the error names one: for a Google sign-in `sign_in_again` or
+        /// `supply_client` (CON-130, CON-133); for a service account key `set_clock`,
+        /// `set_clock_or_replace_key`, `replace_key_or_account` or `enable_or_replace_key`
+        /// (CON-015, CON-053).
         next: Option<&'static str>,
     },
     /// Its credential must be supplied (`connections.set_credential`).
@@ -293,8 +295,8 @@ pub struct ConnectionView {
     #[serde(serialize_with = "maybe_rfc3339")]
     #[schemars(with = "Option<String>")]
     pub added: Option<UtcTime>,
-    /// When its credential last sent a request in this run, by a test or a listing (SEC-009);
-    /// `None` until then. Kept in memory only.
+    /// When it was last used, by a test or a listing (SEC-009); `None` if it never has been. Saved with the connection when it is added or tested,
+    /// and at most once an hour while it is used, so a restart shows it to within the hour.
     #[serde(serialize_with = "maybe_rfc3339")]
     #[schemars(with = "Option<String>")]
     pub last_used: Option<UtcTime>,
@@ -439,7 +441,13 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
         ),
         emulators: net.emulators.views(record),
         added: record.added.map(UtcTime::from_millis_since_epoch),
-        last_used: held.last_used,
+        last_used: match (held.last_used, net.uses.last(&record.id)) {
+            (Some(held), Some(seen)) if seen.millis_since_epoch() > held.millis_since_epoch() => {
+                Some(seen)
+            }
+            (None, seen) => seen,
+            (held, _) => held,
+        },
     }
 }
 

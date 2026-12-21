@@ -118,5 +118,15 @@ required-features = ["testkit"]
 name = "offline"
 required-features = ["testkit"]
 
+# A refused key names what Google's answer can tell and the step for it (CON-015, CON-053).
+[[test]]
+name = "attention"
+required-features = ["testkit"]
+
+# When a connection was last used, kept across runs (SEC-009).
+[[test]]
+name = "last_use"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

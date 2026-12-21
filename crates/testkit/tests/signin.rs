@@ -255,6 +255,7 @@ fn connection(id: &RecordId, credential: RecordId) -> ConnectionRecord {
         default_database: String::from("(default)"),
         request_concurrency: 8,
         added: None,
+        last_used: None,
     }
 }
 

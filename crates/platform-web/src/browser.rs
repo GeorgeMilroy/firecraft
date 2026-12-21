@@ -25,6 +25,14 @@
 //!   [`crate::headers`]).
 //! - *Time out.* Without an `AbortController` the browser's own limits apply; per-request
 //!   timeouts and cancellation arrive with ARC-037 (M1).
+//!
+//! **Loopback.** A request to this machine's loopback address (an emulator, CON-030) carries the
+//! `fetch` option `targetAddressSpace: "loopback"`, which Chrome's Local Network Access asks a
+//! page to give so that an `http://` request from an HTTPS page is exempted from mixed-content
+//! blocking once the user grants the permission (KC-303). It is given to `fetch` beside the
+//! request, and only for loopback. A `RequestInit` is a Web IDL dictionary, and a browser reads
+//! only the members it declares (KC-416), so the option is sent to every browser rather than
+//! guessed per browser; whether Firefox acts on it is open (KC-306).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -35,10 +43,11 @@ use crate::headers::response_headers;
 use firecraft_model::{
     Category, Error, ErrorCode, Level, MonotonicTime, Record, UtcTime, error_code, text,
 };
+use firecraft_ports::egress::targets_loopback;
 use firecraft_ports::http::admit;
 use firecraft_ports::{
-    BodyStream, BoxFuture, Clock, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger,
-    Random, Spawner,
+    BodyStream, BoxFuture, Clock, ClockHours, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
+    LocalTimeFormat, Logger, Random, Spawner, offset_of_timezone_offset,
 };
 use js_sys::futures::JsFuture;
 use js_sys::{Promise, Uint8Array};
@@ -47,6 +56,11 @@ use web_sys::{
     ReadableStreamDefaultReader, ReadableStreamReadResult, ReferrerPolicy, Request, RequestCache,
     RequestCredentials, RequestInit, RequestMode, RequestRedirect, Response, ResponseType,
 };
+
+/// The `fetch` option that names the address space of a request (KC-303).
+pub const TARGET_ADDRESS_SPACE: &str = "targetAddressSpace";
+/// Its value for a request to this machine's loopback address (KC-303).
+pub const LOOPBACK_SPACE: &str = "loopback";
 
 /// The most bytes `crypto.getRandomValues` fills in one call.
 const MAX_RANDOM_CHUNK: usize = 65_536;
@@ -109,7 +123,19 @@ impl WebHttpClient {
         }
         let fetch_request = Request::new_with_str_and_init(request.url().as_str(), &init)
             .map_err(|_| invalid_request())?;
-        let promise = window()?.fetch_with_request(&fetch_request);
+        let promise = if targets_loopback(request.url()) {
+            // KC-303: a loopback request names its address space (see the module documentation).
+            let space = RequestInit::new();
+            js_sys::Reflect::set(
+                &space,
+                &JsValue::from_str(TARGET_ADDRESS_SPACE),
+                &JsValue::from_str(LOOPBACK_SPACE),
+            )
+            .map_err(|_| invalid_request())?;
+            window()?.fetch_with_request_and_init(&fetch_request, &space)
+        } else {
+            window()?.fetch_with_request(&fetch_request)
+        };
         // A rejected `fetch` is a network failure, a CORS refusal or a policy refusal by the
         // browser; script cannot tell them apart, and its message is not kept (SEC-040).
         let response: Response = JsFuture::from(promise)
@@ -212,6 +238,50 @@ impl BodyStream for WebBody {
                 }
             }
         })
+    }
+}
+
+/// The browser's time zone and clock (ARC-072): `Date.prototype.getTimezoneOffset` at the
+/// instant, which follows the system's time zone and its daylight saving time, and the hour cycle
+/// `Intl.DateTimeFormat` resolves for an hour in the browser's locale (`hourCycle`, or `hour12`
+/// where a browser gives only that).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrowserTimeFormat;
+
+impl LocalTimeFormat for BrowserTimeFormat {
+    fn offset_minutes(&self, at: UtcTime) -> Option<i32> {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "milliseconds since the epoch are exact in a double for 285 000 years"
+        )]
+        let millis = at.millis_since_epoch() as f64;
+        let date = js_sys::Date::new(&JsValue::from_f64(millis));
+        offset_of_timezone_offset(date.get_timezone_offset())
+    }
+
+    fn clock_hours(&self) -> Option<ClockHours> {
+        let options = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &options,
+            &JsValue::from_str("hour"),
+            &JsValue::from_str("numeric"),
+        )
+        .ok()?;
+        let resolved =
+            js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &options).resolved_options();
+        let member = |name: &str| js_sys::Reflect::get(&resolved, &JsValue::from_str(name)).ok();
+        if let Some(cycle) = member("hourCycle").and_then(|value| value.as_string()) {
+            return ClockHours::of_hour_cycle(&cycle);
+        }
+        member("hour12")
+            .and_then(|value| value.as_bool())
+            .map(|twelve| {
+                if twelve {
+                    ClockHours::Twelve
+                } else {
+                    ClockHours::TwentyFour
+                }
+            })
     }
 }
 

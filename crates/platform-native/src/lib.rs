@@ -33,6 +33,8 @@ pub mod kv;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod listener;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod local_time;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod locators;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod log;
@@ -85,6 +87,8 @@ pub use instance::FileInstanceLock;
 pub use kv::RedbStore;
 #[cfg(not(target_arch = "wasm32"))]
 pub use listener::NativeLocalListener;
+#[cfg(not(target_arch = "wasm32"))]
+pub use local_time::SystemTimeFormat;
 #[cfg(not(target_arch = "wasm32"))]
 pub use locators::NativeHubLocators;
 #[cfg(not(target_arch = "wasm32"))]

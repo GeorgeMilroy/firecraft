@@ -8,11 +8,11 @@
 //! page's answer to the CLI's loopback listener, as the test's script says. Nothing is opened and
 //! every request goes to a stand-in on loopback.
 //!
-//! One step cannot be taken by the CLI: answering the decision a sign-in leaves, which lives in
-//! the memory of the run that signed in (CON-132, CON-135). That step is taken by an app session
-//! on the same store and stand-ins ([`session::AppSession`]); every step before and after it goes
-//! through the CLI, and the test that keeps an account through the CLI alone waits, ignored, for
-//! a CLI that can answer a decision.
+//! The decision a sign-in leaves lives in the memory of the run that signed in (CON-132,
+//! CON-135). The CLI answers it in that run with `--answer`, which the tests at the end of this
+//! file use; the others take that step through an app session on the same store and stand-ins
+//! ([`session::AppSession`]), as the desktop app would, and every step before and after it goes
+//! through the CLI.
 
 #![allow(
     clippy::unwrap_used,
@@ -386,7 +386,15 @@ fn a_grant_that_google_ended() {
         "connections.update",
         &json!({ "connection": first["id"], "notes": "kept across the new sign-in" }),
     );
-    let before = machine.connections();
+    // What the user set; when each was last used moves on with every test (SEC-009).
+    let settings = |machine: &Machine| {
+        let mut connections = machine.connections();
+        for connection in &mut connections {
+            connection.as_object_mut().unwrap().remove("last_used");
+        }
+        connections
+    };
+    let before = settings(&machine);
 
     google.oauth.sign_in().end_grants();
     for connection in [&first, &second] {
@@ -402,7 +410,7 @@ fn a_grant_that_google_ended() {
             assert_ne!(outcome, "reachable", "{tested}");
         }
     }
-    assert_eq!(machine.connections(), before, "settings kept");
+    assert_eq!(settings(&machine), before, "settings kept");
 
     let again = machine.ok("connections.add_google", &json!({ "account": account }));
     assert_eq!(again["outcome"], "replaced", "{again}");
@@ -422,7 +430,7 @@ fn a_grant_that_google_ended() {
             "{tested}"
         );
     }
-    assert_eq!(machine.connections(), before, "settings and order kept");
+    assert_eq!(settings(&machine), before, "settings and order kept");
 
     google
         .oauth
@@ -912,23 +920,124 @@ fn a_refusal_ends_as_a_command_the_user_stopped() {
     assert_eq!(error["category"], "cancelled", "{error}");
 }
 
-/// The step the CLI cannot take today, as the CLI alone would take it: a sign-in, then the
-/// answer to its decision in the next run. It waits for a CLI that can answer a decision (one run
-/// that signs in and answers, `connections.add_google` with `"keep": true` for example); today
-/// the second run finds no decision.
+/// Runs `id` with `params` from a file and `--answer answer`.
+fn run_answering(
+    machine: &Machine,
+    id: &str,
+    params: &Value,
+    answer: &str,
+) -> std::process::Output {
+    let file = machine
+        .root()
+        .join("params")
+        .join(format!("{id}-answer.json"));
+    std::fs::write(&file, params.to_string()).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let output = machine.cli(&["run", id, "--params-file", &path, "--answer", answer]);
+    std::fs::remove_file(&file).unwrap();
+    output
+}
+
+/// CON-132: the CLI alone keeps an account. `--answer keep` answers the decision the sign-in
+/// leaves in the same run, and prints both results in one document; the account is then listed
+/// by the next run.
 #[test]
-#[ignore = "a CLI run cannot answer the decision a sign-in left in another run (CON-132)"]
 fn an_account_is_kept_through_the_cli_alone() {
     covers!(E: "CON-132");
     let google = Google::start();
     let machine = machine_with_client("google-cli-alone", &google);
-    let signed = machine.ok("connections.add_google", &json!({}));
-    assert_eq!(signed["outcome"], "decision_needed", "{signed}");
-    let kept = ok(&machine.run(
-        "connections.answer_sign_in",
-        &json!({ "decision": signed["decision"]["id"], "answer": "keep" }),
-        None,
+    let both = ok(&run_answering(
+        &machine,
+        "connections.add_google",
+        &json!({}),
+        "keep",
     ));
-    assert_eq!(kept["outcome"], "kept", "{kept}");
-    assert_eq!(accounts(&machine).len(), 1);
+    assert_eq!(both["result"]["outcome"], "decision_needed", "{both}");
+    assert_eq!(
+        both["result"]["decision"]["asks"], "keep_new_account",
+        "{both}"
+    );
+    assert_eq!(both["answer"]["outcome"], "kept", "{both}");
+    assert_eq!(
+        both["answer"]["account"]["address"]["shown"], EMAIL,
+        "{both}"
+    );
+    let listed = accounts(&machine);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], both["answer"]["account"]["id"]);
+    // Kept, the account's projects are listed by the next run.
+    google.apis.answer(Probe::ProjectList, ProbeAnswer::Paged);
+    let projects = machine.ok(
+        "projects.list",
+        &json!({ "account": both["answer"]["account"]["id"] }),
+    );
+    assert!(
+        !projects["projects"].as_array().unwrap().is_empty(),
+        "{projects}"
+    );
+}
+
+/// CON-132: `--answer decline` keeps nothing and revokes nothing (KC-388), and names the page
+/// where the access can be removed (KC-387).
+#[test]
+fn an_account_is_declined_through_the_cli_alone() {
+    covers!(E: "CON-132");
+    let google = Google::start();
+    let machine = machine_with_client("google-cli-decline", &google);
+    let both = ok(&run_answering(
+        &machine,
+        "connections.add_google",
+        &json!({}),
+        "decline",
+    ));
+    assert_eq!(both["result"]["outcome"], "decision_needed", "{both}");
+    assert_eq!(both["answer"]["outcome"], "declined", "{both}");
+    assert!(both["answer"]["manual_page"].is_string(), "{both}");
+    assert!(accounts(&machine).is_empty());
+    assert_eq!(
+        machine.records("credentials"),
+        1,
+        "the client alone is kept"
+    );
+    assert_eq!(
+        google.oauth.sign_in().revocations(),
+        0,
+        "nothing was revoked"
+    );
+}
+
+/// CON-132: an answer the decision does not offer is a usage error that names the answers it
+/// offers; the command's own result is still printed, and nothing is kept. An answer given with a
+/// command that leaves no decision is refused before anything runs.
+#[test]
+fn an_answer_the_decision_does_not_offer_is_refused_naming_those_it_offers() {
+    covers!(E: "CON-132");
+    let google = Google::start();
+    let machine = machine_with_client("google-cli-not-offered", &google);
+    let output = run_answering(&machine, "connections.add_google", &json!({}), "replace");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(printed["result"]["outcome"], "decision_needed", "{printed}");
+    assert!(printed["answer"].is_null(), "{printed}");
+    let error = serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].clone();
+    assert_eq!(error["code"], "cli.answer.not_offered", "{error}");
+    assert_eq!(error["category"], "invalid_input", "{error}");
+    assert_eq!(fact(&error, "answer"), Some(&json!("replace")), "{error}");
+    let offered: Vec<&Value> = error["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|fact| fact["name"] == "offered")
+        .map(|fact| &fact["value"])
+        .collect();
+    assert_eq!(offered, [&json!("keep"), &json!("decline")], "{error}");
+    assert!(accounts(&machine).is_empty());
+
+    let opened = pages(&google).len();
+    let output = run_answering(&machine, "connections.list", &json!({}), "keep");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].clone();
+    assert_eq!(error["code"], "cli.answer.no_decision_to_answer", "{error}");
+    assert_eq!(pages(&google).len(), opened, "nothing ran");
 }

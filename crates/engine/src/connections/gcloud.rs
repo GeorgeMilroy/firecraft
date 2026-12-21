@@ -62,6 +62,10 @@ pub const ANSWER_INVALID: ErrorCode = error_code!("connections.gcloud.answer_inv
 /// The address given is not the one the connection's token-information answer offered as its
 /// principal, or none is offered (CON-021).
 pub const NO_PRINCIPAL_OFFERED: ErrorCode = error_code!("connections.gcloud.no_principal_offered");
+/// No switch of principal is offered for the connection (CON-021): its principal is unknown
+/// (`connections.confirm_principal` sets it), its token names its principal or no account, or
+/// the addresses given are not its principal and the account its token names now.
+pub const NO_SWITCH_OFFERED: ErrorCode = error_code!("connections.gcloud.no_switch_offered");
 
 /// How long a decision waits for the user's answer, as a Google sign-in's does.
 pub const DECISION_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -508,7 +512,8 @@ pub struct GcloudView {
     /// CON-021).
     pub offered_principal: Option<Shown>,
     /// The last token belonged to another account than the principal: both are named, and the
-    /// connection needs attention (CON-021, CON-101).
+    /// connection needs attention (CON-021, CON-101) until the user switches it to that account
+    /// (`connections.switch_principal`) or the Google Cloud CLI names the principal again.
     pub mismatch: Option<Mismatch>,
     /// When `gcloud` was not found or printed no token, the exact command for the user to run in
     /// their own terminal (CON-022).

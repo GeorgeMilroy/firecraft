@@ -101,9 +101,10 @@ impl Engine {
         registry: Registry,
         ports: Ports,
         store: Option<StorePorts>,
-        net: Net,
+        mut net: Net,
         notify: Option<Arc<dyn Notify>>,
     ) -> Self {
+        net.logger = Some(ports.logger.clone());
         let local = shared(Local::new(store, net, notify.clone()));
         Self {
             inner: shared(Inner {

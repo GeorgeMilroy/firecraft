@@ -1744,8 +1744,9 @@ fn the_project_listing_marks_a_connection_whose_project_is_gone() {
     assert_eq!(rig.list().len(), 1, "marked, not removed");
 }
 
-/// A connection says when it was added, kept with it, and when its credential was last used in
-/// this run, by a test or a listing; a duplicate is added when it is made.
+/// A connection says when it was added and when its credential was last used, both kept with
+/// it: adding and testing write the last use at once, a listing within the hour after holds it in
+/// memory only; a duplicate is added when it is made and not used yet (SEC-009).
 #[test]
 fn a_connection_says_when_it_was_added_and_last_used() {
     covers!("SEC-009");
@@ -1780,7 +1781,7 @@ fn a_connection_says_when_it_was_added_and_last_used() {
         .unwrap();
     assert_eq!(copied["added"], "2025-12-19T00:02:30.000Z");
     assert_eq!(copied["last_used"], Value::Null, "not used yet");
-    // The added time is kept in the store; the last use is of this run only.
+    // The test's use was written at once; the listing a minute later was not, by the hour's rule.
     let rig = rig.restarted(&WITH_VAULT);
     let listed = rig.list();
     let first = listed
@@ -1788,7 +1789,88 @@ fn a_connection_says_when_it_was_added_and_last_used() {
         .find(|view| view["id"] == id.as_str())
         .unwrap();
     assert_eq!(first["added"], start);
-    assert_eq!(first["last_used"], Value::Null);
+    assert_eq!(first["last_used"], "2025-12-19T00:01:30.000Z");
+    let copied = listed
+        .iter()
+        .find(|view| view["id"] == copy.as_str())
+        .unwrap();
+    assert_eq!(copied["last_used"], Value::Null);
+}
+
+/// While a connection is used, its last use is written at most once an hour, on a task of its
+/// own: a request never waits for the store, and the store is not written on every request
+/// (SEC-009).
+#[test]
+fn the_last_use_is_written_at_most_once_an_hour_while_the_connection_is_used() {
+    covers!("SEC-009");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let committed = |rig: &Rig| rig.source.kv.committed();
+    let before = committed(&rig);
+    for _ in 0..3 {
+        rig.clock.advance(std::time::Duration::from_secs(10 * 60));
+        rig.run("projects.list", &json!({ "connection": id }))
+            .unwrap();
+    }
+    assert_eq!(committed(&rig), before, "nothing written within the hour");
+    assert_eq!(rig.list()[0]["last_used"], "2025-12-19T00:30:00.000Z");
+    rig.clock.advance(std::time::Duration::from_secs(30 * 60));
+    rig.run("projects.list", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(
+        committed(&rig),
+        before + 1,
+        "one write, an hour after the last"
+    );
+    rig.clock.advance(std::time::Duration::from_secs(60));
+    rig.run("projects.list", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(committed(&rig), before + 1, "and none in the next hour");
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(rig.list()[0]["last_used"], "2025-12-19T01:00:00.000Z");
+    // The hour counts from the time the record keeps, across the restart.
+    rig.clock.advance(std::time::Duration::from_secs(2 * 3600));
+    rig.run("projects.list", &json!({ "connection": id }))
+        .unwrap();
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(rig.list()[0]["last_used"], "2025-12-19T02:00:00.000Z");
+}
+
+/// A write of the last use that fails fails nothing: the listing and the test that used the
+/// connection succeed, the time is held in memory, and the failure is logged (SEC-009).
+#[test]
+fn a_last_use_that_cannot_be_written_fails_no_request() {
+    covers!("SEC-009");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    rig.clock.advance(std::time::Duration::from_secs(2 * 3600));
+    let refused = || {
+        Error::new(
+            Category::Internal,
+            firecraft_model::error_code!("fake.kv.refused"),
+        )
+    };
+    rig.source
+        .kv
+        .faults()
+        .fail_next(firecraft_ports::fakes::FakeKvStore::WRITE, refused());
+    let listed = rig.run("projects.list", &json!({ "connection": id }));
+    assert!(listed.is_ok(), "{listed:?}");
+    assert_eq!(rig.list()[0]["last_used"], "2025-12-19T02:00:00.000Z");
+    assert!(
+        rig.logged().contains("last use not saved"),
+        "{}",
+        rig.logged()
+    );
+
+    rig.clock.advance(std::time::Duration::from_secs(60));
+    rig.source
+        .kv
+        .faults()
+        .fail_next(firecraft_ports::fakes::FakeKvStore::WRITE, refused());
+    let tested = rig.run("connections.test", &json!({ "connection": id }));
+    assert!(tested.is_ok(), "{tested:?}");
+    assert_eq!(rig.list()[0]["last_used"], "2025-12-19T02:01:00.000Z");
 }
 
 // ----- who may call ----------------------------------------------------------------------------
@@ -1819,6 +1901,7 @@ fn changing_connections_is_interactive_only() {
         "connections.confirm_gcloud_location",
         "connections.answer_gcloud",
         "connections.confirm_principal",
+        "connections.switch_principal",
         "connections.add_emulator",
     ];
     for spec in rig.engine.registry().specs() {
@@ -1957,6 +2040,7 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
             access: super::access(&record),
             quota: Quota::of(&record),
             gate: super::limit::Gate::new(record.request_concurrency),
+            uses: None,
         };
         let request = |url: &str| {
             HttpRequest::new(

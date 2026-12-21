@@ -146,9 +146,12 @@ pub(crate) async fn test_and_save(
         let (store, keeper, book) = slot.connections()?;
         record.position = book.next_position();
         record.environment = real_project_tag(tag)?.into();
+        // The test just run used the credential: saved with the connection at once (SEC-009).
+        record.last_used = Some(ended.millis_since_epoch());
         keeper
             .save(store, &record.id, record.clone(), credential)
             .await?;
+        net.uses.written(&record.id, ended);
         // Saved: now the engine shows it, and the safety policy knows its read-only mark.
         net.mark(&record);
         let id = record.id.clone();

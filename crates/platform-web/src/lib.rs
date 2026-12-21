@@ -71,7 +71,7 @@ pub mod vault;
 pub use basis::capabilities_here;
 pub use basis::{Basis, capabilities_with, session_only};
 #[cfg(target_arch = "wasm32")]
-pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
+pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, BrowserTimeFormat, WebHttpClient};
 #[cfg(target_arch = "wasm32")]
 pub use files::web::{BlobSource, DownloadSink, WebFilePicker};
 #[cfg(target_arch = "wasm32")]

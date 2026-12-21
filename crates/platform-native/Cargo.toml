@@ -54,7 +54,15 @@ rfd.workspace = true
 # types come from); nothing else of the bindings is compiled for it.
 [target.'cfg(target_os = "windows")'.dependencies]
 # `System` holds `Launcher`, which opens a Google sign-in's address in the default browser.
-windows = { workspace = true, features = ["UI_ViewManagement", "System"] }
+# `Globalization` holds `Calendar` and the calendar and clock identifiers, and
+# `Globalization_DateTimeFormatting` the `DateTimeFormatter`: the system's offset from UTC and its
+# clock (`src/local_time.rs`, ARC-072). Features of a binding already in the build: no new crate.
+windows = { workspace = true, features = [
+  "UI_ViewManagement",
+  "System",
+  "Globalization",
+  "Globalization_DateTimeFormatting",
+] }
 # The keychain on Windows: Credential Manager (KC-092, KC-328).
 windows-native-keyring-store.workspace = true
 # The `Process` adapter ends the whole process tree of `gcloud` (SEC-119, KC-224): the command

@@ -186,6 +186,8 @@ impl Command for SetCredential {
                     let random = context.local().random()?;
                     let credential_id = RecordId::new(&*random)?;
                     record.method = Method::ServiceAccountKey;
+                    // A new credential, not used yet (SEC-009).
+                    record.last_used = None;
                     record.principal = Some(key.client_email().to_owned());
                     record.principal_label = None;
                     record.credential = Some(credential_id.clone());
@@ -199,6 +201,7 @@ impl Command for SetCredential {
                     read_pasted_token(token.duplicate()).map_err(|refusal| refusal.to_error())?;
                     if record.method != Method::PastedToken {
                         record.method = Method::PastedToken;
+                        record.last_used = None;
                         record.principal = None;
                         record.credential = None;
                         record.user_project = UserProject::ConnectionProject;
@@ -227,6 +230,9 @@ impl Command for SetCredential {
             let next_token = pasted.is_some() && held.record.method == Method::PastedToken;
             // A new source starts with an empty cache: no token of the old credential is used
             // again (CON-101).
+            if !next_token {
+                net.uses.forget(&id);
+            }
             let holding = if next_token {
                 held.holding
             } else {
@@ -654,6 +660,7 @@ impl Command for Duplicate {
             record.id = RecordId::new(&*random)?;
             // The copy is a connection of its own, added now (SEC-009).
             record.added = Some(context.ports().clock.now_utc().millis_since_epoch());
+            record.last_used = None;
             if let Some(name) = params.name {
                 if name.trim().is_empty() {
                     return Err(setting_refused(text!("name")));

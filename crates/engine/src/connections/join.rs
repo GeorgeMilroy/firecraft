@@ -24,6 +24,7 @@ use firecraft_ports::{BoxFuture, DestinationClass, HttpClient, HttpRequest, Http
 use firecraft_store::records::{ConnectionRecord, RecordId, UserProject};
 
 use super::limit::Gate;
+use super::uses::UseNote;
 
 /// A request to a host that no row of the scope table names: no token is asked for it.
 pub const UNKNOWN_SERVICE: ErrorCode = error_code!("connections.join.unknown_service");
@@ -93,6 +94,9 @@ pub(crate) struct Joined {
     /// request holds its place through the token it waits for, its one retry after a 401 and the
     /// redirects it follows, until its response body is read or dropped.
     pub(crate) gate: Gate,
+    /// Where each request that reached the service notes the connection's use (SEC-009); `None`
+    /// where nothing is noted.
+    pub(crate) uses: Option<UseNote>,
 }
 
 impl HttpClient for Joined {
@@ -107,7 +111,8 @@ impl HttpClient for Joined {
                 .and_then(scope_need)
                 .ok_or_else(|| Error::new(Category::InvalidInput, UNKNOWN_SERVICE))?;
             let scopes = scopes_for(need, self.access);
-            self.gate
+            let response = self
+                .gate
                 .send(self.driver.send(
                     &*self.http,
                     &self.connection,
@@ -115,7 +120,13 @@ impl HttpClient for Joined {
                     self.quota.attached(),
                     request,
                 ))
-                .await
+                .await?;
+            // The credential went with a request that was answered: a use. Held at once and
+            // written later, so that the request never waits for the store.
+            if let Some(uses) = &self.uses {
+                uses.note(&self.connection);
+            }
+            Ok(response)
         })
     }
 }

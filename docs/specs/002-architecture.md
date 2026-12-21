@@ -326,7 +326,7 @@ technical detail for diagnostics, and what to do next.
 | `NotFound` | The resource does not exist (any more) | No | What was looked for |
 | `Conflict` | A precondition failed: the data changed since it was read | No | That it changed, with the option to reload and compare |
 | `Quota` | Rate limit or quota exceeded | Yes, with backoff | That FireCraft is waiting, and why |
-| `Network` | Offline, DNS, TLS, timeout | Yes, for idempotent requests | That the network is the problem |
+| `Network` | Offline, DNS, TLS, timeout, or a 5xx answer from Google's service | Yes, for idempotent requests | That the network or Google's service is the problem |
 | `InvalidInput` | A value breaks a documented limit or rule, or names a host outside the egress allow list | No | Which value and which rule, before anything is sent where possible |
 | `Unsupported` | The platform, edition or emulator cannot do this | No | Why, and what would work instead |
 | `Cancelled` | The user stopped it | No | What was and was not done |

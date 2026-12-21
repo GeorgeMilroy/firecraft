@@ -9,8 +9,8 @@ use serde_json::{Value, json};
 use super::{
     ClockFormat, FILE_INVALID_SECTION, FILE_MANIFEST, FILE_NEWER, FILE_NO_VERSION, FILE_NOT_JSON,
     FILE_OTHER_KIND, FILE_TOO_DEEP, FILE_TOO_LARGE, INVALID_VALUE, MAX_FILE_BYTES, MAX_FILE_DEPTH,
-    Section, Setting, Settings, TABLE, Theme, UNKNOWN_SETTING, export, plan, read_file,
-    unconfirmed,
+    Section, Setting, Settings, TABLE, Theme, UNKNOWN_SETTING, export, file_schema, plan,
+    read_file, unconfirmed,
 };
 
 fn map(value: Value) -> BTreeMap<String, Value> {
@@ -516,4 +516,111 @@ fn no_setting_turns_a_proxy_on() {
     let stored = Settings::from_values(&named);
     assert_eq!(stored.unknown(), 2);
     assert!(stored.get("network.proxy").is_err());
+}
+
+/// The schema kept in the repository, read when the test is built.
+const KEPT_SCHEMA: &str = include_str!("../../../../docs/formats/settings-v1.schema.json");
+
+/// LOC-045: the JSON Schema kept at `docs/formats/settings-v1.schema.json` is the one the code
+/// generates. When a setting changes, write the file again from the text this test prints.
+#[test]
+fn the_kept_schema_of_the_settings_file_is_the_one_the_code_generates() {
+    covers!("LOC-045");
+    let generated = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&file_schema()).unwrap()
+    );
+    assert!(
+        KEPT_SCHEMA.replace("\r\n", "\n") == generated,
+        "{} differs from what the code generates; it should read:\n{generated}",
+        super::FILE_SCHEMA_PATH
+    );
+}
+
+/// Whether `value` fits `schema`, for the few keywords the settings' schemas use.
+fn fits(schema: &Value, value: &Value) -> bool {
+    let typed = match schema.get("type").and_then(Value::as_str) {
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_u64() || value.is_i64(),
+        Some("boolean") => value.is_boolean(),
+        Some("object") => value.is_object(),
+        _ => true,
+    };
+    let listed = schema
+        .get("enum")
+        .and_then(Value::as_array)
+        .is_none_or(|values| values.contains(value));
+    let constant = schema.get("const").is_none_or(|constant| constant == value);
+    let one_of = schema
+        .get("oneOf")
+        .and_then(Value::as_array)
+        .is_none_or(|options| options.iter().filter(|option| fits(option, value)).count() == 1);
+    let at_least = schema
+        .get("minimum")
+        .and_then(Value::as_i64)
+        .is_none_or(|minimum| value.as_i64().is_some_and(|value| value >= minimum));
+    let at_most = schema
+        .get("maximum")
+        .and_then(Value::as_i64)
+        .is_none_or(|maximum| value.as_i64().is_some_and(|value| value <= maximum));
+    typed && listed && constant && one_of && at_least && at_most
+}
+
+/// LOC-045: what the schema states is what the code reads and writes: a file exported with the
+/// defaults fits it, every setting a file may hold is named, no device-local one is, every value
+/// a setting accepts fits its schema and a value it refuses does not.
+#[test]
+fn the_schema_states_what_the_settings_file_holds() {
+    covers!("LOC-045");
+    let schema = file_schema();
+    let exported: Value = serde_json::from_str(&export(&Settings::default())).unwrap();
+    for (member, value) in exported.as_object().unwrap() {
+        assert!(fits(&schema["properties"][member], value), "{member}");
+    }
+    let properties = schema["properties"]["settings"]["properties"]
+        .as_object()
+        .unwrap();
+    for setting in TABLE {
+        assert_eq!(
+            properties.contains_key(setting.key),
+            !setting.device_local,
+            "{}",
+            setting.key
+        );
+    }
+    for (key, value) in exported["settings"].as_object().unwrap() {
+        assert!(fits(&properties[key], value), "{key}: {value}");
+    }
+    let candidates = [
+        json!("system"),
+        json!("light"),
+        json!("dark"),
+        json!("compact"),
+        json!("full"),
+        json!("reduced"),
+        json!("utc"),
+        json!("12h"),
+        json!("24h"),
+        json!("groups"),
+        json!("credential"),
+        json!("other"),
+        json!(0),
+        json!(1),
+        json!(79),
+        json!(80),
+        json!(200),
+        json!(201),
+        json!(4000),
+        json!(65535),
+        json!(65536),
+        json!(true),
+        json!(null),
+    ];
+    for (key, property) in properties {
+        for candidate in &candidates {
+            let accepted = Settings::default().set(key, candidate).is_ok();
+            assert_eq!(fits(property, candidate), accepted, "{key}: {candidate}");
+        }
+    }
+    assert_eq!(schema["not"], json!({ "required": ["manifest"] }));
 }

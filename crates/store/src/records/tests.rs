@@ -42,6 +42,7 @@ pub fn connection(credential: Option<RecordId>) -> ConnectionRecord {
         default_database: String::from("(default)"),
         request_concurrency: 8,
         added: None,
+        last_used: None,
     }
 }
 
@@ -240,4 +241,33 @@ fn only_a_service_account_key_goes_with_its_last_connection() {
     assert!(service_account_key().goes_with_its_last_connection());
     assert!(!google_sign_in(id(9)).goes_with_its_last_connection());
     assert!(!oauth_client().goes_with_its_last_connection());
+}
+
+/// SEC-009: the time of last use is additive. A record written before it was kept, without the
+/// member, still reads, as never used since; a record that holds it reads it back; and a record
+/// that never had one is written without the member, as before.
+#[test]
+fn a_connection_written_before_its_last_use_was_kept_still_reads() {
+    covers!("SEC-009", "LOC-068");
+    let record = connection(None);
+    let plaintext = Connections::encode(&record).unwrap();
+    let text = std::str::from_utf8(&plaintext).unwrap();
+    assert!(!text.contains("lastUsed"), "{text}");
+    let old = Connections::decode(1, &plaintext).unwrap();
+    assert_eq!(old.last_used, None);
+
+    let used = ConnectionRecord {
+        last_used: Some(1_766_102_400_000),
+        ..record
+    };
+    let plaintext = Connections::encode(&used).unwrap();
+    assert!(
+        std::str::from_utf8(&plaintext)
+            .unwrap()
+            .contains("\"lastUsed\":1766102400000")
+    );
+    assert_eq!(
+        Connections::decode(1, &plaintext).unwrap().last_used,
+        Some(1_766_102_400_000)
+    );
 }

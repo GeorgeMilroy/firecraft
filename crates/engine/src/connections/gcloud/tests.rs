@@ -933,6 +933,113 @@ fn an_unknown_account_is_used_and_its_address_is_confirmed_by_the_user() {
     assert_eq!(rig.list()[0]["principal"]["shown"], USER, "saved");
 }
 
+/// When the token names another account than the principal, the user can switch the connection to
+/// it (CON-021, CON-101): the first call names both accounts and saves nothing; only a call that
+/// names both switches it, and the connection then uses the new account's tokens.
+#[test]
+fn a_known_principal_is_switched_only_once_both_accounts_are_named() {
+    covers!("CON-021", "CON-101");
+    let rig = rig();
+    let id = connection_of(&rig.add("synthetic-token"))["id"].clone();
+    // While the token names the principal there is nothing to switch.
+    assert_eq!(
+        code(rig.run("connections.switch_principal", &json!({ "connection": id }))),
+        super::NO_SWITCH_OFFERED.as_str()
+    );
+
+    rig.clock.advance(Duration::from_secs(2 * 3600));
+    rig.google.answer_info(Info::Of(OTHER_USER));
+    prints(&rig.process, "synthetic-other-token");
+    rig.run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    let both = rig
+        .run("connections.switch_principal", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(both["outcome"], "confirm_needed", "{both}");
+    assert_eq!(both["principal"]["shown"], USER, "{both}");
+    assert_eq!(both["account"]["shown"], OTHER_USER, "{both}");
+    assert_eq!(rig.list()[0]["principal"]["shown"], USER, "nothing saved");
+
+    // Naming one account, or another one, switches nothing.
+    for params in [
+        json!({ "connection": id, "address": OTHER_USER }),
+        json!({ "connection": id, "replaces": USER }),
+        json!({ "connection": id, "address": OTHER_USER, "replaces": OTHER_USER }),
+        json!({ "connection": id, "address": USER, "replaces": USER }),
+    ] {
+        assert_eq!(
+            code(rig.run("connections.switch_principal", &params)),
+            super::NO_SWITCH_OFFERED.as_str(),
+            "{params}"
+        );
+    }
+    assert_eq!(rig.list()[0]["principal"]["shown"], USER, "nothing saved");
+
+    let switched = rig
+        .run(
+            "connections.switch_principal",
+            &json!({ "connection": id, "address": OTHER_USER, "replaces": USER }),
+        )
+        .unwrap();
+    assert_eq!(switched["outcome"], "switched", "{switched}");
+    assert_eq!(switched["replaced"]["shown"], USER);
+    assert_eq!(switched["connection"]["principal"]["shown"], OTHER_USER);
+    assert!(
+        switched["connection"]["gcloud"]["mismatch"].is_null(),
+        "{switched}"
+    );
+
+    // The new source expects the new account, and its tokens are used.
+    prints(&rig.process, "synthetic-switched-token");
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(tested["connection"]["state"]["state"], "ready", "{tested}");
+    assert!(rig.google.received().iter().any(|r| {
+        r.host != "oauth2.googleapis.com"
+            && r.authorization.as_deref() == Some(bearer("synthetic-switched-token").as_str())
+    }));
+    let rig = rig.restarted();
+    assert_eq!(rig.list()[0]["principal"]["shown"], OTHER_USER, "saved");
+}
+
+/// A run that has not learned the token's account yet, as a new CLI run, runs the confirmed
+/// location once to learn it before it answers; a connection of another kind, or whose principal
+/// is unknown, is refused (CON-021).
+#[test]
+fn a_new_run_learns_the_tokens_account_before_it_offers_a_switch() {
+    covers!("CON-021");
+    let rig = rig();
+    let id = connection_of(&rig.add("synthetic-token"))["id"].clone();
+    rig.google.answer_info(Info::Of(OTHER_USER));
+    let rig = rig.restarted();
+    rig.clock.advance(Duration::from_secs(2 * 3600));
+    prints(&rig.process, "synthetic-other-token");
+    let runs = rig.runs().len();
+    let both = rig
+        .run("connections.switch_principal", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(both["outcome"], "confirm_needed", "{both}");
+    assert_eq!(both["account"]["shown"], OTHER_USER, "{both}");
+    assert_eq!(
+        rig.runs().len(),
+        runs + 1,
+        "one run of the confirmed location"
+    );
+
+    let unknown = rig_on(
+        &new_source(),
+        &machine(),
+        &Google::new(Info::NoAddress),
+        true,
+    );
+    let id = connection_of(&unknown.add("synthetic-unknown-token"))["id"].clone();
+    assert_eq!(
+        code(unknown.run("connections.switch_principal", &json!({ "connection": id }))),
+        super::NO_SWITCH_OFFERED.as_str()
+    );
+}
+
 // ----- 6. the user-project header --------------------------------------------------------------
 
 /// A user's token carries `x-goog-user-project`, a service account's does not, and the listing
@@ -1053,6 +1160,7 @@ fn the_gcloud_commands_that_run_or_change_are_interactive_only() {
         "connections.confirm_gcloud_location",
         "connections.answer_gcloud",
         "connections.confirm_principal",
+        "connections.switch_principal",
     ] {
         let spec = rig.engine.registry().spec(id).unwrap();
         assert!(spec.meta().interactive_only, "{id}");

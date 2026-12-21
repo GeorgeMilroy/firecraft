@@ -189,7 +189,9 @@ mod tests {
             .now_utc()
             .millis_since_epoch()
             .saturating_sub(wall.millis_since_epoch());
-        assert!(moved >= 300_000, "{moved}");
+        // The wall reading is in whole milliseconds and comes from another system clock than the
+        // monotonic one the jump is measured on, so it may fall short of the wait by a little.
+        assert!(moved >= 299_000, "{moved}");
         // A wait within the limit is an ordinary one.
         let before = clock.monotonic();
         runtime().block_on(clock.sleep(Duration::from_millis(5)));

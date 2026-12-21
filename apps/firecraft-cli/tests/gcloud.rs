@@ -23,7 +23,7 @@ use firecraft_platform_native::store_setup::TEST_DATA_VARIABLE;
 use firecraft_ports::routing::{ROUTING_VARIABLE, TestRouting};
 use firecraft_testkit::standins::apis::GoogleApis;
 use firecraft_testkit::standins::gcloud::{FakeGcloud, Recorded, recorded};
-use firecraft_testkit::standins::oauth::OAuth;
+use firecraft_testkit::standins::oauth::{OAuth, TokenInfoAnswer};
 use firecraft_testkit::{TempDir, covers};
 use serde_json::{Value, json};
 
@@ -254,4 +254,91 @@ fn adding_gcloud_through_the_cli() {
         None,
     ));
     assert_eq!(detected["confirmed"][0]["shown"], machine.program());
+}
+
+/// CON-021, CON-101: when the Google Cloud CLI now signs in another account than the connection's
+/// principal, the CLI alone switches the connection to it in two runs: the first learns the
+/// account the token names and answers with both, saving nothing; the second names both and
+/// switches; the next run uses the new account's tokens.
+#[test]
+fn switching_a_connection_to_the_account_gcloud_now_names() {
+    covers!(E: "CON-021");
+    let machine = machine("cli-gcloud-switch");
+    let google = google();
+    let added = ok(&run(
+        &machine,
+        &google,
+        "connections.confirm_gcloud_location",
+        &json!({
+            "location": machine.program(),
+            "keep": {
+                "account": { "address": "user@example.com" },
+                "project_id": "demo-project",
+                "environment": "development",
+            },
+        }),
+        Some(&machine.program()),
+    ));
+    let id = added["added"]["connection"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    google
+        .oauth
+        .answer_token_info_with(TokenInfoAnswer::Account {
+            email: String::from("other@example.com"),
+            expires_in: 3599,
+        });
+    let switch = |params: &Value| {
+        run(
+            &machine,
+            &google,
+            "connections.switch_principal",
+            params,
+            None,
+        )
+    };
+    let both = ok(&switch(&json!({ "connection": id })));
+    assert_eq!(both["outcome"], "confirm_needed", "{both}");
+    assert_eq!(both["principal"]["shown"], "user@example.com", "{both}");
+    assert_eq!(both["account"]["shown"], "other@example.com", "{both}");
+    let tested = ok(&run(
+        &machine,
+        &google,
+        "connections.test",
+        &json!({ "connection": id }),
+        None,
+    ));
+    assert_eq!(
+        tested["connection"]["state"]["code"], "auth.gcloud.account_mismatch",
+        "nothing was saved: {tested}"
+    );
+
+    let refused = failed(&switch(
+        &json!({ "connection": id, "address": "other@example.com", "replaces": "other@example.com" }),
+    ));
+    assert_eq!(refused["code"], "connections.gcloud.no_switch_offered");
+
+    let switched = ok(&switch(
+        &json!({ "connection": id, "address": "other@example.com", "replaces": "user@example.com" }),
+    ));
+    assert_eq!(switched["outcome"], "switched", "{switched}");
+    assert_eq!(switched["replaced"]["shown"], "user@example.com");
+    assert_eq!(
+        switched["connection"]["principal"]["shown"],
+        "other@example.com"
+    );
+    let tested = ok(&run(
+        &machine,
+        &google,
+        "connections.test",
+        &json!({ "connection": id }),
+        None,
+    ));
+    assert_eq!(tested["connection"]["state"]["state"], "ready", "{tested}");
+    assert_eq!(
+        tested["connection"]["principal"]["shown"],
+        "other@example.com"
+    );
 }

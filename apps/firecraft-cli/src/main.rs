@@ -12,13 +12,23 @@
 //! | --- | --- |
 //! | 0 | Success. |
 //! | 1 | The command failed, or the engine refused it: an unknown command ID, parameters that do not fit the command, or the command's own failure. The error is printed to standard error as JSON. |
-//! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8, or the `--params` text holds a parameter marked as secret (ARC-095), which is given with `--params-file` instead. A JSON error is printed for all but the first; a sentence for the first. |
+//! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8, or the `--params` text holds a parameter marked as secret (ARC-095), which is given with `--params-file` instead. Also `--answer` given with a command that leaves no sign-in decision, or an answer the decision does not offer. A JSON error is printed for all but the first; a sentence for the first. |
 //! | 70 | Internal error: the program crashed. One JSON error with code `app.crashed` and the facts `version`, `platform` and `location` is printed; never the crash's own message. |
 //! | 74 | Output error: standard output or standard error could not be written: a full disk, a handle that refuses writes, or a stream the CLI was started without (see `output`). A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error. |
 //! | 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the CLI ends when it has stopped; before a command runs (while the parameters are being read, say), and on a second Ctrl+C, the CLI ends at once. The cancellation error is printed as JSON in each case. |
 //!
 //! The JSON form of an error is `{"error": {"category", "code", "facts": [{"name", "value"}]}}`
 //! (see `output::error_json`).
+//!
+//! ## A sign-in's decision answered in the same run
+//!
+//! A Google sign-in for an account FireCraft does not hold ends with `decision_needed`, and the
+//! decision lives in the memory of the run that signed in (CON-132). With `--answer`, the CLI
+//! answers it in the same run through `connections.answer_sign_in`, and standard output holds
+//! one JSON document, `{"result": <the command's result>, "answer": <the answer's result or
+//! null>}`: one document, so that a script reads it as it reads any other run, in a shape that
+//! does not depend on whether a decision was needed. `answer` is null when the command needed no
+//! decision, or when the answer failed or was not offered, whose error goes to standard error.
 //!
 //! ## The store
 //!
@@ -50,10 +60,10 @@ use firecraft_engine::{
     About, BuildInfo, Caller, Engine, Invoker, Options, Ports, Registry, commands,
 };
 use firecraft_i18n::{tr, translate};
-use firecraft_model::{Category, Error, error_code, package_version};
+use firecraft_model::{Category, Error, StaticText, error_code, package_version, text};
 use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
 use firecraft_ports::{Clock, CrashNote, LogSink, Logger, RingBufferSink, install_crash_hook};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::args::{NotARequest, Request};
 
@@ -169,9 +179,16 @@ async fn run(request: Request, sink: Arc<RingBufferSink>, watcher: &interrupt::W
             id,
             params,
             confirm,
+            answer,
         } => {
             let options = Options { confirm };
-            run_command(&engine.by(Caller::Cli), &id, &params, options, watcher).await
+            let invoker = engine.by(Caller::Cli);
+            match answer {
+                None => run_command(&invoker, &id, &params, options, watcher).await,
+                Some(answer) => {
+                    run_and_answer(&invoker, &id, &params, options, &answer, watcher).await
+                }
+            }
         }
         Request::Version => version(&engine.by(Caller::Cli)).await,
     }
@@ -282,37 +299,145 @@ async fn run_command(
     options: Options,
     watcher: &interrupt::Watcher,
 ) -> u8 {
+    match outcome(engine, id, source, options, watcher).await {
+        Ok(result) => {
+            output::out_json(&result);
+            0
+        }
+        Err(code) => code,
+    }
+}
+
+/// The commands whose result can be a sign-in's decision (`decision_needed`), which `--answer`
+/// answers (CON-132).
+const ANSWERED: [&str; 2] = ["connections.add_google", "connections.grant_scopes"];
+
+/// `--answer` given with a command whose result is never a sign-in's decision.
+const NO_DECISION_TO_ANSWER: firecraft_model::ErrorCode =
+    error_code!("cli.answer.no_decision_to_answer");
+/// `--answer` named an answer the decision does not offer: the fact `answer` names it, and one
+/// fact `offered` each answer the decision takes.
+const ANSWER_NOT_OFFERED: firecraft_model::ErrorCode = error_code!("cli.answer.not_offered");
+
+/// An answer of [`args::ANSWERS`] as static text, for an error's fact.
+fn answer_text(answer: &str) -> StaticText {
+    match answer {
+        "keep" => text!("keep"),
+        "decline" => text!("decline"),
+        "replace" => text!("replace"),
+        "keep_held" => text!("keep_held"),
+        _ => text!("unknown"),
+    }
+}
+
+/// Runs `id`, then, when its result is a sign-in's decision, answers it with `answer` in the same
+/// run (see the module documentation).
+async fn run_and_answer(
+    engine: &Invoker,
+    id: &str,
+    source: &args::ParamsSource,
+    options: Options,
+    answer: &str,
+    watcher: &interrupt::Watcher,
+) -> u8 {
+    if !ANSWERED.contains(&id) {
+        output::err_error(&Error::new(Category::InvalidInput, NO_DECISION_TO_ANSWER));
+        return exit::USAGE;
+    }
+    let result = match outcome(engine, id, source, options, watcher).await {
+        Ok(result) => result,
+        Err(code) => return code,
+    };
+    let Some(decision) = decision_of(&result) else {
+        output::out_json(&json!({ "result": result, "answer": null }));
+        return 0;
+    };
+    if !decision.offered.iter().any(|offered| offered == answer) {
+        output::out_json(&json!({ "result": result, "answer": null }));
+        let mut error = Error::new(Category::InvalidInput, ANSWER_NOT_OFFERED)
+            .with_fact(text!("answer"), answer_text(answer));
+        for offered in &decision.offered {
+            error = error.with_fact(text!("offered"), answer_text(offered));
+        }
+        output::err_error(&error);
+        return exit::USAGE;
+    }
+    let params = json!({ "decision": decision.id, "answer": answer });
+    let mut invocation =
+        engine.invoke_with("connections.answer_sign_in", &params, Options::default());
+    watcher.watch(invocation.canceller());
+    match invocation.outcome().await {
+        Ok(answered) => {
+            output::out_json(&json!({ "result": result, "answer": answered }));
+            0
+        }
+        Err(error) => {
+            output::out_json(&json!({ "result": result, "answer": null }));
+            failure(&error)
+        }
+    }
+}
+
+/// The decision a result leaves: its ID and the answers it takes.
+struct Decision {
+    id: String,
+    offered: Vec<String>,
+}
+
+/// The decision `result` leaves, if it is `decision_needed`.
+fn decision_of(result: &Value) -> Option<Decision> {
+    if result.get("outcome").and_then(Value::as_str) != Some("decision_needed") {
+        return None;
+    }
+    let decision = result.get("decision")?;
+    Some(Decision {
+        id: decision.get("id")?.as_str()?.to_owned(),
+        offered: decision
+            .get("answers")?
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    })
+}
+
+/// Prints `error` and gives the exit code of its category.
+fn failure(error: &Error) -> u8 {
+    output::err_error(error);
+    if error.category() == Category::Cancelled {
+        exit::CANCELLED
+    } else {
+        exit::FAILED
+    }
+}
+
+/// Reads the parameters and runs `id`: its result, or the exit code once its error is printed.
+async fn outcome(
+    engine: &Invoker,
+    id: &str,
+    source: &args::ParamsSource,
+    options: Options,
+    watcher: &interrupt::Watcher,
+) -> Result<Value, u8> {
     let params = match params::read(source) {
         Ok(params) => params,
         Err(error) => {
             output::err_error(&error);
-            return exit::USAGE;
+            return Err(exit::USAGE);
         }
     };
     // A private key, a token or a secret never on the command line (ARC-095).
     let spec = engine.engine().registry().spec(id);
     if let Err(error) = params::refuse_secrets_on_command_line(source, spec, &params) {
         output::err_error(&error);
-        return exit::USAGE;
+        return Err(exit::USAGE);
     }
     let mut invocation = engine.invoke_with(id, &params, options);
     // From now on the first Ctrl+C cancels the command, which then ends with `Cancelled`; the
     // second ends the process at once, from the watcher's own thread.
     watcher.watch(invocation.canceller());
-    match invocation.outcome().await {
-        Ok(result) => {
-            output::out_json(&result);
-            0
-        }
-        Err(error) => {
-            output::err_error(&error);
-            if error.category() == Category::Cancelled {
-                exit::CANCELLED
-            } else {
-                exit::FAILED
-            }
-        }
-    }
+    invocation.outcome().await.map_err(|error| failure(&error))
 }
 
 async fn version(engine: &Invoker) -> u8 {
@@ -345,7 +470,7 @@ mod tests {
     use firecraft_platform_native::{PLATFORM, capabilities};
     use firecraft_testkit::covers;
 
-    use super::{table_lines, task_runtime};
+    use super::{ANSWERED, decision_of, table_lines, task_runtime};
     use firecraft_platform_native::SystemClock;
     use firecraft_ports::Clock as _;
 
@@ -360,6 +485,43 @@ mod tests {
         runtime.block_on(async move {
             clock.sleep(std::time::Duration::from_millis(1)).await;
         });
+    }
+
+    /// CON-132: `--answer` is taken by exactly the commands whose result can be a sign-in's
+    /// decision, as their result schemas say.
+    #[test]
+    fn the_answered_commands_are_those_whose_result_can_be_a_decision() {
+        covers!("CON-132");
+        let registry = commands::registry(About {
+            build: BuildInfo::this_build(),
+            platform: PLATFORM,
+            capabilities: capabilities(),
+        })
+        .unwrap();
+        let deciding: Vec<String> = registry
+            .specs()
+            .filter(|spec| {
+                spec.to_json()["result"]
+                    .to_string()
+                    .contains("\"decision_needed\"")
+            })
+            .map(|spec| spec.id().as_str().to_owned())
+            .collect();
+        assert_eq!(deciding, ANSWERED, "{deciding:?}");
+    }
+
+    #[test]
+    fn a_decision_is_read_from_its_result() {
+        covers!("CON-132");
+        let decision = decision_of(&serde_json::json!({
+            "outcome": "decision_needed",
+            "decision": { "id": "d", "answers": ["keep", "decline"] },
+        }))
+        .unwrap();
+        assert_eq!(decision.id, "d");
+        assert_eq!(decision.offered, ["keep", "decline"]);
+        assert!(decision_of(&serde_json::json!({ "outcome": "replaced" })).is_none());
+        assert!(decision_of(&serde_json::json!({ "decision": { "id": "d" } })).is_none());
     }
 
     #[test]

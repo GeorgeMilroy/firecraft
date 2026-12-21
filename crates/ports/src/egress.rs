@@ -642,6 +642,15 @@ fn is_clean(text: &str) -> bool {
         .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
 }
 
+/// Whether `url` names this machine's loopback address in one of the three spellings the policy
+/// admits (`127.0.0.1`, `[::1]`, `localhost`). In the browsers with Local Network Access such a
+/// request is one to the loopback address space, which a page names with the `fetch` option
+/// `targetAddressSpace: "loopback"` (KC-303, CON-030).
+#[must_use]
+pub fn targets_loopback(url: &Url) -> bool {
+    url.host().is_some_and(|host| is_loopback(&host))
+}
+
 fn is_loopback(host: &Host<&str>) -> bool {
     match host {
         Host::Domain(name) => *name == LOOPBACK_NAME,
@@ -870,6 +879,33 @@ mod tests {
         // The parser's view: the host after the `@` is the one that would be contacted.
         let url = Url::parse("https://firestore.googleapis.com@evil.example/").unwrap();
         assert_eq!(url.host_str(), Some("evil.example"));
+    }
+
+    #[test]
+    fn a_request_to_loopback_is_told_by_its_address() {
+        covers!("CON-030");
+        for loopback in [
+            "http://127.0.0.1:4400/emulators",
+            "http://localhost:8080/",
+            "http://[::1]:9099/",
+            "https://LOCALHOST/",
+        ] {
+            assert!(
+                super::targets_loopback(&Url::parse(loopback).unwrap()),
+                "{loopback}"
+            );
+        }
+        for other in [
+            "https://firestore.googleapis.com/v1/",
+            "http://127.0.0.2/",
+            "http://192.168.1.2:8080/",
+            "http://localhost.example.com/",
+        ] {
+            assert!(
+                !super::targets_loopback(&Url::parse(other).unwrap()),
+                "{other}"
+            );
+        }
     }
 
     #[test]

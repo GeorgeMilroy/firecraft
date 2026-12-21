@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use firecraft_store::{Family, FamilySpec, SETTINGS};
-use schemars::JsonSchema;
+use schemars::{JsonSchema, SchemaGenerator};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -482,6 +482,83 @@ pub fn export(settings: &Settings) -> String {
     file.insert(String::from("settings"), Value::Object(values));
     // Pretty, so that a person can read the file; a map of strings and values always writes.
     serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default()
+}
+
+/// Where the JSON Schema of the settings file is kept, from the repository's root (LOC-045).
+pub const FILE_SCHEMA_PATH: &str = "docs/formats/settings-v1.schema.json";
+
+/// The JSON Schema of one setting's value, from its type and the limits [`Settings::set`] checks.
+fn value_schema(key: &str) -> Value {
+    fn of<T: JsonSchema>() -> Value {
+        let mut schema = SchemaGenerator::default()
+            .into_root_schema_for::<T>()
+            .to_value();
+        if let Value::Object(object) = &mut schema {
+            // The file's own schema names the draft; a setting's needs no title of its type.
+            object.remove("$schema");
+            object.remove("title");
+        }
+        schema
+    }
+    let integer = |minimum: u16, maximum: u16| serde_json::json!({ "type": "integer", "minimum": minimum, "maximum": maximum });
+    match key {
+        "appearance.theme" => of::<Theme>(),
+        "appearance.density" => of::<Density>(),
+        "appearance.scale_percent" => integer(*SCALE_PERCENT.start(), *SCALE_PERCENT.end()),
+        "appearance.motion" => of::<Motion>(),
+        "appearance.time_zone" => of::<TimeZone>(),
+        "appearance.clock" => of::<ClockFormat>(),
+        "behavior.emulator_hub_port" | "behavior.emulator_ui_port" => integer(1, u16::MAX),
+        "interface.switcher_grouping" => of::<SwitcherGrouping>(),
+        // `behavior.find_emulators_at_start`, and the device-local flag no file holds.
+        _ => serde_json::json!({ "type": "boolean" }),
+    }
+}
+
+/// The JSON Schema of the settings file this build writes and reads (LOC-045), generated from
+/// [`TABLE`] and the types of the settings, and kept at [`FILE_SCHEMA_PATH`], where a test holds
+/// it equal to what this function gives.
+///
+/// It states the header, a file without a `manifest` member (until UX-340), and the `settings`
+/// section with every setting a file may hold: device-local settings are never written to a
+/// file. A setting this build does not know may be in the section, and a section this build
+/// does not read may be in the file: a reader skips both and says so (LOC-045, SEC-065).
+#[must_use]
+pub fn file_schema() -> Value {
+    let mut settings = Map::new();
+    for setting in TABLE.iter().filter(|setting| !setting.device_local) {
+        settings.insert(setting.key.to_owned(), value_schema(setting.key));
+    }
+    let mut sections = Map::new();
+    sections.insert(
+        String::from("firecraft"),
+        serde_json::json!({ "const": FILE_KIND }),
+    );
+    sections.insert(
+        String::from("formatVersion"),
+        serde_json::json!({ "const": FORMAT_VERSION }),
+    );
+    sections.insert(
+        String::from("settings"),
+        serde_json::json!({
+            "description": "The settings, each by its stable key. A key this build does not know \
+                            is skipped on import.",
+            "type": "object",
+            "properties": settings,
+            "additionalProperties": true,
+        }),
+    );
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FireCraft settings file, format version 1",
+        "description": "A file of FireCraft's settings (LOC-040, LOC-045). Generated from the \
+                        code; a test fails when this file differs from what the code generates.",
+        "type": "object",
+        "required": HEADER,
+        "properties": sections,
+        "not": { "required": ["manifest"] },
+        "additionalProperties": true,
+    })
 }
 
 /// What a settings file holds, once read.

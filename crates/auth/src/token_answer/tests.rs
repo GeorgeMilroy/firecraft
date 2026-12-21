@@ -293,7 +293,8 @@ fn each_failure_is_one_error_and_only_credential_faults_need_attention() {
     assert_eq!(
         error.to_string(),
         format!(
-            "auth: auth.token.clock_wrong device_time_ms={NOW_MS} server_time_ms={}",
+            "auth: auth.token.clock_wrong device_time_ms={NOW_MS} server_time_ms={} \
+             next=set_clock",
             NOW_MS + 600_000
         )
     );
@@ -351,8 +352,95 @@ fn the_clock_or_key_outcome_carries_the_devices_time() {
     );
     assert_eq!(
         error.to_string(),
-        format!("auth: auth.token.clock_or_key device_time_ms={NOW_MS}")
+        format!(
+            "auth: auth.token.clock_or_key device_time_ms={NOW_MS} next=set_clock_or_replace_key"
+        )
     );
+}
+
+/// CON-015, CON-053: each failure the user can act on names its step as the fact `next`. The
+/// causes an answer cannot tell apart share one step that names both: a deleted key and a
+/// deleted service account give the same `invalid_grant`, whatever their descriptions say, and a
+/// wrong clock without a `Date` cannot be told from a bad key.
+#[test]
+fn each_failure_the_user_can_act_on_names_its_step() {
+    covers!("CON-015", "CON-053");
+    let next = |failure: TokenFailure| {
+        failure
+            .to_error()
+            .fact("next")
+            .and_then(|value| value.as_text())
+    };
+    assert_eq!(
+        next(TokenFailure::ClockWrong {
+            device: now(),
+            server: at(600),
+        }),
+        Some("set_clock")
+    );
+    assert_eq!(
+        next(TokenFailure::ClockOrKey { device: now() }),
+        Some("set_clock_or_replace_key")
+    );
+    assert_eq!(
+        next(TokenFailure::CredentialRefused {
+            error: GrantError::DisabledClient,
+        }),
+        Some("enable_or_replace_key")
+    );
+    // A deleted key (KC-263) and an account that does not exist (KC-265), read from their
+    // recorded answers with a server time that agrees with the device: one outcome, one step.
+    for description in [KEY_TEXT, "Not a valid email or Invalid email or User ID."] {
+        let body = error_body("invalid_grant", description);
+        let failure = grant(&body, Some(NOW_DATE));
+        assert_eq!(
+            failure,
+            TokenFailure::CredentialRefused {
+                error: GrantError::InvalidGrant,
+            },
+            "{description}"
+        );
+        assert_eq!(
+            next(failure),
+            Some("replace_key_or_account"),
+            "{description}"
+        );
+    }
+    for failure in [
+        TokenFailure::Unavailable { status: 503 },
+        TokenFailure::Unexpected { status: 400 },
+    ] {
+        assert_eq!(next(failure), None, "{failure:?}");
+    }
+}
+
+/// ARC-050: the token endpoint's answers by status. A server failure (500 to 599) is a transient
+/// failure of the service, category `Network` as the table has no other category that is retried
+/// for it, with its own code and the status as a fact so that it is never read as the device
+/// being offline; 429 is `Quota`; nothing in this range needs attention.
+#[test]
+fn a_failure_of_googles_service_is_told_by_its_status() {
+    covers!("ARC-051", "CON-053");
+    for status in [429_u16, 500, 501, 502, 503, 504, 599] {
+        let failure =
+            read_token_answer(status, b"<html>busy</html>", Some(NOW_DATE), now()).unwrap_err();
+        assert_eq!(failure, TokenFailure::Unavailable { status }, "{status}");
+        let error = failure.to_error();
+        let (category, code) = if status == 429 {
+            (Category::Quota, "auth.token.rate_limited")
+        } else {
+            (Category::Network, "auth.token.unavailable")
+        };
+        assert_eq!(error.category(), category, "{status}");
+        assert_eq!(error.code().as_str(), code, "{status}");
+        assert_eq!(
+            error.fact("status"),
+            Some(firecraft_model::FactValue::Unsigned(u64::from(status))),
+            "{status}"
+        );
+        assert_eq!(error.fact("next"), None, "{status}");
+        assert!(!failure.needs_attention(), "{status}");
+    }
 }
 
 /// CON-050: a lifetime is never read as more than twelve hours, however large the answer says

@@ -323,7 +323,9 @@ pub struct SearchInputs {
 pub struct NamedFile {
     /// The path, as the variable gives it.
     pub path: String,
-    /// Whether a regular file is at that path, judged by the path alone.
+    /// Whether a regular file is at that path, judged by the path alone; `false` for a path whose
+    /// text may name a place on the network, which is not looked at, so that no host is asked
+    /// (CON-126).
     pub exists: bool,
 }
 

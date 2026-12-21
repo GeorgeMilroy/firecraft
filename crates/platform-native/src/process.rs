@@ -187,9 +187,52 @@ fn environment_sign_in_paths() -> (Option<String>, Option<String>) {
 }
 
 /// Whether a regular file is at `path`: by its metadata only, the file is never opened
-/// (CON-126).
+/// (CON-126). A path that may name a place on the network is not looked at, since asking for it
+/// would contact that host: it is reported as no file ([`may_name_the_network`]).
 fn is_regular_file(path: &str) -> bool {
-    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+    !may_name_the_network(host_system(), path)
+        && std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// Whether `path` may name a place the system reaches over the network on `system`, judged from
+/// its text alone, with no call that resolves it (CON-126: looking for the sign-in files contacts
+/// no host).
+///
+/// On Windows that is every path that begins with two separators, each `\\` or `/`: a UNC path
+/// `\\server\share\…`, and the device and verbatim forms the standard library knows, `\\.\…`
+/// and `\\?\…`, which reach the network redirector as `\\?\UNC\…`, `\\.\UNC\…` or through a
+/// device such as `GLOBALROOT\Device\Mup`. So is the object-manager form `\??\…`. The only
+/// exceptions are the verbatim forms of a drive path, `\\?\C:\…` and `\??\C:\…`, which the
+/// system takes as they are written; a device path on a drive, `\\.\C:\…`, is not one, since the
+/// system resolves its `..` and it can then name `\\.\UNC\…`. Elsewhere it is a path that begins
+/// with `//`, which POSIX leaves to the system.
+///
+/// A drive letter mapped to a network share, and a folder mounted from one, cannot be told from
+/// the text: such a path is looked at, and the system then asks the share. Finding out would take
+/// a call to the system, which this check does not make.
+pub(crate) fn may_name_the_network(system: HostSystem, path: &str) -> bool {
+    match system {
+        HostSystem::Windows => {
+            let separator = |c: char| c == '\\' || c == '/';
+            let mut chars = path.chars();
+            let twice = chars.next().is_some_and(separator) && chars.next().is_some_and(separator);
+            if !twice && !path.starts_with(r"\??\") {
+                return false;
+            }
+            let drive = [r"\\?\", r"\??\"]
+                .iter()
+                .find_map(|prefix| path.strip_prefix(prefix))
+                .is_some_and(|rest| {
+                    let mut chars = rest.chars();
+                    matches!(
+                        (chars.next(), chars.next(), chars.next()),
+                        (Some(letter), Some(':'), Some('\\')) if letter.is_ascii_alphabetic()
+                    )
+                });
+            !drive
+        }
+        HostSystem::MacOs | HostSystem::Linux => path.starts_with("//"),
+    }
 }
 
 fn error(category: Category, code: firecraft_model::ErrorCode) -> Error {

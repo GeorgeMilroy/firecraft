@@ -31,6 +31,7 @@ pub(crate) mod about;
 pub mod action;
 pub(crate) mod add;
 pub mod capability;
+pub(crate) mod clipboard;
 pub(crate) mod connections;
 pub(crate) mod data;
 pub mod diagnostics;
@@ -57,6 +58,7 @@ pub mod view;
 
 pub use about::{Libraries, Library, build_name, trademark_notice};
 pub use add::{client_secret_fields, secret_fields};
+pub use clipboard::ClipboardWriter;
 pub use data::{filter_label, google_permissions_page};
 pub use layout::LayoutClass;
 pub use persist::{Persistence, PersistentStorage};
@@ -231,6 +233,7 @@ impl App {
                 files,
                 opener,
                 persist: persist::Persist::new(storage),
+                clipboard: None,
                 data: data::Data::default(),
                 drafts: Vec::new(),
                 erased: false,
@@ -281,6 +284,15 @@ impl App {
     #[must_use]
     pub fn with_renderer(mut self, renderer: impl Into<String>) -> Self {
         self.screens.renderer = Some(renderer.into());
+        self
+    }
+
+    /// The app with `clipboard` as the browser's clipboard, whose answer says whether emptying
+    /// it was done (SEC-033). The browser host gives it; without it, the toolkit writes the
+    /// clipboard, as on desktop.
+    #[must_use]
+    pub fn with_clipboard(mut self, clipboard: std::sync::Arc<dyn ClipboardWriter>) -> Self {
+        self.screens.clipboard = Some(clipboard);
         self
     }
 

@@ -288,6 +288,35 @@ fn found_emulators_are_listed_on_home_and_add_leads_to_the_method_prefilled() {
     assert!(says(&harness, "Already reached by demo-project."));
 }
 
+/// The emulators method opened from a found emulator on Home skips the method chooser, so its
+/// own step says once what the chooser says of Security Rules (CON-107).
+#[test]
+fn the_emulators_method_from_home_says_that_security_rules_do_not_apply() {
+    covers!(UI: "CON-107");
+    let emulating = Emulating::new();
+    emulating.suite.firestore_runs(FIRESTORE);
+    emulating.suite.hub_lists_firestore();
+    emulating.discover();
+    let mut harness = emulating.mount(WIDE, HEIGHT);
+    press(
+        &emulating,
+        &mut harness,
+        "Add Cloud Firestore at http://127.0.0.1:8080",
+    );
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert_eq!(
+        everything(&harness)
+            .matches(
+                "FireCraft acts with the IAM permissions of the connection's credential in Google \
+                 Cloud, so your Security Rules do not apply to what it reads or writes."
+            )
+            .count(),
+        1,
+        "{}",
+        everything(&harness)
+    );
+}
+
 #[test]
 fn finding_emulators_can_be_stopped_and_says_what_it_found_and_skipped() {
     covers!(UI: "CON-127", "CON-030");

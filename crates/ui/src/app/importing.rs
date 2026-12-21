@@ -2,7 +2,7 @@
 //! LOC-045, SEC-065).
 //!
 //! Each connection of the file is listed with its name, project, sign-in method and environment
-//! tag. The user chooses what happens to each: **Add** or **Skip** for one that is not saved here,
+//! tag, and one that would be added with each emulator address it names (CON-035). The user chooses what happens to each: **Add** or **Skip** for one that is not saved here,
 //! **Skip**, **Replace** or **Add as a copy** for one that is. Nothing is chosen at first, and
 //! the import waits until every listed connection has a choice. A replace lists each difference,
 //! and each change that must be confirmed on its own (other emulator hosts, another environment
@@ -24,6 +24,7 @@ use firecraft_engine::connections::view::{MethodName, Shown, Tag};
 use firecraft_i18n::tr;
 
 use super::data::{DIALOG_DATA, DIALOG_TEXT};
+use super::emulators;
 use crate::components::chip::{Environment, environment_tag};
 use crate::components::choice::{checkbox, radio_group};
 use crate::fonts::{self, Type};
@@ -434,6 +435,19 @@ fn one(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, palette: &
                 .color(DIALOG_DATA.color(palette)),
         );
     }
+    // A connection not saved here would be added with the file's emulator addresses, which then
+    // become emulator hosts the user added (CON-035): each is shown before the choice, with the
+    // warning of one reached without encryption. One this platform cannot use is shown too, with
+    // why it is left out (SEC-065).
+    if connection.saved_name.is_none() {
+        emulators::named(
+            ui,
+            &connection.emulators,
+            connection.unusable.is_none(),
+            DIALOG_TEXT,
+            DIALOG_DATA,
+        );
+    }
     // A connection this platform cannot use offers no choice: the reason stands where the
     // choices would be, and it is left out (LOC-040).
     if let Some(code) = &connection.unusable {
@@ -482,6 +496,7 @@ fn one(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, palette: &
                     name = Shown::of(&copy_name(connection)).shown
                 ),
             );
+            emulators::named(ui, &connection.emulators, true, DIALOG_TEXT, DIALOG_DATA);
             note(ui, needs_words(connection.method));
         }
         Some(Choice::Replace) => replace(ui, connection, picks, palette),

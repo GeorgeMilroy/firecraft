@@ -945,6 +945,28 @@ fn sign_in_again_from_the_account_on_home() {
     assert!(!has(&harness, Role::Dialog, "Add connection"));
 }
 
+/// Google sign-in started from Home skips the method chooser, so its own steps say once that
+/// FireCraft acts with the IAM permissions of the credential and that Security Rules do not
+/// apply (CON-107).
+#[test]
+fn google_sign_in_from_home_says_that_security_rules_do_not_apply() {
+    covers!(UI: "CON-107");
+    let (signing, mut harness) = ended_grant();
+    press(&signing, &mut harness, "Sign in again");
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert_eq!(
+        everything(&harness)
+            .matches(
+                "FireCraft acts with the IAM permissions of the connection's credential in Google \
+                 Cloud, so your Security Rules do not apply to what it reads or writes."
+            )
+            .count(),
+        1,
+        "{}",
+        everything(&harness)
+    );
+}
+
 #[test]
 fn sign_in_again_from_a_connections_overview() {
     covers!(UI: "CON-130", "UX-361");

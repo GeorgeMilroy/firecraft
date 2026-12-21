@@ -32,6 +32,7 @@ use super::file::{self, Mailbox};
 use super::links::address;
 use super::secret::{self, SecretField};
 use super::{DATA, SECONDARY, TEXT, fact, sentence, words};
+use crate::app::clipboard::{Emptying, Words};
 use crate::app::kept::ended;
 use crate::app::screens::Screens;
 use crate::components::chip::{Status, Tone, chip};
@@ -181,14 +182,6 @@ enum Answered {
     Settled { text: String },
 }
 
-/// The offer to clear the clipboard after a pasted client file or secret was used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Clipboard {
-    None,
-    Offered,
-    Cleared,
-}
-
 /// What the flow asks of Add connection at the end of a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Act {
@@ -285,7 +278,7 @@ pub(crate) struct Flow {
     signing: Option<Invocation<SignInOutput>>,
     answering: Option<Invocation<AnswerOutput>>,
     problem: Option<String>,
-    clipboard: Clipboard,
+    clipboard: Emptying,
 }
 
 impl Flow {
@@ -312,7 +305,7 @@ impl Flow {
             signing: None,
             answering: None,
             problem: None,
-            clipboard: Clipboard::None,
+            clipboard: Emptying::None,
         };
         match begin {
             Begin::Method => flow.list_clients(screens),
@@ -529,9 +522,9 @@ impl Flow {
                         _ => false,
                     };
                     self.clipboard = if in_clipboard {
-                        Clipboard::Offered
+                        Emptying::Offered
                     } else {
-                        Clipboard::None
+                        Emptying::None
                     };
                     self.clients.retain(|client| client.id != id);
                     self.clients.push(saved.client);
@@ -559,7 +552,7 @@ impl Flow {
                         self.step = Step::Supply;
                     }
                     screens.accounts.refresh();
-                    self.clipboard = Clipboard::None;
+                    self.clipboard = Emptying::None;
                 }
                 Err(error) => self.problem = Some(client_refusal(&error, &self.clients)),
             }
@@ -831,7 +824,7 @@ impl Flow {
             Step::Supply => self.supply_step(ui, screens),
             Step::Review(_) => self.review_step(ui),
             Step::Services => {
-                self.clipboard_offer(ui);
+                self.clipboard_offer(ui, screens);
                 self.services_step(ui, screens);
             }
             Step::Waiting => waiting(ui, &self.purpose),
@@ -1229,39 +1222,23 @@ impl Flow {
 
     /// The offer to clear the clipboard once a pasted client file or secret was used (CON-129,
     /// SEC-033).
-    fn clipboard_offer(&mut self, ui: &mut Ui) {
-        match self.clipboard {
-            Clipboard::None => {}
-            Clipboard::Offered => {
-                let clear = feedback::banner(
-                    ui,
-                    Status::Warning,
-                    &tr!(
-                        "If you pasted the client file or its secret, it is still in the \
-                         clipboard, and in its history where your system keeps one."
-                    ),
-                    Some(&tr!("Clear the clipboard")),
-                );
-                if clear {
-                    // Copying nothing is the one way the toolkit writes the clipboard.
-                    ui.ctx().copy_text(String::new());
-                    self.clipboard = Clipboard::Cleared;
-                }
-                ui.add_space(space::S);
-            }
-            Clipboard::Cleared => {
-                feedback::banner(
-                    ui,
-                    Status::Info,
-                    &tr!(
-                        "The clipboard was emptied. A clipboard history your system keeps may \
-                         still hold the secret: clear it there."
-                    ),
-                    None,
-                );
-                ui.add_space(space::S);
-            }
-        }
+    fn clipboard_offer(&mut self, ui: &mut Ui, screens: &Screens) {
+        let words = Words {
+            offer: tr!(
+                "If you pasted the client file or its secret, it is still in the clipboard, and \
+                 in its history where your system keeps one."
+            ),
+            emptied: tr!(
+                "The clipboard was emptied. A clipboard history your system keeps may still hold \
+                 the secret: clear it there."
+            ),
+            refused: tr!(
+                "The clipboard could not be emptied: the browser refused, so it may still hold \
+                 the secret. Copy something else over it, and clear the clipboard history if your \
+                 system keeps one."
+            ),
+        };
+        self.clipboard.show(ui, screens, &words);
     }
 
     /// The actions row after **Cancel**: the step's own action.

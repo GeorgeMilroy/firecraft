@@ -14,6 +14,7 @@ mod common;
 
 use std::sync::Arc;
 
+use common::emulators::Emulating;
 use common::home::{ACCOUNT, HomeRig};
 use common::{Rig, Saved, Shell, activate, click, has, settle, shows};
 use egui::Key;
@@ -1742,6 +1743,70 @@ fn on_the_web_a_connection_the_page_cannot_reach_is_shown_as_left_out_with_why()
     );
 }
 
+/// Before **Add**, the import shows each emulator address of a connection it would add, service
+/// by service, as the connection's overview lists them, and warns of one on another computer
+/// reached without encryption, as the emulators method of Add connection does (CON-035, SEC-022,
+/// SEC-065). In the web app the connection the page cannot reach is shown with its address too,
+/// and with why it is left out.
+#[test]
+fn the_import_shows_the_emulator_addresses_of_a_connection_it_would_add() {
+    covers!(UI: "CON-035");
+    let elsewhere = "http://192.168.1.20:8080";
+    let warning = format!(
+        "Not encrypted: requests to {elsewhere} travel over the network in clear. Anyone on that \
+         network can read and change them, the emulators' admin token included. Use this only on \
+         a network you trust, or put the emulators behind a TLS proxy and use https."
+    );
+    for width in [360.0, 1280.0] {
+        let emulating = Emulating::new();
+        let mut harness = emulating.mount(width, 2400.0);
+        open_data(&emulating.rig, &mut harness);
+        import(&emulating.rig, &mut harness, "desktop.json", TWO_EMULATORS);
+        assert!(
+            has(&harness, Role::RadioGroup, "What to do with Elsewhere"),
+            "{width}: {}",
+            everything(&harness)
+        );
+        for address in ["http://127.0.0.1:8080", elsewhere] {
+            assert!(
+                shows(&harness, address),
+                "{width} {address}: {}",
+                everything(&harness)
+            );
+        }
+        assert_eq!(
+            harness.query_all_by_label("Cloud Firestore").count(),
+            2,
+            "{width}: {}",
+            everything(&harness)
+        );
+        assert!(
+            has(&harness, Role::Status, &warning),
+            "{width}: {}",
+            everything(&harness)
+        );
+        // Only the address off loopback is warned of.
+        assert!(!everything(&harness).contains("requests to http://127.0.0.1:8080"));
+
+        let web = Emulating::on(PlatformKind::Web);
+        let mut harness = web.mount(width, 2400.0);
+        open_data(&web.rig, &mut harness);
+        import(&web.rig, &mut harness, "desktop.json", TWO_EMULATORS);
+        assert!(
+            shows(&harness, elsewhere),
+            "{width}: {}",
+            everything(&harness)
+        );
+        assert!(shows(
+            &harness,
+            "This connection uses an emulator on another computer, which a web page cannot reach, \
+             so it is left out. The desktop app can import it."
+        ));
+        // It is left out, so nothing warns of a host the import does not add.
+        assert!(!has(&harness, Role::Status, &warning));
+    }
+}
+
 // ----- snapshots and the accessibility tree ------------------------------------------------
 
 /// A view to snapshot: its name, how to reach it, and the device it is drawn on.
@@ -1872,6 +1937,29 @@ fn the_data_views_in_both_themes_at_the_narrowest_and_a_wide_width() {
                 if let Err(error) = snapshot(&harness, &name) {
                     failures.push(format!("{name}: {error}"));
                 }
+            }
+        }
+    }
+    // The import of two emulator connections, one on another computer, over an engine whose
+    // egress policy takes the hosts the user adds, as the desktop app's does (CON-035).
+    let subject = "data-import-emulator-connections";
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        for width in [360.0, 1280.0] {
+            let emulating = Emulating::new();
+            let mut harness = emulating.mount(width, 900.0);
+            let mut preferences = harness.state().0.preferences();
+            preferences.theme = theme;
+            harness.state_mut().0.set_preferences(preferences);
+            settle(&emulating.rig, &mut harness);
+            open_data(&emulating.rig, &mut harness);
+            import(&emulating.rig, &mut harness, "desktop.json", TWO_EMULATORS);
+            harness.remove_cursor();
+            harness.run_ok();
+            let problems = firecraft_testkit::ui::tree::problems(&harness);
+            assert!(problems.is_empty(), "{subject} {width}: {problems:#?}");
+            let name = snapshot_name(&format!("shell-{subject}"), &Mount::new(width).theme(theme));
+            if let Err(error) = snapshot(&harness, &name) {
+                failures.push(format!("{name}: {error}"));
             }
         }
     }

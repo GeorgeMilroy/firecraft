@@ -6,6 +6,8 @@
 //! On each start it first appends one line to the record beside it: its arguments, its working
 //! directory and the names of its environment's variables, never their values, so that a test
 //! can assert exactly what FireCraft passed and nothing of the machine's environment is written.
+//! When the test gave a salt beside it, the line also holds, for each variable, the SHA-256 digest
+//! of the salt followed by the value, which the test compares with its own (SEC-120).
 //! Then it writes the scenario's standard output and standard error, floods either stream if asked,
 //! sleeps if asked (writing a byte to the record of heartbeats, and one to standard output, every
 //! 50 ms, and ending as soon as standard output is closed), and exits with the scenario's status.
@@ -32,7 +34,7 @@ use std::time::Instant;
 
 use firecraft_testkit::standins::gcloud::{
     GRANDCHILD_ARG, GRANDCHILD_LIFETIME, GRANDCHILD_LOCK, GRANDCHILD_PID, GRANDCHILD_STOP,
-    HEARTBEATS, RECORD, SCENARIO, Scenario, StartRecord, VERSION_SCENARIO,
+    HEARTBEATS, RECORD, SALT, SCENARIO, Scenario, StartRecord, VERSION_SCENARIO, value_digest,
 };
 
 /// How often the grandchild looks for its stop file, and the stand-in for the grandchild's id.
@@ -54,6 +56,12 @@ fn append(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn record(folder: &Path) -> io::Result<()> {
+    let salt = match std::fs::read(folder.join(SALT)) {
+        Ok(salt) => Some(salt),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let environment: Vec<_> = std::env::vars_os().collect();
     let start = StartRecord {
         args: std::env::args_os()
             .skip(1)
@@ -61,9 +69,17 @@ fn record(folder: &Path) -> io::Result<()> {
             .collect(),
         working_directory: std::env::current_dir()?.to_string_lossy().into_owned(),
         // The names only: a value of the environment never reaches the record (SEC-120).
-        variables: std::env::vars_os()
+        variables: environment
+            .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect(),
+        // A salted digest of each value, for the test to compare with its own; never the value.
+        digests: salt.map_or_else(Vec::new, |salt| {
+            environment
+                .iter()
+                .map(|(_, value)| value_digest(&salt, value))
+                .collect()
+        }),
     };
     let mut line = start.to_line();
     line.push('\n');

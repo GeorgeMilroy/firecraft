@@ -469,6 +469,11 @@ All notable changes to FireCraft are recorded here. The format follows
 - Grouped by credential, the switcher tells two keys of one service account apart by the last
   four characters of each key's ID, and one Google account signed in with two OAuth clients by
   the clients' names; a heading that is alone keeps the account alone.
+- Add connection says that FireCraft acts with the IAM permissions of the connection's credential
+  in Google Cloud.
+- In the web app, Settings says, where "Find emulators at start" would be, that the web app looks
+  for emulators only when asked, because a browser may ask for permission before a page reaches
+  this computer.
 
 ### Fixed
 
@@ -502,6 +507,8 @@ All notable changes to FireCraft are recorded here. The format follows
 - In Safari, the web app no longer stays at "Opening" after a page of it was left while it was
   saving: a page that is left ends its unfinished saves, as closing the tab does, and lets the
   store go, and a page shown again with the back button loads again.
+- In the web app, clearing the clipboard says that it was emptied only once the browser did it;
+  when the browser refuses, it says so and asks to copy something else over it.
 
 ### Security
 
@@ -652,3 +659,10 @@ All notable changes to FireCraft are recorded here. The format follows
   `canonical-origin.txt`, and the app opened at another address of the same site goes there and
   keeps nothing where it was. A deployment without that file keeps its data where it is served.
   The page carries the release's version.
+- Importing a settings file shows, for each connection it would add, every emulator address that
+  connection names, service by service, and warns of one on another computer reached without
+  encryption, before **Add** is chosen.
+- Looking for sign-in suggestions does not look up a path on the network: a value of
+  `GOOGLE_APPLICATION_CREDENTIALS`, or a folder of the Application Default Credentials, given as
+  `\\server\share\…` or one of its device or verbatim forms counts as no file, so no server is
+  contacted. A drive letter mapped to a share cannot be told apart and is still looked at.

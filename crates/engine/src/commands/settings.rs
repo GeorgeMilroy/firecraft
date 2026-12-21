@@ -453,6 +453,10 @@ pub struct ConnectionImport {
     /// (CON-035), on desktop `egress.emulator_hosts_fixed` where the policy takes no such host.
     /// Such a connection takes `skip` alone and needs no choice: it is left out (LOC-040).
     pub unusable: Option<String>,
+    /// For an emulator connection, each emulator the file names and where it would be reached,
+    /// so that the preview of a connection to be added shows every host it would add (CON-035,
+    /// SEC-065); empty for any other connection.
+    pub emulators: Vec<emulators::NamedEmulator>,
 }
 
 /// What an import changes, or would change.
@@ -674,6 +678,7 @@ impl Command for Import {
                     differences,
                     drops_credential,
                     unusable: unusable.clone(),
+                    emulators: emulators::named(record),
                 });
             }
             let count = |which: Choice| {

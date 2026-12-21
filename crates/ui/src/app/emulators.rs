@@ -11,7 +11,7 @@
 use egui::{RichText, Ui};
 use firecraft_engine::commands::connections::{DiscoverEmulators, DiscoverOutput, DiscoverParams};
 use firecraft_engine::connections::emulators::{
-    AddressView, EmulatorOutcome, EmulatorReport, EmulatorView, FoundView, Running,
+    AddressView, EmulatorOutcome, EmulatorReport, EmulatorView, FoundView, NamedEmulator, Running,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName, ServiceName};
 use firecraft_engine::{Invocation, Invoker};
@@ -427,21 +427,7 @@ pub(crate) fn overview(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView
             .color(TEXT.color(&palette)),
     );
     ui.add_space(space::XS);
-    let unencrypted: Vec<String> = view
-        .emulators
-        .iter()
-        .filter(|emulator| emulator.address.not_encrypted)
-        .map(|emulator| address_text(&emulator.address))
-        .collect();
-    if !unencrypted.is_empty() {
-        feedback::banner(
-            ui,
-            Status::Warning,
-            &not_encrypted_warning(&unencrypted.join(", ")),
-            None,
-        );
-        ui.add_space(space::S);
-    }
+    warning(ui, view.emulators.iter().map(|emulator| &emulator.address));
     for (index, emulator) in view.emulators.iter().enumerate() {
         ui.push_id(index, |ui| {
             let (status, word) = running_word(emulator.running);
@@ -458,6 +444,47 @@ pub(crate) fn overview(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView
                 say(ui, &sentence, DETAIL.color(&palette));
             }
             ui.add_space(space::S);
+        });
+    }
+}
+
+/// The warning of CON-035 and SEC-022 in a banner, naming those of `addresses` reached without
+/// encryption on another machine; nothing when there is none.
+fn warning<'a>(ui: &mut Ui, addresses: impl Iterator<Item = &'a AddressView>) {
+    let unencrypted: Vec<String> = addresses
+        .filter(|address| address.not_encrypted)
+        .map(address_text)
+        .collect();
+    if !unencrypted.is_empty() {
+        feedback::banner(
+            ui,
+            Status::Warning,
+            &not_encrypted_warning(&unencrypted.join(", ")),
+            None,
+        );
+        ui.add_space(space::S);
+    }
+}
+
+// ----- the emulators of a connection in a settings file ----------------------------------------
+
+/// The emulators a connection of a settings file names, before it is added (CON-035, LOC-045,
+/// SEC-065): each service and its address as the overview lists them, after the warning of an
+/// address reached without encryption on another machine when `warn`. `text` and `detail` are
+/// the inks of the surface.
+pub(crate) fn named(ui: &mut Ui, emulators: &[NamedEmulator], warn: bool, text: Ink, detail: Ink) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    if warn {
+        warning(ui, emulators.iter().map(|emulator| &emulator.address));
+    }
+    for (index, emulator) in emulators.iter().enumerate() {
+        ui.push_id(index, |ui| {
+            ui.label(
+                Type::Body
+                    .wrapped(service_name(emulator.service))
+                    .color(text.color(&palette)),
+            );
+            data(ui, &address_text(&emulator.address), detail.color(&palette));
         });
     }
 }

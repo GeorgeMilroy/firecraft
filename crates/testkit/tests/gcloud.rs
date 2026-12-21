@@ -22,11 +22,11 @@ use firecraft_auth::gcloud::outcome::GcloudFailure;
 use firecraft_auth::gcloud::run::{PrintFailure, confirm, examine, find, print_token};
 use firecraft_auth::gcloud::{PRINT_TOKEN_ARGS, VERSION_ARGS};
 use firecraft_model::UtcTime;
-use firecraft_platform_native::NativeProcess;
 use firecraft_platform_native::process::host_system;
+use firecraft_platform_native::{NativeProcess, OsRandom};
 use firecraft_ports::fakes::FakeClock;
 use firecraft_ports::system::process::{Run, SearchInputs, codes};
-use firecraft_ports::{Process, ProgramLocation};
+use firecraft_ports::{Process, ProgramLocation, Random as _};
 use firecraft_testkit::standins::gcloud::{Scenario, StandinGcloud};
 use firecraft_testkit::{TempDir, covers};
 
@@ -81,6 +81,14 @@ fn my_variables() -> Vec<String> {
         .collect()
 }
 
+/// A salt of 32 bytes from the system's secure generator, new for each test, under which the
+/// stand-in records a digest of each variable's value (SEC-120).
+fn salt() -> Vec<u8> {
+    let mut salt = vec![0; 32];
+    OsRandom.fill(&mut salt).unwrap();
+    salt
+}
+
 /// Whether the stand-in stops writing heartbeats within a few seconds: whether it is gone.
 fn stops(standin: &StandinGcloud) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -125,6 +133,8 @@ async fn a_first_run_finds_the_standin_without_starting_it() {
 async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_only() {
     covers!(C: "CON-021", "SEC-011", "SEC-118", "SEC-120", "SEC-126");
     let installed = install("gcloud-confirm");
+    let salt = salt();
+    installed.standin.salt(&salt).unwrap();
     let process = process(installed.folder.to_str().unwrap(), None);
     let examined = examine(&process, installed.location.clone()).await.unwrap();
     assert!(!examined.group_can_write() || cfg!(unix));
@@ -164,6 +174,10 @@ async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_o
             (0, 0),
             "variables added, missing, by count"
         );
+        // And each with this process's value: the record holds a digest of each value under
+        // this test's salt, never the value, and every one equals the digest of the test's own.
+        let changed = start.values_against(&salt, &std::env::vars_os().collect::<Vec<_>>());
+        assert_eq!(changed.len(), 0, "variables whose value changed, by count");
     }
 }
 

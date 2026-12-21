@@ -781,6 +781,59 @@ fn about_lists_what_this_platform_cannot_do_and_why() {
     assert!(!shows(&harness, "Network requests"), "it works");
 }
 
+/// The web app has no "Find emulators at start": in its place Settings says so and why, in the
+/// words of the other sentences that say a feature is missing here; the command palette still
+/// leaves the setting out, and the desktop app shows the setting itself (CON-117, CON-030).
+#[test]
+fn on_the_web_settings_say_why_emulators_are_not_found_at_start() {
+    covers!(UI: "PRD-003");
+    let why = "Find emulators at start is not available: a browser may ask you for permission \
+               before a web page reaches this computer, so the web app looks for emulators only \
+               when you ask.";
+    let web = || {
+        let mut rig = Rig::new();
+        rig.platform = PlatformKind::Web;
+        rig
+    };
+    let mut harness = settings(&web(), 1280.0);
+    assert!(has(&harness, Role::Status, why));
+    assert!(!shows(&harness, "Find emulators at start"));
+    assert!(!has(
+        &harness,
+        Role::Button,
+        "Reset finding emulators at start"
+    ));
+    // The search finds the sentence where it finds the setting.
+    search(&mut harness, "emulators at start");
+    assert!(has(&harness, Role::Status, why));
+    // The palette lists no such setting.
+    let mut harness = web().mount(1280.0);
+    press_with(&mut harness, Modifiers::COMMAND, Key::K);
+    harness.run_ok();
+    harness.event(egui::Event::Text("emulator".to_owned()));
+    harness.run_ok();
+    let listed: Vec<String> = harness
+        .query_all_by_role(Role::ListBoxOption)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    assert!(
+        listed
+            .iter()
+            .any(|entry| entry == "Emulator Hub port, Setting"),
+        "{listed:?}"
+    );
+    assert!(
+        !listed
+            .iter()
+            .any(|entry| entry.starts_with("Find emulators at start")),
+        "{listed:?}"
+    );
+
+    let desktop = settings(&Rig::new(), 1280.0);
+    assert!(shows(&desktop, "Find emulators at start"));
+    assert!(!has(&desktop, Role::Status, why));
+}
+
 #[test]
 fn every_reason_an_adapter_gives_is_put_into_words() {
     covers!("ARC-022", "PRD-003");

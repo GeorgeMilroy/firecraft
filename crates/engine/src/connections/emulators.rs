@@ -345,6 +345,29 @@ pub struct EmulatorView {
     pub code: Option<&'static str>,
 }
 
+/// One emulator a connection names and where it would be reached, before the connection is
+/// saved: in the import preview, so that the user sees each host an import would add (CON-035,
+/// SEC-065).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NamedEmulator {
+    /// The service.
+    pub service: ServiceName,
+    /// Where it would be reached.
+    pub address: AddressView,
+}
+
+/// The emulators of `record`, each with where it would be reached; none for a connection of
+/// another kind.
+pub(crate) fn named(record: &ConnectionRecord) -> Vec<NamedEmulator> {
+    addresses(record)
+        .iter()
+        .map(|(service, address)| NamedEmulator {
+            service: service_name(*service),
+            address: AddressView::of(address),
+        })
+        .collect()
+}
+
 /// How a found emulator was found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

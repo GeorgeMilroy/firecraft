@@ -22,7 +22,10 @@ use firecraft_testkit::covers;
 use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 
-use super::{Child, Event, NativeProcess, Start, Starter, Stream, host_system, read_stream};
+use super::{
+    Child, Event, NativeProcess, Start, Starter, Stream, host_system, may_name_the_network,
+    read_stream,
+};
 use firecraft_ports::system::process::windows_real_path;
 
 struct Unpark(Thread);
@@ -859,4 +862,50 @@ fn the_sign_in_files_are_looked_at_by_their_paths_only() {
     let given_none = wait(NativeProcess::with_inputs(inputs).sign_in_files()).unwrap();
     assert!(!given_none.application_default_credentials);
     assert!(given_none.credentials_file.is_none());
+}
+
+/// A path to a sign-in file that may name a place on the network is told from its text alone,
+/// on every system, so that the check of CON-126 never asks a host for it: on Windows a UNC path
+/// and the device, verbatim and object-manager forms that can reach the redirector; elsewhere a
+/// path that begins with `//`. A drive path, in its plain or verbatim form, is looked at: a drive
+/// letter mapped to a share cannot be told from its text.
+#[test]
+fn a_sign_in_path_that_may_name_the_network_is_told_from_its_text() {
+    covers!("CON-126");
+    for network in [
+        r"\\server\share\key.json",
+        r"//server/share/key.json",
+        r"\\server/share/key.json",
+        r"/\server\share\key.json",
+        r"\\?\UNC\server\share\key.json",
+        r"\\.\UNC\server\share\key.json",
+        r"\\?\GLOBALROOT\Device\Mup\server\share\key.json",
+        r"\\.\C:\..\UNC\server\share\key.json",
+        r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\key.json",
+        r"\??\UNC\server\share\key.json",
+        r"\\",
+    ] {
+        assert!(
+            may_name_the_network(HostSystem::Windows, network),
+            "{network}"
+        );
+    }
+    for local in [
+        r"C:\Users\someone\AppData\Roaming\gcloud\application_default_credentials.json",
+        r"C:/keys/key.json",
+        r"\\?\C:\keys\key.json",
+        r"\??\D:\keys\key.json",
+        r"\keys\key.json",
+        r"keys\key.json",
+        r"Z:\mapped\key.json",
+        "",
+    ] {
+        assert!(!may_name_the_network(HostSystem::Windows, local), "{local}");
+    }
+    for system in [HostSystem::MacOs, HostSystem::Linux] {
+        assert!(may_name_the_network(system, "//server/share/key.json"));
+        for local in ["/home/someone/key.json", "keys/key.json", r"\\server\share"] {
+            assert!(!may_name_the_network(system, local), "{local}");
+        }
+    }
 }

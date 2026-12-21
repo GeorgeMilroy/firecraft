@@ -48,6 +48,9 @@ pub(crate) struct Screens {
     pub opener: Option<Arc<dyn Opener>>,
     /// The browser's persistent storage (SEC-077).
     pub persist: super::persist::Persist,
+    /// The browser's clipboard, which says whether a write was done (SEC-033); `None` on
+    /// desktop, where the toolkit writes the system clipboard.
+    pub clipboard: Option<std::sync::Arc<dyn super::clipboard::ClipboardWriter>>,
     /// Settings → Data.
     pub data: Data,
     /// What the user typed in a number setting that is not applied yet.

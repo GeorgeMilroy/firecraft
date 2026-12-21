@@ -54,6 +54,7 @@ pub mod basis;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod canonical;
+pub mod clipboard;
 pub mod files;
 pub mod headers;
 pub mod indexeddb;

@@ -20,7 +20,7 @@ use super::action::Action;
 use super::preferences::{MotionChoice, Preferences};
 use super::screens::Screens;
 use super::shell::Via;
-use super::{about, data, stored, view};
+use super::{about, capability, data, stored, view};
 use crate::appearance::{Appearance, Density, ThemeChoice};
 use crate::components::chip::Status;
 use crate::components::choice::{segmented, switch};
@@ -313,6 +313,24 @@ impl Setting {
         !matches!((self, platform), (Self::FindEmulators, PlatformKind::Web))
     }
 
+    /// Why the setting is not on `platform`, in the words of the other sentences that say a
+    /// feature is missing here and why (PRD-003); `None` where it is. Settings shows it in the
+    /// setting's place.
+    fn why_not_here(self, platform: PlatformKind) -> Option<String> {
+        if self.applies(platform) {
+            return None;
+        }
+        // Only finding emulators at start is missing anywhere: on the web, where a browser may
+        // ask the user before a page reaches this computer (CON-030, CON-117).
+        Some(capability::unavailable(
+            &self.label(),
+            &tr!(
+                "a browser may ask you for permission before a web page reaches this computer, \
+                 so the web app looks for emulators only when you ask"
+            ),
+        ))
+    }
+
     fn description(self) -> String {
         match self {
             Self::Theme => tr!("Light, dark, or the same as your system, changing when it does."),
@@ -516,14 +534,10 @@ fn on_off(on: bool) -> String {
     if on { tr!("On") } else { tr!("Off") }
 }
 
-/// What the search shows of a section: all of it, some settings, or nothing.
-fn visible(section: Section, query: &str, platform: PlatformKind) -> Option<Vec<Setting>> {
-    let settings = section
-        .settings()
-        .iter()
-        .copied()
-        .filter(|setting| setting.applies(platform))
-        .collect::<Vec<_>>();
+/// What the search shows of a section: all of it, some settings, or nothing. A setting that is
+/// not on this platform is in it too: its place says why (PRD-003).
+fn visible(section: Section, query: &str) -> Option<Vec<Setting>> {
+    let settings = section.settings().to_vec();
     if query.is_empty()
         || section.title().to_lowercase().contains(query)
         || (!section.summary().is_empty() && section.summary().to_lowercase().contains(query))
@@ -577,7 +591,7 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
     let query = screens.search.trim().to_lowercase();
     let mut shown = 0_usize;
     for section in Section::ALL {
-        let Some(settings) = visible(section, &query, screens.platform) else {
+        let Some(settings) = visible(section, &query) else {
             continue;
         };
         shown = shown.saturating_add(1);
@@ -600,7 +614,11 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
                 } else {
                     for setting in settings {
                         ui.add_space(space::S);
-                        row(ui, screens, setting);
+                        if let Some(why) = setting.why_not_here(screens.platform) {
+                            feedback::banner(ui, Status::Info, &why, None);
+                        } else {
+                            row(ui, screens, setting);
+                        }
                     }
                     ui.add_space(space::M);
                     let action = Action::ResetSettings(Some(section));

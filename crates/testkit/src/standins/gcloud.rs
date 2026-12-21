@@ -265,8 +265,26 @@ pub const VERSION_SCENARIO: &str = "standin-scenario-version.txt";
 /// The record of the program's starts, one line per start, beside it: inside the folder the test
 /// made, never in a folder shared with other tests. It holds the names of the variables the
 /// program was given and never their values, so that nothing of the machine's environment (a
-/// token a continuous integration job holds, for one) is written to disk.
+/// token a continuous integration job holds, for one) is written to disk; with a [`SALT`], also
+/// a salted digest of each value.
 pub const RECORD: &str = "standin-starts.jsonl";
+
+/// The salt the test gave, beside the program, when it gave one: with it the record holds, for
+/// each variable, the SHA-256 digest of the salt followed by the variable's value, so that a test
+/// can compare every value with its own without any value being written (SEC-120). The salt is
+/// random and new for each test, so a digest cannot be looked up in a table made beforehand.
+pub const SALT: &str = "standin-salt.bin";
+
+/// The digest the record holds for a variable's `value` under `salt`: SHA-256 over the salt and
+/// then the value's bytes as the standard library encodes them, in hexadecimal.
+#[must_use]
+pub fn value_digest(salt: &[u8], value: &std::ffi::OsStr) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut context = Sha256::new();
+    context.update(salt);
+    context.update(value.as_encoded_bytes());
+    hex(&context.finalize())
+}
 
 /// Whether the command interpreter of Windows defines the variable `name` for itself when it
 /// starts a batch file: `PROMPT`, when it is not set, and the hidden ones whose names begin with
@@ -416,6 +434,9 @@ pub struct StartRecord {
     pub working_directory: String,
     /// The names of the variables of its environment, without their values.
     pub variables: Vec<String>,
+    /// When the test gave a [`SALT`], the digest of each variable's value under it
+    /// ([`value_digest`]), in the order of `variables`; empty otherwise. Never a value.
+    pub digests: Vec<String>,
 }
 
 impl std::fmt::Debug for StartRecord {
@@ -424,6 +445,7 @@ impl std::fmt::Debug for StartRecord {
         f.debug_struct("StartRecord")
             .field("args", &self.args)
             .field("variables", &self.variables.len())
+            .field("digests", &self.digests.len())
             .finish_non_exhaustive()
     }
 }
@@ -451,6 +473,36 @@ impl StartRecord {
         (added, missing)
     }
 
+    /// The names of `expected`, the test's own variables with their values, that this start
+    /// received with another value, sorted: each value compared by its digest under `salt`, the
+    /// salt the test gave ([`SALT`]), never by the value itself (SEC-120). A name the start did
+    /// not receive is left to [`StartRecord::variables_against`]. A start recorded without
+    /// digests names every variable, since no value can be shown to be unchanged.
+    #[must_use]
+    pub fn values_against(
+        &self,
+        salt: &[u8],
+        expected: &[(std::ffi::OsString, std::ffi::OsString)],
+    ) -> Vec<String> {
+        let mut changed: Vec<String> = expected
+            .iter()
+            .filter_map(|(name, value)| {
+                let name = name.to_string_lossy().into_owned();
+                let place = self
+                    .variables
+                    .iter()
+                    .position(|received| *received == name)?;
+                let same = self
+                    .digests
+                    .get(place)
+                    .is_some_and(|digest| *digest == value_digest(salt, value));
+                (!same).then_some(name)
+            })
+            .collect();
+        changed.sort();
+        changed
+    }
+
     /// The record as one line of JSON.
     #[must_use]
     pub fn to_line(&self) -> String {
@@ -458,6 +510,7 @@ impl StartRecord {
             "args": self.args,
             "working_directory": self.working_directory,
             "variables": self.variables,
+            "digests": self.digests,
         })
         .to_string()
     }
@@ -478,6 +531,7 @@ impl StartRecord {
                 .collect()
         };
         let variables = value.get("variables").and_then(texts).ok_or_else(invalid)?;
+        let digests = value.get("digests").and_then(texts).ok_or_else(invalid)?;
         Ok(Self {
             args: value.get("args").and_then(texts).ok_or_else(invalid)?,
             working_directory: value
@@ -486,6 +540,7 @@ impl StartRecord {
                 .ok_or_else(invalid)?
                 .to_owned(),
             variables,
+            digests,
         })
     }
 }
@@ -551,6 +606,16 @@ impl StandinGcloud {
     /// The file system's error.
     pub fn play_version(&self, scenario: &Scenario) -> io::Result<()> {
         fs::write(self.folder.join(VERSION_SCENARIO), scenario.to_text())
+    }
+
+    /// Gives the program `salt`, from its next start on: the record then holds the digest of each
+    /// variable's value under it ([`SALT`]).
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn salt(&self, salt: &[u8]) -> io::Result<()> {
+        fs::write(self.folder.join(SALT), salt)
     }
 
     /// Every start so far, in order.

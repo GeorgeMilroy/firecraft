@@ -13,6 +13,8 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use common::adding::{
     ACCOUNT, Adding, ENABLE_PAGE, OTHER_ACCOUNT, OTHER_PROJECT, PASTED, PERMISSION, PROJECT, Probe,
     dropped, key_file, key_file_with_number_as_address, key_file_without, oauth_client_file,
@@ -23,11 +25,12 @@ use egui::accesskit::Role;
 use egui::text_edit::TextEditState;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
-use firecraft_ports::PlatformKind;
+use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::FakeFileSource;
+use firecraft_ports::{BoxFuture, PlatformKind};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
-use firecraft_ui::app::{AddStart, secret_fields};
+use firecraft_ui::app::{AddStart, ClipboardWriter, secret_fields};
 use firecraft_ui::appearance::ThemeChoice;
 
 /// Tall enough that the whole dialog is on screen.
@@ -363,6 +366,85 @@ fn a_pasted_key_leaves_nothing_in_the_field_its_undo_history_or_the_tree() {
         vec![String::new()],
         "a copy after the press"
     );
+}
+
+/// A stand-in for the browser's clipboard: it records each write and refuses or does it, as
+/// told. This machine's clipboard is never touched.
+struct StandInClipboard {
+    refuses: bool,
+    written: Mutex<Vec<String>>,
+}
+
+impl ClipboardWriter for StandInClipboard {
+    fn write_text(&self, text: String) -> BoxFuture<'static, Result<(), Error>> {
+        self.written
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(text);
+        let refuses = self.refuses;
+        Box::pin(async move {
+            if refuses {
+                Err(Error::new(
+                    Category::Permission,
+                    error_code!("clipboard.write_refused"),
+                ))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+/// In the web app, emptying the clipboard goes through the browser's clipboard, and what is said
+/// follows its answer: "emptied" only once the write was done; when the browser refuses, that
+/// the clipboard still holds the key and that something else should be copied over it.
+#[test]
+fn on_the_web_the_clipboard_is_said_to_be_emptied_only_when_the_browser_did_it() {
+    covers!(UI: "SEC-033", "CON-010");
+    for refuses in [true, false] {
+        let adding = Adding::on(PlatformKind::Web);
+        let clipboard = Arc::new(StandInClipboard {
+            refuses,
+            written: Mutex::default(),
+        });
+        let port: Arc<dyn ClipboardWriter> = clipboard.clone();
+        let mut harness = adding.mount_with(1280.0, HEIGHT, |app| app.with_clipboard(port));
+        open_add(&mut harness);
+        press(&adding, &mut harness, "Use a service account key");
+        paste(
+            &adding,
+            &mut harness,
+            "Key file text",
+            &key_file(ACCOUNT, 5),
+        );
+        press(&adding, &mut harness, "Use the pasted key");
+        assert!(
+            says(&harness, "The key was accepted."),
+            "{}",
+            everything(&harness)
+        );
+        let copied = press_and_copy(&adding, &mut harness, "Clear the clipboard");
+        // The browser's clipboard is written, not the toolkit's.
+        assert_eq!(copied, Vec::<String>::new());
+        assert_eq!(
+            *clipboard
+                .written
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            vec![String::new()]
+        );
+        let refused = "The clipboard could not be emptied: the browser refused, so it still holds \
+                       the key. Copy something else over it, and clear the clipboard history if \
+                       your system keeps one.";
+        if refuses {
+            assert!(says(&harness, refused), "{}", everything(&harness));
+            assert!(!says(&harness, "The clipboard was emptied."));
+        } else {
+            assert!(says(&harness, "The clipboard was emptied."));
+            assert!(!says(&harness, refused));
+        }
+        assert!(!has(&harness, Role::Button, "Clear the clipboard"));
+    }
 }
 
 #[test]

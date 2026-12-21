@@ -57,6 +57,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::PlatformKind;
 
+use super::clipboard::{Emptying, Words};
 use super::kept::ended;
 use super::screens::Screens;
 use crate::components::chip::{Status, environment_tag};
@@ -238,14 +239,6 @@ enum Outcome {
     Credential(Box<ConnectionView>, bool),
 }
 
-/// The offer to clear the clipboard after a pasted key was accepted (CON-010, SEC-033).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Clipboard {
-    None,
-    Offered,
-    Cleared,
-}
-
 /// The confirmation CON-101 asks for when the principals differ or one is not known.
 struct Confirm {
     /// What `connections.check_credential` read: whose the credential is now, whose the new
@@ -278,7 +271,7 @@ pub(crate) struct Add {
     outcome: Option<Outcome>,
     notices: Vec<Notice>,
     problem: Option<String>,
-    clipboard: Clipboard,
+    clipboard: Emptying,
     confirm: Option<Confirm>,
     /// The new credential being read by `connections.check_credential` before it replaces the
     /// old one, and whether the confirmation is asked whatever the reading says (CON-101).
@@ -321,7 +314,7 @@ impl Add {
             outcome: None,
             notices: Vec::new(),
             problem: None,
-            clipboard: Clipboard::None,
+            clipboard: Emptying::None,
             confirm: None,
             credential_check: None,
             warned: false,
@@ -575,7 +568,7 @@ impl Add {
         }
         self.kept = None;
         self.key_names = None;
-        self.clipboard = Clipboard::None;
+        self.clipboard = Emptying::None;
     }
 
     /// Whether Add connection holds the text of a key or token, beyond its masked fields.
@@ -656,7 +649,7 @@ impl Add {
                     self.stage = Stage::Details;
                     self.problem = None;
                     if self.pasted && self.notices.contains(&Notice::ClearClipboard) {
-                        self.clipboard = Clipboard::Offered;
+                        self.clipboard = Emptying::Offered;
                     }
                 }
                 Err(error) => {
@@ -823,7 +816,7 @@ impl Add {
             return;
         }
         self.problem = None;
-        self.clipboard = Clipboard::None;
+        self.clipboard = Emptying::None;
         match &self.flow {
             Flow::Credential(_) => {
                 self.kept = Some(key);
@@ -1192,7 +1185,7 @@ impl Add {
             None,
         );
         ui.add_space(space::S);
-        self.clipboard_offer(ui);
+        self.clipboard_offer(ui, screens);
         if let Some(names) = &self.key_names {
             fact(ui, &tr!("Project in the key"), &names.project_id.shown);
             fact(ui, &tr!("Service account"), &names.principal.shown);
@@ -1221,7 +1214,7 @@ impl Add {
         if Button::quiet(tr!("Use another key")).show(ui).clicked() {
             self.kept = None;
             self.key_names = None;
-            self.clipboard = Clipboard::None;
+            self.clipboard = Emptying::None;
             self.stage = Stage::Supply;
         }
     }
@@ -1332,42 +1325,26 @@ impl Add {
     }
 
     /// The offer to clear the clipboard once a pasted key was accepted (CON-010, SEC-033).
-    fn clipboard_offer(&mut self, ui: &mut Ui) {
-        match self.clipboard {
-            Clipboard::None => {}
-            Clipboard::Offered => {
-                let clear = feedback::banner(
-                    ui,
-                    Status::Warning,
-                    &words::notice(Notice::ClearClipboard),
-                    Some(&tr!("Clear the clipboard")),
-                );
-                if clear {
-                    // Copying nothing is the one way the toolkit writes the clipboard.
-                    ui.ctx().copy_text(String::new());
-                    self.clipboard = Clipboard::Cleared;
-                }
-                ui.add_space(space::S);
-            }
-            Clipboard::Cleared => {
-                feedback::banner(
-                    ui,
-                    Status::Info,
-                    &tr!(
-                        "The clipboard was emptied. A clipboard history your system keeps may \
-                         still hold the key: clear it there."
-                    ),
-                    None,
-                );
-                ui.add_space(space::S);
-            }
-        }
+    fn clipboard_offer(&mut self, ui: &mut Ui, screens: &Screens) {
+        let words = Words {
+            offer: words::notice(Notice::ClearClipboard),
+            emptied: tr!(
+                "The clipboard was emptied. A clipboard history your system keeps may still hold \
+                 the key: clear it there."
+            ),
+            refused: tr!(
+                "The clipboard could not be emptied: the browser refused, so it still holds the \
+                 key. Copy something else over it, and clear the clipboard history if your system \
+                 keeps one."
+            ),
+        };
+        self.clipboard.show(ui, screens, &words);
     }
 
     fn result(&mut self, ui: &mut Ui, screens: &mut Screens) {
         let palette = *Palette::of(ui.visuals().dark_mode);
         let links = screens.links();
-        self.clipboard_offer(ui);
+        self.clipboard_offer(ui, screens);
         match &self.outcome {
             Some(Outcome::Credential(connection, kept)) => {
                 feedback::banner(

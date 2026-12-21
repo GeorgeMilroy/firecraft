@@ -158,8 +158,8 @@ pub(crate) fn read_only_by_engine() -> String {
 /// That Security Rules do not apply to what FireCraft does (CON-107).
 pub(crate) fn rules_do_not_apply() -> String {
     tr!(
-        "FireCraft acts with the permissions of the connection's credential in Google Cloud, so \
-         your Security Rules do not apply to what it reads or writes."
+        "FireCraft acts with the IAM permissions of the connection's credential in Google Cloud, \
+         so your Security Rules do not apply to what it reads or writes."
     )
 }
 

@@ -28,7 +28,9 @@ use firecraft_engine::{
 };
 use firecraft_model::{Error, UtcTime};
 use firecraft_platform_native::process::host_system;
-use firecraft_platform_native::{DesktopSigner, NativeHttpClient, NativeProcess, TokioSpawner};
+use firecraft_platform_native::{
+    DesktopSigner, NativeHttpClient, NativeProcess, OsRandom, TokioSpawner,
+};
 use firecraft_ports::fakes::{
     FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom, block_on,
 };
@@ -37,7 +39,7 @@ use firecraft_ports::routing::EgressRecord;
 use firecraft_ports::system::process::SearchInputs;
 use firecraft_ports::{
     BoxFuture, CapabilityReport, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore,
-    Logger, PlatformKind,
+    Logger, PlatformKind, Random as _,
 };
 use firecraft_store::{Family, FamilySpec, M1_FAMILIES};
 use firecraft_testkit::standins::apis::GoogleApis;
@@ -204,6 +206,8 @@ struct Installed {
     _directory: TempDir,
     folder: PathBuf,
     standin: StandinGcloud,
+    /// The salt under which the stand-in records a digest of each variable's value (SEC-120).
+    salt: Vec<u8>,
 }
 
 impl Installed {
@@ -212,16 +216,21 @@ impl Installed {
     }
 
     /// Whether every start received exactly the names of this test's own environment, beyond
-    /// what the command interpreter of Windows sets for itself (SEC-120).
+    /// what the command interpreter of Windows sets for itself, each with this test's value,
+    /// compared by its salted digest (SEC-120).
     fn environment_unchanged(&self) -> bool {
-        let mine: Vec<String> = std::env::vars_os()
+        let environment: Vec<_> = std::env::vars_os().collect();
+        let mine: Vec<String> = environment
+            .iter()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
         let starts = self.standin.starts().unwrap();
         !starts.is_empty()
             && starts.iter().all(|start| {
                 let (added, missing) = start.variables_against(&mine);
-                added.is_empty() && missing.is_empty()
+                added.is_empty()
+                    && missing.is_empty()
+                    && start.values_against(&self.salt, &environment).is_empty()
             })
     }
 
@@ -249,10 +258,15 @@ fn install(name: &str) -> Installed {
     std::fs::create_dir_all(&folder).unwrap();
     let standin =
         StandinGcloud::install(&folder, Path::new(env!("CARGO_BIN_EXE_standin-gcloud"))).unwrap();
+    // A salt from the system's secure generator, new for each test.
+    let mut salt = vec![0; 32];
+    OsRandom.fill(&mut salt).unwrap();
+    standin.salt(&salt).unwrap();
     Installed {
         _directory: directory,
         folder,
         standin,
+        salt,
     }
 }
 

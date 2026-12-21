@@ -37,7 +37,7 @@ The first time FireCraft starts, it shows **Welcome to FireCraft**. From there:
 - **Skip** (or Escape) goes to **Projects** on **Home**, which offers the same ways to begin.
 
 Before you connect a real project, read the first section of [Connections](connections.md):
-FireCraft acts with the permissions of your credential, and your Security Rules do not apply to
-it.
+FireCraft acts with the IAM permissions of your credential in Google Cloud, and your Security
+Rules do not apply to it.
 
 Requirements: PRD-003, UX-165.

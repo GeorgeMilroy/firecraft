@@ -13,7 +13,7 @@ use firecraft_platform_web::{
 };
 use firecraft_ports::{Logger, Opener, RingBufferSink, Spawner as _, install_crash_hook, shared};
 use firecraft_ui::app::capability::{Browser as BrowserKind, NotCanonical};
-use firecraft_ui::app::{App, Host, PersistentStorage, System, page as texts};
+use firecraft_ui::app::{App, ClipboardWriter, Host, PersistentStorage, System, page as texts};
 use firecraft_ui::appearance::{Motion, Pointer};
 
 pub fn start() {
@@ -134,6 +134,8 @@ pub fn start() {
                         app = app.with_origin(origin);
                     }
                     app = app.with_browser(browser, secure);
+                    // Emptying the clipboard says whether the browser did it (SEC-033).
+                    app = app.with_clipboard(shared(BrowserClipboard) as Arc<dyn ClipboardWriter>);
                     if let Some(why) = not_canonical {
                         app = app.with_not_canonical(why);
                     }
@@ -156,6 +158,19 @@ pub fn start() {
     }));
     if started.is_err() {
         page::fail(&texts::start_failed());
+    }
+}
+
+/// The browser's clipboard, written through `navigator.clipboard` so that the interface hears
+/// whether the browser wrote it (SEC-033).
+struct BrowserClipboard;
+
+impl ClipboardWriter for BrowserClipboard {
+    fn write_text(
+        &self,
+        text: String,
+    ) -> firecraft_ports::BoxFuture<'static, Result<(), firecraft_model::Error>> {
+        Box::pin(async move { firecraft_platform_web::clipboard::write_text(&text).await })
     }
 }
 

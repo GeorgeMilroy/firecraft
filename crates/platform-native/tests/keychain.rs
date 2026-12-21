@@ -274,6 +274,18 @@ fn program_limit() -> Duration {
     KEYCHAIN_TIME_LIMIT + Duration::from_secs(15)
 }
 
+/// How long the other program's read of an item may take, a limit of this test's own: on macOS
+/// 15 s, since there the system asks for permission and nobody on a runner answers (KC-561), so
+/// that the two directions cost 30 s and not 90 s; elsewhere [`program_limit`]. The vault's own
+/// limit in the program, [`KEYCHAIN_TIME_LIMIT`], is unchanged.
+fn reader_limit() -> Duration {
+    if cfg!(target_os = "macos") {
+        Duration::from_secs(15)
+    } else {
+        program_limit()
+    }
+}
+
 /// The file named `file` in the nearest folder above `below` that holds one.
 fn nearest_above(below: &std::path::Path, file: &str) -> Option<std::path::PathBuf> {
     below
@@ -303,6 +315,11 @@ impl Program {
     /// Runs the hidden command with `words` and returns its exit code, or `None` when it did not
     /// end within [`program_limit`] and was ended; and how long it took.
     fn item(self, words: &[&str]) -> (Option<i32>, Duration) {
+        self.item_within(words, program_limit())
+    }
+
+    /// Runs the hidden command with `words` as [`Program::item`] does, ended past `limit`.
+    fn item_within(self, words: &[&str], limit: Duration) -> (Option<i32>, Duration) {
         let started = Instant::now();
         #[expect(
             clippy::disallowed_methods,
@@ -320,7 +337,7 @@ impl Program {
             if let Some(status) = child.try_wait().unwrap() {
                 return (status.code(), started.elapsed());
             }
-            if started.elapsed() > program_limit() {
+            if started.elapsed() > limit {
                 // The child this test started, by its own handle.
                 let _ = child.kill();
                 let _ = child.wait();
@@ -333,6 +350,11 @@ impl Program {
 
 /// What an exit code of the hidden command means, for the lines and the failure messages.
 fn meaning(code: Option<i32>) -> String {
+    meaning_within(code, program_limit())
+}
+
+/// What an exit code of a call ended past `limit` means.
+fn meaning_within(code: Option<i32>, limit: Duration) -> String {
     let code = code.and_then(|code| u8::try_from(code).ok());
     match code {
         Some(test_item::DONE) => String::from("done"),
@@ -349,7 +371,7 @@ fn meaning(code: Option<i32>) -> String {
         None => format!(
             "the call did not end within {} s and was ended: the system is most likely asking \
              for permission, which nobody answers here",
-            program_limit().as_secs()
+            limit.as_secs()
         ),
     }
 }
@@ -379,8 +401,17 @@ impl Drop for ProgramCleanup {
 /// The desktop app and the CLI use one item (LOC-017, KC-327, KC-093): an item written by one
 /// of the two shipped programs is read by the other, in both directions, each with an item of
 /// its own that its writer deletes at the end whatever happened. A read that does not end within
-/// the limit is ended, and the failure says that the system asked or that the read did not end,
-/// so that a run on macOS settles that part of KC-093 either way.
+/// the limit is ended, and the line says that the system asked or that the read did not end.
+///
+/// What is judged where:
+/// - Everywhere, each program writes its item and reads it back, and a failure of either fails
+///   the test; the writer then deletes its item in a guard, whose line says whether it did.
+/// - On Windows and Linux, the other program's read is judged too: it must read the item.
+/// - On macOS, the other program's read is recorded in the `KC-327 / KC-093` line and not
+///   judged, and the test goes on to the second direction. There the system asks for permission
+///   when a program other than the one that created an item of the file-based keychain reads
+///   it, which LOC-017 allows once, and nobody answers on a runner (KC-561), so the read cannot
+///   end unattended. The wait for it is shortened to 15 s ([`reader_limit`]).
 #[test]
 #[ignore = "touches the operating system's keychain: run by the keychain row of cargo xtask ci"]
 fn the_desktop_app_and_the_cli_use_one_item() {
@@ -412,7 +443,8 @@ fn the_desktop_app_and_the_cli_use_one_item() {
             writer.called,
             meaning(own)
         );
-        let (read, took) = reader.item(&[&suffix, "read", &secret]);
+        let limit = reader_limit();
+        let (read, took) = reader.item_within(&[&suffix, "read", &secret], limit);
         let read_it = read == Some(i32::from(test_item::DONE));
         println!(
             "KC-327 / KC-093 ({}): the {} {} the item the {} wrote ({} ms){}",
@@ -424,16 +456,19 @@ fn the_desktop_app_and_the_cli_use_one_item() {
             if read_it {
                 String::new()
             } else {
-                format!(": {}", meaning(read))
+                format!(": {}", meaning_within(read, limit))
             }
         );
-        assert!(
-            read_it,
-            "the {} could not read the item the {} wrote: {}",
-            reader.called,
-            writer.called,
-            meaning(read)
-        );
+        // On macOS the line above is the record, and the read is not judged (see above).
+        if !cfg!(target_os = "macos") {
+            assert!(
+                read_it,
+                "the {} could not read the item the {} wrote: {}",
+                reader.called,
+                writer.called,
+                meaning_within(read, limit)
+            );
+        }
     }
 }
 

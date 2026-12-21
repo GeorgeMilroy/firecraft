@@ -24,7 +24,7 @@ use firecraft_engine::{
 };
 use firecraft_model::Error;
 use firecraft_ports::capability::reasons;
-use firecraft_ports::fakes::{FakeClock, FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
+use firecraft_ports::fakes::{FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
 use firecraft_ports::{
     BodyStream, BoxFuture, CapabilityReport, EgressPolicy, FilePicker, HttpClient, HttpRequest,
     HttpResponse, Logger, Opener, PlatformKind, PortKind, Support,
@@ -453,6 +453,7 @@ impl Adding {
             files: Some(Arc::new(self.picker.clone()) as Arc<dyn FilePicker>),
             opener: Some(Arc::new(self.opener.clone()) as Arc<dyn Opener>),
             storage: None,
+            clock: Arc::new(self.rig.clock.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);
@@ -489,7 +490,7 @@ pub fn finished<T>(invocation: &mut Invocation<T>) -> Option<Result<T, Error>> {
 }
 
 fn engine(rig: &Rig, saved: &Saved, google: &Google) -> Engine {
-    let clock = FakeClock::default();
+    let clock = rig.clock.clone();
     let registry = commands::registry(About {
         build: BuildInfo {
             version: VERSION,

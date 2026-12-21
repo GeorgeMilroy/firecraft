@@ -117,5 +117,10 @@ pub(crate) fn swatch(ui: &mut Ui, colour: u8) {
     let size = tokens::icon::S;
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     paint(ui, rect, colour);
-    a11y::node(&response, egui::accesskit::Node::set_hidden);
+    // Hidden from a screen reader, which reads the option's name; its place is kept, so that
+    // where it is drawn can be checked.
+    a11y::node(&response, |node| {
+        node.set_hidden();
+        node.set_bounds(a11y::bounds(rect));
+    });
 }

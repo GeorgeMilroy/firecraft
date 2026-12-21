@@ -11,7 +11,7 @@ use firecraft_engine::connections::emulators::EmulatorReach;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{About, BuildInfo, Caller, Engine, NetworkPorts, Notify, Ports, commands};
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::fakes::{FakeClock, FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
+use firecraft_ports::fakes::{FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
 use firecraft_ports::{
     BodyStream, BoxFuture, ConditionalHosts, EgressPolicy, FilePicker, HttpClient, HttpRequest,
     HttpResponse, Logger, Opener, PlatformKind,
@@ -222,6 +222,7 @@ impl Emulating {
             files: Some(Arc::new(self.picker.clone()) as Arc<dyn FilePicker>),
             opener: Some(Arc::new(FakeOpener::new()) as Arc<dyn Opener>),
             storage: None,
+            clock: Arc::new(self.rig.clock.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);
@@ -257,7 +258,7 @@ impl Emulating {
 }
 
 fn engine(rig: &Rig, saved: &Saved, suite: &Suite, policy: EgressPolicy) -> Engine {
-    let clock = FakeClock::default();
+    let clock = rig.clock.clone();
     let registry = commands::registry(About {
         build: BuildInfo {
             version: VERSION,

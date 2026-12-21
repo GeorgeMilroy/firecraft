@@ -173,6 +173,8 @@ pub struct Rig {
     /// Whether the app shows first run when its store calls for it (UX-165). Off unless a test
     /// asks for it: the tests of other screens begin where first run was left.
     pub first_run: bool,
+    /// The clock of the engine and of the host: at the epoch unless a test moves it.
+    pub clock: FakeClock,
     context: Arc<OnceLock<egui::Context>>,
 }
 
@@ -195,6 +197,7 @@ impl Rig {
             saved: None,
             files: None,
             first_run: false,
+            clock: FakeClock::default(),
             context: Arc::new(OnceLock::new()),
         }
     }
@@ -219,7 +222,7 @@ impl Rig {
 
     /// The app as [`Rig::app`] builds it, over an engine whose tasks `spawner` runs.
     pub fn app_over(&self, spawner: Arc<dyn Spawner>) -> App {
-        let clock = FakeClock::default();
+        let clock = self.clock.clone();
         let registry = if self.with_commands {
             commands::registry(About {
                 build: BuildInfo {
@@ -258,6 +261,7 @@ impl Rig {
             files,
             opener: None,
             storage: self.storage.clone(),
+            clock: Arc::new(self.clock.clone()),
         });
         if self.saved.is_none() {
             app.set_preferences(self.preferences);

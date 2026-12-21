@@ -10,8 +10,10 @@
 //! environment tag: the engine imports it, refuses it with its one reason or answers that
 //! nothing was sent and nothing was saved because no tag was chosen (`not_saved:
 //! environment_needed`).
-//! The engine gives back neither the project nor the service account the key names without
-//! saving the connection, so those are shown once the test has run and the connection is saved.
+//! That check answers, cleaned, the project and the service account the key names
+//! (`AddOutput.key`), which are shown before a tag is chosen. A key that would replace a
+//! connection's credential is checked the same way when the engine asks for a confirmation, so
+//! that the dialog names the new service account beside the old one (CON-101).
 //!
 //! The secrets the interface holds: the masked fields' text, and once a key or token was taken
 //! from them or read from a file, one buffer that erases itself ([`SecretBytes`]), kept until
@@ -24,7 +26,7 @@ mod file;
 mod gcloud;
 mod google;
 mod links;
-mod methods;
+pub(crate) mod methods;
 mod report;
 mod secret;
 mod words;
@@ -32,11 +34,13 @@ mod words;
 pub(crate) use emulator::{Prefill, store_blocked};
 pub use google::client_secret_fields;
 pub(crate) use google::{Begin, CLIENT_FILES};
-pub(crate) use links::{Links, address};
+pub(crate) use links::{Links, SERVICE_ACCOUNTS_PAGE, address};
+pub(crate) use words::failure as failure_words;
 
 use std::cell::RefCell;
 
 use egui::{Id, RichText, Ui};
+use firecraft_engine::commands::connections::add::KeyNames;
 use firecraft_engine::commands::connections::{
     AddAccessToken, AddAccessTokenParams, AddOutput, AddProject, AddProjectParams,
     AddServiceAccount, AddServiceAccountParams, NotSaved, Notice, SetCredential,
@@ -78,10 +82,10 @@ const FIELD_LABEL: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 /// A field's hint.
 const FIELD_HINT: Ink = Ink::text(Token::TextMuted, &[Token::Raised]);
 
-/// The most a key file may hold, 64 KiB (SEC-061): the limit the engine's key reader holds, which
-/// the engine does not export, written here as the 65,536 byte values of a `u16`. A file is read
-/// up to one byte more, so that the engine refuses a larger one by its size.
-pub(crate) const KEY_FILE_LIMIT: usize = (u16::MAX as usize).saturating_add(1);
+/// The most a key file may hold (SEC-061, CON-010): the engine's own limit, so that the two never
+/// differ. A file is read up to one byte more, so that the engine refuses a larger one by its
+/// size.
+pub(crate) const KEY_FILE_LIMIT: usize = firecraft_engine::MAX_KEY_FILE_BYTES;
 
 /// The label of the picker's filter, which the host translates ([`super::filter_label`]).
 pub(crate) const KEY_FILES: firecraft_i18n::Key = firecraft_i18n::key!("Service account key files");
@@ -118,6 +122,11 @@ pub(crate) enum Start {
     /// The emulators method: prefilled with emulators discovery found (CON-030), or as the
     /// method chooser opens it.
     Emulator(Option<Prefill>),
+    /// A sign-in found on this device, chosen at first run (CON-126): its method.
+    Suggested(super::suggest::Chosen),
+    /// The location of this Google Cloud CLI connection is confirmed again, after the program
+    /// there changed (SEC-126).
+    GcloudAgain(String),
 }
 
 /// How a frame of Add connection ended.
@@ -237,6 +246,10 @@ struct Confirm {
     /// The engine's fact `principals`: which case it is.
     principals: String,
     overlay: Overlay,
+    /// The new key read without saving, for the service account it names (`AddOutput.key`).
+    naming: Option<Invocation<AddOutput>>,
+    /// The project and service account the new key names, once read.
+    new_key: Option<KeyNames>,
 }
 
 /// Add connection, from its first frame to its last.
@@ -252,9 +265,13 @@ pub(crate) struct Add {
     kept: Option<SecretBytes>,
     /// Whether the kept key was pasted rather than read from a file.
     pasted: bool,
+    /// The name of the file the kept key was read from, for the result's sentence (SEC-006).
+    file_name: Option<String>,
     form: Form,
     reading: Option<file::Mailbox<Result<Option<file::Read>, Error>>>,
     checking: Option<Invocation<AddOutput>>,
+    /// The project and service account the checked key names, cleaned (`AddOutput.key`).
+    key_names: Option<KeyNames>,
     pending: Option<Pending>,
     outcome: Option<Outcome>,
     notices: Vec<Notice>,
@@ -263,8 +280,16 @@ pub(crate) struct Add {
     confirm: Option<Confirm>,
     /// The warning about long-lived keys was shown before the key was given (SEC-013).
     warned: bool,
+    /// The key file a suggestion named (CON-126): shown with its path, and read only when the
+    /// user asks.
+    suggested_key: Option<String>,
     /// **Done** takes the focus at the next frame: the connection was just saved.
     focus_done: bool,
+    /// **Done** stood alone in the last frame, so the focus was given to it already.
+    done_shown: bool,
+    /// Whether the location step of the Google Cloud CLI was shown last frame: when it appears,
+    /// **Cancel** takes the focus, not **Run this program** (SEC-126).
+    location_shown: bool,
 }
 
 impl Add {
@@ -279,9 +304,11 @@ impl Add {
             token: SecretField::new(token_field_id()),
             kept: None,
             pasted: false,
+            file_name: None,
             form: Form::default(),
             reading: None,
             checking: None,
+            key_names: None,
             pending: None,
             outcome: None,
             notices: Vec::new(),
@@ -289,7 +316,10 @@ impl Add {
             clipboard: Clipboard::None,
             confirm: None,
             warned: false,
+            suggested_key: None,
             focus_done: false,
+            done_shown: false,
+            location_shown: false,
         }
     }
 
@@ -391,14 +421,26 @@ impl Add {
         self.kept = None;
         if let Some(confirm) = &mut self.confirm {
             confirm.overlay.close(ctx);
+            if let Some(naming) = confirm.naming.take() {
+                naming.cancel();
+            }
         }
         self.confirm = None;
         self.overlay.close(ctx);
     }
 
-    fn begin(&mut self, start: Start, ctx: &egui::Context, screens: &Screens) {
+    fn begin(&mut self, start: Start, ctx: &egui::Context, screens: &mut Screens) {
         match start {
-            Start::Methods => self.flow = Flow::Choose,
+            Start::Methods => {
+                self.flow = Flow::Choose;
+                // What the device holds is looked for each time the chooser opens (CON-126).
+                let offered = super::suggest::offered(screens);
+                screens.suggestions.look(&screens.engine, offered);
+            }
+            Start::Suggested(chosen) => self.choose_suggestion(chosen),
+            Start::GcloudAgain(connection) => {
+                self.flow = Flow::Gcloud(Box::new(gcloud::Flow::again(connection)));
+            }
             Start::Dropped(file) => {
                 self.flow = Flow::Key;
                 self.stage = Stage::Supply;
@@ -418,6 +460,43 @@ impl Add {
             Start::Emulator(prefill) => {
                 self.flow = Flow::Emulator(Box::new(emulator::Flow::new(prefill)));
             }
+        }
+    }
+
+    /// Leads to the method of a suggestion (CON-126): nothing is run or read yet.
+    fn choose_suggestion(&mut self, chosen: super::suggest::Chosen) {
+        self.problem = None;
+        match chosen {
+            super::suggest::Chosen::Gcloud => {
+                self.flow = Flow::Gcloud(Box::new(gcloud::Flow::new()));
+            }
+            super::suggest::Chosen::KeyFile(path) => {
+                self.flow = Flow::Key;
+                self.stage = Stage::Supply;
+                self.suggested_key = Some(path);
+            }
+        }
+    }
+
+    /// Reads the key file a suggestion named, now that the user asked for it (CON-126): through
+    /// the platform's file port, under the same limits as a chosen file (CON-010).
+    fn read_suggested(&mut self, path: String, ctx: &egui::Context, screens: &Screens) {
+        if !ready(screens) {
+            return;
+        }
+        self.problem = None;
+        let picker = screens.files.clone();
+        let mailbox = file::Mailbox::new();
+        let answer = mailbox.clone();
+        let ctx = ctx.clone();
+        let task = Box::pin(async move {
+            let read = file::at_path(picker, path).await.map(Some);
+            answer.put(read);
+            ctx.request_repaint();
+        });
+        match screens.spawner.spawn(task) {
+            Ok(()) => self.reading = Some(mailbox),
+            Err(error) => self.problem = Some(not_read(&error)),
         }
     }
 
@@ -541,6 +620,7 @@ impl Add {
             match result {
                 Ok(output) => {
                     self.notices = output.notices;
+                    self.key_names = output.key;
                     self.stage = Stage::Details;
                     self.problem = None;
                     if self.pasted && self.notices.contains(&Notice::ClearClipboard) {
@@ -549,14 +629,24 @@ impl Add {
                 }
                 Err(error) => {
                     self.kept = None;
+                    self.key_names = None;
                     self.problem = Some(words::key_refusal(&error, &self.source()));
                 }
             }
         }
-        self.follow_pending();
+        if let Some(confirm) = &mut self.confirm
+            && let Some(naming) = &mut confirm.naming
+            && let Some(result) = ended(naming)
+        {
+            confirm.naming = None;
+            // A key the engine cannot read leaves the dialog as it is: the principal stays
+            // "not known", which the engine's own case already says.
+            confirm.new_key = result.ok().and_then(|output| output.key);
+        }
+        self.follow_pending(screens);
     }
 
-    fn follow_pending(&mut self) {
+    fn follow_pending(&mut self, screens: &Screens) {
         let Some(pending) = &mut self.pending else {
             return;
         };
@@ -609,9 +699,30 @@ impl Add {
                             .to_owned();
                         let mut overlay = Overlay::default();
                         overlay.open_for(None);
+                        // The new key is read once more, without a tag, so that the dialog
+                        // names its service account: nothing is saved or sent (CON-101).
+                        let naming = match (&self.flow, &self.kept) {
+                            (Flow::Credential(connection), Some(key))
+                                if connection.method != MethodName::PastedToken =>
+                            {
+                                Some(screens.engine.call::<AddServiceAccount>(
+                                    AddServiceAccountParams {
+                                        key: secret::parameter(key),
+                                        project_id: None,
+                                        name: None,
+                                        environment: None,
+                                        read_only: false,
+                                        pasted: false,
+                                    },
+                                ))
+                            }
+                            _ => None,
+                        };
                         self.confirm = Some(Confirm {
                             principals,
                             overlay,
+                            naming,
+                            new_key: None,
                         });
                         self.stage = Stage::Supply;
                     }
@@ -677,6 +788,7 @@ impl Add {
             return;
         }
         self.pasted = false;
+        self.file_name = Some(read.name);
         self.supply_key(read.bytes, screens);
     }
 
@@ -849,7 +961,14 @@ impl Add {
     fn methods(&mut self, ui: &mut Ui, screens: &mut Screens) {
         let palette = *Palette::of(ui.visuals().dark_mode);
         let store = words::store_reason(screens.store.state(), screens.platform);
+        // Where the credential is chosen: what it is allowed decides what FireCraft can do
+        // (CON-107), and the Firebase CLI's sign-in is not among the ways (CON-124).
         sentence(ui, &words::rules_do_not_apply());
+        sentence(ui, &words::firebase_cli_not_used());
+        if let Some(chosen) = super::suggest::show(ui, &screens.suggestions, store.as_ref()) {
+            self.choose_suggestion(chosen);
+            return;
+        }
         for method in Method::ALL {
             let availability =
                 methods::availability(method, screens.platform, &screens.capabilities);
@@ -888,6 +1007,7 @@ impl Add {
                     Method::ServiceAccountKey => {
                         self.flow = Flow::Key;
                         self.stage = Stage::Supply;
+                        self.suggested_key = None;
                     }
                     Method::PastedToken => {
                         self.flow = Flow::Token;
@@ -924,7 +1044,47 @@ impl Add {
         );
         address(ui, &screens.links(), links::SERVICE_ACCOUNTS_PAGE, DATA);
         ui.add_space(space::S);
+        if let Some(path) = self.suggested_key.clone() {
+            self.suggested_input(ui, screens, path);
+            ui.add_space(space::S);
+        }
         self.key_input(ui, screens);
+    }
+
+    /// The key file a suggestion named, with its path, read only on **Read this key file**
+    /// (CON-126).
+    fn suggested_input(&mut self, ui: &mut Ui, screens: &mut Screens, path: String) {
+        let palette = *Palette::of(ui.visuals().dark_mode);
+        sentence(
+            ui,
+            &tr!(
+                "The key file that GOOGLE_APPLICATION_CREDENTIALS names. It has not been read: \
+                 FireCraft reads it when you choose Read this key file."
+            ),
+        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(path.as_str())
+                    .text_style(Type::Mono.style())
+                    .color(DATA.color(&palette)),
+            )
+            .selectable(true),
+        );
+        ui.add_space(space::XS);
+        let store = words::store_reason(screens.store.state(), screens.platform);
+        let wait = self.busy().then(|| tr!("Wait for the key being read."));
+        let picker = screens
+            .files
+            .is_none()
+            .then(|| tr!("This platform cannot open a file."));
+        if Button::new(tr!("Read this key file"))
+            .icon(Icon::File)
+            .disabled_if(store.or(picker).or(wait))
+            .show(ui)
+            .clicked()
+        {
+            self.read_suggested(path, ui.ctx(), screens);
+        }
     }
 
     /// A key by file, drop or paste.
@@ -966,6 +1126,7 @@ impl Add {
             let ctx = ui.ctx().clone();
             let key = self.key.take(&ctx);
             self.pasted = true;
+            self.file_name = None;
             self.supply_key(key, screens);
         }
     }
@@ -980,13 +1141,11 @@ impl Add {
         );
         ui.add_space(space::S);
         self.clipboard_offer(ui);
-        sentence(
-            ui,
-            &tr!(
-                "The project and the service account that the key names are shown once the \
-                 connection is tested."
-            ),
-        );
+        if let Some(names) = &self.key_names {
+            fact(ui, &tr!("Project in the key"), &names.project_id.shown);
+            fact(ui, &tr!("Service account"), &names.principal.shown);
+            ui.add_space(space::S);
+        }
         let _ = TextField::new(tr!("Project ID"), &mut self.form.project)
             .hint(tr!(
                 "Leave empty to use the project named in the key, or type another project the \
@@ -1009,6 +1168,7 @@ impl Add {
         }
         if Button::quiet(tr!("Use another key")).show(ui).clicked() {
             self.kept = None;
+            self.key_names = None;
             self.clipboard = Clipboard::None;
             self.stage = Stage::Supply;
         }
@@ -1176,6 +1336,7 @@ impl Add {
                     );
                 }
                 fact(ui, &tr!("Principal"), &words::principal(connection));
+                self.file_not_needed(ui);
             }
             Some(Outcome::Added(output)) => {
                 let output = output.clone();
@@ -1202,6 +1363,9 @@ impl Add {
                 } else if output.not_saved == Some(NotSaved::ProjectUnknown) {
                     self.project_unknown(ui, screens);
                 }
+                if output.connection.is_some() && matches!(self.flow, Flow::Key) {
+                    self.file_not_needed(ui);
+                }
                 for notice in &self.notices {
                     // The warning about keys was given before the key was; it is not repeated.
                     let warned = *notice == Notice::KeyIsLongLived && self.warned;
@@ -1222,6 +1386,30 @@ impl Add {
             }
             None => {}
         }
+    }
+
+    /// SEC-006: once a key read from a file is in use, the file is no longer needed, and
+    /// FireCraft keeps no reference to it. Nothing is said of a pasted key, which has no file.
+    fn file_not_needed(&self, ui: &mut Ui) {
+        let Some(name) = self.file_name.as_deref().filter(|_| !self.pasted) else {
+            return;
+        };
+        let text = if name.is_empty() {
+            tr!(
+                "FireCraft no longer needs the key file: it holds the key itself, keeps no \
+                 reference to the file and never reads it again. The file was not changed or \
+                 deleted; delete it, or keep it where only you can read it."
+            )
+        } else {
+            tr!(
+                "FireCraft no longer needs the file {name}: it holds the key itself, keeps no \
+                 reference to the file and never reads it again. The file was not changed or \
+                 deleted; delete it, or keep it where only you can read it.",
+                name = name
+            )
+        };
+        feedback::banner(ui, Status::Info, &text, None);
+        ui.add_space(space::S);
     }
 
     /// CON-102: Google does not know the project for this credential; nothing was saved.
@@ -1255,25 +1443,35 @@ impl Add {
 
     /// The actions row: **Cancel** always, and the step's own action.
     fn actions(&mut self, ui: &mut Ui, first: bool, screens: &mut Screens) -> Act {
-        // Once saved there is nothing to cancel: **Done** alone, with the focus.
-        if !matches!(self.flow, Flow::Google(_))
-            && matches!(self.stage, Stage::Result)
-            && self.saved().is_some()
+        // Once saved there is nothing to cancel: **Done** alone, with the focus. A Google
+        // sign-in saves no connection; it ends when its account was kept, declined or renewed.
+        let google_done = matches!(&self.flow, Flow::Google(flow) if flow.finished());
+        let method_done =
+            matches!(self.flow, Flow::Gcloud(_) | Flow::Emulator(_)) && self.saved().is_some();
+        if google_done
+            || method_done
+            || (!matches!(self.flow, Flow::Google(_))
+                && matches!(self.stage, Stage::Result)
+                && self.saved().is_some())
         {
             let done = Button::primary(tr!("Done")).show(ui);
-            if first || core::mem::take(&mut self.focus_done) {
+            if first || core::mem::take(&mut self.focus_done) || !self.done_shown {
                 done.request_focus();
             }
-            return if done.clicked() {
-                Act::Done
-            } else {
-                Act::Nothing
+            self.done_shown = true;
+            return match (done.clicked(), google_done) {
+                (true, true) => Act::Close,
+                (true, false) => Act::Done,
+                (false, _) => Act::Nothing,
             };
         }
+        self.done_shown = false;
         let cancel = Button::new(tr!("Cancel")).show(ui);
-        if first {
+        let at_location = matches!(&self.flow, Flow::Gcloud(flow) if flow.at_location());
+        if first || (at_location && !self.location_shown) {
             cancel.request_focus();
         }
+        self.location_shown = at_location;
         if cancel.clicked() {
             return Act::Cancel;
         }
@@ -1376,6 +1574,8 @@ impl Add {
         let name = connection.name.clone();
         let old = words::principal(connection);
         let principals = confirm.principals.clone();
+        let new_key = confirm.new_key.clone();
+        let reading = confirm.naming.is_some();
         let answer = overlay::decision(
             ctx,
             Id::unique(ident!("add-connection-confirm")),
@@ -1411,6 +1611,14 @@ impl Add {
                     )
                 };
                 sentence(ui, &text);
+                // Both service accounts side by side, as CON-101 asks: the new one as the
+                // engine read it from the key, cleaned.
+                fact(ui, &tr!("Now"), &old);
+                if let Some(names) = &new_key {
+                    fact(ui, &tr!("New key"), &names.principal.shown);
+                } else if reading {
+                    let _ = feedback::spinner(ui, &tr!("Reading the new key"));
+                }
             },
             |ui, first| {
                 let cancel = Button::new(tr!("Cancel")).show(ui);
@@ -1425,11 +1633,17 @@ impl Add {
         let (replace, cancelled) = answer.unwrap_or((false, false));
         if replace {
             confirm.overlay.close(ctx);
+            if let Some(naming) = confirm.naming.take() {
+                naming.cancel();
+            }
             self.confirm = None;
             // The engine asked for the connection's name as the confirmation.
             self.send_credential(screens, Some(name));
         } else if cancelled || closed {
             confirm.overlay.close(ctx);
+            if let Some(naming) = confirm.naming.take() {
+                naming.cancel();
+            }
             self.confirm = None;
             self.kept = None;
             self.problem = Some(tr!("The credential was not replaced."));

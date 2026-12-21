@@ -1039,3 +1039,125 @@ fn each_step_in_both_themes_at_the_narrowest_and_a_wide_width() {
         failures.join("\n")
     );
 }
+
+// ----- the connection screens, completed --------------------------------------------------------
+
+#[test]
+fn the_chooser_says_that_rules_do_not_apply_and_that_the_firebase_cli_sign_in_is_not_used() {
+    covers!(UI: "CON-107", "CON-124");
+    let adding = Adding::new();
+    let harness = opened(&adding, 1280.0);
+    assert!(says(
+        &harness,
+        "your Security Rules do not apply to what it reads or writes"
+    ));
+    assert!(says(
+        &harness,
+        "FireCraft does not use the Firebase CLI's sign-in, because that CLI gives no short-lived \
+         token: use the Google Cloud CLI sign-in or a service account key instead."
+    ));
+}
+
+#[test]
+fn a_key_read_names_its_project_and_service_account_before_the_tag_is_chosen() {
+    covers!(UI: "CON-010");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    let shown = everything(&harness);
+    assert!(shown.contains("Project in the key"), "{shown}");
+    assert!(shown.contains(PROJECT), "{shown}");
+    assert!(shown.contains("Service account"), "{shown}");
+    assert!(shown.contains(ACCOUNT), "{shown}");
+    assert!(adding.connections().is_empty(), "nothing saved yet");
+}
+
+#[test]
+fn replacing_with_a_key_of_another_service_account_names_both_accounts() {
+    covers!(UI: "CON-101");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "other.json",
+        key_file(OTHER_ACCOUNT, 7).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(has(
+        &harness,
+        Role::Dialog,
+        "Replace the credential of demo-project?"
+    ));
+    let shown = everything(&harness);
+    assert!(shown.contains("New key"), "{shown}");
+    assert!(shown.contains(ACCOUNT), "{shown}");
+    assert!(
+        shown.contains(OTHER_ACCOUNT),
+        "the new key's account: {shown}"
+    );
+    assert_eq!(
+        adding.connections()[0].principal.as_ref().unwrap().shown,
+        ACCOUNT,
+        "nothing replaced before the confirmation"
+    );
+}
+
+#[test]
+fn once_a_key_is_kept_the_file_is_said_to_be_no_longer_needed() {
+    covers!(UI: "SEC-006");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    assert!(!says(&harness, "FireCraft no longer needs the file"));
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("FireCraft no longer needs the file key.json"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("The file was not changed or deleted"),
+        "{shown}"
+    );
+
+    // A pasted token came from no file: nothing is said of one.
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    open_add(&mut harness);
+    press(&adding, &mut harness, "Use a pasted access token");
+    paste(&adding, &mut harness, "Access token", PASTED);
+    type_into(&mut harness, "Project ID", PROJECT);
+    choose_tag(&mut harness, "Staging");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved"));
+    assert!(!says(&harness, "no longer needs the file"));
+}
+
+#[test]
+fn the_overview_of_a_key_says_how_to_revoke_it_and_opens_nothing_by_itself() {
+    covers!(UI: "SEC-009");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let _ = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("Service account key, kept by FireCraft"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("To revoke the key, delete it from its service account"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("console.cloud.google.com/iam-admin/serviceaccounts"),
+        "{shown}"
+    );
+    assert!(shown.contains("Last used"), "{shown}");
+    assert!(adding.opener.opened().is_empty(), "a page opened by itself");
+}

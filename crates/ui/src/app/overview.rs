@@ -11,6 +11,10 @@
 use egui::{RichText, Ui};
 use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{Test, TestOutput, TestParams};
+use firecraft_engine::commands::gcloud::{
+    ConfirmPrincipal, ConfirmPrincipalOutput, ConfirmPrincipalParams,
+};
+use firecraft_engine::commands::projects::{List, ListOutput, ListParams};
 use firecraft_engine::connections::google::ServiceName as GrantedService;
 use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, CredentialNeed, LastTest, MethodName, Outcome, RemedyReport,
@@ -29,6 +33,7 @@ use crate::components::Button;
 use crate::components::chip::{Status, Tone, chip, environment_tag};
 use crate::components::feedback::{self, ErrorReport};
 use crate::components::layout::{Face, key_value_rows};
+use crate::dates;
 use crate::fonts::{self, Type};
 use crate::icons::Icon;
 use crate::tokens::color::{Palette, Token};
@@ -56,6 +61,19 @@ pub(crate) struct Overview {
     failed: Option<(String, ErrorReport)>,
     /// The connection as its last test returned it, until the listing has caught up.
     fresh: Option<ConnectionView>,
+    /// A Google Cloud CLI connection whose offered account is being confirmed as its principal
+    /// (CON-021): the connection, and `connections.confirm_principal`.
+    confirming: Option<(String, Invocation<ConfirmPrincipalOutput>)>,
+    /// The offers the user chose to keep waiting on, in this session: the connection and the
+    /// address offered. A new address is offered again.
+    waiting: Vec<(String, String)>,
+    /// Why confirming an account did not work, for the connection named.
+    principal_problem: Option<(String, String)>,
+    /// The project list of a connection's credential being read again (CON-110): the
+    /// connection, and `projects.list`.
+    refreshing: Option<(String, Invocation<ListOutput>)>,
+    /// What the last refresh found, for the connection named: how it is said, and the sentence.
+    refreshed: Option<(String, Status, String)>,
 }
 
 impl Overview {
@@ -111,6 +129,48 @@ impl Overview {
                     self.failed = Some((id, report));
                 }
             }
+        }
+        if let Some((id, confirming)) = &mut self.confirming
+            && let Some(result) = ended(confirming)
+        {
+            let id = id.clone();
+            self.confirming = None;
+            match result {
+                Ok(output) => {
+                    self.principal_problem = None;
+                    self.fresh = Some(output.connection);
+                }
+                Err(error) => {
+                    self.principal_problem = Some((
+                        id,
+                        tr!(
+                            "The account was not confirmed: {failure}. Test the connection again \
+                             to see what the Google Cloud CLI names now.",
+                            failure = super::add::failure_words(&error)
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some((id, refreshing)) = &mut self.refreshing
+            && let Some(result) = ended(refreshing)
+        {
+            let id = id.clone();
+            self.refreshing = None;
+            self.refreshed = Some(match result {
+                Ok(output) => {
+                    let (status, sentence) = refreshed(&output);
+                    (id, status, sentence)
+                }
+                Err(error) => (
+                    id,
+                    Status::Danger,
+                    tr!(
+                        "The project list was not read: {failure}.",
+                        failure = super::add::failure_words(&error)
+                    ),
+                ),
+            });
         }
         if let Some(fresh) = &self.fresh
             && let Some(listed) = connections.get(&fresh.id)
@@ -186,7 +246,12 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             (account.as_str(), principal.as_str(), Face::Data),
         ],
     );
+    project_list(ui, screens, &view);
+    if view.method == MethodName::Gcloud {
+        gcloud(ui, screens, &view, &palette);
+    }
     super::emulators::overview(ui, screens, &view);
+    credential(ui, screens, &view, &palette);
     ui.add_space(space::L);
     heading(ui, &palette, &tr!("Connection test"));
     if let Some(said) = connections::said(&view) {
@@ -203,8 +268,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             action.as_deref(),
         ) && screens.adding.is_none()
         {
-            let start = google_start(screens, &view)
-                .unwrap_or_else(|| Start::Credential(Box::new(view.clone())));
+            let start = credential_start(screens, &view);
             screens.adding = Some(Add::new(start));
         }
         ui.add_space(space::S);
@@ -225,7 +289,8 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             let google = (view.method == MethodName::GoogleSignIn)
                 .then_some(view.credential.as_deref())
                 .flatten();
-            if let Some(service) = results(ui, last, &palette, google.is_some())
+            let at = tested_at(last, formatting(screens));
+            if let Some(service) = results(ui, last, &at, &palette, google.is_some())
                 && let Some(account) = google
                 && screens.adding.is_none()
             {
@@ -261,29 +326,68 @@ fn credential_action(view: &ConnectionView) -> Option<String> {
     if !mended_by_credential || view.method == MethodName::Emulator {
         return None;
     }
-    if view.method == MethodName::GoogleSignIn {
-        // CON-130, CON-133: the engine names the next step of a Google sign-in.
-        return Some(match &view.state {
+    if view.method == MethodName::Gcloud && !missing(view) {
+        // The Google Cloud CLI's sign-in is mended in the user's own terminal; only a program
+        // that changed is mended here, by confirming its location again (SEC-126).
+        return location_changed(view).then(|| credential_label(view));
+    }
+    Some(credential_label(view))
+}
+
+/// Whether `view` has no credential on this device: imported, or its credential unreadable
+/// (LOC-041, LOC-015).
+const fn missing(view: &ConnectionView) -> bool {
+    matches!(
+        view.state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::Missing
+        }
+    )
+}
+
+/// What the action that gives `view` its credential is called, by its kind of credential: the
+/// same in Home's menu and in the overview.
+pub(crate) fn credential_label(view: &ConnectionView) -> String {
+    match view.method {
+        // CON-130, CON-133: the engine names the next step of a Google sign-in; one imported
+        // without its sign-in begins with the client (LOC-041).
+        MethodName::GoogleSignIn => match &view.state {
             ConnectionState::NeedsAttention { next, .. }
                 if *next == Some(wire!("supply_client")) =>
             {
                 tr!("Supply the client")
             }
+            _ if missing(view) => tr!("Sign in"),
             _ => tr!("Sign in again"),
-        });
-    }
-    let paste = view.method == MethodName::PastedToken
-        || matches!(
+        },
+        MethodName::Gcloud => tr!("Confirm the location again"),
+        MethodName::PastedToken => tr!("Paste token"),
+        _ if matches!(
             view.state,
             ConnectionState::CredentialNeeded {
                 reason: CredentialNeed::PasteToken
             }
-        );
-    Some(if paste {
-        tr!("Paste token")
-    } else {
-        tr!("Replace credential")
-    })
+        ) =>
+        {
+            tr!("Paste token")
+        }
+        _ => tr!("Replace credential"),
+    }
+}
+
+/// Where the action that gives `view` its credential leads (CON-101, CON-130, LOC-041,
+/// SEC-126): Google sign-in for a Google account, the Google Cloud CLI's location for that
+/// method, and Add connection's credential step for a key or a token.
+pub(crate) fn credential_start(screens: &Screens, view: &ConnectionView) -> Start {
+    match view.method {
+        // Imported, the account is not on this device: its client, then a sign-in (LOC-041).
+        MethodName::GoogleSignIn if missing(view) => Start::Google(Begin::Method),
+        MethodName::GoogleSignIn => {
+            google_start(screens, view).unwrap_or_else(|| Start::Credential(Box::new(view.clone())))
+        }
+        MethodName::Gcloud => Start::GcloudAgain(view.id.clone()),
+        _ => Start::Credential(Box::new(view.clone())),
+    }
 }
 
 fn heading(ui: &mut Ui, palette: &Palette, text: &str) {
@@ -325,14 +429,390 @@ fn test_controls(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView) {
     });
 }
 
-/// The time of a test, in UTC, as `2026-12-21 at 14:03 UTC`.
-fn tested_at(last: &LastTest) -> String {
-    let civil = last.at.to_civil();
+/// The time of a test, as the settings show times (ARC-072): `Last tested 2026-12-21 14:03 UTC`.
+fn tested_at(last: &LastTest, formatting: dates::Formatting) -> String {
     tr!(
-        "Last tested {date} at {time} UTC",
-        date = civil.date().to_string(),
-        time = format!("{:02}:{:02}", civil.hour, civil.minute)
+        "Last tested {date_time}",
+        date_time = dates::date_time(last.at, formatting)
     )
+}
+
+/// How the settings show a time. No platform here reports the system's offset from UTC, so
+/// "Your system's time zone" shows UTC and says so (see [`dates`]).
+const fn formatting(screens: &Screens) -> dates::Formatting {
+    dates::Formatting {
+        time_zone: screens.preferences.time_zone,
+        clock: screens.preferences.clock,
+        system_offset_minutes: None,
+    }
+}
+
+/// The connection's credential (SEC-009): its kind, when the connection was added and last used,
+/// and how to revoke it where it was issued. Nothing is sent to show it: a page is opened only
+/// when the user presses **Open in your browser**.
+fn credential(ui: &mut Ui, screens: &Screens, view: &ConnectionView, palette: &Palette) {
+    ui.add_space(space::L);
+    heading(ui, palette, &tr!("Credential"));
+    let now = screens.clock.now_utc();
+    let formatting = formatting(screens);
+    let kind_key = tr!("Kind");
+    let kind = credential_kind(view.method);
+    let added_key = tr!("Added");
+    let added = view.added.map_or_else(
+        || tr!("Not known: it was added before FireCraft kept the date"),
+        |at| dates::when(at, now, formatting),
+    );
+    let used_key = tr!("Last used");
+    let used = view.last_used.map_or_else(
+        || tr!("Not since FireCraft started"),
+        |at| dates::when(at, now, formatting),
+    );
+    key_value_rows(
+        ui,
+        [
+            (kind_key.as_str(), kind.as_str(), Face::Words),
+            (added_key.as_str(), added.as_str(), Face::Words),
+            (used_key.as_str(), used.as_str(), Face::Words),
+        ],
+    );
+    ui.add_space(space::S);
+    let (sentence, page) = revoking(view.method);
+    ui.add(
+        egui::Label::new(Type::Body.wrapped(sentence).color(TEXT.color(palette))).selectable(true),
+    );
+    if let Some(page) = page {
+        super::add::address(ui, &screens.links(), page, TEXT);
+    }
+}
+
+/// Whether the credential of a connection is a user's, whose project list can be read again
+/// (CON-110, CON-024): a pasted token, the Google Cloud CLI's sign-in or a Google sign-in.
+fn lists_projects(view: &ConnectionView) -> bool {
+    matches!(
+        view.method,
+        MethodName::PastedToken | MethodName::Gcloud | MethodName::GoogleSignIn
+    ) && connections::usable(view)
+}
+
+/// That the connection's project was not in the last list its credential gave, and **Refresh
+/// the project list** (CON-110): the connection is marked, never removed.
+fn project_list(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView) {
+    if view.project_gone {
+        ui.add_space(space::S);
+        feedback::banner(
+            ui,
+            Status::Warning,
+            &tr!(
+                "Its project, {project}, was not in the last list of projects its credential can \
+                 reach: the project may have been deleted, or the account may have lost access \
+                 to it. The connection is kept; remove it from its menu if the project is gone \
+                 for good.",
+                project = view.project_id.as_str()
+            ),
+            None,
+        );
+    }
+    if !lists_projects(view) {
+        return;
+    }
+    ui.add_space(space::S);
+    let running = screens
+        .overview
+        .refreshing
+        .as_ref()
+        .is_some_and(|(id, _)| *id == view.id);
+    ui.horizontal_wrapped(|ui| {
+        let refresh = Button::new(tr!("Refresh the project list"))
+            .icon(Icon::RefreshCw)
+            .disabled_if(running.then(|| tr!("The project list is being read.")))
+            .show(ui);
+        if refresh.clicked() {
+            screens.overview.refreshed = None;
+            if let Some((_, earlier)) = screens.overview.refreshing.take() {
+                earlier.cancel();
+            }
+            screens.overview.refreshing = Some((
+                view.id.clone(),
+                screens.engine.call::<List>(ListParams {
+                    connection: Some(view.id.clone()),
+                    account: None,
+                    decision: None,
+                }),
+            ));
+        }
+        if running {
+            let _ = feedback::spinner(ui, &tr!("Reading the project list"));
+        }
+    });
+    if let Some((id, status, sentence)) = &screens.overview.refreshed
+        && *id == view.id
+        && !running
+    {
+        ui.add_space(space::XS);
+        feedback::banner(ui, *status, sentence, None);
+        ui.add_space(space::S);
+    }
+}
+
+/// What a refresh of the project list found (CON-110), in a sentence.
+fn refreshed(output: &ListOutput) -> (Status, String) {
+    if output.scope_not_granted {
+        return (
+            Status::Warning,
+            tr!(
+                "The account has not granted FireCraft the list of its Firebase projects, so \
+                 nothing was sent. Grant it from the account on Home."
+            ),
+        );
+    }
+    if let Some(refused) = &output.refused {
+        return (
+            Status::Danger,
+            match (&refused.permission, &refused.api) {
+                (Some(permission), _) => tr!(
+                    "Google refused to list the projects: the permission {permission} is missing.",
+                    permission = permission.shown.as_str()
+                ),
+                (None, Some(api)) => tr!(
+                    "Google refused to list the projects: the API {api} is not enabled in the \
+                     project it counted the request against.",
+                    api = api.shown.as_str()
+                ),
+                (None, None) => tr!(
+                    "Google refused to list the projects (code {code}).",
+                    code = refused.code
+                ),
+            },
+        );
+    }
+    let count = u64::try_from(output.projects.len()).unwrap_or(u64::MAX);
+    let listed = tr!(
+        one: "The credential reaches {count} project.",
+        other: "The credential reaches {count} projects.",
+        count = count,
+    );
+    if !output.complete {
+        return (
+            Status::Warning,
+            tr!(
+                "{listed} The list stopped before its end, so no connection was marked as gone.",
+                listed = listed
+            ),
+        );
+    }
+    if output.gone.is_empty() {
+        return (
+            Status::Success,
+            tr!(
+                "{listed} Every connection of this credential has its project in the list.",
+                listed = listed
+            ),
+        );
+    }
+    let gone = u64::try_from(output.gone.len()).unwrap_or(u64::MAX);
+    (
+        Status::Warning,
+        tr!(
+            one: "{listed} {count} connection of this credential has a project that is not in \
+                  the list: it is marked, not removed.",
+            other: "{listed} {count} connections of this credential have a project that is not \
+                    in the list: they are marked, not removed.",
+            count = gone,
+            listed = listed,
+        ),
+    )
+}
+
+/// The kind of credential a method holds, in words (SEC-009).
+fn credential_kind(method: MethodName) -> String {
+    match method {
+        MethodName::ServiceAccountKey => tr!("Service account key, kept by FireCraft"),
+        MethodName::GoogleSignIn => tr!("Google sign-in, its refresh token kept by FireCraft"),
+        MethodName::Gcloud => tr!(
+            "The Google Cloud CLI's application default sign-in: FireCraft keeps no credential of it"
+        ),
+        MethodName::PastedToken => tr!("Pasted access token, kept for this session only"),
+        MethodName::Emulator => tr!("None: the emulators take no credential"),
+    }
+}
+
+/// How the credential of a method is revoked where it was issued (SEC-009): the sentence, the
+/// page that does it, if any.
+fn revoking(method: MethodName) -> (String, Option<&'static str>) {
+    match method {
+        MethodName::ServiceAccountKey => (
+            tr!(
+                "To revoke the key, delete it from its service account in the Google Cloud \
+                 console. Removing the connection deletes FireCraft's copy only; the key stays \
+                 valid until it is deleted there."
+            ),
+            Some(super::add::SERVICE_ACCOUNTS_PAGE),
+        ),
+        MethodName::GoogleSignIn => (
+            tr!(
+                "To revoke FireCraft's access, remove FireCraft from the third-party access of \
+                 your Google Account. Removing the connection deletes FireCraft's copy only."
+            ),
+            Some(crate::app::google_permissions_page()),
+        ),
+        MethodName::Gcloud => (
+            tr!(
+                "To revoke the application default sign-in, run gcloud auth application-default \
+                 revoke in your own terminal. It ends the sign-in for every program that uses \
+                 it, not only FireCraft."
+            ),
+            None,
+        ),
+        MethodName::PastedToken => (
+            tr!(
+                "A pasted token stops working by itself when it expires, and FireCraft never \
+                 renews it. To end it sooner, revoke the sign-in that issued it."
+            ),
+            None,
+        ),
+        MethodName::Emulator => (
+            tr!("There is nothing to revoke: FireCraft holds no credential for the emulators."),
+            None,
+        ),
+    }
+}
+
+/// Whether the program at a Google Cloud CLI connection's confirmed location changed, so that the
+/// location must be confirmed again (SEC-126).
+fn location_changed(view: &ConnectionView) -> bool {
+    matches!(
+        &view.state,
+        ConnectionState::NeedsAttention { code, .. } if *code == wire!("auth.gcloud.location_changed")
+    )
+}
+
+/// What a saved Google Cloud CLI connection shows besides its account (CON-021, CON-022,
+/// CON-125): the program it runs, an account its tokens now name for the user to confirm, both
+/// accounts when they differ, and the command to run in the user's own terminal.
+fn gcloud(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView, palette: &Palette) {
+    let Some(gcloud) = &view.gcloud else {
+        return;
+    };
+    let program = tr!("Program");
+    let location = gcloud.location.as_ref().map_or_else(
+        || tr!("Not known until the connection is used"),
+        |location| location.details.clone(),
+    );
+    key_value_rows(ui, [(program.as_str(), location.as_str(), Face::Data)]);
+    ui.add_space(space::S);
+    if let Some((id, problem)) = &screens.overview.principal_problem
+        && *id == view.id
+    {
+        feedback::banner(ui, Status::Danger, problem, None);
+        ui.add_space(space::S);
+    }
+    if let Some(offered) = &gcloud.offered_principal
+        && view.principal.is_none()
+    {
+        let offer = (view.id.clone(), offered.details.clone());
+        let confirming = screens
+            .overview
+            .confirming
+            .as_ref()
+            .is_some_and(|(id, _)| *id == view.id);
+        if !screens.overview.waiting.contains(&offer) {
+            feedback::banner(
+                ui,
+                Status::Info,
+                &tr!(
+                    "The Google Cloud CLI's token now names the account {address}, and this \
+                     connection's account is not known yet. Use this account as its account? \
+                     From then on a token of another account is not used.",
+                    address = offered.shown.as_str()
+                ),
+                None,
+            );
+            ui.add_space(space::XS);
+            ui.horizontal_wrapped(|ui| {
+                let busy = confirming.then(|| tr!("Wait until the account is confirmed."));
+                if Button::primary(tr!("Use this account"))
+                    .disabled_if(busy.clone())
+                    .show(ui)
+                    .clicked()
+                {
+                    let invocation =
+                        screens
+                            .engine
+                            .call::<ConfirmPrincipal>(ConfirmPrincipalParams {
+                                connection: view.id.clone(),
+                                address: offered.details.clone(),
+                            });
+                    screens.overview.principal_problem = None;
+                    screens.overview.confirming = Some((view.id.clone(), invocation));
+                }
+                if Button::new(tr!("Keep waiting"))
+                    .disabled_if(busy)
+                    .show(ui)
+                    .clicked()
+                {
+                    screens.overview.waiting.push(offer.clone());
+                }
+            });
+            ui.add_space(space::S);
+        } else {
+            ui.label(
+                Type::Small
+                    .wrapped(tr!(
+                        "The account stays unknown: {address} is not offered again until \
+                         FireCraft starts again, and another account is offered as soon as the \
+                         Google Cloud CLI names one.",
+                        address = offered.shown.as_str()
+                    ))
+                    .color(DETAIL.color(palette)),
+            );
+            ui.add_space(space::S);
+        }
+    }
+    if let Some(mismatch) = &gcloud.mismatch {
+        feedback::banner(
+            ui,
+            Status::Danger,
+            &tr!(
+                "The Google Cloud CLI's token belongs to {account}, not to this connection's \
+                 account {principal}, so it is not used. Sign the Google Cloud CLI in to \
+                 {principal} again, in your own terminal.",
+                account = mismatch.account.shown.as_str(),
+                principal = mismatch.principal.shown.as_str()
+            ),
+            None,
+        );
+        ui.add_space(space::S);
+    }
+    if let Some(command) = gcloud.command {
+        ui.label(
+            Type::Body
+                .wrapped(tr!("Run this in your own terminal, then test again:"))
+                .color(TEXT.color(palette)),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(command)
+                        .text_style(Type::Mono.style())
+                        .color(DETAIL.color(palette)),
+                )
+                .selectable(true),
+            );
+            if Button::quiet(tr!("Copy the command"))
+                .icon(Icon::Copy)
+                .show(ui)
+                .clicked()
+            {
+                ui.ctx().copy_text(command.to_owned());
+            }
+        });
+        ui.label(
+            Type::Small
+                .wrapped(tr!("FireCraft never runs this command for you."))
+                .color(DETAIL.color(palette)),
+        );
+        ui.add_space(space::S);
+    }
 }
 
 /// What a Google sign-in connection's state leads to: signing in again, or supplying its client
@@ -366,12 +846,14 @@ const fn granted_service(service: ServiceName) -> GrantedService {
 
 /// The last test's results, one service at a time. Returns the service whose **Grant access**
 /// was chosen, offered for a Google sign-in (`grants`) whose test found it not granted.
-fn results(ui: &mut Ui, last: &LastTest, palette: &Palette, grants: bool) -> Option<ServiceName> {
-    ui.label(
-        Type::Small
-            .wrapped(tested_at(last))
-            .color(DETAIL.color(palette)),
-    );
+fn results(
+    ui: &mut Ui,
+    last: &LastTest,
+    at: &str,
+    palette: &Palette,
+    grants: bool,
+) -> Option<ServiceName> {
+    ui.label(Type::Small.wrapped(at).color(DETAIL.color(palette)));
     ui.add_space(space::S);
     let unanswered = !last.test.services.is_empty()
         && last.test.services.iter().all(|service| {

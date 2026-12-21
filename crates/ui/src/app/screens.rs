@@ -105,6 +105,10 @@ pub(crate) struct Screens {
     /// The actions the screens asked for in this frame, which the shell performs once they are
     /// drawn (ARC-034).
     pub asked: Vec<(super::action::Action, super::shell::Via)>,
+    /// The sign-ins found on this device, offered by Add connection and first run (CON-126).
+    pub suggestions: super::suggest::Suggestions,
+    /// The engine's clock, for how long ago something happened (SEC-009).
+    pub clock: std::sync::Arc<dyn firecraft_ports::Clock>,
 }
 
 impl Screens {
@@ -145,6 +149,7 @@ impl Screens {
             .follow(&self.engine, state, changes, &previous);
         self.home.follow();
         self.emulators.follow();
+        self.suggestions.follow();
         self.overview.follow(&self.connections);
         // The active connection goes when it is removed, and when a listing no longer has it.
         let gone = self.active.as_ref().is_some_and(|id| {

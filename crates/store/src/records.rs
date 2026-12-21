@@ -330,6 +330,10 @@ pub struct ConnectionRecord {
     pub default_database: String,
     /// How many requests may run at once (ARC-044, spec 005 section 9).
     pub request_concurrency: u8,
+    /// When it was saved for the first time, in milliseconds since the Unix epoch, by the
+    /// engine's clock (SEC-009); `None` in a record written before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<i64>,
 }
 
 /// The default database of a new connection (spec 005 section 9).
@@ -370,6 +374,7 @@ impl ConnectionRecord {
             notes: String::new(),
             default_database: String::from(DEFAULT_DATABASE),
             request_concurrency: DEFAULT_REQUEST_CONCURRENCY,
+            added: None,
         }
     }
 }
@@ -401,6 +406,7 @@ impl fmt::Debug for ConnectionRecord {
             .field("notes", &"<notes>")
             .field("default_database", &"<identifier>")
             .field("request_concurrency", &self.request_concurrency)
+            .field("added", &self.added)
             .finish()
     }
 }

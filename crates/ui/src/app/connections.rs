@@ -217,37 +217,13 @@ pub(crate) fn category_of(name: &str) -> Option<Category> {
 
 /// The state of `view` in words, or `None` when it is ready.
 pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
-    let pasted = view.method == MethodName::PastedToken;
     Some(match &view.state {
         ConnectionState::Ready => return None,
-        ConnectionState::NeedsAttention { category, .. } => {
-            let problem = category_of(category).map_or_else(
-                || (*category).to_owned(),
-                |category| view::category_name(category).to_lowercase(),
-            );
-            Said {
-                status: Status::Danger,
-                state: tr!("Needs attention"),
-                next_step: if pasted {
-                    tr!(
-                        "Its token stopped working ({problem}). Paste a new token, from its menu.",
-                        problem = problem
-                    )
-                } else if view.method == MethodName::GoogleSignIn {
-                    tr!(
-                        "Google ended or refused its sign-in ({problem}). Its settings are kept: \
-                         sign in again, from its menu or its overview.",
-                        problem = problem
-                    )
-                } else {
-                    tr!(
-                        "Its credential stopped working ({problem}). Test it again once it is \
-                         mended, or replace the credential, from its menu.",
-                        problem = problem
-                    )
-                },
-            }
-        }
+        ConnectionState::NeedsAttention { category, code, .. } => Said {
+            status: Status::Danger,
+            state: tr!("Needs attention"),
+            next_step: attention(view, category, code),
+        },
         ConnectionState::CredentialNeeded { reason } => Said {
             status: Status::Warning,
             state: tr!("Credential needed"),
@@ -260,10 +236,22 @@ pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
                     "Its credential was kept for the session only, and the session ended. Give \
                      it again with Replace credential, from its menu."
                 ),
-                CredentialNeed::Missing => tr!(
-                    "Its credential is not on this device. Give it with Replace credential, \
-                     from its menu."
-                ),
+                // After an import, or when its credential cannot be read (LOC-041, LOC-015):
+                // the action is the one its kind of credential is given with.
+                CredentialNeed::Missing => match view.method {
+                    MethodName::GoogleSignIn => tr!(
+                        "Its Google sign-in is not on this device. Supply its OAuth client and \
+                         sign in, with Sign in, from its menu or its overview."
+                    ),
+                    MethodName::Gcloud => tr!(
+                        "The Google Cloud CLI it runs is not confirmed on this device. Confirm \
+                         the program's location, from its overview."
+                    ),
+                    _ => tr!(
+                        "Its credential is not on this device. Give it with Replace credential, \
+                         from its menu."
+                    ),
+                },
             },
         },
         ConnectionState::Unavailable { reason } => Said {
@@ -289,6 +277,74 @@ pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
             },
         },
     })
+}
+
+/// Why the credential of `view` stopped working, in words, and the next step for its kind of
+/// credential (CON-053): supply the key again, sign in again, run the Google Cloud CLI's sign-in
+/// or paste a new token. Its settings stay whatever the step.
+fn attention(view: &ConnectionView, category: &str, code: &str) -> String {
+    let reason = if code == wire!("auth.token.credential_refused") {
+        tr!("Google no longer accepts it: it was revoked, deleted or disabled")
+    } else if code == wire!("auth.token.rejected_twice") {
+        tr!("Google refused its token twice in a row")
+    } else if code == wire!("auth.token.clock_or_key") {
+        tr!("Google refused it: the key was deleted, or this computer's clock is wrong")
+    } else if code == wire!("auth.gcloud.not_signed_in") {
+        tr!("the Google Cloud CLI is not signed in")
+    } else if code == wire!("auth.gcloud.no_token") {
+        tr!("the Google Cloud CLI printed no token")
+    } else if code == wire!("auth.gcloud.not_found") {
+        tr!("the Google Cloud CLI is no longer where it was confirmed")
+    } else if code == wire!("auth.gcloud.location_changed") {
+        tr!("the Google Cloud CLI program changed since you confirmed it")
+    } else if code == wire!("auth.gcloud.account_not_confirmed") {
+        tr!("the account of the Google Cloud CLI's token could not be confirmed")
+    } else if code == wire!("auth.gcloud.account_mismatch") {
+        tr!("the Google Cloud CLI is signed in to another account")
+    } else {
+        let problem = category_of(category).map_or_else(
+            || category.to_owned(),
+            |category| view::category_name(category).to_lowercase(),
+        );
+        tr!("{problem}, code {code}", problem = problem, code = code)
+    };
+    match view.method {
+        MethodName::PastedToken => tr!(
+            "Its token stopped working ({reason}). Paste a new token, from its menu.",
+            reason = reason
+        ),
+        MethodName::GoogleSignIn => tr!(
+            "Google ended or refused its sign-in ({reason}). Its settings are kept: sign in \
+             again, from its menu or its overview.",
+            reason = reason
+        ),
+        MethodName::Gcloud if code == wire!("auth.gcloud.location_changed") => tr!(
+            "Its credential stopped working ({reason}). Its settings are kept: confirm the \
+             program's location again, from its overview.",
+            reason = reason
+        ),
+        MethodName::Gcloud if code == wire!("auth.gcloud.account_mismatch") => tr!(
+            "Its credential stopped working ({reason}). Its settings are kept: its overview names \
+             both accounts; sign the Google Cloud CLI in to the connection's account again.",
+            reason = reason
+        ),
+        MethodName::Gcloud => tr!(
+            "Its credential stopped working ({reason}). Its settings are kept: run the Google \
+             Cloud CLI's sign-in, gcloud auth application-default login, in your own terminal, \
+             then test it again.",
+            reason = reason
+        ),
+        MethodName::ServiceAccountKey => tr!(
+            "Its credential stopped working ({reason}). Its settings are kept: supply the key \
+             again, or a new key of the service account, with Replace credential, from its menu.",
+            reason = reason
+        ),
+        MethodName::Emulator => tr!(
+            "It stopped working ({reason}). Its settings are kept: test it again once the \
+             emulators run.",
+            reason = reason
+        ),
+    }
 }
 
 /// Whether a request can be sent for `view` now: the engine refuses a test of a connection

@@ -163,6 +163,14 @@ pub(crate) fn rules_do_not_apply() -> String {
     )
 }
 
+/// That the Firebase CLI's sign-in is not used, and what to use instead (CON-124).
+pub(crate) fn firebase_cli_not_used() -> String {
+    tr!(
+        "FireCraft does not use the Firebase CLI's sign-in, because that CLI gives no short-lived \
+         token: use the Google Cloud CLI sign-in or a service account key instead."
+    )
+}
+
 /// Why a connection cannot be added while the store is in `state`, or `None` when it can.
 pub(crate) fn store_reason(state: &StoreState, platform: PlatformKind) -> Option<String> {
     match state {

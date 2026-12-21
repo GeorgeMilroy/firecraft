@@ -390,14 +390,22 @@ impl Command for List {
             };
             let mut gone = Vec::new();
             let mut flipped = Vec::new();
+            let listed_at = context.ports().clock.now_utc();
             for other in book.entries.values_mut() {
+                // The connection the listing went through used its credential now (SEC-009).
+                if other.record.id == id {
+                    other.last_used = Some(listed_at);
+                    flipped.push(other.record.id.as_str().to_owned());
+                }
                 if !same_credential(other) {
                     continue;
                 }
                 let missing = listing.complete && !alive(&other.record.project_id);
                 if missing != other.project_gone {
                     other.project_gone = missing;
-                    flipped.push(other.record.id.as_str().to_owned());
+                    if other.record.id != id {
+                        flipped.push(other.record.id.as_str().to_owned());
+                    }
                 }
                 if missing {
                     gone.push(other.record.id.as_str().to_owned());

@@ -365,12 +365,34 @@ All notable changes to FireCraft are recorded here. The format follows
   ended by Google, the scopes asked for, signing out, and working without a network. Every
   end-to-end test now also fails when its program sent a request to a host off the allow list
   or with an identifier the API does not need.
+- The connection screens, completed. On desktop, Add connection and first run offer what this
+  computer holds: the Google Cloud CLI with its application default sign-in, and the key file
+  `GOOGLE_APPLICATION_CREDENTIALS` names, found by path alone; nothing is run or read until you
+  confirm it. A key read names its project and service account before you choose a tag, and
+  replacing a key with one of another service account names both. Once a key is kept, the app
+  says it no longer needs the file. A connection that needs attention says why in words and what
+  to do for its kind of credential, on Projects, in the switcher and on its overview. A Google
+  Cloud CLI connection asks before it uses an account its token now names, and when the program
+  changed it is not run until its location is confirmed again. **Refresh the project list**
+  reads again which projects a pasted token, the Google Cloud CLI or a Google account can reach,
+  and marks a connection whose project is gone, never removing it. A connection imported without
+  its credential says how to give it; a Google sign-in begins with its client. The overview names
+  the kind of credential, when the connection was added and last used, and how to revoke the
+  credential where it was issued. Dates and times follow the time zone and clock settings.
+  Choosing an OAuth client is checked by the engine before anything is saved, the waiting
+  decisions of a Google sign-in and of the Google Cloud CLI say how many minutes they wait, and
+  running the Google Cloud CLI for the first time is a caution with Cancel focused.
+
+### Changed
+
+- The colour of a connection is chosen from options that each keep their swatch beside their
+  name, set further apart, wrapping as whole options in a narrow window; the gallery shows the
+  eight connection colours in both themes.
 
 ### Fixed
 
 - Settings, Data shows what is kept even when the store was open before the window was built;
   before, the section stayed empty.
-
 - A program whose network could not be set up, such as one whose trust store cannot be read,
   logs why and lists its connections as unavailable because the network failed, rather than as
   a build that has no network.

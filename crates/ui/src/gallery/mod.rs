@@ -638,7 +638,8 @@ fn type_scale(ui: &mut Ui) {
 fn colors(ui: &mut Ui) {
     let palette = palette(ui);
     samples_row(ui, |ui| {
-        for token in Token::ALL {
+        // The eight connection colours follow the tokens every screen is built from (CON-112).
+        for token in Token::ALL.into_iter().chain(Token::CONNECTION) {
             layout::wrap_item(ui, |ui| {
                 ui.set_width(tokens::shape::KEY_COLUMN);
                 let (rect, _) = ui.allocate_exact_size(

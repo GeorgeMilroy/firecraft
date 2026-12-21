@@ -62,6 +62,22 @@ pub(crate) async fn pick(picker: Arc<dyn FilePicker>) -> Result<Option<Read>, Er
     read(source).await.map(Some)
 }
 
+/// Reads the file at `path`, which a suggestion named (CON-126), through the platform's file
+/// port as a dropped file is read. Only the desktop has paths to open.
+pub(crate) async fn at_path(
+    picker: Option<Arc<dyn FilePicker>>,
+    path: String,
+) -> Result<Read, Error> {
+    let Some(picker) = picker else {
+        return Err(Error::new(
+            firecraft_model::Category::Unsupported,
+            firecraft_model::error_code!("ui.add.no_file_access"),
+        ));
+    };
+    let source = picker.open_dropped(std::path::PathBuf::from(path)).await?;
+    read(source).await
+}
+
 /// Reads the file the system handed over for a drop.
 pub(crate) async fn dropped(
     picker: Option<Arc<dyn FilePicker>>,
@@ -223,111 +239,6 @@ pub(crate) fn is_oauth_client(bytes: &[u8]) -> bool {
     }
 }
 
-/// What a client file is, by its top-level members, as the client step shows it before
-/// anything is saved (CON-129).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ClientShape {
-    /// A desktop client: its `installed` object, with its client ID when that is plain text of
-    /// the characters a client ID may hold.
-    Installed(Option<String>),
-    /// A client of the "Web application" type.
-    Web,
-    /// A service account key.
-    ServiceAccount,
-    /// Anything else.
-    Other,
-}
-
-/// The shape of a client file. Only the member names, the `type` of a key and the client ID are
-/// looked at; the secret is stepped over and never copied.
-pub(crate) fn client_shape(bytes: &[u8]) -> ClientShape {
-    let mut scan = Scan { bytes, at: 0 };
-    let (mut installed, mut web, mut key) = (None, false, false);
-    scan.space();
-    if !scan.eat(b'{') {
-        return ClientShape::Other;
-    }
-    loop {
-        scan.space();
-        let Some(name) = scan.string() else {
-            return ClientShape::Other;
-        };
-        scan.space();
-        if !scan.eat(b':') {
-            return ClientShape::Other;
-        }
-        scan.space();
-        let object = scan.peek() == Some(b'{');
-        if object && name == wire!("installed").as_bytes() {
-            let Some(id) = client_id_in(&mut scan) else {
-                return ClientShape::Other;
-            };
-            installed = Some(id);
-        } else if name == wire!("type").as_bytes() && scan.peek() == Some(b'"') {
-            key = scan.string() == Some(wire!("service_account").as_bytes());
-        } else {
-            web |= object && name == wire!("web").as_bytes();
-            if !scan.value() {
-                return ClientShape::Other;
-            }
-        }
-        scan.space();
-        if scan.eat(b'}') {
-            break;
-        }
-        if !scan.eat(b',') {
-            return ClientShape::Other;
-        }
-    }
-    match (key, web, installed) {
-        (true, _, _) => ClientShape::ServiceAccount,
-        (false, true, None) => ClientShape::Web,
-        (false, false, Some(id)) => ClientShape::Installed(id),
-        _ => ClientShape::Other,
-    }
-}
-
-/// The client ID of the object `scan` stands at, which it steps over: `None` when the object is
-/// not well formed, `Some(None)` when it names no client ID of plain text.
-fn client_id_in(scan: &mut Scan<'_>) -> Option<Option<String>> {
-    let mut found = None;
-    if !scan.eat(b'{') {
-        return None;
-    }
-    loop {
-        scan.space();
-        if scan.eat(b'}') {
-            return Some(found);
-        }
-        let name = scan.string()?;
-        scan.space();
-        if !scan.eat(b':') {
-            return None;
-        }
-        scan.space();
-        if name == wire!("client_id").as_bytes() && scan.peek() == Some(b'"') {
-            let value = scan.string()?;
-            // Its length is the engine's to judge when the client is saved.
-            let plain = !value.is_empty()
-                && value
-                    .iter()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
-            found = plain
-                .then(|| String::from_utf8(value.to_vec()).ok())
-                .flatten();
-        } else if !scan.value() {
-            return None;
-        }
-        scan.space();
-        if scan.eat(b'}') {
-            return Some(found);
-        }
-        if !scan.eat(b',') {
-            return None;
-        }
-    }
-}
-
 /// A forward reader over JSON, enough to step over values without building them.
 struct Scan<'a> {
     bytes: &'a [u8],
@@ -414,46 +325,7 @@ impl<'a> Scan<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClientShape, client_shape, is_oauth_client};
-
-    #[test]
-    fn a_client_files_shape_and_id_are_read_without_its_secret() {
-        firecraft_testkit::covers!("CON-129");
-        let secret = ["client", "secret"].join("_");
-        let desktop = format!(
-            r#"{{"installed":{{"client_id":"1-a.apps.example.com","{secret}":"s\"x","uris":[1,{{"a":[]}}]}}}}"#
-        );
-        assert_eq!(
-            client_shape(desktop.as_bytes()),
-            ClientShape::Installed(Some(String::from("1-a.apps.example.com")))
-        );
-        // A client ID that is not plain text, or none, is not read.
-        for id in [r#""has space""#, r#""""#, "12", r#""a\u0041""#] {
-            let text = format!(r#"{{"installed":{{"client_id":{id}}}}}"#);
-            assert_eq!(
-                client_shape(text.as_bytes()),
-                ClientShape::Installed(None),
-                "{id}"
-            );
-        }
-        assert_eq!(
-            client_shape(br#"{"web":{"client_id":"1"}}"#),
-            ClientShape::Web
-        );
-        assert_eq!(
-            client_shape(br#"{"type":"service_account","project_id":"demo-project"}"#),
-            ClientShape::ServiceAccount
-        );
-        for other in [
-            &b"hello"[..],
-            br#"{"installed":{"client_id":"1"},"web":{}}"#,
-            br#"{"installed":"text"}"#,
-            br#"{"other":{}}"#,
-            br#"{"installed":{"client_id":"1""#,
-        ] {
-            assert_eq!(client_shape(other), ClientShape::Other);
-        }
-    }
+    use super::is_oauth_client;
 
     #[test]
     fn an_oauth_client_file_is_told_from_a_key_by_its_top_level_members() {

@@ -74,6 +74,7 @@ pub const INKS: &[&[Ink]] = &[
     crate::app::editing::settings_of::INKS,
     crate::app::editing::credential::INKS,
     crate::app::editing::arrange::INKS,
+    crate::app::suggest::INKS,
 ];
 
 /// Draws `add` with style changes that last only for it, in the same `Ui`.

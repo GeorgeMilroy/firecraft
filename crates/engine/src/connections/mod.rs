@@ -147,6 +147,9 @@ pub(crate) struct Held {
     /// The last connection test in this run (UX-361): kept in memory only, and forgotten with
     /// the connection or when its credential is replaced.
     pub(crate) last_test: Option<view::LastTest>,
+    /// When its credential was last used to send a request in this run: a connection test or a
+    /// listing of its projects (SEC-009). Kept in memory only.
+    pub(crate) last_used: Option<firecraft_model::UtcTime>,
 }
 
 /// The saved connections, as read from the store.
@@ -391,6 +394,7 @@ pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Bo
                 holding,
                 project_gone: false,
                 last_test: None,
+                last_used: None,
             },
         );
     }

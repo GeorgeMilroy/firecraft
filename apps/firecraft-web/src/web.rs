@@ -76,6 +76,7 @@ pub fn start() {
                         platform: PLATFORM,
                         capabilities: report.clone(),
                     })?;
+                    let host_clock: Arc<dyn firecraft_ports::Clock> = clock.clone();
                     let ports = Ports {
                         spawner: Arc::new(BrowserSpawner),
                         clock,
@@ -108,6 +109,7 @@ pub fn start() {
                         storage: opens_store.then(|| {
                             shared(crate::store::BrowserStorage) as Arc<dyn PersistentStorage>
                         }),
+                        clock: host_clock,
                     });
                     // What About and the diagnostics bundle say of this page (SEC-073, ARC-082).
                     if let Some(origin) = page::origin() {

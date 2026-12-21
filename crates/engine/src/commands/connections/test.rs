@@ -106,6 +106,7 @@ impl Command for Test {
                             at: ended,
                             test: test.clone(),
                         });
+                        now.last_used = Some(ended);
                         shown(&context, now)
                     }
                     Some(now) => shown(&context, now),

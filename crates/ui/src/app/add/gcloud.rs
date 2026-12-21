@@ -63,6 +63,9 @@ enum Step {
     Declined,
     /// It cannot go on: why, and what to do.
     Failed(Failure),
+    /// The location was confirmed again for these connections (SEC-126): they run it from now
+    /// on.
+    Confirmed(usize),
 }
 
 /// The account's projects, as `projects.list` with the decision gave them (CON-024).
@@ -77,6 +80,9 @@ enum Listing {
 pub(crate) struct Flow {
     step: Step,
     started: bool,
+    /// The saved connection whose location is confirmed again, when that is what this is
+    /// (`auth.gcloud.location_changed`, SEC-126).
+    again: Option<String>,
     adding: Option<Invocation<AddGcloudOutput>>,
     confirming: Option<Invocation<ConfirmLocationOutput>>,
     answering: Option<Invocation<AnswerGcloudOutput>>,
@@ -95,9 +101,21 @@ pub(crate) struct Flow {
 
 impl Flow {
     pub(crate) fn new() -> Self {
+        Self::for_connection(None)
+    }
+
+    /// The method for confirming again the location of the saved connection `again` (SEC-126):
+    /// the location is examined and shown in full, and confirming it runs it once, as when it
+    /// was added.
+    pub(crate) fn again(connection: String) -> Self {
+        Self::for_connection(Some(connection))
+    }
+
+    fn for_connection(again: Option<String>) -> Self {
         Self {
             step: Step::Examining,
             started: false,
+            again,
             adding: None,
             confirming: None,
             answering: None,
@@ -112,10 +130,16 @@ impl Flow {
         }
     }
 
-    /// The ID of the connection saved, once the engine said so.
+    /// Whether the location is shown for the user to confirm (CON-125).
+    pub(crate) const fn at_location(&self) -> bool {
+        matches!(self.step, Step::Location(_))
+    }
+
+    /// The connection saved, or confirmed again, by this flow.
     pub(crate) fn saved(&self) -> Option<String> {
         match &self.step {
             Step::Added(output) => output.connection.as_ref().map(|view| view.id.clone()),
+            Step::Confirmed(_) => self.again.clone(),
             _ => None,
         }
     }
@@ -150,7 +174,7 @@ impl Flow {
         self.step = Step::Examining;
         self.adding = Some(screens.engine.call::<AddGcloud>(AddGcloudParams {
             location,
-            connection: None,
+            connection: self.again.clone(),
         }));
     }
 
@@ -178,10 +202,9 @@ impl Flow {
                     Step::Account(Box::new(decision))
                 }
                 Ok(ConfirmLocationOutput::Added { added }) => Step::Added(added),
-                Ok(ConfirmLocationOutput::LocationConfirmed { .. }) => Step::Failed(Failure {
-                    text: tr!("The location was confirmed again."),
-                    command: None,
-                }),
+                Ok(ConfirmLocationOutput::LocationConfirmed { connections }) => {
+                    Step::Confirmed(connections.len())
+                }
                 Err(error) => Step::Failed(failure(&error)),
             };
         }
@@ -285,6 +308,20 @@ impl Flow {
                 failed_step(ui, &failed);
                 self.other_location(ui, screens);
             }
+            Step::Confirmed(count) => {
+                feedback::banner(
+                    ui,
+                    Status::Success,
+                    &tr!(
+                        one: "The location was confirmed again: {count} connection runs this \
+                              program from now on. Test it again to use it.",
+                        other: "The location was confirmed again: {count} connections run this \
+                                program from now on. Test them again to use them.",
+                        count = *count,
+                    ),
+                    None,
+                );
+            }
         }
     }
 
@@ -327,12 +364,17 @@ impl Flow {
                 ),
             ),
         }
+        // How long the choice waits, in whole minutes as the engine rounds them (CON-020).
         sentence(
             ui,
             &tr!(
-                "Keep it with a project and an environment tag, or decline. Nothing is saved \
-                 until you choose. A choice left waiting too long is dropped, and you then start \
-                 again."
+                one: "Keep it with a project and an environment tag, or decline. Nothing is \
+                      saved until you choose. The choice waits up to {count} minute; then it is \
+                      dropped, and you start again.",
+                other: "Keep it with a project and an environment tag, or decline. Nothing is \
+                        saved until you choose. The choice waits up to {count} minutes; then it \
+                        is dropped, and you start again.",
+                count = decision.expires_in_minutes,
             ),
         );
         self.projects(ui, screens, decision);
@@ -450,7 +492,9 @@ impl Flow {
         let store = super::store_blocked(screens);
         match &self.step {
             Step::Location(decision) => {
-                if Button::danger(tr!("Run this program"))
+                // A caution, not a deletion: running the program is what the user confirms, and
+                // Cancel keeps the focus (SEC-126).
+                if Button::caution(tr!("Run this program"))
                     .disabled_if(store)
                     .show(ui)
                     .clicked()
@@ -498,6 +542,11 @@ impl Flow {
             }
             Step::Added(output) => {
                 if output.connection.is_some() && Button::primary(tr!("Done")).show(ui).clicked() {
+                    return true;
+                }
+            }
+            Step::Confirmed(_) => {
+                if Button::primary(tr!("Done")).show(ui).clicked() {
                     return true;
                 }
             }
@@ -583,13 +632,20 @@ fn data(ui: &mut Ui, text: &str, palette: &Palette) {
 /// whether a group can write to it (CON-125, SEC-118, SEC-126).
 fn location_step(ui: &mut Ui, decision: &GcloudDecision) {
     let palette = *Palette::of(ui.visuals().dark_mode);
-    sentence(
-        ui,
-        &tr!(
+    let intro = if decision.again {
+        // The program at the confirmed location changed: what runs is confirmed again (SEC-126).
+        tr!(
+            "The program at the confirmed location changed since you confirmed it, so it was not \
+             run. Running it lets that program act with your Google account, so confirm it again \
+             only if you updated or reinstalled the Google Cloud CLI yourself:"
+        )
+    } else {
+        tr!(
             "FireCraft found the Google Cloud CLI here. Running it lets that program act with \
              your Google account, so confirm only the program you installed:"
-        ),
-    );
+        )
+    };
+    sentence(ui, &intro);
     data(ui, &decision.location.details, &palette);
     if let Some(real) = &decision.real_path {
         sentence(ui, &tr!("It leads to this file, which is what runs:"));

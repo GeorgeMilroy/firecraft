@@ -47,6 +47,7 @@
 pub mod app;
 pub mod appearance;
 pub mod components;
+pub mod dates;
 pub mod focus;
 pub mod fonts;
 pub mod gallery;

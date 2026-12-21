@@ -1,4 +1,6 @@
-//! Buttons (spec 006: "Button: primary, secondary, quiet, danger" and "Icon button").
+//! Buttons (spec 006: "Button: primary, secondary, quiet, danger" and "Icon button"), and a
+//! caution button: a secondary button marked with the warning color and its icon, for an action
+//! that needs care but destroys nothing.
 //!
 //! A button is egui's [`egui::Button`] drawn inside a scope whose widget visuals are those of
 //! its variant, so egui's own hover, press and focus handling picks the right colors. States
@@ -18,7 +20,7 @@ use crate::tokens::{self, color::Palette, color::Token, stroke};
 
 /// The colors buttons draw (UX-064), each with the backgrounds it is drawn on. A filled
 /// variant's backgrounds are its fills at rest, hovered and pressed, in that order.
-pub const INKS: &[Ink] = &[PRIMARY_LABEL, DANGER_LABEL, LABEL, EDGE, MARK];
+pub const INKS: &[Ink] = &[PRIMARY_LABEL, DANGER_LABEL, LABEL, EDGE, MARK, CAUTION];
 const PRIMARY_LABEL: Ink = Ink::text(
     Token::AccentFillInk,
     &[
@@ -39,6 +41,12 @@ const LABEL: Ink = Ink::text(Token::Text, SURFACES);
 const EDGE: Ink = Ink::graphic(Token::BorderStrong, GROUNDS);
 /// The accent edge of a primary button and of a selected toggle.
 const MARK: Ink = Ink::graphic(Token::Accent, GROUNDS);
+/// The edge and icon of a caution button: the warning color on the panels a dialog's actions
+/// sit on, as a warning's icon is.
+const CAUTION: Ink = Ink::graphic(
+    Token::Warning,
+    &[Token::Canvas, Token::Surface, Token::Raised, Token::Hover],
+);
 
 /// What a button does, which decides how prominent it is. One primary per view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +60,9 @@ pub enum Variant {
     Quiet,
     /// A destructive action: filled with the danger color.
     Danger,
+    /// An action that needs care but destroys nothing, such as running a program the user
+    /// confirms: a secondary button with the warning color's edge and icon.
+    Caution,
 }
 
 /// A text button, optionally with a leading icon.
@@ -87,6 +98,15 @@ impl Button {
         Self::new(label).variant(Variant::Quiet)
     }
 
+    /// An action that needs care, with the warning icon unless another is given. `label` is
+    /// translated text.
+    pub fn caution(label: impl Into<String>) -> Self {
+        Self::new(label)
+            .variant(Variant::Caution)
+            .icon(Icon::TriangleAlert)
+    }
+
+    /// A destructive action, filled with the danger color. `label` is translated text.
     pub fn danger(label: impl Into<String>) -> Self {
         Self::new(label).variant(Variant::Danger)
     }
@@ -155,6 +175,13 @@ impl Button {
                     paint_spinner(ui, args.rect, args.fallback_text_color);
                 }));
             } else if let Some(icon) = icon {
+                // A caution button's icon carries the warning color, its second cue besides the
+                // edge.
+                let ink = if variant == Variant::Caution {
+                    CAUTION.color(&palette)
+                } else {
+                    ink
+                };
                 atoms.push(icon.text(size, ink).into());
             }
             atoms.push(
@@ -244,9 +271,13 @@ pub(crate) fn style_variant(visuals: &mut Visuals, palette: &Palette, variant: V
                 });
             filled(visuals, DANGER_LABEL, edge);
         }
-        Variant::Secondary => {
+        Variant::Secondary | Variant::Caution => {
             let label = Stroke::new(stroke::HAIRLINE, LABEL.color(palette));
-            let edge = Stroke::new(stroke::HAIRLINE, EDGE.color(palette));
+            let edge = if variant == Variant::Caution {
+                Stroke::new(stroke::HAIRLINE, CAUTION.color(palette))
+            } else {
+                Stroke::new(stroke::HAIRLINE, EDGE.color(palette))
+            };
             for state in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered] {
                 state.fg_stroke = label;
                 state.bg_stroke = edge;

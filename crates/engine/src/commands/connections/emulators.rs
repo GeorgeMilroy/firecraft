@@ -388,6 +388,7 @@ impl Command for AddEmulator {
                 None,
             );
             record.read_only = params.read_only;
+            record.added = Some(context.ports().clock.now_utc().millis_since_epoch());
             record.emulators = addresses
                 .iter()
                 .map(|(service, address)| stored(*service, address))
@@ -407,6 +408,7 @@ impl Command for AddEmulator {
                         holding,
                         project_gone: false,
                         last_test: None,
+                        last_used: None,
                     },
                 );
                 emulators::sync_hosts(net, Some(book));
@@ -425,6 +427,7 @@ impl Command for AddEmulator {
                             at: ended,
                             test: test.clone(),
                         });
+                        now.last_used = Some(ended);
                         shown(&context, now)
                     }
                     None => shown(
@@ -434,6 +437,7 @@ impl Command for AddEmulator {
                             holding: Holding::Emulator,
                             project_gone: false,
                             last_test: None,
+                            last_used: None,
                         },
                     ),
                 }

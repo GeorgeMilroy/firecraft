@@ -260,6 +260,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
             let first = read_first_off_thread(read, move || wake.request_repaint());
             let motion = FollowedMotion::new(first, clock.monotonic());
             let frame_clock = Arc::clone(&clock);
+            let host_clock: Arc<dyn firecraft_ports::Clock> = clock.clone();
             let ctx = cc.egui_ctx.clone();
             let notify: Arc<dyn Notify> = Arc::new(move || ctx.request_repaint());
             let registry = commands::registry(About {
@@ -314,6 +315,7 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 opener: Some(Arc::new(firecraft_platform_native::NativeOpener::new())),
                 // The desktop keeps its data in its own folder: no browser to ask (SEC-077).
                 storage: None,
+                clock: host_clock,
             });
             // What the diagnostics bundle says draws the window (ARC-082).
             if let Some(state) = &cc.wgpu_render_state {

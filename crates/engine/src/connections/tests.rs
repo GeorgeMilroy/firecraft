@@ -1744,6 +1744,53 @@ fn the_project_listing_marks_a_connection_whose_project_is_gone() {
     assert_eq!(rig.list().len(), 1, "marked, not removed");
 }
 
+/// A connection says when it was added, kept with it, and when its credential was last used in
+/// this run, by a test or a listing; a duplicate is added when it is made.
+#[test]
+fn a_connection_says_when_it_was_added_and_last_used() {
+    covers!("SEC-009");
+    let rig = rig();
+    let start = "2025-12-19T00:00:00.000Z";
+    let id = id_of(&rig.add_key(&json!({})));
+    let listed = rig.list();
+    assert_eq!(listed[0]["added"], start);
+    // Adding tests the connection, which uses its credential.
+    assert_eq!(listed[0]["last_used"], start);
+    rig.clock.advance(std::time::Duration::from_secs(90));
+    rig.run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    let listed = rig.list();
+    assert_eq!(listed[0]["added"], start, "added does not move");
+    assert_eq!(listed[0]["last_used"], "2025-12-19T00:01:30.000Z");
+    rig.clock.advance(std::time::Duration::from_secs(60));
+    rig.run("projects.list", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(rig.list()[0]["last_used"], "2025-12-19T00:02:30.000Z");
+    let copy = rig
+        .run(
+            "connections.duplicate",
+            &json!({ "connection": id, "name": "Copy" }),
+        )
+        .unwrap();
+    let copy = copy["id"].as_str().unwrap().to_owned();
+    let listed = rig.list();
+    let copied = listed
+        .iter()
+        .find(|view| view["id"] == copy.as_str())
+        .unwrap();
+    assert_eq!(copied["added"], "2025-12-19T00:02:30.000Z");
+    assert_eq!(copied["last_used"], Value::Null, "not used yet");
+    // The added time is kept in the store; the last use is of this run only.
+    let rig = rig.restarted(&WITH_VAULT);
+    let listed = rig.list();
+    let first = listed
+        .iter()
+        .find(|view| view["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(first["added"], start);
+    assert_eq!(first["last_used"], Value::Null);
+}
+
 // ----- who may call ----------------------------------------------------------------------------
 
 /// Every command that changes connections or credentials is the interface's and the CLI's

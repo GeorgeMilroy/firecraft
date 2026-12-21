@@ -559,6 +559,7 @@ impl Signing {
             files: Some(Arc::new(self.picker.clone()) as Arc<dyn FilePicker>),
             opener: Some(Arc::new(self.opener.clone()) as Arc<dyn Opener>),
             storage: None,
+            clock: Arc::new(self.clock.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);

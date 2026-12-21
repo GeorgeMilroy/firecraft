@@ -160,6 +160,7 @@ pub(crate) async fn test_and_save(
                 at: ended,
                 test: test.clone(),
             }),
+            last_used: Some(ended),
         };
         let view = shown(context, &held);
         book.entries.insert(id.clone(), held);
@@ -210,6 +211,8 @@ pub(crate) fn new_record(
         credential,
     );
     record.read_only = read_only;
+    // When it is saved, it was added now (SEC-009).
+    record.added = Some(context.ports().clock.now_utc().millis_since_epoch());
     Ok(record)
 }
 

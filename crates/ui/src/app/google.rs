@@ -201,9 +201,9 @@ impl Accounts {
             if let Listing::Running(running) = listing
                 && let Some(result) = ended(running)
             {
-                // A listing may find that Google ended the sign-in: the accounts are read again,
-                // which sends nothing.
-                self.stale = true;
+                // A listing that finds Google ended the sign-in, or that the account is well
+                // again, is announced by the engine (`Changes.connections.accounts`), and the
+                // accounts are read again then; a listing that changed nothing reads nothing.
                 *listing = match result {
                     Ok(output) => Listing::Listed(Box::new(output)),
                     Err(error) if error.category() == Category::Cancelled => Listing::Cancelled,
@@ -594,7 +594,12 @@ pub(crate) fn section(
     let mut chosen: Option<(AccountView, Chosen, Option<Response>)> = None;
     for account in &accounts {
         ui.push_id(account.id.as_str(), |ui| {
-            let (response, action) = account_entry(ui, account, compact, blocked, palette);
+            // Once listed, the same action lists again (CON-110).
+            let listed = matches!(
+                screens.accounts.listing(&account.id),
+                Some(Listing::Listed(_))
+            );
+            let (response, action) = account_entry(ui, account, compact, listed, blocked, palette);
             if let Some(action) = action {
                 chosen = Some((account.clone(), action, Some(response.clone())));
             }
@@ -653,6 +658,7 @@ fn account_entry(
     ui: &mut Ui,
     account: &AccountView,
     compact: bool,
+    listed: bool,
     blocked: Option<&str>,
     palette: &Palette,
 ) -> (Response, Option<Chosen>) {
@@ -724,14 +730,14 @@ fn account_entry(
                                 if !compact {
                                     ui.add_space(space::XS);
                                     ui.horizontal_wrapped(|ui| {
-                                        action = buttons(ui, state.as_ref(), blocked);
+                                        action = buttons(ui, state.as_ref(), listed, blocked);
                                     });
                                 }
                             },
                         );
                         if compact {
                             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                                action = menu(ui, account, state.as_ref(), blocked);
+                                action = menu(ui, account, state.as_ref(), listed, blocked);
                             });
                         }
                     });
@@ -749,15 +755,21 @@ fn account_entry(
     (response, action)
 }
 
-/// The label of **Show projects**, which lists them again once they were listed.
-fn show_label() -> String {
-    tr!("Show projects")
+/// The label of **Show projects**, which is **Refresh the project list** once they were listed:
+/// it lists them again, and marks the connections whose project is gone (CON-110).
+fn show_label(listed: bool) -> String {
+    if listed {
+        tr!("Refresh the project list")
+    } else {
+        tr!("Show projects")
+    }
 }
 
 /// An account's actions as buttons, in the wider classes.
 fn buttons(
     ui: &mut Ui,
     state: Option<&(Status, String, Need)>,
+    listed: bool,
     blocked: Option<&str>,
 ) -> Option<Chosen> {
     let mut chosen = None;
@@ -771,7 +783,7 @@ fn buttons(
             chosen = Some(Chosen::Need(need.clone()));
         }
     }
-    if Button::new(show_label())
+    if Button::new(show_label(listed))
         .icon(Icon::Folder)
         .show(ui)
         .clicked()
@@ -802,6 +814,7 @@ fn menu(
     ui: &mut Ui,
     account: &AccountView,
     state: Option<&(Status, String, Need)>,
+    listed: bool,
     blocked: Option<&str>,
 ) -> Option<Chosen> {
     let button = IconButton::new(
@@ -821,7 +834,7 @@ fn menu(
         {
             chosen = Some(Chosen::Need(need.clone()));
         }
-        if MenuItem::new(show_label())
+        if MenuItem::new(show_label(listed))
             .icon(Icon::Folder)
             .show(ui)
             .clicked()

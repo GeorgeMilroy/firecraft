@@ -25,7 +25,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::PlatformKind;
 
-use super::add::{Add, Begin, Start};
+use super::add::{Add, Start};
 use super::connections::{self, Listed};
 use super::kept::ended;
 use super::screens::Screens;
@@ -633,16 +633,50 @@ fn details(
             );
         }
     });
-    ui.label(
-        RichText::new(view.project_id.as_str())
-            .text_style(Type::Mono.style())
-            .color(DETAIL.color(palette)),
-    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(view.project_id.as_str())
+                .text_style(Type::Mono.style())
+                .color(DETAIL.color(palette)),
+        );
+        // Marked, never removed (CON-110).
+        if view.project_gone {
+            a11y::icon_label(
+                ui,
+                Icon::TriangleAlert,
+                tokens::icon::XS,
+                MARK.color(palette),
+            );
+            ui.label(
+                RichText::new(tr!("Not in the last project list"))
+                    .text_style(Type::Caption.style())
+                    .color(DETAIL.color(palette)),
+            );
+        }
+    });
     ui.label(
         Type::Small
             .wrapped(connections::principal(view))
             .color(DETAIL.color(palette)),
     );
+    // A Google Cloud CLI connection whose account is not known yet, when a token now names one
+    // (CON-021): the overview asks whether to use it.
+    if view.principal.is_none()
+        && let Some(offered) = view
+            .gcloud
+            .as_ref()
+            .and_then(|gcloud| gcloud.offered_principal.as_ref())
+    {
+        ui.label(
+            Type::Small
+                .wrapped(tr!(
+                    "The Google Cloud CLI now names {address}: open the connection to use it as \
+                     its account.",
+                    address = offered.shown.as_str()
+                ))
+                .color(DETAIL.color(palette)),
+        );
+    }
     if let Some(said) = said {
         ui.horizontal_wrapped(|ui| {
             a11y::icon_label(
@@ -726,13 +760,7 @@ fn menu_items(
             changing(MenuItem::new(tr!("Add another project")).icon(Icon::Plus)),
             Action::AddProject,
         );
-        let credential = if view.method == MethodName::PastedToken {
-            tr!("Paste token")
-        } else if view.method == MethodName::GoogleSignIn {
-            tr!("Sign in again")
-        } else {
-            tr!("Replace credential")
-        };
+        let credential = super::overview::credential_label(view);
         item(
             ui,
             changing(MenuItem::new(credential).icon(Icon::Pencil)),
@@ -767,13 +795,7 @@ fn act(ui: &Ui, screens: &mut Screens, view: &ConnectionView, action: Action, en
             screens.adding = Some(Add::new(Start::Project(Box::new(view.clone()))));
         }
         Action::Credential => {
-            // A Google sign-in is mended by signing the account in again (CON-130).
-            let start = match (&view.method, &view.credential) {
-                (MethodName::GoogleSignIn, Some(account)) => Start::Google(Begin::Again {
-                    account: account.clone(),
-                }),
-                _ => Start::Credential(Box::new(view.clone())),
-            };
+            let start = super::overview::credential_start(screens, view);
             screens.adding = Some(Add::new(start));
         }
         Action::Duplicate => {

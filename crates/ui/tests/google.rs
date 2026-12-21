@@ -264,13 +264,10 @@ fn each_refusal_of_a_client_has_its_sentence_and_never_quotes_the_file() {
             key_file("fc-test@demo-project.iam.gserviceaccount.com", 3),
             "it is a service account key, not an OAuth client",
         ),
-        (
-            String::from("shopping: milk, eggs"),
-            "it is not the file of a Desktop app client",
-        ),
+        (String::from("shopping: milk, eggs"), "it is not JSON"),
         (
             String::from(r#"{"installed":{"client_id":"has spaces in it"}}"#),
-            "its client has no client ID",
+            "the client ID must be 1 to 256",
         ),
     ];
     for (text, sentence) in refused {
@@ -288,7 +285,8 @@ fn each_refusal_of_a_client_has_its_sentence_and_never_quotes_the_file() {
         assert!(signing.clients().is_empty());
     }
 
-    // What only the engine judges is refused when the client is saved, in a sentence as well.
+    // The engine judges the client before it is shown for saving (CON-129): a file without a
+    // secret, and a typed ID it refuses, are not used, in a sentence that quotes nothing.
     let signing = Signing::new();
     let mut harness = signing.mount(WIDE, HEIGHT);
     open_google(&signing, &mut harness);
@@ -297,11 +295,12 @@ fn each_refusal_of_a_client_has_its_sentence_and_never_quotes_the_file() {
         client_file_without_secret().into_bytes(),
     )]);
     press(&signing, &mut harness, "Choose the client file");
-    save_client(&signing, &mut harness);
-    assert!(says(
-        &harness,
-        "The client was not saved: its client has no secret"
-    ));
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("client.json was not used: its client has no secret"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Save the client"), "{shown}");
     assert!(signing.clients().is_empty());
 
     let signing = Signing::new();
@@ -310,10 +309,9 @@ fn each_refusal_of_a_client_has_its_sentence_and_never_quotes_the_file() {
     type_into(&mut harness, "Client ID", "not an id");
     paste(&signing, &mut harness, "Client secret", CLIENT_SECRET);
     press(&signing, &mut harness, "Use this ID and secret");
-    save_client(&signing, &mut harness);
     let shown = everything(&harness);
     assert!(
-        shown.contains("The client was not saved: the client ID must be 1 to 256"),
+        shown.contains("The typed client was not used: the client ID must be 1 to 256"),
         "{shown}"
     );
     assert!(!shown.contains(CLIENT_SECRET));
@@ -693,7 +691,7 @@ fn the_listing_runs_and_can_be_cancelled() {
     let signing = Signing::new();
     let mut harness = with_account(&signing, WIDE);
     signing.google.gate.hold();
-    press(&signing, &mut harness, "Show projects");
+    press(&signing, &mut harness, "Refresh the project list");
     assert!(says(&harness, "Listing the account's projects"));
     press(&signing, &mut harness, "Cancel the listing");
     assert!(says(&harness, "The listing was cancelled."));
@@ -710,7 +708,7 @@ fn a_refused_incomplete_or_not_granted_listing_says_so_and_offers_a_project_id()
     let signing = Signing::new();
     let mut harness = with_account(&signing, WIDE);
     signing.google.listing(Projects::Refused);
-    press(&signing, &mut harness, "Show projects");
+    press(&signing, &mut harness, "Refresh the project list");
     assert!(says(
         &harness,
         &format!("the permission {LIST_PERMISSION} is missing")
@@ -718,7 +716,7 @@ fn a_refused_incomplete_or_not_granted_listing_says_so_and_offers_a_project_id()
     assert!(enabled(&harness, "Type a project ID"));
 
     signing.google.listing(Projects::Endless);
-    press(&signing, &mut harness, "Show projects");
+    press(&signing, &mut harness, "Refresh the project list");
     assert!(says(&harness, "The listing stopped after 100 pages"));
     assert!(enabled(&harness, "Type a project ID"));
     assert!(has(&harness, Role::Button, &project_entry()));
@@ -1106,7 +1104,7 @@ fn in_the_compact_class_an_accounts_actions_are_in_a_menu() {
         .query_all_by_role(Role::MenuItem)
         .filter_map(|node| node.accesskit_node().label())
         .collect();
-    assert_eq!(items, ["Show projects", "Sign out"]);
+    assert_eq!(items, ["Refresh the project list", "Sign out"]);
     harness
         .get_by_role_and_label(Role::MenuItem, "Sign out")
         .click();
@@ -1186,5 +1184,88 @@ fn each_screen_in_both_themes_at_four_widths() {
         failures.is_empty(),
         "snapshots differ:\n{}",
         failures.join("\n")
+    );
+}
+
+// ----- the connection screens, completed --------------------------------------------------------
+
+#[test]
+fn the_decision_says_how_long_it_waits_and_once_kept_done_stands_alone() {
+    covers!(UI: "CON-080", "CON-132");
+    let signing = Signing::new();
+    let mut harness = signing.mount(WIDE, HEIGHT);
+    to_decision(&signing, &mut harness);
+    let shown = everything(&harness);
+    // The engine's own time, ten minutes (CON-080).
+    assert!(
+        shown.contains("The choice waits up to 10 minutes; then it is dropped"),
+        "{shown}"
+    );
+    press(&signing, &mut harness, "Keep this account");
+    assert!(has(&harness, Role::Button, "Done"));
+    assert!(
+        !has(&harness, Role::Button, "Cancel"),
+        "nothing is left to cancel"
+    );
+    assert_eq!(focused(&harness).as_deref(), Some("Done"));
+}
+
+#[test]
+fn a_listing_does_not_read_the_accounts_again() {
+    covers!(UI: "CON-132");
+    let signing = Signing::new();
+    let mut harness = with_account(&signing, WIDE);
+    // Once listed, the same action lists again (CON-110).
+    visible(&harness, Role::Button, "Refresh the project list").click_accesskit();
+    // Frame by frame: the listing runs as one task; once it has ended, no frame asks the engine
+    // for anything more. What changed in the accounts, the engine announces.
+    let mut finished = Vec::new();
+    for _ in 0..12 {
+        harness.run_ok();
+        finished.push(signing.rig.spawner.run_until_stalled());
+    }
+    let listed = finished
+        .iter()
+        .position(|count| *count > 0)
+        .expect("the listing ran");
+    assert!(
+        finished[listed + 1..].iter().all(|count| *count == 0),
+        "the frames after the listing asked the engine again: {finished:?}"
+    );
+    assert!(has(&harness, Role::Button, &project_entry()));
+}
+
+#[test]
+fn a_connection_imported_without_its_sign_in_begins_with_the_client() {
+    covers!(UI: "LOC-041");
+    let signing = Signing::new();
+    let mut harness = with_account(&signing, WIDE);
+    add_listed(&signing, &mut harness);
+    let mut clearing = signing
+        .engine
+        .by(firecraft_engine::Caller::Interface)
+        .call_with::<firecraft_engine::commands::data::Clear>(
+        firecraft_engine::commands::data::ClearParams {
+            family: firecraft_engine::commands::data::DataFamily::Credentials,
+        },
+        firecraft_engine::Options {
+            confirm: Some(String::from("credentials")),
+        },
+    );
+    signing.rig.spawner.run_until_stalled();
+    assert!(common::adding::finished(&mut clearing).unwrap().is_ok());
+    signing.settle(&mut harness);
+    assert!(
+        says(&harness, "Its Google sign-in is not on this device."),
+        "{}",
+        everything(&harness)
+    );
+    press(&signing, &mut harness, "Sign in");
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    // The method begins with the client: a client is supplied, or one saved is chosen.
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("Choose the client file") || shown.contains("Use this client"),
+        "{shown}"
     );
 }

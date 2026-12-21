@@ -19,6 +19,7 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::connections::view::{MethodName, Tag};
 use firecraft_ports::PlatformKind;
+use firecraft_ports::system::process::{NamedFile, SignInFiles};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
 use firecraft_ui::appearance::ThemeChoice;
@@ -253,6 +254,36 @@ fn screens() -> Vec<(&'static str, Screen)> {
             clouding.not_signed_in();
             press(clouding, harness, "Run this program");
         }),
+        ("suggestions", |clouding, harness| {
+            clouding.process.set_sign_in_files(SignInFiles {
+                application_default_credentials: true,
+                credentials_file: Some(NamedFile {
+                    path: NAMED_KEY.to_owned(),
+                    exists: true,
+                }),
+            });
+            press(clouding, harness, "Add project");
+        }),
+        ("offered-account", |clouding, harness| {
+            clouding.info(Info::NoAddress);
+            kept(clouding, harness, PROJECT);
+            clouding.info(Info::User);
+            later(clouding);
+            clouding.prints();
+            press(clouding, harness, "Test again");
+        }),
+        ("location-again", |clouding, harness| {
+            kept(clouding, harness, PROJECT);
+            clouding.program_changed();
+            later(clouding);
+            press(clouding, harness, "Test again");
+            press(clouding, harness, "Confirm the location again");
+        }),
+        ("project-gone", |clouding, harness| {
+            kept(clouding, harness, PROJECT);
+            clouding.project_deleted();
+            press(clouding, harness, "Refresh the project list");
+        }),
     ]
 }
 
@@ -290,4 +321,337 @@ fn each_screen_in_both_themes_at_two_widths() {
         "snapshots differ:\n{}",
         failures.join("\n")
     );
+}
+
+// ----- the connection screens, completed --------------------------------------------------------
+
+/// The key file `GOOGLE_APPLICATION_CREDENTIALS` names in the tests.
+const NAMED_KEY: &str = "/home/someone/keys/demo-project-key.json";
+
+/// A Google Cloud CLI connection to `project`, kept with the Development tag and tested, then
+/// open on its overview.
+fn kept(clouding: &Clouding, harness: &mut Shell, project: &str) {
+    press(clouding, harness, "Add project");
+    press(clouding, harness, "Use the Google Cloud CLI sign-in");
+    to_account(clouding, harness);
+    type_into(harness, "Project ID", project);
+    activate(harness, Role::RadioButton, "Development");
+    clouding.prints();
+    press(clouding, harness, "Keep and test");
+    assert!(
+        has(harness, Role::Button, "Done"),
+        "{}",
+        everything(harness)
+    );
+    press(clouding, harness, "Done");
+}
+
+/// Two hours on: the token the CLI printed has expired, so the next use runs it again.
+fn later(clouding: &Clouding) {
+    clouding
+        .rig
+        .clock
+        .advance(std::time::Duration::from_secs(2 * 60 * 60));
+}
+
+#[test]
+fn what_the_device_holds_is_offered_and_nothing_is_run_or_read_before_it_is_confirmed() {
+    covers!(UI: "CON-126");
+    let clouding = Clouding::new();
+    clouding.process.set_sign_in_files(SignInFiles {
+        application_default_credentials: true,
+        credentials_file: Some(NamedFile {
+            path: NAMED_KEY.to_owned(),
+            exists: true,
+        }),
+    });
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    press(&clouding, &mut harness, "Add project");
+    assert!(
+        says(&harness, "Found on this computer"),
+        "{}",
+        everything(&harness)
+    );
+    assert!(says(&harness, GCLOUD));
+    assert!(says(&harness, NAMED_KEY));
+    assert!(says(&harness, "Nothing of these was run or read"));
+    assert!(clouding.process.sign_in_files_asked() > 0);
+    assert!(
+        clouding.process.runs().is_empty(),
+        "nothing runs to find them"
+    );
+
+    // The Google Cloud CLI leads to its location, still not run.
+    press(&clouding, &mut harness, "Use the Google Cloud CLI found");
+    assert!(has(&harness, Role::Button, "Run this program"));
+    assert!(clouding.process.runs().is_empty());
+
+    // The key file leads to the key method, and is read only when the user asks.
+    let clouding = Clouding::new();
+    clouding.process.set_sign_in_files(SignInFiles {
+        application_default_credentials: false,
+        credentials_file: Some(NamedFile {
+            path: NAMED_KEY.to_owned(),
+            exists: true,
+        }),
+    });
+    let picker_of = clouding.rig.files.clone().unwrap();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    press(&clouding, &mut harness, "Add project");
+    assert!(
+        !says(&harness, "Use the Google Cloud CLI found"),
+        "no sign-in, no offer"
+    );
+    press(&clouding, &mut harness, "Use the key file found");
+    assert!(
+        says(&harness, "It has not been read"),
+        "{}",
+        everything(&harness)
+    );
+    assert!(
+        picker_of.dropped_requests().is_empty(),
+        "read before the user asked"
+    );
+    press(&clouding, &mut harness, "Read this key file");
+    assert_eq!(
+        picker_of.dropped_requests(),
+        vec![std::path::PathBuf::from(NAMED_KEY)]
+    );
+}
+
+#[test]
+fn nothing_is_offered_on_the_web() {
+    covers!(UI: "CON-126");
+    let web = common::adding::Adding::on(PlatformKind::Web);
+    let mut harness = web.mount(WIDE, HEIGHT);
+    common::adding::open_add(&mut harness);
+    assert!(!says(&harness, "Found on this computer"));
+}
+
+#[test]
+fn running_the_program_is_a_caution_and_cancel_has_the_focus() {
+    covers!(UI: "SEC-126");
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    press(&clouding, &mut harness, "Add project");
+    // From the keyboard: the method's button has the focus and goes with the step it opens.
+    visible(&harness, Role::Button, "Use the Google Cloud CLI sign-in").focus();
+    harness.run_ok();
+    harness.key_press(egui::Key::Enter);
+    harness.run_ok();
+    clouding.settle(&mut harness);
+    assert!(has(&harness, Role::Button, "Run this program"));
+    // Enter, the next key pressed, acts on the focus: Cancel closes, and nothing was run.
+    harness.key_press(egui::Key::Enter);
+    harness.run_ok();
+    clouding.settle(&mut harness);
+    assert!(
+        !has(&harness, Role::Dialog, "Add connection"),
+        "Enter did not reach Cancel: {}",
+        everything(&harness)
+    );
+    assert!(clouding.process.runs().is_empty(), "the program was run");
+}
+
+#[test]
+fn the_decision_says_how_long_it_waits() {
+    covers!(UI: "CON-132");
+    let clouding = Clouding::new();
+    let mut harness = method(&clouding);
+    to_account(&clouding, &mut harness);
+    let shown = everything(&harness);
+    // The engine's own time, ten minutes (CON-132).
+    assert!(
+        shown.contains("The choice waits up to 10 minutes; then it is dropped"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_account_the_cli_now_names_is_offered_and_used_only_when_the_user_says_so() {
+    // CON-021 has no UI in its Verify cell: a unit marker until it has.
+    covers!(UI: "CON-021");
+    // A connection kept while the account was unknown, tested once the CLI names one.
+    let offered = || {
+        let clouding = Clouding::new();
+        clouding.info(Info::NoAddress);
+        let mut harness = clouding.mount(WIDE, HEIGHT);
+        kept(&clouding, &mut harness, PROJECT);
+        assert_eq!(clouding.connections()[0].principal, None);
+        clouding.info(Info::User);
+        later(&clouding);
+        clouding.prints();
+        press(&clouding, &mut harness, "Test again");
+        (clouding, harness)
+    };
+
+    let (clouding, mut harness) = offered();
+    assert!(says(&harness, USER), "{}", everything(&harness));
+    assert_eq!(
+        clouding.connections()[0].principal,
+        None,
+        "used before the user said so"
+    );
+    press(&clouding, &mut harness, "Use this account");
+    assert_eq!(
+        clouding.connections()[0]
+            .principal
+            .as_ref()
+            .map(|principal| principal.shown.as_str()),
+        Some(USER)
+    );
+
+    // Keep waiting leaves the account unknown, and the same account is not offered again in
+    // this session.
+    let (clouding, mut harness) = offered();
+    press(&clouding, &mut harness, "Keep waiting");
+    assert!(!has(&harness, Role::Button, "Use this account"));
+    assert!(says(
+        &harness,
+        "is not offered again until FireCraft starts again"
+    ));
+    later(&clouding);
+    clouding.prints();
+    press(&clouding, &mut harness, "Test again");
+    assert!(!has(&harness, Role::Button, "Use this account"));
+    assert_eq!(clouding.connections()[0].principal, None);
+}
+
+#[test]
+fn a_changed_program_is_not_run_and_its_location_is_confirmed_again() {
+    covers!(UI: "CON-053", "SEC-126");
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    kept(&clouding, &mut harness, PROJECT);
+    let runs = clouding.process.runs().len();
+    clouding.program_changed();
+    later(&clouding);
+    press(&clouding, &mut harness, "Test again");
+    assert_eq!(
+        clouding.process.runs().len(),
+        runs,
+        "a changed program was run"
+    );
+    let shown = everything(&harness);
+    assert!(shown.contains("Needs attention"), "{shown}");
+    assert!(shown.contains("changed since you confirmed it"), "{shown}");
+    press(&clouding, &mut harness, "Confirm the location again");
+    assert!(says(
+        &harness,
+        "changed since you confirmed it, so it was not run"
+    ));
+    assert!(has(&harness, Role::Button, "Run this program"));
+    clouding.signed_in();
+    press(&clouding, &mut harness, "Run this program");
+    assert!(
+        says(
+            &harness,
+            "The location was confirmed again: 1 connection runs this program"
+        ),
+        "{}",
+        everything(&harness)
+    );
+    assert!(has(&harness, Role::Button, "Done"));
+    assert!(!has(&harness, Role::Button, "Cancel"), "Done stands alone");
+}
+
+#[test]
+fn a_cli_that_is_signed_out_needs_attention_with_the_command_on_home() {
+    covers!(UI: "CON-053");
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    kept(&clouding, &mut harness, PROJECT);
+    later(&clouding);
+    clouding.not_signed_in();
+    press(&clouding, &mut harness, "Test again");
+    activate(&mut harness, Role::Button, "Home");
+    clouding.settle(&mut harness);
+    let shown = everything(&harness);
+    assert!(shown.contains("Needs attention"), "{shown}");
+    assert!(
+        shown.contains("gcloud auth application-default login"),
+        "the next step names the command: {shown}"
+    );
+    assert!(!shown.contains("synthetic-output-that-must-not-show"));
+}
+
+#[test]
+fn the_overview_says_the_credential_when_it_was_added_and_used_and_how_to_revoke_it() {
+    covers!(UI: "SEC-009", "ARC-072");
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    kept(&clouding, &mut harness, PROJECT);
+    clouding
+        .rig
+        .clock
+        .advance(std::time::Duration::from_secs(2 * 60 * 60));
+    harness.run_ok();
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("The Google Cloud CLI's application default sign-in"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("2 hours ago (1970-01-01 00:00 UTC)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("gcloud auth application-default revoke"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Last tested 1970-01-01 00:00 UTC"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn refreshing_the_project_list_marks_a_connection_whose_project_is_gone() {
+    covers!(UI: "CON-110");
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    kept(&clouding, &mut harness, PROJECT);
+    clouding.project_deleted();
+    press(&clouding, &mut harness, "Refresh the project list");
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("The credential reaches 0 projects."),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("1 connection of this credential has a project that is not in the list"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Its project, demo-project, was not in the last list"),
+        "{shown}"
+    );
+    assert!(clouding.connections()[0].project_gone, "marked");
+    assert_eq!(clouding.connections().len(), 1, "never removed");
+    activate(&mut harness, Role::Button, "Home");
+    clouding.settle(&mut harness);
+    assert!(says(&harness, "Not in the last project list"));
+}
+
+#[test]
+fn first_run_offers_what_the_device_holds_and_leads_to_its_method() {
+    covers!(UI: "CON-126", "UX-165");
+    let mut clouding = Clouding::new();
+    clouding.rig.first_run = true;
+    clouding.process.set_sign_in_files(SignInFiles {
+        application_default_credentials: true,
+        credentials_file: None,
+    });
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    clouding.settle(&mut harness);
+    assert!(
+        says(&harness, "Connect a real project"),
+        "{}",
+        everything(&harness)
+    );
+    assert!(says(&harness, "Found on this computer"));
+    assert!(clouding.process.runs().is_empty());
+    press(&clouding, &mut harness, "Use the Google Cloud CLI found");
+    assert!(has(&harness, Role::Button, "Run this program"));
+    assert!(clouding.process.runs().is_empty());
 }

@@ -10,7 +10,7 @@ use firecraft_engine::connections::gcloud::GcloudPorts;
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{About, BuildInfo, Caller, Engine, NetworkPorts, Notify, Ports, commands};
 use firecraft_model::Error;
-use firecraft_ports::fakes::{FakeClock, FakeLogSink, FakeOpener, FakeProcess, FakeSigner};
+use firecraft_ports::fakes::{FakeLogSink, FakeOpener, FakeProcess, FakeSigner};
 use firecraft_ports::system::process::{
     EntryFacts, Fingerprint, LocationFacts, Owner, PRINT_TOKEN_ARGS, ProgramLocation, SearchInputs,
     VERSION_ARGS,
@@ -65,6 +65,8 @@ fn response(status: u16, body: &str) -> HttpResponse {
 #[derive(Clone)]
 pub struct Google {
     info: Arc<Mutex<Info>>,
+    /// The listing no longer names [`PROJECT`], as after the project was deleted.
+    gone: Arc<Mutex<bool>>,
 }
 
 impl Google {
@@ -79,6 +81,9 @@ impl Google {
             };
         }
         if host == "firebase.googleapis.com" && path == "/v1beta1/projects" {
+            if *self.gone.lock().unwrap() {
+                return response(200, r#"{"results":[]}"#);
+            }
             return response(
                 200,
                 &format!(
@@ -138,6 +143,7 @@ pub struct Clouding {
     pub process: FakeProcess,
     pub engine: Engine,
     info: Arc<Mutex<Info>>,
+    gone: Arc<Mutex<bool>>,
 }
 
 impl Clouding {
@@ -154,8 +160,10 @@ impl Clouding {
         });
         process.put_file(GCLOUD, facts(false));
         let info = Arc::new(Mutex::new(Info::User));
+        let gone = Arc::new(Mutex::new(false));
         let google = Google {
             info: Arc::clone(&info),
+            gone: Arc::clone(&gone),
         };
         let engine = engine(&rig, &saved, &google, &process);
         Self {
@@ -163,7 +171,13 @@ impl Clouding {
             process,
             engine,
             info,
+            gone,
         }
+    }
+
+    /// From now on the listing of the account's projects no longer names [`PROJECT`].
+    pub fn project_deleted(&self) {
+        *self.gone.lock().unwrap() = true;
     }
 
     /// From now on token information answers `info`.
@@ -179,6 +193,14 @@ impl Clouding {
     /// A group can write to the folder of `gcloud`.
     pub fn group_can_write(&self) {
         self.process.put_file(GCLOUD, facts(true));
+    }
+
+    /// The program at the confirmed location changed, as an update or a reinstall changes it:
+    /// its fingerprint differs, so it is not run until the location is confirmed again.
+    pub fn program_changed(&self) {
+        let mut changed = facts(false);
+        changed.fingerprint.size = 8192;
+        self.process.put_file(GCLOUD, changed);
     }
 
     /// The next run checks the version and prints a token.
@@ -222,6 +244,7 @@ impl Clouding {
                 .map(|picker| Arc::new(picker) as Arc<dyn FilePicker>),
             opener: Some(Arc::new(FakeOpener::new()) as Arc<dyn Opener>),
             storage: None,
+            clock: Arc::new(self.rig.clock.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);
@@ -247,7 +270,7 @@ impl Clouding {
 }
 
 fn engine(rig: &Rig, saved: &Saved, google: &Google, process: &FakeProcess) -> Engine {
-    let clock = FakeClock::default();
+    let clock = rig.clock.clone();
     let registry = commands::registry(About {
         build: BuildInfo {
             version: VERSION,

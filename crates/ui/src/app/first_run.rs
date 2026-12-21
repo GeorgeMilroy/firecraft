@@ -51,6 +51,8 @@ pub(crate) struct FirstRun {
     left: bool,
     /// First run was left by **Skip** or Escape: Home's **Add project** takes the focus.
     focus_home: bool,
+    /// The sign-ins on this device were looked for when first run was shown (CON-126).
+    looked: bool,
 }
 
 impl FirstRun {
@@ -59,12 +61,13 @@ impl FirstRun {
         Self {
             left: true,
             focus_home: false,
+            looked: false,
         }
     }
 }
 
 /// How first run was left.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Leave {
     /// **Skip** or Escape: on to Home.
     Skip,
@@ -72,6 +75,8 @@ enum Leave {
     Add,
     /// Add connection at the emulators method.
     Emulators,
+    /// Add connection at the method of a sign-in found on this device (CON-126).
+    Suggested(super::suggest::Chosen),
 }
 
 /// Whether first run shows now: on Home's place, with nothing saved that the app can see, while
@@ -122,7 +127,7 @@ pub(crate) fn start(ui: &mut Ui, screens: &mut Screens) {
 /// Leaves first run: it is not shown again, on this device where the setting can be saved.
 fn leave(screens: &mut Screens, how: Leave) {
     screens.first_run.left = true;
-    screens.first_run.focus_home = how == Leave::Skip;
+    screens.first_run.focus_home = matches!(how, Leave::Skip);
     let mut preferences = screens.preferences;
     preferences.first_run_completed = true;
     screens.set_preferences(preferences);
@@ -130,6 +135,7 @@ fn leave(screens: &mut Screens, how: Leave) {
         Leave::Skip => return,
         Leave::Add => Start::Methods,
         Leave::Emulators => Start::Emulator(None),
+        Leave::Suggested(chosen) => Start::Suggested(chosen),
     };
     if screens.adding.is_none() {
         screens.adding = Some(Add::new(start));
@@ -139,6 +145,13 @@ fn leave(screens: &mut Screens, how: Leave) {
 /// Draws first run. Returns how it was left in this frame, if it was.
 fn show(ui: &mut Ui, screens: &mut Screens) -> Option<Leave> {
     let palette = *Palette::of(ui.visuals().dark_mode);
+    // The sign-ins on this device are looked for once, as first run shows (CON-126): by path
+    // only, nothing is run or read.
+    if !screens.first_run.looked {
+        screens.first_run.looked = true;
+        let offered = super::suggest::offered(screens);
+        screens.suggestions.look(&screens.engine, offered);
+    }
     let mut left = None;
     // Escape leaves at once, unless something over first run takes it: a menu, or Add
     // connection, which opens only as first run is left.
@@ -234,10 +247,12 @@ fn show(ui: &mut Ui, screens: &mut Screens) -> Option<Leave> {
     });
     ui.add_space(space::M);
 
-    // The sign-ins found on this device (CON-126) belong here, on desktop, as Home and Add
-    // connection offer them.
+    // The sign-ins found on this device (CON-126), on desktop, as Add connection offers them.
     card(ui, Some(&tr!("Connect a real project")), |ui| {
         ui.set_width(ui.available_width());
+        if let Some(chosen) = super::suggest::show(ui, &screens.suggestions, blocked.as_ref()) {
+            left = Some(Leave::Suggested(chosen));
+        }
         ui.label(
             Type::Body
                 .wrapped(tr!(

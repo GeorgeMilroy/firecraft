@@ -421,26 +421,52 @@ fn colour_choice(ui: &mut Ui, chosen: &mut u8, disabled: Option<&str>) {
                 ui,
                 &tr!("Shown beside the environment tag, never in its place."),
             );
+            // One option is one group: its swatch, its radio and its name sit close together,
+            // and the options are set further apart, so that a swatch is read with its own
+            // name and never with the one before it. Each group asks for its own width, which
+            // it measured at the frame before, so that the row wraps between groups, never
+            // inside one.
             let mut option = |ui: &mut Ui, value: u8| {
-                ui.horizontal(|ui| {
-                    if value != 0 {
-                        colour::swatch(ui, value);
-                    }
-                    let name = colour::name(value);
-                    let selected = *chosen == value;
-                    let response = ui.add_enabled(
-                        disabled.is_none(),
-                        egui::RadioButton::new(selected, name.as_str()),
-                    );
-                    response.widget_info(|| {
-                        WidgetInfo::selected(Role::RadioButton, disabled.is_none(), selected, &name)
-                    });
-                    if response.clicked() {
-                        *chosen = value;
-                    }
-                });
+                let id = ui.scope_id().with((ident!("colour-option"), value));
+                let size = ui
+                    .data(|data| data.get_temp::<egui::Vec2>(id))
+                    .unwrap_or_default();
+                let group = ui.allocate_ui_with_layout(
+                    size,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = space::XS;
+                        if value != 0 {
+                            colour::swatch(ui, value);
+                        }
+                        let name = colour::name(value);
+                        let selected = *chosen == value;
+                        let response = ui.add_enabled(
+                            disabled.is_none(),
+                            egui::RadioButton::new(selected, name.as_str()),
+                        );
+                        response.widget_info(|| {
+                            WidgetInfo::selected(
+                                Role::RadioButton,
+                                disabled.is_none(),
+                                selected,
+                                &name,
+                            )
+                        });
+                        if response.clicked() {
+                            *chosen = value;
+                        }
+                    },
+                );
+                let measured = group.response.rect.size();
+                if measured != size {
+                    ui.data_mut(|data| data.insert_temp(id, measured));
+                    // Placed again at the next frame, by the width just measured.
+                    ui.ctx().request_repaint();
+                }
             };
             ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = space::L;
                 option(ui, 0);
                 for value in colour::CHOICES {
                     option(ui, value);

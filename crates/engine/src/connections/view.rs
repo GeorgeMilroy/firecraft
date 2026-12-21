@@ -288,6 +288,27 @@ pub struct ConnectionView {
     /// For an emulator connection, each of its emulators and whether it runs (CON-034); empty
     /// for every other connection.
     pub emulators: Vec<super::emulators::EmulatorView>,
+    /// When it was saved for the first time, by the engine's clock (SEC-009); `None` for a
+    /// connection saved before this was kept. On the wire, RFC 3339 in UTC.
+    #[serde(serialize_with = "maybe_rfc3339")]
+    #[schemars(with = "Option<String>")]
+    pub added: Option<UtcTime>,
+    /// When its credential last sent a request in this run, by a test or a listing (SEC-009);
+    /// `None` until then. Kept in memory only.
+    #[serde(serialize_with = "maybe_rfc3339")]
+    #[schemars(with = "Option<String>")]
+    pub last_used: Option<UtcTime>,
+}
+
+/// `at`, when there is one, as RFC 3339 in UTC.
+fn maybe_rfc3339<S: serde::Serializer>(
+    at: &Option<UtcTime>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    match at {
+        Some(at) => serializer.collect_str(at),
+        None => serializer.serialize_none(),
+    }
 }
 
 /// The last connection test of a connection in this run (UX-361), as its overview shows it.
@@ -417,6 +438,8 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
             net.needs_attention(&record.id, access(record)).as_ref(),
         ),
         emulators: net.emulators.views(record),
+        added: record.added.map(UtcTime::from_millis_since_epoch),
+        last_used: held.last_used,
     }
 }
 

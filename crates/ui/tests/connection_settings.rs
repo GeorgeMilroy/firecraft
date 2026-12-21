@@ -949,3 +949,83 @@ fn the_settings_groups_colours_and_credential_views_in_both_themes_at_four_width
         failures.join("\n")
     );
 }
+
+#[test]
+fn each_colour_option_keeps_its_swatch_beside_its_name_and_the_options_apart() {
+    covers!(UI: "CON-112");
+    const NAMES: [&str; 8] = [
+        "Cyan", "Violet", "Magenta", "Pink", "Lime", "Teal", "Sand", "Grey",
+    ];
+    // The space inside an option (`space::XS`) and between options (`space::L`), in points.
+    const INSIDE: f64 = 4.0;
+    const BETWEEN: f64 = 16.0;
+    for width in [360.0, WIDE] {
+        let home = HomeRig::new();
+        home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+        let mut harness = home.mount(width, HIGH);
+        open_settings(&home, &mut harness, "Alpha");
+        let radios: Vec<_> = harness
+            .query_all_by_role(Role::RadioButton)
+            .filter(|node| {
+                node.accesskit_node()
+                    .label()
+                    .is_some_and(|label| NAMES.contains(&label.as_str()))
+            })
+            .map(|node| node.accesskit_node().bounding_box().unwrap())
+            .collect();
+        assert_eq!(radios.len(), 8, "at {width}");
+        let swatches: Vec<_> = harness
+            .query_all_by(|node| node.is_hidden())
+            .filter_map(|node| node.accesskit_node().bounding_box())
+            .filter(|rect| {
+                (rect.width() - 16.0).abs() < 0.5
+                    && (rect.height() - 16.0).abs() < 0.5
+                    && rect.y0 >= radios[0].y0 - 16.0
+            })
+            .collect();
+        for radio in &radios {
+            assert!(
+                radio.x1 <= f64::from(width),
+                "an option runs past the edge at {width}"
+            );
+            // Its swatch is just before it, on the same line.
+            let swatch = swatches
+                .iter()
+                .filter(|swatch| {
+                    swatch.x1 <= radio.x0 + 0.5 && swatch.y0 < radio.y1 && swatch.y1 > radio.y0
+                })
+                .max_by(|a, b| a.x1.total_cmp(&b.x1))
+                .unwrap_or_else(|| panic!("no swatch beside an option at {width}"));
+            let inside = radio.x0 - swatch.x1;
+            // The options of a line stand on the same line.
+            for other in radios
+                .iter()
+                .filter(|other| other.y0 < radio.y1 && other.y1 > radio.y0)
+            {
+                assert!(
+                    (other.y0 - radio.y0).abs() < 0.5,
+                    "options of a line stagger at {width}"
+                );
+            }
+            assert!(
+                inside <= INSIDE + 0.5,
+                "swatch {inside} points from its name at {width}"
+            );
+            // What comes before the swatch on its line is another option, further away.
+            if let Some(before) = radios
+                .iter()
+                .filter(|other| {
+                    other.x1 <= swatch.x0 + 0.5 && other.y0 < swatch.y1 && other.y1 > swatch.y0
+                })
+                .max_by(|a, b| a.x1.total_cmp(&b.x1))
+            {
+                let between = swatch.x0 - before.x1;
+                assert!(
+                    between >= BETWEEN - 0.5,
+                    "options {between} points apart at {width}"
+                );
+                assert!(between > inside);
+            }
+        }
+    }
+}

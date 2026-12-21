@@ -32,7 +32,7 @@ use firecraft_engine::{
     Options, Ports, SecretText, StorePorts, commands,
 };
 use firecraft_model::{Category, Error, error_code};
-use firecraft_ports::fakes::{FakeClock, FakeLogSink, FakeRandom, FakeSigner, block_on};
+use firecraft_ports::fakes::{FakeLogSink, FakeRandom, FakeSigner, block_on};
 use firecraft_ports::{
     BodyStream, BoxFuture, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger,
 };
@@ -292,7 +292,7 @@ impl HomeRig {
         with_network: bool,
     ) -> Self {
         let rig = Rig::with_saved(saved);
-        let clock = FakeClock::default();
+        let clock = rig.clock.clone();
         let registry = commands::registry(About {
             build: BuildInfo {
                 version: VERSION,
@@ -464,6 +464,7 @@ impl HomeRig {
             files: None,
             opener: None,
             storage: None,
+            clock: Arc::new(self.rig.clock.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);

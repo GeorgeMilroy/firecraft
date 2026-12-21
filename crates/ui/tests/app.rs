@@ -57,7 +57,7 @@ impl Rig {
         let ports = Ports {
             spawner: Arc::new(self.spawner.clone()),
             clock: Arc::new(clock.clone()),
-            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock.clone())),
         };
         let context = Arc::clone(&self.context);
         let notify: Arc<dyn Notify> = Arc::new(move || {
@@ -73,6 +73,7 @@ impl Rig {
             files: None,
             opener: None,
             storage: None,
+            clock: Arc::new(clock),
         })
         // These tests are about the frame, not about first run.
         .past_first_run()

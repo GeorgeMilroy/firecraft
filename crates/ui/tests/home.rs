@@ -904,3 +904,88 @@ fn home_the_overview_and_the_switcher_in_both_themes_at_the_narrowest_and_a_wide
         failures.join("\n")
     );
 }
+
+// ----- the connection screens, completed --------------------------------------------------------
+
+#[test]
+fn needs_attention_says_why_in_words_and_the_next_step_on_home_the_switcher_and_the_overview() {
+    covers!(UI: "CON-053");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.network.answer(Answer::RefuseTokens);
+    home.test(&alpha);
+    // A key Google refuses at the exchange: deleted, or the clock is wrong.
+    let reason = "Google refused it: the key was deleted, or this computer's clock is wrong";
+    let step = "supply the key again, or a new key of the service account, with Replace credential";
+    let mut harness = home.mount(WIDE, HIGH);
+    assert!(says(&harness, reason), "on Home: {:?}", labels(&harness));
+    assert!(says(&harness, step));
+    assert!(
+        !says(&harness, "invalid_grant"),
+        "the wire word is not shown"
+    );
+
+    click(&mut harness, "Choose a connection");
+    assert!(
+        harness
+            .query_all_by_role(Role::Menu)
+            .any(|_| says(&harness, reason)),
+        "in the switcher"
+    );
+    harness.key_press(egui::Key::Escape);
+    run(&home, &mut harness);
+
+    open(&home, &mut harness, "Alpha");
+    assert!(says(&harness, reason), "on the overview");
+    assert!(says(&harness, step));
+    assert!(has(&harness, Role::Button, "Replace credential"));
+}
+
+#[test]
+fn an_imported_connection_without_its_credential_says_how_to_give_it() {
+    covers!(UI: "LOC-041");
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.add_token("Gamma", false);
+    home.call::<Clear>(
+        ClearParams {
+            family: DataFamily::Credentials,
+        },
+        Some("credentials"),
+    )
+    .unwrap();
+    let mut harness = home.mount(WIDE, HIGH);
+    open(&home, &mut harness, "Alpha");
+    assert!(says(&harness, "Its credential is not on this device."));
+    click(&mut harness, "Replace credential");
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert!(has(&harness, Role::Button, "Choose a key file"));
+}
+
+#[test]
+fn times_follow_the_time_zone_and_clock_settings() {
+    covers!(UI: "SEC-009", "ARC-072");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.rig
+        .clock
+        .set_utc(firecraft_model::UtcTime::from_millis_since_epoch(
+            1_797_861_800_000,
+        ));
+    home.test(&alpha);
+    let mut harness = home.mount(WIDE, HIGH);
+    let mut preferences = harness.state().0.preferences();
+    preferences.clock = firecraft_engine::settings::ClockFormat::TwelveHour;
+    harness.state_mut().0.set_preferences(preferences);
+    run(&home, &mut harness);
+    open(&home, &mut harness, "Alpha");
+    assert!(
+        says(&harness, "Last tested 2026-12-21 2:03 PM UTC"),
+        "{:?}",
+        labels(&harness)
+    );
+    assert!(says(&harness, "Last used"));
+    assert!(says(&harness, "just now (2026-12-21 2:03 PM UTC)"));
+    // Added at the epoch, the fake clock's start.
+    assert!(says(&harness, "days ago (1970-01-01 12:00 AM UTC)"));
+}

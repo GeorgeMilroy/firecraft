@@ -50,6 +50,7 @@ pub(crate) mod screens;
 pub(crate) mod settings;
 pub(crate) mod shell;
 pub(crate) mod stored;
+pub(crate) mod suggest;
 pub(crate) mod switcher;
 pub mod view;
 
@@ -67,7 +68,7 @@ use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::{Caller, Engine, Event, Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
-use firecraft_ports::{CapabilityReport, FilePicker, Opener, PlatformKind, Spawner};
+use firecraft_ports::{CapabilityReport, Clock, FilePicker, Opener, PlatformKind, Spawner};
 use std::sync::Arc;
 
 use crate::appearance::{Appearance, Motion, Pointer};
@@ -125,6 +126,9 @@ pub struct Host {
     /// The browser's persistent storage, asked at the first save and shown in Settings → Data
     /// (SEC-077); `None` on desktop, which shows nothing of it.
     pub storage: Option<Arc<dyn PersistentStorage>>,
+    /// The engine's clock: the overview says how long ago a connection was added, used and
+    /// tested by it (SEC-009). The apps pass the clock their engine runs on; the rigs a fake.
+    pub clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for Host {
@@ -193,6 +197,7 @@ impl App {
             files,
             opener,
             storage,
+            clock,
         } = host;
         let engine = engine.by(Caller::Interface);
         let following = Following {
@@ -246,6 +251,8 @@ impl App {
                 renderer: None,
                 origin: None,
                 asked: Vec::new(),
+                suggestions: suggest::Suggestions::default(),
+                clock,
             },
         }
     }

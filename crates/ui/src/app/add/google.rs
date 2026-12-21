@@ -10,15 +10,17 @@
 //! The secrets the interface holds here: the text of the two masked fields (a pasted client file
 //! and a client secret), and once taken from them or read from a file, one buffer that erases
 //! itself, kept until the client is saved or Add connection ends. Before a client is saved its ID
-//! is shown in full: typed, it is what the user typed; in a file, it is read from the file's
-//! `installed` object without the secret ([`file::client_shape`]).
+//! is shown in full, as the engine read it: a file or a typed client goes first to
+//! `connections.google_client.check`, which refuses it with the same reasons as saving, and
+//! saves and sends nothing (CON-129).
 
 use egui::{Id, RichText, Ui};
 use firecraft_engine::commands::google::{
-    AddGoogle, AddGoogleParams, Answer, AnswerOutput, AnswerParams, AnswerSignIn, DecisionKind,
-    DecisionView, GrantScopes, GrantScopesParams, ListClients, ListClientsOutput,
-    ListClientsParams, RemoveClient, RemoveClientOutput, RemoveClientParams, SetClient,
-    SetClientOutput, SetClientParams, SignInOutput,
+    AddGoogle, AddGoogleParams, Answer, AnswerOutput, AnswerParams, AnswerSignIn, CheckClient,
+    CheckClientOutput, CheckClientParams, DecisionKind, DecisionView, GrantScopes,
+    GrantScopesParams, ListClients, ListClientsOutput, ListClientsParams, RemoveClient,
+    RemoveClientOutput, RemoveClientParams, SetClient, SetClientOutput, SetClientParams,
+    SignInOutput,
 };
 use firecraft_engine::connections::google::{ClientView, ServiceGrant, ServiceName};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options};
@@ -26,7 +28,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue, SecretBytes};
 use firecraft_ports::FileFilter;
 
-use super::file::{self, ClientShape, Mailbox};
+use super::file::{self, Mailbox};
 use super::links::address;
 use super::secret::{self, SecretField};
 use super::{DATA, SECONDARY, TEXT, fact, sentence, words};
@@ -215,16 +217,18 @@ pub(crate) fn service_name(service: ServiceName) -> String {
     }
 }
 
-/// The scope a service needs, as Google names it (the scope table of spec 005 section 4). The
-/// engine does not give it yet; it is written here once, for the list the user reads.
-const fn scope_of(service: ServiceName) -> &'static str {
-    match service {
-        ServiceName::Projects | ServiceName::RealtimeDatabaseInstances => {
-            wire!("firebase.readonly")
-        }
-        ServiceName::Firestore => wire!("datastore"),
-        ServiceName::Authentication | ServiceName::StorageBuckets => wire!("firebase"),
-    }
+/// The scopes `service` needs, as Google names them: the engine's own list (CON-105), before the
+/// browser opens and, for an account, as its grant gives them. Each is shown by its last part,
+/// `datastore` for `…/auth/datastore`, the name the consent page and Google's lists use.
+fn scopes_of(service: ServiceName, granted: &[ServiceGrant]) -> String {
+    granted
+        .iter()
+        .find(|grant| grant.service == service)
+        .map_or_else(|| service.scopes(), |grant| grant.scopes)
+        .iter()
+        .map(|scope| scope.rsplit('/').next().unwrap_or(scope))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// What the scope lets FireCraft do, in FireCraft's own words (CON-105).
@@ -270,6 +274,9 @@ pub(crate) struct Flow {
     client_id: String,
     name: String,
     reading: Option<Mailbox<Result<Option<file::Read>, Error>>>,
+    /// A client supplied, while the engine reads it (CON-129): what was supplied, what the
+    /// messages call it, and the check.
+    checking: Option<(Supplied, String, Invocation<CheckClientOutput>)>,
     saving: Option<Invocation<SetClientOutput>>,
     /// Which of [`SERVICES`] are selected for a new sign-in.
     selected: [bool; 5],
@@ -298,6 +305,7 @@ impl Flow {
             client_id: String::new(),
             name: String::new(),
             reading: None,
+            checking: None,
             saving: None,
             selected: [true, false, false, false, false],
             grant: usize::MAX,
@@ -310,7 +318,7 @@ impl Flow {
             Begin::Method => flow.list_clients(screens),
             Begin::ClientFile(read) => {
                 flow.list_clients(screens);
-                flow.supplied_file(read, false);
+                flow.supplied_file(read, false, screens);
             }
             Begin::Again { account } => {
                 flow.purpose = Purpose::Again(account);
@@ -344,6 +352,15 @@ impl Flow {
         }
     }
 
+    /// Whether the flow has ended with something done: an account kept, declined, renewed or
+    /// settled. Nothing is left to cancel then, and **Done** stands alone.
+    pub(crate) const fn finished(&self) -> bool {
+        matches!(
+            self.step,
+            Step::Answered(_) | Step::Ended(Ending::Renewed { .. })
+        )
+    }
+
     /// Whether the flow takes a client file now: chosen, dropped or pasted.
     pub(crate) const fn takes_file(&self) -> bool {
         matches!(self.step, Step::Supply)
@@ -352,6 +369,7 @@ impl Flow {
     /// Whether something runs that a drop must not interrupt.
     pub(crate) const fn busy(&self) -> bool {
         self.reading.is_some()
+            || self.checking.is_some()
             || self.saving.is_some()
             || self.signing.is_some()
             || self.answering.is_some()
@@ -366,6 +384,9 @@ impl Flow {
         if let Some(saving) = self.saving.take() {
             saving.cancel();
         }
+        if let Some((_, _, checking)) = self.checking.take() {
+            checking.cancel();
+        }
         self.reading = None;
         self.file_field.clear(ctx);
         self.secret_field.clear(ctx);
@@ -374,55 +395,56 @@ impl Flow {
         }
     }
 
-    /// A client file arrived as `read`: its shape decides what happens (CON-129). Nothing of its
-    /// content is ever shown.
-    pub(crate) fn supplied_file(&mut self, read: file::Read, pasted: bool) {
-        self.problem = None;
+    /// A client file arrived as `read`: the engine reads it, and its answer decides what
+    /// happens (CON-129). Nothing of its content is ever shown.
+    pub(crate) fn supplied_file(&mut self, read: file::Read, pasted: bool, screens: &Screens) {
         let source = if pasted {
             tr!("The pasted text")
         } else {
             read.name.clone()
         };
-        match file::client_shape(read.bytes.expose()) {
-            ClientShape::Installed(Some(client_id)) => {
-                self.name.clear();
-                self.step = Step::Review(Supplied::File {
-                    name: read.name,
-                    bytes: read.bytes,
-                    client_id,
-                    pasted,
-                });
-            }
-            ClientShape::Installed(None) => {
-                self.problem = Some(tr!(
-                    "{source} was not used: its client has no client ID of letters, digits, “-”, \
-                     “_” and “.”.",
-                    source = source
-                ));
-            }
-            ClientShape::Web => {
-                self.problem = Some(tr!(
-                    "{source} was not used: it is a client of the type Web application, which \
-                     cannot answer FireCraft on this computer. Create a client of the type \
-                     Desktop app.",
-                    source = source
-                ));
-            }
-            ClientShape::ServiceAccount => {
-                self.problem = Some(tr!(
-                    "{source} was not used: it is a service account key, not an OAuth client. \
-                     Close this and choose Use a service account key to add it as a key.",
-                    source = source
-                ));
-            }
-            ClientShape::Other => {
-                self.problem = Some(tr!(
-                    "{source} was not used: it is not the file of a Desktop app client, which \
-                     holds an “installed” client.",
-                    source = source
-                ));
-            }
+        let params = CheckClientParams {
+            name: None,
+            file: Some(secret::parameter(&read.bytes)),
+            client_id: None,
+            secret: None,
+        };
+        let supplied = Supplied::File {
+            name: read.name,
+            bytes: read.bytes,
+            client_id: String::new(),
+            pasted,
+        };
+        self.check(supplied, source, params, screens);
+    }
+
+    /// A client ID and secret typed: the engine checks them as it checks a file (CON-129).
+    fn supplied_typed(&mut self, client_id: String, secret: SecretBytes, screens: &Screens) {
+        let params = CheckClientParams {
+            name: None,
+            file: None,
+            client_id: Some(client_id.clone()),
+            secret: Some(secret::parameter(&secret)),
+        };
+        let supplied = Supplied::Typed { client_id, secret };
+        self.check(supplied, tr!("The typed client"), params, screens);
+    }
+
+    /// Sends `supplied` to `connections.google_client.check`: nothing is saved or sent, and the
+    /// client ID shown before saving is the one the engine read.
+    fn check(
+        &mut self,
+        supplied: Supplied,
+        source: String,
+        params: CheckClientParams,
+        screens: &Screens,
+    ) {
+        self.problem = None;
+        if let Some((_, _, checking)) = self.checking.take() {
+            checking.cancel();
         }
+        let invocation = screens.engine.call::<CheckClient>(params);
+        self.checking = Some((supplied, source, invocation));
     }
 
     // ----- following the engine ------------------------------------------------------------
@@ -457,13 +479,42 @@ impl Flow {
             self.reading = None;
             match result {
                 Ok(None) => {}
-                Ok(Some(read)) => self.supplied_file(read, false),
+                Ok(Some(read)) => self.supplied_file(read, false, screens),
                 Err(error) => {
                     self.problem = Some(tr!(
                         "The file could not be read: {failure}.",
                         failure = words::failure(&error)
                     ));
                 }
+            }
+        }
+        if let Some((_, _, checking)) = &mut self.checking
+            && let Some(result) = ended(checking)
+            && let Some((supplied, source, _)) = self.checking.take()
+        {
+            match result {
+                Ok(output) => {
+                    self.name.clear();
+                    self.step = Step::Review(match supplied {
+                        Supplied::File {
+                            name,
+                            bytes,
+                            pasted,
+                            ..
+                        } => Supplied::File {
+                            name,
+                            bytes,
+                            client_id: output.client_id,
+                            pasted,
+                        },
+                        Supplied::Typed { secret, .. } => Supplied::Typed {
+                            client_id: output.client_id,
+                            secret,
+                        },
+                    });
+                }
+                // The supplied client, its secret with it, is erased here.
+                Err(error) => self.problem = Some(not_used(&error, &source, &self.clients)),
             }
         }
         if let Some(saving) = &mut self.saving
@@ -938,9 +989,9 @@ impl Flow {
     /// secret typed (CON-129).
     fn supply_inputs(&mut self, ui: &mut Ui, screens: &mut Screens) {
         let store = words::store_reason(screens.store.state(), screens.platform);
-        let busy = self.reading.is_some();
+        let busy = self.reading.is_some() || self.checking.is_some();
         if busy {
-            let _ = feedback::spinner(ui, &tr!("Reading the client file"));
+            let _ = feedback::spinner(ui, &tr!("Reading the client"));
         }
         let wait = busy.then(|| tr!("Wait for the file being read."));
         let picker = screens
@@ -982,6 +1033,7 @@ impl Flow {
                     bytes,
                 },
                 true,
+                screens,
             );
         }
         ui.add_space(space::S);
@@ -1009,12 +1061,8 @@ impl Flow {
         {
             let ctx = ui.ctx().clone();
             let secret = self.secret_field.take(&ctx);
-            self.problem = None;
-            self.name.clear();
-            self.step = Step::Review(Supplied::Typed {
-                client_id: self.client_id.trim().to_owned(),
-                secret,
-            });
+            let client_id = self.client_id.trim().to_owned();
+            self.supplied_typed(client_id, secret, screens);
         }
     }
 
@@ -1097,7 +1145,7 @@ impl Flow {
                 let label = tr!(
                     "{service} ({scope})",
                     service = service_name(*service),
-                    scope = scope_of(*service)
+                    scope = scopes_of(*service, &granted)
                 );
                 match &self.purpose {
                     Purpose::Grant(_) => {
@@ -1588,11 +1636,15 @@ fn decision_step(ui: &mut Ui, decision: &DecisionView) {
         });
     }
     ui.add_space(space::S);
+    // How long the choice waits, in whole minutes as the engine rounds them (CON-080, CON-132).
     sentence(
         ui,
         &tr!(
-            "Nothing is saved until you choose. A choice left waiting too long is dropped, and \
-             you then sign in again."
+            one: "Nothing is saved until you choose. The choice waits up to {count} minute; then \
+                  it is dropped, and you sign in again.",
+            other: "Nothing is saved until you choose. The choice waits up to {count} minutes; \
+                    then it is dropped, and you sign in again.",
+            count = decision.expires_in_minutes,
         ),
     );
 }
@@ -1641,6 +1693,21 @@ fn refusal(error: &Error) -> String {
 /// Why a client was not saved or not removed (CON-129, CON-133): one reason, never the file's
 /// content.
 fn client_refusal(error: &Error, clients: &[ClientView]) -> String {
+    client_sentence(error, clients, &tr!("The client was not saved"))
+}
+
+/// Why a client supplied was not used: `source` names it (a file's name, the pasted text, the
+/// typed client), and the reason is the engine's, never a quote of the file (CON-129).
+fn not_used(error: &Error, source: &str, clients: &[ClientView]) -> String {
+    client_sentence(
+        error,
+        clients,
+        &tr!("{source} was not used", source = source),
+    )
+}
+
+/// The sentence of a refusal of a client, which begins with `opening`.
+fn client_sentence(error: &Error, clients: &[ClientView], opening: &str) -> String {
     let code = error.code().as_str();
     let place = match (error.fact(wire!("line")), error.fact(wire!("column"))) {
         (Some(FactValue::Unsigned(line)), Some(FactValue::Unsigned(column))) => Some(tr!(
@@ -1651,7 +1718,13 @@ fn client_refusal(error: &Error, clients: &[ClientView]) -> String {
         _ => None,
     };
     let reason = if code == wire!("auth.google.client.too_large") {
-        tr!("it is larger than 65536 bytes, the most a client file may be.")
+        tr!(
+            "it is larger than {limit} bytes, the most a client file may be.",
+            limit = match error.fact(wire!("limit_bytes")) {
+                Some(FactValue::Unsigned(limit)) => limit.to_string(),
+                _ => firecraft_engine::MAX_KEY_FILE_BYTES.to_string(),
+            }
+        )
     } else if code == wire!("auth.google.client.too_deep") {
         tr!("it nests deeper than a client file may.")
     } else if code == wire!("auth.google.client.not_json") {
@@ -1702,7 +1775,7 @@ fn client_refusal(error: &Error, clients: &[ClientView]) -> String {
             failure = words::failure(error)
         );
     };
-    let sentence = tr!("The client was not saved: {reason}", reason = reason);
+    let sentence = tr!("{opening}: {reason}", opening = opening, reason = reason);
     match place {
         Some(place) => tr!("{sentence} {place}", sentence = sentence, place = place),
         None => sentence,

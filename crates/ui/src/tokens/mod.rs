@@ -301,3 +301,16 @@ pub fn margin(points: f32) -> i8 {
     // `as` from a float saturates and maps NaN to zero, which is the wanted behavior here.
     points.round() as i8
 }
+
+/// The units dates and times are shown in (ARC-072): how a 12-hour clock counts, and how long
+/// ago something happened is said in minutes, hours and days.
+pub mod time {
+    /// Milliseconds in a minute.
+    pub const MINUTE_MILLIS: i64 = 60_000;
+    /// Minutes in an hour.
+    pub const HOUR_MINUTES: i64 = 60;
+    /// Hours in a day.
+    pub const DAY_HOURS: i64 = 24;
+    /// Hours a 12-hour clock counts; noon and midnight are shown as 12.
+    pub const HALF_DAY_HOURS: u8 = 12;
+}

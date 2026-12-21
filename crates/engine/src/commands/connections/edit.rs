@@ -247,6 +247,7 @@ impl Command for SetCredential {
                 holding,
                 project_gone: held.project_gone,
                 last_test: if next_token { held.last_test } else { None },
+                last_used: if next_token { held.last_used } else { None },
             };
             let view = shown(&context, &held);
             book.entries.insert(id.clone(), held);
@@ -651,6 +652,8 @@ impl Command for Duplicate {
             let random = context.local().random()?;
             let mut record = from.record.clone();
             record.id = RecordId::new(&*random)?;
+            // The copy is a connection of its own, added now (SEC-009).
+            record.added = Some(context.ports().clock.now_utc().millis_since_epoch());
             if let Some(name) = params.name {
                 if name.trim().is_empty() {
                     return Err(setting_refused(text!("name")));
@@ -676,6 +679,7 @@ impl Command for Duplicate {
                     holding,
                     project_gone: false,
                     last_test: None,
+                    last_used: None,
                 };
                 let view = shown(&context, &held);
                 book.entries.insert(record.id.clone(), held);

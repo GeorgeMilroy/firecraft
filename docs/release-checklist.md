@@ -399,6 +399,28 @@ what the console did instead.
 
 Record the list as published, or `None known.`
 
+### The threat model matches the release (SEC-100)
+
+Needed before every release that raises the minor version, and whenever a trust boundary, a
+credential type or an allow-listed host has changed since the last review.
+
+**Systems:** none; read sections 2 to 4 and 13 of
+[Security and privacy](specs/003-security-privacy.md) and the code of the tagged commit.
+
+1. Every credential the code holds, stored or in memory only, is listed under A1 with where it is
+   held.
+2. Every host the code may contact is on the egress allow list, and every page it opens is named
+   there as opened in the browser.
+3. Every boundary the code crosses is in section 4 with the threats that cover it: the programs it
+   starts, the sockets it listens on, the files it reads from shared places, and what the web
+   build reads from its host and keeps in the browser.
+4. Every control a threat names is in the code, or is marked with the milestone it arrives in.
+5. Every risk of section 13 still says what the code does.
+
+Record a dated review under `docs/evidence/SEC-100/`, in the form of the records there, naming the
+commit read. A result of fail keeps the release from being published until the specification is
+amended and the review repeated.
+
 ### If the release turns out to be harmful (QA-112)
 
 Follow [Withdrawing a harmful release](guide/withdrawing-a-release.md). A published release is

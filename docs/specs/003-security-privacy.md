@@ -4,7 +4,7 @@
 | --- | --- |
 | Status | Approved |
 | Version | 0.2 |
-| Last updated | 2026-12-20 |
+| Last updated | 2026-12-21 |
 
 ## 1. Purpose
 
@@ -17,34 +17,53 @@ tool with production keys should be able to check how it works.
 
 | # | Asset | Why it matters |
 | --- | --- | --- |
-| A1 | **Credentials**: service account private keys, refresh tokens, access tokens, the device-bound key | Whoever holds them can act on the project with the credential's full permissions |
+| A1 | **Credentials**: service account private keys, OAuth client secrets, refresh tokens, access and ID tokens, signed assertions, the authorization code, PKCE verifier and `state` of a sign-in, the device-bound key and, on the web, the keys that script cannot read. Each is listed below with where it is held | Whoever holds them can act on the project with the credential's full permissions |
 | A2 | **Remote data in transit and on screen**: documents, user records, files | Often personal or commercially sensitive |
 | A3 | **Local data**: activity-log snapshots, saved queries, job checkpoints, settings, logs | May contain copies or traces of A2 |
 | A4 | **Integrity of the user's remote data** | A wrong click on production can be unrecoverable |
 | A5 | **Integrity of FireCraft itself**: source, dependencies, build, release artifacts, the hosted web build | A tampered build defeats every other control |
 
+What A1 holds, and where:
+
+- **Stored, sealed in the vault** (SEC-001): a service account's private key, a Google sign-in's
+  refresh token, and the secret of an OAuth client the user supplied (CON-129). On the web none of
+  them is saved before SEC-078 (SEC-076).
+- **The device-bound key**, in the operating system's keychain (SEC-002). On the web its place is
+  taken by the data keys and the index key, generated as keys that script cannot read and kept as
+  key objects in the browser's storage (SEC-003, LOC-067). A service account key on the web is
+  imported as such a signing key and held while the page lives (SEC-076).
+- **In memory only**, in types that erase themselves (SEC-005): access tokens, until they expire or
+  are replaced (CON-050), a pasted one included (CON-027); a service account's signed assertion,
+  made for one token request and valid for an hour (KC-001); the ID token of a sign-in's
+  answer, while the answer is read (CON-131); and the PKCE verifier, `state` and authorization code
+  of a sign-in, made or received for that sign-in alone (SEC-012). `state` and the code challenge
+  also leave in the address of Google's page, and the code comes back through the browser
+  (section 13); the verifier never leaves.
+- **Not a secret**: the emulator admin token, `owner`, a fixed word that the emulators
+  accept from any caller (KC-020, KC-020a, KC-315, CON-032).
+
 ## 3. Threats
 
 | # | Threat | Main controls |
 | --- | --- | --- |
-| T1 | Another local user, a stolen disk or a synced backup exposes files FireCraft wrote | Encrypted store and vault (section 5, [spec 004](004-local-data.md)). On the web this holds for what is saved under a passphrase (SEC-078); without one, saved data is only as protected as the browser profile, and credentials are not saved at all (SEC-076). On desktop the device-bound key is protected by the operating-system account (DPAPI on Windows, the login keychain on macOS), so a stolen disk is protected only as well as the account's password or the disk's full-disk encryption (section 13) |
+| T1 | Another local user, a stolen disk or a synced backup exposes files FireCraft wrote | Encrypted store and vault (section 5, [spec 004](004-local-data.md)). On the web this holds for what is saved under a passphrase (SEC-078, from M2); without one, saved data is only as protected as the browser profile, and credentials are not saved at all (SEC-076). On desktop the device-bound key is protected by the operating-system account (DPAPI on Windows, the login keychain on macOS), so a stolen disk is protected only as well as the account's password or the disk's full-disk encryption (section 13). A secret in use is not locked in memory, so what the system writes from memory to disk is not protected by FireCraft (section 13) |
 | T2 | Secrets or personal data leak through logs, diagnostics, exports, the clipboard, URLs or error messages | Redaction by construction (SEC-040 to SEC-043), no secrets in URLs (SEC-024) |
 | T3 | A network attacker intercepts or alters traffic | TLS with the OS trust store, no downgrade, no validation bypass (SEC-021) |
-| T4 | Data stored in the database is crafted to attack whoever views it: links, formulas, oversized or malformed values | Inert rendering, no automatic fetches, link confirmation, CSV safety, bounded parsers (SEC-030 to SEC-033, section 8) |
-| T5 | A malicious file is imported: a parser exploit, a decompression bomb, a path traversal | Bounded, fuzzed parsers; archive checks (section 8) |
-| T6 | The user damages production by mistake | Safety policy (section 7) |
-| T7 | FireCraft quietly sends data somewhere, or sends one project's data or token to another project's database or bucket | Egress allow list enforced in one place and tested (SEC-020, SEC-090); a resource set per connection (SEC-027); a redirect never takes a body or an unlisted header to another origin (SEC-023) |
+| T4 | Data stored in the database is crafted to attack whoever views it: links, formulas, oversized or malformed values | Inert rendering, no automatic fetches, link confirmation, CSV safety, bounded parsers (SEC-030 to SEC-033, section 8). Inert rendering, no fetches and link confirmation (SEC-030 to SEC-032) arrive from M2 with the data they protect, CSV safety (SEC-062) from M3 |
+| T5 | A malicious file is imported: a parser exploit, a decompression bomb, a path traversal | Bounded, fuzzed parsers (SEC-061); archive checks (SEC-063, from M3) |
+| T6 | The user damages production by mistake | Safety policy (section 7). In M1 it holds read-only connections, environment tags and the typed confirmations of the CLI and of **Erase all data** (SEC-050, SEC-051, SEC-124); the confirmations of SEC-052 and SEC-053 arrive from M2 and M3 |
+| T7 | FireCraft quietly sends data somewhere, or sends one project's data or token to another project's database or bucket | Egress allow list enforced in one place and tested (SEC-020, SEC-090); a resource set per connection (SEC-027, from M2); a redirect never takes a body or an unlisted header to another origin (SEC-023) |
 | T8 | A dependency, the CI pipeline or a release artifact is compromised | Supply-chain controls (section 10): among them, the release compares every file with the digests that the jobs which built it recorded, twice, and publishes exactly the files it compared (SEC-084), and the workflows are held to tables of their values, not only of their keys (SEC-083). What a workflow file cannot enforce by itself is stated in sections 4 and 13 |
-| T9 | The server hosting the web build is compromised and serves altered code | Nothing inside the page can detect this, because its integrity attributes, security policy and displayed build hash come from the same server. The controls are outside the page: self-hosting from a release archive whose checksums and attestations were checked first, a plain warning, and the desktop app recommended for production credentials (section 9) |
+| T9 | The server hosting the web build is compromised and serves altered code | Nothing inside the page can detect this, because its integrity attributes, security policy and displayed build hash come from the same server. The controls are outside the page: self-hosting from a release archive whose checksums and attestations were checked first, a plain warning, and the desktop app recommended for production credentials (section 9). The host also serves `canonical-origin.txt`, which names the deployment's one origin (REL-034): whoever can change it can send every visitor to an origin of their choosing, as altered code could. The app reads it from its own origin without cookies, cache or redirects, and goes only to an `https` origin, or `http` on a loopback host |
 | T10 | The OAuth redirect on the loopback interface is intercepted by another local program | PKCE, state, single use, loopback-only binding (SEC-012, SEC-127). Requests that another program or a web page sends to the listener are counted and change nothing: it can delay a sign-in only by keeping the listener's connections busy, and it cannot obtain a token. A program that can read the sign-in address could sign the user in as another account, which the user sees and confirms before the account is kept (CON-132) |
 | T11 | The user thinks they are in the emulator but are in production, or the reverse | Hosts fixed per connection, persistent environment marking (SEC-051, SEC-054); a redirect never crosses between a Google host and this machine (SEC-023) |
-| T12 | Someone uses an unlocked, unattended machine | Optional passphrase lock with idle timeout (SEC-004) |
-| T13 | Other content served from the same web origin, including an older FireCraft release or the helper pages a hosting platform serves on every site (KC-099), uses the app's stored keys and data | A dedicated origin that serves only the current release (REL-030, REL-031); a policy that admits the app's own script files and no others (SEC-070); no saved credentials when the app is not at the root of its origin (SEC-079) |
-| T14 | A script, a link, a shared file or a program using the automation interface makes the app do something the user did not intend | All of them reach remote data only through registered commands, so the safety policy of section 7 applies; opening a file or a link never runs anything by itself ([spec 014](014-scripting-automation.md), [spec 006](006-app-shell-design-system.md)) |
-| T15 | Data read from a project carries hidden instructions that steer the assistant | The assistant can act only through registered commands, its writes are off by default and each one is confirmed by the user, and no tool it has can send data anywhere ([spec 016](016-assistant.md)) |
-| T16 | Data leaves through a destination the user configured: an assistant's model provider, a host a script was allowed to reach, a settings sync target | Each destination is added by the user and named in the interface; what is sent is shown before it leaves; credentials are never among it (SEC-065, OD-12) |
+| T12 | Someone uses an unlocked, unattended machine | Optional passphrase lock with idle timeout (SEC-004, from M13; on the web with SEC-078, from M2) |
+| T13 | Other content served from the same web origin, including an older FireCraft release or the helper pages a hosting platform serves on every site (KC-099), uses the app's stored keys and data | A dedicated origin that serves only the current release (REL-030, REL-031); a policy that admits the app's own script files and no others (SEC-070); no saved credentials when the app is not at the root of its origin (SEC-079, from M2). A site's second default host name serves the same files at another origin (KC-097, KC-257): there the app reads and saves no local data and sends the user to the canonical origin, or does not start where the host sends the header policy (REL-034, REL-032) |
+| T14 | A script, a link, a shared file, a program using the automation interface or a program running the CLI makes the app do something the user did not intend | All of them reach remote data only through registered commands, so the safety policy of section 7 applies; opening a file or a link never runs anything by itself ([spec 014](014-scripting-automation.md), [spec 006](006-app-shell-design-system.md)). The CLI refuses a secret given as an argument (ARC-095) and asks for `--confirm` where the interface would confirm (SEC-124), which stops a mistake, not a program (section 13). Scripts, the automation interface and FireCraft files arrive from M9, links found in data from M2 (SEC-032) |
+| T15 | Data read from a project carries hidden instructions that steer the assistant | The assistant can act only through registered commands, its writes are off by default and each one is confirmed by the user, and no tool it has can send data anywhere ([spec 016](016-assistant.md)). The assistant arrives in M12 |
+| T16 | Data leaves through a destination the user configured: an assistant's model provider, a host a script was allowed to reach, a settings sync target | Each destination is added by the user and named in the interface; what is sent is shown before it leaves; credentials are never among it (SEC-065, OD-12). These destinations arrive from M9 (scripts), M11 (settings sync) and M12 (the assistant) |
 | T17 | A program planted on the search path, or a file left in a shared folder, poses as a tool FireCraft runs (`gcloud`) | `gcloud` is run only after a user action, by the real path, on a local drive, of a location that the user confirmed and that, on macOS and Linux, no other account owns and not everyone can write to (SEC-117, SEC-118, SEC-126, CON-125); constant arguments; output and errors treated as secrets (SEC-121); time limit and process-tree termination (SEC-119) |
-| T18 | A local process, of the user or of another account on the same machine, answers on an emulator's port, or writes a locator file, and poses as an emulator | Emulator connections are tagged Local and carry only the emulator admin token, never a real credential (CON-032, CON-033); destination classes keep real credentials off loopback and emulator connections off Google (SEC-054, ARC-093); discovery contacts only loopback and, on desktop, emulator hosts the user added, and never adds a host named in an answer (CON-030); answers are bounded and shown as inert text (SEC-061, SEC-030) |
+| T18 | A local process, of the user or of another account on the same machine, answers on an emulator's port, or writes a locator file, and poses as an emulator | On macOS and Linux discovery reads only the locator files that belong to the account FireCraft runs as, and none when it cannot learn that account; on Windows it reads every locator file of the directory (section 13). A locator file is used only when the hub at one of its origins answers with the file's process ID (CON-030). Emulator connections are tagged Local and carry only the emulator admin token, never a real credential (CON-032, CON-033); destination classes keep real credentials off loopback and emulator connections off Google (SEC-054, ARC-093); discovery contacts only loopback and, on desktop, emulator hosts the user added, and never adds a host named in an answer (CON-030); answers are bounded (SEC-061) and shown as inert text (SEC-030, from M2) |
 | T19 | Someone who can write FireCraft's files replaces, deletes or restores saved records | Authenticated encryption binds each record to its family, key and schema (LOC-011); a record that fails is set aside (LOC-015); rollback of a record to an older version and deletion are not detected (section 13) |
 | T20 | The user is given someone else's OAuth client file, or grants more than they meant when signing in with Google | The client's ID is shown before it is saved, with the advice to use a client of one's own (CON-129); the scopes are chosen and named before the browser opens (CON-105); read-only connections are enforced by the engine whatever was granted (SEC-050) |
 
@@ -59,25 +78,56 @@ flowchart LR
     subgraph Device["User's device (trusted while the user's session is)"]
         UI[Interface]
         ENG[Engine and safety policy]
-        VAULT[(Vault:<br/>device-bound key)]
+        VAULT[Vault]
         STORE[(Encrypted local store)]
+        LISTEN[Sign-in listener<br/>on 127.0.0.1]
         UI --> ENG
         ENG --> VAULT
         ENG --> STORE
+        ENG --> LISTEN
     end
+    KEYS[(Keychain, or on the web<br/>the browser's storage)]
     FILES[/Files the user imports/]
     GOOGLE[(Google APIs<br/>for the user's projects)]
-    EMU[(Local emulators)]
+    EMU[(Emulators on loopback<br/>or on hosts the user added)]
     REMOTE[/Data stored in the user's databases/]
     HOST[(Web host that serves<br/>the browser build)]
+    BROWSER[The system's opener<br/>and the user's browser]
+    GCLOUD[gcloud program]
+    OTHER[Other programs and accounts<br/>of the same machine]
 
+    VAULT -- device-bound key --> KEYS
     FILES -- untrusted input --> ENG
     ENG -- TLS, allow-listed hosts only --> GOOGLE
-    ENG -- loopback --> EMU
+    ENG -- emulator admin token only --> EMU
     GOOGLE -- untrusted content --> REMOTE
     REMOTE -- rendered as inert text --> UI
     HOST -. delivers code: must be trusted .-> Device
+    ENG -- sign-in and console addresses --> BROWSER
+    BROWSER -- code and state --> LISTEN
+    ENG -- constant arguments --> GCLOUD
+    GCLOUD -- access token, read as a secret --> ENG
+    OTHER -. any request .-> LISTEN
+    OTHER -. answers on ports, locator files .-> ENG
 ```
+
+The diagram shows the main flows. Every boundary that a program of FireCraft crosses at run time,
+with what crosses it and the threats that cover it:
+
+| Boundary | What crosses it | Threats |
+| --- | --- | --- |
+| Google APIs | Requests with a credential, over TLS, to the hosts of the egress allow list only (section 6); data and errors back | T3, T7, T11 |
+| Emulators | Desktop and web: requests to loopback. Desktop only: requests to an emulator host the user added, over plain HTTP unless the user chose `https` (CON-035, CON-122). Every request carries only the emulator admin token, and whatever the user writes goes with it (CON-032) | T3, T11, T18 |
+| The system's opener and the user's browser | The address of Google's sign-in page, with the client ID, the code challenge, `state` and, when an account signs in again or grants one more scope, its `sub`; the addresses of the console and Google Account pages, with a project ID where they name one (SEC-011). On Windows the system's launcher is given the address; on macOS `/usr/bin/open` and on Linux `/usr/bin/xdg-open` get it as their one argument; on the web `window.open` opens it with no handle back to the app and no `Referer`. The browser keeps the addresses in its history | T10, section 13 |
+| The sign-in listener | Desktop only. Google's redirect, with the code and `state`, from the user's browser. Any program of the machine, and any web page the browser shows, can send requests to it while it waits (SEC-127) | T10 |
+| `gcloud` | Desktop only. FireCraft starts it with constant arguments and its own environment unchanged (SEC-011, SEC-120), and reads from its output an access token, or the answer of the version check (SEC-118), all of it treated as a secret (SEC-121). `gcloud` makes requests of its own | T17, section 13 |
+| The temporary directory | Desktop only. Discovery reads the locator files the Firebase CLI writes there (CON-030); on macOS and Linux FireCraft also makes there, and removes at once, one empty file of its own, to learn which account it runs as. The files where the Firebase CLI keeps its sign-in are never read (CON-124) | T18, section 13 |
+| Ports of this machine | Any program, of the user or another account, can answer where discovery or an emulator connection expects an emulator | T18, section 13 |
+| The keychain | Desktop only. The device-bound key, read as the user by the app and by the CLI (SEC-002, SEC-122) | T1, T12, section 13 |
+| The browser's storage | Web only. The store's records and its keys, the keys as objects that script cannot read, in one IndexedDB database of the origin, and the Web Lock that shows which tab writes (LOC-067, ARC-045). Every page of the same origin reaches them | T1, T13 |
+| The CLI | A second program on the same store and the same keychain item. The app and the CLI never open the store at the same time (ARC-045). Any program running as the user can run it | T14, section 13 |
+| The web deployment's files | The page, its script and module, and `canonical-origin.txt`, which decides whether the page keeps data and where it sends the user (REL-034) | T9, T13 |
+| Files the user imports or exports | A key file, a client file or a settings file read under limits (SEC-061); a settings export written in plain form, holding no credential (SEC-065) | T1, T2, T5, T20 |
 
 Everything crossing into the device is untrusted input: imported files, and also the *content* of
 the user's own databases, which other people and programs wrote.
@@ -306,9 +356,10 @@ Stated so that nobody assumes more protection than exists.
 - **A secret in memory is not locked there, and some copies cannot be erased.** FireCraft reads a
   secret into buffers that erase themselves (CON-012), but it does not lock its memory, so a
   secret in use can reach the disk through the page file, swap or hibernation. Copies made by
-  others are freed or kept without being erased: a JSON parser's working copies, the toolkit's
-  text field, the operating system's file cache, and on the web the browser's `File`, `Blob` and
-  read buffers.
+  others are freed or kept without being erased (SEC-005): the working copies of the JSON parser
+  where a command's parameters arrive as JSON, as the CLI gives them, the toolkit's text field
+  while a key or token is pasted, the operating system's file cache, and on the web the browser's
+  `File`, `Blob` and read buffers.
 - **The sign-in address is an argument of the system's opener.** On macOS and Linux the address
   of Google's sign-in page, with its `state` and code challenge, is the one argument of the
   program that opens it (SEC-011), and on every system it may be the argument of a browser that
@@ -327,12 +378,20 @@ Stated so that nobody assumes more protection than exists.
   destructive command asks for (SEC-124), `--confirm` of the CLI included, stops a slip of the
   hand. Any program running as the user can run the CLI with the confirmation and erase or remove
   what the user could.
-- **Loopback and the shared temporary directory are open to every account of the machine.**
-  Another account can listen on an emulator's port, and where the temporary directory is shared,
-  as `/tmp` is on Linux, it can write locator files where the emulators write theirs, so emulator
-  discovery can be shown emulators that are another account's (T18). What protects the user
-  there is that an emulator connection is tagged Local and carries only the emulator admin token
-  (CON-032, CON-033).
+- **Loopback is open to every account of the machine, and on Windows the locator files may be.**
+  Another account can listen on a port that discovery asks without any locator file: the Emulator
+  Hub's, the Emulator UI's and, when no hub answers, each emulator's own (CON-118, CON-119). So
+  discovery can be shown emulators that are another account's (T18). Locator files add little to
+  this. On macOS and Linux discovery reads only those that belong to the account FireCraft runs
+  as. It learns that account from an empty file it makes in the temporary directory and removes at
+  once; when it cannot make one, it reads no locator file and says that it could not. On Windows
+  every locator file of the directory counts, whoever wrote it. The directory is the one the
+  Firebase CLI names, by default the one `TEMP` names, else `temp` under the Windows directory
+  (KC-406); whether another account can write there is not in the register. A planted file can
+  name only loopback or an emulator host the user added, and is used only when a hub there answers
+  with the file's process ID (CON-030), so it reaches no host that the ports do not already
+  expose. What protects the user is that an emulator connection is tagged Local and carries only
+  the emulator admin token (CON-032, CON-033).
 - **A save that is cut short can leave its partial file.** While a file is saved, its contents
   are written to a temporary file beside the chosen path (LOC-005). If the process ends before
   the save does, that file stays, with what had been written: settings or exported data, never a
@@ -439,6 +498,3 @@ Stated so that nobody assumes more protection than exists.
   macOS and Linux a `gcloud` that is running when FireCraft is killed keeps running until it
   ends by itself, and a process it started in a session of its own is not ended at the time
   limit either (SEC-119).
-- **Copies of a secret that FireCraft cannot erase.** While a key file is imported, the JSON
-  parser and, for a pasted key, the toolkit's text field hold copies of the key in memory that
-  FireCraft does not control. They are freed, not overwritten (CON-012, SEC-005).

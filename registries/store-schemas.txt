@@ -14,3 +14,11 @@ connections/v1
 credentials/v1
 connections/v2
 credentials/v2
+workspace_session/v1
+saved_queries/v1
+query_history/v1
+known_names/v1
+activity/v1
+undo_snapshots/v1
+usage_history/v1
+saved_views/v1

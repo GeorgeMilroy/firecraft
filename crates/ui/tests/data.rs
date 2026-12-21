@@ -962,6 +962,11 @@ fn erasing_a_store_that_cannot_be_read_says_where_to_revoke_google_sign_ins() {
 fn export(rig: &Rig, harness: &mut Shell) -> String {
     let (sink, contents) = FakeFileSink::new();
     rig.files.as_ref().unwrap().choose_save(Some(sink));
+    // Below the families of saved data, which may reach past the window (LOC-002).
+    harness
+        .get_by_role_and_label(Role::Button, "Export settings")
+        .scroll_to_me();
+    harness.run_ok();
     click(harness, "Export settings");
     settle(rig, harness);
     String::from_utf8(contents.get().expect("the file was finished")).unwrap()
@@ -976,6 +981,10 @@ fn import(rig: &Rig, harness: &mut Shell, name: &str, contents: &str) {
             name,
             contents.as_bytes().to_vec(),
         )]);
+    harness
+        .get_by_role_and_label(Role::Button, "Import settings")
+        .scroll_to_me();
+    harness.run_ok();
     click(harness, "Import settings");
     settle(rig, harness);
 }

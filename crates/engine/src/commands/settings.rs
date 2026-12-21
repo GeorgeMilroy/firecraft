@@ -125,6 +125,14 @@ fn output(settings: &Settings, unreadable: bool) -> Result<SettingsOutput, Error
     })
 }
 
+/// After a change of the settings of saved data, what it deletes follows at once (LOC-044): a
+/// retention pass runs on its own task.
+fn data_changed(context: &Context, before: &settings::DataSettings, after: &Settings) {
+    if *before != after.data {
+        context.local().runner.now();
+    }
+}
+
 // ----- settings.get --------------------------------------------------------------------------
 
 /// `settings.get`: `{}` for every setting, `{"key": "appearance.theme"}` for one.
@@ -219,10 +227,12 @@ impl Command for Set {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
             let (mut settings, _) = load(store).await?;
+            let before = settings.data.clone();
             settings.set(&params.key, &params.value)?;
             save(store, &settings).await?;
             drop(slot);
             context.local().changed(|changes| changes.settings = true);
+            data_changed(&context, &before, &settings);
             let mut shown = values(&settings, Some(&params.key))?;
             shown
                 .pop()
@@ -274,10 +284,12 @@ impl Command for Reset {
             let mut slot = context.hold(StoreNeed::Open).await?;
             let store = slot.store()?;
             let (mut settings, _) = load(store).await?;
+            let before = settings.data.clone();
             settings.reset(params.section);
             save(store, &settings).await?;
             drop(slot);
             context.local().changed(|changes| changes.settings = true);
+            data_changed(&context, &before, &settings);
             output(&settings, false)
         })
     }
@@ -843,6 +855,7 @@ impl Command for Import {
                     told.connections.changed.insert(id.as_str().to_owned());
                 }
             });
+            data_changed(&context, &current.data, &after);
             Ok(ImportOutput {
                 applied: true,
                 ..output

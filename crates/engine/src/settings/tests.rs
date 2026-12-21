@@ -35,6 +35,7 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
             Section::Appearance => &["appearance."],
             Section::Behavior => &["behavior.", "network."],
             Section::Interface => &["interface."],
+            Section::Data => &["retention.", "undo.", "store."],
         };
         assert!(
             sections
@@ -47,8 +48,14 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
         let mut copy = defaults.clone();
         copy.set(setting.key, &value).unwrap();
         assert_eq!(copy, defaults, "{}", setting.key);
-        // No setting of M1 weakens a protection (SEC-065 names none before M2).
-        assert!(setting.weakens.is_none(), "{}", setting.key);
+        // No setting of M1 weakens a protection (SEC-065 names none before M2); every setting of
+        // saved data does (LOC-044).
+        assert_eq!(
+            setting.weakens.is_some(),
+            setting.section == Section::Data,
+            "{}",
+            setting.key
+        );
     }
     assert_eq!(defaults.get("appearance.theme").unwrap(), json!("system"));
     assert_eq!(defaults.get("appearance.clock").unwrap(), json!("system"));
@@ -723,4 +730,186 @@ fn the_schema_states_what_the_settings_file_holds() {
         }
     }
     assert_eq!(schema["not"], json!({ "required": ["manifest"] }));
+}
+
+/// The ten settings of saved data, with the defaults and ranges of their rows (LOC-044), each
+/// shown in Settings → Data.
+#[test]
+fn the_settings_of_saved_data_have_their_defaults_and_ranges() {
+    covers!("LOC-044");
+    type Row = (&'static str, Value, Option<(u64, u64)>);
+    let rows: [Row; 10] = [
+        ("retention.query_history_days", json!(30), Some((1, 365))),
+        (
+            "retention.query_history_items",
+            json!(100),
+            Some((10, 1000)),
+        ),
+        ("retention.known_names_days", json!(30), Some((1, 365))),
+        ("retention.activity_days", json!(30), Some((1, 365))),
+        ("retention.activity_mib", json!(500), Some((10, 10_000))),
+        ("retention.usage_history_days", json!(30), Some((1, 365))),
+        ("undo.capture", json!(true), None),
+        ("undo.capture_items", json!(500), Some((1, 10_000))),
+        ("undo.capture_mib", json!(32), Some((1, 1024))),
+        ("store.size_limit_mib", json!(1024), Some((64, 1_048_576))),
+    ];
+    let defaults = Settings::default();
+    for (key, default, range) in rows {
+        let row = super::find(key).unwrap();
+        assert_eq!(row.section, Section::Data, "{key}");
+        assert!(!row.device_local, "{key}");
+        assert_eq!(defaults.get(key).unwrap(), default, "{key}");
+        let mut settings = Settings::default();
+        // The size limit is raised first, so that the capture rule never decides here.
+        settings
+            .set("store.size_limit_mib", &json!(1_048_576))
+            .unwrap();
+        if let Some((min, max)) = range {
+            settings.set(key, &json!(min)).unwrap();
+            settings.set(key, &json!(max)).unwrap();
+            assert_eq!(settings.get(key).unwrap(), json!(max), "{key}");
+            for refused in [
+                json!(min.saturating_sub(1)),
+                json!(max.saturating_add(1)),
+                json!("7"),
+                json!(1.5),
+            ] {
+                let error = settings.set(key, &refused).unwrap_err();
+                assert_eq!(error.code(), INVALID_VALUE, "{key} {refused}");
+                assert_eq!(settings.get(key).unwrap(), json!(max), "nothing changes");
+            }
+        } else {
+            settings.set(key, &json!(false)).unwrap();
+            assert_eq!(
+                settings.set(key, &json!(0)).unwrap_err().code(),
+                INVALID_VALUE
+            );
+        }
+        // In the file's schema with the same range.
+        let schema = file_schema();
+        let shown = &schema["properties"]["settings"]["properties"][key];
+        match range {
+            Some((min, max)) => {
+                assert_eq!(shown["minimum"], json!(min), "{key}");
+                assert_eq!(shown["maximum"], json!(max), "{key}");
+            }
+            None => assert_eq!(shown["type"], "boolean"),
+        }
+    }
+    // A reset of Data brings each back.
+    let mut settings = Settings::default();
+    settings.set("retention.activity_days", &json!(3)).unwrap();
+    settings.reset(Some(Section::Data));
+    assert_eq!(settings, Settings::default());
+    let policy = defaults.data.policy(super::TimeZone::Utc);
+    assert_eq!(policy, firecraft_store::retention::Policy::default());
+    assert_eq!(
+        defaults.data.policy(super::TimeZone::System).offset_minutes,
+        None
+    );
+}
+
+/// `undo.capture_mib` is at most half of `store.size_limit_mib`: a value of either that breaks
+/// this is refused and changes nothing, and so is an import, which applies neither (LOC-044).
+#[test]
+fn the_capture_limit_is_at_most_half_of_the_size_limit() {
+    covers!("LOC-044");
+    let mut settings = Settings::default();
+    settings.set("store.size_limit_mib", &json!(64)).unwrap();
+    let refused = settings.set("undo.capture_mib", &json!(33)).unwrap_err();
+    assert_eq!(refused.code(), INVALID_VALUE);
+    assert_eq!(
+        refused
+            .fact("setting")
+            .and_then(|fact| fact.as_text().map(str::to_owned)),
+        Some(String::from("undo.capture_mib"))
+    );
+    settings.set("undo.capture_mib", &json!(32)).unwrap();
+    let refused = settings
+        .set("store.size_limit_mib", &json!(63))
+        .unwrap_err();
+    assert_eq!(refused.code(), INVALID_VALUE);
+    settings.set("store.size_limit_mib", &json!(100)).unwrap();
+    let refused = settings.set("undo.capture_mib", &json!(51)).unwrap_err();
+    assert_eq!(
+        refused
+            .fact("setting")
+            .and_then(|fact| fact.as_text().map(str::to_owned)),
+        Some(String::from("undo.capture_mib"))
+    );
+    assert_eq!(settings.get("undo.capture_mib").unwrap(), json!(32));
+    settings.set("store.size_limit_mib", &json!(64)).unwrap();
+
+    // An import may change both, in any order of its keys; one that breaks the rule applies
+    // neither.
+    let current = Settings::default();
+    let raised = plan(
+        &current,
+        &map(json!({"undo.capture_mib": 600, "store.size_limit_mib": 1200})),
+        TABLE,
+    )
+    .unwrap();
+    assert_eq!(raised.after.get("undo.capture_mib").unwrap(), json!(600));
+    let mut high = Settings::default();
+    high.set("store.size_limit_mib", &json!(2048)).unwrap();
+    high.set("undo.capture_mib", &json!(1000)).unwrap();
+    let lowered = plan(
+        &high,
+        &map(json!({"undo.capture_mib": 20, "store.size_limit_mib": 64})),
+        TABLE,
+    )
+    .unwrap();
+    assert_eq!(
+        lowered.after.get("store.size_limit_mib").unwrap(),
+        json!(64)
+    );
+    let broken = plan(
+        &current,
+        &map(json!({"undo.capture_mib": 100, "store.size_limit_mib": 128})),
+        TABLE,
+    )
+    .unwrap_err();
+    assert_eq!(broken.code(), INVALID_VALUE);
+}
+
+/// Which changes of the settings of saved data an import lists for confirmation (SEC-065):
+/// every change of a retention period, turning capture off, and lowering a capture or size
+/// limit; turning capture on and raising a limit are not.
+#[test]
+fn the_settings_of_saved_data_weaken_as_their_rows_say() {
+    covers!("SEC-065");
+    let current = Settings::default();
+    let incoming = map(json!({
+        "retention.activity_days": 60,
+        "retention.known_names_days": 7,
+        "undo.capture": false,
+        "undo.capture_items": 100,
+        "undo.capture_mib": 64,
+        "store.size_limit_mib": 512,
+    }));
+    let planned = plan(&current, &incoming, TABLE).unwrap();
+    let weakening: Vec<(&str, bool)> = planned
+        .changes
+        .iter()
+        .map(|change| (change.key, change.weakens))
+        .collect();
+    assert_eq!(
+        weakening,
+        [
+            ("retention.known_names_days", true),
+            ("retention.activity_days", true),
+            ("undo.capture", true),
+            ("undo.capture_items", true),
+            ("undo.capture_mib", false),
+            ("store.size_limit_mib", true),
+        ]
+    );
+    let back = plan(
+        &planned.after,
+        &map(json!({"undo.capture": true, "store.size_limit_mib": 2048})),
+        TABLE,
+    )
+    .unwrap();
+    assert_eq!(unconfirmed(&back.changes, &[]), 0);
 }

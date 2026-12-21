@@ -11,6 +11,7 @@
 //! [`StoreNeed::Open`]: crate::StoreNeed::Open
 
 mod lock;
+pub(crate) mod retention;
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -187,6 +188,9 @@ pub struct Changes {
     pub erased: bool,
     /// The connections that appeared, changed or went.
     pub connections: ConnectionChanges,
+    /// A retention pass ended: read what it removed with
+    /// [`Engine::last_retention`](crate::Engine::last_retention) (LOC-033).
+    pub retention: bool,
 }
 
 impl Changes {
@@ -266,8 +270,10 @@ pub(crate) struct Local {
     net: Net,
     slot: Arc<AsyncLock<Slot>>,
     shown: Mutex<StoreState>,
-    changes: Mutex<Changes>,
+    changes: Arc<Mutex<Changes>>,
     notify: Option<Arc<dyn Notify>>,
+    /// Runs retention on tasks of its own (LOC-032).
+    pub(crate) runner: retention::Runner,
 }
 
 impl Local {
@@ -294,13 +300,25 @@ impl Local {
             Arc::clone(&net.spawner),
             net.logger.clone(),
         );
+        let changes = shared(Mutex::new(Changes::default()));
+        let runner = retention::Runner {
+            slot: Arc::downgrade(&slot),
+            retention: shared(retention::Retention::new(
+                ports.as_ref().map(|ports| ports.fencing),
+            )),
+            clock: Arc::clone(&net.clock),
+            spawner: Arc::clone(&net.spawner),
+            changes: Arc::clone(&changes),
+            notify: notify.clone(),
+        };
         Self {
             ports,
             net,
             slot,
             shown: Mutex::new(initial),
-            changes: Mutex::new(Changes::default()),
+            changes,
             notify,
+            runner,
         }
     }
 
@@ -478,6 +496,10 @@ impl Local {
             Err(error) => classify(error),
         };
         self.set_state(slot, state.clone());
+        // Retention runs once the store is open for writing: now, then daily (LOC-032).
+        if matches!(state, StoreState::Ready { .. }) {
+            self.runner.start();
+        }
         state
     }
 

@@ -23,7 +23,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::Signer;
 
-use crate::family::{CONNECTIONS, CREDENTIALS, FAMILIES, FamilySpec, SETTINGS};
+use crate::family::{
+    ACTIVITY, CONNECTIONS, CREDENTIALS, FAMILIES, FamilySpec, KNOWN_NAMES, QUERY_HISTORY,
+    SAVED_QUERIES, SAVED_VIEWS, SETTINGS, UNDO_SNAPSHOTS, USAGE_HISTORY, WORKSPACE_SESSION,
+};
 use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
 use crate::store::{Change, Found, Store, Witness};
 
@@ -41,7 +44,18 @@ pub enum CredentialHome {
 /// credential record (SEC-076). A family a later package adds is listed in both.
 #[must_use]
 pub const fn families_for(home: CredentialHome) -> &'static [FamilySpec] {
-    const SESSION: [FamilySpec; 2] = [SETTINGS, CONNECTIONS];
+    const SESSION: [FamilySpec; 10] = [
+        SETTINGS,
+        CONNECTIONS,
+        WORKSPACE_SESSION,
+        SAVED_QUERIES,
+        QUERY_HISTORY,
+        KNOWN_NAMES,
+        ACTIVITY,
+        UNDO_SNAPSHOTS,
+        USAGE_HISTORY,
+        SAVED_VIEWS,
+    ];
     match home {
         CredentialHome::Vault => &FAMILIES,
         CredentialHome::Session => &SESSION,
@@ -273,6 +287,15 @@ impl Keeper {
                 }
                 if credentials.is_empty() {
                     store.write::<Connections>(put_connection).await?;
+                } else if replaced.is_some() {
+                    // The old credential goes (CON-054): a deletion of LOC-073, which takes the
+                    // copy kept before a migration with it.
+                    store
+                        .write_pair_deletion::<Connections, Credentials>(
+                            put_connection,
+                            credentials,
+                        )
+                        .await?;
                 } else {
                     store
                         .write_pair::<Connections, Credentials>(put_connection, credentials)
@@ -512,8 +535,12 @@ impl Keeper {
             .iter()
             .map(|user| Change::Delete(user.record_key()))
             .collect();
+        // Signing out deletes the credential (CON-106): a deletion of LOC-073.
         store
-            .write_pair::<Connections, Credentials>(deletes, vec![Change::Delete(id.record_key())])
+            .write_pair_deletion::<Connections, Credentials>(
+                deletes,
+                vec![Change::Delete(id.record_key())],
+            )
             .await?;
         Ok(users)
     }
@@ -625,16 +652,17 @@ impl Keeper {
             .map(|user| Change::Delete(user.record_key()))
             .collect();
         match self.home {
+            // Removing a credential is a deletion of LOC-073 (SEC-007, CON-106).
             CredentialHome::Vault => {
                 store
-                    .write_pair::<Connections, Credentials>(
+                    .write_pair_deletion::<Connections, Credentials>(
                         deletes,
                         vec![Change::Delete(id.record_key())],
                     )
                     .await?;
             }
             CredentialHome::Session => {
-                store.write::<Connections>(deletes).await?;
+                store.write_deletion::<Connections>(deletes).await?;
                 self.drop_from_session(id);
             }
         }
@@ -657,33 +685,43 @@ impl Keeper {
         let Some(connection) = self.connection(store, id).await? else {
             return Err(Error::new(Category::NotFound, NO_SUCH_CONNECTION));
         };
+        // Removing a connection, and with it a credential only it used, is a deletion of LOC-073
+        // (SEC-007, CON-054, CON-136): the copy kept before a migration goes with it.
         let delete_connection = vec![Change::Delete(id.record_key())];
         let Some(credential_id) = connection.credential else {
-            store.write::<Connections>(delete_connection).await?;
+            store
+                .write_deletion::<Connections>(delete_connection)
+                .await?;
             return Ok(Removal::ConnectionOnly);
         };
         let credential_id = match self.unused(store, credential_id).await? {
             Unused::Goes(credential_id) => credential_id,
             Unused::None => {
-                store.write::<Connections>(delete_connection).await?;
+                store
+                    .write_deletion::<Connections>(delete_connection)
+                    .await?;
                 return Ok(Removal::ConnectionOnly);
             }
             Unused::Kept => {
-                store.write::<Connections>(delete_connection).await?;
+                store
+                    .write_deletion::<Connections>(delete_connection)
+                    .await?;
                 return Ok(Removal::KeptForUnreadable);
             }
         };
         match self.home {
             CredentialHome::Vault => {
                 store
-                    .write_pair::<Connections, Credentials>(
+                    .write_pair_deletion::<Connections, Credentials>(
                         delete_connection,
                         vec![Change::Delete(credential_id.record_key())],
                     )
                     .await?;
             }
             CredentialHome::Session => {
-                store.write::<Connections>(delete_connection).await?;
+                store
+                    .write_deletion::<Connections>(delete_connection)
+                    .await?;
                 self.drop_from_session(&credential_id);
             }
         }

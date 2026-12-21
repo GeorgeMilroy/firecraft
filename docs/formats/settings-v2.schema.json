@@ -547,6 +547,54 @@
           "maximum": 10,
           "minimum": 1,
           "type": "integer"
+        },
+        "retention.activity_days": {
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "retention.activity_mib": {
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "retention.known_names_days": {
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "retention.query_history_days": {
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "retention.query_history_items": {
+          "maximum": 1000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "retention.usage_history_days": {
+          "maximum": 365,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "store.size_limit_mib": {
+          "maximum": 1048576,
+          "minimum": 64,
+          "type": "integer"
+        },
+        "undo.capture": {
+          "type": "boolean"
+        },
+        "undo.capture_items": {
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "undo.capture_mib": {
+          "maximum": 1024,
+          "minimum": 1,
+          "type": "integer"
         }
       },
       "type": "object"

@@ -14,6 +14,7 @@ use firecraft_model::Error;
 use firecraft_ports::WriteBatch;
 
 use super::{FamilyStatus, OwnChanges, Store};
+use crate::errors::PREMIGRATION_NOT_REMOVED;
 
 impl Store {
     /// The store format version of the store as it stands (LOC-064, LOC-072): 2 once this
@@ -66,13 +67,74 @@ impl Store {
 
     /// Commits a batch that deletes saved data: a record, a family cleared, a record set aside
     /// as unreadable. Every such deletion of the store goes through here, so that the deletion
-    /// of the copy kept before a migration that LOC-073 adds to each of them is made in one
-    /// place.
+    /// of the copy kept before a migration that LOC-073 adds to the deletions it names is made
+    /// in one place, and only for those (`deleting`).
+    ///
+    /// For a deletion of LOC-073, a store still due to be brought to this build's format is
+    /// brought there first (its copy is made then, LOC-072); then the copy, when one exists, is
+    /// removed whole, as the store removes it once a migration has settled (on desktop renamed
+    /// to `premigration.partial/` and then removed); then the batch is committed. A crash
+    /// between the two leaves the data that was to be deleted and no copy: the deletion was not
+    /// made, and is made again when it is next asked for or by the next retention pass. When
+    /// the copy cannot be removed, nothing is committed and the deletion fails with
+    /// [`PREMIGRATION_NOT_REMOVED`]. On the web the removal is fenced by the epoch this tab
+    /// holds, as every removal of the copy is (ARC-045).
+    ///
+    /// The web's single transaction of LOC-073, the records' deletion and the clearing of the
+    /// copy's object stores together, needs an operation of the `KvStore` port that applies a
+    /// batch and removes the copy at once; the port has none, so the web takes the desktop's
+    /// order, whose crash leaves the same state.
     pub(super) async fn commit_deletion(
         &mut self,
         batch: WriteBatch,
         own: OwnChanges,
+        deleting: Deleting,
     ) -> Result<(), Error> {
+        if deleting == Deleting::SavedData {
+            self.upgrade().await?;
+            self.remove_copy().await?;
+        }
         self.commit(batch, own).await
     }
+
+    /// Removes the copy kept before a migration, if there is one (LOC-073): fenced as every
+    /// removal of the copy is, and failing with [`PREMIGRATION_NOT_REMOVED`] when it cannot be
+    /// removed, or [`crate::errors::STORE_LOST`] when another tab took the store over.
+    pub(super) async fn remove_copy(&mut self) -> Result<(), Error> {
+        let not_removed = |error: Error| {
+            Error::new(error.category(), PREMIGRATION_NOT_REMOVED)
+                .with_fact(firecraft_model::text!("cause"), error.code().text())
+        };
+        if !self.ports.kv.has_backup().await.map_err(not_removed)? {
+            return Ok(());
+        }
+        self.ports
+            .kv
+            .remove_backup(self.copy_fence())
+            .await
+            .map_err(|error| {
+                let error = self.fenced_copy_error(error);
+                if error.code() == crate::errors::STORE_LOST {
+                    error
+                } else {
+                    not_removed(error)
+                }
+            })?;
+        // A copy this instance made is gone with the rest: what it kept is no longer kept.
+        self.made_copy = false;
+        Ok(())
+    }
+}
+
+/// Whether a batch that deletes is one of the deletions of saved data that LOC-073 names, which
+/// take the copy kept before a migration with them, or a deletion of records alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deleting {
+    /// A deletion no row of LOC-073 names (a record replaced or removed by its own command, an
+    /// unreadable record deleted at the user's request, LOC-015): the copy stays.
+    Records,
+    /// A deletion LOC-073 names: removing a credential (SEC-007, CON-054, CON-106), clearing a
+    /// family (LOC-042), retention (LOC-032, LOC-033), deleting undo snapshots (JOB-136),
+    /// removing what was saved for a connection (CON-136).
+    SavedData,
 }

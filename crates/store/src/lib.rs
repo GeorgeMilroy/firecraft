@@ -13,6 +13,9 @@
 //!   LOC-066, ARC-045).
 //! - [`records`]: the records of the `connections` and `credentials` families (spec 004
 //!   section 2, LOC-068, LOC-070).
+//! - [`workspace`], [`queries`], [`activity`] and [`usage`]: the records of the families of M2
+//!   and the operations their users call (spec 004 section 2).
+//! - [`retention`]: what retention and the size limit delete (LOC-032, LOC-033).
 //! - [`migrations`]: the released migrations of those families, in the order they need
 //!   (LOC-021, LOC-070).
 //! - [`keeping`]: saving and removing a connection with its credential, and where a credential
@@ -23,22 +26,29 @@
 //! database library such as `redb` (that belongs in `platform-native`), or on an interface
 //! library. Store schema versions are allocated in `registries/store-schemas.txt` (QA-022).
 
+pub mod activity;
 pub mod errors;
 pub mod family;
 pub mod keeping;
 pub mod layout;
 pub mod migrations;
+pub mod queries;
 pub mod records;
+pub mod retention;
 mod store;
+pub mod usage;
+pub mod workspace;
 
 #[cfg(test)]
 mod tests;
 
 pub use family::{
-    CONNECTIONS, CREDENTIALS, FAMILIES, Family, FamilySpec, Lookup, M1_FAMILIES, SETTINGS,
+    ACTIVITY, CONNECTIONS, CREDENTIALS, FAMILIES, Family, FamilySpec, KNOWN_NAMES, Lookup,
+    M1_FAMILIES, M2_FAMILIES, QUERY_HISTORY, SAVED_QUERIES, SAVED_VIEWS, SETTINGS, UNDO_SNAPSHOTS,
+    USAGE_HISTORY, WORKSPACE_SESSION,
 };
 pub use layout::Pointer;
 pub use store::{
     Change, Complete, FamilyStatus, Fencing, Found, Listed, Listing, Ports, RecordKey, Refusal,
-    Stopped, Store, UnreadableRecord, Witness,
+    Stopped, Store, StoredSize, UnreadableRecord, Witness,
 };

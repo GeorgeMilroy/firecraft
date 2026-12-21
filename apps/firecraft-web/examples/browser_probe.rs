@@ -103,7 +103,9 @@ mod probe {
         BoxFuture, FileSink, FileSource, InstanceGuard, KeyProtector, KeyRange, KvEntry, KvStore,
         Precondition, Random, Spawner, Table, WriteBatch,
     };
-    use firecraft_store::{Family, FamilySpec, Fencing, Found, Lookup, Ports, RecordKey, Store};
+    use firecraft_store::{
+        Change, Family, FamilySpec, Fencing, Found, Lookup, Ports, RecordKey, Store,
+    };
     use firecraft_testkit::kv::{CHECKS, Options, run};
     use js_sys::futures::{JsFuture, future_to_promise};
     use js_sys::{Promise, Uint8Array};
@@ -903,7 +905,10 @@ mod probe {
     // - [`bounded_takeover`]: two connections open the store at the same moment, several rounds:
     //   each ends opened or with `store.epoch.takeover_failed`, and exactly one tab writes;
     // - [`lock_lost_future`]: the future of `InstanceGuard::lost` completes on a takeover and not
-    //   before.
+    //   before;
+    // - [`copy_goes_with_deleted_data`]: the store crate: deleting a record and clearing a family
+    //   each delete the copy kept before a migration, which then holds nothing of what was
+    //   deleted, and a write that deletes nothing leaves it (LOC-073).
 
     /// A family of the probe's own at schema version 2, which reads the records of [`Notes`]:
     /// opening a store of [`Notes`] with it starts a migration, and so a copy (LOC-022).
@@ -1396,6 +1401,121 @@ mod probe {
             }
             .await;
             remove(&name).await;
+            outcome
+        })
+    }
+
+    /// A store of [`Notes`] holding `alpha`, `beta` and `gamma`, migrated to [`NotesV2`], which
+    /// leaves the copy kept before the migration (LOC-022).
+    async fn migrated(name: &str, keys: &Arc<FakeKeyProtector>) -> Result<Store, String> {
+        drop(fresh(name).await?);
+        let mut old = open_store(name, keys).await?;
+        for record in ["alpha", "beta", "gamma"] {
+            old.put::<Notes>(key(record), record.to_owned())
+                .await
+                .map_err(|error| format!("writing {record}: {}", describe(&error)))?;
+        }
+        drop(old);
+        let mut store = open_v2(name, keys).await?;
+        store
+            .migrate::<NotesV2>()
+            .await
+            .map_err(|error| format!("the migration: {}", describe(&error)))?;
+        Ok(store)
+    }
+
+    /// Whether `store` holds `name`, which must read as itself when it does.
+    async fn holds(store: &Store, name: &str) -> Result<bool, String> {
+        match store.get::<NotesV2>(&key(name)).await {
+            Ok(Found::Present(record)) if record == name => Ok(true),
+            Ok(Found::Missing) => Ok(false),
+            Ok(_) => Err(format!("{name} cannot be read")),
+            Err(error) => Err(format!("reading {name}: {}", describe(&error))),
+        }
+    }
+
+    /// The store crate on IndexedDB: a deletion of saved data deletes the copy kept before a
+    /// migration (LOC-073), which then holds nothing of what was deleted, removing a record and
+    /// clearing a family alike; a write that deletes nothing leaves the copy. In this build the
+    /// copy is removed first and the batch committed after it, as on desktop: the `KvStore` port
+    /// has no operation that clears the copy in the deletion's own transaction.
+    #[wasm_bindgen]
+    pub fn copy_goes_with_deleted_data(prefix: String) -> Promise {
+        report(async move {
+            let deleted = format!("{prefix}-deleted");
+            let cleared = format!("{prefix}-cleared");
+            let outcome = async {
+                let keys = Arc::new(FakeKeyProtector::new().generating());
+                let mut steps = Vec::new();
+
+                let mut store = migrated(&deleted, &keys).await?;
+                let check = IndexedDbStore::open_named(&deleted)
+                    .await
+                    .map_err(|error| describe(&error))?;
+                let copy = copy_entries(&deleted).await?;
+                if !has_copy(&check, "a third connection").await? || copy.is_empty() {
+                    return Err(String::from("no copy after the migration"));
+                }
+                store
+                    .put::<NotesV2>(key("delta"), String::from("delta"))
+                    .await
+                    .map_err(|error| format!("writing delta: {}", describe(&error)))?;
+                if !has_copy(&check, "a third connection").await? {
+                    return Err(String::from("a write that deletes nothing removed the copy"));
+                }
+                steps.push(format!(
+                    "a migration left a copy of {} entries, and a write that deletes nothing left it",
+                    copy.len()
+                ));
+                store
+                    .write_deletion::<NotesV2>(vec![Change::Delete(key("alpha"))])
+                    .await
+                    .map_err(|error| format!("deleting alpha: {}", describe(&error)))?;
+                if has_copy(&check, "a third connection").await?
+                    || !copy_entries(&deleted).await?.is_empty()
+                {
+                    return Err(String::from("the copy is still there after alpha was deleted"));
+                }
+                if holds(&store, "alpha").await? || !holds(&store, "beta").await? {
+                    return Err(String::from("the deletion did not delete alpha alone"));
+                }
+                steps.push(String::from(
+                    "deleting a record deleted the copy, which holds no entry",
+                ));
+                drop(check);
+                drop(store);
+
+                let mut store = migrated(&cleared, &keys).await?;
+                let check = IndexedDbStore::open_named(&cleared)
+                    .await
+                    .map_err(|error| describe(&error))?;
+                if !has_copy(&check, "a third connection").await? {
+                    return Err(String::from("no copy after the second migration"));
+                }
+                store
+                    .clear::<NotesV2>()
+                    .await
+                    .map_err(|error| format!("clearing: {}", describe(&error)))?;
+                if has_copy(&check, "a third connection").await?
+                    || !copy_entries(&cleared).await?.is_empty()
+                {
+                    return Err(String::from("the copy is still there after the clearing"));
+                }
+                for name in ["alpha", "beta", "gamma"] {
+                    if holds(&store, name).await? {
+                        return Err(format!("{name} is still there after the clearing"));
+                    }
+                }
+                steps.push(String::from(
+                    "clearing the family deleted the copy, which holds no entry",
+                ));
+                drop(check);
+                drop(store);
+                Ok(steps.join("; "))
+            }
+            .await;
+            remove(&deleted).await;
+            remove(&cleared).await;
             outcome
         })
     }

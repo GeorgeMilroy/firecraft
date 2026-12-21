@@ -464,6 +464,19 @@ All notable changes to FireCraft are recorded here. The format follows
 - A meter of what this session read, per connection, database, tab and path, with exact counts
   and estimates apart and emulators apart: `usage.session.get` shows it and `usage.session.reset`
   sets one connection's figures, or all, back to zero. It holds no document data.
+- The store keeps the families of M2: the workspace session, saved queries, query history, known
+  names, the activity log with its undo snapshots, usage history and saved views. **Settings →
+  Data** lists each with its count, size and retention, and clears each on its own; clearing the
+  activity log clears its undo snapshots, and clearing the snapshots marks the entries that named
+  them.
+- Old data is removed by itself: at start-up and once a day, query history, known names, activity
+  entries and usage history older than their retention, and, when the saved data reaches 90% of
+  its size limit, undo snapshots and then the oldest activity entries until it is under 80%.
+  **Settings → Data** says what the last clean-up removed and why. Ten new settings set the
+  periods and limits; a change that shortens one is listed for confirmation when imported.
+- The copy of the saved data kept before an update is deleted with any saved data the user or the
+  clean-up deletes, and **Settings → Data** shows it, says why it is kept, and deletes it on
+  request.
 
 ### Changed
 

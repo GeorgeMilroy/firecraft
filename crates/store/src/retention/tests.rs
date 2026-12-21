@@ -1,0 +1,631 @@
+//! Retention (LOC-032) and the size limit (LOC-033) with the fake clock: what a pass deletes,
+//! what it never deletes, what it leaves below the root of the origin (SEC-079), the copy kept
+//! before a migration (LOC-073), and the numbers given after it (LOC-072).
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: times and sizes of a few days and mebibytes"
+)]
+
+use firecraft_model::UtcTime;
+use firecraft_ports::KvStore;
+use firecraft_ports::fakes::{FakeKvStore, FakeRandom};
+use firecraft_testkit::covers;
+
+use super::{Pass, Place, Policy, Reason, Removal, Report, preview};
+use crate::activity::{
+    self, Activity, ActivityEntry, Effect, SnapshotsRemoved, UndoSnapshot, UndoSnapshots,
+};
+use crate::errors::PREMIGRATION_NOT_REMOVED;
+use crate::family::FAMILIES;
+use crate::queries::{self, HistoryEntry, KnownName, KnownNames, QueryHistory, SavedQueries};
+use crate::records::{Environment, RecordId};
+use crate::store::{Fencing, Found, RecordKey, Store};
+use crate::tests::{Rig, run};
+use crate::usage::{self, UsageDay, UsageHistory};
+use crate::workspace::Service;
+
+const DAY: i64 = 86_400_000;
+
+/// 2026-12-21T00:00:00Z.
+const NOW: i64 = 1_797_811_200_000;
+
+fn now() -> UtcTime {
+    UtcTime::from_millis_since_epoch(NOW)
+}
+
+fn id(n: u64) -> RecordId {
+    RecordId::new(&FakeRandom::with_seed(n)).unwrap()
+}
+
+fn open(rig: &Rig) -> Store {
+    rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap()
+}
+
+fn history(connection: u64, database: &str, time: i64) -> HistoryEntry {
+    HistoryEntry {
+        connection_id: id(connection),
+        database_id: database.to_owned(),
+        time,
+        query: format!(r#"{{"n":{time}}}"#),
+        parameters: std::collections::BTreeMap::new(),
+        wildcards: std::collections::BTreeMap::new(),
+    }
+}
+
+fn name(path: &str, last_seen: i64) -> KnownName {
+    KnownName {
+        connection_id: id(1),
+        database_id: String::from("(default)"),
+        path: path.to_owned(),
+        last_seen,
+    }
+}
+
+fn day(text: &str) -> UsageDay {
+    UsageDay {
+        connection_id: id(1),
+        service: Service::Firestore,
+        resource: String::new(),
+        day: text.to_owned(),
+        counts: Vec::new(),
+    }
+}
+
+fn entry(time: i64) -> ActivityEntry {
+    ActivityEntry {
+        time,
+        connection_id: id(1),
+        connection_name: String::from("Demo"),
+        environment: Environment::Development,
+        project_id: String::from("demo-project"),
+        project_number: None,
+        database_id: Some(String::from("(default)")),
+        principal: None,
+        instance: String::from("1"),
+        command: String::from("firestore.documents.update"),
+        effect: Effect::Write,
+        parameters: String::from("{}"),
+        targets: Vec::new(),
+        target_count: 0,
+        snapshots: Vec::new(),
+        intended: Vec::new(),
+        hash_rule: None,
+        outcome: None,
+        counts: None,
+        snapshots_removed: None,
+    }
+}
+
+fn snapshot(bytes: usize) -> UndoSnapshot {
+    UndoSnapshot {
+        entry: 0,
+        connection_id: id(1),
+        database_id: None,
+        path: String::from("items/a"),
+        before: Some("x".repeat(bytes)),
+    }
+}
+
+fn begin(store: &mut Store, time: i64, snapshots: usize, bytes: usize) -> (u64, Vec<u64>) {
+    run(activity::begin(
+        store,
+        entry(time),
+        (0..snapshots).map(|_| snapshot(bytes)).collect(),
+    ))
+    .unwrap()
+}
+
+fn numbers<F: crate::family::Family>(store: &Store) -> Vec<u64> {
+    run(store.list::<F>())
+        .unwrap()
+        .records
+        .into_iter()
+        .filter_map(|listed| listed.sequence)
+        .collect()
+}
+
+/// How many readable records `F` holds.
+fn count<F: crate::family::Family>(store: &Store) -> usize {
+    run(store.list::<F>()).unwrap().records.len()
+}
+
+fn pass(store: &mut Store, policy: Policy, place: Place) -> Report {
+    run(Pass::new(policy, place).run(store, now())).unwrap()
+}
+
+fn removed(report: &Report, family: &str, reason: Reason) -> u64 {
+    report
+        .removed
+        .iter()
+        .filter(|removal| removal.family == family && removal.reason == reason)
+        .map(|removal| removal.records)
+        .sum()
+}
+
+#[test]
+fn query_history_goes_after_its_days_and_beyond_its_items_per_connection_and_database() {
+    covers!("LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    // Exactly 30 days old is kept; a millisecond more is not.
+    run(queries::record_run(
+        &mut store,
+        history(1, "a", NOW - 30 * DAY - 1),
+    ))
+    .unwrap();
+    run(queries::record_run(
+        &mut store,
+        history(1, "a", NOW - 30 * DAY),
+    ))
+    .unwrap();
+    // Twelve of one database and three of another, with ten kept of each.
+    for n in 0..12 {
+        run(queries::record_run(
+            &mut store,
+            history(1, "b", NOW - DAY + n),
+        ))
+        .unwrap();
+    }
+    for n in 0..3 {
+        run(queries::record_run(
+            &mut store,
+            history(2, "b", NOW - DAY + n),
+        ))
+        .unwrap();
+    }
+    let policy = Policy {
+        query_history_items: 10,
+        ..Policy::default()
+    };
+    let report = pass(&mut store, policy, Place::Root);
+    assert_eq!(removed(&report, "query_history", Reason::Age), 1);
+    assert_eq!(removed(&report, "query_history", Reason::Items), 2);
+    let kept = numbers::<QueryHistory>(&store);
+    // The first (too old) and the two oldest of the twelve go.
+    assert_eq!(kept.len(), 17 - 3);
+    assert!(!kept.contains(&1) && !kept.contains(&3) && !kept.contains(&4));
+    assert!(kept.contains(&2) && kept.contains(&5));
+    // A second pass finds nothing more.
+    assert!(pass(&mut store, policy, Place::Root).is_empty());
+}
+
+#[test]
+fn known_names_and_usage_days_go_once_older_than_their_days() {
+    covers!("LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(queries::see_names(
+        &mut store,
+        vec![name("old", NOW - 31 * DAY), name("kept", NOW - 30 * DAY)],
+    ))
+    .unwrap();
+    // NOW is 2026-12-21T00:00Z: 30 days before is 2026-11-21, kept whole; the day before goes.
+    run(usage::save_days(
+        &mut store,
+        vec![day("2026-11-20"), day("2026-11-21"), day("2026-12-21")],
+    ))
+    .unwrap();
+    let report = pass(&mut store, Policy::default(), Place::Root);
+    assert_eq!(removed(&report, "known_names", Reason::Age), 1);
+    assert_eq!(removed(&report, "usage_history", Reason::Age), 1);
+    let names: Vec<String> = run(store.list::<KnownNames>())
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|listed| listed.record.path)
+        .collect();
+    assert_eq!(names, ["kept"]);
+    let mut days: Vec<String> = run(store.list::<UsageHistory>())
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|listed| listed.record.day)
+        .collect();
+    days.sort();
+    assert_eq!(days, ["2026-11-21", "2026-12-21"]);
+}
+
+#[test]
+fn a_usage_day_is_over_only_once_it_is_over_in_the_earliest_time_zone_when_the_system_s_is_not_known()
+ {
+    covers!("LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(usage::save_days(&mut store, vec![day("2026-11-20")])).unwrap();
+    // At 2026-12-21T06:00Z the day 30 days back is 2026-11-21 in UTC, but 2026-11-20 at
+    // UTC−12, where 2026-11-20 is not yet more than 30 days ago.
+    let early = UtcTime::from_millis_since_epoch(NOW + DAY / 4);
+    let unknown = Policy {
+        offset_minutes: None,
+        ..Policy::default()
+    };
+    let report = run(Pass::new(unknown, Place::Root).run(&mut store, early)).unwrap();
+    assert!(report.is_empty());
+    let report = run(Pass::new(Policy::default(), Place::Root).run(&mut store, early)).unwrap();
+    assert_eq!(removed(&report, "usage_history", Reason::Age), 1);
+}
+
+#[test]
+fn an_old_entry_goes_with_its_snapshots_in_one_batch() {
+    covers!("LOC-032", "JOB-123", "ARC-024");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    let (old, old_snapshots) = begin(&mut store, NOW - 31 * DAY, 2, 10);
+    let (kept, kept_snapshots) = begin(&mut store, NOW - 29 * DAY, 1, 10);
+    let before = rig.kv.committed();
+    let report = pass(&mut store, Policy::default(), Place::Root);
+    assert_eq!(rig.kv.committed(), before + 1);
+    assert_eq!(removed(&report, "activity", Reason::Age), 1);
+    assert_eq!(removed(&report, "undo_snapshots", Reason::Age), 2);
+    assert_eq!(numbers::<Activity>(&store), [kept]);
+    assert_eq!(numbers::<UndoSnapshots>(&store), kept_snapshots);
+    assert!(!numbers::<Activity>(&store).contains(&old));
+    assert!(old_snapshots.iter().all(|n| !kept_snapshots.contains(n)));
+}
+
+#[test]
+fn the_oldest_entries_beyond_the_activity_size_go_counted_with_their_snapshots() {
+    covers!("LOC-032", "JOB-123");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    // Ten entries of about 0.22 MiB each with their snapshot: 1 MiB keeps the newest four.
+    for n in 0..10 {
+        begin(&mut store, NOW - DAY + n, 1, 220 * 1024);
+    }
+    let policy = Policy {
+        activity_mib: 1,
+        ..Policy::default()
+    };
+    let report = pass(&mut store, policy, Place::Root);
+    assert_eq!(removed(&report, "activity", Reason::ActivitySize), 6);
+    assert_eq!(removed(&report, "undo_snapshots", Reason::ActivitySize), 6);
+    assert_eq!(numbers::<Activity>(&store), [7, 8, 9, 10]);
+    assert_eq!(numbers::<UndoSnapshots>(&store), [7, 8, 9, 10]);
+}
+
+#[test]
+fn the_size_limit_removes_the_oldest_snapshots_first_marks_their_entries_and_never_another_family()
+{
+    covers!("LOC-033", "JOB-139");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    // Saved data of other families, which the size limit never deletes.
+    run(queries::save_query(
+        &mut store,
+        queries::SavedQuery {
+            id: id(9),
+            name: String::from("q"),
+            scope: queries::QueryScope::All,
+            target: queries::QueryTarget::CollectionGroup(String::from("c")),
+            query: "y".repeat(5 * 1024 * 1024),
+        },
+    ))
+    .unwrap();
+    run(queries::record_run(&mut store, history(1, "a", NOW))).unwrap();
+    for n in 0..20 {
+        begin(&mut store, NOW - DAY + n, 1, 100 * 1024);
+    }
+    let size = run(store.stored_bytes()).unwrap();
+    // A limit whose 90% the store has reached.
+    let limit_mib = u32::try_from(size * 10 / 9 / (1024 * 1024)).unwrap();
+    let policy = Policy {
+        size_limit_mib: limit_mib,
+        ..Policy::default()
+    };
+    let low = u64::from(limit_mib) * 1024 * 1024 * 8 / 10;
+    let report = pass(&mut store, policy, Place::Root);
+    let snapshots_gone = removed(&report, "undo_snapshots", Reason::SizeLimit);
+    assert!(snapshots_gone > 0);
+    assert_eq!(report.marked, snapshots_gone);
+    assert!(run(store.stored_bytes()).unwrap() < low || report.still_full);
+    // The oldest entries' snapshots went first, each entry marked expired, and kept.
+    let entries = run(activity::entries(&store)).unwrap();
+    assert_eq!(entries.len(), 20);
+    let gone = usize::try_from(snapshots_gone).unwrap();
+    for (index, (_, entry)) in entries.iter().enumerate() {
+        let expected = (index < gone).then_some(SnapshotsRemoved::Expired);
+        assert_eq!(entry.snapshots_removed, expected, "entry {index}");
+    }
+    assert_eq!(run(store.list::<SavedQueries>()).unwrap().records.len(), 1);
+    assert_eq!(run(store.list::<QueryHistory>()).unwrap().records.len(), 1);
+}
+
+#[test]
+fn the_size_limit_removes_the_oldest_entries_once_no_snapshot_is_left() {
+    covers!("LOC-033");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    for n in 0..10 {
+        // Entries without snapshots, padded by their parameters.
+        let mut big = entry(NOW - DAY + n);
+        big.parameters = "z".repeat(300 * 1024);
+        run(activity::begin(&mut store, big, Vec::new())).unwrap();
+    }
+    let size = run(store.stored_bytes()).unwrap();
+    let limit_mib = u32::try_from(size * 10 / 9 / (1024 * 1024)).unwrap();
+    let report = pass(
+        &mut store,
+        Policy {
+            size_limit_mib: limit_mib,
+            ..Policy::default()
+        },
+        Place::Root,
+    );
+    let gone = removed(&report, "activity", Reason::SizeLimit);
+    assert!(gone > 0);
+    let kept = numbers::<Activity>(&store);
+    // The oldest went.
+    assert_eq!(kept.first(), Some(&(gone + 1)));
+    assert!(run(store.stored_bytes()).unwrap() < u64::from(limit_mib) * 1024 * 1024 * 8 / 10);
+}
+
+#[test]
+fn below_the_root_the_history_waits_and_only_entries_without_snapshots_go() {
+    covers!("LOC-032", "LOC-033");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(queries::record_run(
+        &mut store,
+        history(1, "a", NOW - 40 * DAY),
+    ))
+    .unwrap();
+    run(queries::see_names(
+        &mut store,
+        vec![name("old", NOW - 40 * DAY)],
+    ))
+    .unwrap();
+    let (with, with_snapshots) = begin(&mut store, NOW - 40 * DAY, 1, 10);
+    let (without, _) = begin(&mut store, NOW - 40 * DAY, 0, 10);
+    let report = pass(&mut store, Policy::default(), Place::BelowRoot);
+    // Known names hold no remote data: as anywhere.
+    assert_eq!(removed(&report, "known_names", Reason::Age), 1);
+    assert_eq!(removed(&report, "query_history", Reason::Age), 0);
+    assert_eq!(removed(&report, "activity", Reason::Age), 1);
+    assert_eq!(numbers::<QueryHistory>(&store).len(), 1);
+    assert_eq!(numbers::<Activity>(&store), [with]);
+    assert_eq!(numbers::<UndoSnapshots>(&store), with_snapshots);
+    assert!(!numbers::<Activity>(&store).contains(&without));
+    // The size limit below the root deletes no snapshot and no entry that keeps one.
+    let report = pass(
+        &mut store,
+        Policy {
+            size_limit_mib: 0,
+            ..Policy::default()
+        },
+        Place::BelowRoot,
+    );
+    assert!(report.is_empty());
+    assert!(report.still_full);
+    assert_eq!(numbers::<UndoSnapshots>(&store), with_snapshots);
+}
+
+#[test]
+fn below_the_root_the_activity_size_counts_entries_alone() {
+    covers!("LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    // Two entries without snapshots of about 0.4 MiB, and one with 2 MiB of snapshots, which
+    // counts alone below the root and waits.
+    begin(&mut store, NOW - DAY, 4, 512 * 1024);
+    for n in 0..2 {
+        let mut big = entry(NOW - DAY + n);
+        big.parameters = "z".repeat(400 * 1024);
+        run(activity::begin(&mut store, big, Vec::new())).unwrap();
+    }
+    let policy = Policy {
+        activity_mib: 1,
+        ..Policy::default()
+    };
+    assert!(pass(&mut store, policy, Place::BelowRoot).is_empty());
+    // At the root, the entry with its snapshots is counted with them, and goes.
+    let report = pass(&mut store, policy, Place::Root);
+    assert_eq!(removed(&report, "activity", Reason::ActivitySize), 1);
+    assert_eq!(removed(&report, "undo_snapshots", Reason::ActivitySize), 4);
+}
+
+#[test]
+fn below_the_root_no_pass_is_made_while_the_copy_exists() {
+    covers!("LOC-073");
+    let rig = Rig::fenced();
+    let mut store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(queries::see_names(
+        &mut store,
+        vec![name("old", NOW - 40 * DAY)],
+    ))
+    .unwrap();
+    begin(&mut store, NOW - 40 * DAY, 0, 10);
+    // A condition that holds in every store: a key the store never writes is absent.
+    let always = firecraft_ports::Precondition {
+        table: crate::layout::RECORDS,
+        key: b"not a store key".to_vec(),
+        expected: None,
+    };
+    run(rig.kv.make_backup(Some(always))).unwrap();
+    let report = pass(&mut store, Policy::default(), Place::BelowRoot);
+    assert!(report.waits_for_root);
+    assert!(report.is_empty());
+    assert_eq!(count::<KnownNames>(&store), 1);
+    assert_eq!(numbers::<Activity>(&store).len(), 1);
+    assert!(run(rig.kv.has_backup()).unwrap());
+    let preview = run(preview(&store, now(), &Policy::default(), Place::BelowRoot)).unwrap();
+    assert!(preview.waits_for_root && preview.is_empty());
+}
+
+#[test]
+fn a_pass_that_deletes_removes_the_copy_and_one_that_deletes_nothing_leaves_it() {
+    covers!("LOC-073", "LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(queries::see_names(&mut store, vec![name("kept", NOW)])).unwrap();
+    run(rig.kv.make_backup(None)).unwrap();
+    let report = pass(&mut store, Policy::default(), Place::Root);
+    assert!(report.is_empty() && !report.copy_removed);
+    assert!(run(rig.kv.has_backup()).unwrap());
+    run(queries::see_names(
+        &mut store,
+        vec![name("old", NOW - 40 * DAY)],
+    ))
+    .unwrap();
+    let report = pass(&mut store, Policy::default(), Place::Root);
+    assert!(report.copy_removed);
+    assert!(!run(rig.kv.has_backup()).unwrap());
+}
+
+#[test]
+fn a_copy_that_cannot_be_removed_stops_the_deletion_with_nothing_deleted() {
+    covers!("LOC-073");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    run(queries::see_names(
+        &mut store,
+        vec![name("old", NOW - 40 * DAY)],
+    ))
+    .unwrap();
+    run(rig.kv.make_backup(None)).unwrap();
+    rig.kv.faults().fail_next(
+        FakeKvStore::REMOVE_BACKUP,
+        firecraft_model::Error::new(
+            firecraft_model::Category::Internal,
+            firecraft_model::error_code!("test.remove_failed"),
+        ),
+    );
+    let error = run(Pass::new(Policy::default(), Place::Root).run(&mut store, now())).unwrap_err();
+    assert_eq!(error.code(), PREMIGRATION_NOT_REMOVED);
+    assert_eq!(count::<KnownNames>(&store), 1);
+    assert!(run(rig.kv.has_backup()).unwrap());
+    // The next pass makes it.
+    pass(&mut store, Policy::default(), Place::Root);
+    assert_eq!(count::<KnownNames>(&store), 0);
+    assert!(!run(rig.kv.has_backup()).unwrap());
+}
+
+#[test]
+fn a_preview_says_what_a_pass_will_delete_and_deletes_nothing() {
+    covers!("LOC-044", "LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    begin(&mut store, NOW - 10 * DAY, 2, 10);
+    begin(&mut store, NOW - 2 * DAY, 0, 10);
+    let shorter = Policy {
+        activity_days: 5,
+        ..Policy::default()
+    };
+    let before = rig.entries();
+    let said = run(preview(&store, now(), &shorter, Place::Root)).unwrap();
+    assert_eq!(rig.entries(), before);
+    assert_eq!(
+        said.removed,
+        [
+            Removal {
+                family: "activity",
+                reason: Reason::Age,
+                records: 1
+            },
+            Removal {
+                family: "undo_snapshots",
+                reason: Reason::Age,
+                records: 2
+            }
+        ]
+    );
+    let made = pass(&mut store, shorter, Place::Root);
+    assert_eq!(made.removed, said.removed);
+}
+
+#[test]
+fn an_unreadable_record_is_never_deleted_by_a_pass() {
+    covers!("LOC-015", "LOC-032");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    begin(&mut store, NOW - 40 * DAY, 0, 10);
+    // The record's bytes are changed outside FireCraft: it fails authentication.
+    let key = rig
+        .keys_text()
+        .into_iter()
+        .find(|key| key.starts_with("activity/g1/"))
+        .unwrap();
+    let mut value = rig.value(&key).unwrap();
+    let last = value.len() - 1;
+    value[last] ^= 1;
+    rig.kv
+        .tamper(crate::layout::RECORDS, key.clone().into_bytes(), value);
+    let report = pass(&mut store, Policy::default(), Place::Root);
+    assert!(report.is_empty());
+    assert!(rig.value(&key).is_some());
+}
+
+/// Every record of a family read in order deleted by retention, by the size limit and by
+/// clearing, then one added: it takes the number after the highest ever given (LOC-072).
+#[test]
+fn after_retention_the_size_limit_or_clearing_a_new_entry_takes_the_number_after_the_highest() {
+    covers!("LOC-072", "LOC-032", "LOC-033", "LOC-042");
+    for way in ["retention", "size_limit", "clear"] {
+        let rig = Rig::new();
+        let mut store = open(&rig);
+        for n in 0..3 {
+            let mut big = entry(NOW - 40 * DAY + n);
+            big.parameters = "z".repeat(100 * 1024);
+            run(activity::begin(&mut store, big, Vec::new())).unwrap();
+        }
+        match way {
+            "retention" => {
+                pass(&mut store, Policy::default(), Place::Root);
+            }
+            "size_limit" => {
+                let policy = Policy {
+                    activity_days: 365,
+                    size_limit_mib: 0,
+                    ..Policy::default()
+                };
+                pass(&mut store, policy, Place::Root);
+            }
+            _ => {
+                run(store.clear_with::<Activity, UndoSnapshots>(Vec::new(), true)).unwrap();
+            }
+        }
+        assert!(numbers::<Activity>(&store).is_empty(), "{way}");
+        assert_eq!(begin(&mut store, NOW, 0, 0).0, 4, "{way}");
+        drop(store);
+        let mut store = open(&rig);
+        assert_eq!(begin(&mut store, NOW, 0, 0).0, 5, "{way}");
+    }
+}
+
+#[test]
+fn a_mark_keeps_every_other_member_of_the_entry_as_stored() {
+    covers!("JOB-139", "LOC-033");
+    let rig = Rig::new();
+    let mut store = open(&rig);
+    let (number, _) = begin(&mut store, NOW - DAY, 1, 5 * 1024 * 1024);
+    run(activity::complete(
+        &mut store,
+        number,
+        activity::Outcome::Succeeded,
+        activity::Counts::default(),
+    ))
+    .unwrap();
+    let stored = match run(store.get::<Activity>(&RecordKey::Sequence(number))).unwrap() {
+        Found::Present(entry) => entry,
+        _ => panic!("the entry is stored"),
+    };
+    // About 5 MiB with a limit of 5 MiB: at 90%, and below 80% once the snapshot is gone.
+    let report = pass(
+        &mut store,
+        Policy {
+            size_limit_mib: 5,
+            ..Policy::default()
+        },
+        Place::Root,
+    );
+    assert_eq!(removed(&report, "undo_snapshots", Reason::SizeLimit), 1);
+    assert_eq!(removed(&report, "activity", Reason::SizeLimit), 0);
+    assert_eq!(report.marked, 1);
+    let marked = match run(store.get::<Activity>(&RecordKey::Sequence(number))).unwrap() {
+        Found::Present(entry) => entry,
+        _ => panic!("the entry is kept"),
+    };
+    let mut expected = stored;
+    expected.snapshots_removed = Some(SnapshotsRemoved::Expired);
+    assert_eq!(marked, expected);
+}

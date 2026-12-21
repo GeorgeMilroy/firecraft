@@ -1,5 +1,6 @@
-//! Browser tests (W) of the store's copy before a migration in its own database, the bounded
-//! takeover and the signal that a tab lost the store, through the probe's functions of that
+//! Browser tests (W) of the store's copy before a migration in its own database, the copy deleted
+//! with the saved data a deletion removes (LOC-073), the bounded takeover and the signal that a
+//! tab lost the store, through the probe's functions of that
 //! section (`apps/firecraft-web/examples/browser_probe.rs`). Each test runs one function as
 //! `web/adapters.rs` does and fails with its line unless the line starts with `pass:`; the line is
 //! recorded for the run's notice either way.
@@ -55,4 +56,13 @@ fn two_tabs_that_take_the_store_over_at_once_end_with_one_writer() {
 fn a_tab_learns_that_its_lock_was_taken_over_and_not_before() {
     covers!(W: "ARC-045");
     passes("lock_lost_future").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_deletion_of_saved_data_deletes_the_copy_which_keeps_nothing_of_it() {
+    // A record deleted, then a family cleared, each over a copy a migration left: the copy goes
+    // with the deletion and holds no entry after it; a write that deletes nothing leaves it.
+    covers!(W: "LOC-073");
+    passes("copy_goes_with_deleted_data").unwrap_or_else(|problem| panic!("{problem}"));
 }

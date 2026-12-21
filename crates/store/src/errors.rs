@@ -61,6 +61,11 @@ pub const RECORD_CHANGED: ErrorCode = error_code!("store.record.changed");
 pub const CONDITION_UNFENCED: ErrorCode = error_code!("store.write.condition_unfenced");
 /// A count or generation number cannot grow any further.
 pub const EXHAUSTED: ErrorCode = error_code!("store.count.exhausted");
+/// The copy kept before a migration could not be deleted, so the deletion that was to take it
+/// with it was not made (LOC-073); the fact `cause` names the adapter's code.
+pub const PREMIGRATION_NOT_REMOVED: ErrorCode = error_code!("store.premigration.not_removed");
+/// A natural key whose part is too long to be framed (spec 004, section 2).
+pub const KEY_TOO_LONG: ErrorCode = error_code!("store.record.key_too_long");
 /// An adapter returned something its port does not allow, such as a sealed value of the wrong
 /// length.
 pub const ADAPTER_CONTRACT: ErrorCode = error_code!("store.adapter.contract");

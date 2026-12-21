@@ -4,7 +4,8 @@
 //! Only the settings that rows of M0, M1 and M2 name exist: the appearance of UX-060, UX-063,
 //! UX-068 and UX-125, the date and time presentation of ARC-072, emulator discovery of CON-117
 //! and CON-118, how the connection switcher groups connections (CON-108), and how many attempts
-//! a request gets (ARC-052). Each is named by a stable key (`appearance.theme`) for `settings.get`,
+//! a request gets (ARC-052), and from M2 the settings of saved data (LOC-044, in [`DataSettings`]).
+//! Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
 //! One setting is device-local: `behavior.first_run_completed`, which records that first run
@@ -32,6 +33,9 @@ use serde_json::{Map, Value};
 use crate::connections::transfer::{self, FileConnection, MAX_FILE_CONNECTIONS};
 use crate::params;
 
+mod data;
+pub use data::DataSettings;
+
 /// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
 /// screen says of the others that they have none yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -43,11 +47,18 @@ pub enum Section {
     Behavior,
     /// How the interface arranges what it lists.
     Interface,
+    /// How long saved data is kept, and how large it may grow (LOC-044).
+    Data,
 }
 
 impl Section {
     /// Every section that holds a setting.
-    pub const ALL: [Self; 3] = [Self::Appearance, Self::Behavior, Self::Interface];
+    pub const ALL: [Self; 4] = [
+        Self::Appearance,
+        Self::Behavior,
+        Self::Interface,
+        Self::Data,
+    ];
 }
 
 /// Light, Dark, or follow the system (UX-060).
@@ -164,6 +175,9 @@ pub struct Settings {
     /// `behavior.firestore_page_size` (FS-009): how many documents a page of a listing or a
     /// query asks for, from 10 to 1,000.
     pub firestore_page_size: u32,
+    /// The settings of saved data (LOC-044): `retention.*`, `undo.*` and
+    /// `store.size_limit_mib`.
+    pub data: DataSettings,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -185,6 +199,7 @@ impl Default for Settings {
             switcher_grouping: SwitcherGrouping::default(),
             retry_attempts: RetryAttempts::DEFAULT,
             firestore_page_size: crate::firestore::DEFAULT_PAGE_SIZE,
+            data: DataSettings::default(),
             other: BTreeMap::new(),
         }
     }
@@ -201,7 +216,7 @@ pub struct Setting {
     pub key: &'static str,
     /// The section it is shown in.
     pub section: Section,
-    /// Set when a change can weaken a protection (SEC-065); none of the settings of M1 can.
+    /// Set when a change can weaken a protection (SEC-065): from M2, the settings of saved data.
     pub weakens: Option<Weakens>,
     /// A fact about this device rather than a choice: never written to a settings file, never
     /// taken from one, and left as it is by a reset.
@@ -210,8 +225,8 @@ pub struct Setting {
 
 /// Every setting, in the order of the screen. A setting that weakens a protection when changed
 /// says so in its `weakens` column; SEC-065 names the thresholds of PRD-015, SEC-052 and
-/// SEC-053, the skip of SEC-113, the release check of SEC-025 and retention periods, none of
-/// which exists before M2.
+/// SEC-053, the skip of SEC-113, the release check of SEC-025, retention periods, and the
+/// capture and size limits of LOC-044, of which this build has the last two.
 pub const TABLE: &[Setting] = &[
     setting("appearance.theme", Section::Appearance),
     setting("appearance.density", Section::Appearance),
@@ -227,6 +242,18 @@ pub const TABLE: &[Setting] = &[
     // Shown in Behavior with the proxy settings of SEC-123, whatever its key's first part.
     setting("network.retry_attempts", Section::Behavior),
     setting("behavior.firestore_page_size", Section::Behavior),
+    // The settings of saved data (LOC-044), each of which weakens a protection when changed as
+    // SEC-065 says.
+    data::ROWS[0],
+    data::ROWS[1],
+    data::ROWS[2],
+    data::ROWS[3],
+    data::ROWS[4],
+    data::ROWS[5],
+    data::ROWS[6],
+    data::ROWS[7],
+    data::ROWS[8],
+    data::ROWS[9],
 ];
 
 const fn setting(key: &'static str, section: Section) -> Setting {
@@ -284,7 +311,7 @@ fn key_text(key: &'static str) -> StaticText {
         "interface.switcher_grouping" => text!("interface.switcher_grouping"),
         "network.retry_attempts" => text!("network.retry_attempts"),
         "behavior.firestore_page_size" => text!("behavior.firestore_page_size"),
-        _ => text!("unknown"),
+        _ => data::key_text(key).unwrap_or(text!("unknown")),
     }
 }
 
@@ -319,7 +346,10 @@ impl Settings {
             "interface.switcher_grouping" => to_value(&self.switcher_grouping),
             "network.retry_attempts" => Value::from(self.retry_attempts.get()),
             "behavior.firestore_page_size" => Value::from(self.firestore_page_size),
-            _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
+            _ => match self.data.get(key) {
+                Some(value) => value,
+                None => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
+            },
         };
         Ok(value)
     }
@@ -329,8 +359,21 @@ impl Settings {
     /// # Errors
     ///
     /// [`UNKNOWN_SETTING`] for a key this build does not have, [`INVALID_VALUE`] for a value
-    /// that does not fit it; nothing is changed then.
+    /// that does not fit it, or that breaks the rule joining `undo.capture_mib` to
+    /// `store.size_limit_mib` (LOC-044); nothing is changed then.
     pub fn set(&mut self, key: &str, value: &Value) -> Result<(), Error> {
+        let before = self.data.clone();
+        self.set_one(key, value)?;
+        if let Err(error) = self.data.together(key) {
+            self.data = before;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Sets the setting `key` to `value` within its own range, without the rule that joins two
+    /// settings of saved data, which an import checks once every setting is set.
+    fn set_one(&mut self, key: &str, value: &Value) -> Result<(), Error> {
         match key {
             "appearance.theme" => self.theme = read("appearance.theme", value)?,
             "appearance.density" => self.density = read("appearance.density", value)?,
@@ -371,6 +414,7 @@ impl Settings {
                 }
                 self.firestore_page_size = size;
             }
+            _ if data::owns(key) => self.data.set(key, value)?,
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         }
         Ok(())
@@ -555,6 +599,7 @@ fn value_schema(key: &str) -> Value {
             "minimum": crate::firestore::PAGE_SIZES.start(),
             "maximum": crate::firestore::PAGE_SIZES.end(),
         }),
+        _ if data::owns(key) => data::value_schema(key),
         // `behavior.find_emulators_at_start`, and the device-local flag no file holds.
         _ => serde_json::json!({ "type": "boolean" }),
     }
@@ -783,7 +828,9 @@ pub struct Plan {
 /// # Errors
 ///
 /// [`INVALID_VALUE`] when a setting of this build has a value that does not fit it: the file
-/// is refused, with the setting named, and nothing is imported.
+/// is refused, with the setting named, and nothing is imported; also when the settings after
+/// the import would break the rule joining `undo.capture_mib` to `store.size_limit_mib`
+/// (LOC-044).
 pub fn plan(
     current: &Settings,
     incoming: &BTreeMap<String, Value>,
@@ -794,10 +841,12 @@ pub fn plan(
     for (key, value) in incoming {
         match table.iter().find(|setting| setting.key == key.as_str()) {
             Some(setting) if setting.device_local => {}
-            Some(setting) => after.set(setting.key, value)?,
+            Some(setting) => after.set_one(setting.key, value)?,
             None => unknown = unknown.saturating_add(1),
         }
     }
+    // Checked once every setting is set, so that a file may change both (LOC-044).
+    after.data.together("")?;
     let mut changes = Vec::new();
     for setting in table {
         let (Ok(from), Ok(to)) = (current.get(setting.key), after.get(setting.key)) else {

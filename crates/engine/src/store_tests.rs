@@ -919,7 +919,12 @@ fn the_summary_lists_each_family_with_its_records_and_size() {
         .iter()
         .map(|family| family["family"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["settings", "connections", "credentials"]);
+    let every: Vec<&str> = commands::data::DataFamily::ALL
+        .iter()
+        .map(|family| family.id().as_str())
+        .collect();
+    assert_eq!(names, every);
+    assert_eq!(&names[..3], ["settings", "connections", "credentials"]);
     assert_eq!(families[0]["records"], 0);
     assert_eq!(families[0]["status"], "empty");
     assert_eq!(families[1]["records"], 3);
@@ -994,8 +999,10 @@ fn the_summary_says_why_a_migration_stopped() {
 
     let rig = rig_on(&m1_source());
     let summary = rig.run("data.summary", &json!({})).unwrap();
-    for family in summary["families"].as_array().unwrap() {
-        assert_eq!(family["status"], "ready", "{family}");
+    for (index, family) in summary["families"].as_array().unwrap().iter().enumerate() {
+        // The families of M2 hold nothing in a store of M1.
+        let status = if index < 3 { "ready" } else { "empty" };
+        assert_eq!(family["status"], status, "{family}");
         assert_eq!(family["stopped"], Value::Null, "{family}");
     }
 }
@@ -1272,12 +1279,14 @@ fn interactive_only_commands_are_refused_to_other_callers() {
         }
     }
     for caller in [Caller::Script, Caller::Automation, Caller::Assistant] {
+        // The daily retention pass waits on its task once the store is open (LOC-032).
+        let waiting = rig.spawner.pending();
         let mut invocation = rig.engine.by(caller).invoke(
             "settings.set",
             &json!({"key": "appearance.theme", "value": "dark"}),
         );
         // Refused before anything is spawned: the refusal is the only event.
-        assert_eq!(rig.spawner.pending(), 0);
+        assert_eq!(rig.spawner.pending(), waiting);
         let Some(Event::Failed(error)) = invocation.try_next() else {
             panic!("refused at once");
         };
@@ -1311,7 +1320,12 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
             .engine
             .by(caller)
             .invoke("testkit.probes.write", &json!({"connection": "demo"}));
-        let spawned = rig.spawner.pending();
+        // Less the daily retention pass, which waits on its task once the store is open
+        // (LOC-032).
+        let spawned = rig
+            .spawner
+            .pending()
+            .saturating_sub(usize::from(rig.engine.store_state().is_open()));
         rig.spawner.run_until_stalled();
         (spawned, block_on(invocation.outcome()).unwrap())
     };
@@ -1347,7 +1361,8 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
             connection: String::from("demo"),
             resource: None,
         });
-    assert_eq!(rig.spawner.pending(), 0);
+    // Only the daily retention pass waits on its task (LOC-032).
+    assert_eq!(rig.spawner.pending(), 1);
     assert_eq!(
         block_on(typed.outcome()).unwrap().unwrap_err().code(),
         crate::safety::READ_ONLY

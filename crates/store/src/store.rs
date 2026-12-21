@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::ops::Bound;
+use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,8 +39,11 @@ use crate::layout::{
 mod clearing;
 mod conditional;
 mod format;
+mod linked;
 mod stale_copy;
 pub use conditional::Witness;
+pub(crate) use format::Deleting;
+pub use linked::StoredSize;
 
 /// How many entries one scan asks for.
 const PAGE: usize = 256;
@@ -1559,7 +1562,8 @@ impl Store {
         let number = self.next_number(spec).await?;
         self.write_changes::<F>(
             vec![Change::Put(RecordKey::Sequence(number), record)],
-            Some(number),
+            Some(number..=number),
+            Deleting::Records,
         )
         .await?;
         Ok(number)
@@ -1632,15 +1636,18 @@ impl Store {
     /// batch below the bound; the refusal of [`Store::write_refusal`]; or as [`Store::get`] and
     /// [`Store::migrate`].
     pub async fn write<F: Family>(&mut self, changes: Vec<Change<F::Record>>) -> Result<(), Error> {
-        self.write_changes::<F>(changes, None).await
+        self.write_changes::<F>(changes, None, Deleting::Records)
+            .await
     }
 
-    /// [`Store::write`], where a put of a record not yet stored is allowed only at `appended`, the
-    /// number [`Store::append`] has just chosen.
+    /// [`Store::write`], where a put of a record not yet stored is allowed only at a number of
+    /// `appended`, the numbers [`Store::append`] has just chosen; a batch that deletes is
+    /// committed as `deleting` says.
     async fn write_changes<F: Family>(
         &mut self,
         changes: Vec<Change<F::Record>>,
-        appended: Option<u64>,
+        appended: Option<RangeInclusive<u64>>,
+        deleting: Deleting,
     ) -> Result<(), Error> {
         let spec = self.declared::<F>()?;
         self.writable()?;
@@ -1659,7 +1666,7 @@ impl Store {
             .stage::<F>(changes, puts, appended, &mut batch, &mut own)
             .await?;
         if deletes {
-            self.commit_deletion(batch, own).await?;
+            self.commit_deletion(batch, own, deleting).await?;
         } else {
             self.commit(batch, own).await?;
         }
@@ -1684,6 +1691,17 @@ impl Store {
         &mut self,
         first: Vec<Change<F::Record>>,
         second: Vec<Change<G::Record>>,
+    ) -> Result<(), Error> {
+        self.write_pair_as::<F, G>(first, second, Deleting::Records)
+            .await
+    }
+
+    /// [`Store::write_pair`], a batch that deletes being committed as `deleting` says.
+    async fn write_pair_as<F: Family, G: Family>(
+        &mut self,
+        first: Vec<Change<F::Record>>,
+        second: Vec<Change<G::Record>>,
+        deleting: Deleting,
     ) -> Result<(), Error> {
         let first_spec = self.declared::<F>()?;
         let second_spec = self.declared::<G>()?;
@@ -1725,7 +1743,7 @@ impl Store {
             Staged::default()
         };
         if deletes {
-            self.commit_deletion(batch, own).await?;
+            self.commit_deletion(batch, own, deleting).await?;
         } else {
             self.commit(batch, own).await?;
         }
@@ -1762,13 +1780,14 @@ impl Store {
     /// Seals `changes` of `F` into `batch`, and the family's raised `current` record into `own`
     /// (LOC-012, LOC-064), with, for a family read in order, its `highest` record when a record
     /// takes a number above it (LOC-072). A record of such a family that is not stored yet is
-    /// put only at `appended`, the number [`Store::append`] chose in the same call. Returns what
-    /// to keep once the batch has committed.
+    /// put only at a number of `appended`, the numbers the store chose in the same call
+    /// ([`Store::append`], [`Store::append_linked`]). Returns what to keep once the batch has
+    /// committed.
     async fn stage<F: Family>(
         &mut self,
         changes: Vec<Change<F::Record>>,
         puts: u64,
-        appended: Option<u64>,
+        appended: Option<RangeInclusive<u64>>,
         batch: &mut WriteBatch,
         own: &mut OwnChanges,
     ) -> Result<Staged, Error> {
@@ -1810,7 +1829,10 @@ impl Store {
             // that exists, or one that was deleted and whose number is not given again; and a
             // number a caller chose could be chosen by another caller too (LOC-072).
             if let (RecordKey::Sequence(sequence), Some(_)) = (&record_key, &record) {
-                if stored.is_none() && (*sequence <= given || appended != Some(*sequence)) {
+                let chosen = appended
+                    .as_ref()
+                    .is_some_and(|appended| appended.contains(sequence));
+                if stored.is_none() && (*sequence <= given || !chosen) {
                     return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
                 }
                 highest = highest.max(*sequence);
@@ -1911,8 +1933,10 @@ impl Store {
         {
             return Err(errors::error(Category::InvalidInput, RECORD_READABLE));
         }
+        // Not one of the deletions of LOC-073: the copy kept before a migration stays.
         let batch = WriteBatch::new().delete(RECORDS, record.key.clone().into_bytes());
-        self.commit_deletion(batch, OwnChanges::default()).await
+        self.commit_deletion(batch, OwnChanges::default(), Deleting::Records)
+            .await
     }
 
     /// The count `key` must be raised to for `needed` more seals, if its reserved count does not

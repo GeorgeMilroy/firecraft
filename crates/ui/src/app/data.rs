@@ -23,7 +23,9 @@ use firecraft_engine::commands::settings::{
     ImportParams, ImportSection,
 };
 use firecraft_engine::settings::{self, SettingChange, Settings};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Changes, Invocation, Options, StoreState};
+use firecraft_engine::{
+    CONFIRMATION_REQUIRED, Changes, Invocation, Options, RetentionReport, StoreState,
+};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::{FileFilter, FilePicker, PlatformKind, Spawner};
@@ -93,6 +95,8 @@ struct Statement {
     sign_ins: Option<u64>,
     /// Where the user removes FireCraft's access at Google, when there may be a sign-in.
     revoke_at: Option<String>,
+    /// The copy kept before a migration is deleted too (LOC-073).
+    deletes_copy: bool,
 }
 
 impl Statement {
@@ -111,10 +115,12 @@ impl Statement {
             .fact(wire!("revoke_at"))
             .and_then(|value| value.as_text())
             .map(str::to_owned);
+        let deletes_copy = error.fact(wire!("deletes_premigration_copy")).is_some();
         Some(Self {
             confirm,
             sign_ins,
             revoke_at,
+            deletes_copy,
         })
     }
 
@@ -238,6 +244,7 @@ impl Data {
         if state != previous
             || changes.settings
             || changes.erased
+            || changes.retention
             || !changes.cleared.is_empty()
             || !connections.appeared.is_empty()
             || !connections.went.is_empty()
@@ -572,6 +579,15 @@ fn family_name(family: DataFamily) -> String {
         DataFamily::Settings => tr!("Settings"),
         DataFamily::Connections => tr!("Connections"),
         DataFamily::Credentials => tr!("Credentials"),
+        DataFamily::WorkspaceSession => tr!("Open tabs and panes"),
+        DataFamily::SavedQueries => tr!("Saved queries"),
+        DataFamily::QueryHistory => tr!("Query history"),
+        DataFamily::KnownNames => tr!("Known names"),
+        DataFamily::Activity => tr!("Activity log"),
+        DataFamily::UndoSnapshots => tr!("Undo snapshots"),
+        DataFamily::UsageHistory => tr!("Usage history"),
+        DataFamily::SavedViews => tr!("Saved views and filters"),
+        DataFamily::PremigrationCopy => tr!("Copy kept before an update"),
     }
 }
 
@@ -591,6 +607,41 @@ fn family_clears(family: DataFamily) -> String {
              connections that used one will ask for it again. Your settings and connections \
              stay as they are."
         ),
+        DataFamily::WorkspaceSession => tr!(
+            "The open tabs and panes are forgotten; the next start opens none. Everything else \
+             stays as it is."
+        ),
+        DataFamily::SavedQueries => {
+            tr!("Every saved query is removed from this device. Everything else stays as it is.")
+        }
+        DataFamily::QueryHistory => {
+            tr!("Every query you ran is removed from the history. Everything else stays as it is.")
+        }
+        DataFamily::KnownNames => tr!(
+            "The collection and path names FireCraft has seen are forgotten; they are learned \
+             again as you browse. Everything else stays as it is."
+        ),
+        DataFamily::Activity => tr!(
+            "Every entry of the activity log is removed, with its undo snapshots, so nothing \
+             already done can be undone. Everything else stays as it is."
+        ),
+        DataFamily::UndoSnapshots => tr!(
+            "Every undo snapshot is removed, so nothing already done can be undone; the \
+             activity log keeps its entries and says that their snapshots were deleted."
+        ),
+        DataFamily::UsageHistory => tr!(
+            "The daily counts of reads, writes and deletes are removed. Everything else stays \
+             as it is."
+        ),
+        DataFamily::SavedViews => tr!(
+            "Every saved view and filter is removed from this device. Everything else stays as \
+             it is."
+        ),
+        DataFamily::PremigrationCopy => tr!(
+            "The copy of your saved data made before this version updated it is deleted. An \
+             update that has not finished can then no longer go back to it. Your saved data \
+             stays as it is."
+        ),
     }
 }
 
@@ -599,6 +650,15 @@ fn clear_title(family: DataFamily) -> String {
         DataFamily::Settings => tr!("Clear the saved settings?"),
         DataFamily::Connections => tr!("Clear the saved connections?"),
         DataFamily::Credentials => tr!("Clear the saved credentials?"),
+        DataFamily::WorkspaceSession => tr!("Clear the open tabs and panes?"),
+        DataFamily::SavedQueries => tr!("Clear the saved queries?"),
+        DataFamily::QueryHistory => tr!("Clear the query history?"),
+        DataFamily::KnownNames => tr!("Clear the known names?"),
+        DataFamily::Activity => tr!("Clear the activity log?"),
+        DataFamily::UndoSnapshots => tr!("Clear the undo snapshots?"),
+        DataFamily::UsageHistory => tr!("Clear the usage history?"),
+        DataFamily::SavedViews => tr!("Clear the saved views and filters?"),
+        DataFamily::PremigrationCopy => tr!("Delete the copy kept before an update?"),
     }
 }
 
@@ -607,6 +667,15 @@ pub(crate) fn clear_action(family: DataFamily) -> String {
         DataFamily::Settings => tr!("Clear settings"),
         DataFamily::Connections => tr!("Clear connections"),
         DataFamily::Credentials => tr!("Clear credentials"),
+        DataFamily::WorkspaceSession => tr!("Clear tabs and panes"),
+        DataFamily::SavedQueries => tr!("Clear saved queries"),
+        DataFamily::QueryHistory => tr!("Clear query history"),
+        DataFamily::KnownNames => tr!("Clear known names"),
+        DataFamily::Activity => tr!("Clear activity log"),
+        DataFamily::UndoSnapshots => tr!("Clear undo snapshots"),
+        DataFamily::UsageHistory => tr!("Clear usage history"),
+        DataFamily::SavedViews => tr!("Clear saved views"),
+        DataFamily::PremigrationCopy => tr!("Delete the copy"),
     }
 }
 
@@ -618,6 +687,21 @@ fn retention(retention: &str) -> String {
         tr!("Kept until you remove them.")
     } else if retention == wire!("until_signed_out_or_unused") {
         tr!("Kept until you sign out, or until no connection uses them.")
+    } else if retention == wire!("until_deleted") {
+        tr!("Kept until you delete them.")
+    } else if retention == wire!("query_history_days_and_items") {
+        tr!(
+            "Kept for the days and up to the number per database that Query history retention \
+             sets."
+        )
+    } else if retention == wire!("known_names_days") {
+        tr!("Kept until not seen for the days that Known names retention sets.")
+    } else if retention == wire!("activity_days_and_mib") {
+        tr!("Kept for the days and up to the size that Activity log retention sets.")
+    } else if retention == wire!("with_activity_entry") {
+        tr!("Kept with their activity log entry, unless the store needs the room.")
+    } else if retention == wire!("usage_history_days") {
+        tr!("Kept for the days that Usage history retention sets.")
     } else {
         tr!("Kept as this version decides.")
     }
@@ -782,7 +866,7 @@ fn summary(ui: &mut Ui, screens: &mut Screens, palette: &Palette) {
             .families
             .iter()
             .any(|family| family.records > 0 || family.bytes > 0);
-        if !saved {
+        if !saved && summary.copy.is_none() {
             view::nothing_yet(
                 ui,
                 Icon::Database,
@@ -797,7 +881,127 @@ fn summary(ui: &mut Ui, screens: &mut Screens, palette: &Palette) {
                 family_row(ui, screens, family, writable, palette);
             });
         }
+        kept_apart(ui, screens, summary, writable, palette);
     });
+}
+
+/// What the summary says beside the families (LOC-033, LOC-073, SEC-079): below the root of
+/// the origin, that clean-up waits for the app at the root; what the last retention pass
+/// removed; and the copy kept before a migration, with why it is kept and a way to delete it.
+fn kept_apart(
+    ui: &mut Ui,
+    screens: &mut Screens,
+    summary: &SummaryOutput,
+    writable: bool,
+    palette: &Palette,
+) {
+    let detail = |ui: &mut Ui, text: String| {
+        ui.label(Type::Small.wrapped(text).color(DETAIL.color(palette)));
+    };
+    if summary.below_root {
+        ui.add_space(space::S);
+        detail(
+            ui,
+            tr!(
+                "FireCraft is not at the root of this site, so the data that holds values from \
+                 your projects is kept for FireCraft at the root, and its clean-up by age waits \
+                 for it."
+            ),
+        );
+    }
+    if let Some(report) = &summary.retention
+        && let Some(sentence) = retention_sentence(report)
+    {
+        ui.add_space(space::S);
+        detail(ui, sentence);
+    }
+    let Some(copy) = &summary.copy else {
+        return;
+    };
+    ui.add_space(space::S);
+    ui.push_id(DataFamily::PremigrationCopy.id().as_str(), |ui| {
+        ui.label(
+            Type::Body
+                .wrapped(family_name(DataFamily::PremigrationCopy))
+                .family(fonts::bold())
+                .color(NAME.color(palette)),
+        );
+        let why = if copy.kept_for.is_empty() {
+            tr!("Every update has finished; the copy is removed by the next change of saved data.")
+        } else {
+            let names: Vec<String> = copy
+                .kept_for
+                .iter()
+                .map(|kept| family_name(kept.family))
+                .collect();
+            tr!(
+                "Kept so that an update that has not finished can go back to it: {families}.",
+                families = names.join(", ")
+            )
+        };
+        detail(ui, why);
+        let reason = if !writable {
+            Some(tr!(
+                "Your saved data cannot be changed now; the notice above says why."
+            ))
+        } else if screens.data.clear.running.is_some() {
+            Some(tr!("Clearing."))
+        } else {
+            None
+        };
+        ui.horizontal_wrapped(|ui| {
+            let button = Button::new(clear_action(DataFamily::PremigrationCopy))
+                .disabled_if(reason)
+                .show(ui);
+            if button.clicked() {
+                screens.asked.push((
+                    Action::ClearData(DataFamily::PremigrationCopy),
+                    Via::opened_by(&button),
+                ));
+            }
+        });
+    });
+}
+
+/// What the last retention pass did, when there is something to say.
+fn retention_sentence(report: &RetentionReport) -> Option<String> {
+    if let Some(code) = report.failed {
+        return Some(tr!(
+            "The last clean-up of old data stopped (code {code}); it is tried again later.",
+            code = code
+        ));
+    }
+    if report.waits_for_root {
+        return Some(tr!(
+            "Clean-up of old data waits for FireCraft at the root of this site, because a copy \
+             kept before an update exists."
+        ));
+    }
+    let records: u64 = report
+        .removed
+        .iter()
+        .map(|removed| removed.records)
+        .fold(0, u64::saturating_add);
+    if records == 0 {
+        return None;
+    }
+    let room = report
+        .removed
+        .iter()
+        .any(|removed| removed.reason == wire!("size_limit"));
+    Some(if room {
+        tr!(
+            one: "The last clean-up removed {count} old record, some of them to keep the saved data under its size limit.",
+            other: "The last clean-up removed {count} old records, some of them to keep the saved data under its size limit.",
+            count = records,
+        )
+    } else {
+        tr!(
+            one: "The last clean-up removed {count} record older than its retention.",
+            other: "The last clean-up removed {count} records older than their retention.",
+            count = records,
+        )
+    })
 }
 
 fn family_row(
@@ -1183,6 +1387,15 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
             if let Some(statement) = statement_body(ui, statement.as_ref()) {
                 dialog_text(ui, &family_clears(family));
                 dialog_text(ui, &tr!("This cannot be undone."));
+                if statement.deletes_copy && family != DataFamily::PremigrationCopy {
+                    dialog_text(
+                        ui,
+                        &tr!(
+                            "The copy of your saved data kept before an update is deleted too; an \
+                             update that has not finished can then no longer go back to it."
+                        ),
+                    );
+                }
                 if let Some(sentence) = statement.sign_ins_sentence() {
                     dialog_text(ui, &sentence);
                     if let Some(page) = &statement.revoke_at {

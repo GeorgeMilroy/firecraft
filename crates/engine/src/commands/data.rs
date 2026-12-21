@@ -1,4 +1,9 @@
 //! `data.summary`, `data.clear` and `data.erase_all` (LOC-002, LOC-042, LOC-046, SEC-092).
+//!
+//! From M2 the summary lists the families of M2 too, what the last retention pass removed
+//! (LOC-033), and the copy kept before a migration with why it is kept (LOC-073); `data.clear`
+//! clears each family of M2, and deletes that copy as a target of its own, `premigration_copy`,
+//! since no row names a command of its own for it.
 
 use std::sync::Arc;
 
@@ -7,16 +12,23 @@ use firecraft_model::{
     Confirm, Effect, Error, Level, Record, RunsAs, Scope, StaticText, Undo, error_code, text,
 };
 use firecraft_ports::{BoxFuture, KeyRange, KvStore, WriteBatch};
+use firecraft_store::activity::{self, Activity, UndoSnapshots};
 use firecraft_store::layout::RECORDS;
+use firecraft_store::queries::{KnownNames, QueryHistory, SavedQueries};
 use firecraft_store::records::{Connections, CredentialRecord, Credentials};
+use firecraft_store::usage::UsageHistory;
+use firecraft_store::workspace::{SavedViews, Session};
 use firecraft_store::{
-    CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, Refusal, SETTINGS, Stopped, Store,
+    ACTIVITY, CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, KNOWN_NAMES, QUERY_HISTORY,
+    Refusal, SAVED_QUERIES, SAVED_VIEWS, SETTINGS, Stopped, Store, UNDO_SNAPSHOTS, USAGE_HISTORY,
+    WORKSPACE_SESSION,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::local::StoreState;
+use crate::local::retention::RetentionReport;
 use crate::settings::SettingsFamily;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -28,7 +40,8 @@ pub const GOOGLE_PERMISSIONS_PAGE: StaticText = text!("https://myaccount.google.
 /// How many entries one batch of a clearing or an erasure deletes.
 const PAGE: usize = 256;
 
-/// A record family of M1, as the data commands name it (spec 004, section 2).
+/// A record family, as the data commands name it (spec 004, section 2), and the copy kept
+/// before a migration, which `data.clear` deletes as it clears a family (LOC-073).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DataFamily {
@@ -38,19 +51,69 @@ pub enum DataFamily {
     Connections,
     /// `credentials`.
     Credentials,
+    /// `workspace_session`.
+    WorkspaceSession,
+    /// `saved_queries`.
+    SavedQueries,
+    /// `query_history`.
+    QueryHistory,
+    /// `known_names`.
+    KnownNames,
+    /// `activity`: clearing it clears `undo_snapshots` too (JOB-123).
+    Activity,
+    /// `undo_snapshots`: clearing it marks the entries that named them (JOB-139).
+    UndoSnapshots,
+    /// `usage_history`.
+    UsageHistory,
+    /// `saved_views`.
+    SavedViews,
+    /// The copy kept before a migration (LOC-022): not a family, and never in
+    /// [`DataFamily::ALL`]; clearing it deletes the copy (LOC-073).
+    PremigrationCopy,
 }
 
 impl DataFamily {
-    /// The families this build writes, in the order of the table of spec 004 (LOC-001).
-    pub const ALL: [Self; 3] = [Self::Settings, Self::Connections, Self::Credentials];
+    /// The families this build writes, in the order of the tables of spec 004 (LOC-001).
+    pub const ALL: [Self; 11] = [
+        Self::Settings,
+        Self::Connections,
+        Self::Credentials,
+        Self::WorkspaceSession,
+        Self::SavedQueries,
+        Self::QueryHistory,
+        Self::KnownNames,
+        Self::Activity,
+        Self::UndoSnapshots,
+        Self::UsageHistory,
+        Self::SavedViews,
+    ];
 
-    /// The family's declaration.
+    /// The family's declaration; the copy, which is no family, has none.
     #[must_use]
-    pub const fn spec(self) -> FamilySpec {
-        match self {
+    pub const fn declared(self) -> Option<FamilySpec> {
+        Some(match self {
             Self::Settings => SETTINGS,
             Self::Connections => CONNECTIONS,
             Self::Credentials => CREDENTIALS,
+            Self::WorkspaceSession => WORKSPACE_SESSION,
+            Self::SavedQueries => SAVED_QUERIES,
+            Self::QueryHistory => QUERY_HISTORY,
+            Self::KnownNames => KNOWN_NAMES,
+            Self::Activity => ACTIVITY,
+            Self::UndoSnapshots => UNDO_SNAPSHOTS,
+            Self::UsageHistory => USAGE_HISTORY,
+            Self::SavedViews => SAVED_VIEWS,
+            Self::PremigrationCopy => return None,
+        })
+    }
+
+    /// The family's declaration. The copy kept before a migration, which is no family, gives
+    /// that of `settings`; use [`DataFamily::declared`] where it can be the copy.
+    #[must_use]
+    pub const fn spec(self) -> FamilySpec {
+        match self.declared() {
+            Some(spec) => spec,
+            None => SETTINGS,
         }
     }
 
@@ -61,16 +124,33 @@ impl DataFamily {
             Self::Settings => text!("settings"),
             Self::Connections => text!("connections"),
             Self::Credentials => text!("credentials"),
+            Self::WorkspaceSession => text!("workspace_session"),
+            Self::SavedQueries => text!("saved_queries"),
+            Self::QueryHistory => text!("query_history"),
+            Self::KnownNames => text!("known_names"),
+            Self::Activity => text!("activity"),
+            Self::UndoSnapshots => text!("undo_snapshots"),
+            Self::UsageHistory => text!("usage_history"),
+            Self::SavedViews => text!("saved_views"),
+            Self::PremigrationCopy => text!("premigration_copy"),
         }
     }
 
-    /// How long its records are kept (spec 004, section 2).
+    /// How long its records are kept (spec 004, section 2): the settings of LOC-044 name the
+    /// periods and sizes of those that retention deletes.
     #[must_use]
     pub const fn retention(self) -> &'static str {
         match self {
-            Self::Settings => "until_changed",
+            Self::Settings | Self::WorkspaceSession => "until_changed",
             Self::Connections => "until_removed",
             Self::Credentials => "until_signed_out_or_unused",
+            Self::SavedQueries | Self::SavedViews => "until_deleted",
+            Self::QueryHistory => "query_history_days_and_items",
+            Self::KnownNames => "known_names_days",
+            Self::Activity => "activity_days_and_mib",
+            Self::UndoSnapshots => "with_activity_entry",
+            Self::UsageHistory => "usage_history_days",
+            Self::PremigrationCopy => "until_migrations_settle",
         }
     }
 }
@@ -194,6 +274,59 @@ pub struct SummaryOutput {
     pub store: &'static str,
     /// The families this build writes (LOC-001).
     pub families: Vec<FamilySummary>,
+    /// The copy kept before a migration, when one exists (LOC-073).
+    pub copy: Option<CopySummary>,
+    /// What the last retention pass removed and why, once one has run (LOC-033).
+    pub retention: Option<RetentionReport>,
+    /// On the web below the root of the origin: the families that hold remote data are kept for
+    /// the app at the root, and their clean-up by age waits for it (SEC-079).
+    pub below_root: bool,
+}
+
+/// The copy kept before a migration (LOC-022, LOC-073).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CopySummary {
+    /// Its size in bytes, when the store can tell it. The `KvStore` port gives no size of the
+    /// copy, so this build gives none.
+    pub bytes: Option<u64>,
+    /// Why it is kept: each family whose migration has not settled, with why. Empty when every
+    /// migration has settled and the copy is left only because its removal did not finish: the
+    /// next migration or deletion removes it.
+    pub kept_for: Vec<CopyKeptFor>,
+}
+
+/// A family the copy is kept for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CopyKeptFor {
+    /// The family.
+    pub family: DataFamily,
+    /// `interrupted` (it has a `next` record), `needs_migration` or `refused`.
+    pub why: &'static str,
+}
+
+/// The copy kept before a migration, and the families it is kept for, when it exists.
+async fn copy_summary(store: &Store) -> Result<Option<CopySummary>, Error> {
+    if !store.has_copy().await? {
+        return Ok(None);
+    }
+    let kept_for = DataFamily::ALL
+        .into_iter()
+        .filter_map(|family| {
+            let why = match store.status(family.spec().id()) {
+                FamilyStatus::Ready {
+                    interrupted: true, ..
+                } => "interrupted",
+                FamilyStatus::NeedsMigration { .. } => "needs_migration",
+                FamilyStatus::Refused(_) => "refused",
+                FamilyStatus::Empty | FamilyStatus::Ready { .. } => return None,
+            };
+            Some(CopyKeptFor { family, why })
+        })
+        .collect();
+    Ok(Some(CopySummary {
+        bytes: None,
+        kept_for,
+    }))
 }
 
 /// The `data.summary` command (LOC-002).
@@ -230,6 +363,15 @@ async fn unreadable(store: &Store, family: DataFamily) -> u64 {
         DataFamily::Settings => store.unreadable::<SettingsFamily>().await,
         DataFamily::Connections => store.unreadable::<Connections>().await,
         DataFamily::Credentials => store.unreadable::<Credentials>().await,
+        DataFamily::WorkspaceSession => store.unreadable::<Session>().await,
+        DataFamily::SavedQueries => store.unreadable::<SavedQueries>().await,
+        DataFamily::QueryHistory => store.unreadable::<QueryHistory>().await,
+        DataFamily::KnownNames => store.unreadable::<KnownNames>().await,
+        DataFamily::Activity => store.unreadable::<Activity>().await,
+        DataFamily::UndoSnapshots => store.unreadable::<UndoSnapshots>().await,
+        DataFamily::UsageHistory => store.unreadable::<UsageHistory>().await,
+        DataFamily::SavedViews => store.unreadable::<SavedViews>().await,
+        DataFamily::PremigrationCopy => return 0,
     };
     found.map_or(0, |records| {
         u64::try_from(records.len()).unwrap_or(u64::MAX)
@@ -303,9 +445,16 @@ impl Command for Summary {
                     retention: family.retention(),
                 });
             }
+            let copy = copy_summary(store).await?;
+            drop(slot);
+            let runner = &context.local().runner;
             Ok(SummaryOutput {
                 store: if read_only { "read_only" } else { "ready" },
                 families,
+                copy,
+                retention: runner.retention.last(),
+                below_root: runner.retention.place()
+                    == firecraft_store::retention::Place::BelowRoot,
             })
         })
     }
@@ -360,12 +509,32 @@ impl Command for Clear {
         context: &'a Context,
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
-            let facts = if params.family == DataFamily::Credentials {
-                let mut slot = context.hold(StoreNeed::Open).await?;
-                sign_in_facts(google_sign_ins(slot.store().ok().map(|store| &*store)).await)
+            let mut slot = context.hold(StoreNeed::Open).await?;
+            let store = slot.store().ok().map(|store| &*store);
+            let mut facts = if params.family == DataFamily::Credentials {
+                sign_in_facts(google_sign_ins(store).await)
             } else {
                 Vec::new()
             };
+            // The copy kept before a migration is deleted too, and a migration that has not
+            // settled can then no longer fall back to it (LOC-073).
+            let copy = match store {
+                Some(store) => store.has_copy().await?,
+                None => false,
+            };
+            if copy {
+                facts.push((text!("deletes_premigration_copy"), true.into()));
+                facts.push((text!("migration_fallback_lost"), true.into()));
+            }
+            // Clearing the activity log clears its undo snapshots (JOB-123); clearing the
+            // snapshots leaves the entries, marked, and nothing they name can be undone (JOB-139).
+            match params.family {
+                DataFamily::Activity => {
+                    facts.push((text!("clears_too"), text!("undo_snapshots").into()))
+                }
+                DataFamily::UndoSnapshots => facts.push((text!("undo_lost"), true.into())),
+                _ => {}
+            }
             Ok(Some(Confirmation {
                 text: ConfirmText::Fixed(params.family.id()),
                 facts,
@@ -386,14 +555,34 @@ impl Command for Clear {
             // every generation goes, set-aside records included, and the family's pointer
             // records stay, so that the counts of its keys go on from where they were (LOC-012);
             // a family the store refuses is left untouched (LOC-023).
+            // Each is a deletion of LOC-073: the copy kept before a migration goes too.
             let removed = match params.family {
                 DataFamily::Settings => store.clear::<SettingsFamily>().await?,
                 DataFamily::Connections => store.clear::<Connections>().await?,
                 DataFamily::Credentials => store.clear::<Credentials>().await?,
+                DataFamily::WorkspaceSession => store.clear::<Session>().await?,
+                DataFamily::SavedQueries => store.clear::<SavedQueries>().await?,
+                DataFamily::QueryHistory => store.clear::<QueryHistory>().await?,
+                DataFamily::KnownNames => store.clear::<KnownNames>().await?,
+                // The log with its snapshots, in one batch (JOB-123, ARC-024).
+                DataFamily::Activity => {
+                    let (entries, snapshots) = store
+                        .clear_with::<Activity, UndoSnapshots>(Vec::new(), true)
+                        .await?;
+                    entries.saturating_add(snapshots)
+                }
+                // The entries that named them are marked "deleted" in the same batch (JOB-139).
+                DataFamily::UndoSnapshots => activity::delete_every_snapshot(store).await?,
+                DataFamily::UsageHistory => store.clear::<UsageHistory>().await?,
+                DataFamily::SavedViews => store.clear::<SavedViews>().await?,
+                DataFamily::PremigrationCopy => u64::from(store.delete_copy().await?),
             };
             // The connections are read again from what is left, so that a cleared connection
             // keeps no token and no mark of the safety policy.
-            if params.family != DataFamily::Settings {
+            if matches!(
+                params.family,
+                DataFamily::Connections | DataFamily::Credentials
+            ) {
                 context.local().forget_connections(&mut slot);
             }
             drop(slot);

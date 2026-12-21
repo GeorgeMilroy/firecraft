@@ -95,6 +95,9 @@ pub use invocation::{
     PartialResult, Progress,
 };
 pub use local::{Changes, STORE_UNAVAILABLE, StorePorts, StoreSource, StoreState};
+// Retention as the engine runs it, and where the app runs for its limits (LOC-032, SEC-079).
+pub use firecraft_store::retention::Place;
+pub use local::retention::{RemovedRecords, RetentionReport};
 pub use registry::Registry;
 pub use safety::{Caller, ConnectionMarks, NamedResource};
 pub use secret::SecretText;

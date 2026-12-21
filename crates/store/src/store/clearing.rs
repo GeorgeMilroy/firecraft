@@ -7,7 +7,7 @@
 use firecraft_model::Error;
 use firecraft_ports::WriteBatch;
 
-use super::{OwnChanges, Store};
+use super::{Deleting, OwnChanges, Store};
 use crate::family::Family;
 use crate::layout::RECORDS;
 
@@ -15,6 +15,9 @@ impl Store {
     /// Deletes every record of `F`, of every generation, records that cannot be read included,
     /// in one batch: the family is cleared whole or not at all (LOC-030). Returns how many
     /// stored entries were deleted.
+    ///
+    /// Clearing a family is a deletion of LOC-073: the copy kept before a migration is deleted
+    /// first, and when it cannot be, nothing is cleared ([`crate::errors::PREMIGRATION_NOT_REMOVED`]).
     ///
     /// The family's `current` and `next` records are kept, with their counts: a later record is
     /// sealed under the same key and count as before, never under a count that starts again
@@ -43,7 +46,8 @@ impl Store {
         let batch = keys
             .into_iter()
             .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
-        self.commit_deletion(batch, OwnChanges::default()).await?;
+        self.commit_deletion(batch, OwnChanges::default(), Deleting::SavedData)
+            .await?;
         Ok(removed)
     }
 }

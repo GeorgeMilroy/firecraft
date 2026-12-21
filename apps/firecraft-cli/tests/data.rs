@@ -24,7 +24,10 @@ use firecraft_platform_native::{
     DesktopKeyProtector, FileInstanceLock, OsRandom, RedbStore, SystemClock,
 };
 use firecraft_ports::{InstanceLock, KeyRange, KvStore, Logger, RingBufferSink};
-use firecraft_store::{CONNECTIONS, Family, FamilySpec, Fencing, M1_FAMILIES, RecordKey, Store};
+use firecraft_store::activity::{self, SnapshotsRemoved, UndoSnapshots};
+use firecraft_store::{
+    CONNECTIONS, FAMILIES, Family, FamilySpec, Fencing, M1_FAMILIES, RecordKey, Store,
+};
 use firecraft_testkit::kv::block_on;
 use firecraft_testkit::{TempDir, covers};
 use serde_json::{Value, json};
@@ -338,6 +341,115 @@ fn clearing_one_family_leaves_the_others() {
         store.list::<AnyConnection>().await.unwrap().records.len()
     });
     assert_eq!(left, 0);
+}
+
+/// Opens the store of `home` with every family of this build, to write records of M2 that no
+/// command writes yet.
+fn with_every_family<T>(home: &Path, work: impl AsyncFnOnce(&mut Store) -> T) -> T {
+    block_on(async {
+        let kv = Arc::new(RedbStore::open(home.join("store"), logger()).await.unwrap());
+        let keys = DesktopKeyProtector::new(
+            FileKeychain::new(home.join(TEST_KEY_FILE)),
+            Arc::new(OsRandom),
+        );
+        let mut store = Store::open(
+            firecraft_store::Ports {
+                kv: kv.clone(),
+                keys: Arc::new(keys),
+                random: Arc::new(OsRandom),
+                clock: Arc::new(SystemClock::new()),
+            },
+            &FAMILIES,
+            Fencing::Exclusive,
+        )
+        .await
+        .unwrap();
+        let result = work(&mut store).await;
+        drop(store);
+        kv.close();
+        result
+    })
+}
+
+/// Clearing the undo snapshots needs the family's name as confirmation, says that nothing they
+/// name can be undone, and marks the entries that named them "deleted" in the same batch
+/// (LOC-042, JOB-139).
+#[test]
+fn clearing_the_undo_snapshots_marks_their_entries_after_the_confirmation() {
+    covers!(E: "LOC-042", "JOB-139");
+    let home = folder();
+    set(home.path(), "appearance.theme", json!("dark"));
+    let entry = json!({
+        "time": 1_797_811_200_000_i64,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "connectionName": "Demo",
+        "environment": "development",
+        "projectId": "demo-project",
+        "projectNumber": null,
+        "databaseId": "(default)",
+        "principal": null,
+        "instance": "1",
+        "command": "firestore.documents.update",
+        "effect": "write",
+        "parameters": "{}",
+        "targets": [],
+        "targetCount": 1,
+        "snapshots": [],
+        "intended": [],
+        "hashRule": null,
+        "outcome": null,
+        "counts": null,
+        "snapshotsRemoved": null,
+    });
+    let snapshot = json!({
+        "entry": 0,
+        "connectionId": "00000000-0000-4000-8000-000000000001",
+        "databaseId": "(default)",
+        "path": "items/a",
+        "before": null,
+    });
+    with_every_family(home.path(), async |store| {
+        let entry = serde_json::from_value(entry).unwrap();
+        let snapshots = vec![
+            serde_json::from_value(snapshot.clone()).unwrap(),
+            serde_json::from_value(snapshot).unwrap(),
+        ];
+        activity::begin(store, entry, snapshots).await.unwrap();
+    });
+    let refused = failed(&run(
+        home.path(),
+        "data.clear",
+        &json!({"family": "undo_snapshots"}),
+        None,
+    ));
+    assert_eq!(refused["code"], "command.confirmation_required");
+    assert_eq!(fact(&refused, "confirm"), Some(&json!("undo_snapshots")));
+    assert_eq!(fact(&refused, "undo_lost"), Some(&json!(true)));
+    let left = with_every_family(home.path(), async |store| {
+        store.list::<UndoSnapshots>().await.unwrap().records.len()
+    });
+    assert_eq!(left, 2, "nothing is cleared unconfirmed");
+
+    let cleared = ok(&run(
+        home.path(),
+        "data.clear",
+        &json!({"family": "undo_snapshots"}),
+        Some("undo_snapshots"),
+    ));
+    assert_eq!(cleared["family"], "undo_snapshots");
+    let (snapshots, entries) = with_every_family(home.path(), async |store| {
+        (
+            store.list::<UndoSnapshots>().await.unwrap().records.len(),
+            activity::entries(store).await.unwrap(),
+        )
+    });
+    assert_eq!(snapshots, 0);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(
+        entries[0].1.snapshots_removed,
+        Some(SnapshotsRemoved::Deleted)
+    );
+    assert_eq!(get(home.path())["settings"][0]["value"], "dark");
 }
 
 /// Erasing everything leaves no record, no key, no database file and no log file, and only with

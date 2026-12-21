@@ -9,6 +9,7 @@
 mod clearing;
 mod copy_fence;
 mod counts;
+mod families;
 mod key_fence;
 mod key_states;
 mod migration;

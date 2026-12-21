@@ -133,6 +133,21 @@ pub fn hashed_key(family: &str, generation: u32, hash: &[u8; 32]) -> String {
     key
 }
 
+/// The natural key of several parts (spec 004, section 2): the parts in order, each as its bytes
+/// preceded by its length in bytes as a 32-bit unsigned big-endian integer, so that no two sets
+/// of parts give the same bytes. A part longer than `u32::MAX` bytes cannot be framed, and gives
+/// `None`.
+#[must_use]
+pub fn natural_key(parts: &[&[u8]]) -> Option<Vec<u8>> {
+    let mut key = Vec::new();
+    for part in parts {
+        let len = u32::try_from(part.len()).ok()?;
+        key.extend_from_slice(&len.to_be_bytes());
+        key.extend_from_slice(part);
+    }
+    Some(key)
+}
+
 /// The store key of a record of a family read in order: the generation prefix and the 16
 /// lower-case hexadecimal digits of its sequence number, most significant first (LOC-063).
 #[must_use]

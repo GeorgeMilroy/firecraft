@@ -160,6 +160,11 @@ impl Engine {
         self.inner.local.net().meter.take()
     }
 
+    /// What runs retention (LOC-032), for its own methods of the engine.
+    pub(crate) fn runner(&self) -> &crate::local::retention::Runner {
+        &self.inner.local.runner
+    }
+
     /// The logger the engine's commands log through, for the interface's session switch of
     /// verbose logging (SEC-041): [`set_verbose`](firecraft_ports::Logger::set_verbose) on it
     /// changes what every command logs. The interface sends no command for it, since it changes

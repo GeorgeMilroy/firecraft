@@ -1,5 +1,5 @@
 //! Record families: how a family declares itself to the store (LOC-020, LOC-063, LOC-068), and
-//! the families of M1 (the inventory of spec 004, section 2).
+//! the families of M1 and M2 (the inventory of spec 004, section 2).
 
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::{KeyFamily, MaybeSend};
@@ -101,14 +101,66 @@ pub const CONNECTIONS: FamilySpec = FamilySpec::new("connections", 2, Lookup::Na
 /// `credentials/v2` (LOC-070).
 pub const CREDENTIALS: FamilySpec = FamilySpec::new("credentials", 2, Lookup::NaturalKey);
 
+/// The workspace session: one record, whose natural key is empty (spec 004, section 2; UX-024).
+pub const WORKSPACE_SESSION: FamilySpec =
+    FamilySpec::new("workspace_session", 1, Lookup::NaturalKey);
+
+/// Saved queries, found by the saved query's ID (spec 004, section 2; FS-056).
+pub const SAVED_QUERIES: FamilySpec = FamilySpec::new("saved_queries", 1, Lookup::NaturalKey);
+
+/// The query history, read in the order the queries were run (spec 004, section 2; FS-055).
+pub const QUERY_HISTORY: FamilySpec = FamilySpec::new("query_history", 1, Lookup::InOrder);
+
+/// Known names, found by the connection's ID, the database ID and the path of the name seen
+/// (spec 004, section 2; UX-026).
+pub const KNOWN_NAMES: FamilySpec = FamilySpec::new("known_names", 1, Lookup::NaturalKey);
+
+/// The activity log, read in the order the entries were begun (spec 004, section 2; JOB-120).
+pub const ACTIVITY: FamilySpec = FamilySpec::new("activity", 1, Lookup::InOrder);
+
+/// Undo snapshots, read in the order the before-images were captured (spec 004, section 2;
+/// JOB-130).
+pub const UNDO_SNAPSHOTS: FamilySpec = FamilySpec::new("undo_snapshots", 1, Lookup::InOrder);
+
+/// The usage history, found by the connection's ID, the service, the resource and the day (spec
+/// 004, section 2; PRD-051).
+pub const USAGE_HISTORY: FamilySpec = FamilySpec::new("usage_history", 1, Lookup::NaturalKey);
+
+/// Saved views and filters, found by the service, the resource pattern and the name (spec 004,
+/// section 2; UX-213).
+pub const SAVED_VIEWS: FamilySpec = FamilySpec::new("saved_views", 1, Lookup::NaturalKey);
+
+/// The families M2 adds (spec 004, section 2), in the order of the table there.
+pub const M2_FAMILIES: [FamilySpec; 8] = [
+    WORKSPACE_SESSION,
+    SAVED_QUERIES,
+    QUERY_HISTORY,
+    KNOWN_NAMES,
+    ACTIVITY,
+    UNDO_SNAPSHOTS,
+    USAGE_HISTORY,
+    SAVED_VIEWS,
+];
+
 /// Every family this build stores (spec 004, section 2), as the store is opened with them. A
 /// family of a later package is added here, with its `FamilySpec`, its record type and its line
 /// in `registries/store-schemas.txt`.
-pub const FAMILIES: [FamilySpec; 3] = [SETTINGS, CONNECTIONS, CREDENTIALS];
+pub const FAMILIES: [FamilySpec; 11] = [
+    SETTINGS,
+    CONNECTIONS,
+    CREDENTIALS,
+    WORKSPACE_SESSION,
+    SAVED_QUERIES,
+    QUERY_HISTORY,
+    KNOWN_NAMES,
+    ACTIVITY,
+    UNDO_SNAPSHOTS,
+    USAGE_HISTORY,
+    SAVED_VIEWS,
+];
 
-/// The families M1 stores, which are [`FAMILIES`] until a later family is added: the name under
-/// which the code and the tests of M1 open the store.
-pub const M1_FAMILIES: [FamilySpec; 3] = FAMILIES;
+/// The families M1 stores: the name under which the code and the tests of M1 open the store.
+pub const M1_FAMILIES: [FamilySpec; 3] = [SETTINGS, CONNECTIONS, CREDENTIALS];
 
 /// A record family as the store reads and writes it: its declaration and its record type.
 ///
@@ -152,7 +204,7 @@ pub trait Family {
 
 #[cfg(test)]
 mod tests {
-    use super::{FAMILIES, FamilySpec, Lookup, M1_FAMILIES, is_family_id};
+    use super::{FAMILIES, FamilySpec, Lookup, M1_FAMILIES, M2_FAMILIES, is_family_id};
     use firecraft_testkit::covers;
 
     #[test]
@@ -184,6 +236,32 @@ mod tests {
             .collect();
         assert_eq!(versions, [1, 2, 2]);
         assert_eq!(FamilySpec::new("x", 2, Lookup::InOrder).schema_version(), 2);
+    }
+
+    #[test]
+    fn the_m2_families_are_named_and_found_as_the_second_table_says() {
+        covers!("LOC-001", "LOC-020", "LOC-063");
+        let found: Vec<(&str, Lookup)> = M2_FAMILIES
+            .iter()
+            .map(|spec| (spec.id(), spec.lookup()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("workspace_session", Lookup::NaturalKey),
+                ("saved_queries", Lookup::NaturalKey),
+                ("query_history", Lookup::InOrder),
+                ("known_names", Lookup::NaturalKey),
+                ("activity", Lookup::InOrder),
+                ("undo_snapshots", Lookup::InOrder),
+                ("usage_history", Lookup::NaturalKey),
+                ("saved_views", Lookup::NaturalKey),
+            ]
+        );
+        for spec in M2_FAMILIES {
+            assert_eq!(spec.schema_version(), 1, "{}", spec.id());
+            assert!(FAMILIES.contains(&spec), "{}", spec.id());
+        }
     }
 
     /// The registry is the record of every released schema version (LOC-020, QA-022): every

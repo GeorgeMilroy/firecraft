@@ -66,6 +66,8 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(connections::Remove)?;
     registry.register(connections::RemoveCredential)?;
     registry.register(connections::Test)?;
+    registry.register(connections::DiscoverEmulators)?;
+    registry.register(connections::AddEmulator)?;
     registry.register(projects::List)?;
     registry.register(google::SetClient)?;
     registry.register(google::RemoveClient)?;

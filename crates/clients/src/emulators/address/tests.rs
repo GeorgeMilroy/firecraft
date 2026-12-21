@@ -1,6 +1,6 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use super::{AddedHosts, EmulatorAddress, EmulatorHost, Scheme, usable_host};
+use super::{AddedHosts, EmulatorAddress, EmulatorHost, Scheme, usable_address, usable_host};
 use crate::emulators::EmulatorService;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind::{Desktop, Web};
@@ -227,8 +227,8 @@ fn a_host_from_an_answer_is_used_only_when_it_is_loopback_or_added() {
     }
     // A host the user added, for that port only.
     let added = AddedHosts::new(vec![
-        (EmulatorHost::Name("emulators.example.test".into()), 8080),
-        (EmulatorHost::Ipv4(Ipv4Addr::new(192, 0, 2, 10)), 9099),
+        EmulatorAddress::http(EmulatorHost::Name("emulators.example.test".into()), 8080),
+        EmulatorAddress::http(EmulatorHost::Ipv4(Ipv4Addr::new(192, 0, 2, 10)), 9099),
     ]);
     assert!(usable_host("Emulators.Example.test", 8080, &added).is_some());
     assert!(usable_host("emulators.example.test", 9099, &added).is_none());
@@ -314,4 +314,29 @@ proptest! {
         let reached = EmulatorHost::parse(url.host_str().unwrap()).unwrap();
         prop_assert_eq!(reached, expected_host);
     }
+}
+
+#[test]
+fn an_added_host_is_used_with_the_scheme_the_user_chose() {
+    covers!("CON-122", "CON-030", "SEC-021");
+    let tls = EmulatorAddress::new(
+        Scheme::Https,
+        EmulatorHost::Name("tls.example.test".into()),
+        8443,
+    );
+    let added = AddedHosts::new(vec![tls.clone()]);
+    // A host added as `https` is used as `https`, whatever an answer or a file says.
+    assert_eq!(usable_address("tls.example.test", 8443, &added), Some(tls));
+    assert_eq!(usable_address("tls.example.test", 8080, &added), None);
+    // Loopback that the user did not add stays `http`.
+    let loopback = usable_address("127.0.0.1", 8080, &added).unwrap();
+    assert_eq!(loopback.scheme(), Scheme::Http);
+    assert_eq!(
+        loopback.root_url().unwrap().as_str(),
+        "http://127.0.0.1:8080/"
+    );
+    // Loopback the user added behind a TLS proxy keeps that scheme.
+    let proxied = EmulatorAddress::new(Scheme::Https, EmulatorHost::LOOPBACK_V4, 9443);
+    let added = AddedHosts::new(vec![proxied.clone()]);
+    assert_eq!(usable_address("127.0.0.1", 9443, &added), Some(proxied));
 }

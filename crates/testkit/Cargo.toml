@@ -236,3 +236,10 @@ required-features = ["standins"]
 [[test]]
 name = "gcloud_engine"
 required-features = ["standins"]
+
+# Emulator connections as the desktop app runs them: discovery, adding and testing through the
+# engine's commands, with the desktop HTTP adapter and locator reader, against emulators played
+# by stand-ins on loopback (CON-030 to CON-035).
+[[test]]
+name = "emulator_connections"
+required-features = ["standins"]

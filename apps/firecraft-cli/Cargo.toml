@@ -60,5 +60,10 @@ required-features = ["testkit"]
 name = "gcloud"
 required-features = ["testkit"]
 
+# The emulator commands end to end, against emulators played by stand-ins on loopback.
+[[test]]
+name = "emulators"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

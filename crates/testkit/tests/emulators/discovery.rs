@@ -1,6 +1,7 @@
 //! Discovery and the connection test of `firecraft-clients` against the pinned emulators, through
 //! the desktop HTTP adapter and the desktop adapter of `HubLocators` (CON-030, CON-119, CON-002,
-//! CON-032, CON-128).
+//! CON-032, CON-128), and then the same through the engine's commands, as the desktop app drives
+//! them (CON-031, CON-033, CON-034, CON-123).
 //!
 //! Every request the clients send goes through [`Transport`], an `HttpClient` made here that
 //! notes it and hands it to the adapter. For the connection test it does what the engine's
@@ -584,5 +585,199 @@ async fn the_connection_test_reaches_each_emulator_with_the_admin_token_alone() 
     assert!(after.buckets.contains(&bucket), "{after:?}");
     assert!(!before.buckets.contains(&bucket));
 
+    suite.stop().unwrap();
+}
+
+// ----- through the engine ----------------------------------------------------------------------
+
+/// The desktop store's adapters on fakes, for the engine of the test below.
+#[derive(Clone)]
+struct Folder {
+    kv: firecraft_ports::fakes::FakeKvStore,
+    keys: firecraft_ports::fakes::FakeKeyProtector,
+    lock: firecraft_ports::fakes::FakeInstanceLock,
+}
+
+impl firecraft_engine::StoreSource for Folder {
+    fn lock(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<Box<dyn firecraft_ports::InstanceGuard>>, Error>> {
+        firecraft_ports::InstanceLock::try_acquire(&self.lock)
+    }
+
+    fn open_kv(
+        &self,
+    ) -> BoxFuture<'_, Result<std::sync::Arc<dyn firecraft_ports::KvStore>, Error>> {
+        let kv: std::sync::Arc<dyn firecraft_ports::KvStore> = std::sync::Arc::new(self.kv.clone());
+        Box::pin(async move { Ok(kv) })
+    }
+
+    fn key_protector(&self) -> Result<std::sync::Arc<dyn firecraft_ports::KeyProtector>, Error> {
+        Ok(std::sync::Arc::new(self.keys.clone()))
+    }
+}
+
+/// An engine as the desktop app makes it, with the CLI's temporary directory of `suite` as the
+/// folder of locator files.
+fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine {
+    use std::sync::Arc;
+
+    use firecraft_engine::connections::emulators::EmulatorReach;
+    use firecraft_engine::{About, BuildInfo, CredentialHome, Fencing, NetworkPorts, Ports};
+    use firecraft_ports::fakes::{
+        FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
+    };
+    use firecraft_ports::{CapabilityReport, ConditionalHosts, Logger, PlatformKind};
+
+    let clock = Arc::new(FakeClock::new(
+        firecraft_model::UtcTime::from_millis_since_epoch(1_798_200_000_000),
+    ));
+    let ports = Ports {
+        spawner: Arc::new(firecraft_platform_native::TokioSpawner::current().unwrap()),
+        clock: clock.clone(),
+        logger: Logger::new(Arc::new(FakeLogSink::new()), clock.clone()),
+    };
+    let store = firecraft_engine::StorePorts {
+        source: Arc::new(Folder {
+            kv: FakeKvStore::new(),
+            keys: FakeKeyProtector::with_device_key(7).deriving(),
+            lock: FakeInstanceLock::new(),
+        }),
+        random: Arc::new(FakeRandom::with_seed(11)),
+        clock,
+        fencing: Fencing::Exclusive,
+        credentials: CredentialHome::Vault,
+    };
+    let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
+    let network = NetworkPorts {
+        http: Arc::new(NativeHttpClient::new(policy.clone()).unwrap()),
+        signer: Arc::new(firecraft_platform_native::DesktopSigner::new()),
+        policy,
+        google: None,
+        gcloud: None,
+        emulators: EmulatorReach {
+            platform: PlatformKind::Desktop,
+            locators: Some(Arc::new(NativeHubLocators::in_directory(
+                suite.temporary_directory().to_path_buf(),
+            ))),
+        },
+    };
+    let about = About {
+        build: BuildInfo {
+            version: "0.0.0",
+            commit: "unknown",
+            date: "unknown",
+        },
+        platform: PlatformKind::Desktop,
+        capabilities: CapabilityReport::new(),
+    };
+    firecraft_engine::Engine::with_network(
+        firecraft_engine::commands::registry(about).unwrap(),
+        ports,
+        Some(store),
+        Some(network),
+        None,
+    )
+}
+
+async fn command(engine: &firecraft_engine::Engine, id: &str, params: &Value) -> Value {
+    engine
+        .invoke_with(
+            id,
+            params,
+            firecraft_engine::Options::by(firecraft_engine::Caller::Interface),
+        )
+        .outcome()
+        .await
+        .unwrap()
+}
+
+/// The suite through the engine's commands, as the desktop app drives it: discovery at the
+/// suite's hub port finds the four emulators of the suite's project and adds nothing; they are
+/// added as a Local connection whose test reaches each; a connection to a closed port is saved as
+/// not running; and none of it changes the suite.
+#[tokio::test]
+#[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
+async fn the_suite_is_found_added_and_tested_through_the_engine() {
+    firecraft_testkit::covers!(C: "CON-002", "CON-030", "CON-120", "QA-050");
+    let suite = EmulatorSuite::start().unwrap();
+    let before = held(&suite).await;
+    let project = suite.project_id().to_owned();
+    let [closed_ui, closed] = closed_ports::<2>();
+    let engine = desktop_engine(&suite);
+    for (key, port) in [
+        ("behavior.emulator_hub_port", suite.hub().port()),
+        ("behavior.emulator_ui_port", closed_ui),
+    ] {
+        command(&engine, "settings.set", &json!({"key": key, "value": port})).await;
+    }
+
+    let found = command(&engine, "connections.discover_emulators", &json!({})).await;
+    assert_eq!(found["ran"], true, "{found}");
+    assert_eq!(found["probed"], false, "{found}");
+    let mut ports: Vec<(String, u64)> = found["emulators"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|emulator| {
+            assert_eq!(emulator["address"]["host"], "127.0.0.1", "{emulator}");
+            (
+                emulator["service"].as_str().unwrap().to_owned(),
+                emulator["address"]["port"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    ports.sort();
+    let port = |service: Service| suite.endpoint(service).port();
+    let mut expected = vec![
+        ("authentication".to_owned(), u64::from(port(Service::Auth))),
+        (
+            "cloud_storage".to_owned(),
+            u64::from(port(Service::Storage)),
+        ),
+        ("firestore".to_owned(), u64::from(port(Service::Firestore))),
+        (
+            "realtime_database".to_owned(),
+            u64::from(port(Service::Database)),
+        ),
+    ];
+    expected.sort();
+    assert_eq!(ports, expected);
+    let listed = command(&engine, "connections.list", &json!({})).await;
+    assert_eq!(listed["connections"], json!([]));
+
+    let at = |service: Service| format!("127.0.0.1:{}", port(service));
+    let added = command(
+        &engine,
+        "connections.add_emulator",
+        &json!({
+            "project_id": project,
+            "environment": "production",
+            "firestore": at(Service::Firestore),
+            "authentication": at(Service::Auth),
+            "realtime_database": at(Service::Database),
+            "cloud_storage": at(Service::Storage),
+        }),
+    )
+    .await;
+    assert_eq!(added["connection"]["environment"], "local");
+    for report in added["test"]["emulators"].as_array().unwrap() {
+        assert_eq!(report["outcome"], "reachable", "{report}");
+    }
+    let id = added["connection"]["id"].as_str().unwrap().to_owned();
+    let tested = command(&engine, "connections.test", &json!({"connection": id})).await;
+    for report in tested["test"]["emulators"].as_array().unwrap() {
+        assert_eq!(report["outcome"], "reachable", "{report}");
+    }
+
+    let stopped = command(
+        &engine,
+        "connections.add_emulator",
+        &json!({"project_id": project, "firestore": format!("127.0.0.1:{closed}")}),
+    )
+    .await;
+    assert_eq!(stopped["test"]["emulators"][0]["outcome"], "not_running");
+
+    assert_eq!(held(&suite).await, before, "the engine changed the suite");
     suite.stop().unwrap();
 }

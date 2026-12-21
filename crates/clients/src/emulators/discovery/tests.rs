@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Discovery, DiscoveryOptions, FoundBy, discover};
-use crate::emulators::address::{AddedHosts, EmulatorHost};
+use crate::emulators::address::{AddedHosts, EmulatorAddress, EmulatorHost, Scheme};
 use crate::emulators::check::DATABASE_ROOT_TEXT;
 use crate::emulators::stand_in::{Reply, StandIn, turns};
 use crate::emulators::{Cancellation, EmulatorPorts, EmulatorService, TimeLimit};
@@ -170,8 +170,8 @@ fn a_host_that_is_neither_loopback_nor_added_is_dropped_and_never_asked() {
     assert_eq!(discovery.dropped_hosts, 2);
     // The same answer with the two hosts added by the user, each for its port.
     let added = AddedHosts::new(vec![
-        (EmulatorHost::parse("192.0.2.10").unwrap(), 8080),
-        (EmulatorHost::parse("emulators.example.test").unwrap(), 9099),
+        EmulatorAddress::http(EmulatorHost::parse("192.0.2.10").unwrap(), 8080),
+        EmulatorAddress::http(EmulatorHost::parse("emulators.example.test").unwrap(), 9099),
     ]);
     let discovery = run(&http, None, EmulatorPorts::DEFAULT, &added);
     assert_eq!(discovery.emulators.len(), 4);
@@ -508,4 +508,56 @@ fn no_request_starts_once_discovery_is_cancelled() {
         .unwrap_err();
     assert_eq!(error.category(), Category::Cancelled);
     assert_eq!(silent.places(), ["127.0.0.1:4400 /emulators"]);
+}
+
+#[test]
+fn a_host_added_as_https_is_asked_over_https_only() {
+    covers!("CON-122", "CON-030", "SEC-021", "SEC-022");
+    // The user added `tls.example.test:8443` as `https`; the egress policy holds it so.
+    let tls = EmulatorAddress::new(
+        Scheme::Https,
+        EmulatorHost::parse("tls.example.test").unwrap(),
+        8443,
+    );
+    let policy = firecraft_ports::EgressPolicy::with_conditional(
+        firecraft_ports::ConditionalHosts::fillable(),
+    );
+    policy
+        .set_emulator_hosts(vec![
+            firecraft_ports::AddedEmulatorHost::of_url(&tls.root_url().unwrap()).unwrap(),
+        ])
+        .unwrap();
+    let http = StandIn::under(policy);
+    // A locator file names it as `http`, as the Firebase CLI writes every origin.
+    let locators = FakeHubLocators::new();
+    locators.add_file(
+        "hub-demo-project.json",
+        locator(&["http://tls.example.test:8443"], 4242).into_bytes(),
+    );
+    http.answer("tls.example.test:8443 /", 200, &locator(&[], 4242))
+        .answer(
+            "tls.example.test:8443 /emulators",
+            200,
+            &hub_list("tls.example.test", 8443),
+        );
+    let added = AddedHosts::new(vec![tls]);
+    let discovery = run(&http, Some(&locators), EmulatorPorts::DEFAULT, &added);
+    let to_tls: Vec<_> = http
+        .sent()
+        .into_iter()
+        .filter(|sent| sent.place.starts_with("tls.example.test:"))
+        .collect();
+    assert_eq!(to_tls.len(), 2, "{to_tls:?}");
+    assert!(
+        to_tls.iter().all(|sent| sent.scheme == "https"),
+        "{to_tls:?}"
+    );
+    assert_eq!(discovery.hubs.len(), 1);
+    assert_eq!(discovery.hubs[0].address.scheme(), Scheme::Https);
+    let firestore = discovery
+        .emulators
+        .iter()
+        .find(|found| found.service == EmulatorService::Firestore)
+        .unwrap();
+    assert_eq!(firestore.address.scheme(), Scheme::Https);
 }

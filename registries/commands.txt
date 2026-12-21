@@ -43,3 +43,5 @@ connections.add_gcloud
 connections.confirm_gcloud_location
 connections.answer_gcloud
 connections.confirm_principal
+connections.discover_emulators
+connections.add_emulator

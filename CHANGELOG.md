@@ -245,6 +245,17 @@ All notable changes to FireCraft are recorded here. The format follows
   before one is chosen. A token of another account than the connection's is not used, and both
   are named; an account learned later is offered for you to confirm. A failure names the command
   to run in your own terminal. The web app says that this needs the desktop app.
+- Emulator connections in the engine, for the desktop app and the CLI: find the emulators that
+  run, which adds nothing and can be cancelled, and see which saved connection already reaches
+  each; add one with an address per service, always tagged Local, with the project the Emulator
+  UI or a locator file names; and test it, which tells each emulator that runs from one that is
+  stopped or is something else. A stopped emulator can be added and is marked running when it
+  answers again. The desktop app looks for emulators on this machine when it starts, unless
+  Settings says not to. A host of another machine is added only by the user, on the desktop, and
+  is marked as not encrypted; one added with `https` is never asked in clear. An emulator
+  connection's requests carry only the emulators' own admin token and never go to Google; a
+  real connection's never go to an emulator. Locator files of another account are skipped, and
+  one that is not a regular file is refused without waiting.
 
 ### Fixed
 

@@ -321,6 +321,9 @@ impl HomeRig {
             policy: EgressPolicy::fixed(),
             google: None,
             gcloud: None,
+            emulators: firecraft_engine::connections::emulators::EmulatorReach::without_locators(
+                firecraft_ports::PlatformKind::Desktop,
+            ),
         });
         let notify: Arc<dyn Notify> = Arc::new(|| {});
         let engine = Engine::with_network(registry, ports, Some(store), net, Some(notify));

@@ -30,6 +30,8 @@ pub(crate) enum Reply {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Sent {
     pub method: &'static str,
+    /// `http` or `https`.
+    pub scheme: String,
     /// `host:port path`, the host as the URL writes it.
     pub place: String,
     pub headers: Vec<String>,
@@ -40,11 +42,21 @@ pub(crate) struct Sent {
 pub(crate) struct StandIn {
     replies: Arc<Mutex<HashMap<String, Reply>>>,
     sent: Arc<Mutex<Vec<Sent>>>,
+    /// The policy it admits requests under, as the adapters do: the fixed one unless given.
+    policy: EgressPolicy,
 }
 
 impl StandIn {
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// A stand-in that admits requests under `policy`, which may hold hosts the user added.
+    pub(crate) fn under(policy: EgressPolicy) -> Self {
+        Self {
+            policy,
+            ..Self::default()
+        }
     }
 
     /// `place` is `host:port path`, as `127.0.0.1:4400 /emulators`.
@@ -92,7 +104,7 @@ impl BodyStream for Body {
 
 impl HttpClient for StandIn {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
-        if let Err(error) = admit(&EgressPolicy::fixed(), &request) {
+        if let Err(error) = admit(&self.policy, &request) {
             return Box::pin(async move { Err(error) });
         }
         let url = request.url();
@@ -107,6 +119,7 @@ impl HttpClient for StandIn {
             .unwrap_or_else(PoisonError::into_inner)
             .push(Sent {
                 method: request.method().as_str(),
+                scheme: url.scheme().to_owned(),
                 place: place.clone(),
                 headers: request
                     .headers()

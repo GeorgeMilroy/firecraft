@@ -16,9 +16,10 @@
 //!   any port. Other `127.x` addresses, `0.0.0.0`, IPv4-mapped IPv6 addresses and `localhost.`
 //!   are not loopback here.
 //! - Every other host must be on the fixed list of spec 003 ([`FIXED_HOSTS`]), be a real subdomain
-//!   of a wildcard entry ([`WILDCARD_SUFFIXES`]), or be in the [`ConditionalHosts`] extension,
-//!   which is empty until a later stage fills it. Such hosts are reached over HTTPS on the default
-//!   port only.
+//!   of a wildcard entry ([`WILDCARD_SUFFIXES`]), or be in the [`ConditionalHosts`] extension.
+//!   Fixed and wildcard hosts are reached over HTTPS on the default port only. An emulator host
+//!   the user added is reached on its own port and over the scheme the user chose for it, and no
+//!   other (CON-122): `http` is refused to a host added as `https`.
 //! - A redirect is followed only to a URL that passes the same check, never from HTTPS to HTTP,
 //!   and never into another [`DestinationClass`]: a Google host never sends a request on to this
 //!   machine or to an emulator, and the reverse (SEC-023, SEC-054).
@@ -34,6 +35,7 @@
 
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
 use url::{Host, Url};
@@ -181,13 +183,85 @@ pub enum DestinationClass {
     Application,
 }
 
+/// An emulator host the user added (CON-035, SEC-022): the host, its port, and the scheme the
+/// user chose for it (CON-122), all three as the URL parser reads them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AddedEmulatorHost {
+    host: Host<String>,
+    port: u16,
+    https: bool,
+}
+
+impl AddedEmulatorHost {
+    /// The host, port and scheme of `url`, the address of an emulator the user added; `None`
+    /// for a URL that is not `http` or `https` or has no host. Loopback is never an added host:
+    /// it is reached without one.
+    #[must_use]
+    pub fn of_url(url: &Url) -> Option<Self> {
+        let https = match url.scheme() {
+            "https" => true,
+            "http" => false,
+            _ => return None,
+        };
+        let host = url.host()?;
+        if is_loopback(&host) {
+            return None;
+        }
+        Some(Self {
+            host: host.to_owned(),
+            port: url.port_or_known_default()?,
+            https,
+        })
+    }
+
+    /// Whether the host was added as `https`.
+    #[must_use]
+    pub const fn https(&self) -> bool {
+        self.https
+    }
+
+    /// The port.
+    #[must_use]
+    pub const fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// The host.
+    #[must_use]
+    pub const fn host(&self) -> &Host<String> {
+        &self.host
+    }
+
+    fn admits(&self, host: &Host<&str>, port: Option<u16>, https: bool) -> bool {
+        port == Some(self.port) && self.https == https && same_host(&self.host, host)
+    }
+}
+
+/// Shows the scheme and the port, not the host: a host the user typed may name a machine or a
+/// project (SEC-041).
+impl fmt::Debug for AddedEmulatorHost {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AddedEmulatorHost")
+            .field("host", &"<host>")
+            .field("port", &self.port)
+            .field("https", &self.https)
+            .finish()
+    }
+}
+
+/// The emulator hosts the user added, shared between the policy every adapter holds and the
+/// engine that keeps them current from the saved emulator connections: every clone of a policy
+/// made [`fillable`](ConditionalHosts::fillable) sees the same list.
+type SharedHosts = Arc<RwLock<Vec<AddedEmulatorHost>>>;
+
 /// The conditional entries of the allow list: emulator hosts the user added (CON-035, SEC-022)
-/// and `api.github.com` while the release check is on (SEC-025). Empty by default, and there is
-/// deliberately no way yet to fill it: the stages that bring those features add the methods,
-/// together with the interface that shows the user what was added.
-#[derive(Clone, Default, PartialEq, Eq)]
+/// and `api.github.com` while the release check is on (SEC-025). Empty by default. The emulator
+/// hosts can be filled only in a policy made with [`ConditionalHosts::fillable`], which the
+/// desktop composition root gives the HTTP adapter and the engine alike; the web build's policy is
+/// fixed when it is built (SEC-070), so it is never fillable.
+#[derive(Clone, Default)]
 pub struct ConditionalHosts {
-    emulator_hosts: Vec<(Host<String>, u16)>,
+    emulator_hosts: Option<SharedHosts>,
     release_check: bool,
 }
 
@@ -196,26 +270,66 @@ impl ConditionalHosts {
     #[must_use]
     pub const fn none() -> Self {
         Self {
-            emulator_hosts: Vec::new(),
+            emulator_hosts: None,
             release_check: false,
         }
     }
 
-    fn is_emulator(&self, host: &Host<&str>, port: Option<u16>) -> bool {
-        port.is_some_and(|port| {
-            self.emulator_hosts
+    /// No conditional host yet, with emulator hosts that [`EgressPolicy::set_emulator_hosts`]
+    /// fills: the same list for every clone.
+    #[must_use]
+    pub fn fillable() -> Self {
+        Self {
+            emulator_hosts: Some(Arc::new(RwLock::new(Vec::new()))),
+            release_check: false,
+        }
+    }
+
+    fn emulator_hosts(&self) -> Vec<AddedEmulatorHost> {
+        self.emulator_hosts.as_ref().map_or_else(Vec::new, |hosts| {
+            hosts.read().unwrap_or_else(PoisonError::into_inner).clone()
+        })
+    }
+
+    fn is_emulator(&self, host: &Host<&str>, port: Option<u16>, https: bool) -> bool {
+        self.emulator_hosts.as_ref().is_some_and(|hosts| {
+            hosts
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
                 .iter()
-                .any(|(known, known_port)| *known_port == port && same_host(known, host))
+                .any(|added| added.admits(host, port, https))
+        })
+    }
+
+    fn names(&self, name: &str) -> bool {
+        self.emulator_hosts.as_ref().is_some_and(|hosts| {
+            hosts
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|added| matches!(&added.host, Host::Domain(known) if known == name))
         })
     }
 }
+
+/// Two are equal when both are fillable or neither is, and they hold the same hosts now.
+impl PartialEq for ConditionalHosts {
+    fn eq(&self, other: &Self) -> bool {
+        self.release_check == other.release_check
+            && self.emulator_hosts.is_some() == other.emulator_hosts.is_some()
+            && self.emulator_hosts() == other.emulator_hosts()
+    }
+}
+
+impl Eq for ConditionalHosts {}
 
 /// Shows how many emulator hosts there are, not their names: a host the user typed may name a
 /// machine or a project (SEC-041).
 impl fmt::Debug for ConditionalHosts {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ConditionalHosts")
-            .field("emulator_hosts", &self.emulator_hosts.len())
+            .field("emulator_hosts", &self.emulator_hosts().len())
+            .field("fillable", &self.emulator_hosts.is_some())
             .field("release_check", &self.release_check)
             .finish()
     }
@@ -229,6 +343,10 @@ fn same_host(owned: &Host<String>, borrowed: &Host<&str>) -> bool {
         _ => false,
     }
 }
+
+/// The emulator hosts of a policy that is not fillable cannot be set: the web build's policy is
+/// fixed when it is built (SEC-070, CON-035).
+pub const EMULATOR_HOSTS_FIXED: ErrorCode = error_code!("egress.emulator_hosts_fixed");
 
 /// The policy every `HttpClient` applies before it opens a connection or looks up a name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -249,6 +367,33 @@ impl EgressPolicy {
     #[must_use]
     pub const fn with_conditional(conditional: ConditionalHosts) -> Self {
         Self { conditional }
+    }
+
+    /// Replaces the emulator hosts the user added, for this policy and every clone of it: the
+    /// engine calls it with the hosts of the saved emulator connections, when it reads them and
+    /// whenever one is added or removed (CON-035).
+    ///
+    /// # Errors
+    ///
+    /// `Unsupported` with [`EMULATOR_HOSTS_FIXED`] when the policy was not made fillable.
+    pub fn set_emulator_hosts(&self, hosts: Vec<AddedEmulatorHost>) -> Result<(), Error> {
+        let Some(shared) = &self.conditional.emulator_hosts else {
+            return Err(Error::new(Category::Unsupported, EMULATOR_HOSTS_FIXED));
+        };
+        *shared.write().unwrap_or_else(PoisonError::into_inner) = hosts;
+        Ok(())
+    }
+
+    /// The emulator hosts the user added, as the policy holds them now.
+    #[must_use]
+    pub fn emulator_hosts(&self) -> Vec<AddedEmulatorHost> {
+        self.conditional.emulator_hosts()
+    }
+
+    /// Whether emulator hosts can be added to this policy: on desktop only (CON-035).
+    #[must_use]
+    pub const fn accepts_emulator_hosts(&self) -> bool {
+        self.conditional.emulator_hosts.is_some()
     }
 
     /// Parses `text` and checks it. A URL that contains a control character, a space or a
@@ -275,11 +420,7 @@ impl EgressPolicy {
     pub fn may_resolve(&self, name: &str) -> bool {
         is_allow_listed(name)
             || (self.conditional.release_check && name == RELEASE_API_HOST)
-            || self
-                .conditional
-                .emulator_hosts
-                .iter()
-                .any(|(host, _)| matches!(host, Host::Domain(known) if known == name))
+            || self.conditional.names(name)
     }
 
     /// Checks a parsed URL against the policy.
@@ -302,7 +443,7 @@ impl EgressPolicy {
         }
         if self
             .conditional
-            .is_emulator(&host, url.port_or_known_default())
+            .is_emulator(&host, url.port_or_known_default(), https)
         {
             return Ok(Destination::UserEmulator);
         }
@@ -545,8 +686,9 @@ mod tests {
     )]
 
     use super::{
-        ConditionalHosts, Destination, DestinationClass, EgressPolicy, EgressRefusal, FIXED_HOSTS,
-        HOST_LOG_FORMS, MAX_URL_LEN, RELEASE_API_HOST, WILDCARD_SUFFIXES,
+        AddedEmulatorHost, ConditionalHosts, Destination, DestinationClass, EMULATOR_HOSTS_FIXED,
+        EgressPolicy, EgressRefusal, FIXED_HOSTS, HOST_LOG_FORMS, MAX_URL_LEN, RELEASE_API_HOST,
+        WILDCARD_SUFFIXES,
     };
     use crate::fakes::FakeRandom;
     use crate::system::Random;
@@ -556,6 +698,23 @@ mod tests {
 
     fn check(text: &str) -> Result<Destination, EgressRefusal> {
         EgressPolicy::fixed().parse(text).map(|(_, d)| d)
+    }
+
+    /// The emulator host of `address`, as the engine adds it.
+    fn added(address: &str) -> AddedEmulatorHost {
+        AddedEmulatorHost::of_url(&Url::parse(address).unwrap()).unwrap()
+    }
+
+    /// Conditional hosts holding the emulator hosts of `addresses`.
+    fn conditional(addresses: &[&str], release_check: bool) -> ConditionalHosts {
+        let conditional = ConditionalHosts {
+            release_check,
+            ..ConditionalHosts::fillable()
+        };
+        EgressPolicy::with_conditional(conditional.clone())
+            .set_emulator_hosts(addresses.iter().map(|address| added(address)).collect())
+            .unwrap();
+        conditional
     }
 
     #[test]
@@ -879,22 +1038,20 @@ mod tests {
 
     #[test]
     fn conditional_hosts_once_filled_behave_as_specified() {
-        // The extension has no public constructor yet; this test builds one from inside the
-        // module to prove the matching a later stage will rely on.
-        covers!("SEC-022", "SEC-025");
-        let conditional = ConditionalHosts {
-            emulator_hosts: vec![(Host::Domain(String::from("devbox.test")), 8080)],
-            release_check: true,
-        };
-        let policy = EgressPolicy::with_conditional(conditional);
+        // The release check has no public switch yet; this test sets it from inside the module.
+        covers!("SEC-022", "SEC-025", "CON-122");
+        let policy =
+            EgressPolicy::with_conditional(conditional(&["http://devbox.test:8080"], true));
         let dest = |text: &str| policy.parse(text).map(|(_, d)| d);
         assert_eq!(
             dest("http://devbox.test:8080/"),
             Ok(Destination::UserEmulator)
         );
+        // The scheme the user chose is kept with host and port (CON-122): a host added as
+        // `http` is not reached over another scheme, and one added as `https` never in clear.
         assert_eq!(
             dest("https://devbox.test:8080/"),
-            Ok(Destination::UserEmulator)
+            Err(EgressRefusal::HostNotAllowed)
         );
         assert_eq!(
             dest("http://devbox.test:8081/"),
@@ -921,6 +1078,78 @@ mod tests {
             dest("https://github.com/"),
             Err(EgressRefusal::HostNotAllowed)
         );
+    }
+
+    #[test]
+    fn a_host_added_as_https_is_never_reached_in_clear() {
+        covers!("CON-122", "SEC-021", "SEC-022");
+        let policy = EgressPolicy::with_conditional(conditional(
+            &["https://tls.devbox.test:8443", "http://[fd00::5]:9099"],
+            false,
+        ));
+        let dest = |text: &str| policy.parse(text).map(|(_, d)| d);
+        assert_eq!(
+            dest("https://tls.devbox.test:8443/v0"),
+            Ok(Destination::UserEmulator)
+        );
+        assert_eq!(
+            dest("http://tls.devbox.test:8443/v0"),
+            Err(EgressRefusal::HostNotAllowed)
+        );
+        assert_eq!(
+            dest("http://[fd00::5]:9099/"),
+            Ok(Destination::UserEmulator)
+        );
+        assert_eq!(
+            dest("https://[fd00::5]:9099/"),
+            Err(EgressRefusal::HostNotAllowed)
+        );
+        // A redirect from the `https` host to its own port in clear is refused as well.
+        let from = Url::parse("https://tls.devbox.test:8443/a").unwrap();
+        assert!(
+            policy
+                .redirect(&from, 307, "http://tls.devbox.test:8443/b")
+                .is_err()
+        );
+        assert!(policy.may_resolve("tls.devbox.test"));
+    }
+
+    #[test]
+    fn every_clone_of_a_fillable_policy_sees_the_hosts_the_engine_sets() {
+        covers!("SEC-022");
+        let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
+        let adapter = policy.clone();
+        assert!(policy.accepts_emulator_hosts());
+        assert_eq!(
+            adapter.parse("http://devbox.test:8080/").map(|(_, d)| d),
+            Err(EgressRefusal::HostNotAllowed)
+        );
+        policy
+            .set_emulator_hosts(vec![added("http://devbox.test:8080")])
+            .unwrap();
+        assert_eq!(
+            adapter.parse("http://devbox.test:8080/").map(|(_, d)| d),
+            Ok(Destination::UserEmulator)
+        );
+        assert_eq!(
+            adapter.emulator_hosts(),
+            vec![added("http://devbox.test:8080")]
+        );
+        policy.set_emulator_hosts(Vec::new()).unwrap();
+        assert_eq!(
+            adapter.parse("http://devbox.test:8080/").map(|(_, d)| d),
+            Err(EgressRefusal::HostNotAllowed)
+        );
+        // The fixed policy, the web build's, takes none.
+        let fixed = EgressPolicy::fixed();
+        assert!(!fixed.accepts_emulator_hosts());
+        let refused = fixed
+            .set_emulator_hosts(vec![added("http://devbox.test:8080")])
+            .unwrap_err();
+        assert_eq!(refused.code(), EMULATOR_HOSTS_FIXED);
+        // Loopback is never an added host, and the host stays out of `Debug`.
+        assert!(AddedEmulatorHost::of_url(&Url::parse("http://127.0.0.1:1/").unwrap()).is_none());
+        assert!(!format!("{:?}", added("http://devbox.test:8080")).contains("devbox"));
     }
 
     #[test]
@@ -975,10 +1204,8 @@ mod tests {
             DestinationClass::Application
         );
         // A user-added emulator and loopback are one class; the release API is apart from both.
-        let policy = EgressPolicy::with_conditional(ConditionalHosts {
-            emulator_hosts: vec![(Host::Domain(String::from("devbox.test")), 8080)],
-            release_check: true,
-        });
+        let policy =
+            EgressPolicy::with_conditional(conditional(&["http://devbox.test:8080"], true));
         let local = Url::parse("http://127.0.0.1:9099/a").unwrap();
         assert!(
             policy
@@ -1046,10 +1273,10 @@ mod tests {
             assert_eq!(form(&other), "other", "{other}");
         }
         // The `Debug` forms of the policy and of a redirect use the same rule.
-        let policy = EgressPolicy::with_conditional(ConditionalHosts {
-            emulator_hosts: vec![(Host::Domain(format!("{project}.lan")), 8080)],
-            release_check: false,
-        });
+        let policy = EgressPolicy::with_conditional(conditional(
+            &[&format!("http://{project}.lan:8080")],
+            false,
+        ));
         let from = Url::parse(&format!("https://{project}.firebaseio.com/a")).unwrap();
         let redirect = policy
             .redirect(&from, 302, &format!("/{project}/b"))

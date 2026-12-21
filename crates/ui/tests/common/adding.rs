@@ -517,6 +517,9 @@ fn engine(rig: &Rig, saved: &Saved, google: &Google) -> Engine {
             policy: EgressPolicy::fixed(),
             google: None,
             gcloud: None,
+            emulators: firecraft_engine::connections::emulators::EmulatorReach::without_locators(
+                firecraft_ports::PlatformKind::Desktop,
+            ),
         }),
         Some(notify),
     )

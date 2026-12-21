@@ -33,7 +33,7 @@ fn record_key() -> RecordKey {
 
 /// The stored settings, and whether the stored record could not be read (LOC-015): the
 /// defaults are used then, and the record is left as it is.
-async fn load(store: &Store) -> Result<(Settings, bool), Error> {
+pub(crate) async fn load(store: &Store) -> Result<(Settings, bool), Error> {
     Ok(match store.get::<SettingsFamily>(&record_key()).await? {
         Found::Missing => (Settings::default(), false),
         Found::Present(record) => (Settings::from_values(&record.values), false),

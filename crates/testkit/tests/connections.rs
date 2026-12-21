@@ -178,6 +178,9 @@ fn engine(folder: &Folder, google: &Google) -> Engine {
         policy: EgressPolicy::fixed(),
         google: None,
         gcloud: None,
+        emulators: firecraft_engine::connections::emulators::EmulatorReach::without_locators(
+            firecraft_ports::PlatformKind::Desktop,
+        ),
     };
     let about = About {
         build: BuildInfo {

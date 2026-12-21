@@ -391,6 +391,9 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
         policy: EgressPolicy::fixed(),
         google: None,
         gcloud: None,
+        emulators: crate::connections::emulators::EmulatorReach::without_locators(
+            firecraft_ports::PlatformKind::Desktop,
+        ),
     });
     let notified = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&notified);
@@ -1564,6 +1567,7 @@ fn changing_connections_is_interactive_only() {
         "connections.confirm_gcloud_location",
         "connections.answer_gcloud",
         "connections.confirm_principal",
+        "connections.add_emulator",
     ];
     for spec in rig.engine.registry().specs() {
         let meta = spec.meta();
@@ -1666,6 +1670,9 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
                 policy: EgressPolicy::fixed(),
                 google: None,
                 gcloud: None,
+                emulators: crate::connections::emulators::EmulatorReach::without_locators(
+                    firecraft_ports::PlatformKind::Desktop,
+                ),
             }),
         );
         let key = drive(

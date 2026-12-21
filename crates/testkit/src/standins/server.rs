@@ -188,7 +188,20 @@ impl Server {
     ///
     /// The operating system's error when no loopback port can be bound.
     pub fn start(handler: Arc<Handler>) -> std::io::Result<Self> {
-        let listener = crate::loopback_listener()?;
+        Self::serve_on(crate::loopback_listener()?, handler)
+    }
+
+    /// Starts a server on a port of its own at `address`, an address of the loopback range other
+    /// than `127.0.0.1` ([`crate::loopback_listener_at`]), which plays a host of another machine.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::loopback_listener_at`].
+    pub fn start_at(address: std::net::Ipv4Addr, handler: Arc<Handler>) -> std::io::Result<Self> {
+        Self::serve_on(crate::loopback_listener_at(address)?, handler)
+    }
+
+    fn serve_on(listener: std::net::TcpListener, handler: Arc<Handler>) -> std::io::Result<Self> {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
         let received = Arc::new(Mutex::new(Vec::new()));

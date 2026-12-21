@@ -45,7 +45,10 @@ mod properties;
 
 pub use capability::{Capability, CapabilityReport, PlatformKind, PortKind, Support, Unsupported};
 pub use crash::{AfterCrash, CrashNote, install_crash_hook};
-pub use egress::{Destination, DestinationClass, EgressPolicy, EgressRefusal, Redirect};
+pub use egress::{
+    AddedEmulatorHost, ConditionalHosts, Destination, DestinationClass, EgressPolicy,
+    EgressRefusal, Redirect,
+};
 pub use files::{FileFilter, FilePicker, FileSink, FileSource};
 pub use google_error::{ApiError, ApiErrorDetails, map_error_answer};
 pub use http::{BodyStream, Header, HttpClient, HttpRequest, HttpResponse, Method, USER_AGENT};

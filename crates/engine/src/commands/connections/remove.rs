@@ -162,6 +162,8 @@ impl Command for Remove {
             // Its tokens go at once (CON-054), and writes to it are refused as unknown.
             context.local().net().detach(&id);
             book.entries.remove(&id);
+            // An emulator host no saved connection names is no longer reachable (CON-035).
+            crate::connections::emulators::sync_hosts(context.local().net(), Some(book));
             drop(slot);
             context.local().changed(|changes| {
                 changes.connections.went.insert(id.as_str().to_owned());

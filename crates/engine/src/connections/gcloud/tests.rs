@@ -266,6 +266,9 @@ fn rig_on(source: &Source, process: &FakeProcess, google: &Google, with_process:
             process: Arc::new(process.clone()),
             system: HostSystem::Linux,
         }),
+        emulators: crate::connections::emulators::EmulatorReach::without_locators(
+            firecraft_ports::PlatformKind::Desktop,
+        ),
     };
     Rig {
         engine: Engine::with_network(

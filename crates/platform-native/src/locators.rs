@@ -11,11 +11,16 @@
 //! directory: only a test build may, through [`NativeHubLocators::in_directory`].
 //!
 //! An entry is used only when its name has the locator form, when it is a regular file as seen
-//! without following a link, and when it is no longer than the port's limit. The file opened is
-//! then checked to be the file that was looked at: on macOS and Linux by its device and inode, on
-//! Windows by opening a link as the link itself, never what it points to. At most the limit's
-//! bytes are read, whatever the size said. The work runs on a thread of its own, because listing
-//! a temporary directory that holds many files takes a while.
+//! without following a link, and when it is no longer than the port's limit. On macOS and Linux
+//! it must also belong to the account this process runs as: in a temporary directory that every
+//! account shares, another account's files are skipped before they are counted, so that they can
+//! neither pose as the user's emulators nor push the user's own files past the limit of files
+//! (T18). The file opened is then checked to be the file that was looked at: on macOS and Linux by
+//! its device and inode, after opening without following a link and without waiting
+//! (`O_NOFOLLOW | O_NONBLOCK`), so that a FIFO put in the file's place cannot hold the reading
+//! thread; on Windows by opening a link as the link itself, never what it points to. At most the
+//! limit's bytes are read, whatever the size said. The work runs on a thread of its own, because
+//! listing a temporary directory that holds many files takes a while.
 
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
@@ -105,8 +110,19 @@ fn unreadable() -> Error {
     )
 }
 
-/// The locator files of `directory`, the most recently changed first.
+/// The locator files of `directory` that belong to this process's account, the most recently
+/// changed first.
 fn read_locators(directory: &Path) -> Result<Vec<LocatorFile>, Error> {
+    let owner = Owner::of_this_process(directory)?;
+    read_locators_of(directory, &|metadata| owner.owns(metadata))
+}
+
+/// The locator files of `directory` for which `owned` holds, the most recently changed first. A
+/// file that `owned` refuses is skipped before it is counted toward the limit of files.
+fn read_locators_of(
+    directory: &Path,
+    owned: &dyn Fn(&Metadata) -> bool,
+) -> Result<Vec<LocatorFile>, Error> {
     let listing = fs::read_dir(directory).map_err(|_| unreadable())?;
     let mut candidates: Vec<(SystemTime, String, Metadata)> = Vec::new();
     for entry in listing {
@@ -121,7 +137,7 @@ fn read_locators(directory: &Path) -> Result<Vec<LocatorFile>, Error> {
         let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
             continue;
         };
-        if !metadata.file_type().is_file() || metadata.len() > limit_u64() {
+        if !metadata.file_type().is_file() || metadata.len() > limit_u64() || !owned(&metadata) {
             continue;
         }
         let changed = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
@@ -136,7 +152,7 @@ fn read_locators(directory: &Path) -> Result<Vec<LocatorFile>, Error> {
         let Some(project) = locator_project(&name) else {
             continue;
         };
-        if let Some(bytes) = read_regular(&directory.join(&name), &looked_at) {
+        if let Some(bytes) = read_regular(&directory.join(&name), &looked_at, owned) {
             files.push(LocatorFile::new(project.to_owned(), bytes));
         }
     }
@@ -147,12 +163,18 @@ fn limit_u64() -> u64 {
     u64::try_from(MAX_LOCATOR_BYTES).unwrap_or(u64::MAX)
 }
 
-/// The bytes of the regular file at `path`, when it is still the file `looked_at` described and
-/// holds at most the limit; `None` otherwise.
-fn read_regular(path: &Path, looked_at: &Metadata) -> Option<Vec<u8>> {
+/// The bytes of the regular file at `path`, when it is still the file `looked_at` described, is
+/// still `owned`, and holds at most the limit; `None` otherwise.
+fn read_regular(
+    path: &Path,
+    looked_at: &Metadata,
+    owned: &dyn Fn(&Metadata) -> bool,
+) -> Option<Vec<u8>> {
     let file = open_no_follow(path).ok()?;
+    // What was opened is judged by its own handle: whatever the path names by now is not read
+    // unless it is a regular file, the one looked at, of this account.
     let opened = file.metadata().ok()?;
-    if !opened.file_type().is_file() || !same_file(looked_at, &opened) {
+    if !opened.file_type().is_file() || !same_file(looked_at, &opened) || !owned(&opened) {
         return None;
     }
     let mut bytes = Vec::new();
@@ -175,10 +197,101 @@ fn open_no_follow(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
+/// Opens `path` for reading, never through a link (`O_NOFOLLOW`: a link put in the file's place
+/// fails to open) and never waiting (`O_NONBLOCK`: a FIFO put there opens at once instead of
+/// waiting for a writer, and is then refused as not a regular file). For a regular file the flag
+/// changes nothing. [`same_file`] then refuses a file other than the one looked at.
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+}
+
 /// Opens `path` for reading; [`same_file`] then refuses a file other than the one looked at.
-#[cfg(not(windows))]
+#[cfg(not(any(unix, windows)))]
 fn open_no_follow(path: &Path) -> std::io::Result<File> {
     File::open(path)
+}
+
+/// The account whose locator files are read.
+enum Owner {
+    /// The user ID this process's files get, on macOS and Linux.
+    #[cfg(unix)]
+    User(u32),
+    /// Every file: on Windows the temporary directory is the user's own.
+    #[cfg(not(unix))]
+    Any,
+}
+
+impl Owner {
+    /// The account this process runs as. On macOS and Linux it is read from a file the process
+    /// creates in `directory` and removes at once: created with `O_CREAT | O_EXCL`, so that it
+    /// is new and no other account's, and read through its own handle, so that nothing put at
+    /// its name since counts. Its owner is the user ID the system gives this process's files,
+    /// the one the Firebase CLI's files get when the same user runs it. The standard library
+    /// offers no other way to learn that ID without `unsafe`.
+    ///
+    /// # Errors
+    ///
+    /// `locators.directory_unreadable` when no such file can be made: then no file is trusted.
+    #[cfg(unix)]
+    fn of_this_process(directory: &Path) -> Result<Self, Error> {
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+        let started = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        for attempt in 0_u32..8 {
+            let path = directory.join(format!(
+                ".firecraft-owner-{}-{started}-{attempt}",
+                std::process::id()
+            ));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .custom_flags(libc::O_NOFOLLOW)
+                .open(&path)
+            {
+                Ok(file) => {
+                    let owner = file.metadata().map(|metadata| metadata.uid());
+                    drop(file);
+                    // In a directory with the sticky bit, as shared temporary directories have,
+                    // no other account can have renamed or replaced it.
+                    let _ = fs::remove_file(&path);
+                    return owner.map(Self::User).map_err(|_| unreadable());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err(unreadable()),
+            }
+        }
+        Err(unreadable())
+    }
+
+    /// Every file is the user's on Windows.
+    #[cfg(not(unix))]
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "the same signature as on macOS and Linux, where it can fail"
+    )]
+    fn of_this_process(_directory: &Path) -> Result<Self, Error> {
+        Ok(Self::Any)
+    }
+
+    /// Whether the file `metadata` describes belongs to this account.
+    #[cfg(unix)]
+    fn owns(&self, metadata: &Metadata) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let Self::User(user) = self;
+        metadata.uid() == *user
+    }
+
+    /// Whether the file `metadata` describes belongs to this account: always, on Windows.
+    #[cfg(not(unix))]
+    const fn owns(&self, _metadata: &Metadata) -> bool {
+        true
+    }
 }
 
 /// Whether `opened` is the file `looked_at` described: the same device and inode.
@@ -253,7 +366,7 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
-    use super::{NativeHubLocators, cli_temporary_directory};
+    use super::{NativeHubLocators, cli_temporary_directory, read_locators_of};
     use firecraft_ports::locators::{HubLocators, MAX_LOCATOR_BYTES, MAX_LOCATOR_FILES};
     use firecraft_testkit::{TempDir, covers};
 
@@ -337,6 +450,29 @@ mod tests {
         );
     }
 
+    /// Another account's files, which the owner check skips, are not counted toward the limit:
+    /// as many of them as the limit, and newer, cannot push the user's own file out (T18). The
+    /// owner here is told apart by size, since a test cannot make files of another account.
+    #[test]
+    fn files_of_another_account_are_skipped_before_they_are_counted() {
+        covers!("CON-030", "SEC-061");
+        let dir = TempDir::new("firecraft-locators").unwrap();
+        touch(&dir.path().join("hub-demo-mine.json"), b"{\"pid\":1}", 500);
+        for index in 0..MAX_LOCATOR_FILES + 6 {
+            let age = u64::try_from(index).unwrap() + 1;
+            touch(
+                &dir.path().join(format!("hub-other-{index:03}.json")),
+                b"not json, another account's",
+                age,
+            );
+        }
+        let other_size = u64::try_from(b"not json, another account's".len()).unwrap();
+        let owned = move |metadata: &fs::Metadata| metadata.len() != other_size;
+        let found = read_locators_of(dir.path(), &owned).unwrap();
+        let projects: Vec<&str> = found.iter().map(|file| file.project()).collect();
+        assert_eq!(projects, ["demo-mine"]);
+    }
+
     #[test]
     fn a_directory_that_cannot_be_listed_is_an_error_that_names_no_path() {
         covers!("CON-117", "SEC-040");
@@ -418,6 +554,71 @@ mod tests {
         let expected = cli_temporary_directory(cfg!(windows), |name| std::env::var_os(name))
             .unwrap_or_else(std::env::temp_dir);
         assert_eq!(NativeHubLocators::system().directory, expected);
+    }
+
+    /// On macOS and Linux the files read are the process's own account's, learned from a file it
+    /// makes and removes at once; that file is never left behind. On Windows the temporary
+    /// directory is the user's own and every file counts.
+    #[test]
+    fn the_account_is_the_owner_of_a_file_the_process_makes() {
+        covers!("CON-030");
+        let dir = TempDir::new("firecraft-locators").unwrap();
+        touch(&dir.path().join("hub-demo-mine.json"), b"{\"pid\":1}", 5);
+        let owner = super::Owner::of_this_process(dir.path()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let mine = fs::metadata(dir.path().join("hub-demo-mine.json"))
+                .unwrap()
+                .uid();
+            assert!(matches!(owner, super::Owner::User(user) if user == mine));
+        }
+        #[cfg(not(unix))]
+        assert!(matches!(owner, super::Owner::Any));
+        let found = read(&NativeHubLocators::in_directory(dir.path().to_path_buf()));
+        assert_eq!(found.len(), 1);
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from("hub-demo-mine.json")]);
+    }
+
+    /// A FIFO put in a locator file's place after it was looked at opens at once and is refused:
+    /// the reading thread never waits for a writer (SEC-061). Without `O_NONBLOCK` the open would
+    /// wait for good, and this test would time out.
+    #[test]
+    fn a_fifo_in_a_files_place_is_refused_without_waiting() {
+        covers!("CON-030", "SEC-061");
+        // Windows has no FIFO that a path can name.
+        #[cfg(unix)]
+        a_fifo_is_refused_without_waiting();
+    }
+
+    #[cfg(unix)]
+    fn a_fifo_is_refused_without_waiting() {
+        let dir = TempDir::new("firecraft-locators").unwrap();
+        let regular = dir.path().join("hub-demo-regular.json");
+        touch(&regular, b"{\"pid\":1}", 5);
+        let looked_at = fs::symlink_metadata(&regular).unwrap();
+        let fifo = dir.path().join("hub-demo-fifo.json");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = super::read_regular(&fifo, &looked_at, &|_: &fs::Metadata| true);
+            let _ = sender.send(read);
+        });
+        let opened = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the open returns at once");
+        assert_eq!(opened, None);
+        // A whole read of the directory, FIFO and all, ends within its limit.
+        let found = read(&NativeHubLocators::in_directory(dir.path().to_path_buf()));
+        assert_eq!(found.len(), 1);
     }
 
     /// Creates a link at `link` to `target`; false where the system refuses (Windows without the

@@ -88,6 +88,8 @@ apple-native-keyring-store.workspace = true
 # handle drops, after its leader was reaped, could reach a group that reused its ID.
 [target.'cfg(unix)'.dependencies]
 process-wrap = { workspace = true, features = ["process-group"] }
+# The open flags of a hub locator file (`src/locators.rs`): constants only.
+libc.workspace = true
 
 [dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }

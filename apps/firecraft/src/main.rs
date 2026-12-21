@@ -267,6 +267,12 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 let _ = spawner.spawn(Box::pin(async move {
                     let _ = open.await;
                 }));
+                // One discovery at start, on loopback only, when **Find emulators at start** is on
+                // (CON-117); the command reads the setting, and Home reads what it found. The CLI
+                // never runs it.
+                let _ = engine.call::<commands::connections::DiscoverEmulators>(
+                    commands::connections::DiscoverParams { at_start: true },
+                );
             }
             // The picker shows its filters under the interface's words for them.
             let labels: firecraft_platform_native::FilterLabels = Arc::new(ui_app::filter_label);

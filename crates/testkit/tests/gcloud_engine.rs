@@ -201,6 +201,9 @@ fn engine(folder: &Folder, google: &Google, installed: &Installed, clock: &FakeC
             process: Arc::new(process),
             system: host_system(),
         }),
+        emulators: firecraft_engine::connections::emulators::EmulatorReach::without_locators(
+            firecraft_ports::PlatformKind::Desktop,
+        ),
     };
     let about = About {
         build: BuildInfo {

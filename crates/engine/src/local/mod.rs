@@ -353,6 +353,8 @@ impl Local {
             for id in book.entries.keys() {
                 self.net.detach(id);
             }
+            // The emulator hosts of the forgotten connections are no longer reachable (CON-035).
+            connections::emulators::sync_hosts(&self.net, None);
             self.changed(|changes| changes.connections.reloaded = true);
         }
     }

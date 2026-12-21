@@ -63,7 +63,7 @@ pub mod drives;
 mod net;
 mod temp;
 
-pub use net::loopback_listener;
+pub use net::{loopback_listener, loopback_listener_at};
 pub use temp::TempDir;
 
 /// Names the requirements a test proves, and what kind of test it is (QA-030).

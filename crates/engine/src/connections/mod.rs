@@ -20,6 +20,7 @@
 //! that attaches no source, with its own requests made through its own adapter rather than
 //! [`join::Joined`].
 
+pub mod emulators;
 pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
@@ -59,6 +60,8 @@ pub struct NetworkPorts {
     /// What a `gcloud` sign-in needs besides the network; `None` where no program can be run
     /// (the web).
     pub gcloud: Option<gcloud::GcloudPorts>,
+    /// What finding and reaching emulators needs besides the network (CON-030, CON-035).
+    pub emulators: emulators::EmulatorReach,
 }
 
 impl std::fmt::Debug for NetworkPorts {
@@ -81,6 +84,9 @@ pub struct ConnectionChanges {
     pub went: BTreeSet<String>,
     /// The whole set was read again from the store, or forgotten with it: read the list again.
     pub reloaded: bool,
+    /// The emulators found by discovery changed, or whether one runs (CON-123, CON-034): read
+    /// `connections.list` again.
+    pub emulators: bool,
 }
 
 impl ConnectionChanges {
@@ -106,6 +112,9 @@ pub(crate) enum Holding {
     Missing,
     /// This build cannot use it yet, for the reason given.
     Unavailable(StaticText),
+    /// An emulator connection: no source in the driver, its requests carry the emulators' admin
+    /// token alone (CON-032).
+    Emulator,
 }
 
 /// The identity of a pasted token in this run: made when the token is pasted, and shared by the
@@ -191,13 +200,12 @@ pub(crate) struct Net {
     pub(crate) gcloud: gcloud::Gcloud,
     /// The identity the next pasted token gets.
     pasted: AtomicU64,
+    /// The emulators found and seen in this run (CON-123).
+    pub(crate) emulators: emulators::Emulators,
 }
 
 /// Why a connection cannot be used by this build.
 pub(crate) const NO_NETWORK: StaticText = text!("no_network");
-/// A kind of connection this build does not use yet: `gcloud`, a Google sign-in or an emulator
-/// arrive with their own packages.
-pub(crate) const METHOD_NOT_AVAILABLE: StaticText = text!("method_not_available");
 /// A credential of another kind than the connection's method.
 pub(crate) const CREDENTIAL_OF_ANOTHER_KIND: StaticText = text!("credential_of_another_kind");
 
@@ -219,6 +227,7 @@ impl Net {
             google: google::Google::default(),
             gcloud: gcloud::Gcloud::default(),
             pasted: AtomicU64::new(1),
+            emulators: emulators::Emulators::default(),
         }
     }
 
@@ -270,7 +279,8 @@ impl Net {
                 Some(_) => Err(Holding::Unavailable(CREDENTIAL_OF_ANOTHER_KIND)),
                 None => Err(Holding::Missing),
             },
-            Method::Emulator => Err(Holding::Unavailable(METHOD_NOT_AVAILABLE)),
+            // The admin token is attached by the connection's own transport (CON-032).
+            Method::Emulator => Err(Holding::Emulator),
         }
     }
 
@@ -367,10 +377,12 @@ pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Bo
             },
         );
     }
-    Ok(Book {
+    let book = Book {
         entries,
         unreadable: u64::try_from(listing.unreadable.len()).unwrap_or(u64::MAX),
-    })
+    };
+    emulators::sync_hosts(net, Some(&book));
+    Ok(book)
 }
 
 #[cfg(test)]

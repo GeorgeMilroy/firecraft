@@ -20,11 +20,15 @@ use firecraft_clients::request::{
     IDENTITY_TOOLKIT_HOST,
 };
 use firecraft_model::{Category, Error, ErrorCode, error_code};
-use firecraft_ports::{BoxFuture, HttpClient, HttpRequest, HttpResponse};
+use firecraft_ports::{BoxFuture, DestinationClass, HttpClient, HttpRequest, HttpResponse};
 use firecraft_store::records::{ConnectionRecord, RecordId, UserProject};
 
 /// A request to a host that no row of the scope table names: no token is asked for it.
 pub const UNKNOWN_SERVICE: ErrorCode = error_code!("connections.join.unknown_service");
+
+/// A request of a real project's connection that is not of the real-project class, such as one to
+/// this machine: refused before any token is asked for it (SEC-054, ARC-093).
+pub const WRONG_CLASS: ErrorCode = error_code!("connections.join.wrong_class");
 
 /// The Cloud Storage JSON API, for objects (KC-295).
 const STORAGE_HOST: &str = "storage.googleapis.com";
@@ -88,6 +92,9 @@ pub(crate) struct Joined {
 impl HttpClient for Joined {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
         Box::pin(async move {
+            if request.class() != DestinationClass::RealProject {
+                return Err(Error::new(Category::InvalidInput, WRONG_CLASS));
+            }
             let need = request
                 .url()
                 .host_str()

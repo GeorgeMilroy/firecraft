@@ -439,6 +439,9 @@ fn rig_with(source: &Source, google: &Google, browser: &Browser, made: &Made) ->
             opener: Arc::new(browser.clone()),
         }),
         gcloud: None,
+        emulators: crate::connections::emulators::EmulatorReach::without_locators(
+            firecraft_ports::PlatformKind::Desktop,
+        ),
     };
     Rig {
         engine: Engine::with_network(

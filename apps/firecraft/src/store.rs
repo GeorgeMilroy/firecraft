@@ -3,16 +3,18 @@
 
 use std::sync::Arc;
 
+use firecraft_engine::connections::emulators::EmulatorReach;
 use firecraft_engine::connections::gcloud::GcloudPorts;
 use firecraft_engine::connections::google::GooglePorts;
 use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
 use firecraft_model::Error;
 use firecraft_platform_native::{
-    DesktopSigner, NativeHttpClient, NativeLocalListener, NativeOpener, NativeProcess, OsRandom,
-    StoreSetup, SystemClock,
+    DesktopSigner, NativeHttpClient, NativeHubLocators, NativeLocalListener, NativeOpener,
+    NativeProcess, OsRandom, StoreSetup, SystemClock,
 };
 use firecraft_ports::{
-    BoxFuture, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger,
+    BoxFuture, ConditionalHosts, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore,
+    Logger, PlatformKind,
 };
 
 /// The desktop store as the engine opens it.
@@ -52,20 +54,23 @@ pub fn ports(logger: Logger) -> StorePorts {
     }
 }
 
-/// The ports a connection's requests need: the HTTP adapter under the fixed egress policy,
-/// logging each exchange (SEC-042), the signer of service account keys (CON-012), and the
-/// listener and browser of a Google sign-in (CON-080), and the `Process` port that finds and runs
-/// `gcloud` (SEC-011). `None`
+/// The ports a connection's requests need: the HTTP adapter under the egress policy, whose
+/// emulator hosts the engine fills from the saved emulator connections (CON-035), logging each
+/// exchange (SEC-042), the signer of service account keys (CON-012), the listener and browser of
+/// a Google sign-in (CON-080), the `Process` port that finds and runs `gcloud` (SEC-011), and the
+/// hub locator files of emulator discovery (CON-030). `None`
 /// when the HTTP adapter cannot be set up, which leaves the saved connections listed and every
 /// request refused.
 pub fn network(logger: &Logger) -> Option<NetworkPorts> {
-    let http = NativeHttpClient::new(EgressPolicy::fixed())
+    // One policy for the adapter and the engine: the hosts the engine sets, the adapter admits.
+    let policy = EgressPolicy::with_conditional(ConditionalHosts::fillable());
+    let http = NativeHttpClient::new(policy.clone())
         .ok()?
         .with_logger(logger.clone());
     Some(NetworkPorts {
         http: Arc::new(http),
         signer: Arc::new(DesktopSigner::new()),
-        policy: EgressPolicy::fixed(),
+        policy,
         // Google sign-in: the loopback listener and the system browser (SEC-011, SEC-127).
         google: Some(GooglePorts {
             listener: Arc::new(NativeLocalListener::new()),
@@ -77,5 +82,9 @@ pub fn network(logger: &Logger) -> Option<NetworkPorts> {
             process: Arc::new(NativeProcess::new()),
             system: firecraft_platform_native::process::host_system(),
         }),
+        emulators: EmulatorReach {
+            platform: PlatformKind::Desktop,
+            locators: Some(Arc::new(NativeHubLocators::system())),
+        },
     })
 }

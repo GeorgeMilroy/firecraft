@@ -6,7 +6,7 @@
 //!    the Emulator UI at its configured port, `GET /api/config` (KC-176); and, on desktop, the
 //!    locator files of the system's temporary directory (KC-019), through the `HubLocators` port.
 //! 2. Each locator file, at the same time as the others: its project from its name, then its
-//!    origins one after another, each passed through [`usable_host`]. A file is used only when the
+//!    origins one after another, each passed through [`usable_address`]. A file is used only when the
 //!    hub at one of its origins answers `GET /` with the file's `pid` (KC-309, KC-310); that hub's
 //!    `GET /emulators` then gives its emulators, of the file's project. A file no hub confirms is
 //!    stale and ignored.
@@ -14,8 +14,9 @@
 //!    service's identifying request to its configured port on loopback, at the same time; only an
 //!    answer that identifies the expected emulator is offered.
 //!
-//! A host from an answer or a file is used only when [`usable_host`] allows it; every other is
-//! dropped and counted, never asked about. Each request has a time limit of its own, which the
+//! A host from an answer or a file is used only when [`usable_address`] allows it; every other is
+//! dropped and counted, never asked about. An added host is asked with the scheme the user chose
+//! for it (CON-122), so that a host added as `https` is never asked in clear. Each request has a time limit of its own, which the
 //! caller passes in, and no request starts once the caller says that discovery is cancelled
 //! (ARC-037); dropping the future stops every request at once.
 
@@ -24,7 +25,7 @@ use std::fmt;
 use firecraft_model::Error;
 use firecraft_ports::{BoxFuture, HttpClient, HubLocators, LocatorFile};
 
-use super::address::{AddedHosts, EmulatorAddress, EmulatorHost, usable_host};
+use super::address::{AddedHosts, EmulatorAddress, EmulatorHost, usable_address};
 use super::answers::{
     EmulatorList, EmulatorName, UiConfig, locator_project, origin_parts, read_emulator_list,
     read_hub_locator, read_locator_file, read_ui_config,
@@ -367,13 +368,14 @@ impl Found {
                     continue;
                 }
             };
-            let Some(host) = usable_host(listed.host.as_received(), listed.port, added) else {
+            let Some(address) = usable_address(listed.host.as_received(), listed.port, added)
+            else {
                 discovery.dropped_hosts = discovery.dropped_hosts.saturating_add(1);
                 continue;
             };
             self.emulator(FoundEmulator {
                 service,
-                address: EmulatorAddress::http(host, listed.port),
+                address,
                 project: project.clone(),
                 found_by,
             });
@@ -420,13 +422,12 @@ async fn follow(
     };
     let mut dropped: u32 = 0;
     for origin in &locator.origins {
-        let host = origin_parts(origin.as_received())
-            .and_then(|(host, port)| usable_host(host, port, options.added).map(|h| (h, port)));
-        let Some((host, port)) = host else {
+        let address = origin_parts(origin.as_received())
+            .and_then(|(host, port)| usable_address(host, port, options.added));
+        let Some(address) = address else {
             dropped = dropped.saturating_add(1);
             continue;
         };
-        let address = EmulatorAddress::http(host, port);
         let confirmed = match ask_unless_cancelled(
             http,
             EmulatorRequest::HubLocator,

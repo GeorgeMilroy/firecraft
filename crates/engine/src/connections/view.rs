@@ -210,7 +210,7 @@ pub enum ConnectionState {
         reason: CredentialNeed,
     },
     /// This build cannot use it: `no_network`, `method_not_available` (a kind of connection
-    /// whose package has not arrived), `credential_of_another_kind`.
+    /// this program cannot use, as `gcloud` in the web app), `credential_of_another_kind`.
     Unavailable {
         /// Why.
         reason: &'static str,
@@ -268,6 +268,9 @@ pub struct ConnectionView {
     /// For a `gcloud` connection, its location and what its source learned (CON-021, CON-022);
     /// `None` for any other.
     pub gcloud: Option<super::gcloud::GcloudView>,
+    /// For an emulator connection, each of its emulators and whether it runs (CON-034); empty
+    /// for every other connection.
+    pub emulators: Vec<super::emulators::EmulatorView>,
 }
 
 /// The last connection test of a connection in this run (UX-361), as its overview shows it.
@@ -339,6 +342,10 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
         Holding::Pasted { token: None } => ConnectionState::CredentialNeeded {
             reason: CredentialNeed::PasteToken,
         },
+        Holding::Emulator if net.network.is_none() => ConnectionState::Unavailable {
+            reason: super::NO_NETWORK.as_str(),
+        },
+        Holding::Emulator => ConnectionState::Ready,
         Holding::Pasted { token: Some(_) } | Holding::Source => {
             match net.needs_attention(&held.record.id, access(&held.record)) {
                 Some(error) => ConnectionState::NeedsAttention {
@@ -384,6 +391,7 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
             net,
             net.needs_attention(&record.id, access(record)).as_ref(),
         ),
+        emulators: net.emulators.views(record),
     }
 }
 
@@ -489,8 +497,12 @@ pub struct ServiceReport {
 pub struct TestReport {
     /// Every service failed with "not found": Google does not know the project (CON-102).
     pub project_unknown: bool,
-    /// One result per service, in the order of CON-002's table.
+    /// One result per service, in the order of CON-002's table; empty for an emulator
+    /// connection.
     pub services: Vec<ServiceReport>,
+    /// For an emulator connection, one result per emulator, by the requests of the emulator
+    /// probe table (CON-002, CON-034); empty for every other connection.
+    pub emulators: Vec<super::emulators::EmulatorReport>,
 }
 
 /// What the report's commands are built for: the project, the quota project of a refusal of it
@@ -611,6 +623,7 @@ pub(crate) fn report(test: &ConnectionTest, target: &ReportFor<'_>) -> TestRepor
     TestReport {
         project_unknown: test.project_unknown(),
         services,
+        emulators: Vec::new(),
     }
 }
 

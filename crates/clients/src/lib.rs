@@ -34,7 +34,9 @@ pub mod refusal;
 pub mod remedy;
 pub mod request;
 
-pub use emulators::address::{AddedHosts, EmulatorAddress, EmulatorHost, Scheme, usable_host};
+pub use emulators::address::{
+    AddedHosts, EmulatorAddress, EmulatorHost, Scheme, usable_address, usable_host,
+};
 pub use emulators::admin::{admin_authorization, attach_admin, check_emulator_request};
 pub use emulators::check::{EmulatorResult, check_emulator, test_emulators};
 pub use emulators::discovery::{

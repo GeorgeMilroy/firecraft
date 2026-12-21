@@ -121,6 +121,12 @@ impl EmulatorAddress {
         }
     }
 
+    /// `<scheme>://<host>:<port>`, as a saved emulator connection holds it.
+    #[must_use]
+    pub const fn new(scheme: Scheme, host: EmulatorHost, port: u16) -> Self {
+        Self { scheme, host, port }
+    }
+
     /// The address prefilled for `service`: loopback at its default port (CON-031, KC-017).
     #[must_use]
     pub const fn default_for(service: EmulatorService) -> Self {
@@ -171,6 +177,16 @@ impl EmulatorAddress {
         !self.host.is_loopback()
     }
 
+    /// The URL of the address's root, `/`: what the egress policy reads a host the user added
+    /// from (`firecraft_ports::AddedEmulatorHost::of_url`), so that both read it with one parser.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` with code `clients.url_invalid`, which an address this module read never gives.
+    pub fn root_url(&self) -> Result<Url, Error> {
+        self.url("/")
+    }
+
     /// The URL of `path` at this address. `path` is one of this crate's constant paths.
     pub(crate) fn url(&self, path: &str) -> Result<Url, Error> {
         Url::parse(&format!(
@@ -194,10 +210,11 @@ impl fmt::Debug for EmulatorAddress {
     }
 }
 
-/// The emulator hosts the user already added, each with its port, as the egress policy holds them
-/// (CON-035). Always empty on the web, where no host may be added.
+/// The emulator hosts the user already added, each with its port and the scheme the user chose
+/// (CON-122), as the egress policy holds them (CON-035). Always empty on the web, where no host may
+/// be added.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct AddedHosts(Vec<(EmulatorHost, u16)>);
+pub struct AddedHosts(Vec<EmulatorAddress>);
 
 impl AddedHosts {
     /// No host.
@@ -206,16 +223,18 @@ impl AddedHosts {
         Self(Vec::new())
     }
 
-    /// The hosts of `added`.
+    /// The hosts of `added`, each with its scheme and port.
     #[must_use]
-    pub fn new(added: Vec<(EmulatorHost, u16)>) -> Self {
+    pub fn new(added: Vec<EmulatorAddress>) -> Self {
         Self(added)
     }
 
-    fn contains(&self, host: &EmulatorHost, port: u16) -> bool {
+    /// The scheme the user chose for `host` at `port`, when it was added.
+    fn scheme_of(&self, host: &EmulatorHost, port: u16) -> Option<Scheme> {
         self.0
             .iter()
-            .any(|(known, known_port)| *known_port == port && known == host)
+            .find(|known| known.port == port && known.host == *host)
+            .map(|known| known.scheme)
     }
 }
 
@@ -237,6 +256,14 @@ impl fmt::Debug for AddedHosts {
 /// counts and never asks the user about. A name is compared as text, never looked up.
 #[must_use]
 pub fn usable_host(text: &str, port: u16, added: &AddedHosts) -> Option<EmulatorHost> {
+    usable_address(text, port, added).map(|address| address.host)
+}
+
+/// The address to use for `text` at `port`, under the rule of [`usable_host`], with the scheme
+/// that goes with it: the one the user chose for an added host (CON-122), so that a host added
+/// as `https` is never asked in clear, and `http` for loopback otherwise.
+#[must_use]
+pub fn usable_address(text: &str, port: u16, added: &AddedHosts) -> Option<EmulatorAddress> {
     let host = read_host(text, true).ok()?;
     let host = match host {
         EmulatorHost::Ipv4(address) if address.is_unspecified() => EmulatorHost::LOOPBACK_V4,
@@ -245,7 +272,11 @@ pub fn usable_host(text: &str, port: u16, added: &AddedHosts) -> Option<Emulator
         }
         other => other,
     };
-    (host.is_loopback() || added.contains(&host, port)).then_some(host)
+    match added.scheme_of(&host, port) {
+        Some(scheme) => Some(EmulatorAddress::new(scheme, host, port)),
+        None if host.is_loopback() => Some(EmulatorAddress::http(host, port)),
+        None => None,
+    }
 }
 
 fn invalid(code: ErrorCode) -> Error {

@@ -9,6 +9,7 @@
 
 pub mod add;
 pub mod edit;
+pub mod emulators;
 pub mod remove;
 pub mod test;
 
@@ -19,6 +20,10 @@ pub use add::{
 pub use edit::{
     Arrange, ArrangeOutput, ArrangeParams, Duplicate, DuplicateParams, Placement, SetCredential,
     SetCredentialParams, Update, UpdateOutput, UpdateParams,
+};
+pub use emulators::{
+    AddEmulator, AddEmulatorOutput, AddEmulatorParams, DiscoverEmulators, DiscoverOutput,
+    DiscoverParams,
 };
 pub use remove::{
     Remove, RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams, RemoveOutput,
@@ -97,6 +102,9 @@ pub(crate) async fn run_test(
     record: &ConnectionRecord,
     renew: bool,
 ) -> Result<TestReport, Error> {
+    if record.method == Method::Emulator {
+        return crate::connections::emulators::test(net, record).await;
+    }
     let network = network(net)?;
     let project = ProjectId::parse(&record.project_id)?;
     let kind = view::client_kind(record.method)
@@ -137,7 +145,7 @@ pub(crate) async fn run_test(
 pub(crate) const fn usable(holding: Holding) -> bool {
     matches!(
         holding,
-        Holding::Source | Holding::Pasted { token: Some(_) }
+        Holding::Source | Holding::Pasted { token: Some(_) } | Holding::Emulator
     )
 }
 
@@ -155,6 +163,9 @@ pub struct ListOutput {
     pub connections: Vec<ConnectionView>,
     /// How many saved connections cannot be read (LOC-015).
     pub unreadable: u64,
+    /// The running emulators discovery found in this run, each marked with the saved
+    /// connections that reach it (CON-030, CON-123); kept in memory only.
+    pub found_emulators: Vec<crate::connections::emulators::FoundView>,
 }
 
 /// `connections.list`: the saved connections, with their state (UX-360). It sends no request.
@@ -194,9 +205,11 @@ impl Command for List {
                 .collect();
             connections
                 .sort_by(|a, b| (a.position, &a.name, &a.id).cmp(&(b.position, &b.name, &b.id)));
+            let found_emulators = context.local().net().emulators.found_views(Some(book));
             Ok(ListOutput {
                 connections,
                 unreadable: book.unreadable,
+                found_emulators,
             })
         })
     }

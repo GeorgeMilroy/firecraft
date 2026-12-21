@@ -110,6 +110,12 @@ tokio = { version = "1.54.2", default-features = false }
 # License: MIT OR Apache-2.0. Maintained: rust-lang organisation; last release 2026-12. Build time:
 # no build script; no C code.
 socket2 = { version = "0.6.7", default-features = false, features = ["all"] }
+# The flags `O_NONBLOCK` and `O_NOFOLLOW` with which the desktop adapter opens a hub locator file on
+# macOS and Linux (CON-030, SEC-061): constants only, no function of it is called. The version
+# `tokio`, `socket2` and `getrandom` already build on those systems; nothing new is compiled.
+# License: MIT OR Apache-2.0. Maintained: rust-lang organisation; last release not checked here.
+# Build time: a build script that only sets cfg flags for the target; no C code.
+libc = { version = "0.2.191", default-features = false }
 # The desktop key-value store (ADR-0006): one file, transactional, its commits durable when they
 # return (KC-334). Pure Rust. Pinned exactly because the store's crash safety
 # rests on the documented behaviour of this version (LOC-030). `std` is its file backend and its

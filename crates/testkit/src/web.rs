@@ -1025,6 +1025,27 @@ pub enum Kind {
     Safari,
 }
 
+/// Chromium's arguments for `session` (see [`Kind::capabilities`], which says why each is
+/// needed), on macOS when `macos`. A function of its two inputs, so that the arguments of every
+/// system are tested on any.
+fn chromium_arguments(session: Session, macos: bool) -> Vec<&'static str> {
+    let mut arguments = vec!["--enable-unsafe-swiftshader", "--window-size=1024,768"];
+    if !session.headed {
+        arguments.insert(0, "--headless=new");
+    }
+    if macos {
+        arguments.push("--use-angle=swiftshader");
+    }
+    if session.graphics == Graphics::Withheld {
+        arguments.extend([
+            "--disable-3d-apis",
+            "--disable-gpu",
+            "--disable-blink-features=WebGPU",
+        ]);
+    }
+    arguments
+}
+
 impl Kind {
     /// From the name `cargo xtask wasm smoke --browser` takes.
     pub fn named(name: &str) -> Result<Self, String> {
@@ -1101,6 +1122,11 @@ impl Kind {
     ///   renderer, which Chromium no longer falls back to unless allowed. The app needs WebGL 2
     ///   when WebGPU has no adapter, as on a runner.
     /// - `--window-size=1024,768`: a window of known size, so that the canvas has one.
+    /// - `--use-angle=swiftshader`, on macOS only ([`chromium_arguments`]): a macOS runner has a
+    ///   virtual GPU, which Chromium uses, and a run there lost its graphics context, after which
+    ///   Chromium blocked WebGL for the page (the test ledger's entry of 2026-12-21). Drawing
+    ///   WebGL in software, as the runners without a GPU already do, takes the runner's graphics
+    ///   driver out of the test.
     ///
     /// Not passed: `--no-sandbox`, which Chromium needs when it runs as root or where its sandbox
     /// cannot start (Ubuntu's AppArmor restriction on user namespaces, without the setuid helper
@@ -1126,18 +1152,9 @@ impl Kind {
     /// Every browser gets page-load and script timeouts shorter than the client's own wait, so
     /// that the driver reports a slow page itself.
     pub fn capabilities(self, session: Session) -> Value {
-        let mut chromium_arguments = vec!["--enable-unsafe-swiftshader", "--window-size=1024,768"];
-        if !session.headed {
-            chromium_arguments.insert(0, "--headless=new");
-        }
-        if session.graphics == Graphics::Withheld {
-            chromium_arguments.extend([
-                "--disable-3d-apis",
-                "--disable-gpu",
-                "--disable-blink-features=WebGPU",
-            ]);
-        }
-        let chromium = json!({ "args": chromium_arguments });
+        let chromium = json!({
+            "args": chromium_arguments(session, cfg!(target_os = "macos")),
+        });
         let firefox_arguments: Vec<&str> = if session.headed {
             Vec::new()
         } else {
@@ -1838,7 +1855,7 @@ impl Drop for Browser {
 mod tests {
     use super::{
         Feature, Graphics, Kind, MAX_ANSWER, MAX_REQUEST, Need, OUTPUT_TAIL, Route, Session, Tail,
-        Violation, cannot, capabilities_line, failure_message, graphics_line,
+        Violation, cannot, capabilities_line, chromium_arguments, failure_message, graphics_line,
         guessed_by_the_browser, lacks, last_lines, major_version, read_answer, read_request,
         request, response_headers, route, session_step, tampered, tampered_script, value_of,
         violation, without_preload,
@@ -2010,11 +2027,28 @@ mod tests {
         assert_eq!(chrome["browserName"], "chrome");
         assert_eq!(
             chrome["goog:chromeOptions"]["args"],
-            serde_json::json!([
+            serde_json::json!(chromium_arguments(
+                Session::default(),
+                cfg!(target_os = "macos")
+            ))
+        );
+        assert_eq!(
+            chromium_arguments(Session::default(), false),
+            [
                 "--headless=new",
                 "--enable-unsafe-swiftshader",
                 "--window-size=1024,768"
-            ])
+            ]
+        );
+        // On macOS alone WebGL is drawn in software, whatever the runner's GPU does.
+        assert_eq!(
+            chromium_arguments(Session::default(), true),
+            [
+                "--headless=new",
+                "--enable-unsafe-swiftshader",
+                "--window-size=1024,768",
+                "--use-angle=swiftshader"
+            ]
         );
         assert_eq!(chrome["timeouts"]["pageLoad"], 30_000);
         let edge = Kind::Edge.capabilities(Session::default());
@@ -2187,7 +2221,11 @@ mod tests {
         let chrome = Kind::Chrome.capabilities(headed);
         assert_eq!(
             chrome["goog:chromeOptions"]["args"],
-            serde_json::json!(["--enable-unsafe-swiftshader", "--window-size=1024,768"])
+            serde_json::json!(chromium_arguments(headed, cfg!(target_os = "macos")))
+        );
+        assert_eq!(
+            chromium_arguments(headed, false),
+            ["--enable-unsafe-swiftshader", "--window-size=1024,768"]
         );
         let withheld = Session {
             headed: false,

@@ -12,8 +12,7 @@ retried to hide it.
 
 | Test | Since | Where it failed | Issue | To be fixed by |
 | --- | --- | --- | --- | --- |
-
-None so far.
+| `firecraft-testkit::web`: `prototype::a_service_account_key_imports_for_signing_only_and_signs_a_jwt_that_verifies`, in Chrome on `macos-15` | 2026-12-21 | Run 50799120306 at `6bba8eb`: the page did not start, because Chrome had blocked WebGL for it after a lost graphics context ("webgl2 none (Web page caused context loss and was blocked)"). Run 50802034531 at `e151818` passed it, and nothing between the two commits touches the test, the app's drawing or the browser harness | Not opened yet: issues are opened by the maintainer | 2027-01-04. Since 2026-12-21 Chrome on macOS is started with `--use-angle=swiftshader`, so that WebGL is drawn in software and the runner's graphics driver is out of the test. The entry is removed when ten runs in a row on `macos-15` have passed the test; if it fails again in that way, the cause is another and the entry stays |
 
 ## Removed tests
 

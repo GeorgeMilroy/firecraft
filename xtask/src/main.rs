@@ -25,6 +25,8 @@
 mod annotations;
 mod catalog;
 mod ci;
+mod coverage;
+mod cross_pr;
 mod date;
 mod e2e;
 mod evidence;
@@ -147,6 +149,23 @@ Commands:
                 every script, action and condition on the lists of xtask/src/workflows.rs. With
                 --print-digests, print the table of scripts as the files have them now, to paste
                 into that file
+  cross-pr [--pulls <file>]
+                List the open pull requests to main that touch the same crates or files as the
+                current branch, and the registries that more than one change appends to (QA-021,
+                QA-022); fail when another open pull request claims an identifier this branch
+                appends. The pull requests are read from api.github.com through curl, with a
+                generic client name and the token in GH_TOKEN if set (the workflow's own), or
+                from <file>: the API's list of pull requests, each with a `files` key holding
+                the API's list of its files. XTASK_PR_NUMBER names this pull request. An error or
+                the rate limit of the API is said, and the command does not run (exit code 3)
+  coverage [--report <lcov file>]
+                Measure line and branch coverage with cargo-llvm-cov over the tests of the `ci`
+                profile into target/coverage/lcov.info, or read the LCOV report given, and report
+                the figures of layers L0 to L4 and of the parts QA-069 names against their floors
+                and against xtask/coverage-baseline.txt, as a notice in a workflow (QA-069). The
+                kinds of figure the baseline lists after `enforce:` fail the command; the others
+                are reported, not enforced. Without cargo-llvm-cov the command does not run
+                (exit code 3); the `main` workflow installs it
   title         Check that the pull request title in the environment variable XTASK_PR_TITLE
                 is a Conventional Commits title (QA-102). Not part of `ci`, which has no title;
                 the `pr` workflow runs it in a job of its own with `permissions: {}`, passing
@@ -244,6 +263,8 @@ fn main() -> ExitCode {
         ["icon"] => icon::run(false).map(|()| Ran::Passed),
         ["icon", "--write"] => icon::run(true).map(|()| Ran::Passed),
         ["title"] => title::run().map(|()| Ran::Passed),
+        ["cross-pr", rest @ ..] => cross_pr::run(rest),
+        ["coverage", rest @ ..] => coverage::run(rest),
         ["e2e", extra @ ..] => e2e(extra).map(|()| Ran::Passed),
         ["keychain"] => keychain::run(),
         ["help" | "--help" | "-h"] => {

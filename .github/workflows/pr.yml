@@ -89,12 +89,43 @@ jobs:
           XTASK_PR_TITLE: ${{ github.event.pull_request.title }}
         run: cargo xtask title
 
+  cross-pr:
+    # QA-021, QA-022: the other open pull requests to `main` that touch the same crates or files
+    # as this one, and the registries that more than one of them appends to, as a public notice.
+    # It fails when another open pull request appends an identifier this one appends too, and
+    # does not run (which fails it) when the API answers with an error or its rate limit. The
+    # workflow's own token reads the pull requests; nothing else is asked of it.
+    name: cross-pr report
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out with full history
+        # The branch's own changes are read against the merge base with origin/main.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+      - name: Report the open pull requests that touch the same crates, files or registries
+        # A merge-queue run has no pull request to leave out of the list.
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          XTASK_PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: cargo xtask cross-pr
+
   required:
     name: Required checks
     # Runs even when a job it needs failed or was skipped: a skipped required check would count as
     # passed, so this job must run and fail instead.
     if: always()
-    needs: [checks, codeql, title]
+    needs: [checks, codeql, title, cross-pr]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -106,10 +137,11 @@ jobs:
           CHECKS: ${{ needs.checks.result }}
           CODEQL: ${{ needs.codeql.result }}
           TITLE: ${{ needs.title.result }}
+          CROSS_PR: ${{ needs.cross-pr.result }}
         run: |
           set -euo pipefail
-          echo "checks: '$CHECKS'  codeql: '$CODEQL'  title: '$TITLE'"
-          for result in "$CHECKS" "$CODEQL" "$TITLE"; do
+          echo "checks: '$CHECKS'  codeql: '$CODEQL'  title: '$TITLE'  cross-pr: '$CROSS_PR'"
+          for result in "$CHECKS" "$CODEQL" "$TITLE" "$CROSS_PR"; do
             if [ "$result" != success ]; then
               echo "::error::A required job did not succeed."
               exit 1

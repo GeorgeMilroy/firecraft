@@ -163,6 +163,13 @@ pub const GRANTS: &[Grant] = &[
         scope: "security-events",
         level: "write",
     },
+    // The cross-PR report reads the open pull requests and their files (QA-021).
+    Grant {
+        file: "pr.yml",
+        job: "cross-pr",
+        scope: "pull-requests",
+        level: "read",
+    },
     // The tag verification reads the protection rules of the `release` environment (REL-041).
     Grant {
         file: "release.yml",
@@ -322,11 +329,14 @@ pub const DOWNLOADS: &[Downloads] = &[
             "https://github.com/WebAssembly/binaryen/releases/download/",
             "https://github.com/jrsoftware/issrc/releases/download/",
             "https://github.com/rust-fuzz/cargo-fuzz/releases/download/",
+            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/",
         ],
         // Trunk, wasm-bindgen and Binaryen also equal the versions in
         // apps/firecraft-web/Trunk.toml, which `cargo xtask wasm` checks on the installed tools.
         // Inno Setup also equals the version packaging/windows/firecraft.iss accepts.
-        versions: &["0.9.154", "0.22.3", "0.22.2", "0.2.130", "6.7.1", "0.13.2"],
+        versions: &[
+            "0.9.154", "0.22.3", "0.22.2", "0.2.130", "6.7.1", "0.13.2", "0.9.4",
+        ],
         pinned: &[
             "/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-",
             "/releases/download/0.22.3/cargo-deny-0.22.3-",
@@ -335,6 +345,7 @@ pub const DOWNLOADS: &[Downloads] = &[
             "/releases/download/version_131/binaryen-version_131-",
             "/releases/download/is-6_7_1/innosetup-6.7.1.exe",
             "/releases/download/0.13.2/cargo-fuzz-0.13.2-",
+            "/releases/download/v0.9.4/cargo-llvm-cov-",
         ],
     },
     Downloads {
@@ -428,6 +439,10 @@ pub const ACTION_CARGO_LINES: &[(&str, &str)] = &[
         ".github/actions/install-tools/action.yml",
         "fuzz) cargo fuzz --version ;;",
     ),
+    (
+        ".github/actions/install-tools/action.yml",
+        "llvm-cov) cargo llvm-cov --version ;;",
+    ),
 ];
 
 // Rule 13: what the files are, exactly. Each table lists what is there today; anything else is
@@ -445,6 +460,7 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
     ("pr.yml", "checks", &["name", "permissions", "uses"]),
     ("pr.yml", "codeql", STEP_JOB),
     ("pr.yml", "title", STEP_JOB),
+    ("pr.yml", "cross-pr", STEP_JOB),
     (
         "pr.yml",
         "required",
@@ -461,6 +477,7 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
     ("main.yml", "checks", CALL_JOB),
     ("main.yml", "codeql", STEP_JOB),
     ("main.yml", "package", CALL_JOB),
+    ("main.yml", "coverage", WEB_JOB),
     (
         "main.yml",
         "digests",
@@ -661,6 +678,15 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
         "title",
         &["Check out", TOOLCHAIN, "Check the title"],
     ),
+    (
+        "pr.yml",
+        "cross-pr",
+        &[
+            "Check out with full history",
+            TOOLCHAIN,
+            "Report the open pull requests that touch the same crates, files or registries",
+        ],
+    ),
     ("pr.yml", "required", &["Fail unless every job passed"]),
     // main.yml.
     ("main.yml", "codeql", CODEQL_STEPS),
@@ -680,6 +706,16 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
             "Download the macOS artifacts for the plain comparison",
             "Put SHA256SUMS beside them",
             "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        ],
+    ),
+    (
+        "main.yml",
+        "coverage",
+        &[
+            "Check out",
+            "Install the toolchain named in rust-toolchain.toml, with llvm-tools",
+            "Install cargo-nextest and cargo-llvm-cov",
+            "Measure coverage and report it against the floors and the baseline",
         ],
     ),
     // nightly.yml.
@@ -855,6 +891,15 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
         Condition::Step("Check the title"),
         "github.event_name == 'pull_request'",
     ),
+    // A merge-queue run has no pull request to leave out of the list.
+    (
+        "pr.yml",
+        "cross-pr",
+        Condition::Step(
+            "Report the open pull requests that touch the same crates, files or registries",
+        ),
+        "github.event_name == 'pull_request'",
+    ),
     (
         "nightly.yml",
         "advisories",
@@ -904,6 +949,8 @@ pub const USES: &[(&str, &str, &[&str])] = &[
     ),
     // The rehearsal of the release's digest checks downloads as the release does.
     ("main.yml", "actions/download-artifact", &["name", "path"]),
+    // The coverage job installs cargo-nextest and cargo-llvm-cov.
+    ("main.yml", "./.github/actions/install-tools", &["tools"]),
     ("nightly.yml", "actions/checkout", CHECKOUT_INPUTS),
     ("nightly.yml", "./.github/actions/install-tools", &["tools"]),
     ("nightly.yml", "actions/upload-artifact", UPLOAD_INPUTS),
@@ -933,10 +980,23 @@ const CODEQL_INPUTS: &[&str] = &["languages", "build-mode"];
 
 /// The environment variables each file may set, at any level; `checks.yml` has [`CHECKS_ENV`].
 pub const ENV: &[(&str, &[&str])] = &[
-    ("pr.yml", &["XTASK_PR_TITLE", "CHECKS", "CODEQL", "TITLE"]),
+    (
+        "pr.yml",
+        &[
+            "XTASK_PR_TITLE",
+            "CHECKS",
+            "CODEQL",
+            "TITLE",
+            "CROSS_PR",
+            "GH_TOKEN",
+            "XTASK_PR_NUMBER",
+        ],
+    ),
     (
         "main.yml",
         &[
+            "CARGO_TERM_COLOR",
+            "CARGO_INCREMENTAL",
             "PACKAGE_WEB_SHA256",
             "PACKAGE_WINDOWS_SHA256",
             "PACKAGE_MACOS_SHA256",
@@ -1183,7 +1243,25 @@ pub const WITH: &[Values] = &[
         step: "Check out",
         values: NO_CREDENTIALS,
     },
+    Values {
+        file: "pr.yml",
+        job: "cross-pr",
+        step: "Check out with full history",
+        values: &[("fetch-depth", "0"), ("persist-credentials", "false")],
+    },
     // main.yml.
+    Values {
+        file: "main.yml",
+        job: "coverage",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "main.yml",
+        job: "coverage",
+        step: "Install cargo-nextest and cargo-llvm-cov",
+        values: &[("tools", "nextest llvm-cov")],
+    },
     Values {
         file: "main.yml",
         job: "checks",
@@ -1500,9 +1578,25 @@ pub const ENV_VALUES: &[Values] = &[
             ("CHECKS", "${{ needs.checks.result }}"),
             ("CODEQL", "${{ needs.codeql.result }}"),
             ("TITLE", "${{ needs.title.result }}"),
+            ("CROSS_PR", "${{ needs.cross-pr.result }}"),
+        ],
+    },
+    Values {
+        file: "pr.yml",
+        job: "cross-pr",
+        step: "Report the open pull requests that touch the same crates, files or registries",
+        values: &[
+            ("GH_TOKEN", "${{ github.token }}"),
+            ("XTASK_PR_NUMBER", "${{ github.event.pull_request.number }}"),
         ],
     },
     // main.yml.
+    Values {
+        file: "main.yml",
+        job: "coverage",
+        step: "",
+        values: BUILD_ENV,
+    },
     Values {
         file: "main.yml",
         job: "digests",
@@ -1684,7 +1778,11 @@ pub const JOB_VALUES: &[JobValues] = &[
     },
     step_job("pr.yml", "title", "ubuntu-24.04", "10"),
     JobValues {
-        needs: &["checks", "codeql", "title"],
+        permissions: &[("contents", "read"), ("pull-requests", "read")],
+        ..step_job("pr.yml", "cross-pr", "ubuntu-24.04", "15")
+    },
+    JobValues {
+        needs: &["checks", "codeql", "title", "cross-pr"],
         permissions: &[],
         ..step_job("pr.yml", "required", "ubuntu-24.04", "5")
     },
@@ -1695,6 +1793,7 @@ pub const JOB_VALUES: &[JobValues] = &[
         ..step_job("main.yml", "codeql", "ubuntu-24.04", "30")
     },
     step_job("main.yml", "package", "", ""),
+    step_job("main.yml", "coverage", "ubuntu-24.04", "60"),
     JobValues {
         needs: &["package"],
         ..step_job("main.yml", "digests", "ubuntu-24.04", "15")
@@ -2211,12 +2310,24 @@ rustup target add x86_64-apple-darwin aarch64-apple-darwin",
     },
     Script {
         file: "pr.yml",
+        job: "cross-pr",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "pr.yml",
+        job: "cross-pr",
+        step: "Report the open pull requests that touch the same crates, files or registries",
+        pin: Pin::Text(r"cargo xtask cross-pr"),
+    },
+    Script {
+        file: "pr.yml",
         job: "required",
         step: "Fail unless every job passed",
         pin: Pin::Text(
             r#"set -euo pipefail
-echo "checks: '$CHECKS'  codeql: '$CODEQL'  title: '$TITLE'"
-for result in "$CHECKS" "$CODEQL" "$TITLE"; do
+echo "checks: '$CHECKS'  codeql: '$CODEQL'  title: '$TITLE'  cross-pr: '$CROSS_PR'"
+for result in "$CHECKS" "$CODEQL" "$TITLE" "$CROSS_PR"; do
   if [ "$result" != success ]; then
     echo "::error::A required job did not succeed."
     exit 1
@@ -2307,6 +2418,19 @@ fi"#,
         step: "Create the draft release",
         pin: Pin::Sha256("70053f88d1a4d340f0afea1ae82fef2389fbbe22e2c342f646a6fbae86137bd7"),
     },
+    // The coverage of QA-069.
+    Script {
+        file: "main.yml",
+        job: "coverage",
+        step: "Install the toolchain named in rust-toolchain.toml, with llvm-tools",
+        pin: Pin::Text("rustup toolchain install\nrustup component add llvm-tools"),
+    },
+    Script {
+        file: "main.yml",
+        job: "coverage",
+        step: "Measure coverage and report it against the floors and the baseline",
+        pin: Pin::Text(r"cargo xtask coverage"),
+    },
     // The rehearsal, on every commit of main, of the release's digest checks: the scripts of the
     // job `attest`, and the script of the job `publish` under the same digest.
     Script {
@@ -2377,13 +2501,13 @@ java -version"#,
         file: ".github/actions/install-tools/action.yml",
         job: "",
         step: "Download, verify and install",
-        pin: Pin::Sha256("7b637adece359de7be42c96968bfd94b4d986217503f172f877e002131094497"),
+        pin: Pin::Sha256("5a7fdd1cb0d279b2e41a7746a17926ddef2edd10813b6f70a4fa5703e024e1e6"),
     },
     Script {
         file: ".github/actions/install-tools/action.yml",
         job: "",
         step: "Show the installed versions",
-        pin: Pin::Sha256("43737cb84eb03bec7750b53c2a4c490c846e42cf56b4ae6b4ae6e12da9e5540e"),
+        pin: Pin::Sha256("fdaba0f7cf2ab4d8955cc92db9dcf10fadfa2cfcda42aab97fe1c002032eb356"),
     },
 ];
 

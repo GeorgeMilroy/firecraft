@@ -273,6 +273,9 @@ runs:
             fuzz)
               url=https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz
               sha=0000000000000000000000000000000000000000000000000000000000000000 ;;
+            llvm-cov)
+              url=https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+              sha=0000000000000000000000000000000000000000000000000000000000000000 ;;
           esac
           curl --proto '=https' --proto-redir '=https' --fail --location \
             --output "$tool.tar.gz" "$url"
@@ -1331,7 +1334,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     let redirect = edit(ACTION, " --proto-redir '=https'", "");
     assert_found(
         &action(&redirect),
-        "action.yml:38: `curl` must pass",
+        "action.yml:41: `curl` must pass",
         "SEC-081",
     );
     let version = ACTION.replace("0.22.3", "0.22.4");
@@ -1351,7 +1354,7 @@ fn the_install_action_downloads_pinned_archives_over_https_only() {
     );
     assert_found(
         &action(&early),
-        "action.yml:40: a downloaded file is used before",
+        "action.yml:43: a downloaded file is used before",
         "SEC-081",
     );
     let unlisted = action_at(".github/actions/other/action.yml", ACTION);

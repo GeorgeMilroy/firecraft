@@ -46,6 +46,10 @@ The installer installs for your user account only and does not ask for administr
 
 ### macOS
 
+FireCraft is built to start on macOS 11 (Big Sur) and later, on Apple silicon and on Intel. \
+Continuous integration tests it on macOS 15 only: **macOS 11 and 12 are untested**. If it does \
+not start there, please report it.
+
 `FireCraft.app` is signed ad hoc only, which lets it run on Apple silicon at all; it is not \
 signed with an Apple Developer ID and not notarized by Apple. The first time you open it, macOS \
 shows a warning that Apple cannot check \u{201c}FireCraft\u{201d} for malicious software, and \
@@ -165,7 +169,7 @@ mod tests {
 
     #[test]
     fn the_notes_say_the_builds_are_unsigned_and_how_to_open_and_verify_them() {
-        covers!("REL-014");
+        covers!("REL-014", "PRD-062");
         let notes = render(CHANGELOG, Some("0.0.1")).unwrap();
         assert!(notes.starts_with("# FireCraft 0.0.1\n\n### Added\n\n- First.\n\n"));
         assert!(notes.ends_with(UNSIGNED));
@@ -196,6 +200,14 @@ mod tests {
         ] {
             assert!(notes.contains(needed), "the notes lack {needed}");
         }
+        // PRD-062: the floor the packaging builds for, and the versions no run has tested.
+        assert!(notes.contains("built to start on macOS 11 (Big Sur) and later"));
+        assert!(notes.contains("**macOS 11 and 12 are untested**"));
+        assert_eq!(
+            crate::package::macos::MINIMUM_SYSTEM_VERSION,
+            "11.0",
+            "the notes name the floor the packaging builds for"
+        );
         // An unsigned app is not said to be blocked in every case.
         assert!(!notes.contains("an unsigned app is blocked"));
         assert!(

@@ -22,7 +22,9 @@ use firecraft_model::{Category, Error, ErrorCode, error_code};
 use firecraft_ports::KeyUnavailable;
 use firecraft_ports::keys::keychain_unavailable;
 
-pub use keychain::{ACCOUNT, Fault, Keychain, SERVICE, SystemKeychain, TEST_SERVICE_PREFIX};
+pub use keychain::{
+    ACCOUNT, Fault, Keychain, SELF_TEST_ACCOUNT, SERVICE, SystemKeychain, TEST_SERVICE_PREFIX,
+};
 pub use offthread::KEYCHAIN_TIME_LIMIT;
 pub use protector::DesktopKeyProtector;
 pub use signer::{DesktopSigner, KEY_NOT_ACCEPTED, MAX_RSA_BITS, MIN_RSA_BITS, UNKNOWN_SEALED_KEY};

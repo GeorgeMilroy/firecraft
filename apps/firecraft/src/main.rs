@@ -56,6 +56,7 @@
 //! | 13 | `--self-test`: the frame read back lacks the app's own drawing (`result=no_app_frame`). |
 //! | 14 | `--self-test`: no verdict within 60 seconds; the watchdog ended the app (`result=timeout`). |
 //! | 15 | `--self-test`: the window closed before the test decided. |
+//! | 16 | `--self-test`: a check beyond the renderer failed (`self-test system checks`): the test-kit feature is compiled in, the loopback request, or when asked the store or the keychain round trip. The window is not opened. |
 //! | 69 | No window or graphics adapter is available here (`EX_UNAVAILABLE` of BSD's `sysexits.h`): no display, or no adapter that `wgpu` can use. |
 //! | 101 | The app panicked (Rust's code for a panic that ends `main`): the log ends with the crash note (version, platform, place in the source). |
 //!
@@ -64,9 +65,12 @@
 //! Starts the app as usual with its window hidden, draws a few frames into it through the `wgpu`
 //! renderer, reads one back from the graphics adapter and checks both a marker painted into it
 //! and the app's own drawing (see `self_test.rs` for what that proves), and exits with the code
-//! of its verdict. It is what QA-054 grows from at M1 (the store, the keychain and a loopback
-//! request join it then). It opens no store and builds no key protector: it runs against the
-//! release build, whose store and keychain item are the user's (LOC-017).
+//! of its verdict. Before the window opens it checks the rest of QA-054 (`system_check.rs`): that
+//! the test-kit feature is absent, a request over loopback through the app's own HTTP adapter,
+//! and, only when continuous integration asks for them through `FIRECRAFT_SELF_TEST_SYSTEM`, a
+//! store of its own in a temporary folder and a keychain round trip on an item of its own
+//! (`self-test/v1`). It never opens the user's store and never builds a key protector: it runs
+//! against the release build, whose store and keychain item are the user's (LOC-017).
 //!
 //! ## The store
 //!
@@ -83,6 +87,7 @@
 
 mod self_test;
 mod store;
+mod system_check;
 
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -108,6 +113,8 @@ mod exit {
     pub const USAGE: u8 = 2;
     /// `--self-test`: the window closed before the test decided.
     pub const NO_VERDICT: u8 = 15;
+    /// `--self-test`: a check beyond the renderer failed.
+    pub const SYSTEM_CHECK: u8 = 16;
     /// `EX_UNAVAILABLE` of BSD's `sysexits.h`: a service the program needs is not available.
     pub const UNAVAILABLE: u8 = 69;
 }
@@ -230,6 +237,13 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
     if let Some(test) = &self_test {
         let watchdog_log = CloseLog(file);
         test.watch_deadline(Box::new(move || watchdog_log.close()));
+        // Under the watchdog, so that a hung keychain or socket still ends the test.
+        let asked = system_check::asked(std::env::var_os(system_check::ASK).as_deref());
+        let report = system_check::run(&runtime, &logger, asked);
+        logger.log(report.record());
+        if !report.passed() {
+            return exit::SYSTEM_CHECK;
+        }
     }
 
     let store = store_ports(mode, &logger);
@@ -964,7 +978,7 @@ mod tests {
 
     #[test]
     fn every_way_the_self_test_ends_has_its_own_exit_code() {
-        covers!("PRD-002");
+        covers!("PRD-002", "QA-054");
         let codes = [
             self_test_code(Some(Verdict::Passed)),
             self_test_code(Some(Verdict::NoRenderer)),
@@ -975,6 +989,9 @@ mod tests {
             self_test_code(None),
         ];
         assert_eq!(codes, [0, 10, 11, 12, 13, 14, 15]);
+        // A failed check beyond the renderer (QA-054) has a code of its own too.
+        assert_eq!(exit::SYSTEM_CHECK, 16);
+        assert!(!codes.contains(&exit::SYSTEM_CHECK));
         // None is a code with another meaning in the table.
         for other in [exit::FAILED, exit::USAGE, exit::UNAVAILABLE, 101] {
             assert!(!codes.contains(&other), "{other}");

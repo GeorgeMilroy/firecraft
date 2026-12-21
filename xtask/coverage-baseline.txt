@@ -1,0 +1,11 @@
+# The coverage baseline of QA-069, read by `cargo xtask coverage` (xtask/src/coverage.rs).
+#
+# enforce: the kinds of figure whose floors and drops fail the command (`lines`, `branches`).
+#   Empty until the `coverage` job of the `main` workflow has produced real figures: until then
+#   every figure is reported, not enforced.
+# <area> <kind> <percent>: the figure recorded for an area of the table, in percent with one
+#   decimal, as the job's notice prints it under "to record in xtask/coverage-baseline.txt".
+# drop <area> <kind>: <reason>: the stated reason for a drop of more than one point below the
+#   recorded figure. Record the new figure in the same change, and remove the line after.
+
+enforce:

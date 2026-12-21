@@ -47,7 +47,10 @@ jobs:
 
   package:
     # SEC-084, REL-010: every commit of `main` builds, checks and runs the release artifacts
-    # exactly as a release would, and keeps them only one day, for the job `digests` below
+    # exactly as a release would; the self-test it runs from each desktop artifact checks the
+    # renderer, the test kit's absence, a loopback request, a store in a temporary folder and a
+    # keychain round trip on the self-test's own item (QA-054). It keeps them only one day, for
+    # the job `digests` below
     # (`upload: false`), so that a packaging failure shows on the commit that caused it rather
     # than on the day of a release.
     name: package (dry run)
@@ -192,13 +195,44 @@ jobs:
           # never a pattern.
           printf '%s\n' "$recorded" SHA256SUMS > "$RUNNER_TEMP/release-files"
 
-  # TO ADD (QA-069, M1): coverage. Measure line and branch coverage on `main`, report it, and
-  # fail when layers L0 to L4 fall below 85% of lines or the safety policy, codecs, `auth` and the
-  # encryption envelope below 95% of branches.
+  coverage:
+    # QA-069, ADR-0015: line and branch coverage of the tests of nextest's `ci` profile, measured
+    # by cargo-llvm-cov and judged by `cargo xtask coverage` against the floors of
+    # xtask/src/coverage.rs (layers L0 to L4: 85% of lines; the safety policy, the codecs, `auth`
+    # and the encryption envelope: 95% of branches) and against the figures recorded in
+    # xtask/coverage-baseline.txt, where a drop of more than one point needs a stated reason.
+    # Every figure is repeated in a public notice, with the lines to record. The kinds of figure
+    # that fail this job are those the baseline lists after `enforce:`; until a run has recorded
+    # real figures there, every figure is reported, not enforced.
+    name: coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml, with llvm-tools
+        # cargo-llvm-cov reads the profiles with the toolchain's own llvm-profdata and llvm-cov.
+        shell: bash
+        run: |
+          rustup toolchain install
+          rustup component add llvm-tools
+
+      - name: Install cargo-nextest and cargo-llvm-cov
+        uses: ./.github/actions/install-tools
+        with:
+          tools: nextest llvm-cov
+
+      - name: Measure coverage and report it against the floors and the baseline
+        shell: bash
+        run: cargo xtask coverage
 
   # TO ADD (QA-067, M2): benchmarks for ARC-060 to ARC-067 on a fixed class of runner. Exceeding a
   # budget fails the run; a regression of more than 10% against the recorded baseline warns.
-
-  # TO ADD (QA-054, M1): the packaged-artifact smoke tests grow from the `package` job above,
-  # which already unpacks, installs or mounts each desktop artifact and requires `--self-test` to
-  # exit with status zero; M1 adds the store, the keychain and a loopback request to it.

@@ -64,9 +64,63 @@ fn only_on_windows(what: &str) -> Result<(), String> {
     }
 }
 
+/// Why the installer script would make Setup ask for administrator rights, or `None` when it
+/// installs without them (REL-012, KC-239): `[Setup]` must set `PrivilegesRequired=lowest`, the
+/// last value counting as Inno Setup takes the last, and nothing may let the user or the command
+/// line choose the administrative mode instead (`PrivilegesRequiredOverridesAllowed`). A script
+/// that sets no `PrivilegesRequired` is refused too: Inno Setup's default asks for elevation.
+/// Section and key names are compared without regard to case, as Inno Setup reads them.
+pub fn privilege_problem(script: &str) -> Option<String> {
+    let mut in_setup = false;
+    let mut level: Option<String> = None;
+    for line in script.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            in_setup = name.trim().eq_ignore_ascii_case("setup");
+            continue;
+        }
+        if !in_setup {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.eq_ignore_ascii_case("PrivilegesRequiredOverridesAllowed") {
+            return Some(format!(
+                "{SCRIPT} sets `{line}`, which lets the administrative install mode be chosen \
+                 (REL-012)"
+            ));
+        }
+        if key.eq_ignore_ascii_case("PrivilegesRequired") {
+            level = Some(value.trim().to_ascii_lowercase());
+        }
+    }
+    match level.as_deref() {
+        Some("lowest") => None,
+        Some(other) => Some(format!(
+            "{SCRIPT} sets `PrivilegesRequired={other}`, so Setup would ask for administrator \
+             rights; it must be `lowest` (REL-012, KC-239)"
+        )),
+        None => Some(format!(
+            "{SCRIPT} sets no `PrivilegesRequired` in [Setup], and Inno Setup's default asks for \
+             administrator rights; it must be `lowest` (REL-012, KC-239)"
+        )),
+    }
+}
+
 /// `package windows`.
 pub fn package(names: &Names) -> Result<(), String> {
     only_on_windows("`cargo xtask package windows`")?;
+    // Refused before anything is built: an installer that asks for elevation is never written.
+    if let Some(problem) = privilege_problem(&repo::read(SCRIPT)?) {
+        return Err(format!("installer: {problem}"));
+    }
     let binaries = super::build_desktop(TARGET, &[])?;
     let files = contents(&binaries, names)?;
 
@@ -132,8 +186,7 @@ fn compiler() -> Result<PathBuf, String> {
 /// Runs the app's self-test and the CLI's `--version` from `dir`, as the step `step`.
 fn run_apps(step: &str, dir: &Path, names: &Names) -> Result<(), String> {
     let self_test = format!("{step}: self-test");
-    Tool::new(&self_test, dir.join(format!("{DESKTOP_APP}.exe")))
-        .arg("--self-test")
+    super::self_test(&self_test, dir.join(format!("{DESKTOP_APP}.exe")))
         .current_dir(dir)
         .run()?;
     let version = format!("{step}: CLI version");
@@ -268,8 +321,9 @@ pub fn verify_portable(names: &Names) -> Result<Ran, String> {
         searched,
         &names.portable(),
         &format!(
-            "{}: the expected files, no path of this machine; the self-test passed from it",
-            names.portable()
+            "{}: the expected files, no path of this machine; from it {}",
+            names.portable(),
+            super::self_test_scope()
         ),
     ))
 }
@@ -593,9 +647,10 @@ pub fn verify_installer(names: &Names) -> Result<Ran, String> {
         &names.setup(),
         &format!(
             "{}: no path of this machine in it or in what it installed; installed and \
-             uninstalled silently for the current user; the self-test passed from the \
-             installation, and nothing was left",
-            names.setup()
+             uninstalled silently for the current user; from the installation {}, and \
+             nothing was left",
+            names.setup(),
+            super::self_test_scope()
         ),
     ))
 }
@@ -604,7 +659,7 @@ pub fn verify_installer(names: &Names) -> Result<Ran, String> {
 mod tests {
     use super::{
         ICON, Left, SCRIPT, Step, cleanup_steps, compare, define, files_under, is_uninstaller,
-        refusal, written_at_install,
+        privilege_problem, refusal, written_at_install,
     };
     use crate::package::zip::Entries;
     use firecraft_testkit::covers;
@@ -837,6 +892,54 @@ mod tests {
         assert!(!script.contains("PrivilegesRequiredOverridesAllowed"));
         assert!(crate::repo::path(ICON).unwrap().is_file());
         assert_eq!(define("AppVersion", "0.0.1"), "/DAppVersion=0.0.1");
+    }
+
+    /// REL-012: the installer of the repository installs without administrator rights, and any
+    /// script that would ask for them is refused, whatever the case of its names, wherever the
+    /// last value stands, and when the setting is missing (Inno Setup's default elevates).
+    #[test]
+    fn the_installer_never_asks_for_administrator_rights() {
+        covers!("REL-012");
+        let script = crate::repo::read(SCRIPT).unwrap();
+        assert_eq!(privilege_problem(&script), None);
+        let lowest = "[Setup]\nAppName=x\nPrivilegesRequired=lowest\n[Files]\n";
+        assert_eq!(privilege_problem(lowest), None);
+        assert_eq!(
+            privilege_problem("[setup]\n  privilegesrequired = Lowest\n"),
+            None
+        );
+        for (script, expected) in [
+            ("[Setup]\nPrivilegesRequired=admin\n", "=admin`"),
+            ("[Setup]\nPrivilegesRequired=poweruser\n", "=poweruser`"),
+            (
+                "[Setup]\nPrivilegesRequired=lowest\nprivilegesrequired = admin\n",
+                "=admin`",
+            ),
+            ("[Setup]\nAppName=x\n", "sets no `PrivilegesRequired`"),
+            (
+                "[Files]\nPrivilegesRequired=lowest\n",
+                "sets no `PrivilegesRequired`",
+            ),
+            (
+                "[Setup]\nPrivilegesRequired=lowest\nPrivilegesRequiredOverridesAllowed=dialog\n",
+                "administrative install mode",
+            ),
+        ] {
+            let problem = privilege_problem(script).unwrap_or_default();
+            assert!(problem.contains(expected), "{script:?}: {problem:?}");
+            assert!(problem.contains("REL-012"), "{problem}");
+        }
+        // A comment or a preprocessor line never counts as the setting.
+        assert!(
+            privilege_problem("[Setup]\n; PrivilegesRequired=lowest\n#if 0\n#endif\n").is_some()
+        );
+        // The value of another section never counts as the setting.
+        assert!(
+            privilege_problem(
+                "[Setup]\nPrivilegesRequired=admin\n[Code]\nPrivilegesRequired=lowest\n"
+            )
+            .is_some()
+        );
     }
 
     #[test]

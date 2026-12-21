@@ -16,7 +16,9 @@
 //!
 //! `package verify dmg` mounts the image read-only, checks both architectures with `lipo
 //! -archs`, the signature with `codesign --verify --deep --strict`, the files and the notices
-//! against what was built and every file against the record of what was signed, runs the
+//! against what was built and every file against the record of what was signed, reads the
+//! deployment target each architecture of both programs records and refuses one above
+//! [`MINIMUM_SYSTEM_VERSION`] (PRD-062, [`super::macho`]), runs the
 //! self-test and the CLI from the mounted volume, searches every file for a path of this machine,
 //! and detaches the image whatever happened. `package verify mac-app` then drives the app's
 //! window, menu bar and shortcuts from the mounted image ([`super::mac_app`]).
@@ -512,6 +514,17 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
                 "verify dmg: {program} holds the architectures {archs:?}, not {ARCHS:?}"
             ));
         }
+        // PRD-062: each architecture starts on the floor, as the program itself records it; a
+        // toolchain or a dependency that raised it would otherwise ship unnoticed.
+        let path = app.join("Contents").join("MacOS").join(program);
+        let problems = super::macho::floor_problems(
+            program,
+            &super::read(&path, program)?,
+            MINIMUM_SYSTEM_VERSION,
+        );
+        if !problems.is_empty() {
+            return Err(format!("verify dmg: {}", problems.join("; ")));
+        }
     }
     Tool::new("verify dmg: codesign --verify", "codesign")
         .args(["--verify", "--deep", "--strict", "--verbose=2"])
@@ -523,8 +536,7 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
             .map(|(name, bytes)| (format!("{}: {name}", names.dmg()), bytes.as_slice())),
     )?;
     let macos = app.join("Contents").join("MacOS");
-    Tool::new("verify dmg: self-test", macos.join(EXECUTABLE))
-        .arg("--self-test")
+    super::self_test("verify dmg: self-test", macos.join(EXECUTABLE))
         .current_dir(&work)
         .run()?;
     let output = Tool::new("verify dmg: CLI version", macos.join(CLI_APP))
@@ -542,10 +554,12 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
         image_searched && volume_searched,
         &names.dmg(),
         &format!(
-            "{}: universal ({}), signed ad hoc, the files that were signed, no path of this \
-             machine; the self-test passed from the mounted image",
+            "{}: universal ({}), each architecture built for macOS {MINIMUM_SYSTEM_VERSION} \
+             or earlier as the programs record it, signed ad hoc, the files that were signed, \
+             no path of this machine; from the mounted image {}",
             names.dmg(),
-            ARCHS.join(" and ")
+            ARCHS.join(" and "),
+            super::self_test_scope()
         ),
     ))
 }

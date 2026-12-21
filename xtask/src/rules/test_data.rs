@@ -46,13 +46,23 @@ pub struct AllowedAddress<'a> {
 /// reason, by a reviewed change. An evidence record is not changed once it is written
 /// (`docs/evidence/README.md`), so a record that quotes something shaped like an address is
 /// excepted here and not reworded.
-pub const ADDRESS_EXCEPTIONS: &[AllowedAddress<'static>] = &[AllowedAddress {
-    path: "docs/evidence/QA-071/2026-12-20.md",
-    // Put together here, so that this file does not hold the text it excepts.
-    address: concat!("pass", "@", "firestore.googleapis.com"),
-    reason: "the record quotes the password-and-host part of a URL from the egress tests \
-             (`https://user:pass@firestore.googleapis.com/`) without its start; it is no address",
-}];
+pub const ADDRESS_EXCEPTIONS: &[AllowedAddress<'static>] = &[
+    AllowedAddress {
+        path: "docs/evidence/QA-071/2026-12-20.md",
+        // Put together here, so that this file does not hold the text it excepts.
+        address: concat!("pass", "@", "firestore.googleapis.com"),
+        reason: "the record quotes the password-and-host part of a URL from the egress tests \
+                 (`https://user:pass@firestore.googleapis.com/`) without its start; it is no \
+                 address",
+    },
+    AllowedAddress {
+        path: "xtask/src/cross_pr.rs",
+        address: concat!("git", "@", "github.com"),
+        reason: "the SSH form of a github.com remote, the user `git` at the host followed by \
+                 `:owner/name.git`, from which the cross-PR report names the repository; it is \
+                 the user name of SSH, no address",
+    },
+];
 
 /// Made-up project IDs that tests use, with the reason they are not real. Prefer a `demo-` ID in
 /// new tests.

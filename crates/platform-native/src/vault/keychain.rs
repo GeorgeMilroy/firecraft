@@ -27,6 +27,10 @@ pub const SERVICE: &str = "io.github.georgemilroy.firecraft";
 /// The keychain account of the device-bound key (SEC-002).
 pub const ACCOUNT: &str = "device-key/v1";
 
+/// The keychain account of the packaged app's self-test (QA-054): an item of its own, under the
+/// same service, which the self-test writes, reads and deletes. It is never [`ACCOUNT`].
+pub const SELF_TEST_ACCOUNT: &str = "self-test/v1";
+
 /// The prefix of the service of a test build (LOC-017); a random suffix follows it.
 pub const TEST_SERVICE_PREFIX: &str = "io.github.georgemilroy.firecraft.test.";
 
@@ -103,11 +107,27 @@ impl SystemKeychain {
         Self::named(&service())
     }
 
+    /// The self-test's own item (QA-054): under this build's service, as [`SystemKeychain::open`]
+    /// chooses it, and [`SELF_TEST_ACCOUNT`], never the device key's account. Only the
+    /// self-test of a packaged artifact uses it, when continuous integration asks for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`SystemKeychain::open`].
+    pub fn self_test() -> Result<Self, Error> {
+        Self::item(&service(), SELF_TEST_ACCOUNT)
+    }
+
     /// The item under `service` and [`ACCOUNT`].
     fn named(service: &str) -> Result<Self, Error> {
+        Self::item(service, ACCOUNT)
+    }
+
+    /// The item under `service` and `account`.
+    fn item(service: &str, account: &str) -> Result<Self, Error> {
         let (store, modifiers) = platform_store()?;
         let modifiers: HashMap<&str, &str> = modifiers.iter().copied().collect();
-        keyring_core::Entry::new_in_store_with_modifiers(&store, service, ACCOUNT, &modifiers)
+        keyring_core::Entry::new_in_store_with_modifiers(&store, service, account, &modifiers)
             .map(|entry| Self { entry })
             .map_err(|_| super::keychain_unavailable(KeyUnavailable::Failed))
     }

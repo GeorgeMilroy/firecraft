@@ -34,6 +34,7 @@
 
 pub mod digests;
 mod mac_app;
+mod macho;
 mod macos;
 mod notes;
 mod sums;
@@ -350,6 +351,11 @@ impl<'a> Tool<'a> {
         self
     }
 
+    pub fn env(mut self, name: &str, value: &str) -> Self {
+        self.command.env(name, value);
+        self
+    }
+
     /// Runs the tool, shows what it printed, and fails unless it exits successfully. The failure
     /// names the step, the command and the last lines of its output, with this machine's paths
     /// replaced.
@@ -383,6 +389,44 @@ impl<'a> Tool<'a> {
             &failure(step, &shown, &output.status.to_string(), &stdout, &stderr),
             &machine,
         ))
+    }
+}
+
+/// The variable through which the packaged app's self-test is asked to check the store and the
+/// keychain too (QA-054; `apps/firecraft/src/system_check.rs`), and its one value that asks.
+pub const SELF_TEST_SYSTEM: (&str, &str) = ("FIRECRAFT_SELF_TEST_SYSTEM", "store-and-keychain");
+
+/// The variable to give the self-test of an artifact: [`SELF_TEST_SYSTEM`] on a runner of
+/// continuous integration, nothing elsewhere. The store check writes in the temporary folder and
+/// the keychain check writes, reads and deletes an item of its own, but the keychain is still the
+/// machine's, and a developer's machine holds the user's own item of an installed FireCraft
+/// beside it; so, as with `cargo xtask keychain`, only a fresh runner is asked.
+pub const fn self_test_variables(in_a_workflow: bool) -> Option<(&'static str, &'static str)> {
+    if in_a_workflow {
+        Some(SELF_TEST_SYSTEM)
+    } else {
+        None
+    }
+}
+
+/// The app's self-test from `program`, as the step `step`: the renderer, the test kit's absence
+/// and a loopback request everywhere, and in a workflow the store and the keychain as well.
+pub fn self_test<'a>(step: &'a str, program: impl AsRef<OsStr>) -> Tool<'a> {
+    let tool = Tool::new(step, program).arg("--self-test");
+    match self_test_variables(crate::annotations::in_a_workflow()) {
+        Some((name, value)) => tool.env(name, value),
+        None => tool,
+    }
+}
+
+/// What the self-test of an artifact checked, for the notice of a verify step.
+pub fn self_test_scope() -> &'static str {
+    if crate::annotations::in_a_workflow() {
+        "the self-test passed (renderer, no test kit, a loopback request, a store in a temporary \
+         folder and a keychain round trip on the self-test's own item)"
+    } else {
+        "the self-test passed (renderer, no test kit, a loopback request; the store and the \
+         keychain are checked only on a runner)"
     }
 }
 
@@ -520,10 +564,32 @@ pub fn artifacts(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Names, failure, path_search_outcome, redact, tail, version_of};
+    use super::{
+        Names, SELF_TEST_SYSTEM, failure, path_search_outcome, redact, self_test_variables, tail,
+        version_of,
+    };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
     use serde_json::json;
+
+    /// QA-054: the self-test of an artifact checks the store and the keychain only on a runner
+    /// of continuous integration; on a developer's machine the variable is never given, so the
+    /// app never touches that machine's keychain. The name and value are the app's own.
+    #[test]
+    fn the_store_and_keychain_checks_are_asked_for_on_a_runner_only() {
+        covers!("QA-054");
+        assert_eq!(self_test_variables(false), None);
+        assert_eq!(self_test_variables(true), Some(SELF_TEST_SYSTEM));
+        let app = crate::repo::read("apps/firecraft/src/system_check.rs").unwrap();
+        assert!(app.contains(&format!(
+            "pub const ASK: &str = \"{}\";",
+            SELF_TEST_SYSTEM.0
+        )));
+        assert!(app.contains(&format!(
+            "pub const ASKED: &str = \"{}\";",
+            SELF_TEST_SYSTEM.1
+        )));
+    }
 
     #[test]
     fn a_verification_with_nothing_to_search_for_has_not_run() {

@@ -1,11 +1,12 @@
 # Installs the tools that the lock file does not cover, at pinned versions, from each project's own
 # release archive, and refuses any archive whose SHA-256 differs from the one recorded here
 # (SEC-081). Nothing is compiled and no other tool is downloaded. The tools are the cargo
-# subcommands nextest, deny and fuzz (cargo-fuzz, for the nightly fuzz job only), the Inno Setup compiler of the Windows installer (an installer run
-# silently, the one download that is not an archive), and the web build's Trunk, wasm-bindgen and
-# wasm-opt, whose
-# versions must also equal those in apps/firecraft-web/Trunk.toml (`cargo xtask wasm` checks the
-# installed versions against it, and wasm-bindgen against the crate in Cargo.lock).
+# subcommands nextest, deny, fuzz (cargo-fuzz, for the nightly fuzz job only) and llvm-cov
+# (cargo-llvm-cov, for the coverage job of the main workflow only), the Inno Setup compiler of the
+# Windows installer (an installer run silently, the one download that is not an archive), and the
+# web build's Trunk, wasm-bindgen and wasm-opt, whose versions must also equal those in
+# apps/firecraft-web/Trunk.toml (`cargo xtask wasm` checks the installed versions against it, and
+# wasm-bindgen against the crate in Cargo.lock).
 #
 # To update a tool: change its version, URLs and hashes together, in one pull request of its own
 # (QA-094). Take each hash from the project's release page and confirm it by downloading the archive
@@ -18,11 +19,11 @@
 # image or architecture needs a new entry here first; without one the step fails.
 
 name: Install pinned tools
-description: Installs cargo-nextest, cargo-deny, cargo-fuzz, Trunk, wasm-bindgen, wasm-opt or Inno Setup at pinned versions with verified SHA-256.
+description: Installs cargo-nextest, cargo-deny, cargo-fuzz, cargo-llvm-cov, Trunk, wasm-bindgen, wasm-opt or Inno Setup at pinned versions with verified SHA-256.
 
 inputs:
   tools:
-    description: Space-separated list of tools to install, from nextest, deny, fuzz (Linux only), trunk, wasm-bindgen, wasm-opt and inno-setup (Windows only).
+    description: Space-separated list of tools to install, from nextest, deny, fuzz (Linux only), llvm-cov (Linux only), trunk, wasm-bindgen, wasm-opt and inno-setup (Windows only).
     required: true
 
 runs:
@@ -122,6 +123,11 @@ runs:
             fuzz/Linux/X64)
               url=https://github.com/rust-fuzz/cargo-fuzz/releases/download/0.13.2/cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz
               sha=b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c ;;
+            # cargo-llvm-cov 0.9.4, for the coverage job of the main workflow (QA-069,
+            # ADR-0015).
+            llvm-cov/Linux/X64)
+              url=https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+              sha=d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482 ;;
             # Trunk 0.22.2
             trunk/Windows/X64)
               url=https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-pc-windows-msvc.zip
@@ -229,7 +235,7 @@ runs:
               tar -xzf "$archive" -C "unpacked-$tool" ;;
           esac
           case "$tool" in
-            nextest | deny | fuzz) program="cargo-$tool" ;;
+            nextest | deny | fuzz | llvm-cov) program="cargo-$tool" ;;
             *) program="$tool" ;;
           esac
           if [ "$tool" = wasm-opt ]; then
@@ -295,6 +301,7 @@ runs:
             nextest) cargo nextest --version ;;
             deny) cargo deny --version ;;
             fuzz) cargo fuzz --version ;;
+            llvm-cov) cargo llvm-cov --version ;;
             # ISCC has no version option; its banner names the version, and it exits 1 when
             # given no script.
             inno-setup) MSYS_NO_PATHCONV=1 "$FIRECRAFT_ISCC" /? | head -n 3 || true ;;

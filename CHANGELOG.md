@@ -326,6 +326,15 @@ All notable changes to FireCraft are recorded here. The format follows
   client file copied in another program can be pasted into Add connection, and what you copy in
   FireCraft can be pasted elsewhere. The clipboard is read only when you paste and written only
   when you copy or cut, never from a hidden field, or when you choose to clear it.
+- The release notes say that FireCraft is built to start on macOS 11 and later and that macOS 11
+  and 12 are untested; packaging refuses a Mac program built for a later macOS, and a Windows
+  installer that would ask for administrator rights.
+- The desktop app's `--self-test` also checks that no test-only code is built in and a request
+  over loopback, and on the release runners a store of its own and a keychain round trip on an
+  item of its own; it exits with code 16 when one of them fails.
+- `cargo xtask cross-pr` reports the other open pull requests that touch the same crates, files
+  or registries, and `cargo xtask coverage` reports line and branch coverage against the floors
+  of the quality specification.
 
 ### Fixed
 

@@ -14,6 +14,13 @@
 //!
 //! Where it runs and the app reports that no display or adapter is available (exit code 69), the
 //! test fails and says so: a machine that cannot show the window cannot prove that it works.
+//!
+//! The self-test also checks, before its window opens, that the test-kit feature is absent and a
+//! request over loopback (QA-054). On a runner of continuous integration (`GITHUB_ACTIONS` is
+//! `true`) the test asks it to check a store of its own and a keychain round trip on its own item
+//! as well, as `cargo xtask package verify` does from each packaged artifact; anywhere else it
+//! does not ask, so that this machine's keychain is never touched, and the app reports those two
+//! checks as not asked.
 
 #![allow(
     clippy::unwrap_used,
@@ -40,6 +47,16 @@ const BOUND: Duration = Duration::from_secs(120);
 /// graphics processor has nothing else.
 const DEVICES: &[&str] = &["integrated", "discrete", "virtual", "software", "other"];
 
+/// The variable that asks the self-test for the store and keychain checks, and its value
+/// (`apps/firecraft/src/system_check.rs`).
+const ASK: (&str, &str) = ("FIRECRAFT_SELF_TEST_SYSTEM", "store-and-keychain");
+
+/// Whether this run is on a runner of continuous integration, the only place where the store and
+/// keychain checks are asked for.
+fn on_a_runner() -> bool {
+    std::env::var_os("GITHUB_ACTIONS").is_some_and(|value| value == "true")
+}
+
 /// The variable that names the binary to test: the release build, as PRD-002 asks. A debug build
 /// (`CARGO_BIN_EXE_firecraft`) is not the program users run, so it never stands in.
 const BINARY_ENV: &str = "FIRECRAFT_DESKTOP_BINARY";
@@ -64,20 +81,29 @@ fn binary() -> PathBuf {
 #[ignore = "needs a display and a graphics adapter; run it with --run-ignored only (see the module \
             documentation)"]
 fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
-    covers!(E: "PRD-002");
+    covers!(E: "PRD-002", "QA-054");
     let binary = binary();
     // A directory of its own for the app's log, so that the test leaves nothing in the user's
     // profile.
     let scratch = TempDir::new("firecraft-self-test").unwrap();
+    let asked = on_a_runner();
     let started = Instant::now();
-    let output = Command::new(&binary)
+    let mut command = Command::new(&binary);
+    command
         .arg("--self-test")
         // The log goes to the scratch directory on every platform (LOC-005 locations).
         .env("LOCALAPPDATA", scratch.path())
         .env("HOME", scratch.path())
         .env("XDG_STATE_HOME", scratch.path())
-        .output()
-        .expect("the app could not be started");
+        // So does the temporary folder, where the store check makes and removes its store.
+        .env("TMP", scratch.path())
+        .env("TEMP", scratch.path())
+        .env("TMPDIR", scratch.path())
+        .env_remove(ASK.0);
+    if asked {
+        command.env(ASK.0, ASK.1);
+    }
+    let output = command.output().expect("the app could not be started");
     let elapsed = started.elapsed();
     // The app logs its verdict, with the renderer, to its own log in the scratch directory.
     let log = find_log(scratch.path())
@@ -87,20 +113,35 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
         .lines()
         .find(|line| line.contains("self-test finished"))
         .unwrap_or("(the app logged no verdict)");
+    let checks = log
+        .lines()
+        .find(|line| line.contains("self-test system checks"))
+        .unwrap_or("(the app logged no system checks)");
     match output.status.code() {
         Some(0) => {}
         Some(UNAVAILABLE) => panic!(
             "the app found no display or graphics adapter on this machine (exit code 69), so \
              this test cannot prove that it works here"
         ),
-        // 10 to 15: the self-test's own verdicts, which the log names (see the exit codes in
+        // 10 to 16: the self-test's own verdicts, which the log names (see the exit codes in
         // apps/firecraft/src/main.rs); 101: the app panicked, and the log ends with the note.
         other => panic!(
-            "the self-test of {} failed with {other:?}: {verdict}",
+            "the self-test of {} failed with {other:?}: {checks}; {verdict}",
             binary.display()
         ),
     }
     assert!(elapsed < BOUND, "the self-test took {elapsed:?}");
+    // QA-054: no test kit in the release build, a request over loopback, and on a runner the
+    // store and the keychain round trip; elsewhere those two are not asked for.
+    let expected = if asked {
+        "testkit_absent=passed loopback=passed store=passed keychain=passed"
+    } else {
+        "testkit_absent=passed loopback=passed store=not_asked keychain=not_asked"
+    };
+    assert!(
+        checks.contains("INFO self-test system checks ") && checks.ends_with(expected),
+        "{checks}"
+    );
     // Five frames or more were drawn, on an adapter of a kind the app names, and the one read
     // back from it held the marker and the app's own drawing.
     assert!(

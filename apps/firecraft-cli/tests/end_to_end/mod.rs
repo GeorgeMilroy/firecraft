@@ -8,6 +8,12 @@
 //! folder), so that nothing of this computer's user is read or written; and `params`, where the
 //! parameters of each run are written, outside the store directory, so that a search of the
 //! store directory finds only what the CLI wrote there.
+//!
+//! When a machine is dropped at the end of a test that has not failed otherwise, it reads the
+//! egress record of every run and fails the test if any request went to a host outside the allow
+//! list or carried a header or query parameter whose name is not on the lists of SEC-090
+//! ([`check_egress`]): every test that runs the CLI on a machine gets the check of QA-046 and
+//! SEC-090 without asking for it.
 
 #![allow(
     dead_code,
@@ -20,11 +26,16 @@ use std::process::{Command, Output, Stdio};
 
 use base64::Engine as _;
 use firecraft_platform_native::store_setup::TEST_DATA_VARIABLE;
+use firecraft_platform_native::test_browser::SIGN_IN_VARIABLE;
+use firecraft_platform_native::test_clock::WAIT_LIMIT_VARIABLE;
+use firecraft_ports::EgressPolicy;
 use firecraft_ports::routing::{ROUTING_VARIABLE, RoutingTable, TestRouting};
 use firecraft_testkit::TempDir;
 use firecraft_testkit::standins::apis::GoogleApis;
 use firecraft_testkit::standins::oauth::OAuth;
-use firecraft_testkit::standins::{EgressEntry, read_record};
+use firecraft_testkit::standins::{
+    EgressEntry, assert_only_allowed_hosts, assert_only_allowed_names, read_record,
+};
 use rcgen::{KeyPair, PKCS_RSA_SHA256};
 use serde_json::{Value, json};
 
@@ -96,7 +107,8 @@ impl Machine {
         );
     }
 
-    fn record_path(&self) -> PathBuf {
+    /// The egress record file every run appends to.
+    pub fn record_path(&self) -> PathBuf {
         self.root.path().join("egress.jsonl")
     }
 
@@ -142,7 +154,9 @@ impl Machine {
         command
             .env_remove("GOOGLE_APPLICATION_CREDENTIALS")
             .env_remove("CLOUDSDK_CONFIG")
-            .env_remove("FIRECRAFT_CLI_CRASH_TEST");
+            .env_remove("FIRECRAFT_CLI_CRASH_TEST")
+            .env_remove(SIGN_IN_VARIABLE)
+            .env_remove(WAIT_LIMIT_VARIABLE);
         for name in [
             "HTTPS_PROXY",
             "https_proxy",
@@ -211,6 +225,29 @@ impl Machine {
             .as_u64()
             .unwrap()
     }
+}
+
+/// The check of QA-046 and SEC-090 at the end of every test: no request of the CLI runs on the
+/// machine went to a host outside the allow list, and none carried a name that is not listed.
+/// Skipped when the test is failing already, so that its own message is the one shown.
+impl Drop for Machine {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
+        let entries = read_record(&self.record_path())
+            .unwrap_or_else(|error| panic!("the egress record cannot be read: {error}"));
+        check_egress(&EgressPolicy::fixed(), &entries);
+    }
+}
+
+/// Fails the test when any of `entries` went to a host that `policy` does not admit (QA-046,
+/// SEC-090) or carried a header or a query parameter whose name is not on the lists kept beside
+/// the check (SEC-090, `firecraft_testkit::standins::ALLOWED_HEADER_NAMES` and
+/// `ALLOWED_QUERY_NAMES`). Loopback, where the emulators run, is allowed.
+pub fn check_egress(policy: &EgressPolicy, entries: &[EgressEntry]) {
+    assert_only_allowed_hosts(policy, entries);
+    assert_only_allowed_names(entries);
 }
 
 pub fn ok(output: &Output) -> Value {

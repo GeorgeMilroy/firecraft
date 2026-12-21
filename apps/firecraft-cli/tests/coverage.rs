@@ -21,18 +21,7 @@ use serde_json::Value;
 /// Commands that no end-to-end test through the CLI can run, with the reason. Only a command
 /// that opens the system browser, or one interactive for another reason than a confirmation,
 /// belongs here.
-const NOT_FROM_THE_CLI: &[(&str, &str)] = &[
-    (
-        "connections.add_google",
-        "opens Google's page in the system browser (CON-080); the sign-in tests drive it in the \
-         engine with the test kit's stand-in browser",
-    ),
-    (
-        "connections.grant_scopes",
-        "opens Google's page in the system browser to ask for the scope again (CON-105); the \
-         sign-in tests drive it in the engine with the test kit's stand-in browser",
-    ),
-];
+const NOT_FROM_THE_CLI: &[(&str, &str)] = &[];
 
 /// The commands the CLI lists, run with nothing but the command line: no store is opened.
 fn registered() -> BTreeSet<String> {

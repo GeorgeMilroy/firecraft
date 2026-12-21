@@ -102,5 +102,21 @@ required-features = ["testkit"]
 name = "coverage"
 required-features = ["testkit"]
 
+# Google sign-in through the CLI with the test build's stand-in browser, and scenarios 9 to 11 of
+# spec 005 (CON-080, CON-105, CON-129 to CON-132, CON-135, UX-360, UX-361, UX-363).
+[[test]]
+name = "google"
+required-features = ["testkit"]
+
+# The egress check every end-to-end machine runs when it ends, shown failing (QA-046, SEC-090).
+[[test]]
+name = "egress"
+required-features = ["testkit"]
+
+# Local data at hand and remote operations naming the network, without a network (PRD-017).
+[[test]]
+name = "offline"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

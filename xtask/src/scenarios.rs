@@ -97,11 +97,6 @@ pub const NOT_YET: &[(&str, &[&str], &str)] = &[
         "the web app: browser tests (W) play them, which the web package adds",
     ),
     (
-        "005-connections.md",
-        &["9", "10", "11"],
-        "Google sign-in on desktop: the sign-in package adds them as end-to-end tests",
-    ),
-    (
         "007-firestore.md",
         &["*"],
         "Firestore's screens are due in M2 and M3",

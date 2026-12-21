@@ -8,13 +8,15 @@ use firecraft_engine::connections::gcloud::GcloudPorts;
 use firecraft_engine::connections::google::GooglePorts;
 use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
 use firecraft_model::{Error, Level, Record, text};
+#[cfg(not(feature = "testkit"))]
+use firecraft_platform_native::NativeOpener;
 use firecraft_platform_native::{
-    DesktopSigner, NativeHttpClient, NativeHubLocators, NativeLocalListener, NativeOpener,
-    NativeProcess, OsRandom, StoreSetup, SystemClock,
+    DesktopSigner, NativeHttpClient, NativeHubLocators, NativeLocalListener, NativeProcess,
+    OsRandom, StoreSetup, SystemClock,
 };
 use firecraft_ports::{
     BoxFuture, ConditionalHosts, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore,
-    Logger, PlatformKind,
+    Logger, Opener, PlatformKind,
 };
 
 /// The desktop store as the engine opens it.
@@ -54,6 +56,19 @@ pub fn ports(logger: Logger) -> StorePorts {
     }
 }
 
+/// The system browser, which opens Google's page for a sign-in (SEC-011).
+#[cfg(not(feature = "testkit"))]
+fn opener() -> Arc<dyn Opener> {
+    Arc::new(NativeOpener::new())
+}
+
+/// In a test build, the test kit's stand-in browser in place of the system's, so that no test
+/// opens a browser and an end-to-end test can sign in through the CLI (QA-057, ARC-091).
+#[cfg(feature = "testkit")]
+fn opener() -> Arc<dyn Opener> {
+    Arc::new(firecraft_platform_native::test_browser::TestBrowser::from_environment())
+}
+
 /// The ports a connection's requests need: the HTTP adapter under the egress policy, whose
 /// emulator hosts the engine fills from the saved emulator connections (CON-035), logging each
 /// exchange (SEC-042), the signer of service account keys (CON-012), the listener and browser of
@@ -84,7 +99,7 @@ pub fn network(logger: &Logger) -> Result<NetworkPorts, Error> {
         // Google sign-in: the loopback listener and the system browser (SEC-011, SEC-127).
         google: Some(GooglePorts {
             listener: Arc::new(NativeLocalListener::new()),
-            opener: Arc::new(NativeOpener::new()),
+            opener: opener(),
         }),
         // `gcloud`: found by this machine's `PATH`, run only from a location the user confirmed
         // (SEC-011, SEC-126).

@@ -360,6 +360,11 @@ All notable changes to FireCraft are recorded here. The format follows
   bar while it is on. On the web, About says where the page came from and its build hash.
 - The web app says on Home that the desktop app or a copy you host yourself is the safer choice
   for production credentials.
+- End-to-end tests of Google sign-in through the CLI: a test build opens Google's page in a
+  stand-in browser, and the tests cover a sign-in that is kept, refused, left unanswered or
+  ended by Google, the scopes asked for, signing out, and working without a network. Every
+  end-to-end test now also fails when its program sent a request to a host off the allow list
+  or with an identifier the API does not need.
 
 ### Fixed
 

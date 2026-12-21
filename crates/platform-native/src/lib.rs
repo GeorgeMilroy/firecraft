@@ -54,6 +54,14 @@ mod routing;
 pub mod store_setup;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod system;
+/// The stand-in browser of a Google sign-in in a test build's program (QA-057): only in a build
+/// with the test-only `testkit` feature (ARC-091).
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+pub mod test_browser;
+/// The hurried clock of a test build's program (QA-057): only in a build with the test-only
+/// `testkit` feature (ARC-091).
+#[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]
+pub mod test_clock;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod vault;
 

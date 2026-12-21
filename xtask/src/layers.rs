@@ -2436,4 +2436,187 @@ mod tests {
         assert!(release_violations("firecraft", "").is_err());
         assert!(release_violations("firecraft", "firecraft v0.0.1\n").is_err());
     }
+
+    /// The stand-in browser and the hurried clock of a test build's program (QA-057), with the
+    /// variables that drive them: the names a release build must not hold.
+    const STAND_INS: &[&str] = &[
+        "test_browser",
+        "TestBrowser",
+        "FIRECRAFT_TEST_SIGN_IN",
+        "test_clock",
+        "HurriedClock",
+        "FIRECRAFT_TEST_WAIT_LIMIT_MS",
+    ];
+
+    /// The modules that hold them, each declared only for the adapter's test-only feature.
+    const STAND_IN_MODULES: &[&str] = &["test_browser", "test_clock"];
+
+    /// Where a release build's code comes from: the desktop adapter and the two native apps.
+    const RELEASE_SOURCES: &[&str] = &[
+        "crates/platform-native/src/",
+        "apps/firecraft-cli/src/",
+        "apps/firecraft/src/",
+    ];
+
+    /// The attribute that keeps an item out of every build without the `testkit` feature.
+    fn gated(attribute: &str) -> bool {
+        let attribute = attribute.trim();
+        attribute.starts_with("#[cfg(")
+            && attribute.contains("feature = \"testkit\"")
+            && !attribute.contains("not(feature = \"testkit\")")
+    }
+
+    /// Each line of `sources` (repository path, text) that names a stand-in and is not inside a
+    /// module or a function declared only for the `testkit` feature, as `path:line`. The
+    /// stand-in modules' own files, which the adapter's `lib.rs` declares that way, are not read
+    /// here: [`undeclared_modules`] holds them to it.
+    fn ungated_mentions(sources: &[(String, String)]) -> Vec<String> {
+        let mut found = Vec::new();
+        for (path, text) in sources {
+            let own = STAND_IN_MODULES.iter().any(|module| {
+                path.ends_with(&format!("/{module}.rs")) || path.contains(&format!("/{module}/"))
+            });
+            if own || !RELEASE_SOURCES.iter().any(|root| path.starts_with(root)) {
+                continue;
+            }
+            let lines: Vec<&str> = text.lines().collect();
+            for (index, line) in lines.iter().enumerate() {
+                if line.trim_start().starts_with("//") || line.trim_start().starts_with("#[") {
+                    continue;
+                }
+                if !STAND_INS.iter().any(|name| line.contains(name)) {
+                    continue;
+                }
+                // The item the line belongs to: the nearest line above, or the line itself, that
+                // starts at the left margin and is not an attribute, a comment or a closing brace.
+                let item = (0..=index).rev().find(|at| {
+                    let above = lines[*at];
+                    !above.starts_with(' ')
+                        && !above.starts_with('}')
+                        && !above.starts_with("#[")
+                        && !above.starts_with("//")
+                        && !above.trim().is_empty()
+                });
+                let attributes = item.map_or(Vec::new(), |at| {
+                    lines[..at]
+                        .iter()
+                        .rev()
+                        .take_while(|above| above.starts_with("#[") || above.starts_with("//"))
+                        .copied()
+                        .collect()
+                });
+                if !attributes.iter().any(|attribute| gated(attribute)) {
+                    found.push(format!("{path}:{}", index.saturating_add(1)));
+                }
+            }
+        }
+        found
+    }
+
+    /// The stand-in modules that the adapter's `lib.rs` does not declare, or declares without
+    /// the `testkit` feature.
+    fn undeclared_modules(lib: &str) -> Vec<&'static str> {
+        let lines: Vec<&str> = lib.lines().collect();
+        STAND_IN_MODULES
+            .iter()
+            .copied()
+            .filter(|module| {
+                let declaration = format!("pub mod {module};");
+                let at = lines.iter().position(|line| line.trim() == declaration);
+                !at.is_some_and(|at| {
+                    lines[..at]
+                        .iter()
+                        .rev()
+                        .take_while(|above| above.starts_with("#[") || above.starts_with("///"))
+                        .any(|attribute| gated(attribute))
+                })
+            })
+            .collect()
+    }
+
+    /// No release build holds the stand-in browser, the hurried clock or the names of their
+    /// variables (ARC-091, QA-057): their modules exist only with the desktop adapter's
+    /// `testkit` feature, every line of the adapter and the native apps that names them sits in
+    /// an item declared only for that feature, and the release check refuses a build with the
+    /// feature turned on.
+    #[test]
+    fn no_release_build_holds_the_stand_in_browser_or_its_variables() {
+        covers!("ARC-091", "QA-057");
+        let lib = crate::repo::read("crates/platform-native/src/lib.rs").unwrap();
+        assert_eq!(undeclared_modules(&lib), Vec::<&str>::new());
+        let sources: Vec<(String, String)> = crate::repo::files()
+            .unwrap()
+            .into_iter()
+            .filter(|path| path.ends_with(".rs"))
+            .filter(|path| RELEASE_SOURCES.iter().any(|root| path.starts_with(root)))
+            .map(|path| {
+                let text = crate::repo::read(&path).unwrap();
+                (path, text)
+            })
+            .collect();
+        assert!(
+            sources
+                .iter()
+                .any(|(path, text)| path == "apps/firecraft-cli/src/store.rs"
+                    && text.contains("TestBrowser")),
+            "the CLI's test build uses the stand-in browser"
+        );
+        assert_eq!(ungated_mentions(&sources), Vec::<String>::new());
+        for (package, feature) in [
+            ("firecraft-platform-native", "testkit"),
+            ("firecraft-cli", "testkit"),
+        ] {
+            assert!(super::TEST_ONLY_FEATURES.contains(&(package, feature)));
+        }
+        let routed = "firecraft-cli v0.0.1 (/work/apps/firecraft-cli)|\n\
+                      firecraft-platform-native v0.0.1 (/work/crates/platform-native)|testkit\n";
+        assert_eq!(
+            release_violations("firecraft-cli", routed).unwrap().len(),
+            1
+        );
+    }
+
+    /// The check itself: a mention outside a gated item, and a module declared without the
+    /// feature, are each found.
+    #[test]
+    fn a_stand_in_named_outside_the_test_build_is_found() {
+        covers!("ARC-091");
+        let gated_use = "#[cfg(feature = \"testkit\")]\nfn opener() -> Arc<dyn Opener> {\n    \
+                         Arc::new(test_browser::TestBrowser::from_environment())\n}\n";
+        let plain_use = "fn opener() -> Arc<dyn Opener> {\n    \
+                         Arc::new(test_browser::TestBrowser::from_environment())\n}\n";
+        let negated = "#[cfg(not(feature = \"testkit\"))]\nconst NAME: &str = \
+                       \"FIRECRAFT_TEST_SIGN_IN\";\n";
+        let sources = vec![
+            (
+                String::from("apps/firecraft-cli/src/a.rs"),
+                String::from(gated_use),
+            ),
+            (
+                String::from("apps/firecraft-cli/src/b.rs"),
+                String::from(plain_use),
+            ),
+            (
+                String::from("apps/firecraft/src/c.rs"),
+                String::from(negated),
+            ),
+            // A test of the CLI is not part of a release build.
+            (
+                String::from("apps/firecraft-cli/tests/d.rs"),
+                String::from(plain_use),
+            ),
+        ];
+        assert_eq!(
+            ungated_mentions(&sources),
+            ["apps/firecraft-cli/src/b.rs:2", "apps/firecraft/src/c.rs:2"]
+        );
+        let gated_lib = "#[cfg(all(feature = \"testkit\", not(target_arch = \"wasm32\")))]\n\
+                         pub mod test_browser;\n\
+                         #[cfg(all(feature = \"testkit\", not(target_arch = \"wasm32\")))]\n\
+                         pub mod test_clock;\n";
+        assert_eq!(undeclared_modules(gated_lib), Vec::<&str>::new());
+        let open_lib = "pub mod test_browser;\n\
+                        #[cfg(not(target_arch = \"wasm32\"))]\npub mod test_clock;\n";
+        assert_eq!(undeclared_modules(open_lib), ["test_browser", "test_clock"]);
+    }
 }

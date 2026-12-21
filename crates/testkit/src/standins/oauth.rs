@@ -7,7 +7,9 @@
 //! a bad one as Google does (KC-263). Every answer cites the register entry it was taken from.
 //!
 //! The same host serves the Google sign-in of a Desktop client: the code exchange and the
-//! refresh on `/token`, and `/revoke` ([`super::signin`], reached through [`OAuth::sign_in`]).
+//! refresh on `/token`, and `/revoke` ([`super::signin`], reached through [`OAuth::sign_in`]),
+//! and Google's page itself for the stand-in browser of a program that runs as a process
+//! ([`super::signin::PAGE_PATH`]).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -336,7 +338,7 @@ pub mod recorded {
 
 fn answer(
     state: &Mutex<State>,
-    desk: &Mutex<Desk>,
+    desk: &Arc<Mutex<Desk>>,
     issued: &AtomicU64,
     request: &ReceivedRequest,
     body: &[u8],
@@ -346,6 +348,7 @@ fn answer(
         ("POST", "/token") => signin::token_answer(desk, &form_fields(body))
             .unwrap_or_else(|| token_answer(state, issued, body)),
         ("POST", "/revoke") => signin::revoke_answer(desk, &form_fields(body)),
+        ("POST", signin::PAGE_PATH) => signin::page_answer(&SignInDesk(Arc::clone(desk)), body),
         ("POST", "/tokeninfo") => token_info_answer(state, request),
         _ => Answer::json(404, "{}", "KC-268"),
     };

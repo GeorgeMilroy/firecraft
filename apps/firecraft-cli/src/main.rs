@@ -52,7 +52,7 @@ use firecraft_engine::{
 use firecraft_i18n::{tr, translate};
 use firecraft_model::{Category, Error, error_code, package_version};
 use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
-use firecraft_ports::{CrashNote, LogSink, Logger, RingBufferSink, install_crash_hook};
+use firecraft_ports::{Clock, CrashNote, LogSink, Logger, RingBufferSink, install_crash_hook};
 use serde_json::Value;
 
 use crate::args::{NotARequest, Request};
@@ -178,7 +178,7 @@ async fn run(request: Request, sink: Arc<RingBufferSink>, watcher: &interrupt::W
 }
 
 pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
-    let clock = Arc::new(SystemClock::new());
+    let clock = clock()?;
     let registry = commands::registry(About {
         build: BuildInfo::this_build(),
         platform: PLATFORM,
@@ -197,6 +197,28 @@ pub(crate) fn engine(sink: Arc<dyn LogSink>) -> Result<Engine, Error> {
         Ok(network) => Engine::with_network(registry, ports, store, Some(network), None),
         // Logged by `network`; the connections say why they are unavailable.
         Err(_) => Engine::with_network_failure(registry, ports, store, None),
+    })
+}
+
+/// The clock of the engine's commands: the system's.
+#[cfg(not(feature = "testkit"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the same signature as the test build's, which can fail"
+)]
+fn clock() -> Result<Arc<dyn Clock>, Error> {
+    Ok(Arc::new(SystemClock::new()))
+}
+
+/// In a test build, the system's clock, or the test kit's hurried clock when the test asks for
+/// one, so that a test sees a five-minute wait end without waiting five minutes (QA-057,
+/// ARC-091).
+#[cfg(feature = "testkit")]
+fn clock() -> Result<Arc<dyn Clock>, Error> {
+    use firecraft_platform_native::test_clock::HurriedClock;
+    Ok(match HurriedClock::from_environment()? {
+        Some(hurried) => Arc::new(hurried),
+        None => Arc::new(SystemClock::new()),
     })
 }
 

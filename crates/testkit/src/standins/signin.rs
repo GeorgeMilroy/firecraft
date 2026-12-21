@@ -137,6 +137,8 @@ pub(crate) struct Desk {
     refresh_answer: RefreshAnswer,
     revoke_answer: RevokeAnswer,
     issued: u64,
+    /// What Google's page served over HTTP read from each address it was shown, in order.
+    pages: Vec<Result<Authorization, PageRefusal>>,
 }
 
 impl Desk {
@@ -153,6 +155,7 @@ impl Desk {
             refresh_answer: RefreshAnswer::Token,
             revoke_answer: RevokeAnswer::AsGoogle,
             issued: 0,
+            pages: Vec::new(),
         }
     }
 
@@ -242,11 +245,77 @@ impl SignInDesk {
         self.lock().refresh_tokens.clone()
     }
 
+    /// Every grant ends, as when the user removes the access in the Google Account or the token
+    /// goes unused for six months (KC-368, KC-369): no refresh token held so far works any more,
+    /// and a renewal with one is answered `invalid_grant`. Revocations are not counted.
+    pub fn end_grants(&self) {
+        let mut desk = self.lock();
+        desk.refresh_tokens.clear();
+        desk.access_tokens.clear();
+    }
+
     /// How many revocations took effect.
     #[must_use]
     pub fn revocations(&self) -> usize {
         self.lock().revoked
     }
+
+    /// What Google's page, served over HTTP to a program's stand-in browser ([`page_answer`]),
+    /// read from each address it was shown, or why it refused it, in order.
+    #[must_use]
+    pub fn pages(&self) -> Vec<Result<Authorization, PageRefusal>> {
+        self.lock().pages.clone()
+    }
+}
+
+/// The path of Google's page (KC-004), on which the stand-in of the token endpoint's host serves
+/// it to a program's stand-in browser.
+pub const PAGE_PATH: &str = "/o/oauth2/v2/auth";
+
+/// Google's page served over HTTP, for the stand-in browser of a program built with the test kit
+/// (`firecraft_platform_native::test_browser`), which runs in another process than the test and
+/// so cannot be handed the desk. The browser sends the parameters of the address it was asked to
+/// open as the body of a `POST` to [`PAGE_PATH`], because a stand-in keeps no query value. The
+/// page checks them as [`SignInDesk::authorize`] does and, as the user consents, redirects to the
+/// address's `redirect_uri` with `state`, the code and the scopes granted (KC-360); otherwise it
+/// answers with its own error page, from which nothing comes back (KC-367). Either way the
+/// outcome is kept for [`SignInDesk::pages`].
+pub(crate) fn page_answer(desk: &SignInDesk, body: &[u8]) -> Answer {
+    let address = std::str::from_utf8(body)
+        .ok()
+        .and_then(|query| Url::parse(&format!("{AUTHORIZATION_ENDPOINT}?{query}")).ok());
+    let Some(address) = address else {
+        desk.lock().pages.push(Err(PageRefusal::NotThePage));
+        return Answer::json(400, "{}", "KC-367");
+    };
+    let outcome = desk.authorize(&address);
+    let answer = match &outcome {
+        Ok((authorization, code)) => {
+            let scopes = desk
+                .lock()
+                .codes
+                .iter()
+                .find(|issued| issued.code == *code)
+                .map(|issued| issued.scopes.join(" "))
+                .unwrap_or_default();
+            match Url::parse(&authorization.redirect_uri) {
+                Ok(mut redirect) => {
+                    redirect
+                        .query_pairs_mut()
+                        .append_pair("state", &authorization.state)
+                        .append_pair("code", code)
+                        .append_pair("scope", &scopes);
+                    Answer::json(302, "{}", "KC-360").with_header("location", redirect.as_str())
+                }
+                Err(_) => Answer::json(400, "{}", "KC-367"),
+            }
+        }
+        Err(_) => Answer::json(400, "{}", "KC-367"),
+    };
+    desk.lock()
+        .pages
+        .push(outcome.map(|(authorization, _)| authorization));
+    answer
 }
 
 fn values<'a>(address: &'a Url, name: &str) -> Vec<std::borrow::Cow<'a, str>> {

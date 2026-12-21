@@ -21,6 +21,7 @@ built this way*.
 | [0013](0013-record-envelope-key-generations-and-store-key-layout.md) | Record envelope, key generations and store key layout | Proposed |
 | [0014](0014-rsa-signing-and-the-keychain-on-desktop.md) | RSA signing and the keychain on desktop | Proposed |
 | [0015](0015-tools-for-fuzzing-the-bill-of-materials-and-coverage.md) | Tools for fuzzing, the bill of materials and coverage | Proposed |
+| [0016](0016-direct-pushes-with-recorded-reviews-while-there-is-one-maintainer.md) | Direct pushes with recorded reviews while there is one maintainer | Proposed |
 
 ## Rules
 

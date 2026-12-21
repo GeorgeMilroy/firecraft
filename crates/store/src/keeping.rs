@@ -64,6 +64,36 @@ pub const NO_SUCH_CONNECTION: firecraft_model::ErrorCode =
 pub const REPLACE_NEEDS_VAULT: firecraft_model::ErrorCode =
     error_code!("store.keeping.replace_needs_vault");
 
+/// A Google sign-in or an OAuth client is kept only where credentials are stored: the session
+/// keeps no Google sign-in (CON-080 is desktop only in M1).
+pub const SIGN_IN_NEEDS_VAULT: firecraft_model::ErrorCode =
+    error_code!("store.keeping.sign_in_needs_vault");
+
+/// An OAuth client is used by a Google sign-in, which must be signed out first (CON-133).
+pub const CLIENT_IN_USE: firecraft_model::ErrorCode = error_code!("store.keeping.client_in_use");
+
+/// The proof that a credential record was written where it is kept: what an access token that
+/// waits for that write takes to be released (CON-132, CON-135, `firecraft_auth::google::kept`).
+/// Only the keeper's writes of a credential make one, and only once the store committed the
+/// write; it has no public constructor and cannot be cloned:
+///
+/// ```compile_fail
+/// let forged = firecraft_store::keeping::Written { _committed: () };
+/// ```
+#[derive(Debug)]
+#[must_use = "the proof of a write releases the access token that waits for it"]
+pub struct Written {
+    _committed: (),
+}
+
+impl Written {
+    const fn committed() -> Self {
+        Self { _committed: () }
+    }
+}
+
+impl firecraft_auth::google::Kept for Written {}
+
 /// A credential as it was read, with what the store held for it ([`Keeper::credential_as_read`]).
 #[derive(Debug)]
 pub struct ReadCredential {
@@ -290,6 +320,9 @@ impl Keeper {
     /// (CON-135, CON-054, SEC-007). A credential removed meanwhile (the connection removed, the
     /// account signed out) is not written back, and one replaced meanwhile is not overwritten.
     ///
+    /// Returns the proof of the write, which an access token that waited for it takes
+    /// ([`Written`]).
+    ///
     /// # Errors
     ///
     /// `store.record.changed` when the record is no longer the one read, and nothing was
@@ -300,11 +333,130 @@ impl Keeper {
         id: &RecordId,
         read: &ReadCredential,
         record: CredentialRecord,
-    ) -> Result<(), Error> {
+    ) -> Result<Written, Error> {
         self.vault_only()?;
         store
             .put_if_unchanged::<Credentials>(id.record_key(), &read.witness, record)
+            .await?;
+        Ok(Written::committed())
+    }
+
+    /// Writes a Google sign-in or an OAuth client under its own ID, with no connection: an
+    /// account the user kept (CON-132), a grant that replaces the one held (CON-135), a client
+    /// the user supplied (CON-129). Returns the proof of the write ([`Written`]). The caller
+    /// holds the store alone, so that nothing changes the record between what it read and this
+    /// write.
+    ///
+    /// # Errors
+    ///
+    /// [`CREDENTIAL_MISMATCH`] for a service account key, which is kept with its connection;
+    /// [`SIGN_IN_NEEDS_VAULT`] in the session; otherwise the store's error.
+    pub async fn keep_credential(
+        &self,
+        store: &mut Store,
+        record: CredentialRecord,
+    ) -> Result<Written, Error> {
+        self.sign_ins_only()?;
+        let id = match &record {
+            CredentialRecord::GoogleSignIn(sign_in) => sign_in.id.clone(),
+            CredentialRecord::OAuthClient(client) => client.id.clone(),
+            CredentialRecord::ServiceAccountKey(_) => {
+                return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
+            }
+        };
+        store
+            .write::<Credentials>(vec![Change::Put(id.record_key(), record)])
+            .await?;
+        Ok(Written::committed())
+    }
+
+    /// Every credential kept that can be read: copies whose secrets erase themselves. The
+    /// session keeps no Google sign-in and no client, and lists none.
+    ///
+    /// # Errors
+    ///
+    /// The store's error.
+    pub async fn credentials(&self, store: &Store) -> Result<Vec<CredentialRecord>, Error> {
+        match self.home {
+            CredentialHome::Session => Ok(Vec::new()),
+            CredentialHome::Vault => Ok(store
+                .list::<Credentials>()
+                .await?
+                .records
+                .into_iter()
+                .map(|listed| listed.record)
+                .collect()),
+        }
+    }
+
+    /// Deletes the Google sign-in `id` and every connection that names it, in one batch: the
+    /// last step of **Sign out**, after its revocation (CON-106, CON-109, SEC-007). Returns the
+    /// connections removed; the caller discards their tokens at once (CON-054).
+    ///
+    /// # Errors
+    ///
+    /// [`CREDENTIAL_MISMATCH`] when `id` is not a Google sign-in that is kept;
+    /// [`SIGN_IN_NEEDS_VAULT`] in the session; otherwise the store's error. Nothing is written
+    /// then.
+    pub async fn sign_out(&self, store: &mut Store, id: &RecordId) -> Result<Vec<RecordId>, Error> {
+        self.sign_ins_only()?;
+        let signed_in = matches!(
+            self.credential(store, id).await?,
+            Some(CredentialRecord::GoogleSignIn(_))
+        );
+        if !signed_in {
+            return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
+        }
+        let users: Vec<RecordId> = store
+            .list::<Connections>()
+            .await?
+            .records
+            .into_iter()
+            .filter(|listed| listed.record.credential.as_ref() == Some(id))
+            .map(|listed| listed.record.id)
+            .collect();
+        let deletes = users
+            .iter()
+            .map(|user| Change::Delete(user.record_key()))
+            .collect();
+        store
+            .write_pair::<Connections, Credentials>(deletes, vec![Change::Delete(id.record_key())])
+            .await?;
+        Ok(users)
+    }
+
+    /// Deletes the OAuth client `id` (CON-133). Refused while a Google sign-in names it.
+    ///
+    /// # Errors
+    ///
+    /// [`CLIENT_IN_USE`] while a Google sign-in names it; [`CREDENTIAL_MISMATCH`] when `id` is
+    /// not a client that is kept; [`SIGN_IN_NEEDS_VAULT`] in the session; otherwise the store's
+    /// error. Nothing is written then.
+    pub async fn remove_client(&self, store: &mut Store, id: &RecordId) -> Result<(), Error> {
+        self.sign_ins_only()?;
+        let mut found = false;
+        for credential in self.credentials(store).await? {
+            match credential {
+                CredentialRecord::GoogleSignIn(sign_in) if sign_in.client == *id => {
+                    return Err(Error::new(Category::InvalidInput, CLIENT_IN_USE));
+                }
+                CredentialRecord::OAuthClient(client) if client.id == *id => found = true,
+                _ => {}
+            }
+        }
+        if !found {
+            return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
+        }
+        store
+            .write::<Credentials>(vec![Change::Delete(id.record_key())])
             .await
+    }
+
+    fn sign_ins_only(&self) -> Result<(), Error> {
+        match self.home {
+            CredentialHome::Vault => Ok(()),
+            CredentialHome::Session => Err(Error::new(Category::Unsupported, SIGN_IN_NEEDS_VAULT)),
+        }
     }
 
     fn vault_only(&self) -> Result<(), Error> {

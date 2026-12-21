@@ -86,6 +86,15 @@ pub enum ConfirmText {
     /// so the refusal says only `confirm_with: connection_name`; the interface and the CLI show
     /// the name from `connections.list`.
     ConnectionName(String),
+    /// Another text met at run time, such as an OAuth client's name or a signed-in account's
+    /// address: the refusal says `confirm_with: <kind>`, and the interface and the CLI show the
+    /// text from the listing that names `kind`.
+    Typed {
+        /// What the text is, such as `client_name` or `account_address`.
+        kind: StaticText,
+        /// The text.
+        text: String,
+    },
 }
 
 impl ConfirmText {
@@ -94,17 +103,18 @@ impl ConfirmText {
     pub fn is(&self, given: &str) -> bool {
         match self {
             Self::Fixed(text) => text.as_str() == given,
-            Self::ConnectionName(name) => name == given,
+            Self::ConnectionName(name) | Self::Typed { text: name, .. } => name == given,
         }
     }
 }
 
-/// A connection's name is the user's text: not shown in a `Debug` form (SEC-041).
+/// A connection's name, a client's name and an address are the user's text: not shown in a `Debug` form (SEC-041).
 impl std::fmt::Debug for ConfirmText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Fixed(text) => write!(f, "Fixed({text:?})"),
             Self::ConnectionName(_) => f.write_str("ConnectionName(<name>)"),
+            Self::Typed { kind, .. } => write!(f, "Typed({kind:?}, <text>)"),
         }
     }
 }

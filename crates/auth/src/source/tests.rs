@@ -17,7 +17,7 @@ use firecraft_testkit::signer::RecordingSigner;
 
 use super::unsettled::{ask_token_info, server_date};
 use super::{
-    ACCOUNT_MISMATCH, ACCOUNT_NOT_CONFIRMED, GcloudSource, PASTE_NEEDED, PastedSource,
+    ACCOUNT_MISMATCH, ACCOUNT_NOT_CONFIRMED, GcloudSource, Obtained, PASTE_NEEDED, PastedSource,
     ServiceAccountSource, TokenSource, asks_for_scopes,
 };
 use crate::cache::{Renewal, RenewalFailure};
@@ -110,10 +110,12 @@ fn a_service_account_token_is_one_post_of_the_assertion_to_the_constant_endpoint
         None,
     ));
     let obtained = block_on(rig.source.obtain(scopes())).unwrap().unwrap();
-    assert!(obtained.keep_first.is_none());
-    assert_eq!(obtained.renewed.token.expose(), b"tok-1");
+    let Obtained::Token(obtained) = obtained else {
+        panic!("a key's token waits for nothing");
+    };
+    assert_eq!(obtained.token.expose(), b"tok-1");
     assert_eq!(
-        obtained.renewed.deadline,
+        obtained.deadline,
         rig.clock
             .monotonic()
             .saturating_add(Duration::from_secs(3599))
@@ -404,10 +406,13 @@ fn a_gcloud_token_is_printed_then_its_expiry_and_account_are_asked_once() {
         r#"{"expires_in":1800,"email":"someone@example.com"}"#,
         None,
     ));
-    let obtained = block_on(source.obtain(ScopeSet::NONE)).unwrap().unwrap();
-    assert_eq!(obtained.renewed.token.expose(), b"tok-printed");
+    let Obtained::Token(obtained) = block_on(source.obtain(ScopeSet::NONE)).unwrap().unwrap()
+    else {
+        panic!("a printed token waits for nothing");
+    };
+    assert_eq!(obtained.token.expose(), b"tok-printed");
     assert_eq!(
-        obtained.renewed.deadline,
+        obtained.deadline,
         clock.monotonic().saturating_add(Duration::from_secs(1800))
     );
     assert_eq!(source.renewal(), Renewal::Gcloud);
@@ -427,9 +432,12 @@ fn a_gcloud_token_is_printed_then_its_expiry_and_account_are_asked_once() {
 
     // Without an answer the token lives 45 minutes from when it was printed.
     process.script(PRINT_TOKEN_ARGS, Some(0), b"tok-again\n", b"");
-    let obtained = block_on(source.obtain(ScopeSet::NONE)).unwrap().unwrap();
+    let Obtained::Token(obtained) = block_on(source.obtain(ScopeSet::NONE)).unwrap().unwrap()
+    else {
+        panic!("a printed token waits for nothing");
+    };
     assert_eq!(
-        obtained.renewed.deadline,
+        obtained.deadline,
         clock.monotonic().saturating_add(UNLEARNED_LIFETIME)
     );
 }

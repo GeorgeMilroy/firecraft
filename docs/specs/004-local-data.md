@@ -172,7 +172,7 @@ M0 left nothing stored (settings lasted for the session only), so M1 has no migr
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | LOC-040 | The user MUST be able to export settings, connections (without credentials) and saved queries to one JSON file, and import such a file on another device or platform, choosing what to bring in. | M1 | E, UI |
-| LOC-041 | After importing connections, each one MUST be shown as needing its credential, with the action to add it. For a connection that used Google sign-in, that means an OAuth client (CON-129) and signing in. | M1 | UI |
+| LOC-041 | After importing connections, each one MUST be shown as needing its credential, with the action to add it. For a connection that used Google sign-in, that means an OAuth client (CON-129) and signing in. | M1 | UI, U |
 | LOC-042 | The user MUST be able to clear each record family separately and to **erase all data** ([SEC-092](003-security-privacy.md)). | M1 | E |
 | LOC-043 | Uninstalling on desktop SHOULD offer to remove the store and the keychain item. The user guide MUST say where both are, for manual removal. | M13 | M |
 | LOC-044 | Every default in this document (retention periods, sizes, whether undo snapshots are kept) MUST be changeable in Settings. | M2 | UI |

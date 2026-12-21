@@ -184,6 +184,7 @@ impl Family for AnyCredential {
 /// with made-up values.
 fn other_credential() -> Value {
     serde_json::to_value(CredentialRecord::OAuthClient(OAuthClientRecord {
+        id: RecordId::parse("22222222-0000-4000-8000-000000000002").unwrap(),
         name: String::from("demo"),
         client_id: String::from("demo-client"),
         client_secret: Secret::new(SecretBytes::new(b"synthetic".to_vec())),
@@ -194,6 +195,7 @@ fn other_credential() -> Value {
 /// A Google sign-in as the store writes it, with made-up values.
 fn google_sign_in() -> Value {
     serde_json::to_value(CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+        id: RecordId::parse("22222222-0000-4000-8000-000000000003").unwrap(),
         client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
         sub: String::from("1"),
         email: String::from("someone@example.com"),

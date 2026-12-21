@@ -1,5 +1,5 @@
-//! `projects.list` (CON-024, CON-110, SEC-128): the Firebase projects a connection's credential
-//! can reach, also the refresh of CON-110.
+//! `projects.list` (CON-024, CON-110, UX-363, SEC-128): the Firebase projects a connection's
+//! credential, or a signed-in Google account, can reach; also the refresh of CON-110.
 //!
 //! The listing is sent through the connection's source in the driver, with no quota project
 //! (CON-024), so it works for any credential a later package gives a source: a `gcloud` sign-in
@@ -20,9 +20,11 @@ use std::sync::Arc;
 
 use crate::command::{Command, Context};
 use crate::commands::connections::{network, open, saved, usable};
+use crate::connections::google::{NO_SUCH_ACCOUNT, granted_of, sign_in_of};
 use crate::connections::join::{Joined, Quota};
 use crate::connections::view::{
-    NOT_READY, RemedyReport, ReportFor, Shown, parse_id, record_access, remedy_report,
+    NOT_READY, RemedyReport, ReportFor, SETTING_INVALID, Shown, parse_id, record_access,
+    remedy_report,
 };
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -79,12 +81,18 @@ pub async fn list_with(
     }
 }
 
-/// `projects.list`: `{"connection": "<ID>"}`, a connection whose credential lists.
+/// `projects.list`: `{"connection": "<ID>"}`, a connection whose credential lists, or
+/// `{"account": "<ID>"}`, a signed-in Google account (UX-363); exactly one.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ListParams {
     /// The connection.
-    pub connection: String,
+    #[serde(default)]
+    pub connection: Option<String>,
+    /// The signed-in Google account, by its credential's ID: its projects are listed before any
+    /// of them is a connection (CON-024, UX-363).
+    #[serde(default)]
+    pub account: Option<String>,
 }
 
 /// A project's state (KC-391).
@@ -146,6 +154,23 @@ pub struct ListOutput {
     pub refused: Option<ListingRefused>,
     /// The connections of this credential whose project is no longer listed (CON-110).
     pub gone: Vec<String>,
+    /// The account was not granted `firebase.readonly`: nothing was sent, and the projects are
+    /// listed once the user grants it (`connections.grant_scopes` with `projects`, CON-105).
+    pub scope_not_granted: bool,
+}
+
+/// What a listing is sent for.
+struct Target {
+    /// The entry of the driver it is sent through: the connection, or the account.
+    entry: RecordId,
+    /// The access of its tokens.
+    access: Access,
+    /// The credential whose connections the listing marks (CON-110).
+    credential: Option<RecordId>,
+    /// What a refusal is reported against.
+    project: String,
+    principal: Option<String>,
+    google_sign_in: bool,
 }
 
 /// `projects.list` (CON-024, CON-110).
@@ -179,7 +204,7 @@ impl Command for List {
     };
 
     fn connection(params: &ListParams) -> Option<&str> {
-        Some(&params.connection)
+        params.connection.as_deref()
     }
 
     fn run<'a>(
@@ -188,33 +213,83 @@ impl Command for List {
         context: Context,
     ) -> BoxFuture<'a, Result<ListOutput, Error>> {
         Box::pin(async move {
-            let id = parse_id(&params.connection)?;
             let net = context.local().net();
             let ports = network(net)?;
-            let held = {
-                let mut slot = open(&context).await?;
-                saved(&mut slot, &id)?
+            let target = match (&params.connection, &params.account) {
+                (Some(connection), None) => {
+                    let id = parse_id(connection)?;
+                    let held = {
+                        let mut slot = open(&context).await?;
+                        saved(&mut slot, &id)?
+                    };
+                    if !usable(held.holding) {
+                        return Err(Error::new(Category::InvalidInput, NOT_READY));
+                    }
+                    Target {
+                        entry: id,
+                        access: record_access(&held.record),
+                        credential: held.record.credential.clone(),
+                        project: held.record.project_id.clone(),
+                        principal: held.record.principal.clone(),
+                        google_sign_in: held.record.method == Method::GoogleSignIn,
+                    }
+                }
+                (None, Some(account)) => {
+                    let id = parse_id(account)?;
+                    let sign_in = {
+                        let mut slot = open(&context).await?;
+                        let (store, keeper, _) = slot.connections()?;
+                        let credentials = keeper.credentials(store).await?;
+                        let Some(sign_in) = sign_in_of(&credentials, &id) else {
+                            return Err(Error::new(Category::NotFound, NO_SUCH_ACCOUNT));
+                        };
+                        (granted_of(sign_in).lists_projects(), sign_in.email.clone())
+                    };
+                    let (lists, email) = sign_in;
+                    // Scopes are read, never assumed (CON-105): without `firebase.readonly`
+                    // nothing is sent.
+                    if !lists {
+                        return Ok(ListOutput {
+                            projects: Vec::new(),
+                            complete: false,
+                            pages: 0,
+                            refused: None,
+                            gone: Vec::new(),
+                            scope_not_granted: true,
+                        });
+                    }
+                    if !net.attach_account(&id) {
+                        return Err(Error::new(Category::InvalidInput, NOT_READY));
+                    }
+                    Target {
+                        entry: id.clone(),
+                        access: Access::ReadOnly,
+                        credential: Some(id),
+                        project: String::new(),
+                        principal: (!email.is_empty()).then_some(email),
+                        google_sign_in: true,
+                    }
+                }
+                _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
             };
-            if !usable(held.holding) {
-                return Err(Error::new(Category::InvalidInput, NOT_READY));
-            }
+            let id = target.entry.clone();
             let watched = context.clone();
             let listed = list_with(
                 net.driver.clone(),
                 ports.http,
                 id.clone(),
-                record_access(&held.record),
+                target.access,
                 move || watched.is_cancelled(),
             )
             .await;
             let listing = match listed {
                 Ok(listing) => listing,
                 Err(ClientError::Refused(refusal)) => {
-                    let target = ReportFor {
-                        project: &held.record.project_id,
-                        quota_project: &held.record.project_id,
-                        principal: held.record.principal.as_deref(),
-                        google_sign_in: held.record.method == Method::GoogleSignIn,
+                    let report = ReportFor {
+                        project: &target.project,
+                        quota_project: &target.project,
+                        principal: target.principal.as_deref(),
+                        google_sign_in: target.google_sign_in,
                     };
                     let error = refusal.error();
                     return Ok(ListOutput {
@@ -228,9 +303,10 @@ impl Command for List {
                             permission: refusal.permission().map(|text| text.cleaned().into()),
                             api: refusal.service().map(|text| text.cleaned().into()),
                             project: refusal.project().map(|text| text.cleaned().into()),
-                            remedy: remedy_report(&refusal, &target),
+                            remedy: remedy_report(&refusal, &report),
                         }),
                         gone: Vec::new(),
+                        scope_not_granted: false,
                     });
                 }
                 Err(ClientError::Failed(error)) => return Err(error),
@@ -245,7 +321,7 @@ impl Command for List {
                         && listed.state != ProjectState::Deleted
                 })
             };
-            let same_credential = |other: &crate::connections::Held| match &held.record.credential {
+            let same_credential = |other: &crate::connections::Held| match &target.credential {
                 Some(credential) => other.record.credential.as_ref() == Some(credential),
                 None => other.record.id == id,
             };
@@ -297,6 +373,7 @@ impl Command for List {
                 pages: listing.pages,
                 refused: None,
                 gone,
+                scope_not_granted: false,
             })
         })
     }

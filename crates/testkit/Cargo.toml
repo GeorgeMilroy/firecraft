@@ -222,3 +222,10 @@ required-features = ["standins"]
 [[test]]
 name = "connections"
 required-features = ["standins"]
+
+# The engine's Google sign-in commands as the desktop app runs them: the real loopback listener,
+# the stand-in browser as the opener, and the routed HTTP adapter against the stand-ins of the
+# token and revocation endpoints and the APIs.
+[[test]]
+name = "google_engine"
+required-features = ["standins"]

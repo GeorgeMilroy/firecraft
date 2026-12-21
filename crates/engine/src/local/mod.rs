@@ -231,6 +231,15 @@ impl Slot {
         self.keys.clone().ok_or_else(|| self.state.unavailable())
     }
 
+    /// The opened store and its keeper, whether or not the connections were read.
+    pub(crate) fn keeper(&mut self) -> Result<(&mut Store, &Keeper), Error> {
+        let unavailable = self.state.unavailable();
+        match (&mut self.store, &self.keeper) {
+            (Some(store), Some(keeper)) => Ok((store, keeper)),
+            _ => Err(unavailable),
+        }
+    }
+
     /// The opened store, its keeper and the saved connections, once read
     /// ([`Local::read_connections`]).
     pub(crate) fn connections(&mut self) -> Result<(&mut Store, &Keeper, &mut Book), Error> {
@@ -256,7 +265,7 @@ pub(crate) struct Local {
 impl Local {
     pub(crate) fn new(
         ports: Option<StorePorts>,
-        net: Net,
+        mut net: Net,
         notify: Option<Arc<dyn Notify>>,
     ) -> Self {
         let initial = if ports.is_some() {
@@ -268,10 +277,13 @@ impl Local {
             state: initial.clone(),
             ..Slot::default()
         };
+        let slot = shared(AsyncLock::new(slot));
+        // A Google sign-in's renewal reads and writes its credential in the slot (CON-135).
+        net.slot = Some(Arc::clone(&slot));
         Self {
             ports,
             net,
-            slot: shared(AsyncLock::new(slot)),
+            slot,
             shown: Mutex::new(initial),
             changes: Mutex::new(Changes::default()),
             notify,
@@ -326,6 +338,8 @@ impl Local {
     /// Forgets the saved connections: their tokens are discarded, and the safety policy no
     /// longer knows them, until they are read again from the store.
     pub(crate) fn forget_connections(&self, slot: &mut Slot) {
+        // The accounts' own entries and a decision that waits go with the store (CON-132).
+        self.net.forget_google();
         if let Some(book) = slot.book.take() {
             for id in book.entries.keys() {
                 self.net.detach(id);

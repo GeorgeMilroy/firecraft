@@ -200,6 +200,9 @@ pub enum ConnectionState {
         category: &'static str,
         /// The code of the error, such as `auth.token.invalid_grant`.
         code: &'static str,
+        /// For a Google sign-in, the action to offer: `sign_in_again` or `supply_client`
+        /// (CON-130, CON-133).
+        next: Option<&'static str>,
     },
     /// Its credential must be supplied (`connections.set_credential`).
     CredentialNeeded {
@@ -316,6 +319,7 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
                 Some(error) => ConnectionState::NeedsAttention {
                     category: error.category().as_str(),
                     code: error.code().as_str(),
+                    next: super::google::next_of(&error),
                 },
                 None => ConnectionState::Ready,
             }
@@ -398,6 +402,9 @@ pub enum Outcome {
     ListingWorksDataUnknown,
     /// Google refused the probe.
     Refused,
+    /// The Google sign-in was not granted the scope the probe needs (CON-105): nothing was
+    /// sent; the remedy is `grant_scope`.
+    NotGranted,
     /// No usable answer.
     Failed,
 }
@@ -532,6 +539,20 @@ pub(crate) fn report(test: &ConnectionTest, target: &ReportFor<'_>) -> TestRepor
                 ServiceResult::Reachable => {}
                 ServiceResult::ListingWorksDataUnknown => {
                     report.outcome = Outcome::ListingWorksDataUnknown;
+                }
+                ServiceResult::Failed(error)
+                    if error.code() == super::google::SCOPE_NOT_GRANTED =>
+                {
+                    report.outcome = Outcome::NotGranted;
+                    report.category = Some(error.category().as_str());
+                    report.code = Some(error.code().as_str());
+                    report.remedy = Some(RemedyReport {
+                        kind: remedy_name(&Remedy::GrantScope),
+                        role: None,
+                        enable_link: None,
+                        command: None,
+                        offer_no_header_first: false,
+                    });
                 }
                 ServiceResult::Failed(error) => {
                     report.outcome = Outcome::Failed;

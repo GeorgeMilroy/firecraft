@@ -532,7 +532,7 @@ fn a_credential_still_as_read_is_replaced_in_one_batch() {
         .unwrap()
         .unwrap();
     let before = rig.kv.committed();
-    run(keeper.replace_credential(&mut store, &sign_in, &read, renewed())).unwrap();
+    let _written = run(keeper.replace_credential(&mut store, &sign_in, &read, renewed())).unwrap();
     assert_eq!(rig.kv.committed(), before + 1, "one batch");
     assert_eq!(
         scopes_of(&keeper, &store, &sign_in),

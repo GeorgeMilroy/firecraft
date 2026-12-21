@@ -20,6 +20,7 @@
 //! that attaches no source, with its own requests made through its own adapter rather than
 //! [`join::Joined`].
 
+pub mod google;
 pub(crate) mod join;
 pub mod view;
 
@@ -35,6 +36,7 @@ use firecraft_store::Store;
 use firecraft_store::keeping::Keeper;
 use firecraft_store::records::{ConnectionRecord, Connections, CredentialRecord, Method, RecordId};
 
+use crate::local::{AsyncLock, Slot};
 use crate::safety::{ConnectionMarks, Marks};
 
 /// The ports a connection's requests need, as the composition root gives them to the engine. A
@@ -50,6 +52,8 @@ pub struct NetworkPorts {
     /// The policy the HTTP adapter enforces, which judges the redirects the driver follows
     /// (SEC-023).
     pub policy: EgressPolicy,
+    /// What a Google sign-in needs besides the network; `None` where it arrives later (the web).
+    pub google: Option<google::GooglePorts>,
 }
 
 impl std::fmt::Debug for NetworkPorts {
@@ -150,6 +154,10 @@ pub(crate) struct Net {
     pub(crate) marks: Arc<Marks>,
     pub(crate) network: Option<NetworkPorts>,
     pub(crate) clock: Arc<dyn Clock>,
+    /// The store's slot, which a Google sign-in's renewal reads and writes its credential in.
+    pub(crate) slot: Option<Arc<AsyncLock<Slot>>>,
+    /// Google sign-in's state outside the store.
+    pub(crate) google: google::Google,
 }
 
 /// Why a connection cannot be used by this build.
@@ -174,6 +182,8 @@ impl Net {
             marks: Arc::new(Marks::default()),
             network,
             clock,
+            slot: None,
+            google: google::Google::default(),
         }
     }
 
@@ -205,9 +215,15 @@ impl Net {
                 }
             }
             Method::PastedToken => Ok(Arc::new(PastedSource)),
-            Method::Gcloud | Method::GoogleSignIn | Method::Emulator => {
-                Err(Holding::Unavailable(METHOD_NOT_AVAILABLE))
-            }
+            Method::GoogleSignIn => match (credential, &record.credential) {
+                (Some(CredentialRecord::GoogleSignIn(_)), Some(id)) => self
+                    .google_source(id)
+                    .map(|source| shared(source) as Arc<dyn TokenSource>)
+                    .ok_or(Holding::Unavailable(NO_NETWORK)),
+                (Some(_), _) => Err(Holding::Unavailable(CREDENTIAL_OF_ANOTHER_KIND)),
+                (None, _) => Err(Holding::Missing),
+            },
+            Method::Gcloud | Method::Emulator => Err(Holding::Unavailable(METHOD_NOT_AVAILABLE)),
         }
     }
 

@@ -169,7 +169,11 @@ impl TokenSource for TestSource {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .push("obtained");
-                    let step: BoxFuture<'static, Result<(), Error>> = Box::pin(async move {
+                    let renewed = Renewed {
+                        token: token(n),
+                        deadline: now.saturating_add(lifetime),
+                    };
+                    let step: BoxFuture<'static, Result<Renewed, Error>> = Box::pin(async move {
                         store.pass().await;
                         events
                             .lock()
@@ -181,16 +185,10 @@ impl TokenSource for TestSource {
                                 error_code!("test.store_failed"),
                             ))
                         } else {
-                            Ok(())
+                            Ok(renewed)
                         }
                     });
-                    Ok(Obtained {
-                        renewed: Renewed {
-                            token: token(n),
-                            deadline: now.saturating_add(lifetime),
-                        },
-                        keep_first: Some(KeepFirst::new(step)),
-                    })
+                    Ok(Obtained::KeepFirst(KeepFirst::new(step)))
                 }
                 Script::Fail(failure) => Err(failure),
             }

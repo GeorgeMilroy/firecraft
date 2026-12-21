@@ -240,27 +240,21 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> Inner<C> {
         done: Arc<Done>,
     ) {
         let result = match source.obtain(scopes).await {
-            Ok(Obtained {
-                renewed,
-                keep_first,
-            }) => match keep_first {
-                // A connection removed or given another source while this renewal ran must not
-                // have its credential written back (CON-054, SEC-007): the step is not run, and
-                // the token is dropped, which erases it. This narrows the window without closing
-                // it, since the lock is not held while the step awaits the store; the step's own
-                // condition closes it (`KeepFirst`).
-                Some(_) if !self.still_current(&connection, scopes, ticket, &source) => {
-                    drop(renewed);
-                    Err(RenewalFailure::Other(discarded()))
-                }
-                // CON-135: the token is handed out only once what came with it is stored. If the
-                // store fails, the token is dropped (and erased) unused.
-                Some(step) => match step.run().await {
-                    Ok(()) => Ok(renewed),
-                    Err(error) => Err(RenewalFailure::Other(error)),
-                },
-                None => Ok(renewed),
-            },
+            Ok(Obtained::Token(renewed)) => Ok(renewed),
+            // A connection removed or given another source while this renewal ran must not have
+            // its credential written back (CON-054, SEC-007): the step is not run, and its token
+            // is dropped with it, which erases it. This narrows the window without closing it,
+            // since the lock is not held while the step awaits the store; the step's own
+            // condition closes it (`KeepFirst`).
+            Ok(Obtained::KeepFirst(step))
+                if !self.still_current(&connection, scopes, ticket, &source) =>
+            {
+                drop(step);
+                Err(RenewalFailure::Other(discarded()))
+            }
+            // CON-135: the token comes out of the step only once what came with it is stored.
+            // If the store fails, the token is dropped (and erased) unused.
+            Ok(Obtained::KeepFirst(step)) => step.run().await.map_err(RenewalFailure::Other),
             Err(failure) => Err(failure),
         };
         let now = self.clock.monotonic();

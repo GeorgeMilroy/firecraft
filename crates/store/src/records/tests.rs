@@ -55,6 +55,7 @@ pub fn service_account_key() -> CredentialRecord {
 
 pub fn google_sign_in(client: RecordId) -> CredentialRecord {
     CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+        id: RecordId::parse("33333333-0000-4000-8000-000000000011").unwrap(),
         client,
         sub: String::from("1234567890"),
         email: String::from("someone@example.com"),
@@ -67,6 +68,7 @@ pub fn google_sign_in(client: RecordId) -> CredentialRecord {
 
 pub fn oauth_client() -> CredentialRecord {
     CredentialRecord::OAuthClient(OAuthClientRecord {
+        id: RecordId::parse("33333333-0000-4000-8000-000000000012").unwrap(),
         name: String::from("My client"),
         client_id: String::from("123-abc.apps.googleusercontent.com"),
         client_secret: Secret::new(SecretBytes::new(CLIENT_SECRET.to_vec())),

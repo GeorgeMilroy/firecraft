@@ -31,3 +31,10 @@ connections.remove
 connections.remove_credential
 connections.test
 projects.list
+connections.google_client.set
+connections.google_client.remove
+connections.google_client.list
+connections.google_account.list
+connections.add_google
+connections.grant_scopes
+connections.answer_sign_in

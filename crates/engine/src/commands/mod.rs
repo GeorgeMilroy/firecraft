@@ -7,6 +7,7 @@
 mod app_info;
 pub mod connections;
 pub mod data;
+pub mod google;
 #[cfg(any(test, feature = "testkit"))]
 pub mod probe;
 pub mod projects;
@@ -65,6 +66,13 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(connections::RemoveCredential)?;
     registry.register(connections::Test)?;
     registry.register(projects::List)?;
+    registry.register(google::SetClient)?;
+    registry.register(google::RemoveClient)?;
+    registry.register(google::ListClients)?;
+    registry.register(google::ListAccounts)?;
+    registry.register(google::AddGoogle)?;
+    registry.register(google::GrantScopes)?;
+    registry.register(google::AnswerSignIn)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

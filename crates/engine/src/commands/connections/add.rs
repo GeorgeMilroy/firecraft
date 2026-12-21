@@ -420,8 +420,13 @@ impl Command for AddAccessToken {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddProjectParams {
-    /// A saved connection whose credential reaches the project (CON-014).
-    pub from: String,
+    /// A saved connection whose credential reaches the project (CON-014); or `account`.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// A signed-in Google account, by its credential's ID, whose projects were listed
+    /// (CON-024, UX-363); or `from`.
+    #[serde(default)]
+    pub account: Option<String>,
     /// The project, listed (CON-024) or typed (CON-102).
     pub project_id: String,
     /// The connection's name; the project ID when not given.
@@ -494,6 +499,51 @@ pub(crate) async fn attach_shared(
     }
 }
 
+/// Adds `params.project_id` as a connection of the signed-in account `account` (CON-014,
+/// CON-024): the connection names the account's credential, which stays one record.
+async fn add_from_account(
+    context: &Context,
+    account: &RecordId,
+    name: String,
+    params: &AddProjectParams,
+) -> Result<AddOutput, Error> {
+    let credential = {
+        let mut slot = open(context).await?;
+        let (store, keeper, _) = slot.connections()?;
+        keeper.credential(store, account).await?
+    };
+    let Some(CredentialRecord::GoogleSignIn(sign_in)) = &credential else {
+        return Err(Error::new(
+            Category::NotFound,
+            crate::connections::google::NO_SUCH_ACCOUNT,
+        ));
+    };
+    let principal = (!sign_in.email.is_empty()).then(|| sign_in.email.clone());
+    let record = new_record(
+        context,
+        name,
+        params.project_id.clone(),
+        Method::GoogleSignIn,
+        principal,
+        Some(account.clone()),
+        params.read_only,
+    )?;
+    let net = context.local().net();
+    let holding = net.attach(&record, credential.as_ref());
+    drop(credential);
+    if !usable(holding) {
+        net.detach(&record.id);
+        return Err(Error::new(Category::InvalidInput, NOT_READY));
+    }
+    let mut notices = Vec::new();
+    session_notice(context, &mut notices);
+    let settings = Settings {
+        environment: params.environment,
+        test: params.test,
+    };
+    test_and_save(context, record, None, holding, &settings, notices).await
+}
+
 impl Command for AddProject {
     type Params = AddProjectParams;
     type Output = AddOutput;
@@ -524,7 +574,15 @@ impl Command for AddProject {
                 real_project_tag(tag)?;
             }
             ProjectId::parse(&params.project_id)?;
-            let from_id = crate::connections::view::parse_id(&params.from)?;
+            let from_id = match (params.from.as_deref(), params.account.as_deref()) {
+                (Some(from), None) => crate::connections::view::parse_id(from)?,
+                (None, Some(account)) => {
+                    let account = crate::connections::view::parse_id(account)?;
+                    let name = name_of(params.name.take(), &params.project_id)?;
+                    return add_from_account(&context, &account, name, &params).await;
+                }
+                _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
+            };
             let from = {
                 let mut slot = open(&context).await?;
                 saved(&mut slot, &from_id)?

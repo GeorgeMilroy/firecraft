@@ -215,6 +215,11 @@ All notable changes to FireCraft are recorded here. The format follows
   when Google does not know its project. A pasted token is kept in memory only and asked for
   again after a restart. Removing a connection or a credential runs only when `--confirm` repeats
   the connection's name, and a key goes with the last connection that uses it.
+- Google sign-in in the engine, for the desktop app and the CLI: save OAuth clients from their
+  file or typed, each with a name; sign an account in through the browser, then keep it or
+  decline it; list the signed-in accounts and their projects, which are not stored, and add
+  those projects as connections; sign the same account in again or grant it one more service;
+  and sign it out. The web app says that Google sign-in arrives in a later release.
 
 ### Fixed
 
@@ -314,3 +319,10 @@ All notable changes to FireCraft are recorded here. The format follows
   forgets a removed connection at once, so that a write to it is refused as unknown; a removed
   connection's tokens are discarded with it. A key or token given to a command is erased once
   used and never appears in an error, the log or a command's output.
+- A Google sign-in saves nothing until the user keeps the account, and no request can use its
+  access token before then; declining deletes the refresh token without revoking it and names
+  the Google Account page. A refresh token that Google rotates is stored before the new access
+  token is used, and a request whose scope was not granted is not sent. Only signing out
+  revokes: Google is asked first, with ten seconds to answer, and the account and its
+  connections are deleted whatever the answer. A client used by a signed-in account is not
+  replaced or removed, and a client is never part of a settings export.

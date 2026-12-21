@@ -1,8 +1,12 @@
-//! `connections.remove` and `connections.remove_credential` (CON-054, CON-109, CON-132,
-//! SEC-007, SEC-124). Both require the connection's name as confirmation, and say in their
+//! `connections.remove` and `connections.remove_credential` (CON-054, CON-106, CON-109,
+//! CON-132, SEC-007, SEC-124). Both require the connection's name as confirmation, and say in their
 //! confirmation's facts what is destroyed and what stays. The driver drops the tokens of every
 //! connection removed before the command returns (CON-054).
 
+use firecraft_auth::google::{
+    CredentialDrop, RefreshToken, RevocationDecision, RevocationOutcome, revocation_decision,
+    revoke,
+};
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, FactValue, RunsAs, Scope, StaticText};
 use firecraft_model::{Undo, text};
@@ -14,7 +18,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{open, saved};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
-use crate::connections::view::{SIGN_OUT_UNAVAILABLE, WRONG_KIND, parse_id};
+use crate::commands::google::account_confirmation;
+use crate::connections::google::{
+    MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, attention_of, secret_copy, sign_in_of,
+};
+use crate::connections::view::{SETTING_INVALID, WRONG_KIND, parse_id};
 use crate::local::Slot;
 use crate::spec::{CommandMeta, StoreNeed};
 
@@ -163,13 +171,31 @@ impl Command for Remove {
 
 // ----- connections.remove_credential -----------------------------------------------------------
 
-/// `connections.remove_credential`: a connection that uses the credential; the confirmation is
-/// that connection's name (SEC-124).
+/// `connections.remove_credential`: a connection that uses the credential, or a signed-in Google
+/// account by its credential's ID; exactly one. The confirmation is the connection's name, or for
+/// an account named alone its address (SEC-124).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RemoveCredentialParams {
     /// A connection that uses the credential.
-    pub connection: String,
+    #[serde(default)]
+    pub connection: Option<String>,
+    /// A signed-in Google account: **Sign out** where no connection uses it (CON-106, CON-132).
+    #[serde(default)]
+    pub account: Option<String>,
+}
+
+/// What became of the revocation of a Google sign-in (CON-106).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Revocation {
+    /// Google answered 200.
+    Confirmed,
+    /// Google refused, or did not answer within ten seconds, or could not be reached: the
+    /// access is removed by hand on `manual_page` (KC-387, KC-389).
+    NotConfirmed,
+    /// Google had already ended the grant: nothing was sent (CON-106).
+    AlreadyEndedByGoogle,
 }
 
 /// What `connections.remove_credential` did.
@@ -177,40 +203,193 @@ pub struct RemoveCredentialParams {
 pub struct RemoveCredentialOutput {
     /// Every connection removed with the credential.
     pub removed: Vec<String>,
+    /// For a Google sign-in: what became of its revocation.
+    pub revocation: Option<Revocation>,
+    /// The Google Account page where the user removes the access by hand, when the revocation
+    /// was not confirmed (KC-387).
+    pub manual_page: Option<&'static str>,
 }
 
-/// `connections.remove_credential` (CON-109, SEC-007): a service account key with every
-/// connection that uses it, in one batch, or a pasted token with its connection. A Google
-/// sign-in is refused with [`SIGN_OUT_UNAVAILABLE`] until signing out exists (CON-106).
+/// `connections.remove_credential` (CON-106, CON-109, SEC-007, SEC-124): a service account key
+/// with every connection that uses it, in one batch; a pasted token with its connection; or a
+/// Google sign-in, **Sign out**: its refresh token is revoked first, with ten seconds to answer,
+/// and the credential and its connections are deleted whatever the answer.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RemoveCredential;
 
-/// What the credential of `id` is, and which connections go with it.
+/// What a removal acts on.
+enum Target {
+    /// A service account key, by ID, or a pasted token (`None`), and the connections that go.
+    Kept {
+        name: String,
+        credential: Option<RecordId>,
+        users: Vec<RecordId>,
+    },
+    /// A Google sign-in.
+    SignIn {
+        confirm: ConfirmText,
+        credential: RecordId,
+        users: Vec<RecordId>,
+        other_credentials: u64,
+    },
+}
+
+/// The connection or the account the parameters name.
+fn named(params: &RemoveCredentialParams) -> Result<(Option<RecordId>, Option<RecordId>), Error> {
+    match (&params.connection, &params.account) {
+        (Some(connection), None) => Ok((Some(parse_id(connection)?), None)),
+        (None, Some(account)) => Ok((None, Some(parse_id(account)?))),
+        _ => Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
+    }
+}
+
+/// The Google sign-in `credential`, as a target; `confirm` when a connection named it.
+async fn sign_in_target(
+    slot: &mut Slot,
+    credential: &RecordId,
+    confirm: Option<ConfirmText>,
+) -> Result<Target, Error> {
+    let (store, keeper, book) = slot.connections()?;
+    let credentials = keeper.credentials(store).await?;
+    let sign_in = sign_in_of(&credentials, credential)
+        .ok_or_else(|| Error::new(Category::NotFound, NO_SUCH_ACCOUNT))?;
+    let other_credentials = credentials
+        .iter()
+        .filter(|other| match other {
+            CredentialRecord::GoogleSignIn(other) => {
+                other.id != sign_in.id && other.sub == sign_in.sub
+            }
+            _ => false,
+        })
+        .count();
+    Ok(Target::SignIn {
+        confirm: confirm.unwrap_or_else(|| account_confirmation(sign_in)),
+        credential: credential.clone(),
+        users: book.users_of(credential),
+        other_credentials: u64::try_from(other_credentials).unwrap_or(u64::MAX),
+    })
+}
+
+/// What the credential the parameters name is, and which connections go with it.
 async fn credential_users(
     slot: &mut Slot,
-    id: &RecordId,
-) -> Result<(String, Option<RecordId>, Vec<RecordId>), Error> {
-    let held = saved(slot, id)?;
+    params: &RemoveCredentialParams,
+) -> Result<Target, Error> {
+    let (connection, account) = named(params)?;
+    let Some(id) = connection else {
+        let Some(account) = account else {
+            return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
+        };
+        return sign_in_target(slot, &account, None).await;
+    };
+    let held = saved(slot, &id)?;
     let (store, keeper, book) = slot.connections()?;
     match held.record.method {
-        Method::PastedToken => Ok((held.record.name, None, vec![id.clone()])),
-        Method::ServiceAccountKey => {
+        Method::PastedToken => Ok(Target::Kept {
+            name: held.record.name,
+            credential: None,
+            users: vec![id.clone()],
+        }),
+        Method::ServiceAccountKey | Method::GoogleSignIn => {
             let Some(credential) = held.record.credential.clone() else {
                 return Err(Error::new(Category::InvalidInput, WRONG_KIND));
             };
             match keeper.credential(store, &credential).await? {
                 Some(CredentialRecord::GoogleSignIn(_)) => {
-                    Err(Error::new(Category::Unsupported, SIGN_OUT_UNAVAILABLE))
+                    let confirm = ConfirmText::ConnectionName(held.record.name);
+                    sign_in_target(slot, &credential, Some(confirm)).await
                 }
-                _ => {
+                Some(CredentialRecord::ServiceAccountKey(_))
+                    if held.record.method == Method::ServiceAccountKey =>
+                {
                     let users = book.users_of(&credential);
-                    Ok((held.record.name, Some(credential), users))
+                    Ok(Target::Kept {
+                        name: held.record.name,
+                        credential: Some(credential),
+                        users,
+                    })
                 }
+                _ => Err(Error::new(Category::InvalidInput, WRONG_KIND)),
             }
         }
-        Method::GoogleSignIn => Err(Error::new(Category::Unsupported, SIGN_OUT_UNAVAILABLE)),
         Method::Gcloud | Method::Emulator => Err(Error::new(Category::InvalidInput, WRONG_KIND)),
     }
+}
+
+/// Whether the account's last renewal was answered with the end of its grant (CON-106).
+fn grant_ended(error: Option<&Error>) -> bool {
+    error.is_some_and(|error| {
+        matches!(
+            error.code().as_str(),
+            "auth.google.renewal.grant_ended" | "auth.google.renewal.organization_requires_sign_in"
+        )
+    })
+}
+
+/// Whether signing `credential` out revokes it.
+fn sign_out_decision(
+    context: &Context,
+    credential: &RecordId,
+    users: &[RecordId],
+) -> RevocationDecision {
+    let attention = attention_of(context.local().net(), credential, users);
+    revocation_decision(CredentialDrop::SignOut, grant_ended(attention.as_ref()))
+}
+
+/// **Sign out** (CON-106): revokes the refresh token first, with ten seconds on the clock, then
+/// deletes the credential and its connections whatever Google answered.
+async fn sign_out(
+    context: &Context,
+    credential: &RecordId,
+    users: &[RecordId],
+) -> Result<RemoveCredentialOutput, Error> {
+    let net = context.local().net();
+    let revocation = match sign_out_decision(context, credential, users) {
+        RevocationDecision::AlreadyEndedByGoogle => Revocation::AlreadyEndedByGoogle,
+        RevocationDecision::DeleteWithoutRevoking | RevocationDecision::Revoke => {
+            let refresh = {
+                let mut slot = context.hold(StoreNeed::Open).await?;
+                let (store, keeper) = slot.keeper()?;
+                match keeper.credential(store, credential).await? {
+                    Some(CredentialRecord::GoogleSignIn(sign_in)) => {
+                        RefreshToken::from_secret(secret_copy(sign_in.refresh_token.expose()))
+                    }
+                    _ => return Err(Error::new(Category::NotFound, NO_SUCH_ACCOUNT)),
+                }
+            };
+            match (refresh, &net.network) {
+                (Some(refresh), Some(network)) => {
+                    let outcome = revoke(&*network.http, &*context.ports().clock, &refresh).await;
+                    drop(refresh);
+                    match outcome {
+                        RevocationOutcome::Confirmed => Revocation::Confirmed,
+                        RevocationOutcome::NotConfirmed => Revocation::NotConfirmed,
+                    }
+                }
+                _ => Revocation::NotConfirmed,
+            }
+        }
+    };
+    let mut slot = open(context).await?;
+    let (store, keeper, book) = slot.connections()?;
+    let removed = keeper.sign_out(store, credential).await?;
+    for gone in &removed {
+        net.detach(gone);
+        book.entries.remove(gone);
+    }
+    drop(slot);
+    net.detach_account(credential);
+    let removed: Vec<String> = removed.iter().map(|id| id.as_str().to_owned()).collect();
+    if !removed.is_empty() {
+        context.local().changed(|changes| {
+            changes.connections.went.extend(removed.iter().cloned());
+        });
+    }
+    Ok(RemoveCredentialOutput {
+        removed,
+        revocation: Some(revocation),
+        manual_page: (revocation == Revocation::NotConfirmed).then_some(MANUAL_REVOCATION_PAGE),
+    })
 }
 
 impl Command for RemoveCredential {
@@ -232,7 +411,7 @@ impl Command for RemoveCredential {
     };
 
     fn connection(params: &RemoveCredentialParams) -> Option<&str> {
-        Some(&params.connection)
+        params.connection.as_deref()
     }
 
     fn confirmation<'a>(
@@ -241,18 +420,37 @@ impl Command for RemoveCredential {
         context: &'a Context,
     ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
         Box::pin(async move {
-            let id = parse_id(&params.connection)?;
             let mut slot = open(context).await?;
-            let (name, _, users) = credential_users(&mut slot, &id).await?;
-            Ok(Some(Confirmation {
-                text: ConfirmText::ConnectionName(name),
-                facts: vec![
-                    (text!("credential_destroyed"), true.into()),
-                    (
-                        text!("connections"),
-                        u64::try_from(users.len()).unwrap_or(u64::MAX).into(),
-                    ),
-                ],
+            let target = credential_users(&mut slot, params).await?;
+            drop(slot);
+            let count = |items: &[RecordId]| u64::try_from(items.len()).unwrap_or(u64::MAX);
+            Ok(Some(match target {
+                Target::Kept { name, users, .. } => Confirmation {
+                    text: ConfirmText::ConnectionName(name),
+                    facts: vec![
+                        (text!("credential_destroyed"), true.into()),
+                        (text!("connections"), count(&users).into()),
+                    ],
+                },
+                Target::SignIn {
+                    confirm,
+                    credential,
+                    users,
+                    other_credentials,
+                } => {
+                    let revokes = sign_out_decision(context, &credential, &users)
+                        == RevocationDecision::Revoke;
+                    Confirmation {
+                        text: confirm,
+                        facts: vec![
+                            (text!("credential_kind"), text!("google_sign_in").into()),
+                            (text!("credential_destroyed"), true.into()),
+                            (text!("connections"), count(&users).into()),
+                            (text!("revokes"), revokes.into()),
+                            (text!("other_credentials"), other_credentials.into()),
+                        ],
+                    }
+                }
             }))
         })
     }
@@ -263,14 +461,28 @@ impl Command for RemoveCredential {
         context: Context,
     ) -> BoxFuture<'a, Result<RemoveCredentialOutput, Error>> {
         Box::pin(async move {
-            let id = parse_id(&params.connection)?;
             let mut slot = open(&context).await?;
-            let (_, credential, _) = credential_users(&mut slot, &id).await?;
+            let target = credential_users(&mut slot, &params).await?;
+            let (credential, users) = match target {
+                Target::SignIn {
+                    credential, users, ..
+                } => {
+                    // The store is not held while Google is asked to revoke.
+                    drop(slot);
+                    return sign_out(&context, &credential, &users).await;
+                }
+                Target::Kept {
+                    credential, users, ..
+                } => (credential, users),
+            };
             let (store, keeper, book) = slot.connections()?;
             let removed = match credential {
                 Some(credential) => keeper.remove_credential(store, &credential).await?,
                 None => {
-                    keeper.remove(store, &id).await?;
+                    let Some(id) = users.first() else {
+                        return Err(Error::new(Category::InvalidInput, WRONG_KIND));
+                    };
+                    keeper.remove(store, id).await?;
                     vec![id.clone()]
                 }
             };
@@ -283,7 +495,11 @@ impl Command for RemoveCredential {
             context.local().changed(|changes| {
                 changes.connections.went.extend(removed.iter().cloned());
             });
-            Ok(RemoveCredentialOutput { removed })
+            Ok(RemoveCredentialOutput {
+                removed,
+                revocation: None,
+                manual_page: None,
+            })
         })
     }
 }

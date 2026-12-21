@@ -284,6 +284,13 @@ pub fn exchange_answer(data: &[u8]) -> Outcome {
     }
 }
 
+/// Stands in for the store's proof that a rotated refresh token was written
+/// (`firecraft_store::keeping::Written`): the harness stores nothing and takes the access token
+/// only to check it.
+struct NothingToKeep;
+
+impl firecraft_auth::google::Kept for NothingToKeep {}
+
 /// The token endpoint's answer to a renewal with a refresh token (CON-135, SEC-061). The input
 /// is one byte for the status, and the body.
 ///
@@ -301,7 +308,7 @@ pub fn renewal_answer(data: &[u8]) -> Outcome {
                 RenewalStep::Ready(issued) => issued,
                 RenewalStep::StoreFirst(rotated) => {
                     let (_refresh, pending) = rotated.hand_over();
-                    pending.stored()
+                    pending.stored(NothingToKeep)
                 }
             };
             check_token(&issued.token);

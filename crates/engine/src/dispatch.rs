@@ -93,6 +93,7 @@ async fn confirmed<C: Command>(
         ConfirmText::ConnectionName(_) => {
             refusal.with_fact(text!("confirm_with"), text!("connection_name"))
         }
+        ConfirmText::Typed { kind, .. } => refusal.with_fact(text!("confirm_with"), *kind),
     }
     .with_fact(text!("given"), given.is_some());
     for (name, value) in wanted.facts {

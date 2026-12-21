@@ -3,10 +3,12 @@
 
 use std::sync::Arc;
 
+use firecraft_engine::connections::google::GooglePorts;
 use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
 use firecraft_model::Error;
 use firecraft_platform_native::{
-    DesktopSigner, NativeHttpClient, OsRandom, StoreSetup, SystemClock,
+    DesktopSigner, NativeHttpClient, NativeLocalListener, NativeOpener, OsRandom, StoreSetup,
+    SystemClock,
 };
 use firecraft_ports::{
     BoxFuture, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger,
@@ -50,7 +52,8 @@ pub fn ports(logger: Logger) -> StorePorts {
 }
 
 /// The ports a connection's requests need: the HTTP adapter under the fixed egress policy,
-/// logging each exchange (SEC-042), and the signer of service account keys (CON-012). `None`
+/// logging each exchange (SEC-042), the signer of service account keys (CON-012), and the
+/// listener and browser of a Google sign-in (CON-080). `None`
 /// when the HTTP adapter cannot be set up, which leaves the saved connections listed and every
 /// request refused.
 pub fn network(logger: &Logger) -> Option<NetworkPorts> {
@@ -61,5 +64,10 @@ pub fn network(logger: &Logger) -> Option<NetworkPorts> {
         http: Arc::new(http),
         signer: Arc::new(DesktopSigner::new()),
         policy: EgressPolicy::fixed(),
+        // Google sign-in: the loopback listener and the system browser (SEC-011, SEC-127).
+        google: Some(GooglePorts {
+            listener: Arc::new(NativeLocalListener::new()),
+            opener: Arc::new(NativeOpener::new()),
+        }),
     })
 }

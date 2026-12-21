@@ -15,6 +15,7 @@
 //! - [`redirect`]: what the loopback listener reads and answers.
 //! - [`exchange`]: the exchange of the code, and who signed in.
 //! - [`account`]: a sign-in for an account FireCraft already holds.
+//! - [`kept`]: the proof of a write that an access token waits for.
 //! - [`renewal`]: renewing an access token, and Google's refusals.
 //! - [`revocation`]: signing out, and when revoking is attempted at all.
 //! - [`signin`]: the whole sign-in as one sequence.
@@ -25,6 +26,7 @@ pub mod account;
 pub mod client;
 pub mod exchange;
 mod form;
+pub mod kept;
 pub mod redirect;
 pub mod renewal;
 pub mod request;
@@ -41,9 +43,11 @@ pub use exchange::{
     AccountIdentity, AuthorizationCode, ExchangeFailure, Exchanged, RefreshToken, Subject,
     exchange_request, read_exchange_answer,
 };
+pub use kept::Kept;
 pub use redirect::{MAX_REQUEST_HEAD, Page, RedirectAnswer, RequestVerdict, judge_request};
 pub use renewal::{
-    GrantEndCause, Renewal, RenewalFailure, RenewalStep, read_renewal_answer, refresh_request,
+    ClientRefusal, GrantEndCause, PendingToken, Renewal, RenewalFailure, RenewalStep, Rotated,
+    read_renewal_answer, refresh_request,
 };
 pub use request::{
     AUTHORIZATION_ENDPOINT, AuthorizationAddress, PkceVerifier, RedirectAddress, SignInState,

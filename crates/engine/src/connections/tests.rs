@@ -384,6 +384,7 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
         http: Arc::new(google.clone()),
         signer: Arc::new(FakeSigner::new()),
         policy: EgressPolicy::fixed(),
+        google: None,
     });
     let notified = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&notified);
@@ -1164,10 +1165,10 @@ fn replacing_a_key_confirms_a_new_principal_and_destroys_the_old_key() {
 }
 
 /// Removing a key removes every connection that uses it, in one step, after the name of the one
-/// named is typed; a Google sign-in is refused with its own code; a pasted token is discarded
-/// with its connection (CON-054, CON-106, SEC-124).
+/// named is typed; a pasted token is discarded with its connection; a Google sign-in is signed
+/// out: revoked first, then deleted with its connections (CON-054, CON-106, SEC-124).
 #[test]
-fn removing_a_credential_removes_its_connections_and_refuses_a_google_sign_in() {
+fn removing_a_credential_removes_its_connections_and_signs_a_google_account_out() {
     covers!("CON-054", "CON-106", "SEC-124");
     let rig = rig();
     let id = id_of(&rig.add_key(&json!({ "name": "Main" })));
@@ -1210,26 +1211,35 @@ fn removing_a_credential_removes_its_connections_and_refuses_a_google_sign_in() 
     .unwrap();
     assert!(rig.list().is_empty());
 
-    // A Google sign-in saved by an earlier run: listed as not available, and its credential is
-    // not removed here.
+    // A Google sign-in saved by an earlier run has its source again.
     let signed_in = seed_google_sign_in(&rig.source);
     let rig = rig.restarted(&WITH_VAULT);
     let listed = rig.list();
-    assert_eq!(
-        listed[0]["state"],
-        json!({"state": "unavailable", "reason": "method_not_available"})
-    );
-    let refused = rig.confirmed(
-        "connections.remove_credential",
-        &json!({ "connection": signed_in }),
-        "Signed in",
-    );
-    assert_eq!(code(refused), "connections.sign_out_unavailable");
-    // The connection itself can be removed; the sign-in stays (CON-054).
+    assert_eq!(listed[0]["state"], json!({"state": "ready"}));
+    // Removing the connection alone keeps the sign-in (CON-054, CON-132).
     let refused = rig
         .run("connections.remove", &json!({ "connection": signed_in }))
         .unwrap_err();
     assert_eq!(refused.fact("google_sign_in_stays"), Some(true.into()));
+    // Removing its credential is signing out (CON-106).
+    let refused = rig
+        .run(
+            "connections.remove_credential",
+            &json!({ "connection": signed_in }),
+        )
+        .unwrap_err();
+    assert_eq!(refused.fact("revokes"), Some(true.into()));
+    let signed_out = rig
+        .confirmed(
+            "connections.remove_credential",
+            &json!({ "connection": signed_in }),
+            "Signed in",
+        )
+        .unwrap();
+    assert_eq!(signed_out["revocation"], "confirmed");
+    assert_eq!(signed_out["removed"], json!([signed_in]));
+    assert_eq!(rig.stored("credentials"), 0);
+    assert!(rig.list().is_empty());
 }
 
 /// Writes a Google sign-in connection as an earlier run would have, and returns its ID.
@@ -1257,6 +1267,7 @@ fn seed_google_sign_in(source: &Source) -> String {
             Some(credential.clone()),
         );
         let sign_in = CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+            id: credential.clone(),
             client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
             sub: String::from("1"),
             email: String::from("someone@example.com"),
@@ -1356,6 +1367,11 @@ fn changing_connections_is_interactive_only() {
         "connections.arrange",
         "connections.remove",
         "connections.remove_credential",
+        "connections.google_client.set",
+        "connections.google_client.remove",
+        "connections.add_google",
+        "connections.grant_scopes",
+        "connections.answer_sign_in",
     ];
     for spec in rig.engine.registry().specs() {
         let meta = spec.meta();
@@ -1456,6 +1472,7 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
                 http: Arc::new(google.clone()),
                 signer: Arc::new(signer.clone()),
                 policy: EgressPolicy::fixed(),
+                google: None,
             }),
         );
         let key = drive(

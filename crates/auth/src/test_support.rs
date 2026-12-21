@@ -134,3 +134,9 @@ pub(crate) fn shows_part_of(shown: &str, secret: &str, window: usize) -> bool {
         .windows(window)
         .any(|part| shown.contains(&part.iter().collect::<String>()))
 }
+
+/// A proof of a write, for the tests of this crate alone: the store's own proof is the only one
+/// outside them (see [`crate::google::kept`]).
+pub struct TestKept;
+
+impl crate::google::kept::Kept for TestKept {}

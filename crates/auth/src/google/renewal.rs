@@ -25,6 +25,7 @@ use firecraft_ports::HttpRequest;
 use super::client::OAuthClient;
 use super::exchange::{RefreshMember, RefreshToken, take_refresh_token, token_endpoint_request};
 use super::form;
+use super::kept::Kept;
 use super::scopes::GrantedScopes;
 use crate::json;
 use crate::oauth_answer::{LIMITS, read_error, take_bearer};
@@ -73,7 +74,7 @@ impl Renewal {
             None => RenewalStep::Ready(issued),
             Some(refresh) => RenewalStep::StoreFirst(Rotated {
                 refresh,
-                pending: PendingToken(issued),
+                pending: PendingToken::new(issued),
             }),
         }
     }
@@ -98,21 +99,29 @@ pub struct Rotated {
 
 impl Rotated {
     /// The new refresh token, to store in the vault, and the access token, which
-    /// [`PendingToken::stored`] gives once it is stored.
+    /// [`PendingToken::stored`] gives for the proof of that write.
     #[must_use]
     pub fn hand_over(self) -> (RefreshToken, PendingToken) {
         (self.refresh, self.pending)
     }
 }
 
-/// An access token that may be used once the new refresh token is stored.
+/// An access token that may be used once what came with it is stored: the new refresh token of a
+/// renewal (CON-135), or the credential of a sign-in (CON-132). Only this crate makes one.
 #[derive(Debug)]
 pub struct PendingToken(IssuedToken);
 
 impl PendingToken {
-    /// The access token: call this only after the new refresh token is stored (CON-135).
+    /// Holds `issued` back until it is stored.
+    pub(crate) const fn new(issued: IssuedToken) -> Self {
+        Self(issued)
+    }
+
+    /// The access token, in exchange for the proof that the write it waits for was made
+    /// (CON-135, CON-132): see [`super::kept`].
     #[must_use]
-    pub fn stored(self) -> IssuedToken {
+    pub fn stored<K: Kept>(self, kept: K) -> IssuedToken {
+        drop(kept);
         self.0
     }
 }

@@ -66,7 +66,10 @@ fn a_new_refresh_token_is_handed_over_before_the_access_token_can_be_used() {
     };
     let (refresh, pending) = rotated.hand_over();
     assert_eq!(refresh.expose(), b"1//made-up-new");
-    assert_eq!(pending.stored().token.expose(), b"made-up-access");
+    assert_eq!(
+        pending.stored(crate::test_support::TestKept).token.expose(),
+        b"made-up-access"
+    );
 }
 
 #[test]

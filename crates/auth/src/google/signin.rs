@@ -37,12 +37,12 @@ use super::exchange::{
     read_exchange_answer,
 };
 use super::redirect::{MAX_REQUEST_HEAD, RedirectAnswer, RequestVerdict, head_end, judge_request};
+use super::renewal::PendingToken;
 use super::request::{
     PkceVerifier, RedirectAddress, SignInState, authorization_address, new_sign_in_secrets,
 };
 use super::scopes::{GrantedScopes, RequestedScopes};
 use super::unsettled::refresh_token_rule;
-use crate::token_answer::IssuedToken;
 
 /// How long a sign-in waits for Google's answer (SEC-127): some refusals never come back to the
 /// listener (KC-367).
@@ -242,8 +242,10 @@ pub struct SignedIn {
     /// The refresh token, to keep in the vault with the client, the `sub`, the address and the
     /// scopes (CON-135).
     pub refresh: RefreshOutcome,
-    /// The access token of the exchange, at most twelve hours (CON-050).
-    pub access: IssuedToken,
+    /// The access token of the exchange, at most twelve hours (CON-050). It waits for the
+    /// account to be kept, or its credential replaced, and only the proof of that write gives
+    /// it (CON-132, [`super::kept`]).
+    pub access: PendingToken,
     /// The scopes granted (CON-105).
     pub granted: GrantedScopes,
     /// Whether FireCraft holds this account with this client already.
@@ -574,7 +576,7 @@ pub async fn sign_in(
     Ok(SignedIn {
         account,
         refresh,
-        access,
+        access: PendingToken::new(access),
         granted,
         standing,
         unexpected_requests: unexpected,

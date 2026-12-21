@@ -456,6 +456,9 @@ impl ServiceAccountKeyRecord {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GoogleSignInRecord {
+    /// Its own ID, the record's natural key: a signed-in account is listed whether or not a
+    /// connection names it (CON-132), and a listing gives the ID only from here (LOC-063).
+    pub id: RecordId,
     /// The OAuth client it was issued to, by the ID of its credential record (CON-133).
     pub client: RecordId,
     /// The account's `sub`, which identifies it (KC-375).
@@ -472,6 +475,8 @@ pub struct GoogleSignInRecord {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OAuthClientRecord {
+    /// Its own ID, the record's natural key: clients are listed by themselves (CON-133).
+    pub id: RecordId,
     /// The name the user gave it.
     pub name: String,
     /// The client ID.
@@ -513,6 +518,7 @@ impl CredentialRecord {
                 sealed_key: key.sealed_key.duplicate(),
             }),
             Self::GoogleSignIn(sign_in) => Self::GoogleSignIn(GoogleSignInRecord {
+                id: sign_in.id.clone(),
                 client: sign_in.client.clone(),
                 sub: sign_in.sub.clone(),
                 email: sign_in.email.clone(),
@@ -520,6 +526,7 @@ impl CredentialRecord {
                 refresh_token: sign_in.refresh_token.duplicate(),
             }),
             Self::OAuthClient(client) => Self::OAuthClient(OAuthClientRecord {
+                id: client.id.clone(),
                 name: client.name.clone(),
                 client_id: client.client_id.clone(),
                 client_secret: client.client_secret.duplicate(),

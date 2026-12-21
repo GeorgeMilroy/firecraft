@@ -1,0 +1,78 @@
+//! The shared data views of spec 006, section 8, as components that know no service and send
+//! no request: what they show is handed to them, and what the user asks for comes back as
+//! actions for the caller to carry out.
+//!
+//! - [`value`]: a value on screen, its exact text by type, its type's icon and name, the mark
+//!   **Shown approximately**, absent against null against the empty string, cutting and
+//!   previews, strings always inert (UX-066, UX-102, UX-107, UX-204, FS-023 to FS-026).
+//! - [`settings`]: the display settings, one plain value (UX-212, UX-346).
+//! - [`table`]: the virtualized table with its columns, selection, keyboard, copy, local sort,
+//!   header menus, paste and accessibility, and in the Compact class the card list
+//!   ([`cards`]).
+//! - [`find`]: the one find bar of every view (UX-108).
+//! - [`layout`]: the columns found in the rows and the column layout, a value (UX-101).
+//! - [`order`], [`copy`] and [`paste`]: the pure parts: the order of the local sort (UX-202),
+//!   what a copy writes (UX-105, UX-217), and how a paste is read (UX-206).
+//!
+//! They work on the value model of `firecraft_model::firestore` and `firecraft_model::
+//! typed_json`; Realtime Database and Storage rows, whose values are a subset, will use them
+//! as they are.
+
+pub mod cards;
+pub mod copy;
+pub mod find;
+pub mod glyphs;
+pub mod layout;
+pub mod order;
+pub mod paste;
+pub mod settings;
+pub mod table;
+pub mod value;
+
+use crate::tokens::color::Token;
+use crate::tokens::contrast::{Ink, SURFACES};
+
+pub use find::{FindEvents, FindState, find_bar};
+pub use layout::{ColumnKey, ColumnLayout, LayoutColumn};
+pub use settings::DisplaySettings;
+pub use table::{
+    DataRow, FieldAction, MetaValue, MetadataColumn, More, PastePlan, SortKey, TableAction,
+    TableInput, TableState, table,
+};
+pub use value::{Approximation, ShowContext, Shown, show};
+
+/// The colors the data views draw (UX-064): on the rows' surfaces (plain, hovered, selected)
+/// and on the header's and the cards' raised surface.
+pub const INKS: &[Ink] = &[
+    CELL_TEXT,
+    STAND_IN_TEXT,
+    TYPE_ICON,
+    APPROXIMATE_MARK,
+    HEADER_TEXT,
+    SORT_MARK,
+    MATCH_FRAME,
+    CURRENT_MATCH,
+    SELECTED_EDGE_INK,
+    CARD_LABEL,
+];
+
+/// A value's text.
+const CELL_TEXT: Ink = Ink::text(Token::Text, SURFACES);
+/// A stand-in for a value: the label of the empty string, a container's count, "not known".
+const STAND_IN_TEXT: Ink = Ink::text(Token::TextSecondary, SURFACES);
+/// A value's type icon (FS-023).
+const TYPE_ICON: Ink = Ink::graphic(Token::TextSecondary, SURFACES);
+/// The mark **Shown approximately** (UX-066).
+const APPROXIMATE_MARK: Ink = Ink::graphic(Token::Accent, SURFACES);
+/// A column's name in the header.
+const HEADER_TEXT: Ink = Ink::text(Token::Text, &[Token::Raised]);
+/// A column's sort direction, position and pin.
+const SORT_MARK: Ink = Ink::graphic(Token::Accent, &[Token::Raised]);
+/// The frame of a cell that matches the find bar's text (UX-108).
+const MATCH_FRAME: Ink = Ink::graphic(Token::Accent, SURFACES);
+/// The frame of the current match, drawn wider.
+const CURRENT_MATCH: Ink = Ink::graphic(Token::Accent, SURFACES);
+/// The edge of a selected row and of the cell being edited (UX-080).
+const SELECTED_EDGE_INK: Ink = Ink::graphic(Token::Accent, SURFACES);
+/// A field's name on a card.
+const CARD_LABEL: Ink = Ink::text(Token::TextSecondary, &[Token::Raised, Token::Selected]);

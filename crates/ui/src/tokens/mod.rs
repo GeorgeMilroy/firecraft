@@ -8,6 +8,7 @@
 
 pub mod color;
 pub mod contrast;
+pub mod data;
 
 use core::time::Duration;
 

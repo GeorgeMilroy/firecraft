@@ -47,6 +47,8 @@
 pub mod app;
 pub mod appearance;
 pub mod components;
+#[path = "data/mod.rs"]
+pub mod data_views;
 pub mod dates;
 pub mod focus;
 pub mod fonts;

@@ -4,6 +4,11 @@
 //!
 //! These are table-driven unit tests rather than property tests: the workspace has no property
 //! testing library, and the table holds the values that break floating-point code.
+//!
+//! The data views are given hostile data as well: text that holds control and format
+//! characters, overrides of its direction, script and file addresses, and very long values and
+//! names, all of which must be drawn inert (FS-026); and the numbers of values and display
+//! settings that break formatting code.
 
 #![allow(
     clippy::unwrap_used,
@@ -14,11 +19,15 @@
 
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use firecraft_model::firestore::{DatabaseName, GeoPoint, Timestamp, Value};
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::{Mount, used_rect};
 use firecraft_ui::appearance::Appearance;
 use firecraft_ui::components::layout::{self, Split, safe_limits};
 use firecraft_ui::components::{TextArea, TextField, feedback};
+use firecraft_ui::data_views::settings::{FractionDigits, GeopointFormat, TimestampFormat};
+use firecraft_ui::data_views::value::{self, ShowContext, show};
+use firecraft_ui::data_views::{DataRow, DisplaySettings, More, TableInput, TableState, table};
 use firecraft_ui::tokens::scale;
 
 /// Values that break floating-point code.
@@ -181,5 +190,218 @@ fn interface_scales() {
                 ui.label("Scaled");
             });
         assert!(harness.ctx.zoom_factor().is_finite());
+    }
+}
+
+// ----- Hostile data in the data views (FS-026, SEC-030) ---------------------------------------
+
+/// Text that must never be obeyed: control and format characters, overrides of the direction
+/// of text, a terminal's escape, script and file addresses, and very long values and names.
+fn hostile_texts() -> Vec<String> {
+    vec![
+        String::from("nul\u{0}byte"),
+        String::from("bell\u{7}and\u{1b}[31mred"),
+        String::from("over\u{202E}ride\u{202C}"),
+        String::from("isolate\u{2066}d\u{2069}"),
+        String::from("zero\u{200B}width\u{FEFF}"),
+        String::from("line\nbreak\rand\ttab"),
+        String::from("javascript:alert(document.cookie)"),
+        String::from("file:///etc/passwd"),
+        String::from("data:text/html,<script>alert(1)</script>"),
+        String::from("https://example.com/\u{202E}fdp.exe"),
+        "x".repeat(100_000),
+        "\u{0301}".repeat(1_000),
+        "\u{1F600}".repeat(500),
+    ]
+}
+
+fn data_mount(rows: Vec<DataRow>) -> egui_kittest::Harness<'static, (TableState, Vec<DataRow>)> {
+    let settings = DisplaySettings::default();
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    Mount::new(1280.0).height(600.0).still().build(
+        (TableState::new(None), rows),
+        move |ui, (state, rows)| {
+            let input = TableInput {
+                label: "Hostile",
+                rows,
+                more: More::None,
+                count: None,
+                requeryable: true,
+                editable: true,
+                field_actions: true,
+                metadata: &[],
+                card_fields: 4,
+                compact: false,
+                settings: &settings,
+                this: &this,
+                system: None,
+            };
+            let _ = table(ui, "hostile", state, &input);
+        },
+    )
+}
+
+#[test]
+fn hostile_strings_are_drawn_inert_in_cells() {
+    covers!("FS-026");
+    let rows = hostile_texts()
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| DataRow {
+            id: format!("row{index}"),
+            fields: [(String::from("value"), Value::String(text))]
+                .into_iter()
+                .collect(),
+            metadata: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let harness = data_mount(rows);
+    for cell in harness.query_all_by_role(Role::Cell) {
+        let value = cell.accesskit_node().value().unwrap_or_default();
+        assert!(
+            !value.chars().any(firecraft_model::must_escape),
+            "a cell names a control or format character: {value:?}"
+        );
+    }
+    let settings = DisplaySettings::default();
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    let cx = ShowContext {
+        settings: &settings,
+        this: &this,
+        system: None,
+    };
+    for text in hostile_texts() {
+        let shown = show(Some(&Value::String(text.clone())), &cx);
+        assert!(
+            !shown.text.chars().any(firecraft_model::must_escape),
+            "{text:?}"
+        );
+        assert!(shown.text.chars().count() <= 1_001, "{text:?}");
+        // Script and file addresses are never links, nor is an address with an override.
+        assert_eq!(shown.link, None, "{text:?}");
+        assert!(
+            !value::full_text(&Value::String(text), &cx)
+                .chars()
+                .any(|c| c != '\n' && firecraft_model::must_escape(c))
+        );
+    }
+}
+
+#[test]
+fn hostile_field_names_and_identifiers_are_drawn_inert() {
+    covers!("FS-026");
+    let names = [
+        String::from("a\u{202E}b"),
+        String::from("tab\tname"),
+        String::from("javascript:void(0)"),
+        "n".repeat(1_500),
+        String::from(""),
+    ];
+    let fields = names
+        .iter()
+        .map(|name| (name.clone(), Value::Null))
+        .collect();
+    let rows = vec![DataRow {
+        id: String::from("id\u{202E}gnp.exe"),
+        fields,
+        metadata: Vec::new(),
+    }];
+    let harness = data_mount(rows);
+    for node in harness.root().children_recursive() {
+        let node = node.accesskit_node();
+        if matches!(node.role(), Role::Cell | Role::ColumnHeader | Role::Row) {
+            for part in [node.label(), node.value()].into_iter().flatten() {
+                assert!(
+                    !part.chars().any(firecraft_model::must_escape),
+                    "{:?} names a control or format character: {part:?}",
+                    node.role()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn hostile_numbers_in_values_and_display_settings() {
+    covers!("ARC-004");
+    let mut settings = DisplaySettings::default();
+    for width in HOSTILE {
+        settings.column_width = width;
+        let clamped = settings.column_width();
+        assert!((64.0..=480.0).contains(&clamped), "{width} gave {clamped}");
+    }
+    for length in [0, 1, 7, 41, u8::MAX] {
+        settings.id_length = Some(length);
+        let clamped = settings.id_length().unwrap();
+        assert!((8..=40).contains(&clamped), "{length} gave {clamped}");
+    }
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    let doubles = [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        -0.0,
+        f64::MIN_POSITIVE,
+        5e-324,
+        f64::MAX,
+        f64::MIN,
+    ];
+    for digits in [
+        FractionDigits::AsStored,
+        FractionDigits::Fixed(0),
+        FractionDigits::Fixed(u8::MAX),
+    ] {
+        settings.fraction_digits = digits;
+        settings.number_grouping = true;
+        let cx = ShowContext {
+            settings: &settings,
+            this: &this,
+            system: None,
+        };
+        for number in doubles {
+            let shown = show(Some(&Value::Double(number)), &cx);
+            assert!(!shown.text.is_empty(), "{number}");
+            assert!(shown.text.chars().count() <= 1_001, "{number}");
+        }
+        for number in [i64::MIN, i64::MAX, 0] {
+            assert!(!show(Some(&Value::Integer(number)), &cx).text.is_empty());
+        }
+    }
+    settings.geopoint_format = GeopointFormat::DegreesMinutesSeconds;
+    let cx = ShowContext {
+        settings: &settings,
+        this: &this,
+        system: None,
+    };
+    for (latitude, longitude) in [
+        (90.0, 180.0),
+        (-90.0, -180.0),
+        (-0.0, 0.0),
+        (1e-300, -1e-300),
+    ] {
+        let point = Value::GeoPoint(GeoPoint {
+            latitude,
+            longitude,
+        });
+        assert!(!show(Some(&point), &cx).text.is_empty());
+    }
+    let empty = Value::Vector(Vec::new());
+    assert_eq!(show(Some(&empty), &cx).text, "0 dimensions: []");
+    let odd = Value::Vector(vec![f64::NAN, f64::INFINITY, -0.0]);
+    assert!(!show(Some(&odd), &cx).text.is_empty());
+    for time in [Timestamp::MIN, Timestamp::MAX, Timestamp::EPOCH] {
+        for format in [
+            TimestampFormat::Iso8601,
+            TimestampFormat::Locale,
+            TimestampFormat::Custom,
+        ] {
+            settings.timestamp_format = format;
+            let cx = ShowContext {
+                settings: &settings,
+                this: &this,
+                system: None,
+            };
+            assert!(!show(Some(&Value::Timestamp(time)), &cx).text.is_empty());
+        }
     }
 }

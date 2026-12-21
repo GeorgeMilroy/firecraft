@@ -1,0 +1,155 @@
+//! The numbers of the shared data views (spec 006, section 8): the limits their rows set, the
+//! sizes of their columns, and the units a data value is formatted in. They live here because
+//! the source scan of UX-062 allows a literal number nowhere else.
+
+/// The narrowest a column's automatic width or a fixed width may be, in points (UX-201).
+pub const COLUMN_MIN: f32 = 64.0;
+/// The widest a column's automatic width or a fixed width may be, in points (UX-201).
+pub const COLUMN_MAX: f32 = 480.0;
+/// The default of `appearance.column_width`, in points (UX-201).
+pub const COLUMN_DEFAULT: f32 = 160.0;
+/// The width a column is given for the grip that resizes it, in points.
+pub const RESIZE_GRIP: f32 = 6.0;
+
+/// A value longer than this many characters is shown cut, with an ellipsis (UX-107).
+pub const SHOWN_CHARACTERS: usize = 1_000;
+/// A value larger than this many bytes is shown in **Expand value** as the JSON view shows a
+/// large value: with a warning, without coloring (UX-107, UX-111).
+pub const LARGE_VALUE_BYTES: usize = 1_024 * 1_024;
+/// The most field columns a table creates from the loaded rows (FS-022).
+pub const FIELD_COLUMNS: usize = 500;
+/// The most cells one paste may fill (UX-206).
+pub const PASTE_CELLS: usize = 1_000;
+/// How many leading bytes a bytes value shows in hexadecimal (FS-024).
+pub const HEX_PREVIEW_BYTES: usize = 16;
+/// How many leading values a vector shows (FS-025).
+pub const VECTOR_PREVIEW: usize = 8;
+/// The field columns a card of the Compact class shows for Firestore, besides the identifier
+/// (FS-021). A service names its own count; this is Firestore's.
+pub const CARD_FIELDS: usize = 4;
+
+/// The shortest length `appearance.id_length` may shorten an identifier to (UX-212).
+pub const ID_LENGTH_MIN: u8 = 8;
+/// The longest length `appearance.id_length` may shorten an identifier to (UX-212).
+pub const ID_LENGTH_MAX: u8 = 40;
+/// The most fraction digits `appearance.fraction_digits` may fix (UX-212).
+pub const FRACTION_DIGITS_MAX: u8 = 6;
+
+/// Digits in one group when the digits of a data value are grouped (UX-212).
+pub const DIGIT_GROUP: usize = 3;
+/// Nanoseconds in a microsecond, and microseconds in a millisecond.
+pub const NANOS_PER_MICRO: u32 = 1_000;
+pub const MICROS_PER_MILLI: u32 = 1_000;
+/// Milliseconds in a second.
+pub const MILLIS_PER_SECOND: i64 = 1_000;
+/// Seconds in a minute.
+pub const MINUTE_SECONDS: i64 = 60;
+/// Minutes in a degree and seconds in a minute of arc, for degrees, minutes and seconds.
+pub const ARC_MINUTES: f64 = 60.0;
+/// The width of a year, a month and the other fields of a timestamp pattern, in digits.
+pub const YEAR_DIGITS: usize = 4;
+pub const FIELD_DIGITS: usize = 2;
+pub const MILLI_DIGITS: usize = 3;
+pub const MICRO_DIGITS: usize = 6;
+
+/// The deepest JSON a pasted map, array or vector may have: Typed JSON wraps a value of the
+/// deepest nesting Firestore allows in at most one object per level (FS-083).
+pub const PASTE_JSON_DEPTH: usize = firecraft_model::firestore::MAX_NESTING * 2 + 2;
+
+/// The rows a page key moves the focus by when the view has not been drawn yet.
+pub const PAGE_ROWS: usize = 10;
+
+/// The most rows of the first page whose values set the automatic widths of the columns
+/// (UX-201): the largest page FS-009 allows.
+pub const FIRST_PAGE_ROWS: usize = 1_000;
+
+/// The tallest the scrolling area of **Expand value** and of the paste refusal's list grows,
+/// in points.
+pub const POPOVER_HEIGHT: f32 = 320.0;
+
+/// The width of the edge that marks a selected row, besides its color (UX-080).
+pub const SELECTED_EDGE: f32 = 3.0;
+
+/// The letters of the offset in a timestamp pattern, `XXX` (UX-212).
+pub const OFFSET_LETTERS: usize = 3;
+
+/// The code point ranges, inclusive, of the right-to-left scripts: the blocks of Hebrew, Arabic, Syriac, Thaana, NKo,
+/// Samaritan, Mandaic and the other right-to-left scripts, and their presentation forms.
+pub const RIGHT_TO_LEFT: &[(u32, u32)] = &[
+    (0x0590, 0x08FF),
+    (0xFB1D, 0xFDFF),
+    (0xFE70, 0xFEFE),
+    (0x10800, 0x10FFF),
+    (0x1E800, 0x1EFFF),
+];
+
+/// The code point ranges, inclusive, of the combining marks of Script Inherited or Common: the combining
+/// diacritical marks, their extensions and supplement, those for symbols, the half marks and
+/// the variation selectors.
+pub const INHERITED_MARKS: &[(u32, u32)] = &[
+    (0x0300, 0x036F),
+    (0x1AB0, 0x1AFF),
+    (0x1DC0, 0x1DFF),
+    (0x20D0, 0x20FF),
+    (0xFE00, 0xFE0F),
+    (0xFE20, 0xFE2F),
+    (0xE0100, 0xE01EF),
+];
+
+/// The code point ranges, inclusive, of the combining marks of the scripts other than Latin, Greek, Cyrillic,
+/// Common and Inherited: the vowel signs and marks of the Indic, South-East Asian and other
+/// scripts that build syllables from them, and the Hebrew and Arabic points.
+pub const SCRIPT_MARKS: &[(u32, u32)] = &[
+    (0x0591, 0x05C7),
+    (0x0610, 0x061A),
+    (0x064B, 0x065F),
+    (0x0670, 0x0670),
+    (0x06D6, 0x06ED),
+    (0x0900, 0x0903),
+    (0x093A, 0x094F),
+    (0x0951, 0x0957),
+    (0x0962, 0x0963),
+    (0x0981, 0x0983),
+    (0x09BC, 0x09D7),
+    (0x0A01, 0x0A03),
+    (0x0A3C, 0x0A51),
+    (0x0A81, 0x0A83),
+    (0x0ABC, 0x0ACD),
+    (0x0B01, 0x0B03),
+    (0x0B3C, 0x0B57),
+    (0x0B82, 0x0B82),
+    (0x0BBE, 0x0BCD),
+    (0x0C00, 0x0C04),
+    (0x0C3E, 0x0C56),
+    (0x0C81, 0x0C83),
+    (0x0CBC, 0x0CD6),
+    (0x0D00, 0x0D03),
+    (0x0D3B, 0x0D57),
+    (0x0E31, 0x0E31),
+    (0x0E34, 0x0E3A),
+    (0x0E47, 0x0E4E),
+    (0x0EB1, 0x0EB1),
+    (0x0EB4, 0x0EBC),
+    (0x0EC8, 0x0ECE),
+    (0x0F18, 0x0F19),
+    (0x0F71, 0x0F84),
+    (0x102B, 0x103E),
+    (0x17B4, 0x17D3),
+    (0x3099, 0x309A),
+];
+
+/// The code point ranges, inclusive, of Script Latin, Greek, Cyrillic and Common, by block:
+/// a base a mark of Script Inherited may follow without the value being marked (UX-066).
+pub const SIMPLE_SCRIPTS: &[(u32, u32)] = &[
+    (0x0000, 0x02FF),
+    (0x0370, 0x052F),
+    (0x1C80, 0x1C8F),
+    (0x1D00, 0x1DBF),
+    (0x1E00, 0x2BFF),
+    (0x2C60, 0x2C7F),
+    (0x2DE0, 0x2E7F),
+    (0xA640, 0xA69F),
+    (0xA700, 0xA7FF),
+    (0xAB30, 0xAB6F),
+    (0xFF00, 0xFF20),
+];

@@ -94,7 +94,13 @@ pub fn encode(value: &Value, this: &DatabaseName) -> json::Value {
             ]),
         ),
         Value::Array(items) => {
-            json::Value::Array(items.iter().map(|item| encode(item, this)).collect())
+            // Loops rather than an iterator's adapters, here and below: each level of the
+            // recursion then takes one frame of the stack instead of several.
+            let mut array = Vec::with_capacity(items.len());
+            for item in items {
+                array.push(encode(item, this));
+            }
+            json::Value::Array(array)
         }
         Value::Map(map) => encode_fields(map, this),
         Value::Vector(values) => marker(
@@ -107,11 +113,11 @@ pub fn encode(value: &Value, this: &DatabaseName) -> json::Value {
 /// The Typed JSON of a map: an object, wrapped in `$map` when a name begins with `$`.
 #[must_use]
 pub fn encode_fields(map: &Map, this: &DatabaseName) -> json::Value {
-    let object = json::Value::Object(
-        map.iter()
-            .map(|(name, value)| (name.clone(), encode(value, this)))
-            .collect(),
-    );
+    let mut members = Vec::with_capacity(map.len());
+    for (name, value) in map {
+        members.push((name.clone(), encode(value, this)));
+    }
+    let object = json::Value::Object(members);
     if map.names().any(|name| name.starts_with('$')) {
         marker("$map", object)
     } else {

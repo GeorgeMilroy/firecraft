@@ -133,19 +133,33 @@ pub fn parse_timestamp(text: &str) -> Result<Timestamp, TextError> {
 
 /// A reference as its path when it is in `this` database; preceded by its database ID and a
 /// `/` when it is in another database of the same project, as Go to path reads a database
-/// before a path (FS-007); and as its full resource name when it is in another project.
+/// before a path (FS-007); and as its full resource name when it is in another project. The
+/// full name is written for another database of this project as well when the shorter text
+/// would read otherwise: when the database ID is not one KC-522 allows, or when the text would
+/// itself be a full resource name (a database `projects` holding a path through `databases`
+/// and `documents`).
 #[must_use]
 pub fn format_reference(value: &Reference, this: &DatabaseName) -> String {
-    if &value.database == this {
-        value.path.format()
-    } else if value.database.project() == this.project() {
-        format!("{}/{}", value.database.database(), value.path.format())
-    } else {
+    let full = || {
         format!(
             "{}/documents/{}",
             value.database.format(),
             value.path.format()
         )
+    };
+    if &value.database == this {
+        value.path.format()
+    } else if value.database.project() == this.project()
+        && check_database_id(value.database.database()).is_ok()
+    {
+        let short = format!("{}/{}", value.database.database(), value.path.format());
+        if DatabaseName::split_document_name(&short).is_some() {
+            full()
+        } else {
+            short
+        }
+    } else {
+        full()
     }
 }
 
@@ -153,13 +167,16 @@ pub fn format_reference(value: &Reference, this: &DatabaseName) -> String {
 /// document in `this` database; or an odd number, a database ID of this project (KC-522)
 /// followed by a document path. Each segment of the path must pass FS-080's rules (FS-081).
 ///
+/// A text that begins with `projects/` is read as a full name only when it is one: a full name
+/// has an odd number of segments, `databases` third and `documents` fifth. Any other such text
+/// is a path, whose first collection or database is named `projects`.
+///
 /// # Errors
 ///
 /// [`TextError::Malformed`] for any other text.
 pub fn parse_reference(text: &str, this: &DatabaseName) -> Result<Reference, TextError> {
     let malformed = || TextError::Malformed(Kind::Reference);
-    if text.starts_with("projects/") {
-        let (database, path) = DatabaseName::split_document_name(text).ok_or_else(malformed)?;
+    if let Some((database, path)) = DatabaseName::split_document_name(text) {
         let path = DocumentPath::parse(&path.format()).map_err(|_| malformed())?;
         return Ok(Reference { database, path });
     }

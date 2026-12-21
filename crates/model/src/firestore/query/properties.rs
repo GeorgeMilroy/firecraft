@@ -14,7 +14,9 @@ use firecraft_testkit::property::{config, hostile_text};
 
 use super::*;
 use crate::firestore::properties::{double, integer, name, this_database, value};
-use crate::firestore::{Document, DocumentPath, Edition, FieldPath, Kind, Map, Value};
+use crate::firestore::{
+    Document, DocumentPath, Edition, FieldPath, Kind, MAX_FIELD_PATH_BYTES, Map, Value,
+};
 use crate::json::Style;
 
 fn field(text: &str) -> FieldPath {
@@ -40,8 +42,14 @@ fn operand_value() -> impl Strategy<Value = Value> {
     value(2).prop_filter("survives the REST form", rest_safe)
 }
 
+/// A field path a query can hold: within the limit of a path (FS-093), which the reader of the
+/// query JSON enforces.
 fn field_path() -> impl Strategy<Value = FieldPath> {
-    prop::collection::vec(name(), 1..3).prop_map(|segments| FieldPath::new(segments).unwrap())
+    prop::collection::vec(name(), 1..3)
+        .prop_map(|segments| FieldPath::new(segments).unwrap())
+        .prop_filter("a path within its limit", |path| {
+            path.byte_len() <= MAX_FIELD_PATH_BYTES
+        })
 }
 
 fn id() -> impl Strategy<Value = String> {

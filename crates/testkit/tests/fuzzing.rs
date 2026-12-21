@@ -251,6 +251,22 @@ fn made(target: &str) -> Vec<(Vec<u8>, Outcome)> {
             ]
         }
         "google_error_answer" => vec![(framed(&[5], error, MIB + 1), refused)],
+        "typed_json_value" => vec![
+            (padded("{}", 16 * MIB), accepted),
+            (padded("{}", 16 * MIB + 1), refused),
+        ],
+        "typed_json_file" => {
+            let file =
+                r#"{"firecraft":"export","formatVersion":1,"service":"firestore","documents":[]}"#;
+            let mark = b"\xef\xbb\xbf";
+            vec![
+                (padded(file, 16 * MIB), accepted),
+                (padded(file, 16 * MIB + 1), refused),
+                // The byte-order mark counts toward the size.
+                (framed(mark, file, 16 * MIB - 3), accepted),
+                (framed(mark, file, 16 * MIB - 2), refused),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -454,6 +470,30 @@ fn the_google_error_answer_harness_holds_over_its_seeds() {
     holds_over_seeds("google_error_answer", fuzzing::google_error_answer);
 }
 
+#[test]
+fn the_typed_json_value_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("typed_json_value", fuzzing::typed_json_value);
+}
+
+#[test]
+fn the_typed_json_file_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("typed_json_file", fuzzing::typed_json_file);
+}
+
+#[test]
+fn the_firestore_paths_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("firestore_paths", fuzzing::firestore_paths);
+}
+
+#[test]
+fn the_firestore_value_text_harness_holds_over_its_seeds() {
+    covers!(P: "SEC-061", "QA-045");
+    holds_over_seeds("firestore_value_text", fuzzing::firestore_value_text);
+}
+
 proptest! {
     #![proptest_config(config(CASES))]
 
@@ -597,6 +637,32 @@ proptest! {
     ) {
         covers!(P: "SEC-061", "QA-045");
         fuzzing::google_error_answer(&data);
+    }
+
+    #[test]
+    fn the_typed_json_value_harness_holds_for_generated_input(data in input("typed_json_value")) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::typed_json_value(&data);
+    }
+
+    #[test]
+    fn the_typed_json_file_harness_holds_for_generated_input(data in input("typed_json_file")) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::typed_json_file(&data);
+    }
+
+    #[test]
+    fn the_firestore_paths_harness_holds_for_generated_input(data in input("firestore_paths")) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::firestore_paths(&data);
+    }
+
+    #[test]
+    fn the_firestore_value_text_harness_holds_for_generated_input(
+        data in input("firestore_value_text"),
+    ) {
+        covers!(P: "SEC-061", "QA-045");
+        fuzzing::firestore_value_text(&data);
     }
 }
 

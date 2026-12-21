@@ -1,0 +1,4 @@
+{"firecraft":"export","formatVersion":1,"service":"firestore"}
+{"path":"c/d","data":{"a":1}}
+
+{"path":"c/e","createTime":"2026-12-01T09:00:00.000000Z","data":{"$map":{"$k":null}}}

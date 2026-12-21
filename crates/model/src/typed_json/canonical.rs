@@ -97,9 +97,11 @@ fn positive_zero(value: f64) -> f64 {
 }
 
 fn positive_zero_fields(map: &Map) -> Map {
-    map.iter()
-        .map(|(name, value)| (name.clone(), positive_zeros(value)))
-        .collect()
+    let mut fields = Map::new();
+    for (name, value) in map {
+        fields.insert(name.clone(), positive_zeros(value));
+    }
+    fields
 }
 
 /// `value` with every −0.0 in it, in doubles, geopoints and vectors, replaced by +0.0.
@@ -111,7 +113,13 @@ fn positive_zeros(value: &Value) -> Value {
             longitude: positive_zero(point.longitude),
         }),
         Value::Vector(values) => Value::Vector(values.iter().copied().map(positive_zero).collect()),
-        Value::Array(items) => Value::Array(items.iter().map(positive_zeros).collect()),
+        Value::Array(items) => {
+            let mut array = Vec::with_capacity(items.len());
+            for item in items {
+                array.push(positive_zeros(item));
+            }
+            Value::Array(array)
+        }
         Value::Map(map) => Value::Map(positive_zero_fields(map)),
         other => other.clone(),
     }

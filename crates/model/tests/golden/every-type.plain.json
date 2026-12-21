@@ -11,7 +11,7 @@
   "doubleLarge": 1e+21,
   "doubleNaN": "NaN",
   "doubleNegativeInfinity": "-Infinity",
-  "doubleNegativeZero": "-0",
+  "doubleNegativeZero": -0,
   "doubleSmall": 1e-7,
   "doubleWhole": 42,
   "geopoint": {

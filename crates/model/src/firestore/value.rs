@@ -1,4 +1,11 @@
 //! Firestore values (KC-035, KC-035a) and documents.
+//!
+//! A [`Value`] is a tree, and every walk of it recurses: its `Clone`, `PartialEq` and `Drop`,
+//! [`value_size`](super::value_size), and the writers of Typed JSON, plain JSON and the
+//! canonical form. They rely on one bound, [`MAX_VALUE_DEPTH`]: every constructor of a value
+//! from outside input keeps it (the readers of Typed JSON refuse a deeper value, and the
+//! Firestore client is held to it as well), and the editors stay far below it (FS-083 allows
+//! 20 levels).
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -9,6 +16,11 @@ use super::field::is_reserved_name;
 use super::path::{DatabaseName, DocumentPath};
 use super::time::Timestamp;
 use crate::literal::StaticText;
+
+/// The most levels of arrays and maps a [`Value`] built from outside input holds: a scalar or a
+/// vector has none, an array or map of scalars one. The bound every recursive walk of a value
+/// relies on (see the module's documentation); a reader refuses a deeper value.
+pub const MAX_VALUE_DEPTH: usize = 64;
 
 /// Whether two doubles are equal in the sense of JOB-040: the same bits, or both NaN. So every
 /// NaN equals every NaN, −0.0 differs from +0.0, and otherwise doubles compare by value.

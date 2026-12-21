@@ -15,8 +15,13 @@ use super::value::{GeoPoint, Map, Value};
 /// KC-517).
 pub const MAX_NAME_BYTES: usize = 1_500;
 
-/// The longest field path, in bytes of its text as KC-480 writes it.
+/// The longest field path (KC-480), in bytes as [`FieldPath::byte_len`] measures it: the UTF-8
+/// bytes of its names and one byte for each separator, without the backticks and backslashes of
+/// its quoted form, so that every valid field name is a valid path of one segment.
 pub const MAX_FIELD_PATH_BYTES: usize = 1_500;
+
+/// The most violations [`validate_write`] lists; those beyond are counted, not kept (FS-093).
+pub const MAX_VIOLATIONS: usize = 100;
 
 /// The longest document name, 6 KiB, measured on the full resource name until KC-615 is
 /// settled (FS-093).
@@ -261,7 +266,7 @@ pub enum WriteRule {
     ArrayInArray,
     /// A field name breaks KC-482.
     FieldName(FieldNameRule),
-    /// A field path longer than 1,500 bytes (KC-480).
+    /// A field path longer than 1,500 bytes (KC-480), measured as [`FieldPath::byte_len`] says.
     FieldPathTooLong {
         /// Its length, in bytes.
         bytes: usize,
@@ -358,83 +363,148 @@ impl Violation {
     }
 }
 
-struct Walk {
-    edition: Edition,
-    violations: Vec<Violation>,
+/// The violations of one write (FS-093): the first [`MAX_VIOLATIONS`] in the order of the
+/// document's fields, and how many more there are, which are counted and not kept, so that a
+/// document with a violation in every field costs no more than its own size to judge.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Violations {
+    listed: Vec<Violation>,
+    unlisted: usize,
 }
 
-impl Walk {
+impl Violations {
+    /// The violations listed, at most [`MAX_VIOLATIONS`], in the order of the document's fields.
+    #[must_use]
+    pub fn listed(&self) -> &[Violation] {
+        &self.listed
+    }
+
+    /// How many violations there are beyond those listed.
+    #[must_use]
+    pub const fn unlisted(&self) -> usize {
+        self.unlisted
+    }
+
+    /// How many violations there are in all, listed or not.
+    #[must_use]
+    pub const fn total(&self) -> usize {
+        self.listed.len().saturating_add(self.unlisted)
+    }
+
+    /// Whether there is none: the write may be sent.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.listed.is_empty() && self.unlisted == 0
+    }
+
+    /// The violations listed, taken out.
+    #[must_use]
+    pub fn into_listed(self) -> Vec<Violation> {
+        self.listed
+    }
+
+    /// Whether [`MAX_VIOLATIONS`] are listed already: any further one is only counted.
+    const fn is_full(&self) -> bool {
+        self.listed.len() >= MAX_VIOLATIONS
+    }
+
+    fn count_unlisted(&mut self) {
+        self.unlisted = self.unlisted.saturating_add(1);
+    }
+
     fn push(&mut self, place: Place, rule: WriteRule) {
-        self.violations.push(Violation { place, rule });
+        if self.is_full() {
+            self.count_unlisted();
+        } else {
+            self.listed.push(Violation { place, rule });
+        }
+    }
+}
+
+/// The walk of one document's fields. The path of the field being judged is kept as a stack of
+/// borrowed names and its measure; a [`FieldPath`] is built only when a violation is recorded,
+/// and at most [`MAX_VIOLATIONS`] times.
+struct Walk<'a> {
+    edition: Edition,
+    violations: Violations,
+    names: Vec<&'a str>,
+}
+
+impl<'a> Walk<'a> {
+    /// The path of the field being judged.
+    fn here(&self) -> Place {
+        FieldPath::new(self.names.iter().map(|name| (*name).to_owned()).collect())
+            .map_or(Place::Document, Place::Field)
     }
 
-    /// Checks one name of a map, and the path it makes; the path when the name is usable.
-    fn name(&mut self, parent: Option<&FieldPath>, name: &str) -> Option<FieldPath> {
-        let place = || parent.map_or(Place::Document, |path| Place::Field(path.clone()));
-        let path = match parent {
-            Some(parent) => parent.child(name),
-            None => FieldPath::of(name),
-        };
-        let Some(path) = path else {
-            self.push(place(), WriteRule::FieldName(FieldNameRule::Empty));
-            return None;
-        };
-        if let Err(rule) = check_field_name(name) {
-            self.push(Place::Field(path.clone()), WriteRule::FieldName(rule));
+    /// Records a violation at the field being judged.
+    fn push_here(&mut self, rule: WriteRule) {
+        // The place is built only for a violation that is listed.
+        if self.violations.is_full() {
+            self.violations.count_unlisted();
+        } else {
+            let place = self.here();
+            self.violations.push(place, rule);
         }
-        let bytes = path.formatted_len();
-        if bytes > MAX_FIELD_PATH_BYTES {
-            self.push(
-                Place::Field(path.clone()),
-                WriteRule::FieldPathTooLong { bytes },
-            );
-        }
-        Some(path)
     }
 
-    /// Checks the fields of a map at `level` (0 for the document's own fields).
-    fn fields(&mut self, parent: Option<&FieldPath>, map: &Map, level: usize) {
-        // A map with a reserved name is carried unchanged (FS-094): it was read so, and its
-        // names are not the user's to fix. Its values are still checked for size and depth.
-        let carried = level > 0 && map.has_reserved_name();
+    /// Judges the fields of a map at `level` (0 for the document's own fields), whose path
+    /// measures `measure` bytes (0 for the document).
+    fn fields(&mut self, map: &'a Map, level: usize, measure: usize) {
         for (name, value) in map {
-            let path = if carried {
-                parent.and_then(|parent| parent.child(name))
-            } else {
-                self.name(parent, name)
-            };
-            let Some(path) = path else {
+            if name.is_empty() {
+                // An empty name has no field path: the violation is placed at the map.
+                self.push_here(WriteRule::FieldName(FieldNameRule::Empty));
                 continue;
+            }
+            let measure = if self.names.is_empty() {
+                name.len()
+            } else {
+                measure.saturating_add(1).saturating_add(name.len())
             };
-            self.value(&path, value, level, false);
+            self.names.push(name);
+            match check_field_name(name) {
+                // A name too long is named once, by its own rule, and nothing beneath it is
+                // judged: every path below it is too long as well.
+                Err(FieldNameRule::TooLong) => {
+                    self.push_here(WriteRule::FieldName(FieldNameRule::TooLong));
+                }
+                _ if measure > MAX_FIELD_PATH_BYTES => {
+                    self.push_here(WriteRule::FieldPathTooLong { bytes: measure });
+                }
+                checked => {
+                    if let Err(rule) = checked {
+                        self.push_here(WriteRule::FieldName(rule));
+                    }
+                    self.value(value, level, false, measure);
+                }
+            }
+            self.names.pop();
         }
     }
 
-    /// Checks `value` of the field `path`, inside containers up to `level`, directly inside an
-    /// array when `in_array`.
-    fn value(&mut self, path: &FieldPath, value: &Value, level: usize, in_array: bool) {
-        let place = || Place::Field(path.clone());
+    /// Judges `value` of the field being judged, inside containers up to `level`, directly
+    /// inside an array when `in_array`. A value FireCraft does not edit (FS-094) is not judged:
+    /// its bytes count toward the document's size, and nothing else of it.
+    fn value(&mut self, value: &'a Value, level: usize, in_array: bool, measure: usize) {
+        if value.is_read_only() {
+            return;
+        }
         let limit = self.edition.max_value_bytes();
         match value {
             Value::String(text) => {
                 if u64::try_from(text.len()).unwrap_or(u64::MAX) > limit {
-                    self.push(
-                        place(),
-                        WriteRule::OutOfRange(RangeRule::StringSize { limit }),
-                    );
+                    self.push_here(WriteRule::OutOfRange(RangeRule::StringSize { limit }));
                 }
             }
             Value::Bytes(bytes) => {
                 if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
-                    self.push(
-                        place(),
-                        WriteRule::OutOfRange(RangeRule::BytesSize { limit }),
-                    );
+                    self.push_here(WriteRule::OutOfRange(RangeRule::BytesSize { limit }));
                 }
             }
             Value::GeoPoint(point) => {
                 if let Err(rule) = check_geopoint(*point) {
-                    self.push(place(), WriteRule::OutOfRange(rule));
+                    self.push_here(WriteRule::OutOfRange(rule));
                 }
             }
             Value::Reference(reference) => {
@@ -450,38 +520,32 @@ impl Walk {
                                 .map(|rule| (rule, index.saturating_add(1)))
                         });
                 if let Some((rule, segment)) = broken {
-                    self.push(place(), WriteRule::Reference { rule, segment });
+                    self.push_here(WriteRule::Reference { rule, segment });
                 }
             }
             Value::Array(items) => {
                 let level = level.saturating_add(1);
                 if in_array && !self.edition.allows_array_in_array() {
-                    self.push(place(), WriteRule::ArrayInArray);
+                    self.push_here(WriteRule::ArrayInArray);
                 }
                 if level > MAX_NESTING {
-                    self.push(place(), WriteRule::TooDeep { level });
+                    self.push_here(WriteRule::TooDeep { level });
                     return;
                 }
                 for item in items {
-                    self.value(path, item, level, true);
+                    self.value(item, level, true, measure);
                 }
             }
             Value::Map(map) => {
                 let level = level.saturating_add(1);
                 if level > MAX_NESTING {
-                    self.push(place(), WriteRule::TooDeep { level });
+                    self.push_here(WriteRule::TooDeep { level });
                     return;
                 }
-                self.fields(Some(path), map, level);
+                self.fields(map, level, measure);
             }
-            Value::Vector(_) => {
-                // Over REST a vector is a map holding an array (KC-035a): two levels.
-                let level = level.saturating_add(2);
-                if level > MAX_NESTING {
-                    self.push(place(), WriteRule::TooDeep { level });
-                }
-            }
-            Value::Null
+            Value::Vector(_)
+            | Value::Null
             | Value::Boolean(_)
             | Value::Integer(_)
             | Value::Double(_)
@@ -494,26 +558,34 @@ impl Walk {
 /// each ID of its path (KC-517), its resource name in `database` at most 6 KiB and at most 100
 /// nested collections, its size (FS-028) against the edition's document size, each field name
 /// (KC-482) and field path (KC-480), the size of each string and bytes value (KC-518), the
-/// ranges of geopoints and the IDs of references (FS-081), and nesting (FS-083). Every
-/// violation is returned, in the order of the document's fields; none means the write may be
-/// sent.
+/// ranges of geopoints and the IDs of references (FS-081), and nesting (FS-083). The violations
+/// are returned in the order of the document's fields, at most [`MAX_VIOLATIONS`] of them with
+/// the count of the rest; none means the write may be sent.
 ///
-/// The names inside a map that holds a reserved name (FS-094) are not checked: such a map is
-/// carried unchanged as it was read.
+/// A field whose name or path is too long is named once, by the name's rule when the name alone
+/// is too long and by the path's otherwise, and what lies beneath it is not judged until it is
+/// short enough. A value FireCraft does not edit (FS-094), a vector or a map that holds a name
+/// matching `__.*__`, counts toward the document's size and is not otherwise judged: it adds no
+/// level of nesting, and its names, arrays and ranges are not looked at, so that a document the
+/// server holds is never refused for a value the user cannot change.
+///
+/// The time taken is linear in the document's size, and the memory beyond the document is that
+/// of at most [`MAX_VIOLATIONS`] field paths.
 #[must_use]
 pub fn validate_write(
     edition: Edition,
     database: &DatabaseName,
     path: &DocumentPath,
     fields: &Map,
-) -> Vec<Violation> {
+) -> Violations {
     let mut walk = Walk {
         edition,
-        violations: Vec::new(),
+        violations: Violations::default(),
+        names: Vec::new(),
     };
     for (index, segment) in path.segments().iter().enumerate() {
         if let Err(rule) = check_id(segment) {
-            walk.push(
+            walk.violations.push(
                 Place::Document,
                 WriteRule::Path {
                     rule: PathRule::Id(rule),
@@ -523,7 +595,7 @@ pub fn validate_write(
         }
     }
     if let Err(error) = path.to_any().check_limits(database) {
-        walk.push(
+        walk.violations.push(
             Place::Document,
             WriteRule::Path {
                 rule: error.rule,
@@ -534,9 +606,10 @@ pub fn validate_write(
     let size = document_size(path, fields);
     let limit = edition.max_document_bytes();
     if size > limit {
-        walk.push(Place::Document, WriteRule::DocumentTooLarge { size, limit });
+        walk.violations
+            .push(Place::Document, WriteRule::DocumentTooLarge { size, limit });
     }
-    walk.fields(None, fields, 0);
+    walk.fields(fields, 0, 0);
     walk.violations
 }
 

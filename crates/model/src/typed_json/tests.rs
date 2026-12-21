@@ -1,5 +1,10 @@
 //! Unit tests of Typed JSON, its files, plain JSON, the canonical form and the editors' text.
 
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: sizes, depths and boundaries are computed far from any overflow"
+)]
+
 use firecraft_testkit::covers;
 
 use super::text::*;
@@ -54,10 +59,11 @@ fn time(text: &str) -> Timestamp {
     Timestamp::parse_rfc3339(text).unwrap()
 }
 
-/// Every row of the table of spec 011, section "Typed JSON".
+/// Every row of the table of spec 011, section "Typed JSON": the encoding of format version 1
+/// (JOB-041), whose round trip JOB-040's properties prove.
 #[test]
 fn each_type_is_written_as_the_table_of_typed_json_says() {
-    covers!("JOB-262");
+    covers!("JOB-041");
     let cases = [
         (Value::Null, "null"),
         (Value::Boolean(true), "true"),
@@ -151,10 +157,11 @@ fn each_type_is_written_as_the_table_of_typed_json_says() {
 }
 
 /// JOB-040's reader rule: a bare number with a fraction or an exponent is a double, any other
-/// an integer; `$double` takes a number or one of four names.
+/// an integer; `$double` takes a number or one of four names. JSON that is not Typed JSON is
+/// refused with the place and the rule (JOB-041).
 #[test]
 fn bare_numbers_and_markers_are_read_as_job_040_says() {
-    covers!("JOB-262");
+    covers!("JOB-041");
     for (text, value) in [
         ("42", Value::Integer(42)),
         ("-0", Value::Integer(0)),
@@ -280,7 +287,7 @@ fn bare_numbers_and_markers_are_read_as_job_040_says() {
 /// no value of the document (SEC-091).
 #[test]
 fn a_decode_failure_names_the_rule_and_place_never_the_value() {
-    covers!("SEC-091", "JOB-262");
+    covers!("SEC-091", "JOB-041");
     let failure = read(r#"{"held-secret": [{"$int": "7001.5"}]}"#).unwrap_err();
     let FileError::Decode { error, line } = &failure else {
         panic!("{failure:?}")
@@ -508,7 +515,8 @@ fn plain_json_writes_the_nearest_json_form() {
         ),
         (Value::Double(42.0), "42"),
         (Value::Double(0.5), "0.5"),
-        (Value::Double(-0.0), "\"-0\""),
+        // The number `-0` (JOB-044), not a string.
+        (Value::Double(-0.0), "-0"),
         (Value::Double(f64::NAN), "\"NaN\""),
         (Value::Double(f64::INFINITY), "\"Infinity\""),
         (Value::Double(f64::NEG_INFINITY), "\"-Infinity\""),
@@ -539,7 +547,14 @@ fn plain_json_writes_the_nearest_json_form() {
             }),
             r#"{"latitude":37.42,"longitude":-122.08}"#,
         ),
-        (Value::Vector(vec![0.1, 1.0]), "[0.1,1]"),
+        (Value::Vector(vec![0.1, 1.0, -0.0]), "[0.1,1,-0]"),
+        (
+            Value::GeoPoint(GeoPoint {
+                latitude: -0.0,
+                longitude: 0.0,
+            }),
+            r#"{"latitude":-0,"longitude":0}"#,
+        ),
         (
             Value::Map(map(vec![
                 ("$int", Value::Integer(1)),
@@ -782,7 +797,8 @@ fn each_editor_text_reads_back_to_its_value() {
         "users/__x__",
         "Bad_Db/users/abc",
         "users//abc",
-        "projects/p",
+        "projects/__p__",
+        "projects/x/__y__",
     ] {
         assert_eq!(
             parse_reference(malformed, &this()),
@@ -839,7 +855,7 @@ fn each_editor_text_reads_back_to_its_value() {
 /// Deep nesting reads back, up to the limit the caller gives the reader.
 #[test]
 fn deep_nesting_reads_back_within_the_readers_limit() {
-    covers!("JOB-262");
+    covers!("JOB-041");
     let mut value = Value::Null;
     for level in 0..40 {
         value = if level % 2 == 0 {
@@ -865,4 +881,360 @@ fn deep_nesting_reads_back_within_the_readers_limit() {
         ),
         Err(FileError::Read(json::ReadError::TooDeep(_)))
     ));
+}
+
+// ---- references whose text begins with `projects/` ----
+
+/// FS-085: the text a reference's editor writes reads back to the same reference, also when the
+/// path's first collection, or another database of this project, is named `projects`.
+#[test]
+fn a_reference_through_projects_reads_back_from_its_text() {
+    covers!("FS-085");
+    let named = |database: &str| DatabaseName::new("demo-project", database).unwrap();
+    // The texts are written with `|` for `/`: the words of a full name after `projects` would
+    // otherwise read as project IDs to the check of test data.
+    let slashed = |text: &str| text.replace('|', "/");
+    for (database, path_text, text) in [
+        (this(), "projects/abc", "projects/abc"),
+        (this(), "projects/p/databases/d", "projects/p/databases/d"),
+        (named("projects"), "c/d", "projects/c/d"),
+        (named("projects"), "databases/x", "projects|databases/x"),
+        // Its short text would be a full resource name: the full name is written instead.
+        (
+            named("projects"),
+            "x/databases/y/documents/a/b",
+            "projects/demo-project/databases/projects|documents/x/databases/y/documents/a/b",
+        ),
+        (named("databases"), "documents/d", "databases/documents/d"),
+        (
+            DatabaseName::new("demo-other", "databases").unwrap(),
+            "projects/d",
+            "projects/demo-other/databases/databases/documents/projects/d",
+        ),
+    ] {
+        let text = slashed(text);
+        let reference = Reference {
+            database,
+            path: path(&slashed(path_text)),
+        };
+        assert_eq!(format_reference(&reference, &this()), text);
+        assert_eq!(parse_reference(&text, &this()), Ok(reference), "{text}");
+    }
+    // A full name is still read as one.
+    assert_eq!(
+        parse_reference(
+            "projects/demo-project/databases/other-db/documents/users/abc",
+            &this()
+        ),
+        Ok(Reference {
+            database: other(),
+            path: path("users/abc"),
+        })
+    );
+    // Text that is no full name and whose path breaks FS-080's rules is refused.
+    assert_eq!(
+        parse_reference("projects/x/__y__", &this()),
+        Err(TextError::Malformed(Kind::Reference))
+    );
+}
+
+// ---- the nesting ceilings ----
+
+/// `levels` arrays nested, the innermost holding `null`.
+fn arrays(levels: usize) -> String {
+    format!("{}null{}", "[".repeat(levels), "]".repeat(levels))
+}
+
+/// `levels` maps nested, each written `{"$map": …}`, the innermost holding `inner`.
+fn dollar_maps(levels: usize, inner: &str) -> String {
+    format!(
+        "{}{inner}{}",
+        "{\"$map\":{\"$k\":".repeat(levels),
+        "}}".repeat(levels)
+    )
+}
+
+/// The deepest marker: three levels of JSON.
+const DEEPEST_MARKER: &str = r#"{"$geopoint":{"latitude":{"$double":"NaN"},"longitude":0}}"#;
+
+/// A caller's limit far above the ceilings.
+const GENEROUS: Limits = Limits {
+    max_bytes: 1 << 24,
+    max_depth: 100_000,
+};
+
+const LIMITS_OF_8: Limits = Limits {
+    max_bytes: 1 << 20,
+    max_depth: 8,
+};
+
+/// The Typed JSON file of one document whose data is `data`.
+fn file_of(data: &str) -> String {
+    format!(
+        r#"{{"firecraft":"export","formatVersion":1,"service":"firestore","documents":[{{"path":"c/d","data":{data}}}]}}"#
+    )
+}
+
+/// The Typed JSON Lines of one document whose data is `data`.
+fn lines_of(data: &str) -> String {
+    format!(
+        "{{\"firecraft\":\"export\",\"formatVersion\":1,\"service\":\"firestore\"}}\n{{\"path\":\"c/d\",\"data\":{data}}}\n"
+    )
+}
+
+/// The envelope of one document whose data is `data`.
+fn envelope_of(data: &str) -> String {
+    format!(r#"{{"path":"c/d","data":{data}}}"#)
+}
+
+/// Every reader holds JSON to its ceiling whatever its caller passes, and refuses it located,
+/// before a value is built; a value is held to its own ceiling of arrays and maps. The JSON
+/// ceiling is the depth of the deepest Typed JSON written, so what is read is read back.
+#[test]
+fn every_reader_holds_nesting_to_its_ceilings() {
+    covers!("JOB-041", "ARC-054");
+    use crate::firestore::MAX_VALUE_DEPTH;
+    assert_eq!(MAX_VALUE_DEPTH, 64);
+    assert_eq!(MAX_JSON_DEPTH, 134);
+    let over = MAX_JSON_DEPTH + 1;
+    let refused = |result: Result<(), FileError>| match result {
+        Err(error @ FileError::Read(json::ReadError::TooDeep(_))) => {
+            let shown = error.to_error();
+            assert_eq!(shown.code().as_str(), "typed_json.too_deep");
+            (shown.fact("line"), shown.fact("column"))
+        }
+        other => panic!("{other:?}"),
+    };
+    // One level of JSON above the ceiling, through each reader: refused where it goes too deep.
+    let column = u64::try_from(over).unwrap();
+    assert_eq!(
+        refused(read_value(arrays(over).as_bytes(), GENEROUS, &this()).map(|_| ())),
+        (
+            Some(FactValue::Unsigned(1)),
+            Some(FactValue::Unsigned(column))
+        )
+    );
+    // The envelope adds one level around the data, the file three.
+    refused(
+        read_document(envelope_of(&arrays(over - 1)).as_bytes(), GENEROUS, &this()).map(|_| ()),
+    );
+    assert_eq!(
+        refused(read_lines(lines_of(&arrays(over - 1)).as_bytes(), GENEROUS, &this()).map(|_| ()))
+            .0,
+        Some(FactValue::Unsigned(2))
+    );
+    refused(read_file(file_of(&arrays(over - 3)).as_bytes(), GENEROUS, &this()).map(|_| ()));
+    // A caller's smaller limit still holds.
+    assert!(matches!(
+        read_value(arrays(10).as_bytes(), LIMITS_OF_8, &this()),
+        Err(FileError::Read(json::ReadError::TooDeep(_)))
+    ));
+
+    // Within the JSON ceiling, a value deeper than its own is refused by the decoder, at the
+    // first array or map beyond it.
+    let too_deep = |result: Result<(), FileError>| match result {
+        Err(FileError::Decode { error, .. }) => {
+            assert_eq!(error.rule(), DecodeRule::TooDeep);
+            let shown = error.to_error();
+            assert_eq!(shown.code().as_str(), "typed_json.too_deep");
+            assert_eq!(shown.fact("limit"), Some(FactValue::Unsigned(64)));
+            error.path().len()
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        too_deep(read_value(arrays(MAX_JSON_DEPTH).as_bytes(), GENEROUS, &this()).map(|_| ())),
+        64
+    );
+    assert_eq!(
+        too_deep(read_value(arrays(65).as_bytes(), GENEROUS, &this()).map(|_| ())),
+        64
+    );
+    let mut maps = String::from("null");
+    for _ in 0..65 {
+        maps = format!(r#"{{"m":{maps}}}"#);
+    }
+    too_deep(read_value(maps.as_bytes(), GENEROUS, &this()).map(|_| ()));
+    too_deep(read_value(dollar_maps(65, "1").as_bytes(), GENEROUS, &this()).map(|_| ()));
+    // A document's fields are a map, the first level.
+    too_deep(
+        read_document(
+            envelope_of(&format!(r#"{{"a":{}}}"#, arrays(64))).as_bytes(),
+            GENEROUS,
+            &this(),
+        )
+        .map(|_| ()),
+    );
+
+    // At the ceilings everything reads, and what is read is written and read back.
+    assert!(read_value(arrays(64).as_bytes(), GENEROUS, &this()).is_ok());
+    let field_of_63 = format!(r#"{{"a":{}}}"#, arrays(63));
+    assert!(read_document(envelope_of(&field_of_63).as_bytes(), GENEROUS, &this()).is_ok());
+    assert!(read_lines(lines_of(&field_of_63).as_bytes(), GENEROUS, &this()).is_ok());
+    assert!(read_file(file_of(&field_of_63).as_bytes(), GENEROUS, &this()).is_ok());
+    let deepest_value = dollar_maps(64, DEEPEST_MARKER);
+    assert_eq!(json_depth(&deepest_value), 2 * 64 + 3);
+    let value = read_value(deepest_value.as_bytes(), GENEROUS, &this()).unwrap();
+    let again = write_value(&value, &this(), Style::Compact);
+    assert_eq!(read_value(again.as_bytes(), GENEROUS, &this()), Ok(value));
+    // A file whose data is 64 maps written with `$map`, around the deepest marker: exactly
+    // the JSON ceiling.
+    let deepest_file = file_of(&dollar_maps(64, DEEPEST_MARKER));
+    assert_eq!(json_depth(&deepest_file), MAX_JSON_DEPTH);
+    let file = read_file(deepest_file.as_bytes(), GENEROUS, &this()).unwrap();
+    let written = write_file(&file, &this(), Style::Indented);
+    assert_eq!(read_file(written.as_bytes(), GENEROUS, &this()), Ok(file));
+}
+
+/// The nesting of JSON text: the most arrays and objects open at once.
+fn json_depth(text: &str) -> usize {
+    let mut depth = 0_usize;
+    let mut deepest = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for character in text.chars() {
+        match character {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            '[' | '{' if !in_string => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            ']' | '}' if !in_string => depth -= 1,
+            _ => {}
+        }
+    }
+    deepest
+}
+
+/// A value at the ceilings is read, sized, encoded, written in all three forms, cloned,
+/// compared and dropped on a thread of 256 KiB of stack: the recursion of every walk is bounded
+/// by the ceilings.
+#[test]
+fn a_value_at_the_ceiling_is_walked_on_a_small_stack() {
+    covers!("ARC-054", "JOB-041");
+    let worker = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let this = this();
+            // 64 levels of arrays and maps, mixed.
+            let mut mixed = String::from("{\"$bytes\":\"AA==\"}");
+            for level in 0..crate::firestore::MAX_VALUE_DEPTH {
+                mixed = if level % 2 == 0 {
+                    format!("[{mixed},1.5]")
+                } else {
+                    format!("{{\"$map\":{{\"$k\":{mixed},\"x\":null}}}}")
+                };
+            }
+            // 64 maps written with `$map` around the deepest marker, in a file: the JSON
+            // ceiling.
+            let deepest = file_of(&dollar_maps(64, DEEPEST_MARKER));
+            let file = read_file(deepest.as_bytes(), GENEROUS, &this).unwrap();
+            let fields = Value::Map(file.documents[0].fields.clone());
+            for value in [
+                read_value(mixed.as_bytes(), GENEROUS, &this).unwrap(),
+                fields,
+            ] {
+                let size = crate::firestore::value_size(&value);
+                assert!(size > 0);
+                let typed = write_value(&value, &this, Style::Indented);
+                let canonical = canonical_value(&value, &this);
+                let plain = plain_text(&value, &this, Style::Compact);
+                assert!(!plain.is_empty());
+                let copy = value.clone();
+                assert_eq!(copy, value);
+                assert_eq!(read_value(typed.as_bytes(), GENEROUS, &this), Ok(copy));
+                assert_eq!(
+                    read_value(canonical.as_bytes(), GENEROUS, &this),
+                    Ok(value.clone())
+                );
+                let hashed = HashRule::One.value_bytes(&value, &this);
+                assert!(!hashed.is_empty());
+                drop(value);
+            }
+            drop(file);
+        })
+        .unwrap();
+    worker.join().unwrap();
+}
+
+// ---- a byte-order mark ----
+
+/// JOB-041: a reader of a file skips one byte-order mark at its start; a bare text, the
+/// clipboard's, is read strictly. A place in the text is counted after the mark.
+#[test]
+fn a_file_reader_skips_one_byte_order_mark() {
+    covers!("JOB-041");
+    let mark = "\u{feff}";
+    let header = r#"{"firecraft":"export","formatVersion":1,"service":"firestore"}"#;
+    let file = r#"{"firecraft":"export","formatVersion":1,"service":"firestore","documents":[]}"#;
+    let with = |text: &str| format!("{mark}{text}");
+    assert!(read_file(with(file).as_bytes(), LIMITS, &this()).is_ok());
+    assert_eq!(
+        read_lines(with(&format!("{header}\n")).as_bytes(), LIMITS, &this()),
+        Ok((Header::default(), Vec::new()))
+    );
+    // Only one.
+    assert!(read_file(with(&with(file)).as_bytes(), LIMITS, &this()).is_err());
+    assert!(read_lines(with(&with(header)).as_bytes(), LIMITS, &this()).is_err());
+    // A place after the mark is counted from the character after it.
+    assert_eq!(
+        read_file(with("{x").as_bytes(), LIMITS, &this()),
+        Err(FileError::Read(json::ReadError::NotJson(json::Location {
+            line: 1,
+            column: 2
+        })))
+    );
+    assert_eq!(
+        read_lines(with("[x").as_bytes(), LIMITS, &this()),
+        Err(FileError::Read(json::ReadError::NotJson(json::Location {
+            line: 1,
+            column: 2
+        })))
+    );
+    // The size limit counts the mark.
+    let exact = Limits {
+        max_bytes: file.len(),
+        max_depth: 8,
+    };
+    assert_eq!(
+        read_file(with(file).as_bytes(), exact, &this()),
+        Err(FileError::Read(json::ReadError::TooLarge))
+    );
+    // A bare text and an answer of a service are strict.
+    assert!(read_value(with("1").as_bytes(), LIMITS, &this()).is_err());
+    assert!(
+        read_document(
+            with(r#"{"path":"c/d","data":{}}"#).as_bytes(),
+            LIMITS,
+            &this()
+        )
+        .is_err()
+    );
+    assert!(json::read(with("1").as_bytes(), LIMITS).is_err());
+}
+
+/// An empty line anywhere after the header of Typed JSON Lines is skipped, and the lines after
+/// it keep their numbers; before the header it is not JSON.
+#[test]
+fn typed_json_lines_skip_empty_lines_after_the_header() {
+    covers!("JOB-041");
+    let header = r#"{"firecraft":"export","formatVersion":1,"service":"firestore"}"#;
+    let envelope = r#"{"path":"c/d","data":{}}"#;
+    let text = format!("{header}\n\n{envelope}\r\n\r\n\n{envelope}\n\n");
+    let (_, documents) = read_lines(text.as_bytes(), LIMITS, &this()).unwrap();
+    assert_eq!(documents.len(), 2);
+    let broken = format!("{header}\n\n\n{{\"path\":1}}\n");
+    match read_lines(broken.as_bytes(), LIMITS, &this()) {
+        Err(FileError::Decode { line, .. }) => assert_eq!(line, 4),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        read_lines(format!("\n{header}\n").as_bytes(), LIMITS, &this()),
+        Err(FileError::Read(json::ReadError::NotJson(json::Location {
+            line: 1,
+            column: 1
+        })))
+    );
 }

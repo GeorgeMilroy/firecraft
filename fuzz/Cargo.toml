@@ -196,3 +196,31 @@ path = "fuzz_targets/google_error_answer.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "typed_json_value"
+path = "fuzz_targets/typed_json_value.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "typed_json_file"
+path = "fuzz_targets/typed_json_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "firestore_paths"
+path = "fuzz_targets/firestore_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "firestore_value_text"
+path = "fuzz_targets/firestore_value_text.rs"
+test = false
+doc = false
+bench = false

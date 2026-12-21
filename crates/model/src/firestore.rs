@@ -13,6 +13,9 @@
 //!   FS-083 and FS-093 (ARC-054).
 //! - [`query`] is the query model: the builder's query, its JSON, its checks, its wire form
 //!   and the local filter (spec 007, section 5).
+//! - [`convert`] is the conversion of a field's type of FS-085.
+//! - [`MAX_VALUE_DEPTH`] bounds a value's levels of arrays and maps: every constructor of a
+//!   value from outside input keeps it, and every recursive walk of a value relies on it.
 //!
 //! Everything here may hold a project's data, which no error, fact, log line or `Debug` form
 //! may show (SEC-091): every type's `Debug` form names its kind and its size only, and the
@@ -26,6 +29,7 @@
 //! `mapValue` element by element, and a map of exactly `__type__` = `"__vector__"` and `value`
 //! (an array of doubles) to [`Value::Vector`] (FS-025).
 
+mod convert;
 mod field;
 mod id;
 mod limits;
@@ -34,6 +38,7 @@ pub mod query;
 mod time;
 mod value;
 
+pub use convert::{Conversion, convert};
 pub use field::{FieldNameRule, FieldPath, FieldPathError, FieldPathRule, check_field_name};
 pub use id::{
     DatabaseIdRule, GENERATED_ID_ALPHABET, GENERATED_ID_LENGTH, IdRule, check_database_id,
@@ -41,13 +46,15 @@ pub use id::{
 };
 pub use limits::{
     Edition, MAX_COLLECTION_DEPTH, MAX_DOCUMENT_NAME_BYTES, MAX_FIELD_PATH_BYTES, MAX_NAME_BYTES,
-    MAX_NESTING, Place, RangeRule, Violation, WriteRule, check_commit_size, check_geopoint,
-    document_name_size, document_size, out_of_range, validate_write, value_size,
+    MAX_NESTING, MAX_VIOLATIONS, Place, RangeRule, Violation, Violations, WriteRule,
+    check_commit_size, check_geopoint, document_name_size, document_size, out_of_range,
+    validate_write, value_size,
 };
 pub use path::{AnyPath, CollectionPath, DatabaseName, DocumentPath, PathError, PathRule};
 pub use time::{Timestamp, TimestampError};
 pub use value::{
-    Document, GeoPoint, Kind, Map, Reference, Value, compare_integer_double, same_double,
+    Document, GeoPoint, Kind, MAX_VALUE_DEPTH, Map, Reference, Value, compare_integer_double,
+    same_double,
 };
 
 #[cfg(test)]

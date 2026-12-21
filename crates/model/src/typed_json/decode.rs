@@ -4,8 +4,8 @@ use std::fmt;
 
 use crate::error::{Category, Error, ErrorCode};
 use crate::firestore::{
-    DatabaseName, Document, DocumentPath, GeoPoint, Map, Reference, Timestamp, TimestampError,
-    Value,
+    DatabaseName, Document, DocumentPath, GeoPoint, MAX_VALUE_DEPTH, Map, Reference, Timestamp,
+    TimestampError, Value,
 };
 use crate::json::{self, Number};
 use crate::literal::StaticText;
@@ -14,6 +14,9 @@ use super::base64;
 
 /// The code of Typed JSON that does not decode.
 const INVALID: ErrorCode = crate::error_code!("typed_json.invalid");
+
+/// The code of Typed JSON nested too deep.
+const TOO_DEEP: ErrorCode = crate::error_code!("typed_json.too_deep");
 
 /// One step of a place in a JSON document: a member of an object, or an item of an array.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -83,6 +86,9 @@ pub enum DecodeRule {
     VersionInvalid,
     /// A file's `documents` that is not an array.
     DocumentsInvalid,
+    /// Arrays and maps nested deeper than [`MAX_VALUE_DEPTH`] levels, at the first container
+    /// beyond them: `typed_json.too_deep`.
+    TooDeep,
 }
 
 impl DecodeRule {
@@ -112,6 +118,7 @@ impl DecodeRule {
             Self::ServiceUnknown => crate::text!("service_unknown"),
             Self::VersionInvalid => crate::text!("version_invalid"),
             Self::DocumentsInvalid => crate::text!("documents_invalid"),
+            Self::TooDeep => crate::text!("value_too_deep"),
         }
     }
 }
@@ -162,11 +169,18 @@ impl DecodeError {
         self.reversed.iter().rev().cloned().collect()
     }
 
-    /// `InvalidInput` with `typed_json.invalid`, and the facts `rule` and `depth` (the number of
-    /// steps to the place).
+    /// `InvalidInput` with `typed_json.invalid`, or `typed_json.too_deep` for
+    /// [`DecodeRule::TooDeep`] (which also has the fact `limit`, [`MAX_VALUE_DEPTH`]), and the
+    /// facts `rule` and `depth` (the number of steps to the place).
     #[must_use]
     pub fn to_error(&self) -> Error {
-        Error::new(Category::InvalidInput, INVALID)
+        let error = if self.rule == DecodeRule::TooDeep {
+            Error::new(Category::InvalidInput, TOO_DEEP)
+                .with_fact(crate::text!("limit"), MAX_VALUE_DEPTH)
+        } else {
+            Error::new(Category::InvalidInput, INVALID)
+        };
+        error
             .with_fact(crate::text!("rule"), self.rule.name())
             .with_fact(crate::text!("depth"), self.reversed.len())
     }
@@ -358,7 +372,7 @@ fn reference(content: &json::Value, this: &DatabaseName) -> Decoded<Reference> {
     }
 }
 
-fn marked(name: &str, content: &json::Value, this: &DatabaseName) -> Decoded<Value> {
+fn marked(name: &str, content: &json::Value, this: &DatabaseName, depth: usize) -> Decoded<Value> {
     match name {
         "$int" => int_content(content).map(Value::Integer),
         "$double" => double_content(content).map(Value::Double),
@@ -391,22 +405,49 @@ fn marked(name: &str, content: &json::Value, this: &DatabaseName) -> Decoded<Val
         "$map" => content
             .as_object()
             .ok_or_else(|| DecodeError::new(DecodeRule::MapInvalid))
-            .and_then(|members| members_to_map(members, this))
+            .and_then(|members| members_to_map(members, this, depth))
             .map(Value::Map),
         _ => fail(DecodeRule::UnknownMarker),
     }
     .map_err(|error| error.within(member(name)))
 }
 
-fn members_to_map(members: &[(String, json::Value)], this: &DatabaseName) -> Decoded<Map> {
-    members
-        .iter()
-        .map(|(name, value)| {
-            decode(value, this)
-                .map(|value| (name.clone(), value))
-                .map_err(|error| error.within(member(name)))
-        })
-        .collect()
+/// The members of a map at `depth` levels (the map's own level counted).
+fn members_to_map(
+    members: &[(String, json::Value)],
+    this: &DatabaseName,
+    depth: usize,
+) -> Decoded<Map> {
+    if depth > MAX_VALUE_DEPTH {
+        return fail(DecodeRule::TooDeep);
+    }
+    // A loop rather than an iterator's adapters: each level of the recursion then takes one
+    // frame of the stack instead of several.
+    let mut map = Map::new();
+    for (name, value) in members {
+        match decode_at(value, this, depth) {
+            Ok(value) => {
+                map.insert(name.clone(), value);
+            }
+            Err(error) => return Err(error.within(member(name))),
+        }
+    }
+    Ok(map)
+}
+
+/// The items of an array at `depth` levels (the array's own level counted).
+fn items_to_array(items: &[json::Value], this: &DatabaseName, depth: usize) -> Decoded<Value> {
+    if depth > MAX_VALUE_DEPTH {
+        return fail(DecodeRule::TooDeep);
+    }
+    let mut array = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        match decode_at(item, this, depth) {
+            Ok(value) => array.push(value),
+            Err(error) => return Err(error.within(Step::Index(index))),
+        }
+    }
+    Ok(Value::Array(array))
 }
 
 /// Decodes Typed JSON into a value, references without a database being in `this` one.
@@ -415,29 +456,31 @@ fn members_to_map(members: &[(String, json::Value)], this: &DatabaseName) -> Dec
 /// (JOB-040); an object of one member whose name begins with `$` is that marker; an object with
 /// such a name among others is refused, since a map with one is written `{"$map": …}`.
 ///
+/// A value nested deeper than [`MAX_VALUE_DEPTH`] levels of arrays and maps is refused at the
+/// first container beyond them, before it is built ([`DecodeRule::TooDeep`]).
+///
 /// # Errors
 ///
 /// [`DecodeError`]: the rule and where.
 pub fn decode(json: &json::Value, this: &DatabaseName) -> Result<Value, DecodeError> {
+    decode_at(json, this, 0)
+}
+
+/// Decodes a value inside `outer` levels of arrays and maps.
+fn decode_at(json: &json::Value, this: &DatabaseName, outer: usize) -> Decoded<Value> {
+    let depth = outer.saturating_add(1);
     match json {
         json::Value::Null => Ok(Value::Null),
         json::Value::Bool(flag) => Ok(Value::Boolean(*flag)),
         json::Value::Number(number) => bare_number(number),
         json::Value::String(text) => Ok(Value::String(text.clone())),
-        json::Value::Array(items) => items
-            .iter()
-            .enumerate()
-            .map(|(index, item)| {
-                decode(item, this).map_err(|error| error.within(Step::Index(index)))
-            })
-            .collect::<Decoded<Vec<Value>>>()
-            .map(Value::Array),
+        json::Value::Array(items) => items_to_array(items, this, depth),
         json::Value::Object(members) => match members.as_slice() {
-            [(name, content)] if name.starts_with('$') => marked(name, content, this),
+            [(name, content)] if name.starts_with('$') => marked(name, content, this, depth),
             _ if members.iter().any(|(name, _)| name.starts_with('$')) => {
                 fail(DecodeRule::MarkerAmongMembers)
             }
-            _ => members_to_map(members, this).map(Value::Map),
+            _ => members_to_map(members, this, depth).map(Value::Map),
         },
     }
 }
@@ -459,7 +502,7 @@ fn envelope_time(value: Option<&json::Value>, name: &str) -> Decoded<Option<Time
 /// Decodes a document's envelope: `path` (relative to its database, checked for its structure
 /// only, since a document read may have any ID), `data` (a map), and optionally `createTime`
 /// and `updateTime`. Typed JSON copied without a header is read so, as the current version
-/// (JOB-041).
+/// (JOB-041). The fields are a map, the first of the [`MAX_VALUE_DEPTH`] levels.
 ///
 /// # Errors
 ///

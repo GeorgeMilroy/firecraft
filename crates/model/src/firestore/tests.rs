@@ -32,14 +32,16 @@ fn rules(violations: &[Violation]) -> Vec<WriteRule> {
 }
 
 fn validate(edition: Edition, fields: &Map) -> Vec<WriteRule> {
-    rules(&validate_write(edition, &database(), &path("c/d"), fields))
+    rules(validate_write(edition, &database(), &path("c/d"), fields).listed())
 }
 
 // ---- the value model ----
 
+/// JOB-040's equality: an integer never equals a double (FS-082), every NaN equals every NaN,
+/// and −0.0 differs from +0.0.
 #[test]
 fn equality_is_that_of_job_040() {
-    covers!("JOB-262");
+    covers!("FS-082");
     let payload_nan = f64::from_bits(0x7ff8_0000_0000_0001);
     assert_eq!(Value::Double(f64::NAN), Value::Double(payload_nan));
     assert_eq!(Value::Double(f64::NAN), Value::Double(-f64::NAN));
@@ -128,9 +130,11 @@ fn an_integer_and_a_double_compare_exactly_by_value() {
     assert_eq!(TWO_53 as f64, (TWO_53 + 1) as f64);
 }
 
+/// The values FireCraft does not edit (FS-094), which validation counts and does not otherwise
+/// judge (FS-093).
 #[test]
 fn a_value_carried_unchanged_is_marked_as_not_editable() {
-    covers!("FS-081");
+    covers!("FS-093");
     assert!(Value::Vector(vec![1.0]).is_read_only());
     assert!(Value::Map(map(vec![("__type__", Value::Null)])).is_read_only());
     assert!(Value::Map(map(vec![("____", Value::Null)])).is_read_only());
@@ -790,15 +794,25 @@ fn nesting_is_held_to_twenty_levels_and_arrays_in_arrays_to_enterprise() {
             validate(edition, &nested(21, false, Value::Null)),
             [WriteRule::TooDeep { level: 21 }]
         );
-        // A vector is a map holding an array over REST: two levels.
+        // A vector is a value FireCraft does not edit (FS-094): it adds no level, and one in
+        // the twentieth map is no violation. So is a map holding a reserved name.
         assert_eq!(
-            validate(edition, &nested(18, false, Value::Vector(vec![]))),
+            validate(edition, &nested(20, false, Value::Vector(vec![1.0]))),
             []
         );
         assert_eq!(
-            validate(edition, &nested(19, false, Value::Vector(vec![]))),
-            [WriteRule::TooDeep { level: 21 }]
+            validate(edition, &nested(20, true, Value::Vector(vec![1.0]))),
+            if edition.allows_array_in_array() {
+                vec![]
+            } else {
+                vec![WriteRule::ArrayInArray; 19]
+            }
         );
+        let carried = Value::Map(map(vec![
+            ("__type__", Value::Null),
+            ("deep", Value::Map(map(vec![("a", Value::Array(vec![]))]))),
+        ]));
+        assert_eq!(validate(edition, &nested(20, false, carried)), []);
     }
     assert_eq!(
         validate(Edition::Enterprise, &nested(20, true, Value::Null)),
@@ -883,16 +897,18 @@ fn names_paths_ranges_and_references_are_checked_before_a_write() {
         ),
     ]);
     let found = validate_write(Edition::Standard, &database(), &path("c/.."), &fields);
+    assert_eq!(found.unlisted(), 0);
+    let found = found.listed();
     assert_eq!(
-        rules(&found),
+        rules(found),
         [
             WriteRule::Path {
                 rule: PathRule::Id(IdRule::DotDot),
                 segment: 2
             },
             WriteRule::FieldName(FieldNameRule::Reserved),
+            // A name too long is named by its own rule, once, and not by the path's as well.
             WriteRule::FieldName(FieldNameRule::TooLong),
-            WriteRule::FieldPathTooLong { bytes: 1_501 },
             WriteRule::OutOfRange(RangeRule::Latitude),
             WriteRule::OutOfRange(RangeRule::Longitude),
             WriteRule::FieldName(FieldNameRule::Empty),
@@ -909,8 +925,8 @@ fn names_paths_ranges_and_references_are_checked_before_a_write() {
         found[1].place,
         Place::Field(FieldPath::of("__x__").unwrap())
     );
-    assert_eq!(found[6].place, Place::Field(FieldPath::of("m").unwrap()));
-    let error = found[7].to_error();
+    assert_eq!(found[5].place, Place::Field(FieldPath::of("m").unwrap()));
+    let error = found[6].to_error();
     assert_eq!(error.code().as_str(), "firestore.write_invalid");
     assert_eq!(error.category(), Category::InvalidInput);
     assert_eq!(
@@ -921,7 +937,7 @@ fn names_paths_ranges_and_references_are_checked_before_a_write() {
     assert_eq!(error.fact("size"), Some(FactValue::Unsigned(1_502)));
     let shown = format!("{error} {error:?}");
     assert!(!shown.contains("bbb"), "{shown}");
-    let latitude = found[4].to_error();
+    let latitude = found[3].to_error();
     assert_eq!(latitude.code().as_str(), "firestore.value_out_of_range");
     assert_eq!(latitude.fact("minimum"), Some(FactValue::Signed(-90)));
     assert_eq!(latitude.fact("maximum"), Some(FactValue::Signed(90)));
@@ -1009,6 +1025,475 @@ fn each_range_of_fs_081_is_named_in_its_error() {
                 longitude
             }),
             expected
+        );
+    }
+}
+
+// ---- validation's cost and the measure of a field path ----
+
+/// The bytes of the field paths a validation returned.
+fn path_bytes(violations: &Violations) -> usize {
+    violations
+        .listed()
+        .iter()
+        .map(|violation| match &violation.place {
+            Place::Document => 0,
+            Place::Field(path) => path.segments().iter().map(String::len).sum::<usize>(),
+        })
+        .sum()
+}
+
+/// A document within Standard's size whose 60,000 fields sit under 18 maps with names of about
+/// 1,400 bytes: the path passes 1,500 bytes at the second of them, which is named once, and
+/// nothing beneath it is judged. Formatting every field's path again, and keeping a copy of it
+/// for each, cost seconds and gigabytes.
+#[test]
+fn a_path_too_long_is_named_once_and_not_walked_beneath() {
+    covers!("FS-093", "ARC-054");
+    let mut inner = Map::new();
+    for index in 0..60_000 {
+        inner.insert(format!("k{index:05}"), Value::Null);
+    }
+    let mut value = Value::Map(inner);
+    for level in 0..18 {
+        let mut outer = Map::new();
+        outer.insert(format!("{level:02}{}", "a".repeat(1_400)), value);
+        value = Value::Map(outer);
+    }
+    let fields = map(vec![("t", value)]);
+    assert!(document_size(&path("c/d"), &fields) < Edition::Standard.max_document_bytes());
+    let started = std::time::Instant::now();
+    let found = validate_write(Edition::Standard, &database(), &path("c/d"), &fields);
+    let elapsed = started.elapsed();
+    assert_eq!(
+        rules(found.listed()),
+        [WriteRule::FieldPathTooLong { bytes: 2_807 }]
+    );
+    assert_eq!(found.unlisted(), 0);
+    let Place::Field(place) = &found.listed()[0].place else {
+        panic!("a field's violation is placed at the document");
+    };
+    assert_eq!(place.segments().len(), 3);
+    assert!(path_bytes(&found) < 3_000);
+    // Linear in the document's size: a few milliseconds, where it took seconds.
+    assert!(elapsed.as_secs_f64() < 2.0, "{elapsed:?}");
+}
+
+/// FS-093: at most 100 violations are listed, and the rest are counted.
+#[test]
+fn a_refusal_lists_a_hundred_violations_and_counts_the_rest() {
+    covers!("FS-093", "ARC-054");
+    let arrays = vec![Value::Array(Vec::new()); 200_000];
+    let fields = map(vec![("a", Value::Array(arrays))]);
+    let found = validate_write(Edition::Standard, &database(), &path("c/d"), &fields);
+    assert_eq!(found.listed().len(), MAX_VIOLATIONS);
+    assert_eq!(MAX_VIOLATIONS, 100);
+    assert_eq!(found.unlisted(), 199_900);
+    assert_eq!(found.total(), 200_000);
+    assert!(!found.is_empty());
+    assert!(
+        found
+            .listed()
+            .iter()
+            .all(|violation| violation.rule == WriteRule::ArrayInArray)
+    );
+    // One byte of path for each listed violation: none is kept for the others.
+    assert_eq!(path_bytes(&found), MAX_VIOLATIONS);
+    let fine = validate_write(Edition::Enterprise, &database(), &path("c/d"), &fields);
+    assert!(fine.is_empty());
+    assert_eq!(fine.total(), 0);
+}
+
+/// A field path's 1,500 bytes are its names' bytes and one per separator, without the quoting:
+/// every valid field name is a valid path of one segment.
+#[test]
+fn a_field_path_is_measured_without_its_quoting() {
+    covers!("FS-093", "ARC-054");
+    // 750 two-byte characters: 1,500 bytes that need backticks.
+    let quoted = "é".repeat(750);
+    assert_eq!(quoted.len(), 1_500);
+    let one = FieldPath::of(&quoted).unwrap();
+    assert_eq!(one.byte_len(), 1_500);
+    assert_eq!(one.formatted_len(), 1_502);
+    assert_eq!(FieldPath::parse(&one.format()), Ok(one));
+    assert_eq!(
+        validate(Edition::Standard, &map(vec![(&quoted, Value::Null)])),
+        []
+    );
+    let over = format!("{quoted}a");
+    assert_eq!(
+        FieldPath::parse(&FieldPath::of(&over).unwrap().format()),
+        Err(FieldPathError {
+            rule: FieldPathRule::TooLong,
+            at: 1
+        })
+    );
+    assert_eq!(
+        validate(Edition::Standard, &map(vec![(&over, Value::Null)])),
+        [WriteRule::FieldName(FieldNameRule::TooLong)]
+    );
+    // Escapes are not counted either: 1,498 bytes of backslashes and backticks under `m`.
+    let escaped = "\\`".repeat(749);
+    let under = |name: &str| map(vec![("m", Value::Map(map(vec![(name, Value::Null)])))]);
+    assert_eq!(validate(Edition::Standard, &under(&escaped)), []);
+    let two = FieldPath::new(vec!["m".to_owned(), escaped.clone()]).unwrap();
+    assert_eq!(two.byte_len(), 1_500);
+    assert_eq!(FieldPath::parse(&two.format()), Ok(two));
+    assert_eq!(
+        validate(Edition::Standard, &under(&format!("{escaped}a"))),
+        [WriteRule::FieldPathTooLong { bytes: 1_501 }]
+    );
+    // A path of many one-byte segments at the limit, quoted, reads back.
+    let segments: Vec<String> = (0..750).map(|_| "1".to_owned()).collect();
+    let many = FieldPath::new(segments).unwrap();
+    assert_eq!(many.byte_len(), 1_499);
+    assert_eq!(FieldPath::parse(&many.format()), Ok(many));
+}
+
+/// A value FireCraft does not edit (FS-094) is counted toward the document's size and not
+/// otherwise judged (FS-093): not its names, its arrays, its ranges or its nesting.
+#[test]
+fn a_value_not_edited_is_counted_and_not_otherwise_judged() {
+    covers!("FS-093");
+    let carried = Value::Map(map(vec![
+        ("__type__", Value::String("__vector__".to_owned())),
+        ("", Value::Null),
+        (&"n".repeat(1_501), Value::Null),
+        (
+            "nested",
+            Value::Array(vec![Value::Array(vec![Value::GeoPoint(GeoPoint {
+                latitude: 91.0,
+                longitude: 0.0,
+            })])]),
+        ),
+    ]));
+    let fields = map(vec![("v", carried.clone())]);
+    assert_eq!(validate(Edition::Standard, &fields), []);
+    // Its bytes still count: a document made too large by it is refused for its size.
+    let mut big = Map::new();
+    big.insert("__k__", Value::Bytes(vec![0; 1_048_576]));
+    let fields = map(vec![("v", Value::Map(big))]);
+    assert!(matches!(
+        validate(Edition::Standard, &fields)[..],
+        [WriteRule::DocumentTooLarge { .. }]
+    ));
+    // In an array as well.
+    let fields = map(vec![(
+        "a",
+        Value::Array(vec![carried, Value::Vector(vec![])]),
+    )]);
+    assert_eq!(validate(Edition::Standard, &fields), []);
+}
+
+// ---- the conversions of FS-085 ----
+
+fn time(text: &str) -> Timestamp {
+    Timestamp::parse_rfc3339(text).unwrap()
+}
+
+fn text(value: &str) -> Value {
+    Value::String(value.to_owned())
+}
+
+fn converted(value: &Value, target: Kind) -> Conversion {
+    convert(value, target, &database()).unwrap()
+}
+
+/// The error of a refused conversion.
+fn refusal(value: &Value, target: Kind) -> Error {
+    convert(value, target, &database()).unwrap_err()
+}
+
+/// Every pair FS-085 offers, exact, lossy or refused, and pairs it does not offer.
+#[test]
+fn each_conversion_of_fs_085_is_exact_lossy_refused_or_not_offered() {
+    covers!("FS-085");
+    const TWO_53: i64 = 1 << 53;
+    let other = DatabaseName::new("demo-project", "other-db").unwrap();
+    let reference = |database: DatabaseName, text: &str| {
+        Value::Reference(Reference {
+            database,
+            path: path(text),
+        })
+    };
+    let point = |latitude, longitude| {
+        Value::GeoPoint(GeoPoint {
+            latitude,
+            longitude,
+        })
+    };
+    let exact = [
+        // Integer to double within ±2⁵³.
+        (Value::Integer(5), Kind::Double, Value::Double(5.0)),
+        (
+            Value::Integer(TWO_53),
+            Kind::Double,
+            Value::Double(9_007_199_254_740_992.0),
+        ),
+        (
+            Value::Integer(-TWO_53),
+            Kind::Double,
+            Value::Double(-9_007_199_254_740_992.0),
+        ),
+        // Double to integer when whole and within 64 bits.
+        (Value::Double(42.0), Kind::Integer, Value::Integer(42)),
+        (Value::Double(-0.0), Kind::Integer, Value::Integer(0)),
+        (
+            Value::Double(9_007_199_254_740_992.0),
+            Kind::Integer,
+            Value::Integer(TWO_53),
+        ),
+        (
+            Value::Double(9_007_199_254_740_994.0),
+            Kind::Integer,
+            Value::Integer(TWO_53 + 2),
+        ),
+        (
+            Value::Double(-9_223_372_036_854_775_808.0),
+            Kind::Integer,
+            Value::Integer(i64::MIN),
+        ),
+        // To string, as the editor's text.
+        (Value::Boolean(true), Kind::String, text("true")),
+        (Value::Integer(-12), Kind::String, text("-12")),
+        (Value::Double(0.1), Kind::String, text("0.1")),
+        (Value::Double(42.0), Kind::String, text("42")),
+        (Value::Double(-0.0), Kind::String, text("-0")),
+        (Value::Double(f64::NAN), Kind::String, text("NaN")),
+        (
+            Value::Double(f64::NEG_INFINITY),
+            Kind::String,
+            text("-Infinity"),
+        ),
+        (
+            Value::Timestamp(time("2026-12-19T11:15:30.12+01:00")),
+            Kind::String,
+            text("2026-12-19T10:15:30.120000Z"),
+        ),
+        (
+            reference(database(), "users/abc"),
+            Kind::String,
+            text("users/abc"),
+        ),
+        (
+            reference(other.clone(), "users/abc"),
+            Kind::String,
+            text("other-db/users/abc"),
+        ),
+        (point(1.5, -2.0), Kind::String, text("1.5, -2")),
+        (
+            Value::Map(map(vec![
+                ("b", Value::Double(1.0)),
+                ("$a", Value::Integer(2)),
+            ])),
+            Kind::String,
+            text(r#"{"$map":{"$a":2,"b":{"$double":1}}}"#),
+        ),
+        (
+            Value::Array(vec![Value::Integer(1), Value::Null]),
+            Kind::String,
+            text("[1,null]"),
+        ),
+        // From string, when the text parses exactly with the target's editor.
+        (text("true"), Kind::Boolean, Value::Boolean(true)),
+        (text("-12"), Kind::Integer, Value::Integer(-12)),
+        (text("42"), Kind::Double, Value::Double(42.0)),
+        (text("NaN"), Kind::Double, Value::Double(f64::NAN)),
+        (
+            text("2026-12-19T10:15:30Z"),
+            Kind::Timestamp,
+            Value::Timestamp(time("2026-12-19T10:15:30Z")),
+        ),
+        (
+            text("users/abc"),
+            Kind::Reference,
+            reference(database(), "users/abc"),
+        ),
+        (
+            text("other-db/users/abc"),
+            Kind::Reference,
+            reference(other, "users/abc"),
+        ),
+        (text("1.5,  -2"), Kind::GeoPoint, point(1.5, -2.0)),
+        (
+            text(r#"{"a":{"$int":"1"}}"#),
+            Kind::Map,
+            Value::Map(map(vec![("a", Value::Integer(1))])),
+        ),
+        (
+            text("[1.5]"),
+            Kind::Array,
+            Value::Array(vec![Value::Double(1.5)]),
+        ),
+        // String and bytes, by UTF-8.
+        (text("é"), Kind::Bytes, Value::Bytes(vec![0xc3, 0xa9])),
+        (Value::Bytes(vec![0xc3, 0xa9]), Kind::String, text("é")),
+    ];
+    for (value, target, expected) in exact {
+        assert_eq!(
+            converted(&value, target),
+            Conversion::Exact(expected),
+            "{value:?} to {target:?}"
+        );
+    }
+    let lossy = [
+        (
+            Value::Integer(TWO_53 + 1),
+            Kind::Double,
+            Value::Double(9_007_199_254_740_992.0),
+        ),
+        (
+            Value::Integer(-TWO_53 - 1),
+            Kind::Double,
+            Value::Double(-9_007_199_254_740_992.0),
+        ),
+        (
+            Value::Integer(i64::MAX),
+            Kind::Double,
+            Value::Double(9_223_372_036_854_775_808.0),
+        ),
+        // Truncated toward zero.
+        (Value::Double(1.9), Kind::Integer, Value::Integer(1)),
+        (Value::Double(-1.9), Kind::Integer, Value::Integer(-1)),
+        (Value::Double(-0.5), Kind::Integer, Value::Integer(0)),
+        // Any value to null.
+        (Value::Integer(1), Kind::Null, Value::Null),
+        (text("x"), Kind::Null, Value::Null),
+        (Value::Map(Map::new()), Kind::Null, Value::Null),
+        (Value::Bytes(vec![0xff]), Kind::Null, Value::Null),
+    ];
+    for (value, target, expected) in lossy {
+        assert_eq!(
+            converted(&value, target),
+            Conversion::Lossy(expected),
+            "{value:?} to {target:?}"
+        );
+    }
+    // Refused: text that does not parse, with the type; the other refusals with both types.
+    for (source, target) in [
+        ("x", Kind::Integer),
+        ("1.0", Kind::Integer),
+        ("True", Kind::Boolean),
+        ("42 ", Kind::Double),
+        ("2026-12-19", Kind::Timestamp),
+        ("users", Kind::Reference),
+        ("1.5", Kind::GeoPoint),
+        ("[1]", Kind::Map),
+        ("{}", Kind::Array),
+        ("{", Kind::Map),
+    ] {
+        let error = refusal(&text(source), target);
+        assert_eq!(
+            error.code().as_str(),
+            "firestore.value_text_invalid",
+            "{source}"
+        );
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(
+            error.fact("type").and_then(|fact| fact.as_text()),
+            Some(target.name().as_str())
+        );
+    }
+    let out_of_range = refusal(&text("9223372036854775808"), Kind::Integer);
+    assert_eq!(out_of_range.code().as_str(), "firestore.value_out_of_range");
+    for (value, from, to) in [
+        (Value::Bytes(vec![0xff, 0x41]), "Bytes", "String"),
+        (Value::Double(f64::NAN), "Double", "Integer"),
+        (Value::Double(f64::INFINITY), "Double", "Integer"),
+        (Value::Double(f64::NEG_INFINITY), "Double", "Integer"),
+        (
+            Value::Double(9_223_372_036_854_775_808.0),
+            "Double",
+            "Integer",
+        ),
+        (
+            Value::Double(-9_223_372_036_854_777_856.0),
+            "Double",
+            "Integer",
+        ),
+        (Value::Double(1e300), "Double", "Integer"),
+    ] {
+        let error = refusal(
+            &value,
+            if to == "String" {
+                Kind::String
+            } else {
+                Kind::Integer
+            },
+        );
+        assert_eq!(error.code().as_str(), "firestore.conversion_refused");
+        assert_eq!(error.category(), Category::InvalidInput);
+        assert_eq!(
+            error.fact("from").and_then(|fact| fact.as_text()),
+            Some(from)
+        );
+        assert_eq!(error.fact("to").and_then(|fact| fact.as_text()), Some(to));
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("255") && !shown.contains("e300"), "{shown}");
+    }
+    // Not offered: a value to its own type, pairs the row does not list, and every conversion
+    // of a value FireCraft does not edit.
+    for (value, target) in [
+        (Value::Integer(1), Kind::Integer),
+        (text("x"), Kind::String),
+        (Value::Null, Kind::String),
+        (Value::Null, Kind::Integer),
+        (Value::Boolean(true), Kind::Integer),
+        (Value::Integer(1), Kind::Boolean),
+        (Value::Integer(1), Kind::Timestamp),
+        (Value::Timestamp(Timestamp::EPOCH), Kind::Integer),
+        (Value::Bytes(vec![1]), Kind::Integer),
+        (Value::Integer(1), Kind::Bytes),
+        (Value::Array(vec![]), Kind::Map),
+        (Value::Map(Map::new()), Kind::Array),
+        (point(0.0, 0.0), Kind::Double),
+        (text("[1.0]"), Kind::Vector),
+        (Value::Vector(vec![1.0]), Kind::String),
+        (Value::Vector(vec![1.0]), Kind::Null),
+        (Value::Map(map(vec![("__k__", Value::Null)])), Kind::String),
+        (Value::Map(map(vec![("__k__", Value::Null)])), Kind::Null),
+    ] {
+        assert_eq!(
+            converted(&value, target),
+            Conversion::NotOffered,
+            "{value:?} to {target:?}"
+        );
+    }
+}
+
+/// A map and an array go to string as Typed JSON and come back from it equal.
+#[test]
+fn a_map_and_an_array_go_to_string_and_back_as_typed_json() {
+    covers!("FS-085");
+    let other = DatabaseName::new("demo-project", "projects").unwrap();
+    for value in [
+        Value::Map(map(vec![
+            ("$x", Value::Double(-0.0)),
+            (
+                "r",
+                Value::Reference(Reference {
+                    database: other,
+                    path: path("a/b"),
+                }),
+            ),
+            (
+                "n",
+                Value::Array(vec![Value::Map(Map::new()), Value::Double(f64::NAN)]),
+            ),
+            ("v", Value::Vector(vec![0.5])),
+        ])),
+        Value::Array(vec![
+            Value::Integer(i64::MIN),
+            Value::Timestamp(Timestamp::MAX),
+            Value::Bytes(vec![0, 255]),
+        ]),
+    ] {
+        let Conversion::Exact(Value::String(written)) = converted(&value, Kind::String) else {
+            panic!("{value:?} has no text");
+        };
+        assert_eq!(
+            converted(&Value::String(written), value.kind()),
+            Conversion::Exact(value)
         );
     }
 }

@@ -1,13 +1,18 @@
 //! Property tests of Typed JSON: the round trips of JOB-040 and QA-061, and the canonical form
 //! of JOB-262.
 
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: sizes, depths and boundaries are computed far from any overflow"
+)]
+
 use firecraft_testkit::covers;
 use firecraft_testkit::property::config;
 use firecraft_testkit::property::proptest::prelude::*;
 
 use super::*;
 use crate::firestore::properties::{document_path, double, fields, this_database, value};
-use crate::firestore::{Document, Value};
+use crate::firestore::{DatabaseName, Document, Value};
 use crate::json::{self, Limits, Number, Style};
 
 /// Limits wide enough for any generated value.
@@ -83,6 +88,68 @@ fn other_nans(value: &Value) -> Value {
     }
 }
 
+/// The Typed JSON of a value written another way that reads back to an equal value: the
+/// members of every object in the reverse order, a reference to `this` database by its full
+/// name, and a timestamp with three more fraction digits, all zero.
+fn rebuilt(value: &json::Value, this: &DatabaseName) -> json::Value {
+    match value {
+        json::Value::Array(items) => {
+            json::Value::Array(items.iter().map(|item| rebuilt(item, this)).collect())
+        }
+        json::Value::Object(members) => match members.as_slice() {
+            // A map's own fields are not markers, whatever their names: only their values are
+            // written another way.
+            [(name, json::Value::Object(fields))] if name == "$map" => json::Value::Object(vec![(
+                name.clone(),
+                json::Value::Object(
+                    fields
+                        .iter()
+                        .rev()
+                        .map(|(field, member)| (field.clone(), rebuilt(member, this)))
+                        .collect(),
+                ),
+            )]),
+            [(name, json::Value::String(path))] if name == "$reference" => {
+                json::Value::Object(vec![(
+                    name.clone(),
+                    json::Value::Object(vec![
+                        (String::from("path"), json::Value::String(path.clone())),
+                        (String::from("database"), json::Value::String(this.format())),
+                    ]),
+                )])
+            }
+            [(name, json::Value::String(time))] if name == "$timestamp" => json::Value::Object(
+                vec![(name.clone(), json::Value::String(time.replace('Z', "000Z")))],
+            ),
+            _ => json::Value::Object(
+                members
+                    .iter()
+                    .rev()
+                    .map(|(name, member)| (name.clone(), rebuilt(member, this)))
+                    .collect(),
+            ),
+        },
+        other => other.clone(),
+    }
+}
+
+/// The digits of a number's text, without its sign, point, exponent and the zeros at either
+/// end.
+fn significant_digits(text: &str) -> String {
+    let mantissa = text
+        .trim_start_matches('-')
+        .split(['e', 'E'])
+        .next()
+        .unwrap_or_default();
+    mantissa
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect::<String>()
+        .trim_start_matches('0')
+        .trim_end_matches('0')
+        .to_owned()
+}
+
 proptest! {
     #![proptest_config(config(1_024))]
 
@@ -126,7 +193,9 @@ proptest! {
     }
 
     /// The canonical form decodes back to the value, so two values with one canonical form are
-    /// equal; and equal values (NaN with any payload) have one canonical form.
+    /// equal; and equal values built differently (a map's fields given in another order, a
+    /// reference to this database by its full name, a NaN of another bit pattern, a timestamp
+    /// with trailing zero digits) have one canonical form.
     #[test]
     fn the_canonical_form_is_the_same_exactly_when_values_are_equal(
         left in value(5),
@@ -137,6 +206,19 @@ proptest! {
         let canonical = canonical_value(&left, &this);
         prop_assert_eq!(read_value(canonical.as_bytes(), LIMITS, &this), Ok(left.clone()));
         prop_assert_eq!(&canonical_value(&other_nans(&left), &this), &canonical);
+        let reordered = match &left {
+            Value::Map(map) => {
+                let mut fields: Vec<(String, Value)> = map.clone().into_iter().collect();
+                fields.reverse();
+                Value::Map(fields.into_iter().collect())
+            }
+            other => other.clone(),
+        };
+        prop_assert_eq!(&canonical_value(&reordered, &this), &canonical);
+        let text = json::write(&rebuilt(&encode(&left, &this), &this), Style::Compact);
+        let built = read_value(text.as_bytes(), LIMITS, &this);
+        prop_assert_eq!(built.as_ref(), Ok(&left));
+        prop_assert_eq!(&canonical_value(&built.unwrap(), &this), &canonical);
         prop_assert_eq!(canonical == canonical_value(&right, &this), left == right);
         // RFC 8785 is a fixed point: the canonical text read and written canonically again.
         let again = json::write(&json::read(canonical.as_bytes(), LIMITS).unwrap(), Style::Canonical);
@@ -154,19 +236,52 @@ proptest! {
     }
 
     #[test]
-    fn a_double_is_written_shortest_and_reads_back(double in double()) {
+    fn a_double_is_written_so_that_it_reads_back(double in double()) {
         covers!(P: "JOB-262");
         if let Some(number) = Number::from_f64(double) {
             let back = number.as_f64().unwrap();
             prop_assert!(back == double, "{}", number.as_text());
-            let shortest = format!("{:e}", double.abs());
-            let digits = shortest.split('e').next().unwrap().chars().filter(char::is_ascii_digit).count();
-            let written = number.as_text().split(['e', 'E']).next().unwrap()
-                .trim_start_matches(['-', '0', '.']).chars().filter(char::is_ascii_digit).collect::<String>();
-            prop_assert!(written.trim_end_matches('0').len() <= digits.max(1), "{}", number.as_text());
         } else {
             prop_assert!(!double.is_finite());
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(config(4_096))]
+
+    /// ECMAScript writes, among the shortest digit strings that read back, the one closest to
+    /// the value. The correctly rounded string of the same length is the closest one: whenever
+    /// it reads back, the digits written are its digits. This oracle takes its digits from the
+    /// standard library's rounding to a given precision, not from the shortest form it checks.
+    #[test]
+    fn a_double_is_written_with_the_closest_shortest_digits(bits in any::<u64>()) {
+        covers!(P: "JOB-262");
+        let double = f64::from_bits(bits);
+        prop_assume!(double.is_finite() && double != 0.0);
+        let number = Number::from_f64(double).unwrap();
+        let digits = significant_digits(number.as_text());
+        let length = digits.len().max(1);
+        let rounded = format!("{:.*e}", length - 1, double.abs());
+        prop_assume!(rounded.parse::<f64>().unwrap() == double.abs());
+        prop_assert_eq!(digits, significant_digits(&rounded), "{}", number.as_text());
+    }
+
+    /// Exact ties between two 17-digit strings that both read back, n + 0.25 and n + 0.75 in
+    /// [2⁵⁰, 2⁵¹), go to the even digit, as the correctly rounded text does.
+    #[test]
+    fn a_tie_between_two_shortest_texts_goes_to_even(
+        whole in (1_u64 << 50)..(1_u64 << 51),
+        quarter in prop::sample::select(&[0.25_f64, 0.75][..]),
+    ) {
+        covers!(P: "JOB-262");
+        #[expect(clippy::cast_precision_loss, reason = "below 2⁵¹ every integer is a double")]
+        let double = whole as f64 + quarter;
+        let number = Number::from_f64(double).unwrap();
+        let expected = format!("{double:.16e}");
+        prop_assert_eq!(significant_digits(number.as_text()), significant_digits(&expected));
+        let last = expected.split('e').next().unwrap().chars().last().unwrap();
+        prop_assert!(matches!(last, '0' | '2' | '4' | '6' | '8'), "{}", expected);
     }
 
     #[test]

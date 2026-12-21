@@ -62,11 +62,11 @@ jobs:
 
   fuzz:
     # QA-045, SEC-061: every fuzz target of `fuzz/`, one per parser of outside input, run for 60
-    # seconds each (22 targets: 22 minutes of fuzzing, with the build well under the job's 45), on
-    # a nightly toolchain pinned by date and installed in this job only (ADR-0015). A crash or a
-    # hang fails the job, names the target and the reproducer in an annotation, and uploads the
-    # reproducers; it is then filed as a security issue. Each target starts from its committed
-    # seeds, which no run changes; what a run adds is kept only for that run.
+    # seconds each (26 targets: 26 minutes of fuzzing, with the build well under the rest of the
+    # job's 45), on a nightly toolchain pinned by date and installed in this job only (ADR-0015).
+    # A crash or a hang fails the job, names the target and the reproducer in an annotation, and
+    # uploads the reproducers; it is then filed as a security issue. Each target starts from its
+    # committed seeds, which no run changes; what a run adds is kept only for that run.
     #
     # Three things are pinned: FUZZ_TOOLCHAIN below, the version and SHA-256 of cargo-fuzz in
     # .github/actions/install-tools/action.yml, and fuzz/Cargo.lock.

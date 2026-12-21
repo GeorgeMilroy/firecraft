@@ -1,0 +1,1 @@
+[1,2.5,{"$double":42},{"$double":"-0"},{"$double":"NaN"},{"$int":"9007199254740993"},{"$timestamp":"2026-12-19T10:15:30.123456Z"},{"$bytes":"AAEC+/8="},{"$geopoint":{"latitude":1,"longitude":{"$double":"-Infinity"}}},{"$vector":[0.1,1]},{"$reference":"users/abc"},{"$reference":{"database":"projects/demo-project/databases/projects","path":"c/d"}}]

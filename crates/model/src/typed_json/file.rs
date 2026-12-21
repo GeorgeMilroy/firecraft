@@ -12,6 +12,40 @@ use super::encode::{encode, encode_document};
 /// The version of Typed JSON this build writes, and the newest it reads (JOB-041).
 pub const FORMAT_VERSION: u64 = 1;
 
+/// The deepest JSON every reader of Typed JSON reads, whatever larger limit its caller passes:
+/// a text nested deeper is refused with `typed_json.too_deep`, at the place it goes too deep,
+/// before any value is built from it. It keeps the recursion of reading, decoding and dropping
+/// the JSON within a small stack.
+///
+/// It is the depth of the deepest Typed JSON this build writes, so that whatever a reader
+/// accepts is read back once written: a value of
+/// [`MAX_VALUE_DEPTH`](crate::firestore::MAX_VALUE_DEPTH) levels, each map written as
+/// `{"$map": …}` (two levels of JSON), whose innermost value is a marker of three levels
+/// (`{"$geopoint": {"latitude": {"$double": "NaN"}, …}}`), in a file of three levels around it
+/// (the file, its `documents` and the envelope).
+pub const MAX_JSON_DEPTH: usize = 2 * crate::firestore::MAX_VALUE_DEPTH + 6;
+
+/// The byte-order mark of UTF-8, which some tools write at the start of a file.
+const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+
+/// `limits` with the depth held to [`MAX_JSON_DEPTH`].
+const fn bounded(limits: Limits) -> Limits {
+    Limits {
+        max_bytes: limits.max_bytes,
+        max_depth: if limits.max_depth < MAX_JSON_DEPTH {
+            limits.max_depth
+        } else {
+            MAX_JSON_DEPTH
+        },
+    }
+}
+
+/// A file's bytes without one byte-order mark at their start (JOB-041); FireCraft never writes
+/// one. The size limit counts the mark, and a place in the text is counted after it.
+fn without_mark(input: &[u8]) -> &[u8] {
+    input.strip_prefix(BYTE_ORDER_MARK).unwrap_or(input)
+}
+
 /// What an export covered: the collections, and whether their subcollections came too.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Scope {
@@ -86,7 +120,9 @@ pub enum FileError {
 impl FileError {
     /// The error shown: `typed_json.too_large`, `typed_json.too_deep`, `typed_json.not_json`
     /// and `typed_json.repeated_name` (`InvalidInput`, with `line` and `column` where there is a
-    /// place); `typed_json.invalid` (`InvalidInput`, with `rule`, `depth` and `line`); and
+    /// place); `typed_json.invalid`, or `typed_json.too_deep` for a value deeper than
+    /// [`MAX_VALUE_DEPTH`](crate::firestore::MAX_VALUE_DEPTH) (`InvalidInput`, with `rule`,
+    /// `depth` and `line`); and
     /// `typed_json.version_newer` (`Unsupported`, with `found` and `supported`), whose message
     /// says that a newer FireCraft wrote the file.
     #[must_use]
@@ -240,8 +276,10 @@ fn read_header(value: &json::Value) -> Result<Header, FileError> {
     })
 }
 
-/// Reads a Typed JSON file from `input` within `limits`, references without a database being in
-/// `this` one. A file of a newer `formatVersion` is refused before its documents are read.
+/// Reads a Typed JSON file from `input` within `limits` (its depth never above
+/// [`MAX_JSON_DEPTH`]), references without a database being in `this` one. One byte-order mark
+/// at the start is skipped. A file of a newer `formatVersion` is refused before its documents
+/// are read.
 ///
 /// # Errors
 ///
@@ -251,7 +289,10 @@ pub fn read_file(
     limits: Limits,
     this: &DatabaseName,
 ) -> Result<TypedJsonFile, FileError> {
-    let value = json::read(input, limits).map_err(FileError::Read)?;
+    if input.len() > limits.max_bytes {
+        return Err(FileError::Read(ReadError::TooLarge));
+    }
+    let value = json::read(without_mark(input), bounded(limits)).map_err(FileError::Read)?;
     let header = read_header(&value)?;
     let items = value
         .get("documents")
@@ -301,9 +342,10 @@ pub fn write_lines(header: &Header, documents: &[Document], this: &DatabaseName)
 }
 
 /// Reads Typed JSON Lines from one buffer: the header line, then one envelope per line. The
-/// whole buffer is held to `limits.max_bytes` and each line to `limits.max_depth`. A line may
-/// end in CR LF; empty lines after the last envelope are ignored. Reading a large file as a
-/// stream is JOB-046 (M3).
+/// whole buffer is held to `limits.max_bytes` and each line to `limits.max_depth` (never above
+/// [`MAX_JSON_DEPTH`]). One byte-order mark at the start is skipped. A line may end in CR LF;
+/// an empty line anywhere after the header is skipped, and its number still counts. Reading a
+/// large file as a stream is JOB-046 (M3).
 ///
 /// # Errors
 ///
@@ -316,9 +358,10 @@ pub fn read_lines(
     if input.len() > limits.max_bytes {
         return Err(FileError::Read(ReadError::TooLarge));
     }
+    let limits = bounded(limits);
     let mut header = None;
     let mut documents = Vec::new();
-    for (index, line) in input.split(|byte| *byte == b'\n').enumerate() {
+    for (index, line) in without_mark(input).split(|byte| *byte == b'\n').enumerate() {
         let number = u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1);
         let line = line.strip_suffix(b"\r").unwrap_or(line);
         if line.is_empty() && header.is_some() {
@@ -361,13 +404,15 @@ pub fn write_value(value: &Value, this: &DatabaseName, style: Style) -> String {
     json::write(&encode(value, this), style)
 }
 
-/// Reads one value from Typed JSON text without a header, as the current version (JOB-041).
+/// Reads one value from Typed JSON text without a header, as the current version (JOB-041),
+/// within `limits` (its depth never above [`MAX_JSON_DEPTH`]). The text is read strictly: a
+/// byte-order mark is not JSON.
 ///
 /// # Errors
 ///
 /// [`FileError::Read`] or [`FileError::Decode`].
 pub fn read_value(input: &[u8], limits: Limits, this: &DatabaseName) -> Result<Value, FileError> {
-    let value = json::read(input, limits).map_err(FileError::Read)?;
+    let value = json::read(input, bounded(limits)).map_err(FileError::Read)?;
     decoded(decode(&value, this))
 }
 
@@ -378,7 +423,8 @@ pub fn write_document(document: &Document, this: &DatabaseName, style: Style) ->
 }
 
 /// Reads one document's envelope from Typed JSON text without a header, as the current version
-/// (JOB-041).
+/// (JOB-041), within `limits` (its depth never above [`MAX_JSON_DEPTH`]). The text is read
+/// strictly: a byte-order mark is not JSON.
 ///
 /// # Errors
 ///
@@ -388,6 +434,6 @@ pub fn read_document(
     limits: Limits,
     this: &DatabaseName,
 ) -> Result<Document, FileError> {
-    let value = json::read(input, limits).map_err(FileError::Read)?;
+    let value = json::read(input, bounded(limits)).map_err(FileError::Read)?;
     decoded(decode_document(&value, this))
 }

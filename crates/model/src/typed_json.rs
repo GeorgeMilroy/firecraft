@@ -30,6 +30,13 @@
 //! the other database's full name otherwise (JOB-042). A decode failure names the place in the
 //! JSON, as [`Step`]s for the screen, and its rule; the [`Error`](crate::Error) it becomes holds the rule and
 //! the depth only, never a name or a value (SEC-091).
+//!
+//! Every reader is bounded twice, whatever limits its caller passes: the JSON is read no deeper
+//! than [`MAX_JSON_DEPTH`], and a value is decoded no deeper than
+//! [`MAX_VALUE_DEPTH`](crate::firestore::MAX_VALUE_DEPTH), the bound every recursive walk of a
+//! value relies on. A reader of a file ([`read_file`], [`read_lines`]) skips one byte-order mark
+//! at its start, which some tools write (JOB-041); FireCraft never writes one, and the readers
+//! of a bare text ([`read_value`], [`read_document`], the clipboard's) take none.
 
 pub mod base64;
 mod canonical;
@@ -43,8 +50,8 @@ pub use canonical::{HashRule, canonical_document, canonical_value};
 pub use decode::{DecodeError, DecodeRule, Step, decode, decode_document, format_json_path};
 pub use encode::{encode, encode_document, encode_fields};
 pub use file::{
-    FORMAT_VERSION, FileError, Header, Scope, TypedJsonFile, read_document, read_file, read_lines,
-    read_value, write_document, write_file, write_lines, write_value,
+    FORMAT_VERSION, FileError, Header, MAX_JSON_DEPTH, Scope, TypedJsonFile, read_document,
+    read_file, read_lines, read_value, write_document, write_file, write_lines, write_value,
 };
 pub use plain::{plain, plain_fields, plain_text};
 

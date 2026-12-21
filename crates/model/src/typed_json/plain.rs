@@ -11,15 +11,16 @@ fn text(value: &str) -> json::Value {
     json::Value::String(value.to_owned())
 }
 
-/// A double in its nearest JSON form: the shortest number, or `"NaN"`, `"Infinity"`,
-/// `"-Infinity"`; −0.0 is the string `"-0"`, which is Typed JSON's `{"$double": "-0"}` without
-/// its marker, since JSON tools write the number `-0` as `0`.
+/// A double in its nearest JSON form: the shortest number, the number `-0` for −0.0 (JOB-044),
+/// or `"NaN"`, `"Infinity"`, `"-Infinity"`, which JSON has no number for.
 fn double(value: f64) -> json::Value {
     match Number::from_f64(value) {
         None if value.is_nan() => text("NaN"),
         None if value.is_sign_negative() => text("-Infinity"),
         None => text("Infinity"),
-        Some(_) if is_negative_zero(value) => text("-0"),
+        Some(number) if is_negative_zero(value) => {
+            json::Value::Number(Number::parse("-0").unwrap_or(number))
+        }
         Some(number) => json::Value::Number(number),
     }
 }
@@ -27,8 +28,8 @@ fn double(value: f64) -> json::Value {
 /// The plain JSON of `value` (JOB-044): a timestamp as RFC 3339 in UTC with six fraction
 /// digits; a reference as its path relative to `this` database, or the full name of another
 /// database's document; bytes in standard base64 with padding; a geopoint as
-/// `{"latitude": …, "longitude": …}`; NaN and the infinities as `"NaN"`, `"Infinity"` and
-/// `"-Infinity"`; an integer outside ±(2⁵³−1) as a decimal string; a vector as an array of
+/// `{"latitude": …, "longitude": …}`; −0.0 as the number `-0`; NaN and the infinities as
+/// `"NaN"`, `"Infinity"` and `"-Infinity"`; an integer outside ±(2⁵³−1) as a decimal string; a vector as an array of
 /// numbers; every other value as Typed JSON writes it, without a marker (a whole double as a
 /// number, a map with a name beginning `$` as a plain object).
 #[must_use]
@@ -63,7 +64,11 @@ pub fn plain(value: &Value, this: &DatabaseName) -> json::Value {
             (String::from("longitude"), double(point.longitude)),
         ]),
         Value::Array(items) => {
-            json::Value::Array(items.iter().map(|item| plain(item, this)).collect())
+            let mut array = Vec::with_capacity(items.len());
+            for item in items {
+                array.push(plain(item, this));
+            }
+            json::Value::Array(array)
         }
         Value::Map(map) => plain_fields(map, this),
         Value::Vector(values) => {
@@ -75,11 +80,11 @@ pub fn plain(value: &Value, this: &DatabaseName) -> json::Value {
 /// The plain JSON of a map or a document's fields: an object.
 #[must_use]
 pub fn plain_fields(map: &Map, this: &DatabaseName) -> json::Value {
-    json::Value::Object(
-        map.iter()
-            .map(|(name, value)| (name.clone(), plain(value, this)))
-            .collect(),
-    )
+    let mut members = Vec::with_capacity(map.len());
+    for (name, value) in map {
+        members.push((name.clone(), plain(value, this)));
+    }
+    json::Value::Object(members)
 }
 
 /// The plain JSON of `value` as text.

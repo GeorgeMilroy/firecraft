@@ -4,7 +4,7 @@ use std::fmt;
 
 use crate::literal::StaticText;
 
-use super::limits::MAX_NAME_BYTES;
+use super::limits::{MAX_FIELD_PATH_BYTES, MAX_NAME_BYTES};
 
 /// Whether `name` matches `__.*__`: two underscores, anything, two underscores, the four
 /// underscores not shared (so `___` does not match and `____` does).
@@ -82,7 +82,7 @@ pub enum FieldPathRule {
     Escape,
     /// A quoted segment is not followed by a dot or the end.
     AfterQuote,
-    /// More than 1,500 bytes (KC-480).
+    /// More than 1,500 bytes as [`FieldPath::byte_len`] measures them (KC-480).
     TooLong,
 }
 
@@ -178,27 +178,54 @@ impl FieldPath {
         out
     }
 
-    /// The length in bytes of [`FieldPath::format`], which KC-480 limits to 1,500.
+    /// The length in bytes of [`FieldPath::format`]: the text, backticks and escapes included.
     #[must_use]
     pub fn formatted_len(&self) -> usize {
         self.format().len()
     }
 
+    /// The measure KC-480's 1,500 bytes are held to: the UTF-8 bytes of the names plus one byte
+    /// for each separator, without the backticks and backslashes of the quoted form, so that
+    /// every valid field name is a valid path of one segment. How Google counts is not
+    /// recorded; the server stays the judge of a path this measure lets through.
+    #[must_use]
+    pub fn byte_len(&self) -> usize {
+        self.segments
+            .iter()
+            .fold(self.segments.len().saturating_sub(1), |sum, segment| {
+                sum.saturating_add(segment.len())
+            })
+    }
+
     /// Reads the text [`FieldPath::format`] writes. An unquoted segment must be
     /// `[A-Za-z_][A-Za-z0-9_]*`; a quoted one may hold any character, a backslash only before a
     /// backslash or a backtick (FS-084: the emulator accepts a backslash before another character
-    /// but then names neither field, KC-542).
+    /// but then names neither field, KC-542). The path read is held to 1,500 bytes as
+    /// [`FieldPath::byte_len`] measures it.
     ///
     /// # Errors
     ///
-    /// [`FieldPathError`]: the rule and the character where it was broken.
+    /// [`FieldPathError`]: the rule and the character where it was broken; a path too long at
+    /// character 1.
     pub fn parse(text: &str) -> Result<Self, FieldPathError> {
-        if text.len() > super::limits::MAX_FIELD_PATH_BYTES {
-            return Err(FieldPathError {
-                rule: FieldPathRule::TooLong,
-                at: 1,
-            });
+        let too_long = FieldPathError {
+            rule: FieldPathRule::TooLong,
+            at: 1,
+        };
+        // The quoted text of a path within the limit is at most two and a half times as long
+        // (every character escaped, every one-byte segment quoted): anything longer is refused
+        // before it is read.
+        if text.len() > MAX_FIELD_PATH_BYTES.saturating_mul(3) {
+            return Err(too_long);
         }
+        let path = Self::read(text)?;
+        if path.byte_len() > MAX_FIELD_PATH_BYTES {
+            return Err(too_long);
+        }
+        Ok(path)
+    }
+
+    fn read(text: &str) -> Result<Self, FieldPathError> {
         let mut segments = Vec::new();
         let mut chars = text.chars().enumerate().peekable();
         let refuse = |rule, index: usize| FieldPathError {

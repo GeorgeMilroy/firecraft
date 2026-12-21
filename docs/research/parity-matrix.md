@@ -44,11 +44,11 @@ marked "(claimed)". What a tool merely plans is not listed.
 | M4 | 45 |
 | M5 | 26 |
 | M6 | 55 |
-| M7 | 51 |
+| M7 | 52 |
 | M8 | 40 |
 | M9 | 65 |
 | M10 | 41 |
-| M11 | 63 |
+| M11 | 62 |
 | M12 | 39 |
 | M13 | 12 |
 
@@ -148,7 +148,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 
 | Capability | Offered by | Requirement | Stage | Coverage |
 | --- | --- | --- | --- | --- |
-| Clicking a collection opens it in a tab; a modifier opens a new tab | Firefoo, Fuego | UX-020, FS-006 | M2 | Differently: opens in the current tab or a new one; an already open tab is not focused instead |
+| Clicking a collection opens it in a tab; a modifier opens a new tab | Firefoo, Fuego | UX-020, UX-305, FS-006 | M2 | Same |
 | Table, tree and JSON views of a collection or query result, switched without reading again | Firefoo, FirePilot, Fuego | FS-020 | M2 | Same |
 | Form view of one document's fields | FirePilot, Firexport | FS-027 | M2 | Same |
 | Panel (column) view in the style of the Firebase console, with a filter and context menu per panel and IDs loaded progressively | Firelize, Fuego | UX-214 | M2 | Same |
@@ -194,7 +194,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Values colored by type in table and tree | Firefoo, Fuego | FS-023, UX-123 | M2 | Same |
 | Exact types: integer versus double, NaN and infinities, microsecond timestamps shown as ISO text, bytes, references, geopoints, vectors | Firefoo, FirePilot, Fuego | FS-023, FS-024, FS-025 | M2 | Same |
 | URLs in data are clickable | Firefoo, Fuego | FS-026, SEC-032 | M2 | Differently: open in the system browser after a confirmation that shows the URL |
-| Option to show data in a monospace font | Firefoo | UX-212 | M2 | Same |
+| Option to show data in a monospace font | Firefoo | UX-212, UX-346 | M2 | Same |
 | Display formats for timestamps, numbers (fraction digits), geopoints and dates | Firefoo, Fuego | UX-212 | M2 | Same |
 | Display options: grid lines, how IDs are shortened, quotes around strings, label for empty strings | Fuego | UX-212 | M2 | Same |
 | Saved views per collection, one pinned as the default | FirePilot | UX-213 | M2 | Same |
@@ -865,8 +865,8 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Split the workspace into panes, drag tabs between panes, focus the next pane and move a tab into it by shortcut | Firefoo, Fuego (claimed) | UX-022, UX-310 | M2 | Same |
 | Open tabs are restored after a restart or an update | Firefoo | UX-024 | M2 | Same |
 | Each tab has its own project and environment, and a tab can be switched between projects or between a project and its emulator | Firelize | UX-004, UX-309 | M2 | Same |
-| Tab types: collection, query result (including live results), single document, collection group | Fuego | UX-306 | M2 | Same |
-| Tab shortcuts: new, close, next, previous, go to tab N, go to last tab | Firefoo, Firelize, Fuego | UX-140, UX-349 | M11 | Same |
+| Tab types: collection, query result (including live results), single document, collection group | Fuego | UX-306, FS-190 | M7 | Same: the types arrive in M2 and results that update live in M7 |
+| Tab shortcuts: new, close, next, previous, go to tab N, go to last tab | Firefoo, Firelize, Fuego | UX-140, UX-349 | M2 | Same |
 | Several native windows; open any item or project in a new window; tabs and data of different projects side by side across windows; works with macOS Stage Manager | Firelize, Fuego | UX-300, UX-301, UX-302, UX-313 | M11 | Differently: on the web a second window is a second browser tab that cannot write while the first holds the store (ARC-045) |
 | State is shared live across windows: an edit appears in every window that shows the same document | Fuego | UX-300 | M11 | Same |
 | Always-on-top window and fullscreen | Fuego | UX-303 | M11 | Differently: always-on-top is desktop only; the web uses the browser's fullscreen |
@@ -887,7 +887,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Context menu on each path segment | Fuego | UX-314 | M2 | Same |
 | Context menu on an item: open in new tab, open in new window, quick preview, bookmark, copy path, copy ID | Firelize, Fuego | UX-028, UX-313 | M11 | Same |
 | Peek: a light preview of a document, file or node that keeps the current tab, query and scroll position | Fuego | UX-312 | M2 | Same |
-| Find in page with next, previous and close | Fuego | UX-108, UX-315 | M2 | Same |
+| Find in page with next, previous and close | Fuego | UX-108 | M2 | Same |
 | Show or hide the sidebar; a hidden sidebar opens on hover | Fuego | UX-002, UX-319 | M11 | Same |
 
 ## Global search
@@ -1011,7 +1011,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Zoom the interface | Fuego | UX-068 | M0 | Same |
 | Custom or native title bar, with button style and position, a menu on F10 and an environment variable override | Fuego | UX-007, UX-304 | M11 | Differently: chosen in Settings; window buttons keep the platform's position and style |
 | Option to show data in a monospace font | Firefoo | UX-346 | M2 | Same |
-| Toasts with a chosen style, position and duration | Fuego | UX-353 | M2 | Same |
+| Toasts with a chosen style, position and duration | Fuego | UX-353 | M2 | Differently: position and duration are chosen; toasts have the one style of the design system, in the chosen theme |
 | Notification center | Fuego | UX-354 | M3 | Same |
 | Interface languages: English, Spanish, Brazilian Portuguese, German, French, Japanese, Korean, Simplified and Traditional Chinese; a language setting | Firexport, Fuego | UX-347, UX-348 | M11 | Same |
 | A look that matches the Firebase console, with an option to hide the product's logo | Firexport | UX-001 | M0 | Differently: FireCraft is its own app with its own design system and adds nothing to the console's pages |

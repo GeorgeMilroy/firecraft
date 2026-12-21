@@ -1,9 +1,9 @@
 # Firestore emulator experiments
 
-**Written:** 2026-12-21 · **Status:** E1 to E27 run on 2026-12-21 against Firebase CLI 15.26.0 and
+**Written:** 2026-12-21 · **Status:** E1 to E29 run on 2026-12-21 against Firebase CLI 15.26.0 and
 its Firestore emulator 1.22.0, as the tests
 `firestore_facts::a_second_database_in_firebase_json_at_startup` (E1) and
-`firestore_facts::the_firestore_emulator_answers_as_the_register_records` (E2 to E27) of the
+`firestore_facts::the_firestore_emulator_answers_as_the_register_records` (E2 to E29) of the
 `emulators` test binary of `firecraft-testkit`
 
 Some entries of the [knowledge register](knowledge-register.md) cannot be settled by reading
@@ -239,6 +239,37 @@ seen. An experiment never runs against a real project.
   and `updateTime` of the `get` are one time (KC-613); after the update `createTime` stays and
   `updateTime` becomes the new write result's, which equals its `commitTime` (KC-614). Test
   `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E28 (KC-607): an integer and a double of the same value in equality filters.** In one
+  collection write documents whose `n` holds the integer 1, the double 1.0, the integer 2, the
+  double 2.5 and the string `"1"`, and documents whose `a` holds `[1]` (integer), `[1.0]` (double)
+  and `[2]`, each double sent as a JSON number with its fraction, the body built as text. Run each
+  once with an integer and once with a double operand: `n == 1`, `n != 1`, `n in [1]`,
+  `n not-in [1]`, `a array-contains 1` and `a array-contains-any [1]`. In another collection
+  write the integer 9007199254740993 and the double 9007199254740992.0, and query `==` each way.
+  Record which documents each filter returns and how the values read back.
+  **Seen:** every filter takes the integer 1 and the double 1.0 as equal, with either operand:
+  `==` and `in` return both documents of 1, `!=` and `not-in` return those of 2, 2.5 and `"1"`
+  (none without `n`), and both array filters return those of `[1]` and `[1.0]`; the values keep
+  their types on a read (KC-616). The integer 2^53 + 1 and the double 2^53 are not equal: `==`
+  with each returns only its own document, and the emulator writes that double as
+  `9.007199254740992E15` (KC-617). What the real service does stays open (KC-607). Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E29 (KC-615): how the emulator measures a document name against 6 KiB.** For each reading of
+  KC-615 (the path below the database, the full resource name, the size of KC-511), build from
+  segments of at most 1,500 bytes the path whose name is exactly 6,144 bytes by that reading and
+  the one a byte longer, and create a document at each with a `commit` of one `update` write with
+  `currentDocument.exists` false; if every one is accepted, go on to twice and ten times the
+  limit. Read one accepted long-named document back with `get`, `batchGet` and a `runQuery` on its
+  parent.
+  **Seen:** the emulator accepts all eight creates with 200, up to a path of 61,440 bytes in 21
+  nested collections, and a `batchGet` finds each: it enforces no limit on the name, so it cannot
+  tell the readings apart (KC-618). Reading back showed a limit of the emulator's HTTP server: it
+  serves a request line of at most 4,096 bytes and answers a longer one with its bare
+  `404 Not Found`, so a `get` of the document of 6,145 path bytes and a `runQuery` on its parent's
+  URL are not served, while `batchGet` and a query sent to the root with `allDescendants` read it;
+  a `get` whose request line is exactly 4,096 bytes answers 200 and one of 4,097 bytes 404
+  (KC-619). Which reading Google uses stays open (KC-615). Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
 
 ## What the emulator cannot settle
 
@@ -253,3 +284,7 @@ seen. An experiment never runs against a real project.
 - **Console addresses** (KC-113) need a person in a signed-in browser.
 - **The sign of a zero** (KC-597) needs a real database, because the emulator answers a stored
   −0.0 as `0.0` (KC-610).
+- **Equality of an integer and a double** (KC-607) needs a real database, because the emulator's
+  answer (KC-616) may not be production's.
+- **How the 6 KiB limit on a document name is measured** (KC-615) needs a real database, because
+  the emulator enforces no limit on the name (KC-618).

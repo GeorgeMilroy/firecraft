@@ -1,9 +1,9 @@
 //! The Firestore emulator experiments of `docs/research/firestore-emulator-experiments.md` (E1 to
-//! E27) as contract tests: each step sends the experiment's requests to the pinned emulator and
+//! E29) as contract tests: each step sends the experiment's requests to the pinned emulator and
 //! asserts what the knowledge register records as seen, so that an emulator that behaves
 //! differently fails the test and names the entry to check again (QA-011).
 //!
-//! Starting a suite takes tens of seconds, so one test starts one suite and runs E2 to E27 as
+//! Starting a suite takes tens of seconds, so one test starts one suite and runs E2 to E29 as
 //! named steps, and E1, which needs a configuration of its own, has a test of its own. A step that
 //! finds something wrong does not stop the others: each finding is collected, and the test fails
 //! once at the end with all of them, each naming its experiment and its register entry. Every
@@ -541,7 +541,7 @@ async fn a_second_database_in_firebase_json_at_startup() {
     found.finish();
 }
 
-/// E2 to E27 against one suite of the default configuration: one `firestore` entry with the
+/// E2 to E29 against one suite of the default configuration: one `firestore` entry with the
 /// harness's closed rules.
 #[tokio::test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
@@ -577,6 +577,8 @@ async fn the_firestore_emulator_answers_as_the_register_records() {
     e25_the_admin_token_against_closed_rules(&firestore, &mut found).await;
     e26_a_negative_zero_on_a_round_trip(&firestore, &mut found).await;
     e27_the_create_time_after_a_create(&firestore, &mut found).await;
+    e28_integers_and_doubles_in_equality_filters(&firestore, &mut found).await;
+    e29_the_length_of_a_document_name(&firestore, &mut found).await;
 
     suite.stop().unwrap();
     found.finish();
@@ -2981,5 +2983,481 @@ async fn e27_the_create_time_after_a_create(firestore: &Firestore, found: &mut F
             after.json["updateTime"].as_str() == Some(rewritten.as_str()),
         ),
         &(200, true, true, true, true),
+    );
+}
+
+/// A request body as JSON text in which each `doubleValue` given as a string, as
+/// `{"doubleValue": "1.0"}`, becomes the JSON number written in that string, so that a double is
+/// sent with the fraction the test writes whatever the JSON library would write.
+fn with_doubles_as_written(body: &Value) -> String {
+    const KEY: &str = r#""doubleValue":""#;
+    let text = serde_json::to_string(body).unwrap();
+    let mut written = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find(KEY) {
+        let number_at = at + KEY.len();
+        let end = number_at + rest[number_at..].find('"').unwrap();
+        written.push_str(&rest[..number_at - 1]);
+        written.push_str(&rest[number_at..end]);
+        rest = &rest[end + 1..];
+    }
+    written.push_str(rest);
+    written
+}
+
+/// A double in its REST form, with its number as the text `written`, for
+/// [`with_doubles_as_written`].
+fn double(written: &str) -> Value {
+    json!({ "doubleValue": written })
+}
+
+/// An array of `values` in its REST form.
+fn array(values: &[Value]) -> Value {
+    json!({ "arrayValue": { "values": values } })
+}
+
+/// E28: an integer and a double of the same value in the equality filters `==`, `!=`, `in`,
+/// `not-in`, `array-contains` and `array-contains-any`, each run with an integer and with a double
+/// operand: each filter takes the integer 1 and the double 1.0 as equal, whichever the operand is,
+/// while each value keeps its type on a read. The integer 2^53 + 1 and the double 2^53 are not
+/// equal: `==` with each returns only its own document.
+async fn e28_integers_and_doubles_in_equality_filters(firestore: &Firestore, found: &mut Findings) {
+    let (e28, kc616, kc617) = ("E28", "KC-616", "KC-617");
+    let documents = [
+        ("e28/int-1", "n", int(1)),
+        ("e28/double-1", "n", double("1.0")),
+        ("e28/int-2", "n", int(2)),
+        ("e28/double-2.5", "n", double("2.5")),
+        ("e28/text-1", "n", json!({ "stringValue": "1" })),
+        ("e28/array-int-1", "a", array(&[int(1)])),
+        ("e28/array-double-1", "a", array(&[double("1.0")])),
+        ("e28/array-int-2", "a", array(&[int(2)])),
+        (
+            "e28big/int",
+            "n",
+            json!({ "integerValue": "9007199254740993" }),
+        ),
+        ("e28big/double", "n", double("9007199254740992.0")),
+    ];
+    let writes: Vec<Value> = documents
+        .iter()
+        .map(|(path, field, value)| {
+            let mut fields = serde_json::Map::new();
+            fields.insert((*field).to_owned(), value.clone());
+            json!({ "update": { "name": firestore.name(path), "fields": fields } })
+        })
+        .collect();
+    let body = with_doubles_as_written(&json!({ "writes": writes }));
+    found.expect(
+        e28,
+        kc616,
+        [
+            r#"{"doubleValue":1.0}"#,
+            r#"{"doubleValue":2.5}"#,
+            r#"{"doubleValue":9007199254740992.0}"#,
+            r#"{"integerValue":"9007199254740993"}"#,
+        ]
+        .iter()
+        .all(|number| body.contains(number)),
+        || {
+            format!(
+                "the body does not hold the numbers as written: {}",
+                shown(&body)
+            )
+        },
+    );
+    let written = firestore
+        .call_text(
+            "E28 ten documents",
+            Method::Post,
+            &firestore.documents(":commit"),
+            body,
+        )
+        .await;
+    assert_eq!(written.status, 200, "{}", shown(&written.text));
+
+    // The emulator keeps each number's type: read back, the integers are `integerValue` and the
+    // doubles `doubleValue`.
+    let read = firestore
+        .post(
+            "E28 batchGet of the numbers",
+            &firestore.documents(":batchGet"),
+            &json!({ "documents": [
+                firestore.name("e28/int-1"),
+                firestore.name("e28/double-1"),
+                firestore.name("e28/array-double-1"),
+                firestore.name("e28big/int"),
+                firestore.name("e28big/double"),
+            ] }),
+        )
+        .await;
+    let messages = read.stream();
+    let integers: Vec<&str> = messages
+        .iter()
+        .filter_map(|message| message["found"]["fields"]["n"]["integerValue"].as_str())
+        .collect();
+    found.equal(
+        e28,
+        kc616,
+        "batchGet of the numbers: status, the integers, the doubles as written",
+        &(read.status, integers, doubles(&read.text)),
+        &(
+            200,
+            vec!["1", "9007199254740993"],
+            strings(&["1.0", "1.0", "9.007199254740992E15"]),
+        ),
+    );
+
+    let one_or_more = ["double-1", "int-1"];
+    let not_one = ["double-2.5", "int-2", "text-1"];
+    let arrays_of_one = ["array-double-1", "array-int-1"];
+    for (label, field, op, operand, expected) in [
+        ("n == 1", "n", "EQUAL", int(1), &one_or_more[..]),
+        ("n == 1.0", "n", "EQUAL", double("1.0"), &one_or_more[..]),
+        ("n != 1", "n", "NOT_EQUAL", int(1), &not_one[..]),
+        ("n != 1.0", "n", "NOT_EQUAL", double("1.0"), &not_one[..]),
+        ("n in [1]", "n", "IN", array(&[int(1)]), &one_or_more[..]),
+        (
+            "n in [1.0]",
+            "n",
+            "IN",
+            array(&[double("1.0")]),
+            &one_or_more[..],
+        ),
+        (
+            "n not-in [1]",
+            "n",
+            "NOT_IN",
+            array(&[int(1)]),
+            &not_one[..],
+        ),
+        (
+            "n not-in [1.0]",
+            "n",
+            "NOT_IN",
+            array(&[double("1.0")]),
+            &not_one[..],
+        ),
+        (
+            "a array-contains 1",
+            "a",
+            "ARRAY_CONTAINS",
+            int(1),
+            &arrays_of_one[..],
+        ),
+        (
+            "a array-contains 1.0",
+            "a",
+            "ARRAY_CONTAINS",
+            double("1.0"),
+            &arrays_of_one[..],
+        ),
+        (
+            "a array-contains-any [1]",
+            "a",
+            "ARRAY_CONTAINS_ANY",
+            array(&[int(1)]),
+            &arrays_of_one[..],
+        ),
+        (
+            "a array-contains-any [1.0]",
+            "a",
+            "ARRAY_CONTAINS_ANY",
+            array(&[double("1.0")]),
+            &arrays_of_one[..],
+        ),
+    ] {
+        let body = with_doubles_as_written(&json!({ "structuredQuery": {
+            "from": [{ "collectionId": "e28" }],
+            "where": { "fieldFilter": {
+                "field": { "fieldPath": field }, "op": op, "value": operand,
+            } },
+        } }));
+        let reply = firestore
+            .call_text(
+                &format!("E28 {label}"),
+                Method::Post,
+                &firestore.documents(":runQuery"),
+                body,
+            )
+            .await;
+        let mut ids = reply.ids();
+        ids.sort();
+        found.equal(
+            e28,
+            kc616,
+            &format!("{label}: status, documents (sorted)"),
+            &(reply.status, ids),
+            &(200, strings(expected)),
+        );
+    }
+
+    for (label, operand, expected) in [
+        (
+            "n == 9007199254740993",
+            json!({ "integerValue": "9007199254740993" }),
+            ["int"],
+        ),
+        (
+            "n == 9007199254740992.0",
+            double("9007199254740992.0"),
+            ["double"],
+        ),
+    ] {
+        let body = with_doubles_as_written(&json!({ "structuredQuery": {
+            "from": [{ "collectionId": "e28big" }],
+            "where": { "fieldFilter": {
+                "field": { "fieldPath": "n" }, "op": "EQUAL", "value": operand,
+            } },
+        } }));
+        let reply = firestore
+            .call_text(
+                &format!("E28 {label}"),
+                Method::Post,
+                &firestore.documents(":runQuery"),
+                body,
+            )
+            .await;
+        let mut ids = reply.ids();
+        ids.sort();
+        found.equal(
+            e28,
+            kc617,
+            &format!("{label}: status, documents (sorted)"),
+            &(reply.status, ids),
+            &(200, strings(&expected)),
+        );
+    }
+}
+
+/// The limit of KC-517 on a document name: 6 KiB.
+const NAME_LIMIT: usize = 6 * 1024;
+
+/// A document path below the database of `length` bytes whose first segment begins `e29{tag}`:
+/// the fewest even number of segments of at most 1,500 bytes (KC-517) joined by `/`, of ASCII
+/// letters, `c` in collection IDs and `d` in document IDs.
+fn path_of_length(tag: &str, length: usize) -> String {
+    let mut segments = 2;
+    while segments * 1501 - 1 < length {
+        segments += 2;
+    }
+    let letters = length - (segments - 1);
+    let (base, extra) = (letters / segments, letters % segments);
+    (0..segments)
+        .map(|index| {
+            let size = base + usize::from(index < extra);
+            if index == 0 {
+                let head = format!("e29{tag}");
+                format!("{head}{}", "c".repeat(size - head.len()))
+            } else if index % 2 == 0 {
+                "c".repeat(size)
+            } else {
+                "d".repeat(size)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The three readings of KC-615 of the name of the document at `path`: the UTF-8 bytes of the
+/// path below the database, those of the full resource name, and the name's size as KC-511
+/// counts it (each collection ID and document ID with one more byte, plus 16).
+fn name_readings(firestore: &Firestore, path: &str) -> [usize; 3] {
+    [
+        path.len(),
+        firestore.name(path).len(),
+        path.split('/')
+            .map(|segment| segment.len() + 1)
+            .sum::<usize>()
+            + 16,
+    ]
+}
+
+/// E29: documents whose names lie exactly at 6 KiB and one byte over it by each reading of
+/// KC-615, then at twice and ten times the limit, each created with a `commit` as a create is
+/// sent: the emulator accepts every one, so it enforces no limit on the name. A request whose
+/// request line is over 4,096 bytes is not served (bare 404), so a long name cannot be read with
+/// `get` or with a `runQuery` on its parent, while `batchGet` and a query sent to the root read it.
+async fn e29_the_length_of_a_document_name(firestore: &Firestore, found: &mut Findings) {
+    let (e29, kc618, kc619) = ("E29", "KC-618", "KC-619");
+    let prefix = firestore.name("").len();
+    let mut cases = Vec::new();
+    for (tag, reading, at_limit) in [
+        ("r1", 0, NAME_LIMIT),
+        ("r2", 1, NAME_LIMIT - prefix),
+        ("r3", 2, NAME_LIMIT - 17),
+    ] {
+        for over in [0, 1] {
+            cases.push((format!("{tag}{over}"), reading, at_limit + over));
+        }
+    }
+    cases.push(("x2".to_owned(), 0, 2 * NAME_LIMIT));
+    cases.push(("x10".to_owned(), 0, 10 * NAME_LIMIT));
+
+    // Each create: the tag, the reading it is built for, that reading of its name, the status.
+    let mut seen = Vec::new();
+    let mut paths = Vec::new();
+    for (tag, reading, length) in cases {
+        let path = path_of_length(&tag, length);
+        let readings = name_readings(firestore, &path);
+        let reply = firestore
+            .commit(
+                &format!(
+                    "E29 {tag}: {} segments, path {} bytes, full name {}, KC-511 size {}",
+                    path.split('/').count(),
+                    readings[0],
+                    readings[1],
+                    readings[2]
+                ),
+                &[json!({
+                    "update": { "name": firestore.name(&path), "fields": { "v": int(1) } },
+                    "currentDocument": { "exists": false },
+                })],
+            )
+            .await;
+        seen.push((tag.clone(), reading, readings[reading], reply.status));
+        paths.push((tag, path));
+    }
+    let expected: Vec<(String, usize, usize, u16)> = [
+        ("r10", 0, NAME_LIMIT),
+        ("r11", 0, NAME_LIMIT + 1),
+        ("r20", 1, NAME_LIMIT),
+        ("r21", 1, NAME_LIMIT + 1),
+        ("r30", 2, NAME_LIMIT),
+        ("r31", 2, NAME_LIMIT + 1),
+        ("x2", 0, 2 * NAME_LIMIT),
+        ("x10", 0, 10 * NAME_LIMIT),
+    ]
+    .iter()
+    .map(|(tag, reading, size)| ((*tag).to_owned(), *reading, *size, 200))
+    .collect();
+    found.equal(
+        e29,
+        kc618,
+        "creates at and one byte over 6 KiB by each reading, at twice and ten times: tag, \
+         reading, its size, status",
+        &seen,
+        &expected,
+    );
+    let names: Vec<String> = paths.iter().map(|(_, path)| firestore.name(path)).collect();
+    let all = firestore
+        .post(
+            "E29 batchGet of every long name",
+            &firestore.documents(":batchGet"),
+            &json!({ "documents": names }),
+        )
+        .await;
+    let found_names: Vec<String> = all
+        .stream()
+        .iter()
+        .filter_map(|message| message["found"]["name"].as_str())
+        .map(str::to_owned)
+        .collect();
+    found.equal(
+        e29,
+        kc618,
+        "batchGet of every long name: status, documents found",
+        &(
+            all.status,
+            found_names.len(),
+            names.iter().all(|name| found_names.contains(name)),
+        ),
+        &(200, names.len(), true),
+    );
+
+    // The emulator serves a request line of at most 4,096 bytes: `GET /v1/{full name} HTTP/1.1`
+    // is 17 bytes longer than the full name. One byte more and it answers its bare 404.
+    for (label, line, status) in [("4,096", 4096, 200), ("4,097", 4097, 404)] {
+        let full_name = line - "GET /v1/ HTTP/1.1".len();
+        let path = path_of_length(&format!("line{line}"), full_name - prefix);
+        firestore.put(&path, &json!({ "v": int(1) })).await;
+        let url = firestore.documents(&format!("/{path}"));
+        let request_line = format!(
+            "GET {} HTTP/1.1",
+            url.strip_prefix(&firestore.origin).unwrap()
+        );
+        let read = firestore
+            .get(
+                &format!("E29 get with a request line of {label} bytes"),
+                &url,
+            )
+            .await;
+        found.equal(
+            e29,
+            kc619,
+            &format!("get with a request line of {label} bytes: its length, status"),
+            &(request_line.len(), read.status),
+            &(line, status),
+        );
+        if status == 404 {
+            found.not_served(
+                e29,
+                kc619,
+                &format!("get with a request line of {label} bytes"),
+                &read,
+            );
+        } else {
+            found.equal(
+                e29,
+                kc619,
+                &format!("get with a request line of {label} bytes: the name"),
+                &read.json["name"].as_str(),
+                &Some(firestore.name(&path).as_str()),
+            );
+        }
+    }
+
+    // The document one byte over every reading: `get` and a `runQuery` on its parent name it in
+    // the URL, over 4,096 bytes, and are not served; `batchGet` and a query over every collection
+    // with its last collection's ID, sent to the root, read it.
+    let path = &paths.iter().find(|(tag, _)| tag == "r11").unwrap().1;
+    let name = firestore.name(path);
+    let (parent, collection) = path
+        .rsplit_once('/')
+        .and_then(|(collection_path, _)| collection_path.rsplit_once('/'))
+        .unwrap();
+    let read = firestore
+        .get("E29 get of r11", &firestore.documents(&format!("/{path}")))
+        .await;
+    found.not_served(
+        e29,
+        kc619,
+        "get of a name of 6,145 bytes below the database",
+        &read,
+    );
+    let queried = firestore
+        .post(
+            "E29 runQuery on the parent of r11",
+            &firestore.documents(&format!("/{parent}:runQuery")),
+            &json!({ "structuredQuery": { "from": [{ "collectionId": collection }] } }),
+        )
+        .await;
+    found.not_served(e29, kc619, "runQuery on the parent of r11", &queried);
+    let batch = firestore
+        .post(
+            "E29 batchGet of r11",
+            &firestore.documents(":batchGet"),
+            &json!({ "documents": [name] }),
+        )
+        .await;
+    found.equal(
+        e29,
+        kc619,
+        "batchGet of r11: status, the name found",
+        &(batch.status, batch.json[0]["found"]["name"].as_str()),
+        &(200, Some(name.as_str())),
+    );
+    let group = firestore
+        .query(
+            "E29 query over every collection for r11",
+            &json!({ "from": [{ "collectionId": collection, "allDescendants": true }] }),
+        )
+        .await;
+    found.equal(
+        e29,
+        kc619,
+        "query over every collection for r11: status, the document among those returned",
+        &(group.status, group.paths().contains(path)),
+        &(200, true),
     );
 }

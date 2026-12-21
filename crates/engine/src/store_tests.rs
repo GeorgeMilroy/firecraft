@@ -632,7 +632,10 @@ fn an_export_imported_into_an_empty_store_gives_the_same_settings() {
             &json!({"contents": contents, "sections": [], "apply": true}),
         )
         .unwrap();
-    assert_eq!(skipped["skipped_sections"], json!(["settings"]));
+    assert_eq!(
+        skipped["skipped_sections"],
+        json!(["settings", "connections"])
+    );
     assert!(skipped["changes"].as_array().unwrap().is_empty());
 }
 

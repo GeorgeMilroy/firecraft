@@ -109,10 +109,34 @@ your Google Account named above.
 Under **Export and import**:
 
 - **Export settings** writes a settings file, `firecraft-settings.json` by default, where you
-  choose. It holds your settings and never a credential, so you can bring them to another device.
-  In this version it holds your settings only, not your connections.
+  choose. It holds your settings and your saved connections, in your order, and never a
+  credential, so you can bring them to another device. The section says how many connections the
+  file will hold before you choose where to save it.
 - **Import settings** reads such a file and shows what would change before anything does. Nothing
   changes until you import; imported settings replace the ones you have.
+
+A connection in the file holds its name, project, sign-in method, environment tag, read-only
+state, the account it acts as, its quota project, emulator addresses, group, colour, notes,
+default database and how many requests it runs at once. It never holds a key, a token, a client
+secret, a Google sign-in, the confirmed location of the Google Cloud CLI, the dates it was added
+or last used, or anything of the key that protects your saved data.
+
+When you import, tick the sections to bring in. Each connection of the file is listed with its
+name, project, method and tag, and nothing is chosen for it at first:
+
+- one that is not saved here: **Add** or **Skip**;
+- one that is saved here: **Skip**, **Replace** (the saved one takes the file's values) or
+  **Add as a copy** (a new connection whose name ends in "(copy)").
+
+**Import** waits until each listed connection has a choice. A replace lists each difference, and
+asks you to tick, one by one, other emulator addresses, another environment tag, read-only turned
+on or off, and a dropped link to its credential: a replace keeps the credential only when the
+method, the project and the account stay the same. The credential itself stays saved either way.
+
+A connection that is added or copied comes without its credential: give it its key, paste a
+token, confirm the Google Cloud CLI's location or sign in again before it can be used. Until then
+it sends nothing. After the import, the section says how many connections were added, copied,
+replaced and left out, with a button to Home, which lists what each one needs.
 
 A change that makes a protection weaker is marked **Less safe**, and you apply each one on its
 own, with "Apply this change to" and the setting's name. Sections of the file that this version
@@ -120,10 +144,11 @@ does not import are listed as skipped.
 
 FireCraft refuses a file, and changes nothing, when it is larger than a settings file may be,
 nested too deep, not JSON, not a FireCraft settings file, written by a newer version of FireCraft,
-or when it gives a setting a value it cannot have.
-
-The location of the Google Cloud CLI that you confirmed is never exported, and an import never
-sets it.
+when it gives a setting a value it cannot have, or when a connection in it is not one FireCraft
+could save: two with the same ID, more than 1,000, a value that typed input would refuse, or an
+emulator address on another machine where this version accepts only this one. The message names
+the connection by its place in the file. An import saves everything you chose at once, or
+nothing.
 
 ## In the web app
 

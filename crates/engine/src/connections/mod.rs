@@ -25,6 +25,7 @@ pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
 pub(crate) mod limit;
+pub mod transfer;
 pub(crate) mod uses;
 pub mod view;
 

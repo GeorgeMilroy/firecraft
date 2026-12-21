@@ -1,0 +1,802 @@
+//! Connections through the settings file, on the fakes of the ports: an export of a connection
+//! of every method holds none of their secrets, an import adds, copies or replaces each
+//! connection only as the user chose, the changes that need it are confirmed one by one, and an
+//! import that cannot be saved whole keeps nothing (LOC-040, LOC-041, LOC-045, SEC-065).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use firecraft_model::{Category, Error, SecretBytes, UtcTime};
+use firecraft_ports::fakes::{
+    FakeClock, FakeKvStore, FakeLogSink, FakeRandom, FakeSpawner, block_on,
+};
+use firecraft_ports::{
+    BoxFuture, InstanceGuard, KeyProtector, KeyRange, KvEntry, KvStore, Logger, Precondition,
+    Table, WriteBatch, WriteOp,
+};
+use firecraft_store::layout::RECORDS;
+use firecraft_store::records::{
+    ConnectionRecord, Connections, CredentialRecord, Credentials, EmulatorHost,
+    EmulatorService as StoredService, Environment, GcloudLocationRecord, GoogleSignInRecord,
+    Method, OAuthClientRecord, RecordId, Secret,
+};
+use firecraft_store::{Fencing, M1_FAMILIES};
+use firecraft_testkit::covers;
+use serde_json::{Value, json};
+
+use super::{ACCOUNT, Google, PASTED, WITH_VAULT, id_of, key_file, rig_with};
+use crate::commands::settings::{IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, IMPORT_UNCONFIRMED};
+use crate::store_tests::{Source, about, new_source};
+use crate::{Caller, CredentialHome, Engine, Options, Ports, StorePorts, StoreSource, commands};
+
+const GCLOUD_ID: &str = "3c1d2e4f-0000-4000-8000-000000000001";
+const LOCATION_ID: &str = "3c1d2e4f-0000-4000-8000-000000000002";
+const GOOGLE_ID: &str = "3c1d2e4f-0000-4000-8000-000000000003";
+const SIGN_IN_ID: &str = "3c1d2e4f-0000-4000-8000-000000000004";
+const CLIENT_ID: &str = "3c1d2e4f-0000-4000-8000-000000000005";
+const EMULATOR_ID: &str = "3c1d2e4f-0000-4000-8000-000000000006";
+const LOCATION: &str = "/opt/example-sdk/bin/gcloud";
+const REFRESH: &str = "synthetic-refresh-token";
+const CLIENT_SECRET: &str = "synthetic-client-secret";
+
+fn id(text: &str) -> RecordId {
+    RecordId::parse(text).unwrap()
+}
+
+/// Saves, as an earlier run would have, a `gcloud` connection with its confirmed location, a
+/// Google sign-in connection with its sign-in and client, and an emulator connection.
+fn seed(source: &Source) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    let mut gcloud = ConnectionRecord::new(
+        id(GCLOUD_ID),
+        String::from("Demo gcloud"),
+        String::from("demo-project"),
+        Method::Gcloud,
+        Environment::Staging,
+        Some(String::from("user@example.com")),
+        Some(id(LOCATION_ID)),
+    );
+    gcloud.position = 10;
+    gcloud.added = Some(1_700_000_000_001);
+    gcloud.last_used = Some(1_700_000_000_002);
+    let mut google = ConnectionRecord::new(
+        id(GOOGLE_ID),
+        String::from("Demo sign-in"),
+        String::from("demo-project"),
+        Method::GoogleSignIn,
+        Environment::Production,
+        Some(String::from("someone@example.com")),
+        Some(id(SIGN_IN_ID)),
+    );
+    google.position = 11;
+    google.group = Some(String::from("Team"));
+    let mut emulator = ConnectionRecord::new(
+        id(EMULATOR_ID),
+        String::from("Demo emulators"),
+        String::from("demo-project"),
+        Method::Emulator,
+        Environment::Local,
+        None,
+        None,
+    );
+    emulator.position = 12;
+    emulator.emulators = vec![EmulatorHost {
+        service: StoredService::Firestore,
+        host: String::from("127.0.0.1"),
+        port: 8080,
+        https: false,
+    }];
+    let credentials = vec![
+        (
+            id(LOCATION_ID),
+            CredentialRecord::GcloudLocation(GcloudLocationRecord {
+                id: id(LOCATION_ID),
+                location: String::from(LOCATION),
+                real_path: String::from(LOCATION),
+                owner: None,
+                mode: 0o755,
+                size: 1,
+                modified: None,
+            }),
+        ),
+        (
+            id(SIGN_IN_ID),
+            CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+                id: id(SIGN_IN_ID),
+                client: id(CLIENT_ID),
+                client_id: String::from("demo-client.apps.example.test"),
+                sub: String::from("1"),
+                email: String::from("someone@example.com"),
+                scopes: Vec::new(),
+                refresh_token: Secret::new(SecretBytes::new(REFRESH.as_bytes().to_vec())),
+            }),
+        ),
+        (
+            id(CLIENT_ID),
+            CredentialRecord::OAuthClient(OAuthClientRecord {
+                id: id(CLIENT_ID),
+                name: String::from("Demo client"),
+                client_id: String::from("demo-client.apps.example.test"),
+                client_secret: Secret::new(SecretBytes::new(CLIENT_SECRET.as_bytes().to_vec())),
+            }),
+        ),
+    ];
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        for record in [gcloud, google, emulator] {
+            store
+                .put::<Connections>(record.id.record_key(), record)
+                .await
+                .unwrap();
+        }
+        for (key, credential) in credentials {
+            store
+                .put::<Credentials>(key.record_key(), credential)
+                .await
+                .unwrap();
+        }
+    })
+    .unwrap();
+}
+
+/// Saves `records` in `source`'s store, as an earlier run would have.
+fn put_connections(source: &Source, records: Vec<ConnectionRecord>) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(5)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        for record in records {
+            store
+                .put::<Connections>(record.id.record_key(), record)
+                .await
+                .unwrap();
+        }
+    })
+    .unwrap();
+}
+
+/// A store with a connection of every method, each with its credential, and the engine on it:
+/// the key and the pasted token are added through their commands.
+fn every_method() -> (super::Rig, String, String) {
+    let source = new_source();
+    seed(&source);
+    let rig = rig_with(
+        &source,
+        &Google::knowing(&["demo-project", "demo-other"]),
+        &WITH_VAULT,
+    );
+    let key = id_of(&rig.add_key(&json!({ "name": "Demo key" })));
+    let token = id_of(&rig.add_token(&json!({ "name": "Demo token", "label": "my token" })));
+    (rig, key, token)
+}
+
+fn exported(rig: &super::Rig) -> String {
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    exported["contents"].as_str().unwrap().to_owned()
+}
+
+fn import(rig: &super::Rig, contents: &str, extra: &Value) -> Result<Value, Error> {
+    let mut params = json!({ "contents": contents, "sections": ["settings", "connections"] });
+    super::merge(&mut params, extra);
+    rig.run("settings.import", &params)
+}
+
+fn choices(pairs: &[(&str, &str)]) -> Value {
+    Value::Array(
+        pairs
+            .iter()
+            .map(|(id, choice)| json!({ "id": id, "choice": choice }))
+            .collect(),
+    )
+}
+
+fn listed<'a>(list: &'a [Value], id: &str) -> &'a Value {
+    list.iter().find(|view| view["id"] == id).unwrap()
+}
+
+/// An export holds every saved connection in the user's order with what the user chose, and
+/// none of the secrets of their credentials, no credential ID, no location of `gcloud`, no date
+/// and no place in a list of this device (LOC-045, SEC-065, CON-027, CON-125, CON-129).
+#[test]
+fn an_export_holds_every_connection_and_nothing_of_their_credentials() {
+    covers!("LOC-045", "SEC-065", "CON-027", "CON-125", "CON-129");
+    let (rig, key, token) = every_method();
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    assert_eq!(exported["connections"], 5);
+    let contents = exported["contents"].as_str().unwrap();
+    let file: Value = serde_json::from_str(contents).unwrap();
+    let names: Vec<&str> = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|connection| connection["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Demo gcloud",
+            "Demo sign-in",
+            "Demo emulators",
+            "Demo key",
+            "Demo token"
+        ],
+        "the user's order"
+    );
+    let methods: Vec<&str> = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|connection| connection["method"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        methods,
+        [
+            "gcloud",
+            "googleSignIn",
+            "emulator",
+            "serviceAccountKey",
+            "pastedToken"
+        ]
+    );
+    let credential_ids: Vec<String> = rig
+        .list()
+        .iter()
+        .filter_map(|view| view["credential"].as_str().map(str::to_owned))
+        .collect();
+    assert!(credential_ids.len() >= 3, "{credential_ids:?}");
+    let mut secrets = vec![
+        PASTED.to_owned(),
+        REFRESH.to_owned(),
+        CLIENT_SECRET.to_owned(),
+        LOCATION.to_owned(),
+        String::from("example-sdk"),
+        LOCATION_ID.to_owned(),
+        SIGN_IN_ID.to_owned(),
+        CLIENT_ID.to_owned(),
+        String::from("demo-client.apps.example.test"),
+        String::from("PRIVATE KEY"),
+        String::from("1700000000001"),
+        String::from("1700000000002"),
+    ];
+    secrets.extend(credential_ids);
+    let pem = key_file(ACCOUNT, 11);
+    let pem: Value = serde_json::from_str(&pem).unwrap();
+    let body = pem["private_key"].as_str().unwrap();
+    secrets.push(body.lines().nth(1).unwrap().to_owned());
+    for secret in &secrets {
+        assert!(
+            !contents.contains(secret.as_str()),
+            "{secret} is in the file"
+        );
+    }
+    for member in [
+        "credential",
+        "added",
+        "lastUsed",
+        "position",
+        "location",
+        "token",
+    ] {
+        assert!(!contents.contains(&format!("\"{member}\"")), "{member}");
+    }
+    assert!(contents.contains(&key) && contents.contains(&token));
+}
+
+/// Imported into an empty store with `add`, each connection is saved with its ID, after the
+/// saved ones in the file's order, and needs its credential as one whose credential cannot be
+/// read does; none can send a request. A connection given no choice is left out and counted
+/// (LOC-041, LOC-045).
+#[test]
+fn added_connections_need_their_credentials_and_one_without_a_choice_is_left_out() {
+    covers!("LOC-041", "LOC-045", "SEC-065");
+    let (from, key, token) = every_method();
+    let contents = exported(&from);
+    // A connection already saved here, with an ID of its own: this engine draws the same IDs
+    // as the one that exported.
+    let source = new_source();
+    let existing = "3c1d2e4f-0000-4000-8000-0000000000aa";
+    put_connections(
+        &source,
+        vec![ConnectionRecord::new(
+            id(existing),
+            String::from("Already here"),
+            String::from("demo-project"),
+            Method::PastedToken,
+            Environment::Development,
+            None,
+            None,
+        )],
+    );
+    let rig = rig_with(&source, &Google::knowing(&["demo-project"]), &WITH_VAULT);
+
+    let preview = import(&rig, &contents, &json!({})).unwrap();
+    assert_eq!(preview["applied"], false);
+    let shown = preview["connections"].as_array().unwrap();
+    assert_eq!(shown.len(), 5);
+    for connection in shown {
+        assert_eq!(
+            connection["offered"],
+            json!(["add", "skip"]),
+            "{connection}"
+        );
+        assert!(connection["chosen"].is_null());
+        assert!(connection["saved_name"].is_null());
+    }
+    assert_eq!(preview["left_out"], 5, "no default");
+    assert_eq!(rig.list().len(), 1, "a preview saves nothing");
+
+    let applied = import(
+        &rig,
+        &contents,
+        &json!({
+            "apply": true,
+            "connections": choices(&[
+                (GCLOUD_ID, "add"),
+                (GOOGLE_ID, "add"),
+                (EMULATOR_ID, "add"),
+                (&key, "add"),
+                (&token, "skip"),
+            ]),
+        }),
+    )
+    .unwrap();
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["added"], 4);
+    assert_eq!(applied["left_out"], 1);
+    assert_eq!(
+        rig.stored("credentials"),
+        0,
+        "no credential comes with a connection"
+    );
+    let list = rig.list();
+    let order: Vec<&str> = list
+        .iter()
+        .map(|view| view["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, [existing, GCLOUD_ID, GOOGLE_ID, EMULATOR_ID, &key]);
+    for id in [GCLOUD_ID, GOOGLE_ID, key.as_str()] {
+        let view = listed(&list, id);
+        assert_eq!(
+            view["state"],
+            json!({ "state": "credential_needed", "reason": "missing" }),
+            "{view}"
+        );
+        assert!(view["credential"].is_null());
+        assert_eq!(
+            rig.run("connections.test", &json!({ "connection": id }))
+                .unwrap_err()
+                .code(),
+            crate::connections::view::NOT_READY
+        );
+    }
+    assert_eq!(listed(&list, GOOGLE_ID)["group"], "Team");
+    assert_eq!(listed(&list, GOOGLE_ID)["environment"], "production");
+    assert_eq!(
+        listed(&list, GCLOUD_ID)["principal"]["shown"],
+        "user@example.com"
+    );
+    // An emulator connection needs no credential.
+    assert_eq!(listed(&list, EMULATOR_ID)["state"]["state"], "ready");
+
+    // The key connection takes its key as any connection whose credential is missing.
+    let supplied = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": key, "key": key_file(ACCOUNT, 11) }),
+        )
+        .unwrap();
+    assert_eq!(supplied["connection"]["state"]["state"], "ready");
+    let tested = rig
+        .run("connections.test", &json!({ "connection": key }))
+        .unwrap();
+    assert_eq!(tested["connection"]["state"]["state"], "ready", "{tested}");
+}
+
+/// A pasted-token connection is added asking for its token, as after a restart (CON-027).
+#[test]
+fn an_added_pasted_token_connection_asks_for_its_token() {
+    covers!("LOC-041", "CON-027");
+    let (from, _, token) = every_method();
+    let contents = exported(&from);
+    let rig = rig_with(
+        &new_source(),
+        &Google::knowing(&["demo-project"]),
+        &WITH_VAULT,
+    );
+    import(
+        &rig,
+        &contents,
+        &json!({ "apply": true, "connections": choices(&[(&token, "add")]) }),
+    )
+    .unwrap();
+    let list = rig.list();
+    let view = listed(&list, &token);
+    assert_eq!(
+        view["state"],
+        json!({ "state": "credential_needed", "reason": "paste_token" })
+    );
+    assert_eq!(view["principal_label"], "my token");
+}
+
+/// A choice the connection does not take is refused before anything is saved: `add` for an ID
+/// that is saved, `replace` or `copy` for one that is not, a choice for an ID the file does not
+/// hold, or two for one (LOC-045, SEC-065).
+#[test]
+fn a_choice_a_connection_does_not_take_is_refused() {
+    covers!("LOC-045", "SEC-065");
+    let (rig, key, _) = every_method();
+    let contents = exported(&rig);
+    let before = rig.source.kv.entries(RECORDS);
+    for (choices, code) in [
+        (choices(&[(&key, "add")]), IMPORT_CHOICE_REFUSED),
+        (
+            choices(&[("3c1d2e4f-0000-4000-8000-0000000000ff", "add")]),
+            IMPORT_CHOICE_UNKNOWN,
+        ),
+        (
+            choices(&[(&key, "skip"), (&key, "copy")]),
+            IMPORT_CHOICE_UNKNOWN,
+        ),
+        (
+            json!([{ "id": key, "choice": "copy", "name": " " }]),
+            IMPORT_CHOICE_REFUSED,
+        ),
+        (
+            json!([{ "id": key, "choice": "skip", "name": "A" }]),
+            IMPORT_CHOICE_REFUSED,
+        ),
+    ] {
+        let refused = import(
+            &rig,
+            &contents,
+            &json!({ "apply": true, "connections": choices }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), code, "{choices}");
+        assert_eq!(refused.category(), Category::InvalidInput);
+    }
+    let empty = rig_with(&new_source(), &Google::knowing(&[]), &WITH_VAULT);
+    for choice in ["replace", "copy"] {
+        let refused = import(
+            &empty,
+            &contents,
+            &json!({ "apply": true, "connections": choices(&[(&key, choice)]) }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), IMPORT_CHOICE_REFUSED, "{choice}");
+        assert_eq!(
+            refused.fact("item"),
+            Some(firecraft_model::FactValue::Unsigned(4))
+        );
+    }
+    assert_eq!(rig.source.kv.entries(RECORDS), before);
+    assert!(empty.list().is_empty());
+}
+
+/// `copy` saves the file's connection with a new ID, the name given, after the saved ones and
+/// with no credential; the saved one is left as it was (LOC-045).
+#[test]
+fn a_copy_gets_a_new_id_and_no_credential() {
+    covers!("LOC-045", "LOC-041");
+    let (rig, key, _) = every_method();
+    let contents = exported(&rig);
+    let copied = import(
+        &rig,
+        &contents,
+        &json!({
+            "apply": true,
+            "connections": [{ "id": key, "choice": "copy", "name": "Demo key (copy)" }],
+        }),
+    )
+    .unwrap();
+    assert_eq!(copied["copied"], 1);
+    assert_eq!(copied["left_out"], 4);
+    let list = rig.list();
+    assert_eq!(list.len(), 6);
+    let copy = list.last().unwrap();
+    assert_ne!(copy["id"], key.as_str());
+    assert_eq!(copy["name"], "Demo key (copy)");
+    assert_eq!(copy["state"]["state"], "credential_needed");
+    assert_eq!(listed(&list, &key)["state"]["state"], "ready");
+}
+
+/// `replace` gives the saved connection the file's values. With the same method, project and
+/// principal it keeps its credential; a change of the tag or the read-only state is applied only
+/// when confirmed by its own key; a change of the project drops the credential link, which is
+/// confirmed too, and the credential record itself stays (SEC-065, LOC-045, LOC-041).
+#[test]
+fn a_replace_applies_only_what_was_confirmed_and_drops_a_credential_only_when_confirmed() {
+    covers!("SEC-065", "LOC-045", "LOC-041");
+    let (rig, key, _) = every_method();
+    let mut file: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let index = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|connection| connection["id"] == key.as_str())
+        .unwrap();
+    file["connections"][index]["name"] = json!("Renamed");
+    file["connections"][index]["environment"] = json!("production");
+    file["connections"][index]["readOnly"] = json!(true);
+    let contents = file.to_string();
+    let replace = json!({ "apply": true, "connections": choices(&[(&key, "replace")]) });
+
+    let preview = import(
+        &rig,
+        &contents,
+        &json!({ "connections": choices(&[(&key, "replace")]) }),
+    )
+    .unwrap();
+    let shown = listed(preview["connections"].as_array().unwrap(), &key);
+    assert_eq!(shown["offered"], json!(["skip", "replace", "copy"]));
+    assert_eq!(shown["saved_name"]["shown"], "Demo key");
+    let members: Vec<&str> = shown["differences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|difference| difference["member"].as_str().unwrap())
+        .collect();
+    assert_eq!(members, ["name", "environment", "read_only"]);
+    assert!(shown["drops_credential"].is_null());
+
+    let refused = import(&rig, &contents, &replace).unwrap_err();
+    assert_eq!(refused.code(), IMPORT_UNCONFIRMED);
+    assert_eq!(
+        refused.fact("unconfirmed"),
+        Some(firecraft_model::FactValue::Unsigned(2))
+    );
+    let mut half = replace.clone();
+    half["confirmed"] = json!([format!("connection:{key}:environment")]);
+    assert_eq!(
+        import(&rig, &contents, &half).unwrap_err().code(),
+        IMPORT_UNCONFIRMED
+    );
+    assert_eq!(
+        listed(&rig.list(), &key)["name"],
+        "Demo key",
+        "nothing applied"
+    );
+
+    let mut confirmed = replace.clone();
+    confirmed["confirmed"] = json!([
+        format!("connection:{key}:environment"),
+        format!("connection:{key}:read_only"),
+    ]);
+    let applied = import(&rig, &contents, &confirmed).unwrap();
+    assert_eq!(applied["replaced"], 1);
+    let list = rig.list();
+    let now = listed(&list, &key);
+    assert_eq!(now["name"], "Renamed");
+    assert_eq!(now["environment"], "production");
+    assert_eq!(now["read_only"], true);
+    assert_eq!(now["state"]["state"], "ready", "the same credential");
+    assert_eq!(
+        rig.write_probe(&key).unwrap_err().code().as_str(),
+        "safety.read_only"
+    );
+
+    // Another project: the link to the key is dropped once confirmed, and the key is kept.
+    file["connections"][index]["projectId"] = json!("demo-other");
+    let contents = file.to_string();
+    let credentials = rig.stored("credentials");
+    let refused = import(&rig, &contents, &replace).unwrap_err();
+    assert_eq!(refused.code(), IMPORT_UNCONFIRMED);
+    let mut dropping = replace.clone();
+    dropping["confirmed"] = json!([format!("connection:{key}:credential")]);
+    let applied = import(&rig, &contents, &dropping).unwrap();
+    assert_eq!(applied["replaced"], 1);
+    let list = rig.list();
+    let now = listed(&list, &key);
+    assert_eq!(now["project_id"], "demo-other");
+    assert_eq!(
+        now["state"],
+        json!({ "state": "credential_needed", "reason": "missing" })
+    );
+    assert_eq!(
+        rig.stored("credentials"),
+        credentials,
+        "the key itself stays"
+    );
+}
+
+/// A change of an emulator connection's hosts is listed on its own and applied only once
+/// confirmed (SEC-065, SEC-054).
+#[test]
+fn a_change_of_the_hosts_is_confirmed_on_its_own() {
+    covers!("SEC-065", "SEC-054");
+    let (rig, _, _) = every_method();
+    let mut file: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let index = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|connection| connection["id"] == EMULATOR_ID)
+        .unwrap();
+    file["connections"][index]["emulators"][0]["address"] = json!("http://127.0.0.1:8081");
+    let contents = file.to_string();
+    let replace = json!({ "apply": true, "connections": choices(&[(EMULATOR_ID, "replace")]) });
+    assert_eq!(
+        import(&rig, &contents, &replace).unwrap_err().code(),
+        IMPORT_UNCONFIRMED
+    );
+    let mut confirmed = replace;
+    confirmed["confirmed"] = json!([format!("connection:{EMULATOR_ID}:hosts")]);
+    import(&rig, &contents, &confirmed).unwrap();
+    let list = rig.list();
+    let emulators = &listed(&list, EMULATOR_ID)["emulators"];
+    assert!(emulators.to_string().contains("8081"), "{emulators}");
+}
+
+// ----- a store whose write fails at the second connection --------------------------------------
+
+/// The store's key-value adapter, which refuses the write that would hold a second connection
+/// record once it is armed: a write per connection fails at the second, and a write of them all
+/// at once fails whole.
+#[derive(Clone)]
+struct SecondConnectionFails {
+    inner: FakeKvStore,
+    armed: Arc<AtomicBool>,
+    written: Arc<AtomicUsize>,
+}
+
+impl KvStore for SecondConnectionFails {
+    fn get(&self, table: Table, key: &[u8]) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        self.inner.get(table, key)
+    }
+
+    fn scan(
+        &self,
+        table: Table,
+        range: KeyRange,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<KvEntry>, Error>> {
+        self.inner.scan(table, range, limit)
+    }
+
+    fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
+        if self.armed.load(Ordering::SeqCst) {
+            let connections = batch
+                .ops()
+                .iter()
+                .filter(|op| {
+                    matches!(op, WriteOp::Put { key, .. } if key.starts_with(b"connections/g"))
+                })
+                .count();
+            let total = self.written.fetch_add(connections, Ordering::SeqCst) + connections;
+            if total >= 2 {
+                return Box::pin(async {
+                    Err(Error::new(
+                        Category::Network,
+                        firecraft_model::error_code!("test.kv.second_connection"),
+                    ))
+                });
+            }
+        }
+        self.inner.write(batch)
+    }
+
+    fn make_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        self.inner.make_backup(require)
+    }
+
+    fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
+        self.inner.has_backup()
+    }
+
+    fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
+        self.inner.remove_backup(require)
+    }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.inner.destroy()
+    }
+}
+
+/// The source of a store whose adapter is [`SecondConnectionFails`].
+struct Failing {
+    source: Source,
+    kv: SecondConnectionFails,
+}
+
+impl StoreSource for Failing {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.source.lock()
+    }
+
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        let kv: Arc<dyn KvStore> = Arc::new(self.kv.clone());
+        Box::pin(async move { Ok(kv) })
+    }
+
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        self.source.key_protector()
+    }
+}
+
+/// An import whose second connection cannot be saved keeps none of it: no connection and no
+/// setting of the file (LOC-045).
+#[test]
+fn an_import_that_cannot_save_its_second_connection_keeps_nothing() {
+    covers!("LOC-045");
+    let (from, key, token) = every_method();
+    from.run(
+        "settings.set",
+        &json!({ "key": "appearance.theme", "value": "dark" }),
+    )
+    .unwrap();
+    let contents = exported(&from);
+
+    let source = new_source();
+    let kv = SecondConnectionFails {
+        inner: source.kv.clone(),
+        armed: Arc::new(AtomicBool::new(false)),
+        written: Arc::new(AtomicUsize::new(0)),
+    };
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let engine = Engine::with_store(
+        commands::registry(about()).unwrap(),
+        Ports {
+            spawner: Arc::new(spawner.clone()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+        },
+        Some(StorePorts {
+            source: Arc::new(Failing {
+                source: source.clone(),
+                kv: kv.clone(),
+            }),
+            random: Arc::new(FakeRandom::with_seed(7)),
+            clock: Arc::new(FakeClock::default()),
+            fencing: Fencing::Exclusive,
+            credentials: CredentialHome::Vault,
+        }),
+        None,
+    );
+    let run = |id: &str, params: &Value| {
+        let mut invocation =
+            engine
+                .by(Caller::Interface)
+                .invoke_with(id, params, Options::default());
+        spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the invocation ends")
+    };
+    // The store is opened and its first records written before the adapter is armed.
+    run("connections.list", &json!({})).unwrap();
+    let before = source.kv.entries(RECORDS);
+    kv.armed.store(true, Ordering::SeqCst);
+
+    let failed = run(
+        "settings.import",
+        &json!({
+            "contents": contents,
+            "sections": ["settings", "connections"],
+            "apply": true,
+            "connections": choices(&[(&key, "add"), (&token, "add"), (EMULATOR_ID, "add")]),
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(failed.code().as_str(), "test.kv.second_connection");
+    assert_eq!(
+        source.kv.entries(RECORDS),
+        before,
+        "nothing of the import is kept"
+    );
+    let listed = run("connections.list", &json!({})).unwrap();
+    assert_eq!(listed["connections"], json!([]));
+    let theme = run("settings.get", &json!({ "key": "appearance.theme" })).unwrap();
+    assert_eq!(theme["settings"][0]["value"], "system");
+}

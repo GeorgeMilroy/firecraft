@@ -765,7 +765,8 @@ fn the_confirmed_location_is_remembered_and_never_exported_or_imported() {
     let detected = rig.run("connections.detect_gcloud", &json!({})).unwrap();
     assert_eq!(detected["confirmed"][0]["shown"], GCLOUD);
 
-    // A file that names a location in a section of its own changes nothing of the store.
+    // A file whose connection names a location is refused, and changes nothing of the store: a
+    // connection in the file has no member for one.
     let before = rig.stored("credentials");
     let file = json!({
         "firecraft": "settings",
@@ -774,11 +775,13 @@ fn the_confirmed_location_is_remembered_and_never_exported_or_imported() {
         "connections": [{ "gcloudLocation": "/tmp/elsewhere/gcloud" }],
     })
     .to_string();
-    rig.run(
-        "settings.import",
-        &json!({ "contents": file, "sections": ["settings"], "apply": true }),
-    )
-    .unwrap();
+    let refused = rig
+        .run(
+            "settings.import",
+            &json!({ "contents": file, "sections": ["settings", "connections"], "apply": true }),
+        )
+        .unwrap_err();
+    assert_eq!(refused.code(), crate::settings::FILE_INVALID_SECTION);
     assert_eq!(rig.stored("credentials"), before);
     assert!(!rig.store_holds("/tmp/elsewhere"));
 

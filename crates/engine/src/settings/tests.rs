@@ -94,7 +94,7 @@ fn first_run_completed_is_device_local() {
         "it lasts across runs"
     );
     // Not in an exported file.
-    let text = export(&settings);
+    let text = export(&settings, &[]);
     assert!(!text.contains("first_run"), "{text}");
     // Not taken from a file that holds it, and not counted as unknown either.
     let planned = plan(
@@ -195,12 +195,16 @@ fn an_exported_file_has_its_header_and_reads_back_as_the_same_settings() {
     settings
         .set("behavior.emulator_ui_port", &json!(4001))
         .unwrap();
-    let text = export(&settings);
+    let text = export(&settings, &[]);
     let file: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(file["firecraft"], "settings");
     assert_eq!(file["formatVersion"], 1);
     let members: Vec<&String> = file.as_object().unwrap().keys().collect();
-    assert_eq!(members, ["firecraft", "formatVersion", "settings"]);
+    assert_eq!(
+        members,
+        ["connections", "firecraft", "formatVersion", "settings"]
+    );
+    assert_eq!(file["connections"], json!([]));
     let read = read_file(&text).unwrap();
     assert!(read.skipped.is_empty());
     assert_eq!(read.unknown_sections, 0);
@@ -285,7 +289,7 @@ fn a_file_that_is_too_large_too_deep_of_another_kind_or_newer_is_refused() {
 }
 
 /// Sections of LOC-045 that this build does not read are named as skipped; other members are
-/// counted, never quoted.
+/// counted, never quoted. `connections` is read.
 #[test]
 fn sections_this_build_does_not_read_are_named_and_others_counted() {
     covers!("LOC-045");
@@ -294,9 +298,10 @@ fn sections_this_build_does_not_read_are_named_and_others_counted() {
             "bookmarks":[],"fromTheFuture":{}}"#,
     )
     .unwrap();
-    assert_eq!(read.skipped, ["bookmarks", "connections"]);
+    assert_eq!(read.skipped, ["bookmarks"]);
     assert_eq!(read.unknown_sections, 1);
     assert_eq!(read.settings, Some(BTreeMap::new()));
+    assert_eq!(read.connections, Some(Vec::new()));
 }
 
 /// An import lists the settings it changes; a setting that weakens a protection must be
@@ -471,7 +476,7 @@ fn the_switchers_grouping_is_a_setting_exported_and_imported() {
     );
     // Stored, exported and read back.
     assert_eq!(Settings::from_values(&settings.to_values()), settings);
-    let text = export(&settings);
+    let text = export(&settings, &[]);
     let file: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         file["settings"]["interface.switcher_grouping"],
@@ -573,7 +578,7 @@ fn fits(schema: &Value, value: &Value) -> bool {
 fn the_schema_states_what_the_settings_file_holds() {
     covers!("LOC-045");
     let schema = file_schema();
-    let exported: Value = serde_json::from_str(&export(&Settings::default())).unwrap();
+    let exported: Value = serde_json::from_str(&export(&Settings::default(), &[])).unwrap();
     for (member, value) in exported.as_object().unwrap() {
         assert!(fits(&schema["properties"][member], value), "{member}");
     }

@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::connections::transfer::{self, FileConnection, MAX_FILE_CONNECTIONS};
 use crate::params;
 
 /// A section of the settings screen (UX-164). Only sections that hold a setting are listed; the
@@ -430,7 +431,7 @@ pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_FILE_DEPTH: usize = 64;
 
 /// The sections of LOC-045, by their name in the file. This build reads and writes `settings`
-/// only; the others are named in the summary of an import as skipped.
+/// and `connections`; the others are named in the summary of an import as skipped.
 pub const FILE_SECTIONS: &[&str] = &[
     "settings",
     "connections",
@@ -465,12 +466,13 @@ pub const FILE_MANIFEST: ErrorCode = error_code!("settings.file.manifest");
 /// The code of a section of the file that does not have its shape; the fact `section` names it.
 pub const FILE_INVALID_SECTION: ErrorCode = error_code!("settings.file.invalid_section");
 
-/// The settings file of `settings`: the header and the `settings` section. Nothing that is
-/// never exported is in it: no credential, token or key, no device-local value such as the
-/// confirmed location of `gcloud` (LOC-045), none of which is a setting, and no device-local
+/// The settings file of `settings` and `connections`: the header, the `settings` section and the
+/// `connections` section, in the order given. Nothing that is never exported is in it: no
+/// credential, token or key, no device-local value such as the confirmed location of `gcloud`
+/// (LOC-045), none of which is a setting or a member of [`FileConnection`], and no device-local
 /// setting.
 #[must_use]
-pub fn export(settings: &Settings) -> String {
+pub fn export(settings: &Settings, connections: &[FileConnection]) -> String {
     let mut file = Map::new();
     file.insert(String::from("firecraft"), Value::from(FILE_KIND));
     file.insert(String::from("formatVersion"), Value::from(FORMAT_VERSION));
@@ -480,6 +482,11 @@ pub fn export(settings: &Settings) -> String {
         .filter(|(key, _)| find(key).is_none_or(|setting| !setting.device_local))
         .collect();
     file.insert(String::from("settings"), Value::Object(values));
+    // A connection has no member that could fail to write: none holds a secret.
+    file.insert(
+        String::from("connections"),
+        serde_json::to_value(connections).unwrap_or_else(|_| Value::Array(Vec::new())),
+    );
     // Pretty, so that a person can read the file; a map of strings and values always writes.
     serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default()
 }
@@ -519,9 +526,9 @@ fn value_schema(key: &str) -> Value {
 /// [`TABLE`] and the types of the settings, and kept at [`FILE_SCHEMA_PATH`], where a test holds
 /// it equal to what this function gives.
 ///
-/// It states the header, a file without a `manifest` member (until UX-340), and the `settings`
-/// section with every setting a file may hold: device-local settings are never written to a
-/// file. A setting this build does not know may be in the section, and a section this build
+/// It states the header, a file without a `manifest` member (until UX-340), the `settings`
+/// section with every setting a file may hold (device-local settings are never written to a
+/// file), and the `connections` section, whose connections take no member they do not declare. A setting this build does not know may be in the section, and a section this build
 /// does not read may be in the file: a reader skips both and says so (LOC-045, SEC-065).
 #[must_use]
 pub fn file_schema() -> Value {
@@ -538,6 +545,7 @@ pub fn file_schema() -> Value {
         String::from("formatVersion"),
         serde_json::json!({ "const": FORMAT_VERSION }),
     );
+    sections.insert(String::from("connections"), connections_schema());
     sections.insert(
         String::from("settings"),
         serde_json::json!({
@@ -561,11 +569,36 @@ pub fn file_schema() -> Value {
     })
 }
 
+/// The JSON Schema of the `connections` section: a list of [`FileConnection`], generated from
+/// the type with every part written in place, so that the file's schema needs no definitions of
+/// its own.
+fn connections_schema() -> Value {
+    let mut generator = schemars::generate::SchemaSettings::draft2020_12()
+        .with(|settings| settings.inline_subschemas = true)
+        .into_generator();
+    let mut schema = generator.root_schema_for::<FileConnection>().to_value();
+    if let Value::Object(object) = &mut schema {
+        object.remove("$schema");
+        object.remove("title");
+    }
+    serde_json::json!({
+        "description": format!(
+            "The saved connections, in the user's order, without credentials. At most \
+             {MAX_FILE_CONNECTIONS}."
+        ),
+        "type": "array",
+        "maxItems": MAX_FILE_CONNECTIONS,
+        "items": schema,
+    })
+}
+
 /// What a settings file holds, once read.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SettingsFile {
     /// The `settings` section, if the file has one.
     pub settings: Option<BTreeMap<String, Value>>,
+    /// The `connections` section, if the file has one: each connection checked, none twice.
+    pub connections: Option<Vec<FileConnection>>,
     /// The sections of LOC-045 that the file holds and this build does not read.
     pub skipped: Vec<&'static str>,
     /// How many members the file holds that are neither a header field nor a section of
@@ -580,7 +613,8 @@ pub struct SettingsFile {
 ///
 /// [`FILE_TOO_LARGE`], [`FILE_NOT_JSON`] (also for an object that names a member twice),
 /// [`FILE_TOO_DEEP`], [`FILE_OTHER_KIND`], [`FILE_NO_VERSION`], [`FILE_NEWER`],
-/// [`FILE_MANIFEST`], [`FILE_INVALID_SECTION`]; all `InvalidInput` except `FILE_NEWER`, which is
+/// [`FILE_MANIFEST`], [`FILE_INVALID_SECTION`] (also for a connection that fails its checks,
+/// located as [`transfer::read_section`] says); all `InvalidInput` except `FILE_NEWER`, which is
 /// `Unsupported`.
 pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
     if contents.len() > MAX_FILE_BYTES {
@@ -621,6 +655,7 @@ pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
     }
     let mut read = SettingsFile {
         settings: None,
+        connections: None,
         skipped: Vec::new(),
         unknown_sections: 0,
     };
@@ -639,6 +674,7 @@ pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
                 };
                 read.settings = Some(values.clone().into_iter().collect());
             }
+            Some(&"connections") => read.connections = Some(transfer::read_section(value)?),
             Some(section) => read.skipped.push(section),
             None => read.unknown_sections = read.unknown_sections.saturating_add(1),
         }

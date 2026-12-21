@@ -8,6 +8,249 @@
     ]
   },
   "properties": {
+    "connections": {
+      "description": "The saved connections, in the user's order, without credentials. At most 1000.",
+      "items": {
+        "additionalProperties": false,
+        "description": "A connection as the settings file holds it (LOC-045). Member names are in camel case, like\nthe file's header. A member this type does not declare refuses the file: there is no member\nfor a credential or anything else a device keeps for itself.",
+        "properties": {
+          "colour": {
+            "description": "The colour, 1 to 8 (CON-112).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "defaultDatabase": {
+            "description": "The Firestore database opened first.",
+            "type": "string"
+          },
+          "emulators": {
+            "description": "The emulators of an emulator connection; absent for any other.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One emulator of an emulator connection: its service and its address as the user types one,\n`http://127.0.0.1:8080` (CON-031, CON-121, CON-122).",
+              "properties": {
+                "address": {
+                  "description": "The address: scheme, host and port.",
+                  "type": "string"
+                },
+                "service": {
+                  "description": "The service.",
+                  "oneOf": [
+                    {
+                      "const": "firestore",
+                      "description": "Cloud Firestore.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "authentication",
+                      "description": "Authentication.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "realtimeDatabase",
+                      "description": "Realtime Database.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "cloudStorage",
+                      "description": "Cloud Storage for Firebase.",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "service",
+                "address"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "description": "The environment tag, as the file names it (SEC-051).",
+                "oneOf": [
+                  {
+                    "const": "production",
+                    "description": "Production.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "staging",
+                    "description": "Staging.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "development",
+                    "description": "Development.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "local",
+                    "description": "Local: emulators only (CON-033).",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The environment tag (SEC-051). A real project's connection without one is tagged\nProduction, and an emulator connection is always Local (CON-033)."
+          },
+          "group": {
+            "description": "The user's group, one level deep (CON-061).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Its ID: a UUID version 4, lower case (LOC-045).",
+            "type": "string"
+          },
+          "method": {
+            "description": "How it signs in.",
+            "oneOf": [
+              {
+                "const": "serviceAccountKey",
+                "description": "A service account key (CON-010); the key itself is never in the file.",
+                "type": "string"
+              },
+              {
+                "const": "gcloud",
+                "description": "The user's `gcloud` sign-in (CON-021); its confirmed location is never in the file.",
+                "type": "string"
+              },
+              {
+                "const": "pastedToken",
+                "description": "A pasted token (CON-026); the token is never in the file (CON-027).",
+                "type": "string"
+              },
+              {
+                "const": "emulator",
+                "description": "Emulators (CON-030).",
+                "type": "string"
+              },
+              {
+                "const": "googleSignIn",
+                "description": "A Google sign-in (CON-080); the OAuth client and the sign-in are never in the file.",
+                "type": "string"
+              }
+            ]
+          },
+          "name": {
+            "description": "The name the user gave it.",
+            "type": "string"
+          },
+          "notes": {
+            "description": "The user's notes.",
+            "type": "string"
+          },
+          "principal": {
+            "description": "The principal's address as FireCraft shows it; absent while it is unknown (CON-021,\nCON-029).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principalLabel": {
+            "description": "The label the user typed for a pasted token's principal (CON-029).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "description": "The project ID.",
+            "type": "string"
+          },
+          "quotaProject": {
+            "description": "The quota project (CON-023).",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The connection's own project, the default.",
+                "properties": {
+                  "kind": {
+                    "const": "connectionProject",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Another project.",
+                "properties": {
+                  "kind": {
+                    "const": "project",
+                    "type": "string"
+                  },
+                  "projectId": {
+                    "description": "Its ID.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "projectId"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No `x-goog-user-project` header: a Google sign-in connection only (CON-023).",
+                "properties": {
+                  "kind": {
+                    "const": "none",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "readOnly": {
+            "default": false,
+            "description": "Whether it is read-only (SEC-050).",
+            "type": "boolean"
+          },
+          "requestConcurrency": {
+            "description": "How many requests may run at once, 1 to 64 (ARC-044).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "projectId",
+          "method",
+          "quotaProject",
+          "defaultDatabase",
+          "requestConcurrency"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1000,
+      "type": "array"
+    },
     "firecraft": {
       "const": "settings"
     },

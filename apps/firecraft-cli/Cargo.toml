@@ -133,5 +133,10 @@ required-features = ["testkit"]
 name = "last_use"
 required-features = ["testkit"]
 
+# Connections carried in a settings file from one store to another (LOC-040, LOC-041, LOC-045).
+[[test]]
+name = "transfer"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

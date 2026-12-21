@@ -1,6 +1,7 @@
-//! Settings → Data (LOC-040, LOC-042, LOC-045, SEC-065, SEC-092, SEC-124): what FireCraft
-//! saved on this device, clearing one kind of it, erasing all of it, and exporting and
-//! importing the settings through the file picker.
+//! Settings → Data (LOC-040, LOC-041, LOC-042, LOC-045, SEC-065, SEC-092, SEC-124): what
+//! FireCraft saved on this device, clearing one kind of it, erasing all of it, and exporting and
+//! importing the settings and the connections, never a credential, through the file picker. The
+//! connections of an imported file are chosen one by one in [`super::importing`].
 //!
 //! Every action is an engine command, run as the interface (ARC-034). A command that needs a
 //! confirmation is first sent without one: the engine refuses it before anything runs and
@@ -18,7 +19,8 @@ use firecraft_engine::commands::data::{
     GOOGLE_PERMISSIONS_PAGE, Summary, SummaryOutput, SummaryParams,
 };
 use firecraft_engine::commands::settings::{
-    Export, ExportParams, Import, ImportOutput, ImportParams, ImportSection,
+    Export, ExportParams, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, Import, ImportOutput,
+    ImportParams, ImportSection,
 };
 use firecraft_engine::settings::{self, SettingChange, Settings};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Changes, Invocation, Options, StoreState};
@@ -28,6 +30,7 @@ use firecraft_ports::{FileFilter, FilePicker, PlatformKind, Spawner};
 
 use super::action::Action;
 use super::add::Links;
+use super::importing::{self, Picks};
 use super::kept::{ended, setting_of};
 use super::preferences::Preferences;
 use super::screens::Screens;
@@ -53,9 +56,9 @@ const NAME: Ink = Ink::text(Token::Text, &[Token::Surface]);
 /// What a family holds, how long it is kept, and the sentences of the section.
 const DETAIL: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
 /// The sentences of a dialog.
-const DIALOG_TEXT: Ink = Ink::text(Token::Text, &[Token::Raised]);
+pub(super) const DIALOG_TEXT: Ink = Ink::text(Token::Text, &[Token::Raised]);
 /// Data in a dialog: a setting's values, a web address.
-const DIALOG_DATA: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
+pub(super) const DIALOG_DATA: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 
 /// A value a task on the spawner hands to the interface: put once, taken once.
 struct Mailbox<T>(Arc<Mutex<Option<T>>>);
@@ -140,6 +143,12 @@ impl Statement {
 #[derive(Clone, Debug)]
 enum Outcome {
     Done(String),
+    /// An import applied: what it did, and whether it touched connections, which Home lists
+    /// with what each one needs (LOC-041).
+    Imported {
+        said: String,
+        connections: bool,
+    },
     /// What failed, as the one place that reports errors made it (ARC-050).
     Failed(ErrorReport),
 }
@@ -183,6 +192,10 @@ struct ImportFlow {
     review: Option<ImportOutput>,
     /// The section `settings` is chosen (LOC-045: the user chooses the sections).
     settings_section: bool,
+    /// The section `connections` is chosen.
+    connections_section: bool,
+    /// The choice for each connection of the file, and the changes the user confirmed.
+    picks: Picks,
     /// The keys of the changes that weaken a protection which the user turned on (SEC-065).
     turned_on: Vec<&'static str>,
     overlay: Overlay,
@@ -192,7 +205,8 @@ struct ImportFlow {
 /// Exporting the settings: where to, then the file.
 #[derive(Default)]
 struct ExportFlow {
-    running: Option<Mailbox<Result<bool, Error>>>,
+    /// The number of connections the file holds once written, `None` when the user cancelled.
+    running: Option<Mailbox<Result<Option<usize>, Error>>>,
 }
 
 /// Everything Settings → Data keeps between frames.
@@ -219,7 +233,16 @@ impl Data {
         changes: &Changes,
         previous: &StoreState,
     ) -> bool {
-        if state != previous || changes.settings || changes.erased || !changes.cleared.is_empty() {
+        // A connection saved or removed, by an import among others, changes what is saved.
+        let connections = &changes.connections;
+        if state != previous
+            || changes.settings
+            || changes.erased
+            || !changes.cleared.is_empty()
+            || !connections.appeared.is_empty()
+            || !connections.went.is_empty()
+            || connections.reloaded
+        {
             self.stale = true;
         }
         if !state.is_open() {
@@ -294,6 +317,8 @@ impl Data {
             self.import.previewing = None;
             match result {
                 Ok(output) => {
+                    self.import.connections_section = !output.connections.is_empty();
+                    self.import.picks = Picks::default();
                     self.import.review = Some(output);
                     self.import.turned_on.clear();
                     if let Some(opener) = self.import.opener {
@@ -322,12 +347,7 @@ impl Data {
                 .map(|chosen| chosen.name)
                 .unwrap_or_default();
             self.outcome = Some(match result {
-                Ok(output) => Outcome::Done(tr!(
-                    one: "{count} setting imported from {name}.",
-                    other: "{count} settings imported from {name}.",
-                    count = output.changes.len(),
-                    name = name,
-                )),
+                Ok(output) => imported(&output, &name),
                 Err(error) => Outcome::Failed(file_refusal(&error, &name)),
             });
         }
@@ -336,13 +356,45 @@ impl Data {
         {
             self.export.running = None;
             match result {
-                Ok(true) => self.outcome = Some(Outcome::Done(tr!("Your settings were exported."))),
+                Ok(Some(0)) => {
+                    self.outcome = Some(Outcome::Done(tr!("Your settings were exported.")));
+                }
+                Ok(Some(count)) => {
+                    self.outcome = Some(Outcome::Done(tr!(
+                        one: "Your settings and {count} connection were exported, without its credential.",
+                        other: "Your settings and {count} connections were exported, without their credentials.",
+                        count = count,
+                    )));
+                }
                 // The user cancelled the picker: nothing changes, nothing is said.
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(error) => self.outcome = Some(Outcome::Failed(failure(&error))),
             }
         }
         erased
+    }
+}
+
+/// What an applied import says: the settings it changed and what it did to each connection.
+fn imported(output: &ImportOutput, name: &str) -> Outcome {
+    let connections = importing::outcome(output);
+    let mut said = if output.changes.is_empty() && connections.is_some() {
+        tr!("Imported from {name}.", name = name)
+    } else {
+        tr!(
+            one: "{count} setting imported from {name}.",
+            other: "{count} settings imported from {name}.",
+            count = output.changes.len(),
+            name = name,
+        )
+    };
+    if let Some(sentence) = &connections {
+        said.push(' ');
+        said.push_str(sentence);
+    }
+    Outcome::Imported {
+        said,
+        connections: connections.is_some(),
     }
 }
 
@@ -428,6 +480,19 @@ fn file_refusal_sentence(error: &Error, name: &str) -> String {
              yet.",
             name = name
         )
+    } else if code == settings::FILE_INVALID_SECTION
+        && error
+            .fact(wire!("section"))
+            .and_then(|value| value.as_text())
+            == Some(wire!("connections"))
+    {
+        connections_refusal(error, name)
+    } else if code == IMPORT_CHOICE_UNKNOWN || code == IMPORT_CHOICE_REFUSED {
+        tr!(
+            "{name} was not imported: the connections saved here changed after it was read. \
+             Nothing was changed; import it again.",
+            name = name
+        )
     } else if code == settings::FILE_INVALID_SECTION {
         tr!(
             "{name} was not imported: its settings section is not a list of settings.",
@@ -452,6 +517,52 @@ fn file_refusal_sentence(error: &Error, name: &str) -> String {
             problem = view::category_name(error.category()).to_lowercase(),
             code = code.as_str()
         )
+    }
+}
+
+/// Why the connections section of a settings file was refused, said of the file `name` with the
+/// place of the connection and the member that failed (LOC-045, SEC-061). The file is never
+/// quoted (SEC-128).
+fn connections_refusal(error: &Error, name: &str) -> String {
+    let text = |fact: &str| {
+        error
+            .fact(fact)
+            .and_then(|value| value.as_text().map(str::to_owned))
+    };
+    let number = |fact: &str| match error.fact(fact) {
+        Some(FactValue::Unsigned(value)) => value.to_string(),
+        Some(other) => other.to_string(),
+        None => tr!("unknown"),
+    };
+    let problem = text(wire!("problem"));
+    match problem.as_deref() {
+        Some(problem) if problem == wire!("too_many") => tr!(
+            "{name} was not imported: it holds more than {limit} connections, the most a settings \
+             file may.",
+            name = name,
+            limit = number(wire!("limit"))
+        ),
+        Some(problem) if problem == wire!("not_a_list") => tr!(
+            "{name} was not imported: its connections section is not a list of connections.",
+            name = name
+        ),
+        Some(problem) if problem == wire!("duplicate") => tr!(
+            "{name} was not imported: connection {item} has the same ID as one before it.",
+            name = name,
+            item = number(wire!("item"))
+        ),
+        Some(problem) if problem == wire!("shape") => tr!(
+            "{name} was not imported: connection {item} is not a connection this version reads.",
+            name = name,
+            item = number(wire!("item"))
+        ),
+        _ => tr!(
+            "{name} was not imported: connection {item} has a value it cannot have, in {member}. \
+             Nothing was changed.",
+            name = name,
+            item = number(wire!("item")),
+            member = text(wire!("member")).unwrap_or_default()
+        ),
     }
 }
 
@@ -555,6 +666,19 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             Outcome::Done(text) => {
                 let _ = feedback::banner(ui, Status::Success, text, None);
             }
+            Outcome::Imported { said, connections } => {
+                let _ = feedback::banner(ui, Status::Success, said, None);
+                // Home lists each connection with what it needs (LOC-041).
+                if *connections {
+                    ui.add_space(space::S);
+                    let home = ui
+                        .horizontal_wrapped(|ui| Button::new(Action::GoHome.title()).show(ui))
+                        .inner;
+                    if home.clicked() {
+                        screens.asked.push((Action::GoHome, Via::opened_by(&home)));
+                    }
+                }
+            }
             Outcome::Failed(report) => view::banner(ui, Status::Danger, report),
         }
         ui.add_space(space::S);
@@ -587,11 +711,13 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
 
     ui.add_space(space::M);
     section_heading(ui, &palette, tr!("Export and import"));
+    // What the file will hold, said before the picker opens (LOC-040).
     detail(
         ui,
         tr!(
-            "A settings file holds your settings and never a credential, so you can bring them to \
-             another device. Importing shows what would change before anything does."
+            one: "A settings file holds your settings and your {count} saved connection, and never a credential, so you can bring them to another device, where each connection asks for its credential again. Importing shows what would change before anything does.",
+            other: "A settings file holds your settings and your {count} saved connections, and never a credential, so you can bring them to another device, where each connection asks for its credential again. Importing shows what would change before anything does.",
+            count = screens.connections.listed().len(),
         ),
     );
     transfer(ui, screens, &state);
@@ -838,12 +964,14 @@ fn transfer(ui: &mut Ui, screens: &mut Screens, state: &StoreState) {
             }
             Ok(Some(chosen)) => {
                 screens.data.import.settings_section = true;
+                // Every connection of the file is listed, none chosen (LOC-045).
                 screens.data.import.previewing =
                     Some(screens.engine.call::<Import>(ImportParams {
                         contents: chosen.contents.clone().unwrap_or_default(),
-                        sections: vec![ImportSection::Settings],
+                        sections: vec![ImportSection::Settings, ImportSection::Connections],
                         apply: false,
                         confirmed: Vec::new(),
+                        connections: Vec::new(),
                     }));
                 screens.data.import.chosen = Some(chosen);
             }
@@ -907,21 +1035,21 @@ pub(crate) fn start_export(screens: &mut Screens, ctx: &Context) {
     }
 }
 
-/// Asks where to save, then writes the engine's settings file there. `false` when the user
-/// cancelled the picker.
+/// Asks where to save, then writes the engine's settings file there. The number of connections
+/// it holds, or `None` when the user cancelled the picker.
 async fn write_export(
     picker: &dyn FilePicker,
     name: String,
     export: &mut Invocation<firecraft_engine::commands::settings::ExportOutput>,
-) -> Result<bool, Error> {
+) -> Result<Option<usize>, Error> {
     let Some(mut sink) = picker.pick_save(name, settings_filter()).await? else {
         export.cancel();
-        return Ok(false);
+        return Ok(None);
     };
-    let contents = export.outcome().await?.contents;
-    sink.write(contents.into_bytes()).await?;
+    let file = export.outcome().await?;
+    sink.write(file.contents.into_bytes()).await?;
     sink.finish().await?;
-    Ok(true)
+    Ok(Some(file.connections))
 }
 
 fn start_import(screens: &mut Screens, ctx: &Context) {
@@ -1163,15 +1291,30 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
         .map(|chosen| chosen.name.clone())
         .unwrap_or_default();
     // Decided on the choices up to this frame, before the dialog takes this frame's clicks.
-    let reason = import_blocked(&review, &import.turned_on, import.settings_section);
+    let picked = import.connections_section.then_some(&import.picks);
+    let reason = import_blocked(&review, &import.turned_on, import.settings_section, picked);
+    let count = import_changes(&review, import.settings_section, picked);
+    let said = reason.clone().filter(|_| !review.connections.is_empty());
     let turned_on = &mut import.turned_on;
     let settings_section = &mut import.settings_section;
+    let connections_section = &mut import.connections_section;
+    let picks = &mut import.picks;
     let answer = overlay::decision(
         ctx,
         Id::unique(ident!("data-import-dialog")),
         &tr!("Import settings from {name}?", name = name.as_str()),
         &mut import.overlay,
-        |ui| import_body(ui, &review, settings_section, turned_on),
+        |ui| {
+            import_body(ui, &review, settings_section, turned_on);
+            importing::section(ui, &review, picks, connections_section);
+            // With connections to choose, why Import waits is said in words above it, not only
+            // when it is hovered or focused.
+            if let Some(why) = said.as_deref() {
+                ui.add_space(space::S);
+                let palette = *Palette::of(ui.visuals().dark_mode);
+                ui.label(Type::Small.wrapped(why).color(DIALOG_DATA.color(&palette)));
+            }
+        },
         |ui, first| {
             let cancel = Button::new(tr!("Cancel")).show(ui);
             if first {
@@ -1180,7 +1323,7 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
             let confirm = Button::primary(tr!(
                 one: "Import {count} change",
                 other: "Import {count} changes",
-                count = review.changes.len(),
+                count = count,
             ))
             .disabled_if(reason)
             .show(ui);
@@ -1196,23 +1339,31 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
         return;
     };
     if confirmed && let Some(chosen) = &import.chosen {
-        let sections = if import.settings_section {
-            vec![ImportSection::Settings]
-        } else {
-            Vec::new()
-        };
-        import.applying = Some(
-            screens.engine.call::<Import>(ImportParams {
-                contents: chosen.contents.clone().unwrap_or_default(),
-                sections,
-                apply: true,
-                confirmed: import
-                    .turned_on
-                    .iter()
-                    .map(|key| (*key).to_owned())
-                    .collect(),
-            }),
-        );
+        let mut sections = Vec::new();
+        if import.settings_section {
+            sections.push(ImportSection::Settings);
+        }
+        let with_connections = import.connections_section && !review.connections.is_empty();
+        if with_connections {
+            sections.push(ImportSection::Connections);
+        }
+        let mut confirmed: Vec<String> = import
+            .turned_on
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect();
+        let mut connections = Vec::new();
+        if with_connections {
+            confirmed.extend(import.picks.confirmed(&review));
+            connections = import.picks.choices(&review);
+        }
+        import.applying = Some(screens.engine.call::<Import>(ImportParams {
+            contents: chosen.contents.clone().unwrap_or_default(),
+            sections,
+            apply: true,
+            confirmed,
+            connections,
+        }));
     }
     if confirmed || cancelled {
         import.overlay.close(ctx);
@@ -1223,29 +1374,71 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
     }
 }
 
-/// Why an import cannot be applied yet: no section chosen, or a change that weakens a
-/// protection that the user has not turned on, one by one (SEC-065).
+/// How many changes an import makes: the settings it changes, when that section is chosen,
+/// and the connections it adds, copies or replaces, when `picks` is given for a chosen
+/// connections section.
+fn import_changes(review: &ImportOutput, settings_section: bool, picks: Option<&Picks>) -> usize {
+    let settings = if settings_section {
+        review.changes.len()
+    } else {
+        0
+    };
+    settings.saturating_add(picks.map_or(0, |picks| picks.changes(review)))
+}
+
+/// Why an import cannot be applied yet: no section chosen, a listed connection with no choice
+/// (LOC-045), or a change that weakens a protection or a change of a replaced connection that
+/// the user has not confirmed, one by one (SEC-065). `picks` is given when the connections
+/// section is chosen.
 fn import_blocked(
     review: &ImportOutput,
     turned_on: &[&'static str],
     settings_section: bool,
+    picks: Option<&Picks>,
 ) -> Option<String> {
-    let off = review
-        .changes
-        .iter()
-        .filter(|change| change.weakens && !turned_on.contains(&change.key))
-        .count();
-    if !settings_section {
-        Some(tr!("Choose the settings section to import it."))
-    } else if review.changes.is_empty() {
-        // Settings this version does not know are left out, so they change nothing either.
-        Some(tr!("The file changes no setting."))
+    let picks = picks.filter(|_| !review.connections.is_empty());
+    let off = if settings_section {
+        review
+            .changes
+            .iter()
+            .filter(|change| change.weakens && !turned_on.contains(&change.key))
+            .count()
+    } else {
+        0
+    };
+    let unchosen = picks.map_or(0, |picks| picks.unchosen(review));
+    let unconfirmed = picks.map_or(0, |picks| picks.unconfirmed(review));
+    if !settings_section && picks.is_none() {
+        Some(if review.connections.is_empty() {
+            tr!("Choose the settings section to import it.")
+        } else {
+            tr!("Choose a section to import.")
+        })
+    } else if unchosen > 0 {
+        Some(tr!(
+            one: "Choose what to do with the connection that has no choice yet.",
+            other: "Choose what to do with each of the {count} connections that have no choice yet.",
+            count = unchosen,
+        ))
     } else if off > 0 {
         Some(tr!(
             one: "Turn on the change marked less safe, or cancel.",
             other: "Turn on each of the {count} changes marked less safe, or cancel.",
             count = off,
         ))
+    } else if unconfirmed > 0 {
+        Some(tr!(
+            one: "Tick the change to confirm under a connection you replace, or cancel.",
+            other: "Tick each of the {count} changes to confirm under the connections you replace, or cancel.",
+            count = unconfirmed,
+        ))
+    } else if import_changes(review, settings_section, picks) == 0 {
+        // Settings this version does not know are left out, so they change nothing either.
+        Some(if picks.is_none() {
+            tr!("The file changes no setting.")
+        } else {
+            tr!("The import changes nothing you chose.")
+        })
     } else {
         None
     }
@@ -1410,6 +1603,11 @@ mod tests {
             unknown_settings: 0,
             skipped_sections: Vec::new(),
             unknown_sections: 0,
+            connections: Vec::new(),
+            added: 0,
+            copied: 0,
+            replaced: 0,
+            left_out: 0,
         };
         (review, key)
     }
@@ -1419,10 +1617,10 @@ mod tests {
         firecraft_testkit::covers!("SEC-065");
         let (review, key) = weakening_review();
         // Off: the import cannot be applied, and says why.
-        assert!(import_blocked(&review, &[], true).is_some());
-        assert!(import_blocked(&review, &[key], true).is_none());
+        assert!(import_blocked(&review, &[], true, None).is_some());
+        assert!(import_blocked(&review, &[key], true, None).is_none());
         // No section chosen: nothing to import.
-        assert!(import_blocked(&review, &[key], false).is_some());
+        assert!(import_blocked(&review, &[key], false, None).is_some());
 
         let mut harness = Harness::new_ui_state(
             move |ui, (section, turned_on): &mut (bool, Vec<&'static str>)| {

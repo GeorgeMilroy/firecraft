@@ -1,17 +1,25 @@
 //! `settings.get`, `settings.set`, `settings.reset`, `settings.export` and `settings.import`
-//! (LOC-040, LOC-045, LOC-046, LOC-051, SEC-065).
+//! (LOC-040, LOC-041, LOC-045, LOC-046, LOC-051, SEC-065).
+//!
+//! An import is one change of the store: the settings and every connection chosen are written in
+//! one batch, so that when one cannot be saved none of the import is kept (LOC-045).
 
 use std::collections::BTreeMap;
 
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, error_code, text};
-use firecraft_ports::BoxFuture;
-use firecraft_store::{Found, RecordKey, Store};
+use firecraft_ports::{BoxFuture, PlatformKind};
+use firecraft_store::records::{ConnectionRecord, Connections, RecordId};
+use firecraft_store::{Change, Found, RecordKey, Store};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command::{Command, Context};
+use crate::commands::connections::open;
+use crate::connections::transfer::{self, Confirmed, Difference, FileConnection, confirmation_key};
+use crate::connections::view::{MethodName, Shown, Tag};
+use crate::connections::{Held, Holding, emulators};
 use crate::settings::{
     self, Plan, Section, SettingChange, Settings, SettingsFamily, SettingsRecord, TABLE,
 };
@@ -288,9 +296,25 @@ pub struct ExportOutput {
     /// The file's contents, JSON text in UTF-8 (LOC-045). The caller writes it where the user
     /// chose.
     pub contents: String,
+    /// How many connections the file holds, without their credentials.
+    pub connections: usize,
 }
 
-/// The `settings.export` command (LOC-040). No credential, token or key is in the file.
+/// The saved connections in the user's order (CON-061): by position, then by name.
+fn in_order(book: &crate::connections::Book) -> Vec<&Held> {
+    let mut held: Vec<&Held> = book.entries.values().collect();
+    held.sort_by(|a, b| {
+        (a.record.position, &a.record.name, &a.record.id).cmp(&(
+            b.record.position,
+            &b.record.name,
+            &b.record.id,
+        ))
+    });
+    held
+}
+
+/// The `settings.export` command (LOC-040): the settings and the saved connections. No
+/// credential, token or key is in the file, and nothing this device keeps for itself.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Export;
 
@@ -301,7 +325,9 @@ impl Command for Export {
     const META: CommandMeta = CommandMeta {
         id: text!("settings.export"),
         title: key!("Export settings"),
-        summary: key!("Writes the settings to a settings file, without credentials."),
+        summary: key!(
+            "Writes the settings and the connections to a settings file, without credentials."
+        ),
         effect: Effect::Local,
         external: false,
         scope: Scope::App,
@@ -318,10 +344,16 @@ impl Command for Export {
         context: Context,
     ) -> BoxFuture<'a, Result<ExportOutput, Error>> {
         Box::pin(async move {
-            let mut slot = context.hold(StoreNeed::Open).await?;
+            let mut slot = open(&context).await?;
             let (settings, _) = load(slot.store()?).await?;
+            let (_, _, book) = slot.connections()?;
+            let connections: Vec<FileConnection> = in_order(book)
+                .into_iter()
+                .map(|held| FileConnection::of(&held.record))
+                .collect();
             Ok(ExportOutput {
-                contents: settings::export(&settings),
+                contents: settings::export(&settings, &connections),
+                connections: connections.len(),
             })
         })
     }
@@ -335,10 +367,40 @@ impl Command for Export {
 pub enum ImportSection {
     /// `settings`.
     Settings,
+    /// `connections`.
+    Connections,
 }
 
-/// `settings.import`: the file's contents, the sections the user chose, and whether to apply
-/// the import or only show what it would change.
+/// What to do with one connection of the file (LOC-045, SEC-065): there is no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Choice {
+    /// Save it with its ID and no credential: for an ID that is not saved here.
+    Add,
+    /// Leave it out.
+    Skip,
+    /// Give the saved connection of the same ID the file's values: for an ID that is saved.
+    Replace,
+    /// Save it with a new ID and no credential: for an ID that is saved.
+    Copy,
+}
+
+/// The user's choice for one connection of the file.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionChoice {
+    /// The connection's ID, as the file gives it.
+    pub id: String,
+    /// What to do with it.
+    pub choice: Choice,
+    /// For `copy`, the copy's name; the file's name when not given, as `connections.duplicate`
+    /// keeps the original's. The interface gives a name that says it is a copy.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// `settings.import`: the file's contents, the sections the user chose, a choice for each
+/// connection to bring in, and whether to apply the import or only show what it would change.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportParams {
@@ -349,10 +411,43 @@ pub struct ImportParams {
     /// Apply the import. Without it, nothing is changed and the preview is returned.
     #[serde(default)]
     pub apply: bool,
-    /// The keys of the settings whose weakening change the user confirmed, one by one
-    /// (SEC-065).
+    /// The changes the user confirmed one by one (SEC-065): the keys of the settings whose
+    /// weakening change is confirmed, and the keys a connection's [`ConnectionImport`] names
+    /// (`connection:<id>:hosts`, `…:environment`, `…:read_only`, `…:credential`).
     #[serde(default)]
     pub confirmed: Vec<String>,
+    /// One choice per connection of the file to bring in, by ID; a connection with none is left
+    /// out (LOC-045: there is no default).
+    #[serde(default)]
+    pub connections: Vec<ConnectionChoice>,
+}
+
+/// One connection of the file, and what an import would do with it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ConnectionImport {
+    /// Its ID.
+    pub id: String,
+    /// Its name in the file, cleaned (SEC-128).
+    pub name: Shown,
+    /// Its project ID.
+    pub project_id: String,
+    /// How it signs in.
+    pub method: MethodName,
+    /// The tag it would be saved with (SEC-051).
+    pub environment: Tag,
+    /// The name of the saved connection of the same ID, cleaned; `None` when none is saved.
+    pub saved_name: Option<Shown>,
+    /// The choices it takes: `add` or `skip` for a new one, `skip`, `replace` or `copy` for one
+    /// already saved.
+    pub offered: Vec<Choice>,
+    /// The choice given for it, if any.
+    pub chosen: Option<Choice>,
+    /// For one already saved, each difference between the saved connection and the file's.
+    pub differences: Vec<Difference>,
+    /// For one already saved, the key that confirms that a replace drops the link to its
+    /// credential: the method, the project or the principal changes. The connection then needs
+    /// its credential again; the credential itself is not removed.
+    pub drops_credential: Option<String>,
 }
 
 /// What an import changes, or would change.
@@ -369,9 +464,51 @@ pub struct ImportOutput {
     pub skipped_sections: Vec<&'static str>,
     /// How many members of the file are neither a header field nor a known section.
     pub unknown_sections: usize,
+    /// Every connection of the file, in its order.
+    pub connections: Vec<ConnectionImport>,
+    /// How many connections are added with their own ID, or would be.
+    pub added: usize,
+    /// How many are added as copies with a new ID, or would be.
+    pub copied: usize,
+    /// How many saved connections take the file's values, or would.
+    pub replaced: usize,
+    /// How many connections of the chosen `connections` section are left out: skipped, or given
+    /// no choice.
+    pub left_out: usize,
 }
 
-/// The `settings.import` command (LOC-040, LOC-045, SEC-061, SEC-065).
+/// The code of a choice for a connection the file does not hold, or a second choice for one;
+/// the fact `problem` says which (`not_in_file`, `twice`).
+pub const IMPORT_CHOICE_UNKNOWN: firecraft_model::ErrorCode =
+    error_code!("settings.import.choice_unknown");
+/// The code of a choice a connection does not take: `add` for an ID that is saved, `replace` or
+/// `copy` for one that is not, or a name given other than for a copy or empty. The facts `item`
+/// (its place in the file, from 1) and `choice` locate it.
+pub const IMPORT_CHOICE_REFUSED: firecraft_model::ErrorCode =
+    error_code!("settings.import.choice_refused");
+
+const fn choice_text(choice: Choice) -> firecraft_model::StaticText {
+    match choice {
+        Choice::Add => text!("add"),
+        Choice::Skip => text!("skip"),
+        Choice::Replace => text!("replace"),
+        Choice::Copy => text!("copy"),
+    }
+}
+
+/// Whether `held` uses a credential: a credential record, or a pasted token given in this run.
+const fn has_credential(held: &Held) -> bool {
+    held.record.credential.is_some() || matches!(held.holding, Holding::Pasted { token: Some(_) })
+}
+
+/// One connection of an applied import, as it is saved.
+struct Saving {
+    record: ConnectionRecord,
+    /// For a replace, the saved connection as held, and whether its credential link is kept.
+    replacing: Option<(Held, bool)>,
+}
+
+/// The `settings.import` command (LOC-040, LOC-041, LOC-045, SEC-061, SEC-065).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Import;
 
@@ -384,7 +521,8 @@ impl Command for Import {
         title: key!("Import settings"),
         summary: key!(
             "Reads a settings file and shows what it would change; applies it when asked, with \
-             each change that weakens a protection confirmed on its own."
+             each connection chosen and each change that weakens a protection confirmed on its \
+             own."
         ),
         effect: Effect::Local,
         external: false,
@@ -396,6 +534,10 @@ impl Command for Import {
         store: StoreNeed::Open,
     };
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one import, read, previewed and applied in the order the user sees it"
+    )]
     fn run<'a>(
         &'a self,
         params: ImportParams,
@@ -403,48 +545,285 @@ impl Command for Import {
     ) -> BoxFuture<'a, Result<ImportOutput, Error>> {
         Box::pin(async move {
             let file = settings::read_file(&params.contents)?;
-            let mut skipped = file.skipped.clone();
-            let chosen = params.sections.contains(&ImportSection::Settings);
-            let incoming = match file.settings {
-                Some(values) if chosen => values,
-                Some(_) => {
-                    skipped.insert(0, "settings");
-                    BTreeMap::new()
-                }
-                None => BTreeMap::new(),
+            let net = context.local().net();
+            // An emulator's address is read as one the user types here (SEC-054, CON-035).
+            let (platform, accepts_hosts) =
+                net.network
+                    .as_ref()
+                    .map_or((PlatformKind::Web, false), |network| {
+                        (
+                            network.emulators.platform,
+                            network.policy.accepts_emulator_hosts(),
+                        )
+                    });
+            let mut incoming = Vec::new();
+            for (index, connection) in file.connections.iter().flatten().enumerate() {
+                let place = index.saturating_add(1);
+                connection.hosts(place, platform, accepts_hosts)?;
+                incoming.push((connection, connection.record(place)?));
+            }
+            let settings_chosen = params.sections.contains(&ImportSection::Settings);
+            let connections_chosen = params.sections.contains(&ImportSection::Connections);
+            let mut skipped = Vec::new();
+            if file.settings.is_some() && !settings_chosen {
+                skipped.push("settings");
+            }
+            if file.connections.is_some() && !connections_chosen {
+                skipped.push("connections");
+            }
+            skipped.extend(file.skipped.iter().copied());
+            let incoming_settings = match file.settings {
+                Some(values) if settings_chosen => values,
+                _ => BTreeMap::new(),
             };
-            let mut slot = context.hold(StoreNeed::Open).await?;
-            let store = slot.store()?;
-            let (current, _) = load(store).await?;
+            let mut choices: BTreeMap<&str, &ConnectionChoice> = BTreeMap::new();
+            for choice in &params.connections {
+                if !incoming.iter().any(|(file, _)| file.id == choice.id) {
+                    return Err(Error::new(Category::InvalidInput, IMPORT_CHOICE_UNKNOWN)
+                        .with_fact(text!("problem"), text!("not_in_file")));
+                }
+                if choices.insert(choice.id.as_str(), choice).is_some() {
+                    return Err(Error::new(Category::InvalidInput, IMPORT_CHOICE_UNKNOWN)
+                        .with_fact(text!("problem"), text!("twice")));
+                }
+            }
+
+            let mut slot = open(&context).await?;
+            let (current, _) = load(slot.store()?).await?;
             let Plan {
                 after,
                 changes,
                 unknown,
-            } = settings::plan(&current, &incoming, TABLE)?;
+            } = settings::plan(&current, &incoming_settings, TABLE)?;
+            let (store, _, book) = slot.connections()?;
+            let mut shown = Vec::with_capacity(incoming.len());
+            let mut chosen_list = Vec::new();
+            let mut unconfirmed = settings::unconfirmed(&changes, &params.confirmed);
+            for (index, (file_connection, record)) in incoming.iter().enumerate() {
+                let place = index.saturating_add(1);
+                let saved = book.get(&record.id).cloned();
+                let offered = if saved.is_some() {
+                    vec![Choice::Skip, Choice::Replace, Choice::Copy]
+                } else {
+                    vec![Choice::Add, Choice::Skip]
+                };
+                let given = choices
+                    .get(file_connection.id.as_str())
+                    .filter(|_| connections_chosen);
+                if let Some(given) = given {
+                    let refused = !offered.contains(&given.choice)
+                        || (given.name.is_some() && given.choice != Choice::Copy)
+                        || given
+                            .name
+                            .as_ref()
+                            .is_some_and(|name| name.trim().is_empty());
+                    if refused {
+                        return Err(Error::new(Category::InvalidInput, IMPORT_CHOICE_REFUSED)
+                            .with_fact(text!("item"), place)
+                            .with_fact(text!("choice"), choice_text(given.choice)));
+                    }
+                }
+                let differences = saved
+                    .as_ref()
+                    .map(|held| transfer::differences(&held.record, record))
+                    .unwrap_or_default();
+                let keeps = saved
+                    .as_ref()
+                    .is_none_or(|held| transfer::keeps_credential(&held.record, record));
+                let drops_credential = saved
+                    .as_ref()
+                    .filter(|held| has_credential(held) && !keeps)
+                    .map(|_| confirmation_key(&file_connection.id, Confirmed::Credential));
+                if let Some(given) = given {
+                    if given.choice == Choice::Replace {
+                        let keys = differences
+                            .iter()
+                            .filter_map(|difference| difference.confirm.as_ref())
+                            .chain(drops_credential.as_ref());
+                        for key in keys {
+                            if !params.confirmed.contains(key) {
+                                unconfirmed = unconfirmed.saturating_add(1);
+                            }
+                        }
+                    }
+                    chosen_list.push((given.choice, given.name.clone(), record, saved.clone()));
+                }
+                shown.push(ConnectionImport {
+                    id: file_connection.id.clone(),
+                    name: Shown::of(&file_connection.name),
+                    project_id: file_connection.project_id.clone(),
+                    method: file_connection.method_name(),
+                    environment: file_connection.tag(),
+                    saved_name: saved.as_ref().map(|held| Shown::of(&held.record.name)),
+                    offered,
+                    chosen: given.map(|given| given.choice),
+                    differences,
+                    drops_credential,
+                });
+            }
+            let count = |which: Choice| {
+                chosen_list
+                    .iter()
+                    .filter(|(choice, ..)| *choice == which)
+                    .count()
+            };
+            let (added, copied, replaced) = (
+                count(Choice::Add),
+                count(Choice::Copy),
+                count(Choice::Replace),
+            );
+            let left_out = if connections_chosen {
+                incoming
+                    .len()
+                    .saturating_sub(added.saturating_add(copied).saturating_add(replaced))
+            } else {
+                0
+            };
             let output = ImportOutput {
                 applied: false,
                 changes,
                 unknown_settings: unknown,
                 skipped_sections: skipped,
                 unknown_sections: file.unknown_sections,
+                connections: shown,
+                added,
+                copied,
+                replaced,
+                left_out,
             };
             if !params.apply {
                 return Ok(output);
             }
-            let unconfirmed = settings::unconfirmed(&output.changes, &params.confirmed);
             if unconfirmed > 0 {
                 return Err(Error::new(Category::InvalidInput, IMPORT_UNCONFIRMED)
                     .with_fact(text!("unconfirmed"), unconfirmed));
             }
-            if after != current {
-                save(store, &after).await?;
-                drop(slot);
-                context.local().changed(|changes| changes.settings = true);
+
+            // Every connection is saved in one batch with the settings: all of it, or none
+            // (LOC-045).
+            let now = context.ports().clock.now_utc().millis_since_epoch();
+            let mut next = book.next_position();
+            let mut saving = Vec::new();
+            for (choice, name, record, saved) in chosen_list {
+                let mut record = record.clone();
+                match (choice, saved) {
+                    (Choice::Add, _) => {}
+                    (Choice::Copy, _) => {
+                        // A new ID that no saved connection, no connection of the file and no
+                        // copy made here already has: a copy never takes another's place.
+                        let random = context.local().random()?;
+                        let mut id = RecordId::new(&*random)?;
+                        while book.get(&id).is_some()
+                            || incoming.iter().any(|(_, other)| other.id == id)
+                            || saving.iter().any(|saving: &Saving| saving.record.id == id)
+                        {
+                            id = RecordId::new(&*random)?;
+                        }
+                        record.id = id;
+                        if let Some(name) = name {
+                            record.name = name;
+                        }
+                    }
+                    (Choice::Replace, Some(held)) => {
+                        let keeps = transfer::keeps_credential(&held.record, &record);
+                        record.position = held.record.position;
+                        record.added = held.record.added;
+                        if keeps {
+                            record.credential.clone_from(&held.record.credential);
+                            record.last_used = held.record.last_used;
+                        }
+                        saving.push(Saving {
+                            record,
+                            replacing: Some((held, keeps)),
+                        });
+                        continue;
+                    }
+                    (Choice::Skip | Choice::Replace, _) => continue,
+                }
+                // A new connection, after the saved ones in the file's order (CON-061).
+                record.position = next;
+                next = next.saturating_add(1);
+                record.added = Some(now);
+                saving.push(Saving {
+                    record,
+                    replacing: None,
+                });
             }
+            let puts: Vec<Change<ConnectionRecord>> = saving
+                .iter()
+                .map(|saving| Change::Put(saving.record.id.record_key(), saving.record.clone()))
+                .collect();
+            let settings_change = after != current;
+            match (settings_change, puts.is_empty()) {
+                (true, true) => save(store, &after).await?,
+                (true, false) => {
+                    let record = SettingsRecord {
+                        values: after.to_values(),
+                    };
+                    store
+                        .write_pair::<SettingsFamily, Connections>(
+                            vec![Change::Put(record_key(), record)],
+                            puts,
+                        )
+                        .await?;
+                }
+                (false, false) => store.write::<Connections>(puts).await?,
+                (false, true) => {}
+            }
+            let mut appeared = Vec::new();
+            let mut replaced_ids = Vec::new();
+            for Saving { record, replacing } in saving {
+                let id = record.id.clone();
+                match replacing {
+                    // The same credential: the safety policy reads the new mark, and the
+                    // requests not yet started the new limit (SEC-050, ARC-044).
+                    Some((held, true)) => {
+                        net.mark(&record);
+                        net.gates.set_limit(&id, record.request_concurrency);
+                        book.entries.insert(id.clone(), Held { record, ..held });
+                        replaced_ids.push(id);
+                    }
+                    // The credential link is dropped: the connection's tokens go at once and it
+                    // asks for its credential (LOC-041).
+                    Some((_, false)) => {
+                        net.detach(&id);
+                        let holding = net.attach(&record, None);
+                        book.entries.insert(id.clone(), fresh(record, holding));
+                        replaced_ids.push(id);
+                    }
+                    None => {
+                        let holding = net.attach(&record, None);
+                        book.entries.insert(id.clone(), fresh(record, holding));
+                        appeared.push(id);
+                    }
+                }
+            }
+            emulators::sync_hosts(net, Some(book));
+            drop(slot);
+            context.local().changed(|told| {
+                told.settings |= settings_change;
+                for id in &appeared {
+                    told.connections.appeared.insert(id.as_str().to_owned());
+                }
+                for id in &replaced_ids {
+                    told.connections.changed.insert(id.as_str().to_owned());
+                }
+            });
             Ok(ImportOutput {
                 applied: true,
                 ..output
             })
         })
+    }
+}
+
+/// A connection just saved by an import: not tested, not used, its project not yet listed.
+const fn fresh(record: ConnectionRecord, holding: Holding) -> Held {
+    Held {
+        record,
+        holding,
+        project_gone: false,
+        last_test: None,
+        last_used: None,
     }
 }

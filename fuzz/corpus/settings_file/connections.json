@@ -1,0 +1,11 @@
+{
+  "firecraft": "settings",
+  "formatVersion": 1,
+  "connections": [
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01", "name": "Demo key", "projectId": "demo-project", "method": "serviceAccountKey", "environment": "development", "principal": "fc-test@demo-project.iam.gserviceaccount.com", "quotaProject": {"kind": "connectionProject"}, "defaultDatabase": "(default)", "requestConcurrency": 8},
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e02", "name": "Demo gcloud", "projectId": "demo-project", "method": "gcloud", "environment": "staging", "readOnly": true, "quotaProject": {"kind": "project", "projectId": "demo-quota"}, "group": "Team", "colour": 3, "notes": "Kept", "defaultDatabase": "(default)", "requestConcurrency": 4},
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e03", "name": "Demo token", "projectId": "demo-project", "method": "pastedToken", "principalLabel": "someone", "quotaProject": {"kind": "connectionProject"}, "defaultDatabase": "(default)", "requestConcurrency": 8},
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e04", "name": "Demo emulators", "projectId": "demo-project", "method": "emulator", "environment": "local", "quotaProject": {"kind": "connectionProject"}, "emulators": [{"service": "firestore", "address": "http://127.0.0.1:8080"}, {"service": "authentication", "address": "http://[::1]:9099"}], "defaultDatabase": "(default)", "requestConcurrency": 8},
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e05", "name": "Demo sign-in", "projectId": "demo-project", "method": "googleSignIn", "environment": "production", "principal": "someone@example.com", "quotaProject": {"kind": "none"}, "defaultDatabase": "(default)", "requestConcurrency": 8}
+  ]
+}

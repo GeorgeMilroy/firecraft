@@ -424,6 +424,9 @@ All notable changes to FireCraft are recorded here. The format follows
 - On the web, when looking for emulators reaches the Firestore emulator but not the Emulator Hub
   or the Realtime Database emulator, Add connection says that the browser may be the cause and
   that the desktop app can reach them.
+- A settings file carries your connections, never their credentials: on import you choose for
+  each one to add it, skip it, replace the saved one or add a copy, and confirm each change that
+  makes a replaced connection less safe; an added connection asks for its credential.
 
 ### Changed
 

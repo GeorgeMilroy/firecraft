@@ -12,18 +12,24 @@
 
 mod common;
 
+use std::sync::Arc;
+
+use common::home::{ACCOUNT, HomeRig};
 use common::{Rig, Saved, Shell, activate, click, has, settle, shows};
+use egui::Key;
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::commands::settings::{Set, SetParams};
+use firecraft_engine::connections::view::{ConnectionState, CredentialNeed, Tag};
 use firecraft_engine::settings::{Settings, TABLE};
 use firecraft_engine::{Caller, StoreState};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKeyProtector, block_on};
 use firecraft_ports::{InstanceLock as _, KeyUnavailable, PlatformKind, Table};
 use firecraft_testkit::covers;
+use firecraft_testkit::ui::keyboard::press;
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
-use firecraft_ui::app::{Destination, Preferences, google_permissions_page};
+use firecraft_ui::app::{App, Destination, Host, Preferences, google_permissions_page};
 use firecraft_ui::appearance::{Density, ThemeChoice};
 
 /// The store's table of records, as the store names it.
@@ -937,7 +943,7 @@ fn an_exported_file_imported_shows_each_change_the_skipped_sections_and_the_unkn
         )
         .replacen(
             "\"settings\": {",
-            "\"connections\": [],\n  \"settings\": {\n    \"appearance.sparkle\": 3,",
+            "\"workspaces\": [],\n  \"settings\": {\n    \"appearance.sparkle\": 3,",
             1,
         );
     import(&rig, &mut harness, "laptop.json", &edited);
@@ -953,7 +959,7 @@ fn an_exported_file_imported_shows_each_change_the_skipped_sections_and_the_unkn
         labels(&harness)
     );
     assert!(shows(&harness, "Theme: Dark to Light"));
-    assert!(shows(&harness, "connections"));
+    assert!(shows(&harness, "workspaces"));
     assert!(shows(
         &harness,
         "1 setting in the file is one this version does not know; it is left out."
@@ -1117,6 +1123,357 @@ fn a_cancelled_picker_changes_nothing_and_shows_nothing() {
     assert_eq!(rig.files.as_ref().unwrap().save_requests().len(), 1);
 }
 
+// ----- connections in the settings file ---------------------------------------------------
+
+/// A settings file that holds one connection, `Billing`, a service account key of
+/// `demo-project` saved on no device: as another device's export holds it, without its key.
+const ONE_CONNECTION: &str = "{\n  \"firecraft\": \"settings\",\n  \"formatVersion\": 1,\n  \"connections\": [\n    {\"id\": \"3f2b8c1e-4a5d-4e6f-9a7b-1c2d3e4f5a6b\", \"name\": \"Billing\", \"projectId\": \"demo-project\", \"method\": \"serviceAccountKey\", \"environment\": \"production\", \"principal\": \"fc-test@demo-project.iam.gserviceaccount.com\", \"quotaProject\": {\"kind\": \"connectionProject\"}, \"defaultDatabase\": \"(default)\", \"requestConcurrency\": 8}\n  ],\n  \"settings\": {}\n}\n";
+
+/// A device with one connection, `Billing`, a service account key of `demo-project` saved
+/// with its key.
+fn device_with_a_key() -> Saved {
+    let home = HomeRig::new();
+    let _ = home.add_key("Billing", ACCOUNT, 3, Tag::Production);
+    home.saved.after_restart()
+}
+
+/// The app over `home`'s engine, which has a network, with the file picker of its rig.
+fn mount_over(home: &HomeRig) -> Shell {
+    let app = App::new(Host {
+        platform: home.rig.platform,
+        capabilities: home.rig.capabilities.clone(),
+        engine: home.engine.clone(),
+        spawner: Arc::new(home.rig.spawner.clone()),
+        files: home
+            .rig
+            .files
+            .clone()
+            .map(|picker| Arc::new(picker) as Arc<dyn firecraft_ports::FilePicker>),
+        opener: None,
+        storage: None,
+        clock: Arc::new(home.rig.clock.clone()),
+        time_format: Arc::new(home.rig.time_format.clone()),
+    });
+    let mut harness = home.rig.mount_app(1280.0, 2400.0, app);
+    settle(&home.rig, &mut harness);
+    harness
+}
+
+/// The label of whatever control has the keyboard focus, whatever its role.
+fn focus_label(harness: &Shell) -> Option<String> {
+    harness
+        .root()
+        .children_recursive()
+        .find(|node| node.is_focused())
+        .and_then(|node| node.accesskit_node().label())
+}
+
+/// Whether the control with `role` and `label` is on.
+fn is_on(harness: &Shell, role: Role, label: &str) -> bool {
+    harness
+        .get_by_role_and_label(role, label)
+        .accesskit_node()
+        .toggled()
+        .is_some_and(|toggled| toggled == egui::accesskit::Toggled::True)
+}
+
+/// The radio buttons of the group `group`, and whether any is on.
+fn chosen_in(harness: &Shell, group: &str) -> (usize, bool) {
+    let group = harness.get_by_role_and_label(Role::RadioGroup, group);
+    let radios: Vec<_> = group
+        .children_recursive()
+        .filter(|node| node.accesskit_node().role() == Role::RadioButton)
+        .collect();
+    let on = radios
+        .iter()
+        .any(|node| node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+    (radios.len(), on)
+}
+
+#[test]
+fn an_exported_connection_comes_to_another_device_without_its_credential_once_added() {
+    covers!(UI: "LOC-040", "LOC-041");
+    // The first device: one connection, with its key.
+    let first = HomeRig::new();
+    let _ = first.add_key("Billing", ACCOUNT, 3, Tag::Production);
+    let mut harness = mount_over(&first);
+    open_data(&first.rig, &mut harness);
+    // What the file holds is said before the picker opens.
+    assert!(shows(
+        &harness,
+        "A settings file holds your settings and your 1 saved connection, and never a \
+         credential, so you can bring them to another device, where each connection asks for \
+         its credential again. Importing shows what would change before anything does."
+    ));
+    let file = export(&first.rig, &mut harness);
+    assert!(shows(
+        &harness,
+        "Your settings and 1 connection were exported, without its credential."
+    ));
+    assert!(file.contains("\"name\": \"Billing\""), "{file}");
+    for secret in ["PRIVATE", "private_key", "credential", "0123456789abcdef"] {
+        assert!(!file.contains(secret), "{secret} in {file}");
+    }
+
+    // The second device: nothing saved. The connection is listed with nothing chosen, and the
+    // import waits for a choice.
+    let second = HomeRig::new();
+    let mut harness = mount_over(&second);
+    open_data(&second.rig, &mut harness);
+    import(&second.rig, &mut harness, "laptop.json", &file);
+    assert!(shows(&harness, "Billing"), "{:#?}", labels(&harness));
+    assert!(shows(&harness, "Project demo-project, Service account key"));
+    assert!(has(&harness, Role::RadioGroup, "What to do with Billing"));
+    assert_eq!(
+        chosen_in(&harness, "What to do with Billing"),
+        (2, false),
+        "Add and Skip, nothing chosen at first"
+    );
+    assert!(!enabled(&harness, "Import 0 changes"));
+    // The reason is said beside the disabled button.
+    assert!(
+        everything(&harness)
+            .contains("Choose what to do with the connection that has no choice yet.")
+    );
+    activate(&mut harness, Role::RadioButton, "Add");
+    assert!(shows(
+        &harness,
+        "It comes without its key: give it the key file again before it can be used."
+    ));
+    assert!(
+        enabled(&harness, "Import 1 change"),
+        "{:#?}",
+        labels(&harness)
+    );
+    click(&mut harness, "Import 1 change");
+    settle(&second.rig, &mut harness);
+    assert!(
+        everything(&harness).contains(
+            "Imported from laptop.json. Connections: 1 connection added, 0 added as copies, 0 \
+             replaced, 0 left out. Connections added from a file need their credentials before \
+             they can be used: Home says what each one needs."
+        ),
+        "{}",
+        everything(&harness)
+    );
+    // Saved without its key: it asks for it and sends nothing.
+    let listed = second.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].name, "Billing");
+    assert_eq!(
+        listed[0].state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::Missing
+        }
+    );
+    assert!(listed[0].credential.is_none());
+    // The summary leads to Home, where the connection is.
+    click(&mut harness, "Go to Home");
+    settle(&second.rig, &mut harness);
+    assert_eq!(harness.state().0.destination(), Destination::Start);
+    assert!(shows(&harness, "Billing"));
+}
+
+#[test]
+fn a_saved_connection_is_replaced_only_once_each_change_is_confirmed_in_words() {
+    covers!(UI: "LOC-041");
+    covers!("SEC-065", "LOC-045");
+    let home = HomeRig::new();
+    let id = home.add_key("Billing", ACCOUNT, 3, Tag::Production);
+    let mut harness = mount_over(&home);
+    open_data(&home.rig, &mut harness);
+    let file = export(&home.rig, &mut harness);
+    // The same connection as another device changed it: another account, read-only, staging.
+    let edited = file
+        .replace(ACCOUNT, "other@demo-project.iam.gserviceaccount.com")
+        .replace("\"readOnly\": false", "\"readOnly\": true")
+        .replace(
+            "\"environment\": \"production\"",
+            "\"environment\": \"staging\"",
+        );
+    assert_ne!(edited, file);
+    import(&home.rig, &mut harness, "laptop.json", &edited);
+    assert!(shows(&harness, "Already saved here, as Billing."));
+    for choice in ["Skip", "Replace", "Add as a copy"] {
+        assert!(has(&harness, Role::RadioButton, choice), "{choice}");
+    }
+    assert_eq!(
+        chosen_in(&harness, "What to do with Billing"),
+        (3, false),
+        "nothing is chosen at first"
+    );
+    activate(&mut harness, Role::RadioButton, "Replace");
+    assert!(is_on(&harness, Role::RadioButton, "Replace"));
+    // Each difference in words, and each change to confirm as a box of its own, off.
+    assert!(
+        shows(&harness, "Read-only: No to Yes"),
+        "{:#?}",
+        labels(&harness)
+    );
+    assert!(shows(
+        &harness,
+        "Account: fc-test@demo-project.iam.gserviceaccount.com to \
+         other@demo-project.iam.gserviceaccount.com"
+    ));
+    let boxes = [
+        "Change its environment from Production to Staging",
+        "Make it read-only",
+        "Drop its link to its credential: the method, project or account changes, so it asks \
+         for its credential again. The credential stays saved.",
+    ];
+    for label in boxes {
+        assert!(!is_on(&harness, Role::CheckBox, label), "{label}");
+    }
+    // No key of the engine is shown.
+    assert!(!everything(&harness).contains("connection:"));
+    assert!(!enabled(&harness, "Import 1 change"));
+    // The reason is said beside the disabled button.
+    assert!(everything(&harness).contains(
+        "Tick each of the 3 changes to confirm under the connections you replace, or cancel."
+    ));
+    for (ticked, label) in boxes.iter().enumerate() {
+        assert!(!enabled(&harness, "Import 1 change"), "{ticked} ticked");
+        activate(&mut harness, Role::CheckBox, label);
+    }
+    assert!(enabled(&harness, "Import 1 change"));
+    click(&mut harness, "Import 1 change");
+    settle(&home.rig, &mut harness);
+    assert!(
+        everything(&harness).contains(
+            "Connections: 0 connections added, 0 added as copies, 1 replaced, 0 left out."
+        ),
+        "{}",
+        everything(&harness)
+    );
+    let view = home.view(&id);
+    assert!(view.read_only);
+    assert_eq!(view.environment, Tag::Staging);
+    // The link to the key is dropped: it asks for its credential again.
+    assert_eq!(
+        view.state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::Missing
+        }
+    );
+}
+
+#[test]
+fn a_saved_connection_added_as_a_copy_keeps_the_saved_one_and_says_it_is_a_copy() {
+    covers!(UI: "LOC-040");
+    covers!("LOC-045");
+    let home = HomeRig::new();
+    let id = home.add_key("Billing", ACCOUNT, 3, Tag::Production);
+    let mut harness = mount_over(&home);
+    open_data(&home.rig, &mut harness);
+    let file = export(&home.rig, &mut harness);
+    import(&home.rig, &mut harness, "laptop.json", &file);
+    activate(&mut harness, Role::RadioButton, "Add as a copy");
+    assert!(shows(
+        &harness,
+        "The copy gets a new ID and the name Billing (copy)."
+    ));
+    click(&mut harness, "Import 1 change");
+    settle(&home.rig, &mut harness);
+    let listed = home.list();
+    assert_eq!(listed.len(), 2);
+    let saved = home.view(&id);
+    assert_eq!(saved.state, ConnectionState::Ready);
+    let copy = listed.iter().find(|view| view.id != id).unwrap();
+    assert_eq!(copy.name, "Billing (copy)");
+    assert!(copy.credential.is_none());
+}
+
+#[test]
+fn the_import_dialog_works_from_the_keyboard_and_escape_imports_nothing() {
+    covers!(UI: "LOC-040", "UX-164");
+    let saved = Saved::new();
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+
+    // Escape closes the dialog and nothing is saved.
+    import(&rig, &mut harness, "laptop.json", ONE_CONNECTION);
+    assert_eq!(focus_label(&harness).as_deref(), Some("Cancel"));
+    press(&mut harness, Key::Escape);
+    settle(&rig, &mut harness);
+    assert!(harness.query_all_by_role(Role::Dialog).next().is_none());
+    assert!(harness.state().0.engine().store_state().is_open());
+
+    // From Cancel, Tab reaches the choices, Space chooses, and Tab reaches Import.
+    import(&rig, &mut harness, "laptop.json", ONE_CONNECTION);
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        press(&mut harness, Key::Tab);
+        let label = focus_label(&harness).unwrap_or_default();
+        seen.push(label.clone());
+        if label == "Add" {
+            break;
+        }
+    }
+    assert_eq!(seen.last().map(String::as_str), Some("Add"), "{seen:#?}");
+    press(&mut harness, Key::Space);
+    assert!(is_on(&harness, Role::RadioButton, "Add"));
+    let mut seen = Vec::new();
+    for _ in 0..20 {
+        press(&mut harness, Key::Tab);
+        let label = focus_label(&harness).unwrap_or_default();
+        seen.push(label.clone());
+        if label == "Import 1 change" {
+            break;
+        }
+    }
+    assert_eq!(
+        seen.last().map(String::as_str),
+        Some("Import 1 change"),
+        "{seen:#?}"
+    );
+    press(&mut harness, Key::Enter);
+    settle(&rig, &mut harness);
+    assert!(
+        everything(&harness).contains("Connections: 1 connection added"),
+        "{}",
+        everything(&harness)
+    );
+    click(&mut harness, "Go to Home");
+    settle(&rig, &mut harness);
+    assert!(shows(&harness, "Billing"));
+}
+
+#[test]
+fn a_connection_the_file_cannot_hold_refuses_the_file_and_says_where() {
+    covers!("LOC-045", "SEC-061");
+    let saved = Saved::new();
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    let twice = ONE_CONNECTION.replace(
+        "\n  ],",
+        ",\n    {\"id\": \"3f2b8c1e-4a5d-4e6f-9a7b-1c2d3e4f5a6b\", \"name\": \"Again\", \"projectId\": \"demo-project\", \"method\": \"emulator\", \"environment\": \"local\", \"quotaProject\": {\"kind\": \"connectionProject\"}, \"emulators\": [{\"service\": \"firestore\", \"address\": \"http://127.0.0.1:8080\"}], \"defaultDatabase\": \"(default)\", \"requestConcurrency\": 8}\n  ],",
+    );
+    let with_key = ONE_CONNECTION.replace(
+        "\"requestConcurrency\": 8}",
+        "\"requestConcurrency\": 8, \"credential\": \"abc\"}",
+    );
+    for (contents, said) in [
+        (
+            twice.as_str(),
+            "broken.json was not imported: connection 2 has the same ID as one before it.",
+        ),
+        (
+            with_key.as_str(),
+            "broken.json was not imported: connection 1 is not a connection this version reads.",
+        ),
+    ] {
+        import(&rig, &mut harness, "broken.json", contents);
+        assert!(harness.query_all_by_role(Role::Dialog).next().is_none());
+        assert!(
+            harness.query_all_by_label_contains(said).next().is_some(),
+            "{said}: {}",
+            everything(&harness)
+        );
+    }
+}
+
 // ----- snapshots and the accessibility tree ------------------------------------------------
 
 /// A view to snapshot: its name, how to reach it, and the device it is drawn on.
@@ -1176,6 +1533,46 @@ fn views() -> Vec<View> {
                 import(rig, harness, "laptop.json", &edited);
             },
             device_with_settings,
+        ),
+        (
+            "data-import-new-connection",
+            |rig, harness| {
+                open_data(rig, harness);
+                import(rig, harness, "laptop.json", ONE_CONNECTION);
+            },
+            Saved::new,
+        ),
+        (
+            "data-import-saved-connection",
+            |rig, harness| {
+                open_data(rig, harness);
+                let file = export(rig, harness);
+                import(rig, harness, "laptop.json", &file);
+            },
+            device_with_a_key,
+        ),
+        (
+            "data-import-replace-drops-credential",
+            |rig, harness| {
+                open_data(rig, harness);
+                let file = export(rig, harness)
+                    .replace(ACCOUNT, "other@demo-project.iam.gserviceaccount.com")
+                    .replace("\"readOnly\": false", "\"readOnly\": true");
+                import(rig, harness, "laptop.json", &file);
+                activate(harness, Role::RadioButton, "Replace");
+            },
+            device_with_a_key,
+        ),
+        (
+            "data-import-summary",
+            |rig, harness| {
+                open_data(rig, harness);
+                import(rig, harness, "laptop.json", ONE_CONNECTION);
+                activate(harness, Role::RadioButton, "Add");
+                click(harness, "Import 1 change");
+                settle(rig, harness);
+            },
+            Saved::new,
         ),
     ]
 }

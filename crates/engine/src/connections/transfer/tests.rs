@@ -1,0 +1,533 @@
+//! Tests of a connection as the settings file holds it, without a store.
+
+use firecraft_model::FactValue;
+use firecraft_store::records::{
+    ConnectionRecord, EmulatorHost, EmulatorService as StoredService, Environment, Method,
+    RecordId, UserProject,
+};
+use firecraft_testkit::covers;
+use serde_json::{Value, json};
+
+use super::{
+    Confirmed, FileConnection, MAX_FILE_CONNECTIONS, Member, confirmation_key, differences,
+    keeps_credential, read_section,
+};
+use crate::settings::FILE_INVALID_SECTION;
+
+const ID: &str = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01";
+const CREDENTIAL: &str = "7a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d";
+
+/// A saved connection of `method`, with a credential, the dates this device keeps, and every
+/// setting away from its default.
+fn saved(method: Method) -> ConnectionRecord {
+    let emulator = method == Method::Emulator;
+    let mut record = ConnectionRecord::new(
+        RecordId::parse(ID).unwrap(),
+        String::from("Demo"),
+        String::from("demo-project"),
+        method,
+        if emulator {
+            Environment::Local
+        } else {
+            Environment::Staging
+        },
+        (!emulator).then(|| String::from("someone@example.com")),
+        (!emulator).then(|| RecordId::parse(CREDENTIAL).unwrap()),
+    );
+    record.read_only = true;
+    record.group = Some(String::from("Team"));
+    record.position = 7;
+    record.colour = Some(3);
+    record.notes = String::from("Kept for the demo");
+    record.request_concurrency = 4;
+    record.added = Some(1_766_102_400_000);
+    record.last_used = Some(1_766_102_500_000);
+    if method == Method::PastedToken {
+        record.principal_label = Some(String::from("my token"));
+    }
+    if emulator {
+        record.emulators = vec![EmulatorHost {
+            service: StoredService::Firestore,
+            host: String::from("127.0.0.1"),
+            port: 8080,
+            https: false,
+        }];
+    }
+    record
+}
+
+const METHODS: [Method; 5] = [
+    Method::ServiceAccountKey,
+    Method::Gcloud,
+    Method::PastedToken,
+    Method::Emulator,
+    Method::GoogleSignIn,
+];
+
+fn text_fact(error: &firecraft_model::Error, name: &str) -> Option<&'static str> {
+    error.fact(name).and_then(|value| value.as_text())
+}
+
+/// A connection of every method is written with what the user chose and nothing a device keeps
+/// for itself: no credential ID, no date, no place in the order; and it reads back as the same
+/// connection, with no credential (LOC-045, SEC-065, CON-027, CON-125).
+#[test]
+fn a_connection_is_written_without_its_credential_and_reads_back_the_same() {
+    covers!("LOC-045", "SEC-065", "CON-027", "CON-125");
+    for method in METHODS {
+        let record = saved(method);
+        let file = FileConnection::of(&record);
+        let text = serde_json::to_string(&file).unwrap();
+        assert!(!text.contains(CREDENTIAL), "{method:?}: {text}");
+        for member in [
+            "credential",
+            "added",
+            "lastUsed",
+            "position",
+            "location",
+            "key",
+        ] {
+            assert!(
+                !text.contains(&format!("\"{member}\"")),
+                "{method:?}: {member}"
+            );
+        }
+        let read = read_section(&json!([serde_json::to_value(&file).unwrap()])).unwrap();
+        assert_eq!(read, std::slice::from_ref(&file));
+        let back = read[0].record(1).unwrap();
+        assert_eq!(back.credential, None, "{method:?}");
+        assert_eq!(back.added, None);
+        assert_eq!(back.last_used, None);
+        assert_eq!(back.position, 0);
+        let mut expected = record.clone();
+        expected.credential = None;
+        expected.added = None;
+        expected.last_used = None;
+        expected.position = 0;
+        assert_eq!(back, expected, "{method:?}");
+    }
+}
+
+/// The file's type cannot carry a credential: it declares no such member, its schema takes no
+/// member it does not declare, and a file that adds one is refused, never read past it
+/// (SEC-065, CON-027, CON-129).
+#[test]
+fn the_files_connection_has_no_member_for_a_credential() {
+    covers!("SEC-065", "CON-027", "CON-129");
+    let schema = serde_json::to_value(schemars::schema_for!(FileConnection)).unwrap();
+    assert_eq!(schema["additionalProperties"], json!(false));
+    let mut members: Vec<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    members.sort_unstable();
+    assert_eq!(
+        members,
+        [
+            "colour",
+            "defaultDatabase",
+            "emulators",
+            "environment",
+            "group",
+            "id",
+            "method",
+            "name",
+            "notes",
+            "principal",
+            "principalLabel",
+            "projectId",
+            "quotaProject",
+            "readOnly",
+            "requestConcurrency",
+        ]
+    );
+    let mut written =
+        serde_json::to_value(FileConnection::of(&saved(Method::GoogleSignIn))).unwrap();
+    for (member, value) in [
+        ("credential", json!(CREDENTIAL)),
+        ("refreshToken", json!("synthetic")),
+        ("clientSecret", json!("synthetic")),
+        ("sealedKey", json!("synthetic")),
+        ("gcloudLocation", json!("/opt/example/gcloud")),
+        ("added", json!(1)),
+    ] {
+        let mut with = written.clone();
+        with[member] = value;
+        let refused = read_section(&json!([with])).unwrap_err();
+        assert_eq!(refused.code(), FILE_INVALID_SECTION, "{member}");
+        assert_eq!(text_fact(&refused, "problem"), Some("shape"), "{member}");
+        assert!(!refused.to_string().contains("synthetic"));
+    }
+    written["readOnly"] = json!(false);
+    assert!(read_section(&json!([written])).is_ok());
+}
+
+/// Each check a connection of the file must pass, as the user's own input passes it, refuses the
+/// whole section, located by the connection's place and the member, never quoting the file
+/// (SEC-065, SEC-061, SEC-054, CON-031, CON-033, LOC-045).
+#[test]
+fn a_connection_that_fails_a_check_is_a_located_refusal() {
+    covers!("SEC-065", "SEC-061", "LOC-045", "CON-033");
+    let good = serde_json::to_value(FileConnection::of(&saved(Method::ServiceAccountKey))).unwrap();
+    let emulator = serde_json::to_value(FileConnection::of(&saved(Method::Emulator))).unwrap();
+    let changed = |base: &Value, member: &str, value: Value| {
+        let mut changed = base.clone();
+        changed[member] = value;
+        changed
+    };
+    let cases = [
+        (
+            changed(&good, "id", json!("6F1C2A40-1B2C-4D3E-8F40-5A6B7C8D9E01")),
+            "id",
+        ),
+        (
+            changed(&good, "id", json!("6f1c2a40-1b2c-1d3e-8f40-5a6b7c8d9e01")),
+            "id",
+        ),
+        (changed(&good, "name", json!("  ")), "name"),
+        (
+            changed(&good, "projectId", json!("Demo Project")),
+            "projectId",
+        ),
+        (changed(&good, "environment", json!("local")), "environment"),
+        (
+            changed(&emulator, "environment", json!("production")),
+            "environment",
+        ),
+        (changed(&good, "principal", json!("")), "principal"),
+        (
+            changed(&good, "principalLabel", json!("a label")),
+            "principalLabel",
+        ),
+        (
+            changed(
+                &good,
+                "quotaProject",
+                json!({"kind": "project", "projectId": "Not One"}),
+            ),
+            "quotaProject",
+        ),
+        (
+            changed(&good, "quotaProject", json!({"kind": "none"})),
+            "quotaProject",
+        ),
+        (
+            changed(
+                &good,
+                "emulators",
+                json!([{"service": "firestore", "address": "127.0.0.1:8080"}]),
+            ),
+            "emulators",
+        ),
+        (changed(&emulator, "emulators", json!([])), "emulators"),
+        (
+            changed(
+                &emulator,
+                "emulators",
+                json!([{"service": "firestore", "address": "127.0.0.1:0"}]),
+            ),
+            "emulators",
+        ),
+        (
+            changed(
+                &emulator,
+                "emulators",
+                json!([
+                    {"service": "firestore", "address": "127.0.0.1:8080"},
+                    {"service": "firestore", "address": "127.0.0.1:8081"},
+                ]),
+            ),
+            "emulators",
+        ),
+        (changed(&good, "group", json!(" ")), "group"),
+        (changed(&good, "colour", json!(9)), "colour"),
+        (changed(&good, "colour", json!(0)), "colour"),
+        (
+            changed(&good, "defaultDatabase", json!("")),
+            "defaultDatabase",
+        ),
+        (
+            changed(&good, "requestConcurrency", json!(0)),
+            "requestConcurrency",
+        ),
+        (
+            changed(&good, "requestConcurrency", json!(65)),
+            "requestConcurrency",
+        ),
+    ];
+    for (connection, member) in cases {
+        // Second in the file, after one that passes.
+        let refused = read_section(&json!([emulator, connection])).unwrap_err();
+        assert_eq!(refused.code(), FILE_INVALID_SECTION, "{member}");
+        assert_eq!(text_fact(&refused, "section"), Some("connections"));
+        assert_eq!(text_fact(&refused, "member"), Some(member), "{member}");
+        assert_eq!(
+            refused.fact("item"),
+            Some(FactValue::Unsigned(2)),
+            "{member}"
+        );
+    }
+    // The same ID twice.
+    let twice = read_section(&json!([good, good])).unwrap_err();
+    assert_eq!(text_fact(&twice, "problem"), Some("duplicate"));
+    assert_eq!(text_fact(&twice, "member"), Some("id"));
+    assert_eq!(twice.fact("item"), Some(FactValue::Unsigned(2)));
+    // An unknown method is a connection of the wrong shape.
+    let method = read_section(&json!([changed(&good, "method", json!("telepathy"))])).unwrap_err();
+    assert_eq!(text_fact(&method, "problem"), Some("shape"));
+    // Not a list.
+    let object = read_section(&json!({})).unwrap_err();
+    assert_eq!(text_fact(&object, "problem"), Some("not_a_list"));
+}
+
+/// The section holds at most 1,000 connections (SEC-061): one more is refused before any is read.
+#[test]
+fn a_section_of_more_than_the_limit_is_refused() {
+    covers!("SEC-061");
+    let one = |index: usize| {
+        let mut record = saved(Method::PastedToken);
+        record.id = RecordId::parse(&format!("6f1c2a40-1b2c-4d3e-8f40-{index:012x}")).unwrap();
+        serde_json::to_value(FileConnection::of(&record)).unwrap()
+    };
+    let at_limit: Vec<Value> = (0..MAX_FILE_CONNECTIONS).map(one).collect();
+    assert_eq!(
+        read_section(&Value::Array(at_limit.clone())).unwrap().len(),
+        1_000
+    );
+    let mut over = at_limit;
+    over.push(one(MAX_FILE_CONNECTIONS));
+    let refused = read_section(&Value::Array(over)).unwrap_err();
+    assert_eq!(text_fact(&refused, "problem"), Some("too_many"));
+    assert_eq!(refused.fact("limit"), Some(FactValue::Unsigned(1_000)));
+}
+
+/// A connection without a tag is a real project's tagged Production, and an emulator's is Local
+/// (SEC-051, CON-033).
+#[test]
+fn a_connection_without_a_tag_is_production_and_an_emulator_local() {
+    covers!("CON-033");
+    for (method, environment) in [
+        (Method::GoogleSignIn, Environment::Production),
+        (Method::Emulator, Environment::Local),
+    ] {
+        let mut file = FileConnection::of(&saved(method));
+        file.environment = None;
+        assert_eq!(file.record(1).unwrap().environment, environment);
+    }
+}
+
+/// An emulator's address is read as one the user types on this platform: a host other than
+/// loopback, or `https`, is refused where the egress policy was fixed when it was built, as
+/// adding refuses it (SEC-054, CON-035, CON-122).
+#[test]
+fn an_emulator_host_is_checked_as_one_the_user_types() {
+    covers!("SEC-054", "CON-031");
+    let mut file = FileConnection::of(&saved(Method::Emulator));
+    file.emulators[0].address = String::from("http://emulators.example.test:8080");
+    assert!(
+        file.hosts(1, firecraft_ports::PlatformKind::Desktop, true)
+            .is_ok()
+    );
+    let fixed = file
+        .hosts(1, firecraft_ports::PlatformKind::Desktop, false)
+        .unwrap_err();
+    assert_eq!(
+        text_fact(&fixed, "cause"),
+        Some("egress.emulator_hosts_fixed")
+    );
+    let web = file
+        .hosts(1, firecraft_ports::PlatformKind::Web, false)
+        .unwrap_err();
+    assert_eq!(text_fact(&web, "member"), Some("emulators"));
+}
+
+/// Replacing a saved connection lists each difference; a change of the hosts, the tag or the
+/// read-only state carries its own key to confirm, and the credential link is kept only when the
+/// method, the project and the principal stay (SEC-065).
+#[test]
+fn a_replace_lists_each_difference_and_what_must_be_confirmed() {
+    covers!("SEC-065", "LOC-045");
+    let saved_one = saved(Method::ServiceAccountKey);
+    let mut incoming = saved_one.clone();
+    incoming.credential = None;
+    assert!(differences(&saved_one, &incoming).is_empty());
+    assert!(keeps_credential(&saved_one, &incoming));
+
+    incoming.name = String::from("Renamed");
+    incoming.environment = Environment::Production;
+    incoming.read_only = false;
+    let found = differences(&saved_one, &incoming);
+    let members: Vec<Member> = found.iter().map(|difference| difference.member).collect();
+    assert_eq!(
+        members,
+        [Member::Name, Member::Environment, Member::ReadOnly]
+    );
+    assert_eq!(found[0].confirm, None);
+    assert_eq!(
+        found[1].confirm.as_deref(),
+        Some("connection:6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01:environment")
+    );
+    assert_eq!(
+        found[2].confirm,
+        Some(confirmation_key(ID, Confirmed::ReadOnly))
+    );
+    assert_eq!(found[1].saved, json!("staging"));
+    assert_eq!(found[1].file, json!("production"));
+    assert!(
+        keeps_credential(&saved_one, &incoming),
+        "settings alone keep it"
+    );
+
+    for change in [
+        |record: &mut ConnectionRecord| record.project_id = String::from("demo-other"),
+        |record: &mut ConnectionRecord| record.principal = Some(String::from("other@example.com")),
+        |record: &mut ConnectionRecord| record.principal = None,
+        |record: &mut ConnectionRecord| record.method = Method::Gcloud,
+    ] {
+        let mut other = saved_one.clone();
+        change(&mut other);
+        assert!(!keeps_credential(&saved_one, &other));
+    }
+
+    let emulator = saved(Method::Emulator);
+    let mut moved = emulator.clone();
+    moved.emulators[0].port = 8081;
+    let hosts = differences(&emulator, &moved);
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].member, Member::Emulators);
+    assert_eq!(
+        hosts[0].confirm,
+        Some(confirmation_key(ID, Confirmed::Hosts))
+    );
+    assert_eq!(
+        confirmation_key(ID, Confirmed::Credential),
+        format!("connection:{ID}:credential")
+    );
+    // No setting's key holds a colon, so a confirmation of a connection is never one of a
+    // setting.
+    assert!(
+        crate::settings::TABLE
+            .iter()
+            .all(|setting| !setting.key.contains(':'))
+    );
+    let _ = UserProject::ConnectionProject;
+}
+
+/// Over generated connections: the file's form holds no credential ID and no date this device
+/// keeps, and a connection that passes the checks reads back as the same (SEC-065, LOC-045).
+mod properties {
+    use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
+    use firecraft_testkit::covers;
+    use firecraft_testkit::property::proptest::prelude::*;
+    use firecraft_testkit::property::{config, hostile_text};
+    use serde_json::json;
+
+    use super::super::{FileConnection, read_section};
+
+    fn method() -> impl Strategy<Value = Method> {
+        prop::sample::select(vec![
+            Method::ServiceAccountKey,
+            Method::Gcloud,
+            Method::PastedToken,
+            Method::GoogleSignIn,
+        ])
+    }
+
+    fn environment() -> impl Strategy<Value = Environment> {
+        prop::sample::select(vec![
+            Environment::Production,
+            Environment::Staging,
+            Environment::Development,
+        ])
+    }
+
+    fn id() -> impl Strategy<Value = RecordId> {
+        any::<u128>().prop_map(|bits| {
+            let shaped = format!(
+                "{:08x}-{:04x}-4{:03x}-a{:03x}-{:012x}",
+                bits >> 96,
+                (bits >> 80) & 0xffff,
+                (bits >> 68) & 0xfff,
+                (bits >> 56) & 0xfff,
+                bits & 0xffff_ffff_ffff
+            );
+            RecordId::parse(&shaped).unwrap()
+        })
+    }
+
+    prop_compose! {
+        fn record()(
+            id in id(),
+            credential in id(),
+            name in hostile_text(24),
+            method in method(),
+            environment in environment(),
+            read_only in any::<bool>(),
+            principal in prop::option::of(hostile_text(24)),
+            group in prop::option::of(hostile_text(12)),
+            colour in prop::option::of(0_u8..=9),
+            notes in hostile_text(40),
+            concurrency in 0_u8..=70,
+            added in any::<i64>(),
+            last_used in prop::option::of(any::<i64>()),
+            position in any::<u32>(),
+        ) -> ConnectionRecord {
+            let mut record = ConnectionRecord::new(
+                id,
+                name,
+                String::from("demo-project"),
+                method,
+                environment,
+                principal,
+                Some(credential),
+            );
+            record.read_only = read_only;
+            record.group = group;
+            record.colour = colour;
+            record.notes = notes;
+            record.request_concurrency = concurrency;
+            record.added = Some(added);
+            record.last_used = last_used;
+            record.position = position;
+            record.user_project = UserProject::ConnectionProject;
+            record
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config(256))]
+
+        #[test]
+        fn the_files_form_holds_nothing_a_device_keeps_and_reads_back_the_same(
+            record in record(),
+        ) {
+            covers!(P: "SEC-065", "LOC-045");
+            let file = FileConnection::of(&record);
+            let value = serde_json::to_value(&file).unwrap();
+            let text = value.to_string();
+            let credential = record.credential.clone().unwrap();
+            prop_assert!(!text.contains(credential.as_str()));
+            for member in ["credential", "added", "lastUsed", "position"] {
+                prop_assert!(value.get(member).is_none());
+            }
+            match read_section(&json!([value])) {
+                Ok(read) => {
+                    prop_assert_eq!(&read[0], &file);
+                    let back = read[0].record(1).unwrap();
+                    prop_assert_eq!(back.credential, None);
+                    prop_assert_eq!(back.name, record.name);
+                }
+                // Refused only for a value the user could not have typed either.
+                Err(_) => prop_assert!(
+                    record.name.trim().is_empty()
+                        || record.principal.as_ref().is_some_and(String::is_empty)
+                        || record.group.as_ref().is_some_and(|group| group.trim().is_empty())
+                        || record.colour.is_some_and(|colour| !(1..=8).contains(&colour))
+                        || !(1..=64).contains(&record.request_concurrency)
+                ),
+            }
+        }
+    }
+}

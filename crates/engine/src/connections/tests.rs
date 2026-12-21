@@ -2269,3 +2269,5 @@ fn erasing_all_data_forgets_every_connection_and_its_token() {
 }
 
 mod followups;
+
+mod transfers;

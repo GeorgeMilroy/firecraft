@@ -177,8 +177,9 @@ pub fn store_records(data: &[u8]) -> Outcome {
 /// which is read only when it is UTF-8 text, as the settings screen and the CLI hand it over.
 ///
 /// Holds: a file above 16 MiB is refused as too large, one deeper than 64 is never accepted, one
-/// that is not JSON is refused with its place; the settings of an accepted file, exported again,
-/// read back to the same export.
+/// that is not JSON is refused with its place; the settings and connections of an accepted file,
+/// exported again, read back as the same connections and to the same export, whatever members of
+/// a connection the file left at their defaults.
 pub fn settings_file(data: &[u8]) -> Outcome {
     let Ok(contents) = std::str::from_utf8(data) else {
         return Outcome::Refused;
@@ -186,16 +187,27 @@ pub fn settings_file(data: &[u8]) -> Outcome {
     match read_file(contents) {
         Ok(file) => {
             check_within(data, MAX_FILE_BYTES, MAX_FILE_DEPTH);
-            if let Some(values) = &file.settings {
-                let exported = export(&Settings::from_values(values));
-                let again = match read_file(&exported) {
-                    Ok(again) => again,
-                    Err(_) => unreachable_in_harness("an exported settings file is refused"),
-                };
-                let reexported =
-                    export(&Settings::from_values(&again.settings.unwrap_or_default()));
-                assert_eq!(exported, reexported, "settings do not export back the same");
-            }
+            // What is read writes back the same, and what is written reads back the same.
+            let settings = Settings::from_values(&file.settings.clone().unwrap_or_default());
+            let connections = file.connections.clone().unwrap_or_default();
+            let exported = export(&settings, &connections);
+            let again = match read_file(&exported) {
+                Ok(again) => again,
+                Err(_) => unreachable_in_harness("an exported settings file is refused"),
+            };
+            assert_eq!(
+                again.connections.as_deref(),
+                Some(connections.as_slice()),
+                "connections do not read back the same"
+            );
+            let reexported = export(
+                &Settings::from_values(&again.settings.unwrap_or_default()),
+                &again.connections.unwrap_or_default(),
+            );
+            assert_eq!(
+                exported, reexported,
+                "a settings file does not export back the same"
+            );
             Outcome::Accepted
         }
         Err(error) => {

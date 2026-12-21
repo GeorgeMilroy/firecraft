@@ -39,6 +39,7 @@ pub(crate) mod emulators;
 pub(crate) mod first_run;
 pub(crate) mod google;
 pub(crate) mod home;
+pub(crate) mod importing;
 pub(crate) mod kept;
 pub mod layout;
 pub(crate) mod overview;

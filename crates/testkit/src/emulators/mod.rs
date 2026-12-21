@@ -460,8 +460,10 @@ impl EmulatorSuite {
         // Before anything starts: the CLI would download a missing file.
         cli::check_files(&launch.emulators, &launch.files)?;
         let mut attempt = 1;
+        // The ports of the attempts so far: one of them was taken, so none is tried again.
+        let mut tried = Vec::new();
         loop {
-            match Self::start_once(launch, options, attempt) {
+            match Self::start_once(launch, options, attempt, &mut tried) {
                 Err(error) if attempt < START_ATTEMPTS && port_was_taken(&error) => {
                     attempt = attempt.saturating_add(1);
                 }
@@ -470,13 +472,23 @@ impl EmulatorSuite {
         }
     }
 
-    fn start_once(launch: &Launch, options: Options, attempt: u32) -> Result<Self, HarnessError> {
+    fn start_once(
+        launch: &Launch,
+        options: Options,
+        attempt: u32,
+        tried: &mut Vec<u16>,
+    ) -> Result<Self, HarnessError> {
         let project_id = config::project_id();
         let dirs = Dirs::create(&launch.temp, &project_id)?;
+        // New ports at every attempt, unless a test fixed them.
+        let ports = match launch.ports {
+            Some(fixed) => fixed,
+            None => Ports::free_but(tried)?,
+        };
+        tried.extend(ports.all());
         let mut suite = Self {
             project_id,
-            // New ports at every attempt, unless a test fixed them.
-            ports: launch.ports.map_or_else(Ports::free, Ok)?,
+            ports,
             dirs,
             options,
             emulators: launch.emulators.clone(),

@@ -624,7 +624,8 @@ fn no_driver(browser: Option<&str>) -> String {
 }
 
 /// The tests of `tests/web.rs` that a browser cannot carry out, each with why: (browser, test,
-/// reason). Such a test refuses to pass in that browser (`cannot` in `crates/testkit/src/web.rs`
+/// reason). The test is named as nextest names it, with the module it is in, since the run
+/// leaves it out by its whole name. Such a test refuses to pass in that browser (`cannot` in `crates/testkit/src/web.rs`
 /// gives the same reason), so its run leaves it out by name and says so in a notice; the other
 /// browsers run it. A test named here must exist, which a unit test checks.
 pub const NOT_APPLICABLE: &[(&str, &str, &str)] = &[
@@ -636,7 +637,7 @@ pub const NOT_APPLICABLE: &[(&str, &str, &str)] = &[
     ),
     (
         "firefox",
-        "the_browser_answers_a_request_for_persistent_storage_without_a_prompt",
+        "session::the_browser_answers_a_request_for_persistent_storage_without_a_prompt",
         "Firefox answers a request for persistent storage with a prompt, which a WebDriver \
          session cannot answer (KC-339); the test runs in Chrome, Edge and Safari",
     ),
@@ -941,7 +942,7 @@ mod tests {
         assert_eq!(
             firefox.last().unwrap(),
             "package(firecraft-testkit) & binary(web) & not \
-             (test(=the_browser_answers_a_request_for_persistent_storage_without_a_prompt))"
+             (test(=session::the_browser_answers_a_request_for_persistent_storage_without_a_prompt))"
         );
         let safari = nextest_arguments("safari", &["--no-capture"]);
         let after = |flag: &str| {
@@ -965,12 +966,18 @@ mod tests {
     #[test]
     fn every_test_left_out_of_a_browser_exists_and_refuses_to_pass_there() {
         covers!("QA-053");
-        let tests = [
-            include_str!("../../crates/testkit/tests/web.rs"),
-            include_str!("../../crates/testkit/tests/web/session.rs"),
-            include_str!("../../crates/testkit/tests/web/release.rs"),
-        ]
-        .concat();
+        // Each file of the browser tests with the module nextest names its tests by.
+        let modules = [
+            ("", include_str!("../../crates/testkit/tests/web.rs")),
+            (
+                "session",
+                include_str!("../../crates/testkit/tests/web/session.rs"),
+            ),
+            (
+                "release",
+                include_str!("../../crates/testkit/tests/web/release.rs"),
+            ),
+        ];
         for (browser, test, reason) in NOT_APPLICABLE {
             assert!(
                 super::DRIVERS
@@ -979,8 +986,19 @@ mod tests {
                 "{browser}"
             );
             assert!(!reason.trim().is_empty(), "{test}");
-            let (_, from) = tests
-                .split_once(&format!("fn {test}() {{"))
+            // The name is the one nextest gives the test, with the module it is in: the run
+            // leaves a test out by its whole name, so a name without its module leaves out
+            // nothing.
+            let (module, function) = test.rsplit_once("::").unwrap_or(("", test));
+            let source = modules
+                .iter()
+                .find(|(name, _)| *name == module)
+                .map_or_else(
+                    || panic!("the browser tests have no module `{module}` ({test})"),
+                    |(_, source)| *source,
+                );
+            let (_, from) = source
+                .split_once(&format!("fn {function}() {{"))
                 .unwrap_or_else(|| panic!("the browser tests have no test {test}"));
             // The test asks the harness whether the browser can carry it out, so that run
             // anyway it fails rather than passes.

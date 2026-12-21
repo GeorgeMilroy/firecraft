@@ -4802,14 +4802,20 @@ mod session {
 
     /// Searches the memory of this WebAssembly module for pieces of the key's private bytes,
     /// given in hexadecimal, without decoding them into memory (`leaks::find_hex`). The memory is
-    /// read 1 MiB at a time, each copied out before it is searched; the buffer is read again for
-    /// each, since memory that grows detaches the old one.
+    /// read 1 MiB at a time, each copied out before it is searched. Memory that grows detaches the
+    /// buffer a view was made of, so the buffer is read again for each piece, and the piece is
+    /// copied into room made before the loop: nothing is allocated between making a view and
+    /// copying from it.
     fn memory_search(hex_pieces: &[&str]) -> Result<(usize, Vec<String>), String> {
         const CHUNK: u32 = 1 << 20;
+        /// One piece less one byte, so that no piece is cut in two.
+        const OVERLAP: u32 = 15;
         let memory = wasm_bindgen::memory();
         let mut at = 0_u32;
         let mut found = Vec::new();
         let mut searched = 0_usize;
+        let room = usize::try_from(CHUNK.saturating_add(OVERLAP)).unwrap_or(usize::MAX);
+        let mut copied = vec![0_u8; room];
         loop {
             let buffer = Reflect::get(&memory, &JsValue::from_str("buffer"))
                 .map_err(|thrown| format!("the module's memory: {}", name_of(&thrown)))?;
@@ -4818,12 +4824,17 @@ mod session {
             if at >= length {
                 break;
             }
-            // Overlapping by one piece less one byte, so that no piece is cut in two.
-            let end = at.saturating_add(CHUNK).saturating_add(15).min(length);
-            let chunk = view.subarray(at, end).to_vec();
+            let end = at.saturating_add(CHUNK).saturating_add(OVERLAP).min(length);
+            let size = usize::try_from(end.saturating_sub(at)).unwrap_or(usize::MAX);
+            let Some(chunk) = copied.get_mut(..size) else {
+                return Err(String::from(
+                    "the module's memory: a piece larger than its room",
+                ));
+            };
+            view.subarray(at, end).copy_to(chunk);
             searched = searched.saturating_add(chunk.len());
             for (index, piece) in hex_pieces.iter().enumerate() {
-                if let Some(offset) = leaks::find_hex(&chunk, piece) {
+                if let Some(offset) = leaks::find_hex(chunk, piece) {
                     let offset = u64::try_from(offset).unwrap_or(u64::MAX);
                     found.push(format!(
                         "piece {index} at {}",

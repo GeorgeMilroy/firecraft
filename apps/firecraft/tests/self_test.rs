@@ -87,34 +87,49 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
     // profile.
     let scratch = TempDir::new("firecraft-self-test").unwrap();
     let asked = on_a_runner();
+    // macOS finds the keychain of the user's login through HOME, so the keychain round trip
+    // needs the runner's own: with another HOME there is no keychain to write to, and the check
+    // fails at once. The app's log then goes to the runner's own Library, and is read there.
+    let own_home = (asked && cfg!(target_os = "macos"))
+        .then(|| std::env::var_os("HOME").map(PathBuf::from))
+        .flatten();
     let started = Instant::now();
     let mut command = Command::new(&binary);
     command
         .arg("--self-test")
         // The log goes to the scratch directory on every platform (LOC-005 locations).
         .env("LOCALAPPDATA", scratch.path())
-        .env("HOME", scratch.path())
         .env("XDG_STATE_HOME", scratch.path())
         // So does the temporary folder, where the store check makes and removes its store.
         .env("TMP", scratch.path())
         .env("TEMP", scratch.path())
         .env("TMPDIR", scratch.path())
         .env_remove(ASK.0);
+    if own_home.is_none() {
+        command.env("HOME", scratch.path());
+    }
     if asked {
         command.env(ASK.0, ASK.1);
     }
     let output = command.output().expect("the app could not be started");
     let elapsed = started.elapsed();
-    // The app logs its verdict, with the renderer, to its own log in the scratch directory.
-    let log = find_log(scratch.path())
+    // The app logs its verdict, with the renderer, to its own log: in the scratch directory, or
+    // under the runner's Library where its HOME was kept. The last lines are this run's.
+    let logs = own_home.as_deref().map_or_else(
+        || scratch.path().to_path_buf(),
+        |home| home.join("Library").join("Logs").join("FireCraft"),
+    );
+    let log = find_log(&logs)
         .and_then(|log| std::fs::read_to_string(log).ok())
         .unwrap_or_default();
     let verdict = log
         .lines()
+        .rev()
         .find(|line| line.contains("self-test finished"))
         .unwrap_or("(the app logged no verdict)");
     let checks = log
         .lines()
+        .rev()
         .find(|line| line.contains("self-test system checks"))
         .unwrap_or("(the app logged no system checks)");
     match output.status.code() {

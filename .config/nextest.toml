@@ -5,6 +5,8 @@
 # of profiles it reads is `PROFILES` in xtask/src/trace.rs; a new profile belongs in both places.
 #
 # - `ci`: the ordinary tests. `cargo xtask ci` and `cargo xtask trace --run` use it.
+# - `coverage`: the tests of `ci` under coverage measurement, with a longer limit; the trace does
+#   not read its report.
 # - `web`: the web smoke tests (Verify code W), ordinary Rust tests that drive a browser.
 # - `bench`: the benchmarks with a budget (Verify code B), run as tests.
 # - `e2e`: the contract tests against the Firebase emulators (Verify code C, QA-058).
@@ -37,6 +39,19 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 default-filter = "not ((package(firecraft-testkit) & binary(emulators)) | (package(firecraft-testkit) & binary(web)) | (package(firecraft) & binary(self_test)) | (package(firecraft-platform-native) & binary(keychain)) | (package(firecraft-platform-native) & binary(drives)))"
 
 [profile.ci.junit]
+path = "junit.xml"
+
+# The same tests as `ci`, measured by `cargo xtask coverage` (QA-069). Instrumented code runs
+# several times slower: the interface tests that draw every screen at every width take minutes
+# where they take seconds, so a test is ended only after sixteen minutes. The filter is `ci`'s,
+# and `cargo xtask workflows` refuses another.
+[profile.coverage]
+fail-fast = false
+retries = 0
+slow-timeout = { period = "120s", terminate-after = 8 }
+default-filter = "not ((package(firecraft-testkit) & binary(emulators)) | (package(firecraft-testkit) & binary(web)) | (package(firecraft) & binary(self_test)) | (package(firecraft-platform-native) & binary(keychain)) | (package(firecraft-platform-native) & binary(drives)))"
+
+[profile.coverage.junit]
 path = "junit.xml"
 
 # Run through `cargo xtask wasm smoke`, which finds an installed WebDriver and the finished build.

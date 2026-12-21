@@ -33,16 +33,31 @@ impl Ports {
     /// files are written and before `firebase --version` runs, a second or more before the CLI
     /// binds them. Another process can take one in between; the CLI then exits before it is
     /// ready, and the harness starts again with new ports.
+    #[cfg(test)]
     pub fn free() -> Result<Self, HarnessError> {
-        let listeners = (0..7)
-            .map(|_| crate::loopback_listener())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| HarnessError::io("cannot find a free port on 127.0.0.1", error))?;
-        let ports = listeners
-            .iter()
-            .map(|listener| listener.local_addr().map(|address| address.port()))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| HarnessError::io("cannot read a listening port", error))?;
+        Self::free_but(&[])
+    }
+
+    /// Seven free ports, none of them in `tried`: the ports of the attempts before, one of which
+    /// another process had taken. The operating system may give a port again as soon as it is
+    /// released, so a port of `tried` that it gives is held open, not used, until the seven are
+    /// found.
+    pub fn free_but(tried: &[u16]) -> Result<Self, HarnessError> {
+        let mut held = Vec::new();
+        let mut ports = Vec::new();
+        // Each port given again is held, so at most `tried.len()` of them can be given.
+        while ports.len() < 7 {
+            let listener = crate::loopback_listener()
+                .map_err(|error| HarnessError::io("cannot find a free port on 127.0.0.1", error))?;
+            let port = listener
+                .local_addr()
+                .map(|address| address.port())
+                .map_err(|error| HarnessError::io("cannot read a listening port", error))?;
+            if !tried.contains(&port) {
+                ports.push(port);
+            }
+            held.push(listener);
+        }
         match ports.as_slice() {
             [
                 hub,
@@ -65,6 +80,19 @@ impl Ports {
                 "the operating system did not give seven ports",
             ))),
         }
+    }
+
+    /// Every port of the set.
+    pub const fn all(self) -> [u16; 7] {
+        [
+            self.hub,
+            self.firestore,
+            self.firestore_websocket,
+            self.auth,
+            self.database,
+            self.storage,
+            self.logging,
+        ]
     }
 
     pub const fn of(self, service: Service) -> u16 {
@@ -307,5 +335,21 @@ mod tests {
         ];
         all.sort_unstable();
         assert!(all.windows(2).all(|pair| pair[0] != pair[1]), "{all:?}");
+    }
+
+    /// The operating system may give a port again as soon as it is released, so the ports of an
+    /// attempt that found one taken are named, and none of them is given to the next.
+    #[test]
+    fn the_ports_of_a_new_attempt_are_none_of_those_tried() {
+        crate::covers!("QA-050", "QA-055");
+        let mut tried = Vec::new();
+        for _ in 0..8 {
+            let ports = Ports::free_but(&tried).unwrap().all();
+            assert!(
+                ports.iter().all(|port| !tried.contains(port)),
+                "{ports:?} among {tried:?}"
+            );
+            tried.extend(ports);
+        }
     }
 }

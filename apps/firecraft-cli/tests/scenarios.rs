@@ -121,16 +121,27 @@ fn malicious_key_file() {
     let google = Google::start();
     let key = ServiceKey::new("deploy");
     google.oauth.verify_with(key.public());
-    // The other host: a server on another loopback address, which plays another machine.
-    let elsewhere = Server::start_at(
-        std::net::Ipv4Addr::new(127, 0, 0, 2),
-        Arc::new(|_: &ReceivedRequest, _: &[u8]| Answer::json(200, "{}", "KC-001")) as Arc<Handler>,
-    )
-    .unwrap();
+    // The other host: a server on another loopback address, which plays another machine. macOS
+    // answers on `127.0.0.1` alone, so there is nothing to listen on there: the key files then
+    // name that address with no server behind it, and the egress record below is what shows
+    // that nothing was sent to it.
+    let other = std::net::Ipv4Addr::new(127, 0, 0, 2);
+    let elsewhere = (!cfg!(target_os = "macos")).then(|| {
+        Server::start_at(
+            other,
+            Arc::new(|_: &ReceivedRequest, _: &[u8]| Answer::json(200, "{}", "KC-001"))
+                as Arc<Handler>,
+        )
+        .unwrap()
+    });
+    let address = elsewhere.as_ref().map_or_else(
+        || std::net::SocketAddr::from((other, 9)).to_string(),
+        |server| server.address().to_string(),
+    );
     let machine = routed_machine("scenario-malicious-key", &google);
     for token_uri in [
-        format!("http://{}/token", elsewhere.address()),
-        format!("https://{}/token", elsewhere.address()),
+        format!("http://{address}/token"),
+        format!("https://{address}/token"),
         String::from("https://oauth2.example.invalid/token"),
     ] {
         let before = google.token_requests();
@@ -148,11 +159,13 @@ fn malicious_key_file() {
             "Google's endpoint was asked"
         );
     }
-    assert!(
-        elsewhere.received().is_empty(),
-        "{:?}",
-        elsewhere.received()
-    );
+    if let Some(elsewhere) = &elsewhere {
+        assert!(
+            elsewhere.received().is_empty(),
+            "{:?}",
+            elsewhere.received()
+        );
+    }
     // The egress record of every run names Google's hosts only (QA-046).
     let sent = machine.egress();
     assert!(!sent.is_empty());

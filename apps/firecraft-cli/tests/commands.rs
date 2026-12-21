@@ -407,7 +407,6 @@ fn discovery_at_start_follows_its_setting_on_loopback_only() {
     covers!(E: "CON-117");
     let machine = Machine::new("cli-discovery-at-start");
     let local = firestore_at(std::net::Ipv4Addr::LOCALHOST);
-    let remote = firestore_at(std::net::Ipv4Addr::new(127, 0, 0, 2));
     let (hub, ui) = hub_and_ui(json!({
         "firestore": { "name": "firestore", "host": "127.0.0.1", "port": local.address().port() },
     }));
@@ -453,7 +452,14 @@ fn discovery_at_start_follows_its_setting_on_loopback_only() {
     );
 
     // An emulator host the user added: offered by a discovery the user starts when a hub
-    // names it, dropped by the one at start, which stays on loopback.
+    // names it, dropped by the one at start, which stays on loopback. The host is another
+    // address of the loopback range, which plays another machine; macOS answers on `127.0.0.1`
+    // alone, so there is no such address to listen on there, and this part is proven on the
+    // other systems.
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let remote = firestore_at(std::net::Ipv4Addr::new(127, 0, 0, 2));
     let remote_port = remote.address().port();
     machine.ok(
         "connections.add_emulator",

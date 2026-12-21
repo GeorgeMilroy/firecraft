@@ -1506,6 +1506,23 @@ fn the_ci_profile_leaves_out_exactly_the_binaries_whose_tests_must_be_ignored() 
     }
     let unfiltered = "[profile.ci]\nretries = 0\n";
     assert_eq!(check_nextest("nextest.toml", unfiltered).len(), 1);
+    // The profile that coverage is measured with runs the same tests.
+    let measured =
+        format!("{good}\n[profile.coverage]\nretries = 0\ndefault-filter = \"{CI_FILTER}\"\n");
+    assert_eq!(check_nextest("nextest.toml", &measured), Vec::new());
+    let narrowed = measured.replace(
+        &format!("[profile.coverage]\nretries = 0\ndefault-filter = \"{CI_FILTER}\""),
+        "[profile.coverage]\nretries = 0\ndefault-filter = \"package(firecraft-model)\"",
+    );
+    let found: Vec<String> = check_nextest("nextest.toml", &narrowed)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("nextest.toml:5: the `coverage` profile must have `default-filter"),
+        "{found:?}"
+    );
 }
 
 // The tricks of YAML.

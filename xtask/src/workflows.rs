@@ -4949,23 +4949,29 @@ pub fn check_nextest(display: &str, text: &str) -> Vec<Finding> {
     // The binaries the `ci` profile leaves out are the ones whose every test the trace requires
     // to be ignored (`trace::CI_EXCLUDED_BINARIES`); another filter would let a test that is not
     // ignored go unrun by every row, or run a whole binary of ignored tests by name.
+    // The `coverage` profile measures the same tests (QA-069), so where it exists it has the
+    // same filter; `cargo xtask coverage` has a test that it exists.
     let expected = trace::ci_default_filter();
-    let filter = profiles
-        .get(trace::CI_PROFILE)
-        .and_then(|profile| profile.get("default-filter"))
-        .and_then(toml::Value::as_str);
-    if filter != Some(expected.as_str()) {
-        findings.push(Finding {
-            file: display.to_owned(),
-            line: header_line(text, trace::CI_PROFILE),
-            requirement: "QA-030",
-            message: format!(
-                "the `{}` profile must have `default-filter = \"{expected}\"`, built from \
-                 CI_EXCLUDED_BINARIES in xtask/src/trace.rs, whose tests the trace requires to be \
-                 ignored; change both together",
-                trace::CI_PROFILE
-            ),
-        });
+    for name in [trace::CI_PROFILE, crate::coverage::PROFILE] {
+        let profile = profiles.get(name);
+        if profile.is_none() && name != trace::CI_PROFILE {
+            continue;
+        }
+        let filter = profile
+            .and_then(|profile| profile.get("default-filter"))
+            .and_then(toml::Value::as_str);
+        if filter != Some(expected.as_str()) {
+            findings.push(Finding {
+                file: display.to_owned(),
+                line: header_line(text, name),
+                requirement: "QA-030",
+                message: format!(
+                    "the `{name}` profile must have `default-filter = \"{expected}\"`, built \
+                     from CI_EXCLUDED_BINARIES in xtask/src/trace.rs, whose tests the trace \
+                     requires to be ignored; change both together"
+                ),
+            });
+        }
     }
     findings
 }

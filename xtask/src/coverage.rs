@@ -1,7 +1,8 @@
 //! `cargo xtask coverage [--report <file>]`: line and branch coverage, measured and reported
 //! (QA-069, ADR-0015).
 //!
-//! The measurement is `cargo-llvm-cov`'s, over the tests of nextest's `ci` profile, written as an
+//! The measurement is `cargo-llvm-cov`'s, over the tests of nextest's `ci` profile (run with the
+//! `coverage` profile, which has the same filter and a longer limit), written as an
 //! LCOV report to [`REPORT`]. The `coverage` job of the `main` workflow installs the tool (pinned,
 //! its archive checked against a recorded SHA-256, by `.github/actions/install-tools`) and runs
 //! `cargo xtask coverage`; on a machine without the tool the command says so and does not run
@@ -549,6 +550,10 @@ pub const fn branch_option() -> Option<&'static str> {
 pub const NO_BRANCH_DATA: &str = "the report holds no branch counts: the tool's branch option \
                                   is unstable and is not passed (KC-413)";
 
+/// The nextest profile the measurement runs: the tests of the `ci` profile, with the longer
+/// limit that instrumented code needs (`.config/nextest.toml`).
+pub const PROFILE: &str = "coverage";
+
 /// The arguments of the measurement, after `cargo`.
 pub fn measure_args() -> Vec<&'static str> {
     let mut args = vec![
@@ -558,7 +563,7 @@ pub fn measure_args() -> Vec<&'static str> {
         "--all-features",
         "--locked",
         "--profile",
-        "ci",
+        PROFILE,
         "--lcov",
         "--output-path",
         REPORT,
@@ -617,8 +622,8 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, figures, judge, measure_args,
-        outcome, parse, parse_baseline, percent,
+        AREAS, Area, BASELINE, Baseline, Kind, NOT_INSTALLED, PROFILE, figures, judge,
+        measure_args, outcome, parse, parse_baseline, percent,
     };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
@@ -872,12 +877,17 @@ mod tests {
                 "--all-features",
                 "--locked",
                 "--profile",
-                "ci",
+                "coverage",
                 "--lcov",
                 "--output-path",
                 "target/coverage/lcov.info"
             ]
         );
         assert!(NOT_INSTALLED.contains("did not run"));
+        // The profile the measurement names is in the repository's nextest configuration.
+        assert!(
+            include_str!("../../.config/nextest.toml")
+                .contains(&format!("\n[profile.{PROFILE}]\n"))
+        );
     }
 }

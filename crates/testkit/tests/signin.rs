@@ -254,6 +254,12 @@ fn connection(id: &RecordId, credential: RecordId) -> ConnectionRecord {
         notes: String::new(),
         default_database: String::from("(default)"),
         request_concurrency: 8,
+        project_number: None,
+        added_resources: Vec::new(),
+        resource_set: Vec::new(),
+        read_only_resources: Vec::new(),
+        skip_single_confirmation: false,
+        automatic_counts: false,
         added: None,
         last_used: None,
     }

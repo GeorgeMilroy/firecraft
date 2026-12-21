@@ -22,13 +22,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use end_to_end::{Google, Machine, ServiceKey, assert_nowhere, fact, files_under, routed_machine};
+use firecraft_model::SecretBytes;
 use firecraft_platform_native::store_setup::{FileKeychain, TEST_KEY_FILE};
 use firecraft_platform_native::{
     DesktopKeyProtector, FileInstanceLock, OsRandom, RedbStore, SystemClock,
 };
-use firecraft_ports::{InstanceLock, Logger, RingBufferSink};
+use firecraft_ports::keys::NONCE_LEN;
+use firecraft_ports::{
+    InstanceLock, KeyId, KeyProtector, KvStore, Logger, Random, RingBufferSink, WriteBatch,
+};
+use firecraft_store::layout::{
+    META_FAMILY, META_SCHEMA, OwnRecord, RECORDS, associated_data, envelope,
+};
+use firecraft_store::records::{
+    ConnectionRecord, Connections, CredentialRecord, Credentials, Environment, Method, RecordId,
+    Secret, ServiceAccountKeyRecord,
+};
 use firecraft_store::{
-    Family, FamilySpec, FamilyStatus, Fencing, Lookup, M1_FAMILIES, RecordKey, Store,
+    Family, FamilySpec, FamilyStatus, Fencing, Found, Lookup, M1_FAMILIES, RecordKey, SETTINGS,
+    Store,
 };
 use firecraft_testkit::covers;
 use firecraft_testkit::kv::block_on;
@@ -186,14 +198,24 @@ impl Family for Notes {
 /// Opens the store of `data` in this process with the desktop adapters, as the CLI does, and the
 /// M1 families together with `extra`.
 fn with_store<T>(data: &Path, extra: FamilySpec, work: impl AsyncFnOnce(&mut Store) -> T) -> T {
+    let mut families = M1_FAMILIES.to_vec();
+    families.push(extra);
+    with_families(data, &families, work)
+}
+
+/// Opens the store of `data` in this process with the desktop adapters, as the CLI does, and
+/// `families`.
+fn with_families<T>(
+    data: &Path,
+    families: &[FamilySpec],
+    work: impl AsyncFnOnce(&mut Store) -> T,
+) -> T {
     block_on(async {
         let kv = Arc::new(RedbStore::open(data.join("store"), logger()).await.unwrap());
         let keys = DesktopKeyProtector::new(
             FileKeychain::new(data.join(TEST_KEY_FILE)),
             Arc::new(OsRandom),
         );
-        let mut families = M1_FAMILIES.to_vec();
-        families.push(extra);
         let mut store = Store::open(
             firecraft_store::Ports {
                 kv: kv.clone(),
@@ -201,7 +223,7 @@ fn with_store<T>(data: &Path, extra: FamilySpec, work: impl AsyncFnOnce(&mut Sto
                 random: Arc::new(OsRandom),
                 clock: Arc::new(SystemClock::new()),
             },
-            &families,
+            families,
             Fencing::Exclusive,
         )
         .await
@@ -298,6 +320,189 @@ fn an_earlier_store_is_migrated_and_its_copy_kept_until_it_opens() {
     });
     assert!(!copy.exists(), "removed once the migrated store opened");
     assert_eq!(count, 3);
+}
+
+/// `connections/v1` and `credentials/v1`, as an M1 build declares them.
+struct ConnectionsV1;
+
+impl Family for ConnectionsV1 {
+    const SPEC: FamilySpec = FamilySpec::new("connections", 1, Lookup::NaturalKey);
+    type Record = Value;
+}
+
+/// Written as the store writes a credential: a secret is written only into a sealed record.
+struct CredentialsV1;
+
+impl Family for CredentialsV1 {
+    const SPEC: FamilySpec = FamilySpec::new("credentials", 1, Lookup::NaturalKey);
+    type Record = CredentialRecord;
+
+    fn encode(record: &CredentialRecord) -> Result<Vec<u8>, firecraft_model::Error> {
+        Credentials::encode(record)
+    }
+}
+
+const KEY_CONNECTION: &str = "22222222-0000-4000-8000-000000000001";
+const SECOND_KEY_CONNECTION: &str = "22222222-0000-4000-8000-000000000002";
+const SHARED_KEY: &str = "11111111-0000-4000-8000-000000000001";
+const ORPHAN_KEY: &str = "11111111-0000-4000-8000-000000000002";
+
+fn record_id(text: &str) -> RecordId {
+    RecordId::parse(text).unwrap()
+}
+
+/// The plaintext of `connections/v1` of a service account key connection `id` that uses the key
+/// `key`: the record of version 2 without the members version 2 adds.
+fn connection_v1(id: &str, key: &str) -> Value {
+    let mut record = ConnectionRecord::new(
+        record_id(id),
+        format!("Key {id}"),
+        String::from("demo-project"),
+        Method::ServiceAccountKey,
+        Environment::Development,
+        Some(String::from("deploy@demo-project.iam.gserviceaccount.com")),
+        Some(record_id(key)),
+    );
+    record.added = Some(1_766_102_400_000);
+    let mut value = serde_json::to_value(&record).unwrap();
+    for member in [
+        "projectNumber",
+        "addedResources",
+        "resourceSet",
+        "readOnlyResources",
+        "skipSingleConfirmation",
+        "automaticCounts",
+    ] {
+        value.as_object_mut().unwrap().remove(member);
+    }
+    value
+}
+
+/// A service account key as `credentials/v1` holds it: no ID, as M1 wrote it.
+fn key_v1() -> CredentialRecord {
+    CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord {
+        id: None,
+        client_email: String::from("deploy@demo-project.iam.gserviceaccount.com"),
+        project_id: String::from("demo-project"),
+        key_id: None,
+        sealed_key: Secret::new(SecretBytes::new(b"synthetic-sealed-key".to_vec())),
+    })
+}
+
+/// Writes 1 into `_meta/g1/format`, sealed as the store seals it with the device key of `data`:
+/// what the store of an M1 build holds.
+fn set_format_1(data: &Path) {
+    block_on(async {
+        let kv = RedbStore::open(data.join("store"), logger()).await.unwrap();
+        let keys = DesktopKeyProtector::new(
+            FileKeychain::new(data.join(TEST_KEY_FILE)),
+            Arc::new(OsRandom),
+        );
+        let key = OwnRecord::Format.key(1);
+        let mut nonce = [0_u8; NONCE_LEN];
+        OsRandom.fill(&mut nonce).unwrap();
+        let sealed = keys
+            .seal(
+                KeyId::Meta { generation: 1 },
+                nonce,
+                &1_u32.to_be_bytes(),
+                &associated_data(META_FAMILY, &key, META_SCHEMA),
+            )
+            .await
+            .unwrap();
+        kv.write(WriteBatch::new().put(RECORDS, key.into_bytes(), envelope(&nonce, &sealed)))
+            .await
+            .unwrap();
+        kv.close();
+    });
+}
+
+/// LOC-070, LOC-072, LOC-022: a store of format 1 whose connections and credentials are at
+/// version 1, as an M1 build left it, is opened by this build's CLI, which holds the instance
+/// lock: it makes the copy, writes format 2 and migrates both families, and the CLI lists the
+/// connections; a key named by a connection takes that connection's ID, a key no connection
+/// names is migrated without one; the copy is removed at the next open.
+#[test]
+fn an_m1_store_is_brought_to_format_2_and_migrated_by_the_cli() {
+    covers!(E: "LOC-070", "LOC-022");
+    let machine = Machine::new("cli-m1-store");
+    let data = machine.data();
+    machine.ok(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    );
+    // An M1 build writes two connections sharing a key, and a key no connection names.
+    with_families(
+        &data,
+        &[SETTINGS, ConnectionsV1::SPEC, CredentialsV1::SPEC],
+        async |store| {
+            for (id, key) in [
+                (KEY_CONNECTION, SHARED_KEY),
+                (SECOND_KEY_CONNECTION, SHARED_KEY),
+            ] {
+                store
+                    .put::<ConnectionsV1>(record_id(id).record_key(), connection_v1(id, key))
+                    .await
+                    .unwrap();
+            }
+            for key in [SHARED_KEY, ORPHAN_KEY] {
+                store
+                    .put::<CredentialsV1>(record_id(key).record_key(), key_v1())
+                    .await
+                    .unwrap();
+            }
+        },
+    );
+    set_format_1(&data);
+    let copy = data.join("store").join("premigration");
+    assert!(!copy.exists());
+
+    let listed = machine.connections();
+    let mut ids: Vec<&str> = listed
+        .iter()
+        .map(|connection| connection["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [KEY_CONNECTION, SECOND_KEY_CONNECTION]);
+    assert!(copy.is_dir(), "the copy is made before format 2 is written");
+
+    let (format, shared, orphan, connection) = with_families(&data, &M1_FAMILIES, async |store| {
+        assert!(matches!(
+            store.status("connections"),
+            FamilyStatus::Ready { generation: 2, .. }
+        ));
+        assert!(matches!(
+            store.status("credentials"),
+            FamilyStatus::Ready { generation: 2, .. }
+        ));
+        let key = async |id: &str| match store
+            .get::<Credentials>(&record_id(id).record_key())
+            .await
+            .unwrap()
+        {
+            Found::Present(CredentialRecord::ServiceAccountKey(key)) => key.id,
+            _ => panic!("the key is not there"),
+        };
+        let shared = key(SHARED_KEY).await;
+        let orphan = key(ORPHAN_KEY).await;
+        let connection = match store
+            .get::<Connections>(&record_id(KEY_CONNECTION).record_key())
+            .await
+            .unwrap()
+        {
+            Found::Present(connection) => connection,
+            _ => panic!("the connection is not there"),
+        };
+        (store.format(), shared, orphan, connection)
+    });
+    assert_eq!(format, 2);
+    assert_eq!(shared, Some(record_id(SHARED_KEY)));
+    assert_eq!(orphan, None);
+    assert_eq!(connection.credential, Some(record_id(SHARED_KEY)));
+    assert_eq!(connection.project_number, None);
+    assert!(connection.resource_set.is_empty());
+    assert!(!connection.skip_single_confirmation && !connection.automatic_counts);
+    assert!(!copy.exists(), "removed once the migrated store opened");
 }
 
 /// One writing instance: while another holds the store, a CLI command that would write fails at

@@ -1,0 +1,8 @@
+{
+  "firecraft": "settings",
+  "formatVersion": 2,
+  "connections": [
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01", "name": "Demo key", "projectId": "demo-project", "method": "serviceAccountKey", "environment": "development", "principal": "fc-test@demo-project.iam.gserviceaccount.com", "quotaProject": {"kind": "connectionProject"}, "defaultDatabase": "(default)", "requestConcurrency": 8, "projectNumber": "123456789012", "addedResources": [{"kind": "bucket", "name": "demo-added"}], "resourceSet": [{"kind": "bucket", "name": "demo-bucket", "mark": "discovered"}, {"kind": "databaseInstance", "name": "demo-instance.example.test", "mark": "fromFile"}], "readOnlyResources": [{"kind": "firestoreDatabase", "name": "(default)"}], "skipSingleConfirmation": true, "automaticCounts": true},
+    {"id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e02", "name": "Demo gcloud", "projectId": "demo-project", "method": "gcloud", "environment": "staging", "readOnly": true, "quotaProject": {"kind": "project", "projectId": "demo-quota"}, "defaultDatabase": "(default)", "requestConcurrency": 4}
+  ]
+}

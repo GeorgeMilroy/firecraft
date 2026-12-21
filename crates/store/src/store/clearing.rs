@@ -1,7 +1,8 @@
 //! Clearing one record family as the store's own operation (LOC-042): every record of the
 //! family goes, in one batch fenced as every other batch of the store is, and the family's
 //! pointer records stay, so that no seal count starts again under a key that sealed before
-//! (LOC-012).
+//! (LOC-012), and so does its `highest` record, so that no sequence number is given again
+//! (LOC-072).
 
 use firecraft_model::Error;
 use firecraft_ports::WriteBatch;
@@ -42,7 +43,7 @@ impl Store {
         let batch = keys
             .into_iter()
             .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
-        self.commit(batch, OwnChanges::default()).await?;
+        self.commit_deletion(batch, OwnChanges::default()).await?;
         Ok(removed)
     }
 }

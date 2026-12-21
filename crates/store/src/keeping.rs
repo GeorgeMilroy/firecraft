@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::Signer;
 
-use crate::family::{CONNECTIONS, CREDENTIALS, FamilySpec, M1_FAMILIES, SETTINGS};
+use crate::family::{CONNECTIONS, CREDENTIALS, FAMILIES, FamilySpec, SETTINGS};
 use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
 use crate::store::{Change, Found, Store, Witness};
 
@@ -36,13 +36,14 @@ pub enum CredentialHome {
     Session,
 }
 
-/// The families a store of `home` is opened with: without `credentials` for the session, so
-/// that the store refuses every credential record (SEC-076).
+/// The families a store of `home` is opened with: every family of [`FAMILIES`] for the vault,
+/// and the same without `credentials` for the session, so that the store refuses every
+/// credential record (SEC-076). A family a later package adds is listed in both.
 #[must_use]
 pub const fn families_for(home: CredentialHome) -> &'static [FamilySpec] {
     const SESSION: [FamilySpec; 2] = [SETTINGS, CONNECTIONS];
     match home {
-        CredentialHome::Vault => &M1_FAMILIES,
+        CredentialHome::Vault => &FAMILIES,
         CredentialHome::Session => &SESSION,
     }
 }
@@ -264,6 +265,7 @@ impl Keeper {
             CredentialHome::Vault => {
                 let mut credentials = Vec::new();
                 if let Some((credential_id, record)) = credential {
+                    let record = holding_its_id(&credential_id, record);
                     credentials.push(Change::Put(credential_id.record_key(), record));
                 }
                 if let Some(old) = &replaced {
@@ -449,6 +451,8 @@ impl Keeper {
             CredentialRecord::OAuthClient(client) => client.id.clone(),
             // A location confirmed again replaces the one its connections share (SEC-126).
             CredentialRecord::GcloudLocation(location) => location.id.clone(),
+            // A manual proxy's user name and password, which no connection names (SEC-123).
+            CredentialRecord::ManualProxy(proxy) => proxy.id.clone(),
             CredentialRecord::ServiceAccountKey(_) => {
                 return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
             }
@@ -684,6 +688,19 @@ impl Keeper {
             }
         }
         Ok(Removal::WithCredential)
+    }
+}
+
+/// `record`, which is saved under `id`, a service account key holding `id` as its natural key
+/// (LOC-068): it is given it here, which is how every key saved from `credentials/v2` holds it.
+/// Every other kind holds its own ID from the start.
+fn holding_its_id(id: &RecordId, record: CredentialRecord) -> CredentialRecord {
+    match record {
+        CredentialRecord::ServiceAccountKey(mut key) => {
+            key.id = Some(id.clone());
+            CredentialRecord::ServiceAccountKey(key)
+        }
+        other => other,
     }
 }
 

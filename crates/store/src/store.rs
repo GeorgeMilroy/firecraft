@@ -18,8 +18,8 @@ use firecraft_model::{Category, Error, Level, Record, SecretBytes, StaticText, t
 use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
 use firecraft_ports::{
-    Clock, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Logger, Precondition,
-    Random, WriteBatch,
+    Clock, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Logger, MaybeSync,
+    Precondition, Random, WriteBatch,
 };
 
 use crate::errors::{
@@ -30,13 +30,15 @@ use crate::errors::{
 use crate::family::{Family, FamilySpec, Lookup};
 
 use crate::layout::{
-    COUNT_BOUND, Envelope, META_FAMILY, META_SCHEMA, OwnRecord, Pointer, RECORDS, STORE_FORMAT,
-    StoreKey, associated_data, decode_u32, decode_u64, envelope, generation_prefix, hashed_key,
-    meta_prefix, ordered_key, parse_envelope, parse_key, parse_sequence, reserve,
+    COUNT_BOUND, Envelope, FIRST_STORE_FORMAT, META_FAMILY, META_SCHEMA, OwnRecord, Pointer,
+    RECORDS, STORE_FORMAT, StoreKey, associated_data, decode_u32, decode_u64, envelope,
+    generation_prefix, hashed_key, meta_prefix, ordered_key, parse_envelope, parse_key,
+    parse_sequence, reserve,
 };
 
 mod clearing;
 mod conditional;
+mod format;
 mod stale_copy;
 pub use conditional::Witness;
 
@@ -279,11 +281,13 @@ pub enum FamilyStatus {
     Refused(Refusal),
 }
 
-/// The pointer records of one family, as opened.
+/// The pointer records of one family, as opened, and for a family read in order the highest
+/// sequence number ever given in it (LOC-072).
 #[derive(Clone, Copy, Debug, Default)]
 struct FamilyState {
     current: Option<Pointer>,
     next: Option<Pointer>,
+    highest: Option<u64>,
     refused: Option<Refusal>,
 }
 
@@ -400,6 +404,12 @@ pub struct Store {
     /// Whether this instance made the pre-migration copy: the migrated store has then not yet
     /// been opened, and the copy is kept whatever else it migrates (LOC-022).
     made_copy: bool,
+    /// The store format version of `_meta/g<m>/format` (LOC-064).
+    format: u32,
+    /// Whether the store is of an older format that this instance, which holds it, brings to
+    /// [`STORE_FORMAT`] in the first batch it commits, after the copy of LOC-022 is complete
+    /// (LOC-072, ADR-0018).
+    upgrade_due: bool,
     /// Where the phases are told while the store is being opened; nothing once it is open.
     phases: Phases,
 }
@@ -409,6 +419,7 @@ impl fmt::Debug for Store {
     // key (SEC-040).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Store")
+            .field("format", &self.format)
             .field("meta", &self.meta)
             .field("meta_reserved", &self.meta_reserved)
             .field("fencing", &self.fencing)
@@ -563,6 +574,8 @@ impl Store {
             used: BTreeMap::new(),
             not_held: None,
             made_copy: false,
+            format: STORE_FORMAT,
+            upgrade_due: false,
             phases: phases.clone(),
         }
     }
@@ -651,9 +664,21 @@ impl Store {
                 other => store.carry_on_error(other, carried)?,
             }
         }
-        phases.begin(text!("store opening: cleaning up"));
-        let cleaned = store.clean_up(&inventory).await;
-        store.carry_on_error(cleaned, carried)?;
+        // A store of an older format is brought to this build's before anything else is written
+        // (LOC-072, ADR-0018). When a family needs migrating, the format goes with the first
+        // batch of its migration, and the clean-up waits for the next start, so that nothing is
+        // written before that batch: a crash between them would otherwise leave a copy that the
+        // migration takes for one left by a migration that finished (LOC-022).
+        store.upgrade_due = store.format < STORE_FORMAT && store.not_held.is_none();
+        if store.upgrade_due && !store.migration_pending() && store.write_refusal().is_none() {
+            let upgraded = store.upgrade().await;
+            store.carry_on_error(upgraded, carried)?;
+        }
+        if !store.upgrade_due {
+            phases.begin(text!("store opening: cleaning up"));
+            let cleaned = store.clean_up(&inventory).await;
+            store.carry_on_error(cleaned, carried)?;
+        }
         phases.begin(text!("store opening: settling the copy before a migration"));
         let settled = store.settle_backup().await;
         store.carry_on_error(settled, carried)?;
@@ -760,10 +785,19 @@ impl Store {
                 "format" => OwnRecord::Format,
                 "count" => OwnRecord::Count,
                 "epoch" => OwnRecord::Epoch,
-                other => match (other.strip_prefix("current/"), other.strip_prefix("next/")) {
-                    (Some(family), _) => OwnRecord::Current(family.to_owned()),
-                    (_, Some(family)) => OwnRecord::Next(family.to_owned()),
-                    // Format 1 defines no other own record.
+                other => match (
+                    other.strip_prefix("current/"),
+                    other.strip_prefix("next/"),
+                    other.strip_prefix("highest/"),
+                ) {
+                    (Some(family), _, _) => OwnRecord::Current(family.to_owned()),
+                    (_, Some(family), _) => OwnRecord::Next(family.to_owned()),
+                    // Format 2 adds the highest sequence number of a family (LOC-072), which
+                    // format 1 does not define.
+                    (_, _, Some(family)) if store.format >= STORE_FORMAT => {
+                        OwnRecord::Highest(family.to_owned())
+                    }
+                    // No format defines another own record.
                     _ => return Err(errors::damaged()),
                 },
             };
@@ -786,7 +820,7 @@ impl Store {
                             return Err(errors::error(Category::Unsupported, FORMAT_NEWER)
                                 .with_fact(text!("found"), version));
                         }
-                        Some(STORE_FORMAT) => {}
+                        Some(version) if version >= FIRST_STORE_FORMAT => store.format = version,
                         _ => return Err(errors::format_unreadable()),
                     }
                 }
@@ -809,6 +843,16 @@ impl Store {
                         (None, _) => state.refused = Some(Refusal::UnreadablePointer),
                         (Some(pointer), false) => state.current = Some(pointer),
                         (Some(pointer), true) => state.next = Some(pointer),
+                    }
+                }
+                OwnRecord::Highest(family) => {
+                    let state = store.families.entry(family).or_default();
+                    // A number below 1 was never given (LOC-063). A record that cannot be read
+                    // refuses its family as a pointer would: a new record could otherwise take
+                    // a number already given, and replacing the meta key would delete it.
+                    match plain_u64(opened).filter(|highest| *highest >= 1) {
+                        Some(highest) => state.highest = Some(highest),
+                        None => state.refused = Some(Refusal::UnreadablePointer),
                     }
                 }
             }
@@ -1041,7 +1085,9 @@ impl Store {
                 || state.refused.is_some()
                 || matches!(self.status(id), FamilyStatus::NeedsMigration { .. })
         });
-        if pending || self.not_held.is_some() {
+        // A copy this instance made, to bring the store to this format, belongs to a store that
+        // has not yet been opened since (LOC-022, LOC-072).
+        if pending || self.not_held.is_some() || self.made_copy {
             return Ok(());
         }
         self.phases.begin(text!(
@@ -1447,7 +1493,9 @@ impl Store {
     }
 
     /// The sequence number a new record of `F`, a family read in order, takes: one more than the
-    /// highest present (LOC-063).
+    /// highest ever given in the family, which the store keeps in `_meta/g<m>/highest/<family
+    /// id>`, so that a number is never given twice, even after every record was deleted
+    /// (LOC-063, LOC-072).
     ///
     /// # Errors
     ///
@@ -1457,11 +1505,15 @@ impl Store {
         if spec.lookup() != Lookup::InOrder {
             return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
         }
-        let Some(current) = self.usable(spec)?.current else {
-            return Ok(1);
+        let state = self.usable(spec)?;
+        let given = state.highest.unwrap_or(0);
+        let Some(current) = state.current else {
+            return given.checked_add(1).ok_or_else(errors::exhausted);
         };
+        // A record above the kept number would be one no batch of this build wrote; it is
+        // counted all the same, so that its number is not given again.
         let prefix = generation_prefix(spec.id(), current.generation);
-        let highest = self
+        let present = self
             .keys_under(&prefix)
             .await?
             .iter()
@@ -1473,7 +1525,10 @@ impl Store {
             })
             .max()
             .unwrap_or(0);
-        highest.checked_add(1).ok_or_else(errors::exhausted)
+        given
+            .max(present)
+            .checked_add(1)
+            .ok_or_else(errors::exhausted)
     }
 
     /// Stores `record` at `key`, as [`Store::write`] does.
@@ -1521,11 +1576,16 @@ impl Store {
         }
         self.make_room::<F>(puts).await?;
         self.make_meta_room(1).await?;
+        let deletes = count_deletes(&changes);
         let mut batch = WriteBatch::new();
         let mut own = OwnChanges::default();
-        let pointer = self.stage::<F>(changes, puts, &mut batch, &mut own).await?;
-        self.commit(batch, own).await?;
-        self.apply_current(spec, pointer);
+        let staged = self.stage::<F>(changes, puts, &mut batch, &mut own).await?;
+        if deletes {
+            self.commit_deletion(batch, own).await?;
+        } else {
+            self.commit(batch, own).await?;
+        }
+        self.apply_staged(spec, staged);
         Ok(())
     }
 
@@ -1557,6 +1617,7 @@ impl Store {
         self.usable(second_spec)?;
         let first_puts = count_puts(&first)?;
         let second_puts = count_puts(&second)?;
+        let deletes = count_deletes(&first) || count_deletes(&second);
         let first_work = self.has_work(first_spec, first_puts);
         let second_work = self.has_work(second_spec, second_puts);
         if !first_work && !second_work {
@@ -1573,21 +1634,25 @@ impl Store {
         self.make_meta_room(2).await?;
         let mut batch = WriteBatch::new();
         let mut own = OwnChanges::default();
-        let first_pointer = if first_work {
+        let first_staged = if first_work {
             self.stage::<F>(first, first_puts, &mut batch, &mut own)
                 .await?
         } else {
-            None
+            Staged::default()
         };
-        let second_pointer = if second_work {
+        let second_staged = if second_work {
             self.stage::<G>(second, second_puts, &mut batch, &mut own)
                 .await?
         } else {
-            None
+            Staged::default()
         };
-        self.commit(batch, own).await?;
-        self.apply_current(first_spec, first_pointer);
-        self.apply_current(second_spec, second_pointer);
+        if deletes {
+            self.commit_deletion(batch, own).await?;
+        } else {
+            self.commit(batch, own).await?;
+        }
+        self.apply_staged(first_spec, first_staged);
+        self.apply_staged(second_spec, second_staged);
         Ok(())
     }
 
@@ -1602,7 +1667,7 @@ impl Store {
     async fn make_room<F: Family>(&mut self, puts: u64) -> Result<(), Error> {
         let spec = F::SPEC;
         if self.state(spec.id()).next.is_some() {
-            self.move_family::<F>().await?;
+            self.move_family::<F>(None).await?;
         }
         if let Some(current) = self.state(spec.id()).current {
             let key = family_key(spec, current.generation);
@@ -1610,23 +1675,26 @@ impl Store {
                 .raise(key, current.count, puts)?
                 .is_some_and(|raised| raised >= COUNT_BOUND)
             {
-                self.move_family::<F>().await?;
+                self.move_family::<F>(None).await?;
             }
         }
         Ok(())
     }
 
     /// Seals `changes` of `F` into `batch`, and the family's raised `current` record into `own`
-    /// (LOC-012, LOC-064). Returns the pointer to keep once the batch has committed.
+    /// (LOC-012, LOC-064), with, for a family read in order, its `highest` record when a record
+    /// takes a number above it (LOC-072). Returns what to keep once the batch has committed.
     async fn stage<F: Family>(
         &mut self,
         changes: Vec<Change<F::Record>>,
         puts: u64,
         batch: &mut WriteBatch,
         own: &mut OwnChanges,
-    ) -> Result<Option<Pointer>, Error> {
+    ) -> Result<Staged, Error> {
         let spec = F::SPEC;
         let current = self.state(spec.id()).current;
+        let given = self.state(spec.id()).highest.unwrap_or(0);
+        let mut highest = given;
         let generation = current.map_or(1, |current| current.generation);
         let schema_version =
             current.map_or(spec.schema_version(), |current| current.schema_version);
@@ -1647,13 +1715,23 @@ impl Store {
                 Change::Delete(record_key) => (record_key, None),
             };
             let store_key = self.store_key(spec, generation, &record_key).await?;
-            if let Some(stored) = self.ports.kv.get(RECORDS, store_key.as_bytes()).await? {
+            let stored = self.ports.kv.get(RECORDS, store_key.as_bytes()).await?;
+            if let Some(stored) = &stored {
                 let found = self
-                    .read_record::<F>(pointer, store_key.clone(), &stored)
+                    .read_record::<F>(pointer, store_key.clone(), stored)
                     .await?;
                 if matches!(found, Found::Unreadable(_)) {
                     return Err(errors::unreadable());
                 }
+            }
+            // A record that takes a number takes one never given before: a number at or below
+            // the highest given names a record that exists, or one that was deleted and whose
+            // number is not given again (LOC-072).
+            if let (RecordKey::Sequence(sequence), Some(_)) = (&record_key, &record) {
+                if stored.is_none() && *sequence <= given {
+                    return Err(errors::error(Category::InvalidInput, WRONG_RECORD_KEY));
+                }
+                highest = highest.max(*sequence);
             }
             addressed.push((store_key, record));
         }
@@ -1690,16 +1768,27 @@ impl Store {
             own.puts
                 .push((OwnRecord::Current(spec.id().to_owned()), pointer.encode()));
         }
-        Ok(new_current)
+        let new_highest = (highest > given).then_some(highest);
+        if let Some(highest) = new_highest {
+            own.puts.push((
+                OwnRecord::Highest(spec.id().to_owned()),
+                highest.to_be_bytes().to_vec(),
+            ));
+        }
+        Ok(Staged {
+            current: new_current,
+            highest: new_highest,
+        })
     }
 
-    /// Keeps the `current` pointer a committed batch wrote.
-    fn apply_current(&mut self, spec: FamilySpec, pointer: Option<Pointer>) {
-        if let Some(pointer) = pointer {
-            self.families
-                .entry(spec.id().to_owned())
-                .or_default()
-                .current = Some(pointer);
+    /// Keeps the `current` pointer and the `highest` number a committed batch wrote.
+    fn apply_staged(&mut self, spec: FamilySpec, staged: Staged) {
+        let state = self.families.entry(spec.id().to_owned()).or_default();
+        if let Some(pointer) = staged.current {
+            state.current = Some(pointer);
+        }
+        if let Some(highest) = staged.highest {
+            state.highest = Some(highest);
         }
     }
 
@@ -1741,7 +1830,7 @@ impl Store {
             return Err(errors::error(Category::InvalidInput, RECORD_READABLE));
         }
         let batch = WriteBatch::new().delete(RECORDS, record.key.clone().into_bytes());
-        self.commit(batch, OwnChanges::default()).await
+        self.commit_deletion(batch, OwnChanges::default()).await
     }
 
     /// The count `key` must be raised to for `needed` more seals, if its reserved count does not
@@ -1777,7 +1866,18 @@ impl Store {
 
     /// Seals `own` under the live meta key, raises the meta count in the same batch when it does
     /// not cover those seals (LOC-012), and writes the batch.
+    ///
+    /// While the store is of an older format ([`Store::upgrade_due`]), the batch is first made
+    /// whole with the copy of LOC-022, and writes this build's format with its changes: the first
+    /// batch this instance commits brings the store to format 2 (LOC-072, ADR-0018).
     async fn commit(&mut self, batch: WriteBatch, own: OwnChanges) -> Result<(), Error> {
+        let mut own = own;
+        let upgrading = self.upgrade_due;
+        if upgrading {
+            self.ensure_copy().await?;
+            own.puts
+                .push((OwnRecord::Format, STORE_FORMAT.to_be_bytes().to_vec()));
+        }
         let meta_key = KeyId::Meta {
             generation: self.meta,
         };
@@ -1810,6 +1910,10 @@ impl Store {
             batch = batch.delete(RECORDS, record.key(self.meta).into_bytes());
         }
         self.write_batch(batch).await?;
+        if upgrading {
+            self.format = STORE_FORMAT;
+            self.upgrade_due = false;
+        }
         if let Some(count) = raised {
             self.meta_reserved = count;
         }
@@ -1898,7 +2002,7 @@ impl Store {
             Some(current)
                 if current.schema_version != spec.schema_version() || state.next.is_some() =>
             {
-                self.move_family::<F>().await
+                self.move_family::<F>(None).await
             }
             _ => Ok(()),
         }
@@ -1913,7 +2017,36 @@ impl Store {
     pub async fn rewrite<F: Family>(&mut self) -> Result<(), Error> {
         self.declared::<F>()?;
         self.writable()?;
-        self.move_family::<F>().await
+        self.move_family::<F>(None).await
+    }
+
+    /// [`Store::migrate`], for a family whose records at the older version do not hold their
+    /// natural key and must from the newer one (LOC-068): each record is given to `complete`
+    /// with the natural key, among `names`, whose keyed hash is its store key's suffix, or `None`
+    /// when it is none of them, and the record `complete` returns is written. The store keys
+    /// themselves are not changed (LOC-063). A migration of the family that was interrupted is
+    /// finished the same way, and does nothing more once finished.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::migrate`].
+    pub async fn migrate_naming<F: Family>(
+        &mut self,
+        names: &[RecordKey],
+        complete: &dyn Complete<F::Record>,
+    ) -> Result<(), Error> {
+        let spec = self.declared::<F>()?;
+        self.writable()?;
+        let state = self.not_refused(spec)?;
+        match state.current {
+            Some(current)
+                if current.schema_version != spec.schema_version() || state.next.is_some() =>
+            {
+                self.move_family::<F>(Some(Naming { names, complete }))
+                    .await
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Moves `F` to a new generation (LOC-021, LOC-066, ADR-0013 decision 8): `next` first, with
@@ -1921,7 +2054,10 @@ impl Store {
     /// again under the new key; then one batch switches `current` and deletes `next`; then the
     /// old generation is deleted. Interrupted at any point, it leaves the old generation live
     /// and intact, or the new one switched in.
-    async fn move_family<F: Family>(&mut self) -> Result<(), Error> {
+    async fn move_family<F: Family>(
+        &mut self,
+        naming: Option<Naming<'_, F::Record>>,
+    ) -> Result<(), Error> {
         let spec = F::SPEC;
         let id = spec.id();
         let state = self.not_refused(spec)?;
@@ -1947,15 +2083,20 @@ impl Store {
             // The copy must exist before anything of the migration is written (LOC-022), and
             // must be of the state just before this migration, unless it belongs to one that
             // never finished.
-            self.drop_stale_backup().await?;
-            self.ports
-                .kv
-                .make_backup(self.copy_fence())
-                .await
-                .map_err(|error| self.fenced_copy_error(error))?;
-            self.made_copy = true;
+            self.ensure_copy().await?;
         }
         let new_prefix = generation_prefix(id, target);
+        // The suffix of each natural key a migration may meet: the keyed hash, which every
+        // generation shares (LOC-063).
+        let mut named: BTreeMap<String, &RecordKey> = BTreeMap::new();
+        if let Some(naming) = &naming {
+            for key in naming.names {
+                let store_key = self.store_key(spec, target, key).await?;
+                if let Some(suffix) = store_key.strip_prefix(&new_prefix) {
+                    named.insert(suffix.to_owned(), key);
+                }
+            }
+        }
         let records = u64::try_from(self.keys_under(&old_prefix).await?.len())
             .map_err(|_| errors::exhausted())?;
         let target_key = family_key(spec, target);
@@ -2017,6 +2158,10 @@ impl Store {
                     Found::Unreadable(_) | Found::Missing => {
                         return Err(errors::error(Category::Conflict, MIGRATION_STOPPED));
                     }
+                };
+                let record = match &naming {
+                    Some(naming) => (naming.complete)(named.get(&suffix).copied(), record),
+                    None => record,
                 };
                 let new_key = format!("{new_prefix}{suffix}");
                 let plaintext = F::encode(&record)?;
@@ -2084,7 +2229,9 @@ impl Store {
         let new = old.checked_add(1).ok_or_else(errors::exhausted)?;
         let new_key = KeyId::Meta { generation: new };
         self.ports.keys.prepare(new_key).await?;
-        let mut own = vec![(OwnRecord::Format, STORE_FORMAT.to_be_bytes().to_vec())];
+        // The format the store is of: a replacement before the store is brought to this
+        // build's format keeps the older one (LOC-072).
+        let mut own = vec![(OwnRecord::Format, self.format.to_be_bytes().to_vec())];
         let epoch = takeover
             .as_ref()
             .map(|takeover| takeover.epoch)
@@ -2098,6 +2245,13 @@ impl Store {
             }
             if let Some(next) = state.next {
                 own.push((OwnRecord::Next(id.clone()), next.encode()));
+            }
+            // Written again under the new meta generation, never lowered (LOC-072).
+            if let Some(highest) = state.highest {
+                own.push((
+                    OwnRecord::Highest(id.clone()),
+                    highest.to_be_bytes().to_vec(),
+                ));
             }
         }
         let seals = u64::try_from(own.len())
@@ -2148,6 +2302,19 @@ impl Store {
     }
 }
 
+/// How [`Store::migrate_naming`] completes a record from the natural key, if any, whose keyed
+/// hash is its store key's suffix.
+pub trait Complete<R>: Fn(Option<&RecordKey>, R) -> R + MaybeSync {}
+
+impl<R, T: Fn(Option<&RecordKey>, R) -> R + MaybeSync> Complete<R> for T {}
+
+/// The natural keys a migration may meet, and how it completes a record from the one its store
+/// key was made of ([`Store::migrate_naming`]).
+struct Naming<'a, R> {
+    names: &'a [RecordKey],
+    complete: &'a dyn Complete<R>,
+}
+
 /// What a takeover by replacement writes and requires: the new epoch, and the bytes of the old
 /// meta generation's count record read at open.
 struct Takeover {
@@ -2155,7 +2322,20 @@ struct Takeover {
     count: Vec<u8>,
 }
 
-/// The key of generation `generation` of `spec`.
+/// What [`Store::stage`] wrote of a family's own records, to keep once the batch has committed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Staged {
+    current: Option<Pointer>,
+    highest: Option<u64>,
+}
+
+/// Whether any of `changes` deletes a record.
+fn count_deletes<R>(changes: &[Change<R>]) -> bool {
+    changes
+        .iter()
+        .any(|change| matches!(change, Change::Delete(_)))
+}
+
 /// How many of `changes` store a record: each is one seal (LOC-012).
 fn count_puts<R>(changes: &[Change<R>]) -> Result<u64, Error> {
     let puts = changes
@@ -2165,6 +2345,7 @@ fn count_puts<R>(changes: &[Change<R>]) -> Result<u64, Error> {
     u64::try_from(puts).map_err(|_| errors::exhausted())
 }
 
+/// The key of generation `generation` of `spec`.
 const fn family_key(spec: FamilySpec, generation: u32) -> KeyId {
     KeyId::Family {
         family: spec.key_family(),

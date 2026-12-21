@@ -34,6 +34,15 @@ fn fixture() -> Rig {
     rig
 }
 
+/// The fixture as an M2 build leaves it once it has opened it without migrating the notes, as
+/// a build that knows version 1 of them only does: of format 2 (LOC-072), with no copy left.
+pub(super) fn upgraded(rig: Rig) -> Rig {
+    drop(rig.open_with(&OLD_FAMILIES, Fencing::Exclusive).unwrap());
+    rig.open_with(&OLD_FAMILIES, Fencing::Exclusive).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
+    rig
+}
+
 /// Stores the fixture's entries in `rig`'s store, which must be on device 1.
 pub(super) fn plant_fixture(rig: &Rig) {
     let entries: Vec<(String, String)> = serde_json::from_str(FIXTURE).unwrap();
@@ -575,7 +584,9 @@ fn a_build_that_refuses_a_migrated_family_keeps_the_copy() {
 #[test]
 fn a_stale_copy_is_replaced_by_the_state_just_before_the_migration() {
     covers!("LOC-022");
-    let rig = fixture();
+    // Of format 2, so that the first write below is no change of format, which would make the
+    // copy itself (LOC-072).
+    let rig = upgraded(fixture());
     // A copy of an earlier state, whose migration finished: no family has a `next` record.
     run(rig.kv.make_backup(None)).unwrap();
     let stale = rig.kv.backup_entries(RECORDS);
@@ -597,7 +608,7 @@ fn a_stale_copy_is_replaced_by_the_state_just_before_the_migration() {
 #[test]
 fn a_stale_copy_that_cannot_be_removed_stops_the_migration() {
     covers!("LOC-022");
-    let rig = fixture();
+    let rig = upgraded(fixture());
     run(rig.kv.make_backup(None)).unwrap();
     let stale = rig.kv.backup_entries(RECORDS);
     let mut store = rig.open().unwrap();

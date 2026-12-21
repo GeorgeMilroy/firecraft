@@ -41,6 +41,12 @@ pub fn connection(credential: Option<RecordId>) -> ConnectionRecord {
         notes: String::new(),
         default_database: String::from("(default)"),
         request_concurrency: 8,
+        project_number: None,
+        added_resources: Vec::new(),
+        resource_set: Vec::new(),
+        read_only_resources: Vec::new(),
+        skip_single_confirmation: false,
+        automatic_counts: false,
         added: None,
         last_used: None,
     }
@@ -48,6 +54,7 @@ pub fn connection(credential: Option<RecordId>) -> ConnectionRecord {
 
 pub fn service_account_key() -> CredentialRecord {
     CredentialRecord::ServiceAccountKey(ServiceAccountKeyRecord {
+        id: None,
         client_email: String::from("deploy@demo-project.iam.gserviceaccount.com"),
         project_id: String::from("demo-project"),
         key_id: Some(String::from("key-id-0")),
@@ -174,7 +181,7 @@ fn every_kind_of_credential_and_a_connection_go_through_their_json_and_back() {
     }];
     for record in [connection(Some(id(4))), emulator] {
         let plaintext = Connections::encode(&record).unwrap();
-        assert_eq!(Connections::decode(1, &plaintext), Some(record));
+        assert_eq!(Connections::decode(2, &plaintext), Some(record));
     }
 }
 
@@ -184,7 +191,7 @@ fn a_member_this_build_does_not_know_or_a_byte_string_not_in_base64url_is_unread
     let mut json: serde_json::Value =
         serde_json::from_slice(&Connections::encode(&connection(None)).unwrap()).unwrap();
     json["colour"] = serde_json::json!("red");
-    assert!(Connections::decode(1, json.to_string().as_bytes()).is_none());
+    assert!(Connections::decode(2, json.to_string().as_bytes()).is_none());
     let mut json: serde_json::Value =
         serde_json::from_slice(&Credentials::encode(&service_account_key()).unwrap()).unwrap();
     json["serviceAccountKey"]["extra"] = serde_json::json!(1);
@@ -201,9 +208,15 @@ fn a_member_this_build_does_not_know_or_a_byte_string_not_in_base64url_is_unread
     let mut json: serde_json::Value =
         serde_json::from_slice(&Connections::encode(&connection(Some(id(5)))).unwrap()).unwrap();
     json["credential"] = serde_json::json!("not-an-id");
-    assert!(Connections::decode(1, json.to_string().as_bytes()).is_none());
-    // Another schema version is not read as this one.
-    assert!(Connections::decode(2, &Connections::encode(&connection(None)).unwrap()).is_none());
+    assert!(Connections::decode(2, json.to_string().as_bytes()).is_none());
+    // Another schema version is not read as this one: version 1 has none of the members of
+    // version 2, and there is no version 3 (LOC-068, LOC-070).
+    let plaintext = Connections::encode(&connection(None)).unwrap();
+    assert!(Connections::decode(1, &plaintext).is_none());
+    assert!(Connections::decode(3, &plaintext).is_none());
+    let mut json: serde_json::Value = serde_json::from_slice(&plaintext).unwrap();
+    json["projectNumber"] = serde_json::json!("012");
+    assert!(Connections::decode(2, json.to_string().as_bytes()).is_none());
 }
 
 #[test]
@@ -253,7 +266,7 @@ fn a_connection_written_before_its_last_use_was_kept_still_reads() {
     let plaintext = Connections::encode(&record).unwrap();
     let text = std::str::from_utf8(&plaintext).unwrap();
     assert!(!text.contains("lastUsed"), "{text}");
-    let old = Connections::decode(1, &plaintext).unwrap();
+    let old = Connections::decode(2, &plaintext).unwrap();
     assert_eq!(old.last_used, None);
 
     let used = ConnectionRecord {
@@ -267,7 +280,7 @@ fn a_connection_written_before_its_last_use_was_kept_still_reads() {
             .contains("\"lastUsed\":1766102400000")
     );
     assert_eq!(
-        Connections::decode(1, &plaintext).unwrap().last_used,
+        Connections::decode(2, &plaintext).unwrap().last_used,
         Some(1_766_102_400_000)
     );
 }

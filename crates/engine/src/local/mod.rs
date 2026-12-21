@@ -26,7 +26,7 @@ use firecraft_store::errors::{
 };
 use firecraft_store::keeping::{CredentialHome, Keeper, families_for};
 use firecraft_store::layout::RECORDS;
-use firecraft_store::{Fencing, Store};
+use firecraft_store::{Fencing, Store, migrations};
 
 use crate::connections::{self, Book, ConnectionChanges, Net};
 use crate::invocation::Notify;
@@ -497,10 +497,24 @@ impl Local {
             clock: Arc::clone(&ports.clock),
         };
         let families = families_for(ports.credentials);
-        let store = match &self.net.logger {
+        let mut store = match &self.net.logger {
             Some(logger) => Store::open_logged(store_ports, families, ports.fencing, logger).await,
             None => Store::open(store_ports, families, ports.fencing).await,
         }?;
+        // The program that holds the store migrates it before anything else is written, the CLI
+        // as well as the app (LOC-021, LOC-070, LOC-072). A migration that stops leaves its
+        // family at its old version, not used, with the reason in the family's state; the
+        // others are used as usual.
+        if store.write_refusal().is_none() {
+            self.phase(text!("engine store: migrating"));
+            if let Err(error) = migrations::migrate(&mut store).await
+                && let Some(logger) = &self.net.logger
+            {
+                logger.log(
+                    Record::new(Level::Warn, text!("store migration stopped")).with_error(&error),
+                );
+            }
+        }
         self.phase(text!("engine store: making the keeper"));
         let mut keeper = Keeper::new(&store, ports.credentials)?;
         // The signer lets go of a session's key when the session drops its credential: on the

@@ -12,6 +12,12 @@
 //! and an emulator's address is read as one the user types (SEC-054, CON-031 to CON-034). A
 //! connection that fails refuses the whole file, located by its place in the file and the member
 //! that failed, never quoting the file (SEC-061, SEC-128).
+//!
+//! Version 2 of the file (LOC-071) adds six members to a connection: `projectNumber`,
+//! `addedResources`, `resourceSet`, `readOnlyResources`, `skipSingleConfirmation` and
+//! `automaticCounts`, with the meanings and defaults of LOC-070. A file of version 1 holds none of
+//! them, and one that names any is refused; read from it, a connection takes their defaults.
+//! Whatever mark a `resourceSet` entry carries in a file, it is read as from a file (SEC-065).
 
 use std::fmt;
 
@@ -19,7 +25,10 @@ use firecraft_clients::{EmulatorAddress, EmulatorService, ProjectId};
 use firecraft_model::{Category, Error, StaticText, text};
 use firecraft_ports::PlatformKind;
 use firecraft_ports::egress::EMULATOR_HOSTS_FIXED;
-use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
+use firecraft_store::records::{
+    ConnectionRecord, Environment, Method, ProjectNumber, RecordId, Resource, ResourceKind,
+    ResourceMark, ResourceSetEntry, ResourceSetKind, UserProject,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -194,7 +203,154 @@ impl fmt::Debug for FileQuotaProject {
     }
 }
 
-/// A connection as the settings file holds it (LOC-045). Member names are in camel case, like
+/// The kind of a resource of a connection, as the file names it (CON-042, SEC-110).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FileResourceKind {
+    /// A Firestore database, by its ID.
+    FirestoreDatabase,
+    /// A Realtime Database instance, by its name.
+    DatabaseInstance,
+    /// A Cloud Storage bucket, by its name.
+    Bucket,
+}
+
+impl From<ResourceKind> for FileResourceKind {
+    fn from(kind: ResourceKind) -> Self {
+        match kind {
+            ResourceKind::FirestoreDatabase => Self::FirestoreDatabase,
+            ResourceKind::DatabaseInstance => Self::DatabaseInstance,
+            ResourceKind::Bucket => Self::Bucket,
+        }
+    }
+}
+
+impl From<FileResourceKind> for ResourceKind {
+    fn from(kind: FileResourceKind) -> Self {
+        match kind {
+            FileResourceKind::FirestoreDatabase => Self::FirestoreDatabase,
+            FileResourceKind::DatabaseInstance => Self::DatabaseInstance,
+            FileResourceKind::Bucket => Self::Bucket,
+        }
+    }
+}
+
+/// A resource of a connection by its kind and name: one the user added by hand (CON-042,
+/// CON-104) or one marked read-only (SEC-110).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileResource {
+    /// The kind.
+    pub kind: FileResourceKind,
+    /// The database ID, the instance's name or the bucket's name.
+    pub name: String,
+}
+
+impl fmt::Debug for FileResource {
+    // A resource's name is an identifier (SEC-041).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileResource")
+            .field("kind", &self.kind)
+            .field("name", &"<identifier>")
+            .finish()
+    }
+}
+
+impl From<&Resource> for FileResource {
+    fn from(resource: &Resource) -> Self {
+        Self {
+            kind: resource.kind.into(),
+            name: resource.name.clone(),
+        }
+    }
+}
+
+/// The kind of an entry of a resource set (SEC-027), as the file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FileResourceSetKind {
+    /// A Realtime Database instance, by its host.
+    DatabaseInstance,
+    /// A Cloud Storage bucket, by its name.
+    Bucket,
+}
+
+impl From<ResourceSetKind> for FileResourceSetKind {
+    fn from(kind: ResourceSetKind) -> Self {
+        match kind {
+            ResourceSetKind::DatabaseInstance => Self::DatabaseInstance,
+            ResourceSetKind::Bucket => Self::Bucket,
+        }
+    }
+}
+
+impl From<FileResourceSetKind> for ResourceSetKind {
+    fn from(kind: FileResourceSetKind) -> Self {
+        match kind {
+            FileResourceSetKind::DatabaseInstance => Self::DatabaseInstance,
+            FileResourceSetKind::Bucket => Self::Bucket,
+        }
+    }
+}
+
+/// How an entry came into a resource set on the device that wrote the file (LOC-070). A reader
+/// takes every entry as from a file, whatever its mark (SEC-065).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum FileResourceMark {
+    /// Found by discovery.
+    Discovered,
+    /// Added and confirmed by the user.
+    Confirmed,
+    /// From a settings file.
+    FromFile,
+}
+
+impl From<ResourceMark> for FileResourceMark {
+    fn from(mark: ResourceMark) -> Self {
+        match mark {
+            ResourceMark::Discovered => Self::Discovered,
+            ResourceMark::Confirmed => Self::Confirmed,
+            ResourceMark::FromFile => Self::FromFile,
+        }
+    }
+}
+
+/// An entry of a connection's resource set (SEC-027), as the file holds it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileResourceSetEntry {
+    /// The kind.
+    pub kind: FileResourceSetKind,
+    /// The instance's host or the bucket's name.
+    pub name: String,
+    /// How it came into the set where the file was written; read as from a file.
+    pub mark: FileResourceMark,
+}
+
+impl fmt::Debug for FileResourceSetEntry {
+    // A host or a bucket's name is an identifier (SEC-041).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileResourceSetEntry")
+            .field("kind", &self.kind)
+            .field("name", &"<identifier>")
+            .field("mark", &self.mark)
+            .finish()
+    }
+}
+
+/// The members of a connection that version 2 of the file adds (LOC-071), by their name in the
+/// file: a file of version 1 that names one is refused.
+pub const VERSION_2_MEMBERS: [&str; 6] = [
+    "projectNumber",
+    "addedResources",
+    "resourceSet",
+    "readOnlyResources",
+    "skipSingleConfirmation",
+    "automaticCounts",
+];
+
+/// A connection as the settings file holds it (LOC-045, LOC-071). Member names are in camel case, like
 /// the file's header. A member this type does not declare refuses the file: there is no member
 /// for a credential or anything else a device keeps for itself.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -240,6 +396,34 @@ pub struct FileConnection {
     pub default_database: String,
     /// How many requests may run at once, 1 to 64 (ARC-044).
     pub request_concurrency: u8,
+    /// The project number, once it has been read (CON-040); absent until then. From version 2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_number: Option<String>,
+    /// The resources the user added by hand (CON-042, CON-104). From version 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub added_resources: Vec<FileResource>,
+    /// The resource set (SEC-027); every entry is read as from a file (SEC-065). From
+    /// version 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub resource_set: Vec<FileResourceSetEntry>,
+    /// The resources marked read-only (SEC-110). From version 2.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_only_resources: Vec<FileResource>,
+    /// The skip of SEC-113, off unless the user turned it on. From version 2.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_single_confirmation: bool,
+    /// The automatic counts of FS-202, off unless the user turned them on. From version 2.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub automatic_counts: bool,
+}
+
+/// Whether `value` is false: such a member is left out of the file, as its default.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl fmt::Debug for FileConnection {
@@ -254,6 +438,11 @@ impl fmt::Debug for FileConnection {
             .field("emulators", &self.emulators)
             .field("colour", &self.colour)
             .field("request_concurrency", &self.request_concurrency)
+            .field("added_resources", &self.added_resources)
+            .field("resource_set", &self.resource_set)
+            .field("read_only_resources", &self.read_only_resources)
+            .field("skip_single_confirmation", &self.skip_single_confirmation)
+            .field("automatic_counts", &self.automatic_counts)
             .finish_non_exhaustive()
     }
 }
@@ -301,6 +490,23 @@ impl FileConnection {
             notes: record.notes.clone(),
             default_database: record.default_database.clone(),
             request_concurrency: record.request_concurrency,
+            project_number: record
+                .project_number
+                .as_ref()
+                .map(|number| number.as_str().to_owned()),
+            added_resources: record.added_resources.iter().map(Into::into).collect(),
+            resource_set: record
+                .resource_set
+                .iter()
+                .map(|entry| FileResourceSetEntry {
+                    kind: entry.kind.into(),
+                    name: entry.name.clone(),
+                    mark: entry.mark.into(),
+                })
+                .collect(),
+            read_only_resources: record.read_only_resources.iter().map(Into::into).collect(),
+            skip_single_confirmation: record.skip_single_confirmation,
+            automatic_counts: record.automatic_counts,
         }
     }
 
@@ -384,6 +590,33 @@ impl FileConnection {
         if !(1..=MAX_REQUEST_CONCURRENCY).contains(&self.request_concurrency) {
             return Err(refused(text!("requestConcurrency")));
         }
+        let project_number = match &self.project_number {
+            Some(number) => {
+                Some(ProjectNumber::parse(number).ok_or_else(|| refused(text!("projectNumber")))?)
+            }
+            None => None,
+        };
+        let added_resources =
+            resources(&self.added_resources).ok_or_else(|| refused(text!("addedResources")))?;
+        let read_only_resources = resources(&self.read_only_resources)
+            .ok_or_else(|| refused(text!("readOnlyResources")))?;
+        let mut resource_set: Vec<ResourceSetEntry> = Vec::with_capacity(self.resource_set.len());
+        for entry in &self.resource_set {
+            let kind = ResourceSetKind::from(entry.kind);
+            let twice = resource_set
+                .iter()
+                .any(|earlier| earlier.kind == kind && earlier.name == entry.name);
+            if entry.name.is_empty() || twice {
+                return Err(refused(text!("resourceSet")));
+            }
+            // A file never gives an entry the mark of discovery or of the user's confirmation
+            // (LOC-071, SEC-065).
+            resource_set.push(ResourceSetEntry {
+                kind,
+                name: entry.name.clone(),
+                mark: ResourceMark::FromFile,
+            });
+        }
         let mut record = ConnectionRecord::new(
             id,
             self.name.clone(),
@@ -405,6 +638,12 @@ impl FileConnection {
         record.notes.clone_from(&self.notes);
         record.default_database.clone_from(&self.default_database);
         record.request_concurrency = self.request_concurrency;
+        record.project_number = project_number;
+        record.added_resources = added_resources;
+        record.resource_set = resource_set;
+        record.read_only_resources = read_only_resources;
+        record.skip_single_confirmation = self.skip_single_confirmation;
+        record.automatic_counts = self.automatic_counts;
         Ok(record)
     }
 
@@ -469,6 +708,25 @@ impl FileConnection {
     }
 }
 
+/// `resources` as the record holds them; `None` when one has no name or one is named twice.
+fn resources(resources: &[FileResource]) -> Option<Vec<Resource>> {
+    let mut read: Vec<Resource> = Vec::with_capacity(resources.len());
+    for resource in resources {
+        let kind = ResourceKind::from(resource.kind);
+        let twice = read
+            .iter()
+            .any(|earlier| earlier.kind == kind && earlier.name == resource.name);
+        if resource.name.is_empty() || twice {
+            return None;
+        }
+        read.push(Resource {
+            kind,
+            name: resource.name.clone(),
+        });
+    }
+    Some(read)
+}
+
 /// The refusal of the connection at `item` (from 1) of the file, for its member `member`, as the
 /// file names it.
 fn refusal(item: usize, member: StaticText) -> Error {
@@ -483,14 +741,17 @@ pub(crate) fn section_refusal() -> Error {
         .with_fact(text!("section"), text!("connections"))
 }
 
-/// Reads the `connections` section of a settings file: a list of at most
+/// Reads the `connections` section of a settings file of format `version`: a list of at most
 /// [`MAX_FILE_CONNECTIONS`] connections, each checked by [`FileConnection::record`], no ID twice.
+/// A connection of a file of version 1 holds none of [`VERSION_2_MEMBERS`], and takes their
+/// defaults (LOC-071).
 ///
 /// # Errors
 ///
-/// [`FILE_INVALID_SECTION`], located by the facts `section`, `item` and `member`; or with
-/// `problem` `too_many` and `limit`, or `not_a_list`, for the section as a whole.
-pub fn read_section(value: &Value) -> Result<Vec<FileConnection>, Error> {
+/// [`FILE_INVALID_SECTION`], located by the facts `section`, `item` and `member`, or `item` and
+/// `problem` `shape` (also for a member of version 2 in a file of version 1); or with `problem`
+/// `too_many` and `limit`, or `not_a_list`, for the section as a whole.
+pub fn read_section(value: &Value, version: u64) -> Result<Vec<FileConnection>, Error> {
     let Value::Array(items) = value else {
         return Err(section_refusal().with_fact(text!("problem"), text!("not_a_list")));
     };
@@ -502,11 +763,19 @@ pub fn read_section(value: &Value) -> Result<Vec<FileConnection>, Error> {
     let mut read: Vec<FileConnection> = Vec::with_capacity(items.len());
     for (index, item) in items.iter().enumerate() {
         let place = index.saturating_add(1);
-        let connection: FileConnection = crate::params::from_value(item).map_err(|_| {
+        let shape = || {
             section_refusal()
                 .with_fact(text!("item"), place)
                 .with_fact(text!("problem"), text!("shape"))
-        })?;
+        };
+        if version < 2
+            && VERSION_2_MEMBERS
+                .iter()
+                .any(|member| item.get(member).is_some())
+        {
+            return Err(shape());
+        }
+        let connection: FileConnection = crate::params::from_value(item).map_err(|_| shape())?;
         connection.record(place)?;
         if read.iter().any(|earlier| earlier.id == connection.id) {
             return Err(refusal(place, text!("id")).with_fact(text!("problem"), text!("duplicate")));
@@ -550,11 +819,24 @@ pub enum Member {
     DefaultDatabase,
     /// The request concurrency (ARC-044).
     RequestConcurrency,
+    /// The project number (CON-040).
+    ProjectNumber,
+    /// The resources added by hand (CON-042, CON-104).
+    AddedResources,
+    /// The resource set (SEC-027), by kind and name: a mark alone is no difference, since every
+    /// entry of a file is read as from a file.
+    ResourceSet,
+    /// The resources marked read-only (SEC-110).
+    ReadOnlyResources,
+    /// The skip of SEC-113.
+    SkipSingleConfirmation,
+    /// The automatic counts of FS-202.
+    AutomaticCounts,
 }
 
 impl Member {
     /// Every member, in the order an import lists its differences.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 20] = [
         Self::Name,
         Self::ProjectId,
         Self::Method,
@@ -569,6 +851,12 @@ impl Member {
         Self::Notes,
         Self::DefaultDatabase,
         Self::RequestConcurrency,
+        Self::ProjectNumber,
+        Self::AddedResources,
+        Self::ResourceSet,
+        Self::ReadOnlyResources,
+        Self::SkipSingleConfirmation,
+        Self::AutomaticCounts,
     ];
 
     /// Its name in the file.
@@ -588,16 +876,26 @@ impl Member {
             Self::Notes => "notes",
             Self::DefaultDatabase => "defaultDatabase",
             Self::RequestConcurrency => "requestConcurrency",
+            Self::ProjectNumber => "projectNumber",
+            Self::AddedResources => "addedResources",
+            Self::ResourceSet => "resourceSet",
+            Self::ReadOnlyResources => "readOnlyResources",
+            Self::SkipSingleConfirmation => "skipSingleConfirmation",
+            Self::AutomaticCounts => "automaticCounts",
         }
     }
 
     /// What a change of it must be confirmed as on its own (SEC-065): the hosts, the
-    /// environment tag and the read-only state.
+    /// environment tag, the read-only state, the resource set and the read-only marks. The skip
+    /// of SEC-113 and the automatic counts are confirmed whenever they are on, changed or not
+    /// ([`weakening_keys`]).
     const fn confirmed_as(self) -> Option<Confirmed> {
         match self {
             Self::Emulators => Some(Confirmed::Hosts),
             Self::Environment => Some(Confirmed::Environment),
             Self::ReadOnly => Some(Confirmed::ReadOnly),
+            Self::ResourceSet => Some(Confirmed::ResourceSet),
+            Self::ReadOnlyResources => Some(Confirmed::ReadOnlyMarks),
             _ => None,
         }
     }
@@ -615,6 +913,14 @@ pub enum Confirmed {
     ReadOnly,
     /// The link to its credential is dropped: the method, the project or the principal changes.
     Credential,
+    /// Its resource set changes (SEC-027).
+    ResourceSet,
+    /// Its read-only marks of resources change (SEC-110).
+    ReadOnlyMarks,
+    /// It is added or changed with the skip of SEC-113 on (LOC-071).
+    SkipSingleConfirmation,
+    /// It is added or changed with the automatic counts of FS-202 on (LOC-071).
+    AutomaticCounts,
 }
 
 impl Confirmed {
@@ -624,12 +930,17 @@ impl Confirmed {
             Self::Environment => "environment",
             Self::ReadOnly => "read_only",
             Self::Credential => "credential",
+            Self::ResourceSet => "resource_set",
+            Self::ReadOnlyMarks => "read_only_marks",
+            Self::SkipSingleConfirmation => "skip_single_confirmation",
+            Self::AutomaticCounts => "automatic_counts",
         }
     }
 }
 
 /// The key that confirms `what` for the connection `id` in `settings.import`'s `confirmed`:
-/// `connection:<id>:hosts`, `…:environment`, `…:read_only` or `…:credential`. A setting's key
+/// `connection:<id>:hosts`, `…:environment`, `…:read_only`, `…:credential`, `…:resource_set`,
+/// `…:read_only_marks`, `…:skip_single_confirmation` or `…:automatic_counts`. A setting's key
 /// never holds a colon, so neither can be taken for the other.
 #[must_use]
 pub fn confirmation_key(id: &str, what: Confirmed) -> String {
@@ -672,7 +983,19 @@ impl Difference {
 pub fn differences(saved: &ConnectionRecord, incoming: &ConnectionRecord) -> Vec<Difference> {
     let saved_form = serde_json::to_value(FileConnection::of(saved)).unwrap_or(Value::Null);
     let file_form = serde_json::to_value(FileConnection::of(incoming)).unwrap_or(Value::Null);
-    let member = |form: &Value, name: &str| form.get(name).cloned().unwrap_or(Value::Null);
+    let member = |form: &Value, name: &str| {
+        let mut value = form.get(name).cloned().unwrap_or(Value::Null);
+        if name == Member::ResourceSet.in_file()
+            && let Value::Array(entries) = &mut value
+        {
+            for entry in entries {
+                if let Value::Object(entry) = entry {
+                    entry.remove("mark");
+                }
+            }
+        }
+        value
+    };
     Member::ALL
         .iter()
         .filter_map(|which| {
@@ -688,6 +1011,25 @@ pub fn differences(saved: &ConnectionRecord, incoming: &ConnectionRecord) -> Vec
             })
         })
         .collect()
+}
+
+/// The keys that confirm, item by item, the settings of `incoming` that are less safe, for an
+/// import that adds it or changes it (LOC-071, SEC-065): the skip of SEC-113 and the automatic
+/// counts of FS-202, each when it is on.
+#[must_use]
+pub fn weakening_keys(incoming: &ConnectionRecord) -> Vec<String> {
+    let id = incoming.id.as_str();
+    [
+        (
+            incoming.skip_single_confirmation,
+            Confirmed::SkipSingleConfirmation,
+        ),
+        (incoming.automatic_counts, Confirmed::AutomaticCounts),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, what)| confirmation_key(id, what))
+    .collect()
 }
 
 /// Whether replacing `saved` by `incoming` keeps the link to `saved`'s credential: only when the

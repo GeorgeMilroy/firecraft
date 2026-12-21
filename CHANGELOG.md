@@ -484,6 +484,17 @@ All notable changes to FireCraft are recorded here. The format follows
 - In the web app, Settings says, where "Find emulators at start" would be, that the web app looks
   for emulators only when asked, because a browser may ask for permission before a page reaches
   this computer.
+- The store is now of format 2: the first time this version opens a store an earlier version
+  wrote, it keeps a copy of it first, then upgrades it, the CLI as well as the app. A record that
+  is numbered in its list never takes a number used before, even after every record was deleted.
+- Saved connections and credentials move to their second version, which can hold a connection's
+  project number, its resources and their read-only marks, and a manual proxy's credentials; a
+  saved service account key now holds its own ID. Connections saved earlier keep everything they
+  had.
+- The settings file is now written at format version 2, which adds those members of a
+  connection; files of version 1 are still read. An import asks you to confirm, one by one, each
+  connection it would add or change that skips single confirmations or counts automatically, and
+  a resource that a file lists is never taken as found on this computer.
 
 ### Fixed
 

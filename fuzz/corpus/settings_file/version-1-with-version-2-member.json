@@ -1,0 +1,1 @@
+{"firecraft":"settings","formatVersion":1,"connections":[{"id":"6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e01","name":"Demo","projectId":"demo-project","method":"gcloud","quotaProject":{"kind":"connectionProject"},"defaultDatabase":"(default)","requestConcurrency":8,"automaticCounts":true}]}

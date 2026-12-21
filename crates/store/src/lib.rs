@@ -12,7 +12,9 @@
 //!   the meta key and the epoch (LOC-012, LOC-015, LOC-016, LOC-021 to LOC-023, LOC-061 to
 //!   LOC-066, ARC-045).
 //! - [`records`]: the records of the `connections` and `credentials` families (spec 004
-//!   section 2, LOC-068).
+//!   section 2, LOC-068, LOC-070).
+//! - [`migrations`]: the released migrations of those families, in the order they need
+//!   (LOC-021, LOC-070).
 //! - [`keeping`]: saving and removing a connection with its credential, and where a credential
 //!   is kept on each platform (CON-054, SEC-001, SEC-007, SEC-076).
 //! - [`errors`]: the stable codes of its errors.
@@ -25,15 +27,18 @@ pub mod errors;
 pub mod family;
 pub mod keeping;
 pub mod layout;
+pub mod migrations;
 pub mod records;
 mod store;
 
 #[cfg(test)]
 mod tests;
 
-pub use family::{CONNECTIONS, CREDENTIALS, Family, FamilySpec, Lookup, M1_FAMILIES, SETTINGS};
+pub use family::{
+    CONNECTIONS, CREDENTIALS, FAMILIES, Family, FamilySpec, Lookup, M1_FAMILIES, SETTINGS,
+};
 pub use layout::Pointer;
 pub use store::{
-    Change, FamilyStatus, Fencing, Found, Listed, Listing, Ports, RecordKey, Refusal, Store,
-    UnreadableRecord, Witness,
+    Change, Complete, FamilyStatus, Fencing, Found, Listed, Listing, Ports, RecordKey, Refusal,
+    Store, UnreadableRecord, Witness,
 };

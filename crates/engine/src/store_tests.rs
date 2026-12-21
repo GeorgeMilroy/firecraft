@@ -720,7 +720,7 @@ fn an_export_imported_into_an_empty_store_gives_the_same_settings() {
     .unwrap();
     let exported = rig.run("settings.export", &json!({})).unwrap();
     let contents = exported["contents"].as_str().unwrap().to_owned();
-    assert!(contents.contains("\"formatVersion\": 1"));
+    assert!(contents.contains("\"formatVersion\": 2"));
 
     let empty = rig_on(&new_source());
     let preview = empty
@@ -889,7 +889,7 @@ fn a_refused_import_changes_nothing() {
     .unwrap();
     let before = rig.source.kv.entries(RECORDS);
     for contents in [
-        r#"{"firecraft":"settings","formatVersion":2,"settings":{}}"#,
+        r#"{"firecraft":"settings","formatVersion":3,"settings":{}}"#,
         r#"{"firecraft":"other","formatVersion":1}"#,
         r#"{"firecraft":"settings","formatVersion":1,"settings":{"appearance.theme":7}}"#,
     ] {

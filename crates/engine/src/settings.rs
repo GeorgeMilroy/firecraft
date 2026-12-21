@@ -438,8 +438,9 @@ impl Family for SettingsFamily {
 
 /// The value of the header field `firecraft`.
 pub const FILE_KIND: &str = "settings";
-/// The format version this build writes, and the newest it reads.
-pub const FORMAT_VERSION: u64 = 1;
+/// The format version this build writes, and the newest it reads (LOC-071): version 2, whose
+/// connections hold the members version 1 lacks. A file of version 1 is read with their defaults.
+pub const FORMAT_VERSION: u64 = 2;
 /// The largest settings file read, in bytes (SEC-061).
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
 /// The deepest nesting of a settings file read (SEC-061).
@@ -507,7 +508,7 @@ pub fn export(settings: &Settings, connections: &[FileConnection]) -> String {
 }
 
 /// Where the JSON Schema of the settings file is kept, from the repository's root (LOC-045).
-pub const FILE_SCHEMA_PATH: &str = "docs/formats/settings-v1.schema.json";
+pub const FILE_SCHEMA_PATH: &str = "docs/formats/settings-v2.schema.json";
 
 /// The JSON Schema of one setting's value, from its type and the limits [`Settings::set`] checks.
 fn value_schema(key: &str) -> Value {
@@ -576,9 +577,10 @@ pub fn file_schema() -> Value {
     );
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "FireCraft settings file, format version 1",
-        "description": "A file of FireCraft's settings (LOC-040, LOC-045). Generated from the \
-                        code; a test fails when this file differs from what the code generates.",
+        "title": "FireCraft settings file, format version 2",
+        "description": "A file of FireCraft's settings (LOC-040, LOC-045, LOC-071). Generated \
+                        from the code; a test fails when this file differs from what the code \
+                        generates.",
         "type": "object",
         "required": HEADER,
         "properties": sections,
@@ -624,7 +626,8 @@ pub struct SettingsFile {
     pub unknown_sections: usize,
 }
 
-/// Reads a settings file (LOC-045, SEC-061). Nothing of the file's content is quoted in an
+/// Reads a settings file of version 1 or 2 (LOC-045, LOC-071, SEC-061): a connection of a file
+/// of version 1 takes the defaults of the members version 2 adds. Nothing of the file's content is quoted in an
 /// error (SEC-128).
 ///
 /// # Errors
@@ -692,7 +695,9 @@ pub fn read_file(contents: &str) -> Result<SettingsFile, Error> {
                 };
                 read.settings = Some(values.clone().into_iter().collect());
             }
-            Some(&"connections") => read.connections = Some(transfer::read_section(value)?),
+            Some(&"connections") => {
+                read.connections = Some(transfer::read_section(value, version)?);
+            }
             Some(section) => read.skipped.push(section),
             None => read.unknown_sections = read.unknown_sections.saturating_add(1),
         }

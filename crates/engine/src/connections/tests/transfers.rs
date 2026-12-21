@@ -967,3 +967,179 @@ fn on_the_web_a_connection_to_another_computer_is_left_out_and_the_rest_imported
         Some(String::from("emulators"))
     );
 }
+
+// ----- the members of version 2 ---------------------------------------------------------------
+
+const VERSION_2_ID: &str = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e21";
+
+/// A file of version 2 whose one connection, new to the store, holds every member version 2
+/// adds, with the skip of SEC-113 and the automatic counts on and a resource-set entry that the
+/// file marks as found by discovery.
+fn with_version_2_members(rig: &super::Rig, key: &str) -> Value {
+    let mut file: Value = serde_json::from_str(&exported(rig)).unwrap();
+    let mut connection = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| connection["id"] == key)
+        .unwrap()
+        .clone();
+    connection["id"] = json!(VERSION_2_ID);
+    connection["environment"] = json!("development");
+    connection["projectNumber"] = json!("123456789012");
+    connection["addedResources"] = json!([{ "kind": "bucket", "name": "demo-added" }]);
+    connection["resourceSet"] = json!([
+        { "kind": "bucket", "name": "demo-bucket", "mark": "discovered" },
+        { "kind": "databaseInstance", "name": "demo-instance.example.test", "mark": "confirmed" },
+    ]);
+    connection["readOnlyResources"] = json!([{ "kind": "firestoreDatabase", "name": "(default)" }]);
+    connection["skipSingleConfirmation"] = json!(true);
+    connection["automaticCounts"] = json!(true);
+    file["connections"] = json!([connection]);
+    file
+}
+
+/// LOC-071, SEC-065: an import shows, item by item, a connection it adds or changes whose skip of
+/// SEC-113 or automatic counts are on, and applies it only once each is confirmed; every
+/// resource-set entry is saved as from a file, whatever its mark in the file; and the members of
+/// version 2 are written back by an export. A replace that changes nothing needs no confirmation.
+#[test]
+fn a_connection_with_its_skip_or_automatic_counts_on_is_confirmed_item_by_item() {
+    covers!("LOC-071", "SEC-065", "LOC-070");
+    let (rig, key, _) = every_method();
+    let file = with_version_2_members(&rig, &key);
+    assert_eq!(file["formatVersion"], 2);
+    let contents = file.to_string();
+    let add = choices(&[(VERSION_2_ID, "add")]);
+    let skip_key = format!("connection:{VERSION_2_ID}:skip_single_confirmation");
+    let counts_key = format!("connection:{VERSION_2_ID}:automatic_counts");
+
+    let preview = import(&rig, &contents, &json!({ "connections": add })).unwrap();
+    let shown = listed(preview["connections"].as_array().unwrap(), VERSION_2_ID);
+    assert_eq!(shown["weakening"], json!([skip_key, counts_key]));
+
+    for confirmed in [json!([]), json!([skip_key]), json!([counts_key])] {
+        let refused = import(
+            &rig,
+            &contents,
+            &json!({ "apply": true, "connections": add, "confirmed": confirmed }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), IMPORT_UNCONFIRMED, "{confirmed}");
+    }
+    assert_eq!(rig.list().len(), 5, "nothing is added unconfirmed");
+    let added = import(
+        &rig,
+        &contents,
+        &json!({ "apply": true, "connections": add, "confirmed": [skip_key, counts_key] }),
+    )
+    .unwrap();
+    assert_eq!(added["added"], 1);
+
+    let again: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let saved = again["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| connection["id"] == VERSION_2_ID)
+        .unwrap();
+    assert_eq!(saved["projectNumber"], "123456789012");
+    assert_eq!(
+        saved["addedResources"],
+        file["connections"][0]["addedResources"]
+    );
+    assert_eq!(
+        saved["readOnlyResources"],
+        file["connections"][0]["readOnlyResources"]
+    );
+    assert_eq!(
+        saved["resourceSet"],
+        json!([
+            { "kind": "bucket", "name": "demo-bucket", "mark": "fromFile" },
+            { "kind": "databaseInstance", "name": "demo-instance.example.test", "mark": "fromFile" },
+        ])
+    );
+    assert_eq!(saved["skipSingleConfirmation"], true);
+    assert_eq!(saved["automaticCounts"], true);
+
+    // The same file again changes nothing, so a replace needs no confirmation; the marks the
+    // file gives differ from the saved ones, which is no difference.
+    let replace = choices(&[(VERSION_2_ID, "replace")]);
+    let unchanged = import(
+        &rig,
+        &contents,
+        &json!({ "apply": true, "connections": replace }),
+    )
+    .unwrap();
+    assert_eq!(unchanged["replaced"], 1);
+    let shown = listed(unchanged["connections"].as_array().unwrap(), VERSION_2_ID);
+    assert_eq!(shown["differences"], json!([]));
+
+    // A replace that changes it, with both still on, is confirmed again.
+    let mut renamed = file.clone();
+    renamed["connections"][0]["name"] = json!("Renamed");
+    let refused = import(
+        &rig,
+        &renamed.to_string(),
+        &json!({ "apply": true, "connections": replace }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.fact("unconfirmed"),
+        Some(firecraft_model::FactValue::Unsigned(2))
+    );
+    // With both turned off, nothing needs confirming.
+    renamed["connections"][0]["skipSingleConfirmation"] = json!(false);
+    renamed["connections"][0]["automaticCounts"] = json!(false);
+    let applied = import(
+        &rig,
+        &renamed.to_string(),
+        &json!({ "apply": true, "connections": replace }),
+    )
+    .unwrap();
+    assert_eq!(applied["replaced"], 1);
+}
+
+/// LOC-071: a file of version 1 is read with the defaults of the members version 2 adds, and a
+/// file of version 1 that names one of them is refused, located by its place in the file.
+#[test]
+fn a_file_of_version_1_reads_with_the_defaults_and_holds_no_member_of_version_2() {
+    covers!("LOC-071", "LOC-045");
+    let (rig, key, _) = every_method();
+    let mut file = with_version_2_members(&rig, &key);
+    file["formatVersion"] = json!(1);
+    let refused = import(&rig, &file.to_string(), &json!({})).unwrap_err();
+    assert_eq!(refused.code(), crate::settings::FILE_INVALID_SECTION);
+    assert_eq!(
+        refused.fact("item"),
+        Some(firecraft_model::FactValue::Unsigned(1))
+    );
+    assert_eq!(
+        refused
+            .fact("problem")
+            .and_then(|problem| problem.as_text().map(str::to_owned)),
+        Some(String::from("shape"))
+    );
+
+    let connection = file["connections"][0].as_object_mut().unwrap();
+    for member in crate::connections::transfer::VERSION_2_MEMBERS {
+        connection.remove(member);
+    }
+    let added = import(
+        &rig,
+        &file.to_string(),
+        &json!({ "apply": true, "connections": choices(&[(VERSION_2_ID, "add")]) }),
+    )
+    .unwrap();
+    assert_eq!(added["added"], 1);
+    let again: Value = serde_json::from_str(&exported(&rig)).unwrap();
+    let saved = again["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| connection["id"] == VERSION_2_ID)
+        .unwrap();
+    for member in crate::connections::transfer::VERSION_2_MEMBERS {
+        assert!(saved.get(member).is_none(), "{member} takes its default");
+    }
+}

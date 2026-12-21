@@ -32,16 +32,17 @@ fn filled() -> Rig {
 
 #[test]
 fn a_new_store_writes_format_and_one_step_of_count_first() {
-    covers!("LOC-064", "LOC-062");
+    covers!("LOC-064", "LOC-062", "LOC-072");
     let rig = Rig::new();
     rig.kv.cut_after(1);
     // The first batch commits; the next would not, so this shows what the first holds.
     let store = rig.open().unwrap();
     assert_eq!(rig.keys.created(), 1);
     assert_eq!(rig.keys_text(), ["_meta/g1/count", "_meta/g1/format"]);
+    // Store format 2: an M1 build refuses it as newer (LOC-023, LOC-072).
     assert_eq!(
         rig.own_plaintext(1, &OwnRecord::Format),
-        Some(vec![0, 0, 0, 1])
+        Some(vec![0, 0, 0, 2])
     );
     assert_eq!(
         rig.own_plaintext(1, &OwnRecord::Count),
@@ -176,13 +177,14 @@ fn a_store_from_another_device_is_reported_and_left_alone() {
 
 #[test]
 fn a_newer_store_format_is_refused_untouched() {
-    covers!("LOC-023");
+    covers!("LOC-023", "LOC-072");
+    // This build writes format 2 and refuses 3, as an M1 build refuses 2.
     let rig = filled();
-    rig.plant_own(1, &OwnRecord::Format, &2_u32.to_be_bytes());
+    rig.plant_own(1, &OwnRecord::Format, &3_u32.to_be_bytes());
     let before = rig.entries();
     let error = rig.open().unwrap_err();
     assert_eq!(error.code(), FORMAT_NEWER);
-    assert_eq!(error.fact("found"), Some(FactValue::Unsigned(2)));
+    assert_eq!(error.fact("found"), Some(FactValue::Unsigned(3)));
     assert_eq!(rig.entries(), before);
 }
 
@@ -812,15 +814,15 @@ fn a_newer_format_is_named_before_the_other_own_records_are_judged() {
     covers!("LOC-023");
     // A newer format with keys of two meta generations.
     let rig = filled();
-    rig.plant_own(1, &OwnRecord::Format, &2_u32.to_be_bytes());
+    rig.plant_own(1, &OwnRecord::Format, &3_u32.to_be_bytes());
     run(rig.keys.prepare(KeyId::Meta { generation: 2 })).unwrap();
-    rig.plant_own(2, &OwnRecord::Format, &2_u32.to_be_bytes());
+    rig.plant_own(2, &OwnRecord::Format, &3_u32.to_be_bytes());
     let before = rig.entries();
     assert_eq!(rig.open().unwrap_err().code(), FORMAT_NEWER);
     assert_eq!(rig.entries(), before);
     // A newer format with an own-record key this format does not write.
     let rig = filled();
-    rig.plant_own(1, &OwnRecord::Format, &2_u32.to_be_bytes());
+    rig.plant_own(1, &OwnRecord::Format, &3_u32.to_be_bytes());
     rig.kv.tamper(RECORDS, b"_meta/gx".to_vec(), vec![1]);
     let before = rig.entries();
     assert_eq!(rig.open().unwrap_err().code(), FORMAT_NEWER);

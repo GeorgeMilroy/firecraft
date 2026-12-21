@@ -216,10 +216,14 @@ fn made(target: &str) -> Vec<(Vec<u8>, Outcome)> {
             ]
         }
         "settings_file" => {
-            let file = r#"{"firecraft":"settings","formatVersion":1,"settings":{}}"#;
+            // Version 1 and version 2 alike (LOC-071).
+            let first = r#"{"firecraft":"settings","formatVersion":1,"settings":{}}"#;
+            let second = r#"{"firecraft":"settings","formatVersion":2,"settings":{}}"#;
             vec![
-                (padded(file, 16 * MIB), accepted),
-                (padded(file, 16 * MIB + 1), refused),
+                (padded(first, 16 * MIB), accepted),
+                (padded(first, 16 * MIB + 1), refused),
+                (padded(second, 16 * MIB), accepted),
+                (padded(second, 16 * MIB + 1), refused),
             ]
         }
         "egress_url" => {

@@ -1,0 +1,550 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": true,
+  "description": "A file of FireCraft's settings (LOC-040, LOC-045, LOC-071). Generated from the code; a test fails when this file differs from what the code generates.",
+  "not": {
+    "required": [
+      "manifest"
+    ]
+  },
+  "properties": {
+    "connections": {
+      "description": "The saved connections, in the user's order, without credentials. At most 1000.",
+      "items": {
+        "additionalProperties": false,
+        "description": "A connection as the settings file holds it (LOC-045, LOC-071). Member names are in camel case, like\nthe file's header. A member this type does not declare refuses the file: there is no member\nfor a credential or anything else a device keeps for itself.",
+        "properties": {
+          "addedResources": {
+            "description": "The resources the user added by hand (CON-042, CON-104). From version 2.",
+            "items": {
+              "additionalProperties": false,
+              "description": "A resource of a connection by its kind and name: one the user added by hand (CON-042,\nCON-104) or one marked read-only (SEC-110).",
+              "properties": {
+                "kind": {
+                  "description": "The kind.",
+                  "oneOf": [
+                    {
+                      "const": "firestoreDatabase",
+                      "description": "A Firestore database, by its ID.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "databaseInstance",
+                      "description": "A Realtime Database instance, by its name.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "bucket",
+                      "description": "A Cloud Storage bucket, by its name.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "name": {
+                  "description": "The database ID, the instance's name or the bucket's name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "automaticCounts": {
+            "description": "The automatic counts of FS-202, off unless the user turned them on. From version 2.",
+            "type": "boolean"
+          },
+          "colour": {
+            "description": "The colour, 1 to 8 (CON-112).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "defaultDatabase": {
+            "description": "The Firestore database opened first.",
+            "type": "string"
+          },
+          "emulators": {
+            "description": "The emulators of an emulator connection; absent for any other.",
+            "items": {
+              "additionalProperties": false,
+              "description": "One emulator of an emulator connection: its service and its address as the user types one,\n`http://127.0.0.1:8080` (CON-031, CON-121, CON-122).",
+              "properties": {
+                "address": {
+                  "description": "The address: scheme, host and port.",
+                  "type": "string"
+                },
+                "service": {
+                  "description": "The service.",
+                  "oneOf": [
+                    {
+                      "const": "firestore",
+                      "description": "Cloud Firestore.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "authentication",
+                      "description": "Authentication.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "realtimeDatabase",
+                      "description": "Realtime Database.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "cloudStorage",
+                      "description": "Cloud Storage for Firebase.",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "service",
+                "address"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "description": "The environment tag, as the file names it (SEC-051).",
+                "oneOf": [
+                  {
+                    "const": "production",
+                    "description": "Production.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "staging",
+                    "description": "Staging.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "development",
+                    "description": "Development.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "local",
+                    "description": "Local: emulators only (CON-033).",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The environment tag (SEC-051). A real project's connection without one is tagged\nProduction, and an emulator connection is always Local (CON-033)."
+          },
+          "group": {
+            "description": "The user's group, one level deep (CON-061).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Its ID: a UUID version 4, lower case (LOC-045).",
+            "type": "string"
+          },
+          "method": {
+            "description": "How it signs in.",
+            "oneOf": [
+              {
+                "const": "serviceAccountKey",
+                "description": "A service account key (CON-010); the key itself is never in the file.",
+                "type": "string"
+              },
+              {
+                "const": "gcloud",
+                "description": "The user's `gcloud` sign-in (CON-021); its confirmed location is never in the file.",
+                "type": "string"
+              },
+              {
+                "const": "pastedToken",
+                "description": "A pasted token (CON-026); the token is never in the file (CON-027).",
+                "type": "string"
+              },
+              {
+                "const": "emulator",
+                "description": "Emulators (CON-030).",
+                "type": "string"
+              },
+              {
+                "const": "googleSignIn",
+                "description": "A Google sign-in (CON-080); the OAuth client and the sign-in are never in the file.",
+                "type": "string"
+              }
+            ]
+          },
+          "name": {
+            "description": "The name the user gave it.",
+            "type": "string"
+          },
+          "notes": {
+            "description": "The user's notes.",
+            "type": "string"
+          },
+          "principal": {
+            "description": "The principal's address as FireCraft shows it; absent while it is unknown (CON-021,\nCON-029).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "principalLabel": {
+            "description": "The label the user typed for a pasted token's principal (CON-029).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "projectId": {
+            "description": "The project ID.",
+            "type": "string"
+          },
+          "projectNumber": {
+            "description": "The project number, once it has been read (CON-040); absent until then. From version 2.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quotaProject": {
+            "description": "The quota project (CON-023).",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "The connection's own project, the default.",
+                "properties": {
+                  "kind": {
+                    "const": "connectionProject",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Another project.",
+                "properties": {
+                  "kind": {
+                    "const": "project",
+                    "type": "string"
+                  },
+                  "projectId": {
+                    "description": "Its ID.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "projectId"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "No `x-goog-user-project` header: a Google sign-in connection only (CON-023).",
+                "properties": {
+                  "kind": {
+                    "const": "none",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "readOnly": {
+            "default": false,
+            "description": "Whether it is read-only (SEC-050).",
+            "type": "boolean"
+          },
+          "readOnlyResources": {
+            "description": "The resources marked read-only (SEC-110). From version 2.",
+            "items": {
+              "additionalProperties": false,
+              "description": "A resource of a connection by its kind and name: one the user added by hand (CON-042,\nCON-104) or one marked read-only (SEC-110).",
+              "properties": {
+                "kind": {
+                  "description": "The kind.",
+                  "oneOf": [
+                    {
+                      "const": "firestoreDatabase",
+                      "description": "A Firestore database, by its ID.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "databaseInstance",
+                      "description": "A Realtime Database instance, by its name.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "bucket",
+                      "description": "A Cloud Storage bucket, by its name.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "name": {
+                  "description": "The database ID, the instance's name or the bucket's name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "requestConcurrency": {
+            "description": "How many requests may run at once, 1 to 64 (ARC-044).",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "resourceSet": {
+            "description": "The resource set (SEC-027); every entry is read as from a file (SEC-065). From\nversion 2.",
+            "items": {
+              "additionalProperties": false,
+              "description": "An entry of a connection's resource set (SEC-027), as the file holds it.",
+              "properties": {
+                "kind": {
+                  "description": "The kind.",
+                  "oneOf": [
+                    {
+                      "const": "databaseInstance",
+                      "description": "A Realtime Database instance, by its host.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "bucket",
+                      "description": "A Cloud Storage bucket, by its name.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "mark": {
+                  "description": "How it came into the set where the file was written; read as from a file.",
+                  "oneOf": [
+                    {
+                      "const": "discovered",
+                      "description": "Found by discovery.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "confirmed",
+                      "description": "Added and confirmed by the user.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "fromFile",
+                      "description": "From a settings file.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "name": {
+                  "description": "The instance's host or the bucket's name.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "name",
+                "mark"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "skipSingleConfirmation": {
+            "description": "The skip of SEC-113, off unless the user turned it on. From version 2.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "projectId",
+          "method",
+          "quotaProject",
+          "defaultDatabase",
+          "requestConcurrency"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1000,
+      "type": "array"
+    },
+    "firecraft": {
+      "const": "settings"
+    },
+    "formatVersion": {
+      "const": 2
+    },
+    "settings": {
+      "additionalProperties": true,
+      "description": "The settings, each by its stable key. A key this build does not know is skipped on import.",
+      "properties": {
+        "appearance.clock": {
+          "description": "The clock dates and times are shown with (ARC-072).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "As the system shows it.",
+              "type": "string"
+            },
+            {
+              "const": "12h",
+              "description": "12-hour.",
+              "type": "string"
+            },
+            {
+              "const": "24h",
+              "description": "24-hour.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.density": {
+          "description": "Row and control heights (UX-063).",
+          "oneOf": [
+            {
+              "const": "comfortable",
+              "description": "Comfortable.",
+              "type": "string"
+            },
+            {
+              "const": "compact",
+              "description": "Compact.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.motion": {
+          "description": "Whether transitions run (UX-125).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "As the system asks.",
+              "type": "string"
+            },
+            {
+              "const": "full",
+              "description": "Always.",
+              "type": "string"
+            },
+            {
+              "const": "reduced",
+              "description": "Never.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.scale_percent": {
+          "maximum": 200,
+          "minimum": 80,
+          "type": "integer"
+        },
+        "appearance.theme": {
+          "description": "Light, Dark, or follow the system (UX-060).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "Follow the operating system or browser.",
+              "type": "string"
+            },
+            {
+              "const": "light",
+              "description": "Light.",
+              "type": "string"
+            },
+            {
+              "const": "dark",
+              "description": "Dark.",
+              "type": "string"
+            }
+          ]
+        },
+        "appearance.time_zone": {
+          "description": "The time zone dates and times are shown in (ARC-072).",
+          "oneOf": [
+            {
+              "const": "system",
+              "description": "The system's.",
+              "type": "string"
+            },
+            {
+              "const": "utc",
+              "description": "Coordinated Universal Time.",
+              "type": "string"
+            }
+          ]
+        },
+        "behavior.emulator_hub_port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "behavior.emulator_ui_port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "behavior.find_emulators_at_start": {
+          "type": "boolean"
+        },
+        "interface.switcher_grouping": {
+          "description": "How the connection switcher groups the connections (CON-108).",
+          "oneOf": [
+            {
+              "const": "groups",
+              "description": "By the groups the user made.",
+              "type": "string"
+            },
+            {
+              "const": "credential",
+              "description": "By the credential the connections share.",
+              "type": "string"
+            }
+          ]
+        },
+        "network.retry_attempts": {
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "required": [
+    "firecraft",
+    "formatVersion"
+  ],
+  "title": "FireCraft settings file, format version 2",
+  "type": "object"
+}

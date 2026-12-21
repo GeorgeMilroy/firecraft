@@ -18,7 +18,7 @@ pub enum Lookup {
 /// What a family declares: its identifier, the schema version this build writes, and how its
 /// records are found (LOC-020, LOC-063). The identifiers and versions of the released families
 /// are listed in `registries/store-schemas.txt`, and a test compares that file with
-/// [`M1_FAMILIES`].
+/// [`FAMILIES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FamilySpec {
     id: &'static str,
@@ -93,14 +93,22 @@ pub const fn is_family_id(id: &str) -> bool {
 /// Settings: one record, whose natural key is empty (spec 004, section 2).
 pub const SETTINGS: FamilySpec = FamilySpec::new("settings", 1, Lookup::NaturalKey);
 
-/// Connections, found by the connection's ID as its UUID text (spec 004, section 2).
-pub const CONNECTIONS: FamilySpec = FamilySpec::new("connections", 1, Lookup::NaturalKey);
+/// Connections, found by the connection's ID as its UUID text (spec 004, section 2), at
+/// `connections/v2` (LOC-070).
+pub const CONNECTIONS: FamilySpec = FamilySpec::new("connections", 2, Lookup::NaturalKey);
 
-/// Credentials, found by the credential's ID as its UUID text (spec 004, section 2).
-pub const CREDENTIALS: FamilySpec = FamilySpec::new("credentials", 1, Lookup::NaturalKey);
+/// Credentials, found by the credential's ID as its UUID text (spec 004, section 2), at
+/// `credentials/v2` (LOC-070).
+pub const CREDENTIALS: FamilySpec = FamilySpec::new("credentials", 2, Lookup::NaturalKey);
 
-/// The families M1 stores (spec 004, section 2), as the store is opened with them.
-pub const M1_FAMILIES: [FamilySpec; 3] = [SETTINGS, CONNECTIONS, CREDENTIALS];
+/// Every family this build stores (spec 004, section 2), as the store is opened with them. A
+/// family of a later package is added here, with its `FamilySpec`, its record type and its line
+/// in `registries/store-schemas.txt`.
+pub const FAMILIES: [FamilySpec; 3] = [SETTINGS, CONNECTIONS, CREDENTIALS];
+
+/// The families M1 stores, which are [`FAMILIES`] until a later family is added: the name under
+/// which the code and the tests of M1 open the store.
+pub const M1_FAMILIES: [FamilySpec; 3] = FAMILIES;
 
 /// A record family as the store reads and writes it: its declaration and its record type.
 ///
@@ -144,7 +152,7 @@ pub trait Family {
 
 #[cfg(test)]
 mod tests {
-    use super::{FamilySpec, Lookup, M1_FAMILIES, is_family_id};
+    use super::{FAMILIES, FamilySpec, Lookup, M1_FAMILIES, is_family_id};
     use firecraft_testkit::covers;
 
     #[test]
@@ -167,9 +175,14 @@ mod tests {
         assert_eq!(ids, ["settings", "connections", "credentials"]);
         for spec in M1_FAMILIES {
             assert_eq!(spec.lookup(), Lookup::NaturalKey);
-            assert_eq!(spec.schema_version(), 1);
             assert_eq!(spec.key_family().name(), spec.id());
         }
+        // The first released migration (LOC-070).
+        let versions: Vec<u32> = M1_FAMILIES
+            .iter()
+            .map(|spec| spec.schema_version())
+            .collect();
+        assert_eq!(versions, [1, 2, 2]);
         assert_eq!(FamilySpec::new("x", 2, Lookup::InOrder).schema_version(), 2);
     }
 
@@ -178,7 +191,7 @@ mod tests {
     /// one the build declares, at a version it can read.
     #[test]
     fn the_registry_matches_the_declared_families() {
-        covers!("LOC-020", "QA-022");
+        covers!("LOC-020", "QA-022", "LOC-070");
         let registry = include_str!("../../../registries/store-schemas.txt");
         let listed: Vec<(&str, u32)> = registry
             .lines()
@@ -188,7 +201,7 @@ mod tests {
                 (family, version.parse().expect("a version number"))
             })
             .collect();
-        for spec in M1_FAMILIES {
+        for spec in FAMILIES {
             for version in 1..=spec.schema_version() {
                 assert!(
                     listed.contains(&(spec.id(), version)),
@@ -198,7 +211,7 @@ mod tests {
             }
         }
         for (family, version) in listed {
-            let declared = M1_FAMILIES.iter().find(|spec| spec.id() == family);
+            let declared = FAMILIES.iter().find(|spec| spec.id() == family);
             assert!(
                 declared.is_some_and(|spec| version <= spec.schema_version()),
                 "{family}/v{version} is registered but not declared"

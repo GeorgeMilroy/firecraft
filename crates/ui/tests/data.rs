@@ -1081,7 +1081,7 @@ fn a_file_that_is_not_a_settings_file_is_refused_with_where_the_problem_is() {
         (
             "{\"firecraft\": \"settings\", \"formatVersion\": 7}",
             "broken.json was not imported: a newer version of FireCraft wrote it, in format \
-             version 7. This version reads format version 1 and older.",
+             version 7. This version reads format version 2 and older.",
         ),
         (
             "{\"name\": \"demo-project\"}",

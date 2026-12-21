@@ -57,7 +57,11 @@ fn every_path_of_a_store_fenced_by_its_epoch_passes_the_epoch_to_the_copy() {
 #[test]
 fn a_stale_copy_is_removed_under_the_epoch_before_a_migration() {
     covers!("LOC-022", "ARC-045");
+    // Of format 2, so that the first write below is no change of format (LOC-072).
     let rig = fixture();
+    drop(rig.open_with(&super::OLD_FAMILIES, Fencing::Epoch).unwrap());
+    drop(rig.open_with(&super::OLD_FAMILIES, Fencing::Epoch).unwrap());
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
     run(rig.kv.make_backup(always())).unwrap();
     let mut store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
     run(store.put::<Tags>(RecordKey::Natural(b"u".to_vec()), String::from("later"))).unwrap();

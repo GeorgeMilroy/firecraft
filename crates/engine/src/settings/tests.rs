@@ -243,7 +243,7 @@ fn an_exported_file_has_its_header_and_reads_back_as_the_same_settings() {
     let text = export(&settings, &[]);
     let file: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(file["firecraft"], "settings");
-    assert_eq!(file["formatVersion"], 1);
+    assert_eq!(file["formatVersion"], 2);
     let members: Vec<&String> = file.as_object().unwrap().keys().collect();
     assert_eq!(
         members,
@@ -303,7 +303,7 @@ fn a_file_that_is_too_large_too_deep_of_another_kind_or_newer_is_refused() {
             FILE_NO_VERSION,
         ),
         (
-            r#"{"firecraft":"settings","formatVersion":2}"#.to_owned(),
+            r#"{"firecraft":"settings","formatVersion":3}"#.to_owned(),
             FILE_NEWER,
         ),
         (
@@ -569,13 +569,17 @@ fn no_setting_turns_a_proxy_on() {
 }
 
 /// The schema kept in the repository, read when the test is built.
-const KEPT_SCHEMA: &str = include_str!("../../../../docs/formats/settings-v1.schema.json");
+const KEPT_SCHEMA: &str = include_str!("../../../../docs/formats/settings-v2.schema.json");
 
-/// LOC-045: the JSON Schema kept at `docs/formats/settings-v1.schema.json` is the one the code
-/// generates. When a setting changes, write the file again from the text this test prints.
+/// The schema of version 1, kept as the proof of what a file of version 1 is (LOC-071).
+const VERSION_1_SCHEMA: &str = include_str!("../../../../docs/formats/settings-v1.schema.json");
+
+/// LOC-045, LOC-071: the JSON Schema kept at `docs/formats/settings-v2.schema.json` is the one
+/// the code generates. When a setting changes, write the file again from the text this test
+/// prints.
 #[test]
 fn the_kept_schema_of_the_settings_file_is_the_one_the_code_generates() {
-    covers!("LOC-045");
+    covers!("LOC-045", "LOC-071");
     let generated = format!(
         "{}\n",
         serde_json::to_string_pretty(&file_schema()).unwrap()
@@ -585,6 +589,52 @@ fn the_kept_schema_of_the_settings_file_is_the_one_the_code_generates() {
         "{} differs from what the code generates; it should read:\n{generated}",
         super::FILE_SCHEMA_PATH
     );
+}
+
+/// LOC-071: version 2 differs from version 1 only in the members of a connection, the six it
+/// adds, and admits no other; the schema of version 1 stays as it was written.
+#[test]
+fn version_2_adds_six_members_of_a_connection_to_version_1() {
+    covers!("LOC-071");
+    let version_1: Value = serde_json::from_str(VERSION_1_SCHEMA).unwrap();
+    let version_2 = file_schema();
+    assert_eq!(
+        version_1["properties"]["formatVersion"],
+        json!({ "const": 1 })
+    );
+    assert_eq!(
+        version_2["properties"]["formatVersion"],
+        json!({ "const": 2 })
+    );
+    let members = |schema: &Value| -> Vec<String> {
+        let item = &schema["properties"]["connections"]["items"];
+        assert_eq!(item["additionalProperties"], json!(false));
+        item["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect()
+    };
+    let (old, new) = (members(&version_1), members(&version_2));
+    assert_eq!(old.len(), 15);
+    let mut added: Vec<&str> = new
+        .iter()
+        .filter(|member| !old.contains(member))
+        .map(String::as_str)
+        .collect();
+    added.sort_unstable();
+    let mut expected = crate::connections::transfer::VERSION_2_MEMBERS;
+    expected.sort_unstable();
+    assert_eq!(added, expected);
+    assert!(old.iter().all(|member| new.contains(member)));
+    for member in &old {
+        assert_eq!(
+            version_1["properties"]["connections"]["items"]["properties"][member],
+            version_2["properties"]["connections"]["items"]["properties"][member],
+            "{member}"
+        );
+    }
 }
 
 /// Whether `value` fits `schema`, for the few keywords the settings' schemas use.

@@ -413,7 +413,9 @@ pub struct ImportParams {
     pub apply: bool,
     /// The changes the user confirmed one by one (SEC-065): the keys of the settings whose
     /// weakening change is confirmed, and the keys a connection's [`ConnectionImport`] names
-    /// (`connection:<id>:hosts`, `…:environment`, `…:read_only`, `…:credential`).
+    /// (`connection:<id>:hosts`, `…:environment`, `…:read_only`, `…:credential`,
+    /// `…:resource_set`, `…:read_only_marks`, `…:skip_single_confirmation`,
+    /// `…:automatic_counts`).
     #[serde(default)]
     pub confirmed: Vec<String>,
     /// One choice per connection of the file to bring in, by ID; a connection with none is left
@@ -448,6 +450,11 @@ pub struct ConnectionImport {
     /// credential: the method, the project or the principal changes. The connection then needs
     /// its credential again; the credential itself is not removed.
     pub drops_credential: Option<String>,
+    /// The keys that confirm, item by item, the settings of it that are less safe once it is
+    /// added, copied or changed: `connection:<id>:skip_single_confirmation` while the skip of
+    /// SEC-113 is on and `…:automatic_counts` while the automatic counts of FS-202 are (LOC-071).
+    /// A replace that changes nothing needs neither.
+    pub weakening: Vec<String>,
     /// Why this platform cannot use it, as the code of the check it fails here: in the web app
     /// `clients.emulator_address_remote_desktop_only` for an emulator on another computer
     /// (CON-035), on desktop `egress.emulator_hosts_fixed` where the policy takes no such host.
@@ -652,16 +659,21 @@ impl Command for Import {
                     .as_ref()
                     .filter(|held| has_credential(held) && !keeps)
                     .map(|_| confirmation_key(&file_connection.id, Confirmed::Credential));
+                let weakening = transfer::weakening_keys(record);
                 if let Some(given) = given {
-                    if given.choice == Choice::Replace {
-                        let keys = differences
+                    let keys: Vec<&String> = match given.choice {
+                        Choice::Replace => differences
                             .iter()
                             .filter_map(|difference| difference.confirm.as_ref())
-                            .chain(drops_credential.as_ref());
-                        for key in keys {
-                            if !params.confirmed.contains(key) {
-                                unconfirmed = unconfirmed.saturating_add(1);
-                            }
+                            .chain(drops_credential.as_ref())
+                            .chain(weakening.iter().filter(|_| !differences.is_empty()))
+                            .collect(),
+                        Choice::Add | Choice::Copy => weakening.iter().collect(),
+                        Choice::Skip => Vec::new(),
+                    };
+                    for key in keys {
+                        if !params.confirmed.contains(key) {
+                            unconfirmed = unconfirmed.saturating_add(1);
                         }
                     }
                     chosen_list.push((given.choice, given.name.clone(), record, saved.clone()));
@@ -677,6 +689,7 @@ impl Command for Import {
                     chosen: given.map(|given| given.choice),
                     differences,
                     drops_credential,
+                    weakening,
                     unusable: unusable.clone(),
                     emulators: emulators::named(record),
                 });

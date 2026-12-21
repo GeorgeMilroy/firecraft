@@ -92,7 +92,7 @@ fn a_connection_is_written_without_its_credential_and_reads_back_the_same() {
                 "{method:?}: {member}"
             );
         }
-        let read = read_section(&json!([serde_json::to_value(&file).unwrap()])).unwrap();
+        let read = read_section(&json!([serde_json::to_value(&file).unwrap()]), 2).unwrap();
         assert_eq!(read, std::slice::from_ref(&file));
         let back = read[0].record(1).unwrap();
         assert_eq!(back.credential, None, "{method:?}");
@@ -126,6 +126,8 @@ fn the_files_connection_has_no_member_for_a_credential() {
     assert_eq!(
         members,
         [
+            "addedResources",
+            "automaticCounts",
             "colour",
             "defaultDatabase",
             "emulators",
@@ -138,9 +140,13 @@ fn the_files_connection_has_no_member_for_a_credential() {
             "principal",
             "principalLabel",
             "projectId",
+            "projectNumber",
             "quotaProject",
             "readOnly",
+            "readOnlyResources",
             "requestConcurrency",
+            "resourceSet",
+            "skipSingleConfirmation",
         ]
     );
     let mut written =
@@ -155,13 +161,13 @@ fn the_files_connection_has_no_member_for_a_credential() {
     ] {
         let mut with = written.clone();
         with[member] = value;
-        let refused = read_section(&json!([with])).unwrap_err();
+        let refused = read_section(&json!([with]), 2).unwrap_err();
         assert_eq!(refused.code(), FILE_INVALID_SECTION, "{member}");
         assert_eq!(text_fact(&refused, "problem"), Some("shape"), "{member}");
         assert!(!refused.to_string().contains("synthetic"));
     }
     written["readOnly"] = json!(false);
-    assert!(read_section(&json!([written])).is_ok());
+    assert!(read_section(&json!([written]), 2).is_ok());
 }
 
 /// Each check a connection of the file must pass, as the user's own input passes it, refuses the
@@ -259,7 +265,7 @@ fn a_connection_that_fails_a_check_is_a_located_refusal() {
     ];
     for (connection, member) in cases {
         // Second in the file, after one that passes.
-        let refused = read_section(&json!([emulator, connection])).unwrap_err();
+        let refused = read_section(&json!([emulator, connection]), 2).unwrap_err();
         assert_eq!(refused.code(), FILE_INVALID_SECTION, "{member}");
         assert_eq!(text_fact(&refused, "section"), Some("connections"));
         assert_eq!(text_fact(&refused, "member"), Some(member), "{member}");
@@ -270,15 +276,16 @@ fn a_connection_that_fails_a_check_is_a_located_refusal() {
         );
     }
     // The same ID twice.
-    let twice = read_section(&json!([good, good])).unwrap_err();
+    let twice = read_section(&json!([good, good]), 2).unwrap_err();
     assert_eq!(text_fact(&twice, "problem"), Some("duplicate"));
     assert_eq!(text_fact(&twice, "member"), Some("id"));
     assert_eq!(twice.fact("item"), Some(FactValue::Unsigned(2)));
     // An unknown method is a connection of the wrong shape.
-    let method = read_section(&json!([changed(&good, "method", json!("telepathy"))])).unwrap_err();
+    let method =
+        read_section(&json!([changed(&good, "method", json!("telepathy"))]), 2).unwrap_err();
     assert_eq!(text_fact(&method, "problem"), Some("shape"));
     // Not a list.
-    let object = read_section(&json!({})).unwrap_err();
+    let object = read_section(&json!({}), 2).unwrap_err();
     assert_eq!(text_fact(&object, "problem"), Some("not_a_list"));
 }
 
@@ -293,12 +300,14 @@ fn a_section_of_more_than_the_limit_is_refused() {
     };
     let at_limit: Vec<Value> = (0..MAX_FILE_CONNECTIONS).map(one).collect();
     assert_eq!(
-        read_section(&Value::Array(at_limit.clone())).unwrap().len(),
+        read_section(&Value::Array(at_limit.clone()), 2)
+            .unwrap()
+            .len(),
         1_000
     );
     let mut over = at_limit;
     over.push(one(MAX_FILE_CONNECTIONS));
-    let refused = read_section(&Value::Array(over)).unwrap_err();
+    let refused = read_section(&Value::Array(over), 2).unwrap_err();
     assert_eq!(text_fact(&refused, "problem"), Some("too_many"));
     assert_eq!(refused.fact("limit"), Some(FactValue::Unsigned(1_000)));
 }
@@ -418,13 +427,16 @@ fn a_replace_lists_each_difference_and_what_must_be_confirmed() {
 /// Over generated connections: the file's form holds no credential ID and no date this device
 /// keeps, and a connection that passes the checks reads back as the same (SEC-065, LOC-045).
 mod properties {
-    use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
+    use firecraft_store::records::{
+        ConnectionRecord, Environment, Method, ProjectNumber, RecordId, Resource, ResourceKind,
+        ResourceMark, ResourceSetEntry, ResourceSetKind, UserProject,
+    };
     use firecraft_testkit::covers;
     use firecraft_testkit::property::proptest::prelude::*;
     use firecraft_testkit::property::{config, hostile_text};
     use serde_json::json;
 
-    use super::super::{FileConnection, read_section};
+    use super::super::{FileConnection, VERSION_2_MEMBERS, read_section};
 
     fn method() -> impl Strategy<Value = Method> {
         prop::sample::select(vec![
@@ -512,7 +524,7 @@ mod properties {
             for member in ["credential", "added", "lastUsed", "position"] {
                 prop_assert!(value.get(member).is_none());
             }
-            match read_section(&json!([value])) {
+            match read_section(&json!([value]), 2) {
                 Ok(read) => {
                     prop_assert_eq!(&read[0], &file);
                     let back = read[0].record(1).unwrap();
@@ -530,4 +542,185 @@ mod properties {
             }
         }
     }
+    fn resource_kind() -> impl Strategy<Value = ResourceKind> {
+        prop::sample::select(vec![
+            ResourceKind::FirestoreDatabase,
+            ResourceKind::DatabaseInstance,
+            ResourceKind::Bucket,
+        ])
+    }
+
+    fn mark() -> impl Strategy<Value = ResourceMark> {
+        prop::sample::select(vec![
+            ResourceMark::Discovered,
+            ResourceMark::Confirmed,
+            ResourceMark::FromFile,
+        ])
+    }
+
+    /// Resources of distinct kinds and names, each name not empty.
+    fn resources() -> impl Strategy<Value = Vec<Resource>> {
+        prop::collection::btree_map((resource_kind(), "[a-z0-9().-]{1,12}"), Just(()), 0..4)
+            .prop_map(|map| {
+                map.into_keys()
+                    .map(|(kind, name)| Resource { kind, name })
+                    .collect()
+            })
+    }
+
+    fn resource_set() -> impl Strategy<Value = Vec<ResourceSetEntry>> {
+        prop::collection::btree_map((any::<bool>(), "[a-z0-9.-]{1,12}"), mark(), 0..4).prop_map(
+            |map| {
+                map.into_iter()
+                    .map(|((bucket, name), mark)| ResourceSetEntry {
+                        kind: if bucket {
+                            ResourceSetKind::Bucket
+                        } else {
+                            ResourceSetKind::DatabaseInstance
+                        },
+                        name,
+                        mark,
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    prop_compose! {
+        fn with_version_2_members()(
+            record in record(),
+            number in prop::option::of("[1-9][0-9]{0,19}"),
+            added_resources in resources(),
+            resource_set in resource_set(),
+            read_only_resources in resources(),
+            skip in any::<bool>(),
+            counts in any::<bool>(),
+        ) -> ConnectionRecord {
+            let mut record = record;
+            record.name = String::from("Demo");
+            record.principal = None;
+            record.group = None;
+            record.colour = None;
+            record.request_concurrency = 8;
+            record.project_number = number.as_deref().and_then(ProjectNumber::parse);
+            record.added_resources = added_resources;
+            record.resource_set = resource_set;
+            record.read_only_resources = read_only_resources;
+            record.skip_single_confirmation = skip;
+            record.automatic_counts = counts;
+            record
+        }
+    }
+
+    proptest! {
+        #![proptest_config(config(256))]
+
+        /// LOC-071: the members of version 2 are written and read back as they were saved,
+        /// except that every resource-set entry is read as from a file, whatever its mark; a
+        /// file of version 1 without them reads with their defaults, and one with any of them
+        /// is refused.
+        #[test]
+        fn the_members_of_version_2_read_back_and_a_resource_set_entry_as_from_a_file(
+            record in with_version_2_members(),
+        ) {
+            covers!(P: "LOC-071", "LOC-070", "SEC-065");
+            let value = serde_json::to_value(FileConnection::of(&record)).unwrap();
+            let back = read_section(&json!([value]), 2).unwrap()[0].record(1).unwrap();
+            prop_assert_eq!(&back.project_number, &record.project_number);
+            prop_assert_eq!(&back.added_resources, &record.added_resources);
+            prop_assert_eq!(&back.read_only_resources, &record.read_only_resources);
+            prop_assert_eq!(back.skip_single_confirmation, record.skip_single_confirmation);
+            prop_assert_eq!(back.automatic_counts, record.automatic_counts);
+            prop_assert_eq!(back.resource_set.len(), record.resource_set.len());
+            for (read, saved) in back.resource_set.iter().zip(&record.resource_set) {
+                prop_assert_eq!(read.kind, saved.kind);
+                prop_assert_eq!(&read.name, &saved.name);
+                prop_assert_eq!(read.mark, ResourceMark::FromFile);
+            }
+
+            let has_version_2_member = VERSION_2_MEMBERS
+                .iter()
+                .any(|member| value.get(member).is_some());
+            prop_assert_eq!(
+                read_section(&json!([value.clone()]), 1).is_ok(),
+                !has_version_2_member
+            );
+            let mut version_1 = value;
+            for member in VERSION_2_MEMBERS {
+                version_1.as_object_mut().unwrap().remove(member);
+            }
+            let old = read_section(&json!([version_1]), 1).unwrap()[0].record(1).unwrap();
+            prop_assert_eq!(old.project_number, None);
+            prop_assert!(old.added_resources.is_empty());
+            prop_assert!(old.resource_set.is_empty());
+            prop_assert!(old.read_only_resources.is_empty());
+            prop_assert!(!old.skip_single_confirmation);
+            prop_assert!(!old.automatic_counts);
+        }
+    }
+}
+
+/// SEC-065, LOC-071: a change of the resource set or of the read-only marks is confirmed on its
+/// own; a mark alone is no difference, since a file's entries are all read as from a file; the
+/// skip of SEC-113 and the automatic counts are confirmed whenever they are on.
+#[test]
+fn the_members_of_version_2_are_compared_and_confirmed_as_sec_065_says() {
+    covers!("SEC-065", "LOC-071");
+    use firecraft_store::records::{
+        Resource, ResourceKind, ResourceMark, ResourceSetEntry, ResourceSetKind,
+    };
+    let entry = |mark| ResourceSetEntry {
+        kind: ResourceSetKind::Bucket,
+        name: String::from("demo-bucket"),
+        mark,
+    };
+    let mut before = saved(Method::Gcloud);
+    before.resource_set = vec![entry(ResourceMark::Discovered)];
+    let mut after = before.clone();
+    after.resource_set = vec![entry(ResourceMark::FromFile)];
+    assert!(differences(&before, &after).is_empty());
+    assert!(super::weakening_keys(&after).is_empty());
+
+    after.resource_set.push(ResourceSetEntry {
+        kind: ResourceSetKind::DatabaseInstance,
+        name: String::from("demo.example.test"),
+        mark: ResourceMark::FromFile,
+    });
+    after.read_only_resources = vec![Resource {
+        kind: ResourceKind::Bucket,
+        name: String::from("demo-bucket"),
+    }];
+    after.skip_single_confirmation = true;
+    after.automatic_counts = true;
+    let found = differences(&before, &after);
+    let members: Vec<Member> = found.iter().map(|difference| difference.member).collect();
+    assert_eq!(
+        members,
+        [
+            Member::ResourceSet,
+            Member::ReadOnlyResources,
+            Member::SkipSingleConfirmation,
+            Member::AutomaticCounts,
+        ]
+    );
+    let keys: Vec<Option<String>> = found
+        .iter()
+        .map(|difference| difference.confirm.clone())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            Some(confirmation_key(ID, Confirmed::ResourceSet)),
+            Some(confirmation_key(ID, Confirmed::ReadOnlyMarks)),
+            None,
+            None,
+        ]
+    );
+    assert_eq!(
+        super::weakening_keys(&after),
+        [
+            confirmation_key(ID, Confirmed::SkipSingleConfirmation),
+            confirmation_key(ID, Confirmed::AutomaticCounts),
+        ]
+    );
 }

@@ -221,7 +221,7 @@ fn settings_exported_and_imported_into_an_empty_store_are_the_same() {
     let contents = exported["contents"].as_str().unwrap();
     let file: Value = serde_json::from_str(contents).unwrap();
     assert_eq!(file["firecraft"], "settings");
-    assert_eq!(file["formatVersion"], 1);
+    assert_eq!(file["formatVersion"], 2);
 
     let second = folder();
     let preview = ok(&run(
@@ -245,12 +245,12 @@ fn settings_exported_and_imported_into_an_empty_store_are_the_same() {
     let newer = failed(&run(
         second.path(),
         "settings.import",
-        &json!({"contents": r#"{"firecraft":"settings","formatVersion":2}"#,
+        &json!({"contents": r#"{"firecraft":"settings","formatVersion":3}"#,
                 "sections": ["settings"], "apply": true}),
         None,
     ));
     assert_eq!(newer["code"], "settings.file.newer");
-    assert_eq!(fact(&newer, "found"), Some(&json!(2)));
+    assert_eq!(fact(&newer, "found"), Some(&json!(3)));
 }
 
 /// A settings file that cannot be imported is refused through the CLI with the category

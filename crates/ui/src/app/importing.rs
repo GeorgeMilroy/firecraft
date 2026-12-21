@@ -18,7 +18,8 @@ use firecraft_engine::commands::settings::{
     Choice, ConnectionChoice, ConnectionImport, ImportOutput,
 };
 use firecraft_engine::connections::transfer::{
-    Difference, FileEmulator, FileMethod, FileQuotaProject, FileService, FileTag, Member,
+    Difference, FileEmulator, FileMethod, FileQuotaProject, FileResource, FileResourceSetEntry,
+    FileService, FileTag, Member,
 };
 use firecraft_engine::connections::view::{MethodName, Shown, Tag};
 use firecraft_i18n::tr;
@@ -258,6 +259,12 @@ fn member_words(member: Member) -> String {
         Member::Notes => tr!("Notes"),
         Member::DefaultDatabase => tr!("Default database"),
         Member::RequestConcurrency => tr!("Requests at once"),
+        Member::ProjectNumber => tr!("Project number"),
+        Member::AddedResources => tr!("Resources added by hand"),
+        Member::ResourceSet => tr!("Resource set"),
+        Member::ReadOnlyResources => tr!("Read-only resources"),
+        Member::SkipSingleConfirmation => tr!("Skip of single confirmations"),
+        Member::AutomaticCounts => tr!("Automatic counts"),
     }
 }
 
@@ -284,11 +291,13 @@ fn value_words(difference: &Difference, file: bool) -> String {
         Member::Environment => {
             read!(FileTag).map_or_else(|| none.clone(), |tag| file_environment(tag).name())
         }
-        Member::ReadOnly => match read!(bool) {
-            Some(true) => tr!("Yes"),
-            Some(false) => tr!("No"),
-            None => none.clone(),
-        },
+        Member::ReadOnly | Member::SkipSingleConfirmation | Member::AutomaticCounts => {
+            match read!(bool) {
+                Some(true) => tr!("Yes"),
+                Some(false) => tr!("No"),
+                None => none.clone(),
+            }
+        }
         Member::QuotaProject => match read!(FileQuotaProject) {
             Some(FileQuotaProject::ConnectionProject) => tr!("the connection's project"),
             Some(FileQuotaProject::Project { project_id }) => Shown::of(&project_id).shown,
@@ -315,7 +324,24 @@ fn value_words(difference: &Difference, file: bool) -> String {
         Member::Colour | Member::RequestConcurrency => {
             read!(u64).map_or_else(|| none.clone(), |number| number.to_string())
         }
-        Member::Name
+        Member::AddedResources | Member::ReadOnlyResources => {
+            let resources = read!(Vec<FileResource>).unwrap_or_default();
+            if resources.is_empty() {
+                none.clone()
+            } else {
+                names(resources.iter().map(|resource| resource.name.as_str()))
+            }
+        }
+        Member::ResourceSet => {
+            let entries = read!(Vec<FileResourceSetEntry>).unwrap_or_default();
+            if entries.is_empty() {
+                none.clone()
+            } else {
+                names(entries.iter().map(|entry| entry.name.as_str()))
+            }
+        }
+        Member::ProjectNumber
+        | Member::Name
         | Member::ProjectId
         | Member::Principal
         | Member::PrincipalLabel
@@ -323,6 +349,14 @@ fn value_words(difference: &Difference, file: bool) -> String {
         | Member::Notes
         | Member::DefaultDatabase => text(read!(String)),
     }
+}
+
+/// `names`, each cleaned and cut (SEC-128), in one line.
+fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names
+        .map(|name| Shown::of(name).shown)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The words of the box that confirms the change of `difference` on its own (SEC-065).

@@ -166,7 +166,7 @@ fn connections_exported_from_one_store_come_to_another_without_their_credentials
     assert_eq!(exported["connections"], 5);
     let contents = exported["contents"].as_str().unwrap();
     let file: Value = serde_json::from_str(contents).unwrap();
-    assert_eq!(file["formatVersion"], 1);
+    assert_eq!(file["formatVersion"], 2);
     assert_eq!(file["connections"].as_array().unwrap().len(), 5);
     let mut secrets = key.forms();
     secrets.push((String::from("the pasted token"), TOKEN.as_bytes().to_vec()));
@@ -310,7 +310,7 @@ fn a_file_with_a_connection_twice_a_newer_file_and_an_unconfirmed_replace_are_re
 
     // A newer format: refused with its version.
     let mut newer = file.clone();
-    newer["formatVersion"] = json!(2);
+    newer["formatVersion"] = json!(3);
     let refused = machine.fails(
         "settings.import",
         &json!({ "contents": newer.to_string(), "sections": ["connections"] }),
@@ -390,4 +390,119 @@ fn a_file_with_a_connection_twice_a_newer_file_and_an_unconfirmed_replace_are_re
     assert!(after[0]["credential"].is_null(), "{}", after[0]);
     // The credential record stays; only the link to it was dropped.
     assert_eq!(machine.records("credentials"), 1);
+}
+
+/// A settings file of `version` with one `gcloud` connection `id`, and `extra` members of it.
+fn one_connection(version: u64, id: &str, extra: &Value) -> String {
+    let mut connection = json!({
+        "id": id, "name": "Demo gcloud", "projectId": "demo-project", "method": "gcloud",
+        "environment": "development", "quotaProject": { "kind": "connectionProject" },
+        "defaultDatabase": "(default)", "requestConcurrency": 8,
+    });
+    for (member, value) in extra.as_object().unwrap() {
+        connection[member] = value.clone();
+    }
+    json!({ "firecraft": "settings", "formatVersion": version, "connections": [connection] })
+        .to_string()
+}
+
+/// LOC-071: through the CLI, a file of version 2 whose connection has the skip of SEC-113 and the
+/// automatic counts on is applied only once each is confirmed on its own; its resource-set entry
+/// is saved as from a file, though the file marks it as found by discovery; the export is of
+/// version 2; a file of version 1 is read with the defaults, and one of version 1 that names a
+/// member of version 2 is refused.
+#[test]
+fn a_file_of_version_2_is_confirmed_item_by_item_and_one_of_version_1_still_reads() {
+    covers!(E: "LOC-071");
+    let machine = Machine::new("transfer-version-2");
+    let id = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e31";
+    let contents = one_connection(
+        2,
+        id,
+        &json!({
+            "projectNumber": "123456789012",
+            "resourceSet": [{ "kind": "bucket", "name": "demo-bucket", "mark": "discovered" }],
+            "skipSingleConfirmation": true,
+            "automaticCounts": true,
+        }),
+    );
+    let params = |confirmed: Value| {
+        json!({
+            "contents": contents,
+            "sections": ["connections"],
+            "apply": true,
+            "connections": [{ "id": id, "choice": "add" }],
+            "confirmed": confirmed,
+        })
+    };
+    let keys = [
+        format!("connection:{id}:skip_single_confirmation"),
+        format!("connection:{id}:automatic_counts"),
+    ];
+    let preview = machine.ok(
+        "settings.import",
+        &json!({ "contents": contents, "sections": ["connections"] }),
+    );
+    assert_eq!(preview["connections"][0]["weakening"], json!(keys));
+    for confirmed in [json!([]), json!([keys[0]]), json!([keys[1]])] {
+        let refused = machine.fails("settings.import", &params(confirmed));
+        assert_eq!(refused["code"], "settings.import.unconfirmed", "{refused}");
+    }
+    assert!(machine.connections().is_empty());
+    let added = machine.ok("settings.import", &params(json!(keys)));
+    assert_eq!(added["added"], 1, "{added}");
+
+    let exported = machine.ok("settings.export", &json!({}));
+    let file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    assert_eq!(file["formatVersion"], 2);
+    let saved = &file["connections"][0];
+    assert_eq!(
+        saved["resourceSet"],
+        json!([{ "kind": "bucket", "name": "demo-bucket", "mark": "fromFile" }])
+    );
+    assert_eq!(saved["projectNumber"], "123456789012");
+    assert_eq!(saved["skipSingleConfirmation"], true);
+    assert_eq!(saved["automaticCounts"], true);
+
+    // Version 1: read with the defaults; a member of version 2 in it is refused.
+    let other = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e32";
+    let refused = machine.fails(
+        "settings.import",
+        &json!({
+            "contents": one_connection(1, other, &json!({ "automaticCounts": true })),
+            "sections": ["connections"],
+        }),
+    );
+    assert_eq!(
+        refused["code"], "settings.file.invalid_section",
+        "{refused}"
+    );
+    let added = machine.ok(
+        "settings.import",
+        &json!({
+            "contents": one_connection(1, other, &json!({})),
+            "sections": ["connections"],
+            "apply": true,
+            "connections": [{ "id": other, "choice": "add" }],
+        }),
+    );
+    assert_eq!(added["added"], 1, "{added}");
+    let exported = machine.ok("settings.export", &json!({}));
+    let file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    let read = file["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|connection| connection["id"] == other)
+        .unwrap();
+    for member in [
+        "projectNumber",
+        "addedResources",
+        "resourceSet",
+        "readOnlyResources",
+        "skipSingleConfirmation",
+        "automaticCounts",
+    ] {
+        assert!(read.get(member).is_none(), "{member}");
+    }
 }

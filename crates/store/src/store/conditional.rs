@@ -106,7 +106,7 @@ impl Store {
         }
         let mut batch = firecraft_ports::WriteBatch::new();
         let mut own = OwnChanges::default();
-        let pointer = self
+        let staged = self
             .stage::<F>(vec![Change::Put(key, record)], 1, &mut batch, &mut own)
             .await?;
         let batch = batch.require(
@@ -118,7 +118,7 @@ impl Store {
             Err(error) if error.code() == PRECONDITION_FAILED => Err(changed()),
             other => other,
         }?;
-        self.apply_current(spec, pointer);
+        self.apply_staged(spec, staged);
         Ok(())
     }
 }

@@ -16,8 +16,14 @@ pub const ENVELOPE_VERSION: u8 = 1;
 /// tag, 29 bytes (LOC-060).
 pub const ENVELOPE_OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
 
-/// The store format version this build writes and reads, held by `_meta/g<m>/format` (LOC-064).
-pub const STORE_FORMAT: u32 = 1;
+/// The store format version this build writes, and the newest it reads, held by
+/// `_meta/g<m>/format` (LOC-064): 2, which adds the record `_meta/g<m>/highest/<family id>`
+/// (LOC-072, ADR-0017, ADR-0018).
+pub const STORE_FORMAT: u32 = 2;
+
+/// The store format version of ADR-0013, which M1 builds wrote: this build reads it and brings
+/// it to [`STORE_FORMAT`] before it writes anything else (LOC-072, ADR-0018).
+pub const FIRST_STORE_FORMAT: u32 = 1;
 
 /// The step in which seal counts are reserved (LOC-012).
 pub const COUNT_STEP: u64 = 4096;
@@ -168,6 +174,9 @@ pub enum OwnRecord {
     Current(String),
     /// `_meta/g<m>/next/<family id>`: the generation a migration or rewrite is writing.
     Next(String),
+    /// `_meta/g<m>/highest/<family id>`: the highest sequence number ever given in a family read
+    /// in order, from store format 2 (LOC-072).
+    Highest(String),
 }
 
 impl OwnRecord {
@@ -181,6 +190,7 @@ impl OwnRecord {
             Self::Epoch => format!("{prefix}epoch"),
             Self::Current(family) => format!("{prefix}current/{family}"),
             Self::Next(family) => format!("{prefix}next/{family}"),
+            Self::Highest(family) => format!("{prefix}highest/{family}"),
         }
     }
 }
@@ -422,7 +432,7 @@ mod tests {
 
     #[test]
     fn own_records_lie_under_their_meta_generation() {
-        covers!("LOC-064");
+        covers!("LOC-064", "LOC-072");
         assert_eq!(OwnRecord::Format.key(1), "_meta/g1/format");
         assert_eq!(OwnRecord::Count.key(2), "_meta/g2/count");
         assert_eq!(OwnRecord::Epoch.key(3), "_meta/g3/epoch");
@@ -433,6 +443,10 @@ mod tests {
         assert_eq!(
             OwnRecord::Next("settings".into()).key(1),
             "_meta/g1/next/settings"
+        );
+        assert_eq!(
+            OwnRecord::Highest("activity".into()).key(4),
+            "_meta/g4/highest/activity"
         );
         assert_eq!(
             parse_key(b"_meta/g10/current/settings"),

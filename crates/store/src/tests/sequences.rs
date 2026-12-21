@@ -1,0 +1,252 @@
+//! Sequence numbers that are never given twice (LOC-072, LOC-063): the record
+//! `_meta/g<m>/highest/<family id>` of store format 2, through every way the store deletes, moves
+//! and rewrites records, with the test-only family read in order.
+
+use firecraft_testkit::covers;
+use firecraft_testkit::property::config;
+use firecraft_testkit::property::proptest::prelude::*;
+
+use super::{Events, FAMILIES, Rig, run};
+use crate::errors::{META_DAMAGED, META_REPLACEMENT_BLOCKED};
+use crate::layout::{OwnRecord, RECORDS};
+use crate::store::{Change, FamilyStatus, Fencing, RecordKey, Refusal, Store};
+
+/// Adds one event at the number the store gives, and returns it.
+fn add(store: &mut Store) -> u64 {
+    let sequence = run(store.next_sequence::<Events>()).unwrap();
+    run(store.put::<Events>(RecordKey::Sequence(sequence), format!("event {sequence}"))).unwrap();
+    sequence
+}
+
+fn stored_highest(rig: &Rig, meta: u32) -> Option<u64> {
+    rig.own_plaintext(meta, &OwnRecord::Highest("test_events".into()))
+        .map(|plain| u64::from_be_bytes(plain.try_into().unwrap()))
+}
+
+/// The ways the store deletes every record of a family read in order. Retention (LOC-032) and
+/// the deletion of the oldest entries above the size limit (LOC-033) are not built yet: the
+/// package that brings each adds it here as one more way, so that the test covers it.
+fn delete_every_record(way: &str, store: &mut Store) {
+    match way {
+        "delete" => {
+            let listed = run(store.list::<Events>()).unwrap();
+            let deletes = listed
+                .records
+                .iter()
+                .map(|listed| Change::Delete(RecordKey::Sequence(listed.sequence.unwrap())))
+                .collect();
+            run(store.write::<Events>(deletes)).unwrap();
+        }
+        "clear" => {
+            run(store.clear::<Events>()).unwrap();
+        }
+        other => panic!("no way {other}"),
+    }
+    assert!(run(store.list::<Events>()).unwrap().records.is_empty());
+}
+
+#[test]
+fn a_number_is_never_given_again_after_every_record_was_deleted() {
+    covers!("LOC-072", "LOC-063", "LOC-042");
+    for way in ["delete", "clear"] {
+        let rig = Rig::new();
+        let mut store = rig.open().unwrap();
+        for _ in 0..3 {
+            add(&mut store);
+        }
+        delete_every_record(way, &mut store);
+        // In this run, and in the next one, the next record takes the number after the highest
+        // ever given.
+        assert_eq!(add(&mut store), 4, "{way}");
+        delete_every_record(way, &mut store);
+        drop(store);
+        let mut store = rig.open().unwrap();
+        assert_eq!(store.highest("test_events"), Some(4), "{way}");
+        assert_eq!(add(&mut store), 5, "{way}");
+        assert_eq!(stored_highest(&rig, 1), Some(5), "{way}");
+    }
+}
+
+#[test]
+fn the_highest_number_is_absent_until_the_first_record_and_written_with_each_record() {
+    covers!("LOC-072", "LOC-064", "ARC-024");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    assert_eq!(store.highest("test_events"), None);
+    assert_eq!(stored_highest(&rig, 1), None);
+    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 1);
+    // The record, its pointer and the highest number commit in one batch.
+    let before = rig.kv.committed();
+    assert_eq!(add(&mut store), 1);
+    assert_eq!(rig.kv.committed(), before + 1);
+    assert_eq!(stored_highest(&rig, 1), Some(1));
+    // A batch of several records writes the highest of them once.
+    let changes = (2..=5)
+        .map(|sequence| Change::Put(RecordKey::Sequence(sequence), sequence.to_string()))
+        .collect();
+    run(store.write::<Events>(changes)).unwrap();
+    assert_eq!(stored_highest(&rig, 1), Some(5));
+    // A batch that cannot commit leaves the number as it was.
+    rig.kv.cut_after(0);
+    assert!(run(store.put::<Events>(RecordKey::Sequence(6), String::from("six"))).is_err());
+    rig.kv.restore();
+    assert_eq!(stored_highest(&rig, 1), Some(5));
+    // Writing a record that exists again gives no number.
+    let before = rig.value("_meta/g1/highest/test_events");
+    run(store.put::<Events>(RecordKey::Sequence(2), String::from("two"))).unwrap();
+    assert_eq!(rig.value("_meta/g1/highest/test_events"), before);
+    // A family found by natural key has no such record.
+    assert!(
+        !rig.keys_text()
+            .iter()
+            .any(|key| key.starts_with("_meta/g1/highest/test_notes"))
+    );
+}
+
+#[test]
+fn a_rewrite_and_a_replacement_of_the_meta_key_keep_the_highest_number() {
+    covers!("LOC-072", "LOC-061", "LOC-021");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    for _ in 0..3 {
+        add(&mut store);
+    }
+    run(store.delete::<Events>(RecordKey::Sequence(3))).unwrap();
+    run(store.rewrite::<Events>()).unwrap();
+    assert!(matches!(
+        store.status("test_events"),
+        FamilyStatus::Ready { generation: 2, .. }
+    ));
+    assert_eq!(store.highest("test_events"), Some(3));
+    run(store.replace_meta_key()).unwrap();
+    assert_eq!(stored_highest(&rig, 2), Some(3));
+    assert_eq!(stored_highest(&rig, 1), None);
+    drop(store);
+    let mut store = rig.open().unwrap();
+    assert_eq!(add(&mut store), 4);
+    // Every record kept its number across the rewrite (LOC-063).
+    let numbers: Vec<u64> = run(store.list::<Events>())
+        .unwrap()
+        .records
+        .iter()
+        .filter_map(|listed| listed.sequence)
+        .collect();
+    assert_eq!(numbers, [1, 2, 4]);
+}
+
+#[test]
+fn an_unreadable_highest_number_refuses_its_family_and_keeps_the_meta_key() {
+    covers!("LOC-072", "LOC-023", "LOC-061");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    add(&mut store);
+    drop(store);
+    let mut stored = rig.value("_meta/g1/highest/test_events").unwrap();
+    stored[20] ^= 1;
+    rig.kv
+        .tamper(RECORDS, b"_meta/g1/highest/test_events".to_vec(), stored);
+    let mut store = rig.open().unwrap();
+    assert_eq!(
+        store.status("test_events"),
+        FamilyStatus::Refused(Refusal::UnreadablePointer)
+    );
+    assert!(run(store.next_sequence::<Events>()).is_err());
+    // Replacing the meta key would delete it, and the number with it.
+    assert_eq!(
+        run(store.replace_meta_key()).unwrap_err().code(),
+        META_REPLACEMENT_BLOCKED
+    );
+}
+
+#[test]
+fn a_store_of_format_1_holds_no_highest_number() {
+    covers!("LOC-072", "LOC-023");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    add(&mut store);
+    drop(store);
+    rig.plant_own(1, &OwnRecord::Format, &1_u32.to_be_bytes());
+    let before = rig.entries();
+    assert_eq!(rig.open().unwrap_err().code(), META_DAMAGED);
+    assert_eq!(rig.entries(), before);
+}
+
+/// One step of the property below.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Add,
+    DeleteOldest,
+    DeleteNewest,
+    Clear,
+    Reopen,
+    Rewrite,
+    ReplaceMeta,
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        4 => Just(Step::Add),
+        2 => Just(Step::DeleteOldest),
+        2 => Just(Step::DeleteNewest),
+        1 => Just(Step::Clear),
+        1 => Just(Step::Reopen),
+        1 => Just(Step::Rewrite),
+        1 => Just(Step::ReplaceMeta),
+    ]
+}
+
+proptest! {
+    #![proptest_config(config(64))]
+
+    /// Whatever the store does between them, each record added takes a number above every
+    /// number given before (LOC-072).
+    #[test]
+    fn every_number_given_is_above_every_number_given_before(
+        steps in prop::collection::vec(step(), 1..40),
+        fenced in any::<bool>(),
+    ) {
+        covers!(P: "LOC-072", "LOC-063");
+        let (rig, fencing) = if fenced {
+            (Rig::fenced(), Fencing::Epoch)
+        } else {
+            (Rig::new(), Fencing::Exclusive)
+        };
+        let mut store = rig.open_with(&FAMILIES, fencing).unwrap();
+        let mut given = 0_u64;
+        for step in steps {
+            let numbers: Vec<u64> = run(store.list::<Events>())
+                .unwrap()
+                .records
+                .iter()
+                .filter_map(|listed| listed.sequence)
+                .collect();
+            match step {
+                Step::Add => {
+                    let number = add(&mut store);
+                    prop_assert!(number > given, "{number} after {given}");
+                    given = number;
+                }
+                Step::DeleteOldest | Step::DeleteNewest => {
+                    let chosen = match step {
+                        Step::DeleteOldest => numbers.first(),
+                        _ => numbers.last(),
+                    };
+                    if let Some(number) = chosen {
+                        run(store.delete::<Events>(RecordKey::Sequence(*number))).unwrap();
+                    }
+                }
+                Step::Clear => {
+                    run(store.clear::<Events>()).unwrap();
+                }
+                Step::Reopen => {
+                    drop(store);
+                    store = rig.open_with(&FAMILIES, fencing).unwrap();
+                }
+                Step::Rewrite => run(store.rewrite::<Events>()).unwrap(),
+                Step::ReplaceMeta => run(store.replace_meta_key()).unwrap(),
+            }
+            prop_assert_eq!(store.highest("test_events"), (given > 0).then_some(given));
+        }
+        prop_assert!(!rig.keys.nonce_reused());
+    }
+}

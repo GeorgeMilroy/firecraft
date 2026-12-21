@@ -15,6 +15,8 @@ mod migration;
 mod opening;
 mod properties;
 mod records;
+mod released;
+mod sequences;
 mod vector;
 
 use std::future::Future;

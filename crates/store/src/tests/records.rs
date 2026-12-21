@@ -81,7 +81,7 @@ fn store_keys_are_the_keyed_hash_and_reveal_no_natural_key() {
 
 #[test]
 fn a_family_read_in_order_takes_one_more_than_the_highest_sequence() {
-    covers!("LOC-063");
+    covers!("LOC-063", "LOC-072");
     let rig = Rig::new();
     let mut store = rig.open().unwrap();
     for text in ["a", "b", "c"] {
@@ -109,8 +109,18 @@ fn a_family_read_in_order_takes_one_more_than_the_highest_sequence() {
             (Some(3), "c".into())
         ]
     );
+    // The number of a deleted record is never given again (LOC-072).
     run(store.delete::<Events>(RecordKey::Sequence(3))).unwrap();
-    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 3);
+    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 4);
+    assert_eq!(
+        run(store.put::<Events>(RecordKey::Sequence(3), "again".into()))
+            .unwrap_err()
+            .code(),
+        WRONG_RECORD_KEY
+    );
+    // A record that exists keeps its number when it is written again.
+    run(store.put::<Events>(RecordKey::Sequence(2), "b2".into())).unwrap();
+    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 4);
     // The key must fit how the family is found.
     for (wrong, code) in [
         (RecordKey::Sequence(0), WRONG_RECORD_KEY),

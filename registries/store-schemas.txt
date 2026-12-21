@@ -12,3 +12,5 @@
 settings/v1
 connections/v1
 credentials/v1
+connections/v2
+credentials/v2

@@ -55,9 +55,12 @@ several do not say ([competitive analysis](../research/competitive-analysis.md))
    needs one (SEC-010).
 7. Access tokens, including ones the user pastes, are never saved.
 
-The `store` crate never handles key bytes. It hands plaintext and associated data to the
-`KeyProtector` port and stores what comes back; the `Signer` port does the same for service account
-keys (ARC-023).
+The `store` crate never handles the bytes of the device's keys. It hands plaintext and associated
+data to the `KeyProtector` port and stores what comes back. A service account's private key is a
+credential, not one of the device's keys: on the web only the `Signer` adapter holds it, as a key
+object that script cannot read; on desktop the `Signer`'s sealed form is the key's PKCS #8
+encoding (ADR-0014), which passes in buffers that erase themselves through `auth`, the engine and
+the store, and is written only inside a sealed `credentials` record (ARC-023).
 
 ### Why random nonces are safe here
 

@@ -55,7 +55,7 @@ pub use shell::{Destination, Region, Side, Which, shortcuts};
 
 use egui::{CentralPanel, Frame, Margin, Rect, ScrollArea, Ui, UiBuilder, Vec2, ViewportCommand};
 use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
-use firecraft_engine::{Engine, Event, Invocation};
+use firecraft_engine::{Caller, Engine, Event, Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 use firecraft_ports::{CapabilityReport, FilePicker, Opener, PlatformKind, Spawner};
@@ -151,7 +151,8 @@ struct Following {
 
 /// The application: all interface state, driven by a host one frame at a time.
 pub struct App {
-    engine: Engine,
+    /// The engine as the interface calls it: every command the screens send is the user's.
+    engine: Invoker,
     /// When, in the frame's seconds, the store began opening, while it is.
     opening_since: Option<f64>,
     /// The appearance last written into the egui context, if any.
@@ -179,6 +180,7 @@ impl App {
             files,
             opener,
         } = host;
+        let engine = engine.by(Caller::Interface);
         let following = Following {
             app_info: Some(engine.call::<AppInfo>(AppInfoParams {})),
         };
@@ -256,7 +258,7 @@ impl App {
     /// The engine the app sends its commands to.
     #[must_use]
     pub const fn engine(&self) -> &Engine {
-        &self.engine
+        self.engine.engine()
     }
 
     /// The settings as the user chose them.
@@ -451,8 +453,8 @@ impl App {
     /// says in the status bar that the store is opening once it has been for a moment, so that
     /// a quick opening shows nothing and a slow one moves nothing when it ends.
     fn follow_store(&mut self, ctx: &egui::Context) {
-        let state = self.engine.store_state();
-        let changes = self.engine.take_changes();
+        let state = self.engine.engine().store_state();
+        let changes = self.engine.engine().take_changes();
         self.screens.follow_store(&state, &changes);
         let now = ctx.input(|input| input.time);
         if state == firecraft_engine::StoreState::Opening {

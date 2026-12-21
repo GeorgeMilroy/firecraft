@@ -353,9 +353,13 @@ impl HomeRig {
         params: C::Params,
         confirm: Option<&str>,
     ) -> Result<C::Output, Error> {
-        let mut options = Options::by(Caller::Interface);
-        options.confirm = confirm.map(str::to_owned);
-        let mut invocation = self.engine.call_with::<C>(params, options);
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let mut invocation = self
+            .engine
+            .by(Caller::Interface)
+            .call_with::<C>(params, options);
         self.rig.spawner.run_until_stalled();
         block_on(invocation.outcome()).expect("the command ended")
     }

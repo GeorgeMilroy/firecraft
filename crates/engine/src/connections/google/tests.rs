@@ -483,9 +483,13 @@ impl Rig {
         params: &Value,
         confirm: Option<&str>,
     ) -> Result<Value, Error> {
-        let mut options = Options::by(Caller::Interface);
-        options.confirm = confirm.map(str::to_owned);
-        let mut invocation = self.engine.invoke_with(id, params, options);
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let mut invocation = self
+            .engine
+            .by(Caller::Interface)
+            .invoke_with(id, params, options);
         self.spawner.run_until_stalled();
         block_on(invocation.outcome()).expect("the invocation ends")
     }
@@ -691,7 +695,10 @@ fn a_new_account_waits_for_the_users_answer_and_is_kept_only_then() {
     let rig = rig();
     rig.set_client();
     let before = rig.snapshot();
-    let mut invocation = rig.engine.invoke("connections.add_google", &json!({}));
+    let mut invocation = rig
+        .engine
+        .by(Caller::Interface)
+        .invoke("connections.add_google", &json!({}));
     rig.spawner.run_until_stalled();
     let mut waited = false;
     let mut outcome = None;
@@ -809,14 +816,20 @@ fn cancelling_or_another_sign_in_closes_the_listener() {
     let rig = rig();
     rig.set_client();
     rig.browser.browse(Browsing::Silent);
-    let invocation = rig.engine.invoke("connections.add_google", &json!({}));
+    let invocation = rig
+        .engine
+        .by(Caller::Interface)
+        .invoke("connections.add_google", &json!({}));
     rig.spawner.run_until_stalled();
     assert_eq!(rig.browser.listeners_open(), 1);
     invocation.cancel();
     rig.spawner.run_until_stalled();
     assert_eq!(rig.browser.listeners_open(), 0);
 
-    let mut waiting = rig.engine.invoke("connections.add_google", &json!({}));
+    let mut waiting = rig
+        .engine
+        .by(Caller::Interface)
+        .invoke("connections.add_google", &json!({}));
     rig.spawner.run_until_stalled();
     rig.browser.browse(Browsing::Answers);
     let second = rig.run("connections.add_google", &json!({})).unwrap();
@@ -1134,9 +1147,8 @@ fn signing_out_revokes_first_then_deletes_whatever_the_answer() {
         assert_eq!(asked.fact("revokes"), Some(true.into()));
         assert_eq!(asked.fact("other_credentials"), Some(0_u64.into()));
 
-        let mut options = Options::by(Caller::Interface);
-        options.confirm = Some(ADDRESS.to_owned());
-        let mut invocation = rig.engine.invoke_with(
+        let options = Options::default().confirmed(ADDRESS);
+        let mut invocation = rig.engine.by(Caller::Interface).invoke_with(
             "connections.remove_credential",
             &json!({ "account": account }),
             options,

@@ -46,7 +46,9 @@ mod properties;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use firecraft_engine::{About, BuildInfo, Caller, Engine, Options, Ports, Registry, commands};
+use firecraft_engine::{
+    About, BuildInfo, Caller, Engine, Invoker, Options, Ports, Registry, commands,
+};
 use firecraft_i18n::{tr, translate};
 use firecraft_model::{Category, Error, error_code, package_version};
 use firecraft_platform_native::{PLATFORM, SystemClock, TokioSpawner, capabilities};
@@ -168,11 +170,10 @@ async fn run(request: Request, sink: Arc<RingBufferSink>, watcher: &interrupt::W
             params,
             confirm,
         } => {
-            let mut options = Options::by(Caller::Cli);
-            options.confirm = confirm;
-            run_command(&engine, &id, &params, options, watcher).await
+            let options = Options { confirm };
+            run_command(&engine.by(Caller::Cli), &id, &params, options, watcher).await
         }
-        Request::Version => version(&engine).await,
+        Request::Version => version(&engine.by(Caller::Cli)).await,
     }
 }
 
@@ -255,7 +256,7 @@ fn table_lines(registry: &Registry) -> Vec<String> {
 }
 
 async fn run_command(
-    engine: &Engine,
+    engine: &Invoker,
     id: &str,
     source: &args::ParamsSource,
     options: Options,
@@ -288,7 +289,7 @@ async fn run_command(
     }
 }
 
-async fn version(engine: &Engine) -> u8 {
+async fn version(engine: &Invoker) -> u8 {
     match engine
         .call::<commands::AppInfo>(commands::AppInfoParams {})
         .outcome()

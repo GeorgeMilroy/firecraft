@@ -9,7 +9,7 @@ use egui::Ui;
 use firecraft_engine::commands::AppInfoOutput;
 use firecraft_engine::commands::store::{Open, OpenOutput, OpenParams};
 use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{Changes, Engine, Invocation, StoreState};
+use firecraft_engine::{Changes, Invocation, Invoker, StoreState};
 use firecraft_i18n::tr;
 use firecraft_ports::{CapabilityReport, FilePicker, Opener, PlatformKind, Spawner};
 
@@ -38,8 +38,8 @@ pub(crate) struct Screens {
     pub preferences: Preferences,
     /// Where the settings are kept: the engine.
     pub store: EngineStore,
-    /// The engine the screens send their commands to.
-    pub engine: Engine,
+    /// The engine the screens send their commands to, as the interface calls it.
+    pub engine: Invoker,
     /// Runs the interface's own waits off the interface thread: the file picker.
     pub spawner: Arc<dyn Spawner>,
     /// Where the user chooses files, where the platform has a picker.

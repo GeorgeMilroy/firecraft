@@ -237,9 +237,14 @@ async fn run_confirmed(
     params: Value,
     confirm: Option<&str>,
 ) -> Result<Value, Error> {
-    let mut options = Options::by(Caller::Interface);
-    options.confirm = confirm.map(str::to_owned);
-    engine.invoke_with(id, &params, options).outcome().await
+    let options = Options {
+        confirm: confirm.map(str::to_owned),
+    };
+    engine
+        .by(Caller::Interface)
+        .invoke_with(id, &params, options)
+        .outcome()
+        .await
 }
 
 /// What a `gcloud` token reaches: the Realtime Database listing works and its data is unknown,
@@ -576,10 +581,12 @@ async fn a_cancelled_adding_ends_the_program_and_saves_nothing() {
     let google = google();
     let folder = Folder::new();
     let engine = engine(&folder, &google, &installed, &clock());
-    let mut options = Options::by(Caller::Interface);
-    options.confirm = Some(installed.program());
-    let mut invocation =
-        engine.invoke_with("connections.confirm_gcloud_location", &json!({}), options);
+    let options = Options::default().confirmed(installed.program());
+    let mut invocation = engine.by(Caller::Interface).invoke_with(
+        "connections.confirm_gcloud_location",
+        &json!({}),
+        options,
+    );
     let deadline = Instant::now() + Duration::from_secs(20);
     while !installed.standin.grandchild_started().unwrap() {
         assert!(Instant::now() < deadline, "the grandchild never ran");

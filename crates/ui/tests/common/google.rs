@@ -18,7 +18,7 @@ use firecraft_engine::commands::google::{
 };
 use firecraft_engine::connections::google::{AccountView, ClientView, GooglePorts};
 use firecraft_engine::connections::view::ConnectionView;
-use firecraft_engine::{About, BuildInfo, Engine, NetworkPorts, Notify, Ports, commands};
+use firecraft_engine::{About, BuildInfo, Caller, Engine, NetworkPorts, Notify, Ports, commands};
 use firecraft_model::{Category, Error, UtcTime, error_code};
 use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{FakeClock, FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
@@ -576,20 +576,32 @@ impl Signing {
 
     /// The saved connections.
     pub fn connections(&self) -> Vec<ConnectionView> {
-        self.run(self.engine.call::<ListConnections>(ListParams {}))
-            .connections
+        self.run(
+            self.engine
+                .by(Caller::Interface)
+                .call::<ListConnections>(ListParams {}),
+        )
+        .connections
     }
 
     /// The signed-in accounts.
     pub fn accounts(&self) -> Vec<AccountView> {
-        self.run(self.engine.call::<ListAccounts>(ListAccountsParams {}))
-            .accounts
+        self.run(
+            self.engine
+                .by(Caller::Interface)
+                .call::<ListAccounts>(ListAccountsParams {}),
+        )
+        .accounts
     }
 
     /// The saved OAuth clients.
     pub fn clients(&self) -> Vec<ClientView> {
-        self.run(self.engine.call::<ListClients>(ListClientsParams {}))
-            .clients
+        self.run(
+            self.engine
+                .by(Caller::Interface)
+                .call::<ListClients>(ListClientsParams {}),
+        )
+        .clients
     }
 
     /// Every record the store holds, as bytes.

@@ -21,7 +21,7 @@ use firecraft_engine::commands::google::{
     SetClientOutput, SetClientParams, SignInOutput,
 };
 use firecraft_engine::connections::google::{ClientView, ServiceGrant, ServiceName};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Caller, Invocation, Options};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue, SecretBytes};
 use firecraft_ports::FileFilter;
@@ -692,7 +692,7 @@ impl Flow {
 
     fn remove_client(&mut self, screens: &Screens, client: &ClientView) {
         // The engine asks for the client's name; the user does not type it (SEC-124).
-        let options = Options::by(Caller::Interface).confirmed(client.name.clone());
+        let options = Options::default().confirmed(client.name.clone());
         self.removing = Some((
             client.name.clone(),
             screens.engine.call_with::<RemoveClient>(

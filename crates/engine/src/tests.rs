@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::commands::{self, AppInfo, AppInfoParams};
 use crate::{
-    About, BuildInfo, CANCELLED, Command, CommandMeta, Context, Engine, Event, Invocation,
+    About, BuildInfo, CANCELLED, Caller, Command, CommandMeta, Context, Engine, Event, Invocation,
     NOT_FOUND, PANICKED, PARTIAL_RESULTS_CAPACITY, Ports, Progress, Registry,
 };
 
@@ -457,7 +457,10 @@ fn a_command_delivers_started_progress_partial_results_and_finished_in_order() {
     covers!("ARC-036");
     let h = harness();
     h.count.gate.open();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 2}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 2}));
     // Nothing has run yet: invoke only queued the task.
     assert!(invocation.try_next().is_none());
     h.spawner.run_until_stalled();
@@ -489,7 +492,10 @@ fn a_command_delivers_started_progress_partial_results_and_finished_in_order() {
 fn a_failure_is_one_terminal_event_with_the_commands_error() {
     covers!("ARC-036");
     let h = harness();
-    let mut invocation = h.engine.invoke("test.things.fail", &Value::Null);
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.things.fail", &Value::Null);
     h.spawner.run_until_stalled();
     let events = drain(&mut invocation);
     assert_well_ordered(&events);
@@ -504,7 +510,10 @@ fn a_failure_is_one_terminal_event_with_the_commands_error() {
 fn cancelling_a_running_command_drops_its_work_and_ends_with_cancelled() {
     covers!("ARC-036", "ARC-037");
     let h = harness();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 3}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 3}));
     h.spawner.run_until_stalled();
     // The command waits at the gate before its first step.
     assert_eq!(drain(&mut invocation), [Event::Started]);
@@ -525,7 +534,10 @@ fn cancelling_before_the_task_starts_gives_only_cancelled() {
     covers!("ARC-036", "ARC-037");
     let h = harness();
     h.count.gate.open();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 3}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 3}));
     // From a clone of the cancel handle, as a Ctrl+C handler would.
     let canceller = invocation.canceller();
     canceller.clone().cancel();
@@ -540,7 +552,10 @@ fn cancelling_before_the_task_starts_gives_only_cancelled() {
 fn a_cancelled_outcome_is_an_error_of_category_cancelled() {
     covers!("ARC-036");
     let h = harness();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 1}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 1}));
     invocation.cancel();
     h.spawner.run_until_stalled();
     let error = block_on(invocation.outcome()).unwrap().unwrap_err();
@@ -554,7 +569,10 @@ fn the_engine_notifies_when_events_wait_after_none_did_and_at_the_end_only() {
     // is something new to show. The repaint count itself is the interface's test.
     covers!("ARC-036");
     let h = harness();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 1}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 1}));
     assert_eq!(h.notified.load(Ordering::SeqCst), 0);
     h.spawner.run_until_stalled();
     // Started, then the command waits at the gate.
@@ -573,7 +591,10 @@ fn the_engine_notifies_when_events_wait_after_none_did_and_at_the_end_only() {
     assert_eq!(h.notified.load(Ordering::SeqCst), 3);
     assert_eq!(drain(&mut invocation).len(), 3);
     // A refusal notifies too, at once, inside `invoke`.
-    let _refused = h.engine.invoke("no.such.command", &json!({}));
+    let _refused = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("no.such.command", &json!({}));
     assert_eq!(h.notified.load(Ordering::SeqCst), 4);
 }
 
@@ -588,7 +609,10 @@ fn awaiting_the_next_event_wakes_when_one_arrives() {
     }
     let h = harness();
     h.count.gate.open();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 1}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 1}));
     let wakes = Arc::new(CountWakes(AtomicUsize::new(0)));
     let waker = Waker::from(Arc::clone(&wakes));
     let mut context = TaskContext::from_waker(&waker);
@@ -611,6 +635,7 @@ fn parameters_that_do_not_fit_are_refused_with_the_path_before_anything_runs() {
     let h = harness();
     let mut invocation = h
         .engine
+        .by(Caller::Interface)
         .invoke("test.numbers.count", &json!({"to": "three"}));
     let events = drain(&mut invocation);
     assert_well_ordered(&events);
@@ -629,7 +654,10 @@ fn parameters_that_do_not_fit_are_refused_with_the_path_before_anything_runs() {
     );
     assert_eq!(h.spawner.pending(), 0, "nothing was spawned");
 
-    let mut missing = h.engine.invoke("test.numbers.count", &json!({}));
+    let mut missing = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({}));
     let events = drain(&mut missing);
     let [Event::Failed(error)] = events.as_slice() else {
         panic!("expected a refusal");
@@ -649,7 +677,7 @@ fn an_unknown_command_is_refused_as_not_found() {
     covers!("ARC-035", "ARC-036");
     let h = harness();
     for id in ["no.such.command", "Not A Command", ""] {
-        let mut invocation = h.engine.invoke(id, &json!({}));
+        let mut invocation = h.engine.by(Caller::Interface).invoke(id, &json!({}));
         let events = drain(&mut invocation);
         let [Event::Failed(error)] = events.as_slice() else {
             panic!("{events:?}");
@@ -670,7 +698,10 @@ fn a_slow_command_never_runs_on_the_polling_side() {
     // The frame-time measurement of ARC-040 itself is the interface's test.
     covers!("ARC-036");
     let h = harness();
-    let mut invocation = h.engine.invoke("test.things.slow", &Value::Null);
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.things.slow", &Value::Null);
     assert_eq!(h.slow_polls.load(Ordering::SeqCst), 0, "invoke ran no work");
     for _frame in 0..100 {
         assert!(invocation.try_next().is_none());
@@ -691,7 +722,10 @@ fn a_slow_command_never_runs_on_the_polling_side() {
 fn the_engine_logs_start_and_outcome_without_parameters_or_results() {
     covers!("ARC-081", "SEC-040");
     let h = harness();
-    let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 1}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.numbers.count", &json!({"to": 1}));
     h.spawner.run_until_stalled();
     h.clock.advance(Duration::from_millis(25));
     h.count.gate.open();
@@ -701,7 +735,10 @@ fn the_engine_logs_start_and_outcome_without_parameters_or_results() {
             .last()
             .is_some_and(Event::is_terminal)
     );
-    let failed = h.engine.invoke("test.things.fail", &json!(null));
+    let failed = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("test.things.fail", &json!(null));
     h.spawner.run_until_stalled();
     drop(failed);
     let lines: Vec<String> = h.log.records().iter().map(ToString::to_string).collect();
@@ -730,7 +767,10 @@ fn a_task_the_spawner_refuses_ends_the_invocation_instead_of_hanging() {
         FakeSpawner::SPAWN,
         Error::new(Category::Internal, error_code!("test.shutting_down")),
     );
-    let mut invocation = h.engine.invoke("app.info", &json!({}));
+    let mut invocation = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("app.info", &json!({}));
     let events = drain(&mut invocation);
     let [Event::Failed(error)] = events.as_slice() else {
         panic!("{events:?}");
@@ -748,8 +788,14 @@ fn a_task_the_spawner_refuses_ends_the_invocation_instead_of_hanging() {
 fn app_info_reports_the_build_the_platform_and_the_capabilities() {
     covers!("ARC-083", "ARC-022");
     let h = harness();
-    let mut typed = h.engine.call::<AppInfo>(AppInfoParams {});
-    let mut json = h.engine.invoke("app.info", &json!({}));
+    let mut typed = h
+        .engine
+        .by(Caller::Interface)
+        .call::<AppInfo>(AppInfoParams {});
+    let mut json = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("app.info", &json!({}));
     h.spawner.run_until_stalled();
     let output = block_on(typed.outcome()).unwrap().unwrap();
     assert_eq!(output.version, "1.2.3");
@@ -776,7 +822,10 @@ fn app_info_reports_the_build_the_platform_and_the_capabilities() {
         })
     );
     // `app.info` takes `{}` and nothing else.
-    let mut extra = h.engine.invoke("app.info", &json!({"verbose": true}));
+    let mut extra = h
+        .engine
+        .by(Caller::Interface)
+        .invoke("app.info", &json!({"verbose": true}));
     let events = drain(&mut extra);
     let [Event::Failed(error)] = events.as_slice() else {
         panic!("expected a refusal");
@@ -797,7 +846,9 @@ fn a_typed_call_of_an_unregistered_command_is_not_found() {
     covers!("ARC-036");
     let h = harness();
     let engine = Engine::new(Registry::new(), h.engine_ports(), None);
-    let mut invocation = engine.call::<AppInfo>(AppInfoParams {});
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .call::<AppInfo>(AppInfoParams {});
     let error = block_on(invocation.outcome()).unwrap().unwrap_err();
     assert_eq!(error.code(), NOT_FOUND);
 }
@@ -999,7 +1050,9 @@ fn nothing_follows_the_end_even_from_a_context_kept_after_it() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.keep", &json!(null));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
     h.spawner.run_until_stalled();
     assert!(invocation.channel().holds_task_waker(), "the task waits");
     gate.open();
@@ -1023,7 +1076,9 @@ fn a_cancelled_invocation_takes_no_more_progress_or_partial_results() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.keep", &json!(null));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
     h.spawner.run_until_stalled();
     invocation.cancel();
     // Reported after the cancellation but before the task has noticed it.
@@ -1047,7 +1102,9 @@ fn cancelling_wakes_a_command_that_waits_for_something_that_never_comes() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.forever", &json!(null));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.forever", &json!(null));
     h.spawner.run_until_stalled();
     assert_eq!(h.spawner.pending(), 1, "the command waits");
     assert_eq!(h.spawner.run_until_stalled(), 0, "and nothing wakes it");
@@ -1063,7 +1120,9 @@ fn two_million_progress_values_with_nobody_reading_hold_one_event_and_notify_onc
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.keep", &json!(null));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
     h.spawner.run_until_stalled();
     // `Started` is read first, so the queue is empty when the progress values begin: each
     // newer value then replaces an unread one, which is no reason to notify again.
@@ -1107,7 +1166,9 @@ fn a_flood_of_progress_from_one_poll_holds_started_the_latest_value_and_the_end(
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.flood", &json!(2_000_000));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.flood", &json!(2_000_000));
     h.spawner.run_until_stalled();
     assert_eq!(invocation.channel().queued(), 3);
     // Once when `Started` found the queue empty, once at the end.
@@ -1133,7 +1194,9 @@ fn at_most_sixty_four_partial_results_wait_unread() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.pages", &json!(500));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.pages", &json!(500));
     h.spawner.run_until_stalled();
     assert_eq!(h.spawner.pending(), 1, "the command waits for room");
     let events = drain(&mut invocation);
@@ -1152,7 +1215,9 @@ fn a_slow_reader_gets_every_partial_result_in_order_from_a_bounded_queue() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.pages", &json!(1_000));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.pages", &json!(1_000));
     let mut pages = Vec::new();
     let mut end = None;
     while end.is_none() {
@@ -1178,7 +1243,9 @@ fn dropping_the_handle_lets_a_waiting_command_go_on_without_keeping_its_results(
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let invocation = engine.invoke("test.things.pages", &json!(500));
+    let invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.pages", &json!(500));
     h.spawner.run_until_stalled();
     assert_eq!(invocation.channel().queued(), PARTIAL_RESULTS_CAPACITY + 1);
     assert_eq!(h.spawner.pending(), 1, "the command waits for room");
@@ -1208,7 +1275,9 @@ fn a_command_that_panics_fails_with_command_panicked_and_the_crash_note_is_writt
         firecraft_ports::PlatformKind::Desktop,
         Box::new(|_| {}),
     );
-    let mut invocation = engine.invoke("test.things.crash", &json!(null));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.crash", &json!(null));
     h.spawner.run_until_stalled();
     std::panic::set_hook(previous);
     let events = drain(&mut invocation);
@@ -1261,7 +1330,10 @@ fn the_one_consumer_is_always_woken_by_the_end_from_another_thread() {
     covers!("ARC-036");
     for round in 0..50_u64 {
         let h = harness();
-        let mut invocation = h.engine.invoke("test.numbers.count", &json!({"to": 3}));
+        let mut invocation = h
+            .engine
+            .by(Caller::Interface)
+            .invoke("test.numbers.count", &json!({"to": 3}));
         let consumer = std::thread::spawn(move || park_on(invocation.outcome()));
         if round % 2 == 0 {
             std::thread::yield_now();
@@ -1301,7 +1373,9 @@ fn poll_once<F: Future + Unpin>(future: &mut F, waker: &Waker) -> Poll<F::Output
 /// An invocation of the keeper with its queue of partial results full, and the kept context.
 fn full_queue(h: &Harness, kept: &Kept, gate: &Gate) -> (Engine, Invocation<Value>, Context) {
     let engine = engine_with(h, kept, gate);
-    let invocation = engine.invoke("test.things.keep", &json!(null));
+    let invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
     h.spawner.run_until_stalled();
     let context = kept.lock().unwrap().clone().unwrap();
     for page in 0..PARTIAL_RESULTS_CAPACITY {
@@ -1378,7 +1452,9 @@ fn producers_on_several_threads_all_get_their_partial_results_through() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.keep", &json!(null));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
     h.spawner.run_until_stalled();
     let context = kept.lock().unwrap().clone().unwrap();
     // Each thread waits under its own waker: a lost wake-up leaves one parked for good, which
@@ -1431,7 +1507,9 @@ fn cancelling_discards_what_waits_unread_and_releases_a_waiting_command() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let mut invocation = engine.invoke("test.things.pages", &json!(500));
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.pages", &json!(500));
     h.spawner.run_until_stalled();
     assert_eq!(invocation.channel().queued(), PARTIAL_RESULTS_CAPACITY + 1);
     assert_eq!(h.spawner.pending(), 1, "the command waits for room");
@@ -1541,7 +1619,9 @@ fn nobody_is_notified_once_the_handle_is_dropped() {
     let h = harness();
     let (kept, gate) = (Kept::default(), Gate::default());
     let engine = engine_with(&h, &kept, &gate);
-    let invocation = engine.invoke("test.things.keep", &json!(null));
+    let invocation = engine
+        .by(Caller::Interface)
+        .invoke("test.things.keep", &json!(null));
     h.spawner.run_until_stalled();
     assert_eq!(h.notified.load(Ordering::SeqCst), 1, "Started");
     drop(invocation);
@@ -1632,7 +1712,9 @@ fn a_cancel_that_meets_the_commands_own_end_follows_the_rule_of_the_module() {
         // It stopped because of the cancel: cancelled, never failed with the cancel's code.
         ("partial", Event::Cancelled),
     ] {
-        let mut invocation = engine.invoke("test.things.self_cancel", &json!(ending));
+        let mut invocation = engine
+            .by(Caller::Interface)
+            .invoke("test.things.self_cancel", &json!(ending));
         *command.canceller.lock().unwrap() = Some(invocation.canceller());
         h.spawner.run_until_stalled();
         let events = drain(&mut invocation);
@@ -1757,7 +1839,9 @@ fn a_cancel_from_another_thread_ends_as_cancelled_or_finished_never_failed() {
     let (mut cancelled, mut finished) = (0_u32, 0_u32);
     for round in 0..300_u64 {
         let pages = round.wrapping_mul(37) % 150;
-        let mut invocation = engine.invoke("test.things.stream", &json!(pages));
+        let mut invocation = engine
+            .by(Caller::Interface)
+            .invoke("test.things.stream", &json!(pages));
         let canceller = invocation.canceller();
         let spin = round.wrapping_mul(13) % 2_000;
         let cancel = std::thread::spawn(move || {
@@ -1836,7 +1920,9 @@ fn work_the_runtime_drops_after_a_cancel_ends_as_cancelled_and_otherwise_as_aban
             ..h.engine_ports()
         };
         let engine = Engine::new(registry, ports, None);
-        let mut invocation = engine.invoke("test.things.forever", &json!(null));
+        let mut invocation = engine
+            .by(Caller::Interface)
+            .invoke("test.things.forever", &json!(null));
         spawner.run_until_stalled();
         if cancel {
             invocation.cancel();

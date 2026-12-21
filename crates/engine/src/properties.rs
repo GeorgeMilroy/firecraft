@@ -34,7 +34,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value, json};
 
 use crate::params::{PARAMS_DUPLICATE_KEY, PARAMS_MALFORMED, from_value, parse_json};
-use crate::{About, BuildInfo, Engine, NOT_FOUND, Ports, commands};
+use crate::{About, BuildInfo, Caller, Engine, NOT_FOUND, Ports, commands};
 
 /// A JSON document as text is written: an object is a list of entries, so a key can be given
 /// twice, and a number is the text of its literal.
@@ -1191,7 +1191,7 @@ proptest! {
     ) {
         covers!(P: "ARC-004");
         let (engine, spawner) = engine();
-        let mut invocation = engine.invoke(&id, &params);
+        let mut invocation = engine.by(Caller::Cli).invoke(&id, &params);
         spawner.run_until_stalled();
         let outcome = block_on(invocation.outcome());
         prop_assert!(outcome.is_some(), "{id:?} with {params} did not end");

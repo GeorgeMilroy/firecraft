@@ -20,7 +20,7 @@ use firecraft_engine::commands::connections::{
     Duplicate, DuplicateParams, Remove, RemoveOutput, RemoveParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Caller, Invocation, Options, StoreState};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::PlatformKind;
@@ -857,7 +857,7 @@ fn remove_dialog(ctx: &egui::Context, screens: &mut Screens) {
     };
     if confirmed && matches!(remove.statement, Some(Load::Ready(_))) {
         // The engine asks for the connection's name; the user does not type it (SEC-124).
-        let options = Options::by(Caller::Interface).confirmed(target.name.clone());
+        let options = Options::default().confirmed(target.name.clone());
         let running = screens.engine.call_with::<Remove>(
             RemoveParams {
                 connection: target.id.clone(),

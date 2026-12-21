@@ -9,7 +9,7 @@
 
 use firecraft_engine::commands::settings::{Get, GetParams, Set, SetParams, SettingsOutput};
 use firecraft_engine::settings::{Settings, TABLE};
-use firecraft_engine::{CANCELLED, Changes, Engine, Event, Invocation, StoreState};
+use firecraft_engine::{CANCELLED, Changes, Event, Invocation, Invoker, StoreState};
 use firecraft_model::{Category, Error};
 use std::collections::BTreeMap;
 
@@ -24,7 +24,7 @@ struct Write {
 
 /// The settings as the engine keeps them, and as the screens show them meanwhile.
 pub(crate) struct EngineStore {
-    engine: Engine,
+    engine: Invoker,
     state: StoreState,
     /// What the screens show: the saved settings, with the changes not yet answered, or the
     /// session's settings while the store is not open.
@@ -46,8 +46,8 @@ pub(crate) struct EngineStore {
 impl EngineStore {
     /// The settings of `engine`, read at once unless the program has no store or it cannot be
     /// opened. Until the answer comes, the defaults are shown.
-    pub(crate) fn new(engine: Engine) -> Self {
-        let state = engine.store_state();
+    pub(crate) fn new(engine: Invoker) -> Self {
+        let state = engine.engine().store_state();
         let mut store = Self {
             engine,
             state,

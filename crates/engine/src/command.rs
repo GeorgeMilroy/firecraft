@@ -151,19 +151,19 @@ pub struct Context {
 }
 
 impl Context {
-    pub(crate) fn new(ports: Ports, events: Arc<dyn Emitter>, local: Arc<Local>) -> Self {
+    /// The context of an invocation by `caller`.
+    pub(crate) fn new(
+        ports: Ports,
+        events: Arc<dyn Emitter>,
+        local: Arc<Local>,
+        caller: Caller,
+    ) -> Self {
         Self {
             ports,
             events,
             local,
-            caller: Caller::Interface,
+            caller,
         }
-    }
-
-    /// The context of an invocation by `caller`.
-    pub(crate) fn by(mut self, caller: Caller) -> Self {
-        self.caller = caller;
-        self
     }
 
     /// Who called the command.

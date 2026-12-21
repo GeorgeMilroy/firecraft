@@ -260,7 +260,9 @@ mod tests {
             let _inside = runtime.enter();
             let sink = Arc::new(firecraft_ports::RingBufferSink::default());
             let engine = crate::engine(sink).unwrap();
-            engine.invoke("app.info", &serde_json::json!({}))
+            engine
+                .by(firecraft_engine::Caller::Cli)
+                .invoke("app.info", &serde_json::json!({}))
         };
         watcher.watch(invocation.canceller());
         watcher.act(Action::Cancel, exit);

@@ -131,9 +131,10 @@ impl Rig {
         params: &Value,
         confirm: Option<&str>,
     ) -> Result<Value, Error> {
-        let mut options = Options::by(caller);
-        options.confirm = confirm.map(str::to_owned);
-        let mut invocation = self.engine.invoke_with(id, params, options);
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let mut invocation = self.engine.by(caller).invoke_with(id, params, options);
         self.spawner.run_until_stalled();
         block_on(invocation.outcome()).expect("the invocation ends")
     }
@@ -301,13 +302,15 @@ fn without_store_ports_the_store_commands_fail_with_one_error() {
         ("data.erase_all", json!({})),
     ] {
         let mut invocation =
-            engine.invoke_with(id, &params, Options::by(Caller::Cli).confirmed("erase"));
+            engine
+                .by(Caller::Cli)
+                .invoke_with(id, &params, Options::default().confirmed("erase"));
         spawner.run_until_stalled();
         let error = block_on(invocation.outcome()).unwrap().unwrap_err();
         assert_eq!(error.code(), STORE_UNAVAILABLE, "{id}");
         assert_eq!(text_fact(&error, "state"), Some("absent"), "{id}");
     }
-    let mut info = engine.invoke("app.info", &json!({}));
+    let mut info = engine.by(Caller::Interface).invoke("app.info", &json!({}));
     spawner.run_until_stalled();
     assert!(block_on(info.outcome()).unwrap().is_ok());
     drop(rig);
@@ -771,6 +774,7 @@ fn clearing_runs_only_with_the_family_name_as_confirmation() {
     // The typed call is refused the same way.
     let mut typed = rig
         .engine
+        .by(Caller::Interface)
         .call::<commands::data::Clear>(commands::data::ClearParams {
             family: commands::data::DataFamily::Connections,
         });
@@ -907,10 +911,9 @@ fn interactive_only_commands_are_refused_to_other_callers() {
         }
     }
     for caller in [Caller::Script, Caller::Automation, Caller::Assistant] {
-        let mut invocation = rig.engine.invoke_with(
+        let mut invocation = rig.engine.by(caller).invoke(
             "settings.set",
             &json!({"key": "appearance.theme", "value": "dark"}),
-            Options::by(caller),
         );
         // Refused before anything is spawned: the refusal is the only event.
         assert_eq!(rig.spawner.pending(), 0);
@@ -942,11 +945,10 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
     covers!("ARC-033", "SEC-050", "QA-057");
     let rig = rig();
     let probe = |caller| {
-        let mut invocation = rig.engine.invoke_with(
-            "testkit.probes.write",
-            &json!({"connection": "demo"}),
-            Options::by(caller),
-        );
+        let mut invocation = rig
+            .engine
+            .by(caller)
+            .invoke("testkit.probes.write", &json!({"connection": "demo"}));
         let spawned = rig.spawner.pending();
         rig.spawner.run_until_stalled();
         (spawned, block_on(invocation.outcome()).unwrap())
@@ -968,11 +970,12 @@ fn the_safety_gate_refuses_writes_to_a_read_only_connection_before_the_body_runs
         assert_eq!(text_fact(&refused, "rule"), Some("read_only"));
     }
     // The typed call passes the same gate.
-    let mut typed =
-        rig.engine
-            .call::<commands::probe::WriteProbe>(commands::probe::WriteProbeParams {
-                connection: String::from("demo"),
-            });
+    let mut typed = rig
+        .engine
+        .by(Caller::Interface)
+        .call::<commands::probe::WriteProbe>(commands::probe::WriteProbeParams {
+            connection: String::from("demo"),
+        });
     assert_eq!(rig.spawner.pending(), 0);
     assert_eq!(
         block_on(typed.outcome()).unwrap().unwrap_err().code(),

@@ -303,7 +303,8 @@ fn desktop() -> Desktop {
 impl Desktop {
     async fn run(&self, id: &str, params: Value) -> Result<Value, Error> {
         self.engine
-            .invoke_with(id, &params, Options::by(Caller::Interface))
+            .by(Caller::Interface)
+            .invoke(id, &params)
             .outcome()
             .await
     }
@@ -696,10 +697,13 @@ async fn a_host_of_another_machine_is_reached_only_once_the_user_adds_it() {
 
     let id = added["connection"]["id"].as_str().unwrap();
     let name = added["connection"]["name"].as_str().unwrap();
-    let mut options = Options::by(Caller::Interface);
-    options.confirm = Some(name.to_owned());
     app.engine
-        .invoke_with("connections.remove", &json!({"connection": id}), options)
+        .by(Caller::Interface)
+        .invoke_with(
+            "connections.remove",
+            &json!({"connection": id}),
+            Options::default().confirmed(name),
+        )
         .outcome()
         .await
         .unwrap();

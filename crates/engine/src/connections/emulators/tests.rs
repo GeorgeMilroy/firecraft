@@ -256,9 +256,7 @@ fn rig() -> Rig {
 
 impl Rig {
     fn run(&self, id: &str, params: &Value) -> Result<Value, Error> {
-        let mut invocation = self
-            .engine
-            .invoke_with(id, params, Options::by(Caller::Interface));
+        let mut invocation = self.engine.by(Caller::Interface).invoke(id, params);
         self.spawner.run_until_stalled();
         block_on(invocation.outcome()).expect("the invocation ends")
     }
@@ -589,11 +587,11 @@ fn discovery_and_the_egress_policy_hold_the_same_added_hosts() {
     // Removing the connection takes its hosts out of the policy.
     let id = added["connection"]["id"].as_str().unwrap();
     let name = added["connection"]["name"].as_str().unwrap();
-    let mut options = Options::by(Caller::Interface);
-    options.confirm = Some(name.to_owned());
-    let mut removed =
-        rig.engine
-            .invoke_with("connections.remove", &json!({"connection": id}), options);
+    let mut removed = rig.engine.by(Caller::Interface).invoke_with(
+        "connections.remove",
+        &json!({"connection": id}),
+        Options::default().confirmed(name),
+    );
     rig.spawner.run_until_stalled();
     block_on(removed.outcome()).unwrap().unwrap();
     assert!(rig.policy_hosts().is_empty());
@@ -846,11 +844,10 @@ fn a_cancelled_discovery_sends_nothing_more() {
     let rig = rig();
     // The hub's answer never comes.
     rig.suite.reply("127.0.0.1:4400 /emulators", Reply::Hang);
-    let mut invocation = rig.engine.invoke_with(
-        "connections.discover_emulators",
-        &json!({}),
-        Options::by(Caller::Interface),
-    );
+    let mut invocation = rig
+        .engine
+        .by(Caller::Interface)
+        .invoke("connections.discover_emulators", &json!({}));
     rig.spawner.run_until_stalled();
     let before = rig.suite.sent().len();
     assert!(before >= 1);

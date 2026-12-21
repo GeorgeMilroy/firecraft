@@ -440,9 +440,10 @@ impl Rig {
         params: &Value,
         confirm: Option<&str>,
     ) -> Result<Value, Error> {
-        let mut options = Options::by(caller);
-        options.confirm = confirm.map(str::to_owned);
-        let mut invocation = self.engine.invoke_with(id, params, options);
+        let options = Options {
+            confirm: confirm.map(str::to_owned),
+        };
+        let mut invocation = self.engine.by(caller).invoke_with(id, params, options);
         self.spawner.run_until_stalled();
         block_on(invocation.outcome()).expect("the invocation ends")
     }

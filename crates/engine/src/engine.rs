@@ -126,41 +126,31 @@ impl Engine {
         &self.inner.registry
     }
 
-    /// Invokes the command `id` with JSON parameters, as the CLI and automation clients do.
-    ///
-    /// Returns at once. The parameters are checked first; the command then runs as a task on the
-    /// `Spawner` port, and its events arrive through the handle. A refusal is the handle's only
-    /// event, [`Event::Failed`]: `NotFound` with code [`NOT_FOUND`] for an unknown ID, and
-    /// `InvalidInput` with code `command.params.invalid` and the path of the offending field for
-    /// parameters that do not fit (see [`params`](crate::params)).
-    ///
-    /// The engine's [`Notify`] may run before this returns: a refusal queues its event, and
-    /// notifies, on the caller's thread inside this call. The events of a running command notify
-    /// from the spawner's thread. See [`Notify`] for what the callback may do.
-    ///
-    /// The caller is the interface; [`Engine::invoke_with`] names another, and gives a
-    /// confirmation.
+    /// The engine as `caller` invokes it: the only way to run a command. Every invocation says
+    /// who makes it, because a command that only the user may run is refused to every other
+    /// caller (ARC-039); nothing picks a caller for code that does not name one.
     #[must_use]
-    pub fn invoke(&self, id: &str, params: &Value) -> Invocation<Value> {
-        self.invoke_with(id, params, Options::by(Caller::Interface))
+    pub fn by(&self, caller: Caller) -> Invoker {
+        Invoker {
+            engine: self.clone(),
+            caller,
+        }
     }
 
-    /// Invokes the command `id` as [`Engine::invoke`] does, for the caller and with the
-    /// confirmation of `options`. Besides the refusals of `invoke`, the handle's only event is
-    /// [`Event::Failed`] when the command is interactive-only and the caller is not interactive
-    /// (`command.interactive_only`, ARC-039), or when the safety policy refuses it (ARC-033);
-    /// a command whose confirmation was not given exactly fails with
-    /// [`CONFIRMATION_REQUIRED`](crate::CONFIRMATION_REQUIRED) after `Started`, before its body
-    /// runs.
-    #[must_use]
-    pub fn invoke_with(&self, id: &str, params: &Value, options: Options) -> Invocation<Value> {
+    fn invoke_as(
+        &self,
+        caller: Caller,
+        id: &str,
+        params: &Value,
+        options: Options,
+    ) -> Invocation<Value> {
         let channel = shared(Channel::new(self.inner.notify.clone()));
         let Some(entry) = self.inner.registry.get(id) else {
             self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
             return Invocation::new(channel);
         };
         let meta = *entry.meta();
-        let context = self.context(&channel);
+        let context = self.context(&channel, caller);
         match entry.start_json(params, context, options, &self.inner.local.net().marks) {
             Ok(work) => self.spawn(&channel, work, &meta),
             Err(error) => self.refuse(&channel, Some(&meta), error),
@@ -168,19 +158,9 @@ impl Engine {
         Invocation::new(channel)
     }
 
-    /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
-    /// Behaves as [`Engine::invoke`] does, without going through JSON, and may likewise call
-    /// [`Notify`] before it returns.
-    #[must_use]
-    pub fn call<C: Command>(&self, params: C::Params) -> Invocation<C::Output> {
-        self.call_with::<C>(params, Options::by(Caller::Interface))
-    }
-
-    /// Invokes the command `C` as [`Engine::call`] does, for the caller and with the
-    /// confirmation of `options`, refusing as [`Engine::invoke_with`] does.
-    #[must_use]
-    pub fn call_with<C: Command>(
+    fn call_as<C: Command>(
         &self,
+        caller: Caller,
         params: C::Params,
         options: Options,
     ) -> Invocation<C::Output> {
@@ -195,7 +175,7 @@ impl Engine {
             self.refuse(&channel, None, Error::new(Category::NotFound, NOT_FOUND));
             return Invocation::new(channel);
         };
-        let context = self.context(&channel);
+        let context = self.context(&channel, caller);
         match dispatch::admit(
             command,
             params,
@@ -209,12 +189,17 @@ impl Engine {
         Invocation::new(channel)
     }
 
-    fn context<T: MaybeSend + 'static>(&self, channel: &Arc<Channel<T>>) -> Context {
+    fn context<T: MaybeSend + 'static>(
+        &self,
+        channel: &Arc<Channel<T>>,
+        caller: Caller,
+    ) -> Context {
         let events: Arc<dyn Emitter> = channel.clone();
         Context::new(
             self.inner.ports.clone(),
             events,
             Arc::clone(&self.inner.local),
+            caller,
         )
     }
 
@@ -267,5 +252,74 @@ impl std::fmt::Debug for Engine {
         f.debug_struct("Engine")
             .field("registry", &self.inner.registry)
             .finish_non_exhaustive()
+    }
+}
+
+/// The engine as one caller invokes it, from [`Engine::by`]. Cheap to clone; clones share the
+/// engine and keep the caller. There is no other way to build one, so every invocation names
+/// its caller where the handle is made.
+#[derive(Clone, Debug)]
+pub struct Invoker {
+    engine: Engine,
+    caller: Caller,
+}
+
+impl Invoker {
+    /// The caller every invocation through this handle is made by.
+    #[must_use]
+    pub const fn caller(&self) -> Caller {
+        self.caller
+    }
+
+    /// The engine behind this handle, for what is not an invocation: the store's state, the
+    /// changes to show, the registry.
+    #[must_use]
+    pub const fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// Invokes the command `id` with JSON parameters, as the CLI and automation clients do.
+    ///
+    /// Returns at once. The parameters are checked first; the command then runs as a task on the
+    /// `Spawner` port, and its events arrive through the handle. A refusal is the handle's only
+    /// event, [`Event::Failed`]: `NotFound` with code [`NOT_FOUND`] for an unknown ID,
+    /// `InvalidInput` with code `command.params.invalid` and the path of the offending field for
+    /// parameters that do not fit (see [`params`](crate::params)), `Permission` with code
+    /// `command.interactive_only` when the command is interactive-only and this handle's caller
+    /// is not interactive (ARC-039), or the safety policy's refusal (ARC-033). A command whose
+    /// confirmation was not given exactly fails with
+    /// [`CONFIRMATION_REQUIRED`](crate::CONFIRMATION_REQUIRED) after `Started`, before its body
+    /// runs; [`Invoker::invoke_with`] gives one.
+    ///
+    /// The engine's [`Notify`] may run before this returns: a refusal queues its event, and
+    /// notifies, on the caller's thread inside this call. The events of a running command notify
+    /// from the spawner's thread. See [`Notify`] for what the callback may do.
+    #[must_use]
+    pub fn invoke(&self, id: &str, params: &Value) -> Invocation<Value> {
+        self.invoke_with(id, params, Options::default())
+    }
+
+    /// Invokes the command `id` as [`Invoker::invoke`] does, with the confirmation of `options`.
+    #[must_use]
+    pub fn invoke_with(&self, id: &str, params: &Value, options: Options) -> Invocation<Value> {
+        self.engine.invoke_as(self.caller, id, params, options)
+    }
+
+    /// Invokes the command `C` with typed parameters, for Rust callers such as the interface.
+    /// Behaves as [`Invoker::invoke`] does, without going through JSON, and may likewise call
+    /// [`Notify`] before it returns.
+    #[must_use]
+    pub fn call<C: Command>(&self, params: C::Params) -> Invocation<C::Output> {
+        self.call_with::<C>(params, Options::default())
+    }
+
+    /// Invokes the command `C` as [`Invoker::call`] does, with the confirmation of `options`.
+    #[must_use]
+    pub fn call_with<C: Command>(
+        &self,
+        params: C::Params,
+        options: Options,
+    ) -> Invocation<C::Output> {
+        self.engine.call_as::<C>(self.caller, params, options)
     }
 }

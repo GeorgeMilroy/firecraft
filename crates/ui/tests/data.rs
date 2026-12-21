@@ -15,9 +15,9 @@ mod common;
 use common::{Rig, Saved, Shell, activate, click, has, settle, shows};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use firecraft_engine::StoreState;
 use firecraft_engine::commands::settings::{Set, SetParams};
 use firecraft_engine::settings::{Settings, TABLE};
+use firecraft_engine::{Caller, StoreState};
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::{FakeFileSink, FakeFileSource, FakeKeyProtector, block_on};
 use firecraft_ports::{InstanceLock as _, KeyUnavailable, PlatformKind, Table};
@@ -258,10 +258,15 @@ fn a_change_made_here_sends_only_that_setting_and_keeps_one_made_elsewhere() {
         .map(|row| row.key)
         .find(|key| compact.get(key) != Settings::default().get(key))
         .unwrap();
-    let elsewhere = harness.state().0.engine().call::<Set>(SetParams {
-        key: density.to_owned(),
-        value: compact.get(density).unwrap(),
-    });
+    let elsewhere = harness
+        .state()
+        .0
+        .engine()
+        .by(Caller::Cli)
+        .call::<Set>(SetParams {
+            key: density.to_owned(),
+            value: compact.get(density).unwrap(),
+        });
     rig.spawner.run_until_stalled();
     drop(elsewhere);
     // In the next frame, the user changes the theme.

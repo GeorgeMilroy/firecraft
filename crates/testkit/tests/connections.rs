@@ -210,9 +210,14 @@ async fn run_confirmed(
     params: Value,
     confirm: Option<&str>,
 ) -> Result<Value, Error> {
-    let mut options = Options::by(Caller::Interface);
-    options.confirm = confirm.map(str::to_owned);
-    engine.invoke_with(id, &params, options).outcome().await
+    let options = Options {
+        confirm: confirm.map(str::to_owned),
+    };
+    engine
+        .by(Caller::Interface)
+        .invoke_with(id, &params, options)
+        .outcome()
+        .await
 }
 
 async fn list(engine: &Engine) -> Vec<Value> {
@@ -256,6 +261,7 @@ async fn a_service_account_connection_from_its_key_to_its_removal() {
     let folder = Folder::new();
     let first = engine(&folder, &google);
     let added = first
+        .by(Caller::Interface)
         .call::<AddServiceAccount>(AddServiceAccountParams {
             key: SecretText::new(key_file(&key)),
             project_id: None,

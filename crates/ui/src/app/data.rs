@@ -990,8 +990,7 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
         return;
     };
     if confirmed && let Some(Load::Ready(statement)) = &clear.statement {
-        let options =
-            Options::by(firecraft_engine::Caller::Interface).confirmed(statement.confirm.clone());
+        let options = Options::default().confirmed(statement.confirm.clone());
         let running = screens
             .engine
             .call_with::<Clear>(ClearParams { family }, options);
@@ -1064,8 +1063,7 @@ fn erase_dialog(ctx: &Context, screens: &mut Screens) {
         && erase.typed.trim() == statement.confirm
     {
         // What the user typed is what is sent: the engine compares it with its own word.
-        let options =
-            Options::by(firecraft_engine::Caller::Interface).confirmed(erase.typed.trim());
+        let options = Options::default().confirmed(erase.typed.trim());
         let running = screens
             .engine
             .call_with::<EraseAll>(EraseParams {}, options);

@@ -192,9 +192,12 @@ async fn run_confirmed(
     params: Value,
     confirm: Option<&str>,
 ) -> Result<Value, Error> {
-    let mut options = Options::by(Caller::Interface);
-    options.confirm = confirm.map(str::to_owned);
-    let mut invocation = engine.invoke_with(id, &params, options);
+    let options = Options {
+        confirm: confirm.map(str::to_owned),
+    };
+    let mut invocation = engine
+        .by(Caller::Interface)
+        .invoke_with(id, &params, options);
     let jumping = async {
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;

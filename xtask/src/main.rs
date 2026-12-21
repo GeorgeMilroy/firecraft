@@ -98,8 +98,8 @@ Commands:
                 Check that the app icon files in apps/firecraft/assets/icon are what the brand
                 kit's images in brand/icons give (PRD-043); --write builds them: PNG at 16 to
                 1024 pixels, the Windows .ico, the macOS .icns and the window icon's raw pixels
-  rules         Check the rules about the repository itself (ARC-003, ARC-005, ARC-081, PRD-005,
-                QA-011, QA-042, QA-071, QA-074)
+  rules         Check the rules about the repository itself (ARC-003, ARC-005, ARC-039, ARC-081,
+                PRD-005, QA-011, QA-042, QA-071, QA-074)
   secrets [--since <revision>]
                 Scan every file, and the lines added by each commit of a range, for credentials
                 (SEC-086). Without --since, the range is the commits since the merge base with

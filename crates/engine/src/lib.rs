@@ -16,8 +16,9 @@
 //! - The [`Registry`] holds commands with their types erased, refuses a duplicate or malformed
 //!   ID, and lists each [`CommandSpec`], with the JSON Schemas of its parameters and result, in
 //!   order of ID.
-//! - The [`Engine`] invokes a command by ID with JSON parameters ([`Engine::invoke`]) or by type
-//!   ([`Engine::call`]). Either returns an [`Invocation`] at once; the command runs as a task on
+//! - The [`Engine`] invokes a command only for a named caller: [`Engine::by`] gives an
+//!   [`Invoker`], which invokes by ID with JSON parameters ([`Invoker::invoke`]) or by type
+//!   ([`Invoker::call`]). Either returns an [`Invocation`] at once; the command runs as a task on
 //!   the `Spawner` port. The handle delivers [`Event`]s in the order its module documents; it
 //!   can be polled without blocking ([`Invocation::try_next`], once per frame in the
 //!   interface), awaited ([`Invocation::next`], [`Invocation::outcome`], in the CLI) and
@@ -71,7 +72,7 @@ pub use about::{About, BuildInfo};
 pub use command::{Command, ConfirmText, Confirmation, Context, Ports};
 pub use connections::{ConnectionChanges, NetworkPorts};
 pub use dispatch::{CONFIRMATION_REQUIRED, Options};
-pub use engine::{Engine, NOT_FOUND};
+pub use engine::{Engine, Invoker, NOT_FOUND};
 /// How the store keeps a second instance from writing, for [`StorePorts`].
 pub use firecraft_store::Fencing;
 /// Where credentials are kept, for [`StorePorts`].
@@ -85,6 +86,9 @@ pub use registry::Registry;
 pub use safety::{Caller, ConnectionMarks};
 pub use secret::SecretText;
 pub use spec::{CommandMeta, CommandSpec, StoreNeed};
+
+#[cfg(test)]
+mod caller_tests;
 
 #[cfg(test)]
 mod properties;

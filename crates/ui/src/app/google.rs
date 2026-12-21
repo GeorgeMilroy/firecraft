@@ -23,8 +23,7 @@ use firecraft_engine::commands::projects::{List, ListOutput, ListParams, Project
 use firecraft_engine::connections::google::{AccountState, AccountView, ServiceName};
 use firecraft_engine::connections::view::Tag;
 use firecraft_engine::{
-    CONFIRMATION_REQUIRED, Caller, Changes, Engine, Invocation, Options, STORE_UNAVAILABLE,
-    StoreState,
+    CONFIRMATION_REQUIRED, Changes, Invocation, Invoker, Options, STORE_UNAVAILABLE, StoreState,
 };
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
@@ -139,7 +138,7 @@ impl Accounts {
     /// stale, and takes in what has ended.
     pub(crate) fn follow(
         &mut self,
-        engine: &Engine,
+        engine: &Invoker,
         state: &StoreState,
         changes: &Changes,
         previous: &StoreState,
@@ -334,7 +333,7 @@ impl Accounts {
     }
 
     /// Lists the projects of the account `id` (UX-363, CON-024), replacing an earlier listing.
-    fn list(&mut self, engine: &Engine, id: &str) {
+    fn list(&mut self, engine: &Invoker, id: &str) {
         self.outcome = None;
         let running = engine.call::<List>(ListParams {
             connection: None,
@@ -1376,7 +1375,7 @@ fn sign_out_dialog(ctx: &egui::Context, screens: &mut Screens) {
     };
     if confirmed && let Some(Load::Ready(statement)) = &sign_out.statement {
         // The engine names what it asks for; the user does not type it (SEC-124).
-        let options = Options::by(Caller::Interface).confirmed(statement.confirm_text(&target));
+        let options = Options::default().confirmed(statement.confirm_text(&target));
         let running = screens.engine.call_with::<RemoveCredential>(
             RemoveCredentialParams {
                 connection: None,

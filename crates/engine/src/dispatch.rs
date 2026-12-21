@@ -1,7 +1,7 @@
 //! The one way from an invocation to a command's body: the caller's rule (ARC-039) and the
 //! safety gate (ARC-033) before anything is spawned, then the confirmation (SEC-124) on the
-//! command's task, then the body. [`Engine::invoke`](crate::Engine::invoke) and
-//! [`Engine::call`](crate::Engine::call) both come here, and a body cannot be reached otherwise:
+//! command's task, then the body. [`Invoker::invoke`](crate::Invoker::invoke) and
+//! [`Invoker::call`](crate::Invoker::call) both come here, and a body cannot be reached otherwise:
 //! it needs a [`Context`], which only the engine makes.
 
 use std::sync::Arc;
@@ -10,33 +10,23 @@ use firecraft_model::{Category, Confirm, Error, ErrorCode, error_code, text};
 use firecraft_ports::BoxFuture;
 
 use crate::command::{Command, ConfirmText, Context};
-use crate::safety::{self, Caller, Check, Marks};
+use crate::safety::{self, Check, Marks};
 
 /// The code of an invocation refused because the confirmation its command requires was not
 /// given, or not exactly. The fact `confirm` is the text to give; the command adds the facts of
 /// its statement.
 pub const CONFIRMATION_REQUIRED: ErrorCode = error_code!("command.confirmation_required");
 
-/// How an invocation is made: by whom, and with which confirmation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// How an invocation is made: with which confirmation. Who makes it is said once, by the
+/// [`Invoker`](crate::Invoker) it goes through.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Options {
-    /// Who invokes the command.
-    pub caller: Caller,
     /// The confirmation given: `--confirm <text>` in the CLI, what the user typed or chose in
     /// the interface.
     pub confirm: Option<String>,
 }
 
 impl Options {
-    /// An invocation by `caller`, with no confirmation.
-    #[must_use]
-    pub const fn by(caller: Caller) -> Self {
-        Self {
-            caller,
-            confirm: None,
-        }
-    }
-
     /// The same, with `text` as the confirmation.
     #[must_use]
     pub fn confirmed(mut self, text: impl Into<String>) -> Self {
@@ -56,12 +46,11 @@ pub(crate) fn admit<C: Command>(
 ) -> Result<BoxFuture<'static, Result<C::Output, Error>>, Error> {
     let check = Check {
         meta: &C::META,
-        caller: options.caller,
+        caller: context.caller(),
         connection: C::connection(&params),
     };
     safety::admit_caller(&check)?;
     safety::gate(&check, marks)?;
-    let context = context.by(options.caller);
     Ok(Box::pin(async move {
         confirmed(&*command, &params, &context, options.confirm.as_deref()).await?;
         command.run(params, context).await

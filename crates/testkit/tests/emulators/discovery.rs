@@ -682,11 +682,8 @@ fn desktop_engine(suite: &EmulatorSuite) -> firecraft_engine::Engine {
 
 async fn command(engine: &firecraft_engine::Engine, id: &str, params: &Value) -> Value {
     engine
-        .invoke_with(
-            id,
-            params,
-            firecraft_engine::Options::by(firecraft_engine::Caller::Interface),
-        )
+        .by(firecraft_engine::Caller::Interface)
+        .invoke(id, params)
         .outcome()
         .await
         .unwrap()

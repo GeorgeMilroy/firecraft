@@ -20,7 +20,7 @@ use egui::accesskit::Role;
 use firecraft_engine::commands::connections::{List, ListParams};
 use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{
-    About, BuildInfo, Engine, Event, Invocation, NetworkPorts, Notify, Ports, commands,
+    About, BuildInfo, Caller, Engine, Event, Invocation, NetworkPorts, Notify, Ports, commands,
 };
 use firecraft_model::Error;
 use firecraft_ports::capability::reasons;
@@ -465,7 +465,10 @@ impl Adding {
 
     /// The saved connections, as `connections.list` gives them.
     pub fn connections(&self) -> Vec<ConnectionView> {
-        let mut invocation = self.engine.call::<List>(ListParams {});
+        let mut invocation = self
+            .engine
+            .by(Caller::Interface)
+            .call::<List>(ListParams {});
         self.rig.spawner.run_until_stalled();
         finished(&mut invocation).unwrap().unwrap().connections
     }

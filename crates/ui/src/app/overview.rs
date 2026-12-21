@@ -60,7 +60,7 @@ pub(crate) struct Overview {
 
 impl Overview {
     /// Runs the connection test of `id` (UX-361), unless one is running for it already.
-    pub(crate) fn test(&mut self, engine: &firecraft_engine::Engine, id: &str) {
+    pub(crate) fn test(&mut self, engine: &firecraft_engine::Invoker, id: &str) {
         if self
             .testing
             .as_ref()

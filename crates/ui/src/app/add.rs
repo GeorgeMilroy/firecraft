@@ -40,7 +40,7 @@ use firecraft_engine::commands::connections::{
     SetCredentialParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Caller, Invocation, Options, StoreState};
+use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::PlatformKind;
@@ -745,7 +745,7 @@ impl Add {
             key,
             token,
         };
-        let mut options = Options::by(Caller::Interface);
+        let mut options = Options::default();
         if let Some(confirm) = confirm {
             options = options.confirmed(confirm);
         }

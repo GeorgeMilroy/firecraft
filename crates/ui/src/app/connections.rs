@@ -11,7 +11,7 @@ use firecraft_engine::commands::connections::{List, ListOutput, ListParams};
 use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, CredentialNeed, MethodName, Tag,
 };
-use firecraft_engine::{Changes, Engine, Invocation, STORE_UNAVAILABLE, StoreState};
+use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
@@ -44,7 +44,7 @@ impl Connections {
     /// stale, and takes in a listing that has ended.
     pub(crate) fn follow(
         &mut self,
-        engine: &Engine,
+        engine: &Invoker,
         state: &StoreState,
         changes: &Changes,
         previous: &StoreState,

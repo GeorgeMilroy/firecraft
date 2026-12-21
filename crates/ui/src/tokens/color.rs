@@ -28,6 +28,15 @@
 //! `shadow` and `backdrop` are the shadow of the two elevation levels and the dimming behind a
 //! dialog.
 //!
+//! `connection-1` to `connection-8` are the palette a connection's optional colour is chosen
+//! from (CON-112). They are drawn as a mark beside the environment tag, never in its place, so
+//! each one reaches 3:1 on every surface such a mark sits on (the contrast test). Their hues
+//! keep away from the four environment colors (red, orange, blue, green) and from the gold of
+//! the accent, and they differ in lightness as well as hue, so that they stay apart for people
+//! with the common forms of color blindness as far as eight colors can: cyan, violet, magenta,
+//! pink, lime, teal, sand and grey. Each has a name, which is what the interface says; the
+//! color is never the only way to tell them apart.
+//!
 //! Hover and pressed fills of filled controls, and the tinted backgrounds of status chips and
 //! banners, are derived from these tokens by [`Palette::get`], so they follow any correction. A
 //! hover mixes 12% of `text` into the fill (lighter in the dark theme, darker in the light one);
@@ -64,6 +73,8 @@ pub struct Palette {
     pub info: Color32,
     pub shadow: Color32,
     pub backdrop: Color32,
+    /// The connection colours `connection-1` to `connection-8` (CON-112).
+    pub connection: [Color32; 8],
 }
 
 /// `top` laid over `bottom` with opacity `share`, in the gamma space egui blends in. `const`,
@@ -131,6 +142,16 @@ pub const DARK: Palette = Palette {
     info: hex(0x4D_A3_FF),
     shadow: Color32::from_black_alpha(110),
     backdrop: Color32::from_black_alpha(shape::BACKDROP_ALPHA),
+    connection: [
+        hex(0x3F_C8_E0),
+        hex(0xAE_94_FF),
+        hex(0xE2_7B_EA),
+        hex(0xFF_8A_B8),
+        hex(0xA6_D8_4A),
+        hex(0x2F_C4_A8),
+        hex(0xD2_A8_77),
+        hex(0xB8_BC_C6),
+    ],
 };
 
 /// The light theme: Snow panels on white.
@@ -157,6 +178,16 @@ pub const LIGHT: Palette = Palette {
     info: hex(0x1C_6D_D0),
     shadow: Color32::from_black_alpha(46),
     backdrop: Color32::from_black_alpha(shape::BACKDROP_ALPHA),
+    connection: [
+        hex(0x00_71_8A),
+        hex(0x6A_4B_D6),
+        hex(0x9A_2F_A6),
+        hex(0xB0_30_6E),
+        hex(0x4F_7A_00),
+        hex(0x00_79_6A),
+        hex(0x8A_5A_2B),
+        hex(0x5C_61_70),
+    ],
 };
 
 /// A color token by name, including the colors derived from the named ones. The contrast
@@ -201,10 +232,32 @@ pub enum Token {
     WarningTint,
     SuccessTint,
     InfoTint,
+    /// The connection colours (CON-112), drawn as a mark beside a connection's tag.
+    Connection1,
+    Connection2,
+    Connection3,
+    Connection4,
+    Connection5,
+    Connection6,
+    Connection7,
+    Connection8,
 }
 
 impl Token {
-    /// Every token, in declaration order.
+    /// The connection colours, `connection-1` to `connection-8`, in their order (CON-112).
+    /// They are not in [`Self::ALL`], which holds the tokens every screen is built from.
+    pub const CONNECTION: [Self; 8] = [
+        Self::Connection1,
+        Self::Connection2,
+        Self::Connection3,
+        Self::Connection4,
+        Self::Connection5,
+        Self::Connection6,
+        Self::Connection7,
+        Self::Connection8,
+    ];
+
+    /// The tokens every screen is built from, in declaration order.
     pub const ALL: [Self; 28] = [
         Self::Canvas,
         Self::Surface,
@@ -268,6 +321,14 @@ impl Token {
             Self::WarningTint => ident!("warning-tint").as_str(),
             Self::SuccessTint => ident!("success-tint").as_str(),
             Self::InfoTint => ident!("info-tint").as_str(),
+            Self::Connection1 => ident!("connection-1").as_str(),
+            Self::Connection2 => ident!("connection-2").as_str(),
+            Self::Connection3 => ident!("connection-3").as_str(),
+            Self::Connection4 => ident!("connection-4").as_str(),
+            Self::Connection5 => ident!("connection-5").as_str(),
+            Self::Connection6 => ident!("connection-6").as_str(),
+            Self::Connection7 => ident!("connection-7").as_str(),
+            Self::Connection8 => ident!("connection-8").as_str(),
         }
     }
 }
@@ -305,6 +366,14 @@ impl Palette {
             Token::WarningTint => mix(self.warning, self.surface, shape::STATUS_TINT),
             Token::SuccessTint => mix(self.success, self.surface, shape::STATUS_TINT),
             Token::InfoTint => mix(self.info, self.surface, shape::STATUS_TINT),
+            Token::Connection1 => self.connection[0],
+            Token::Connection2 => self.connection[1],
+            Token::Connection3 => self.connection[2],
+            Token::Connection4 => self.connection[3],
+            Token::Connection5 => self.connection[4],
+            Token::Connection6 => self.connection[5],
+            Token::Connection7 => self.connection[6],
+            Token::Connection8 => self.connection[7],
         }
     }
 

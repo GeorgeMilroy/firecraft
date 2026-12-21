@@ -44,20 +44,9 @@ use crate::tokens::{self, radius, space, stroke};
 use crate::{ident, wire};
 
 /// The colors Home draws (UX-064).
-pub const INKS: &[Ink] = &[
-    TITLE,
-    CAPTION,
-    GROUP,
-    NAME,
-    DETAIL,
-    MARK,
-    DIALOG_TEXT,
-    DIALOG_DATA,
-];
+pub const INKS: &[Ink] = &[TITLE, GROUP, NAME, DETAIL, MARK, DIALOG_TEXT, DIALOG_DATA];
 /// The screen's title.
 const TITLE: Ink = Ink::text(Token::Text, &[Token::Canvas]);
-/// The version under it.
-const CAPTION: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 /// A group's heading.
 const GROUP: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 /// An entry's name, on the entry and on the entry under the pointer.
@@ -156,7 +145,7 @@ pub(crate) struct Home {
 }
 
 /// An action chosen in an entry's menu.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     Open,
     Test,
@@ -164,6 +153,8 @@ enum Action {
     Credential,
     Duplicate,
     Remove,
+    /// Settings, order and groups, and removing the credential.
+    Editing(super::editing::Chosen),
 }
 
 impl Home {
@@ -190,6 +181,9 @@ impl Home {
             let name = name.clone();
             self.remove.running = None;
             self.outcome = Some(match result {
+                Ok(output) if output.kept_for_unreadable => {
+                    Outcome::Done(super::editing::kept_for_unreadable(&name))
+                }
                 Ok(_) => Outcome::Done(tr!("{name} was removed.", name = name)),
                 Err(error) => Outcome::Failed(failure(&error)),
             });
@@ -273,13 +267,6 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             }
         });
     });
-    if let Some(info) = screens.info.ready() {
-        ui.label(
-            RichText::new(tr!("Version {version}", version = info.version))
-                .text_style(Type::Small.style())
-                .color(CAPTION.color(&palette)),
-        );
-    }
     ui.add_space(space::M);
     if screens.platform == PlatformKind::Web {
         // A page that lacks what keeping data needs saves nothing, and says so first (SEC-125).
@@ -419,6 +406,7 @@ fn list(
     }
     // What signing an account out ended in, said even when nothing is left (CON-106).
     super::google::outcome(ui, screens);
+    super::editing::outcome(ui, screens);
     // With an account and no connection, Home is not empty (UX-362).
     if listed.connections.is_empty() && screens.accounts.listed().is_empty() {
         view::nothing_yet(
@@ -481,18 +469,13 @@ fn list(
     for (group, members) in connections::sections(&shown) {
         if let Some(group) = &group {
             ui.add_space(space::S);
-            ui.label(
-                RichText::new(group.as_str())
-                    .text_style(Type::Caption.style())
-                    .family(fonts::bold())
-                    .color(GROUP.color(palette)),
-            );
+            super::editing::arrange::heading(ui, screens, group, palette);
         }
         for index in members {
             let Some(view) = shown.get(index) else {
                 continue;
             };
-            let (response, action) = entry(ui, view, blocked, palette);
+            let (response, action) = entry(ui, view, &listed.connections, blocked, palette);
             if let Some(action) = action {
                 chosen = Some((index, action, response.clone()));
             }
@@ -502,6 +485,12 @@ fn list(
     }
     let accounts = super::google::section(ui, screens, &search, blocked, palette);
     entries.extend(accounts.into_iter().map(|response| (response, usize::MAX)));
+    // Alt and an arrow move the focused connection; the arrows alone move the focus.
+    let focused = entries
+        .iter()
+        .find(|(response, _)| response.has_focus())
+        .and_then(|(_, index)| shown.get(*index).copied());
+    super::editing::arrange::keys(ui, screens, focused);
     arrow_keys(ui, &entries);
     if let Some((index, action, response)) = chosen
         && let Some(view) = shown.get(index)
@@ -545,15 +534,18 @@ fn arrow_keys(ui: &Ui, entries: &[(Response, usize)]) {
 fn entry(
     ui: &mut Ui,
     view: &ConnectionView,
+    all: &[ConnectionView],
     blocked: Option<&str>,
     palette: &Palette,
 ) -> (Response, Option<Action>) {
     let said = connections::said(view);
-    let name = connections::accessible_name(view);
+    let name = super::editing::colour::named(connections::accessible_name(view), view.colour);
     let mut action = None;
     let scope = ui.scope_builder(
         UiBuilder::new()
-            .id_salt((ident!("home-entry"), view.id.as_str()))
+            // An id of its own, not one counted from its place, so that an entry keeps its
+            // focus and its menu when it moves (CON-061).
+            .scope_id(Id::unique((ident!("home-entry"), view.id.as_str())))
             .sense(Sense::click())
             .accessibility_role(Role::Button)
             .accessibility_label(name.as_str()),
@@ -582,7 +574,7 @@ fn entry(
                             |ui| details(ui, view, said.as_ref(), palette),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            action = actions_button(ui, view, blocked);
+                            action = actions_button(ui, view, all, blocked);
                         });
                     });
                 });
@@ -598,7 +590,7 @@ fn entry(
         action = Some(Action::Open);
     }
     let _ = context_menu(ui, &response, |ui| {
-        if let Some(chosen) = menu_items(ui, view, blocked) {
+        if let Some(chosen) = menu_items(ui, view, all, blocked) {
             action = Some(chosen);
             ui.close();
         }
@@ -621,6 +613,8 @@ fn details(
                 .color(NAME.color(palette)),
         );
         environment_tag(ui, connections::environment(view));
+        // The colour beside the tag, never in its place (CON-112, SEC-051).
+        let _ = super::editing::colour::mark(ui, view.colour);
         if view.read_only {
             a11y::icon_label(ui, Icon::Lock, tokens::icon::XS, MARK.color(palette));
             ui.label(
@@ -663,7 +657,12 @@ fn details(
 
 /// The button that opens an entry's menu, always shown, so that nothing is reached by hover
 /// alone (UX-364).
-fn actions_button(ui: &mut Ui, view: &ConnectionView, blocked: Option<&str>) -> Option<Action> {
+fn actions_button(
+    ui: &mut Ui,
+    view: &ConnectionView,
+    all: &[ConnectionView],
+    blocked: Option<&str>,
+) -> Option<Action> {
     let button = IconButton::new(
         Icon::EllipsisVertical,
         tr!("Actions for {name}", name = view.name.as_str()),
@@ -672,7 +671,7 @@ fn actions_button(ui: &mut Ui, view: &ConnectionView, blocked: Option<&str>) -> 
     let mut chosen = None;
     let _ = Popup::menu(&button).show(|ui| {
         ui.set_min_width(tokens::shape::MENU_WIDTH);
-        if let Some(action) = menu_items(ui, view, blocked) {
+        if let Some(action) = menu_items(ui, view, all, blocked) {
             chosen = Some(action);
             ui.close();
         }
@@ -682,7 +681,12 @@ fn actions_button(ui: &mut Ui, view: &ConnectionView, blocked: Option<&str>) -> 
 }
 
 /// The actions of a connection that exist at this stage (UX-364).
-fn menu_items(ui: &mut Ui, view: &ConnectionView, blocked: Option<&str>) -> Option<Action> {
+fn menu_items(
+    ui: &mut Ui,
+    view: &ConnectionView,
+    all: &[ConnectionView],
+    blocked: Option<&str>,
+) -> Option<Action> {
     let mut chosen = None;
     let mut item = |ui: &mut Ui, item: MenuItem, action: Action| {
         if item.show(ui).clicked() {
@@ -732,12 +736,14 @@ fn menu_items(ui: &mut Ui, view: &ConnectionView, blocked: Option<&str>) -> Opti
         Action::Duplicate,
     );
     ui.separator();
+    let editing = super::editing::menu_items(ui, view, all, blocked);
+    ui.separator();
     item(
         ui,
         changing(MenuItem::new(tr!("Remove")).icon(Icon::Trash).danger()),
         Action::Remove,
     );
-    chosen
+    chosen.or_else(|| editing.map(Action::Editing))
 }
 
 /// Does what was chosen for `view`.
@@ -772,6 +778,9 @@ fn act(ui: &Ui, screens: &mut Screens, view: &ConnectionView, action: Action, en
                     environment: None,
                 }),
             ));
+        }
+        Action::Editing(chosen) => {
+            super::editing::act(ui, screens, view, &chosen, Some(entry));
         }
         Action::Remove => {
             let remove = &mut screens.home.remove;

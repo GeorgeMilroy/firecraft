@@ -13,6 +13,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use egui::ViewportId;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
@@ -108,7 +109,7 @@ fn repaint_delay<State>(harness: &Harness<'_, State>) -> Duration {
 
 fn version_shown<State>(harness: &Harness<'_, State>) -> bool {
     harness
-        .query_all_by_label(&format!("Version {VERSION}"))
+        .query_all_by_label_contains(VERSION)
         .next()
         .is_some()
 }
@@ -144,6 +145,13 @@ fn an_engine_event_repaints_and_is_shown() {
         "no repaint for the event"
     );
     assert!(harness.ctx.has_requested_repaint());
+    harness.run_ok();
+    // About shows what `app.info` answered.
+    harness.get_by_label("Menu").click();
+    harness.run_ok();
+    harness
+        .get_by_role_and_label(Role::MenuItem, "About FireCraft")
+        .click();
     harness.run_ok();
     assert!(version_shown(&harness), "the event was not shown");
 

@@ -156,6 +156,8 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
                 .color(TITLE.color(&palette)),
         );
         environment_tag(ui, connections::environment(&view));
+        // The colour beside the tag, never in its place (CON-112, SEC-051).
+        let _ = super::editing::colour::mark(ui, view.colour);
         if view.read_only {
             a11y::icon_label(ui, Icon::Lock, tokens::icon::S, MARK.color(&palette));
             ui.label(
@@ -164,8 +166,15 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
                     .color(DETAIL.color(&palette)),
             );
         }
+        let settings = Button::new(tr!("Connection settings"))
+            .icon(Icon::Settings)
+            .show(ui);
+        if settings.clicked() {
+            screens.editing.settings.open(&view, Some(&settings));
+        }
     });
     ui.add_space(space::S);
+    super::editing::outcome(ui, screens);
     let project = tr!("Project");
     let account = tr!("Account");
     let principal = connections::principal(&view);
@@ -391,16 +400,7 @@ fn results(ui: &mut Ui, last: &LastTest, palette: &Palette, grants: bool) -> Opt
     }
     let mut grant = None;
     for service in &last.test.services {
-        service_row(ui, service, palette);
-        if grants
-            && service.outcome == Outcome::NotGranted
-            && Button::new(tr!(
-                "Grant access to {service}",
-                service = service_name(service.service)
-            ))
-            .show(ui)
-            .clicked()
-        {
+        if service_row(ui, service, palette, grants) {
             grant = Some(service.service);
         }
         ui.add_space(space::S);
@@ -417,9 +417,11 @@ fn service_name(service: ServiceName) -> String {
     }
 }
 
-/// One service's result: its outcome by text, icon and color, and for a refusal or a failure
-/// what the answer named and what to do (CON-002, CON-103).
-fn service_row(ui: &mut Ui, service: &ServiceReport, palette: &Palette) {
+/// One service's result, in columns at every width (CON-002, CON-103): its name; its outcome by
+/// text, icon and color; and for a refusal or a failure what the answer named and what to do.
+/// In the Compact class the detail goes under the outcome, in its column. Returns whether
+/// **Grant access** was chosen, offered for a Google sign-in (`grants`) not granted the service.
+fn service_row(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: bool) -> bool {
     let (status, outcome) = match service.outcome {
         Outcome::Reachable => (Status::Success, tr!("Reachable")),
         Outcome::ListingWorksDataUnknown => (Status::Info, tr!("Listing works")),
@@ -427,15 +429,45 @@ fn service_row(ui: &mut Ui, service: &ServiceReport, palette: &Palette) {
         Outcome::NotGranted => (Status::Info, tr!("Not granted")),
         Outcome::Failed => (Status::Warning, tr!("Failed")),
     };
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            Type::Body
-                .wrapped(service_name(service.service))
-                .family(fonts::bold())
-                .color(TEXT.color(palette)),
+    let column = tokens::shape::KEY_COLUMN;
+    let compact = ui.available_width() < crate::tokens::breakpoint::MEDIUM;
+    let fixed = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(column, 0.0),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(column);
+                add(ui);
+            },
         );
-        let _ = chip(ui, &outcome, Some(status.icon()), Tone::Status(status));
+    };
+    let mut granted = false;
+    ui.horizontal_top(|ui| {
+        fixed(ui, &mut |ui| {
+            ui.label(
+                Type::Body
+                    .wrapped(service_name(service.service))
+                    .family(fonts::bold())
+                    .color(TEXT.color(palette)),
+            );
+        });
+        if compact {
+            ui.vertical(|ui| {
+                let _ = chip(ui, &outcome, Some(status.icon()), Tone::Status(status));
+                granted = details(ui, service, palette, grants);
+            });
+        } else {
+            fixed(ui, &mut |ui| {
+                let _ = chip(ui, &outcome, Some(status.icon()), Tone::Status(status));
+            });
+            ui.vertical(|ui| granted = details(ui, service, palette, grants));
+        }
     });
+    granted
+}
+
+/// What a service's answer named and what to do, and **Grant access** where it is offered.
+fn details(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: bool) -> bool {
     let detail = |ui: &mut Ui, text: String| {
         ui.label(Type::Small.wrapped(text).color(DETAIL.color(palette)));
     };
@@ -481,6 +513,14 @@ fn service_row(ui: &mut Ui, service: &ServiceReport, palette: &Palette) {
     {
         detail(ui, sentence);
     }
+    grants
+        && service.outcome == Outcome::NotGranted
+        && Button::new(tr!(
+            "Grant access to {service}",
+            service = service_name(service.service)
+        ))
+        .show(ui)
+        .clicked()
 }
 
 /// What to do about a refusal, in words (CON-103). The full view of the remedy, with its links

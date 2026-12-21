@@ -209,7 +209,9 @@ impl Pending {
 /// What the engine answered at the end.
 enum Outcome {
     Added(Box<AddOutput>),
-    Credential(Box<ConnectionView>),
+    /// The connection, and whether its old key was kept because a saved connection that cannot
+    /// be read may still use it (SEC-007, LOC-015).
+    Credential(Box<ConnectionView>, bool),
 }
 
 /// The offer to clear the clipboard after a pasted key was accepted (CON-010, SEC-033).
@@ -249,6 +251,10 @@ pub(crate) struct Add {
     problem: Option<String>,
     clipboard: Clipboard,
     confirm: Option<Confirm>,
+    /// The warning about long-lived keys was shown before the key was given (SEC-013).
+    warned: bool,
+    /// **Done** takes the focus at the next frame: the connection was just saved.
+    focus_done: bool,
 }
 
 impl Add {
@@ -272,6 +278,8 @@ impl Add {
             problem: None,
             clipboard: Clipboard::None,
             confirm: None,
+            warned: false,
+            focus_done: false,
         }
     }
 
@@ -332,7 +340,7 @@ impl Add {
     fn saved(&self) -> Option<String> {
         match &self.outcome {
             Some(Outcome::Added(output)) => output.connection.as_ref().map(|view| view.id.clone()),
-            Some(Outcome::Credential(view)) => Some(view.id.clone()),
+            Some(Outcome::Credential(view, _)) => Some(view.id.clone()),
             None => None,
         }
     }
@@ -536,6 +544,7 @@ impl Add {
                         }
                         self.outcome = Some(Outcome::Added(Box::new(output)));
                         self.stage = Stage::Result;
+                        self.focus_done = true;
                     }
                     Err(error) => {
                         self.stage = back;
@@ -550,7 +559,11 @@ impl Add {
                 self.pending = None;
                 match result {
                     Ok(output) => {
-                        self.outcome = Some(Outcome::Credential(Box::new(output.connection)));
+                        self.outcome = Some(Outcome::Credential(
+                            Box::new(output.connection),
+                            output.kept_for_unreadable,
+                        ));
+                        self.focus_done = true;
                         self.stage = Stage::Result;
                     }
                     Err(error) if error.code() == CONFIRMATION_REQUIRED => {
@@ -844,6 +857,7 @@ impl Add {
     /// The warning of SEC-013, the steps of CON-100 and the three ways a key arrives.
     fn key_supply(&mut self, ui: &mut Ui, screens: &mut Screens) {
         feedback::banner(ui, Status::Warning, &words::long_lived(), None);
+        self.warned = true;
         ui.add_space(space::S);
         sentence(
             ui,
@@ -1044,6 +1058,7 @@ impl Add {
                 ),
             );
             feedback::banner(ui, Status::Warning, &words::long_lived(), None);
+            self.warned = true;
             ui.add_space(space::S);
             self.key_input(ui, screens);
         }
@@ -1087,7 +1102,7 @@ impl Add {
         let links = screens.links();
         self.clipboard_offer(ui);
         match &self.outcome {
-            Some(Outcome::Credential(connection)) => {
+            Some(Outcome::Credential(connection, kept)) => {
                 feedback::banner(
                     ui,
                     Status::Success,
@@ -1097,6 +1112,15 @@ impl Add {
                     ),
                     None,
                 );
+                if *kept {
+                    sentence(
+                        ui,
+                        &tr!(
+                            "The old key was kept, because a saved connection that cannot be \
+                             read may still use it. Settings → Data lists what cannot be read."
+                        ),
+                    );
+                }
                 fact(ui, &tr!("Principal"), &words::principal(connection));
             }
             Some(Outcome::Added(output)) => {
@@ -1125,7 +1149,9 @@ impl Add {
                     self.project_unknown(ui, screens);
                 }
                 for notice in &self.notices {
-                    if *notice != Notice::ClearClipboard {
+                    // The warning about keys was given before the key was; it is not repeated.
+                    let warned = *notice == Notice::KeyIsLongLived && self.warned;
+                    if *notice != Notice::ClearClipboard && !warned {
                         sentence(ui, &words::notice(*notice));
                     }
                 }
@@ -1175,6 +1201,21 @@ impl Add {
 
     /// The actions row: **Cancel** always, and the step's own action.
     fn actions(&mut self, ui: &mut Ui, first: bool, screens: &mut Screens) -> Act {
+        // Once saved there is nothing to cancel: **Done** alone, with the focus.
+        if !matches!(self.flow, Flow::Google(_))
+            && matches!(self.stage, Stage::Result)
+            && self.saved().is_some()
+        {
+            let done = Button::primary(tr!("Done")).show(ui);
+            if first || core::mem::take(&mut self.focus_done) {
+                done.request_focus();
+            }
+            return if done.clicked() {
+                Act::Done
+            } else {
+                Act::Nothing
+            };
+        }
         let cancel = Button::new(tr!("Cancel")).show(ui);
         if first {
             cancel.request_focus();

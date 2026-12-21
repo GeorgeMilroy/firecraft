@@ -70,6 +70,8 @@ pub(crate) struct Screens {
     pub accounts: super::google::Accounts,
     /// What Home keeps between frames.
     pub home: Home,
+    /// Changing saved connections: settings, groups and order, credentials.
+    pub editing: super::editing::Editing,
     /// The active connection's ID (UX-361): the switcher, the rail and the status bar show it.
     pub active: Option<String>,
     /// The overview's connection test.
@@ -194,16 +196,29 @@ impl Screens {
         super::overview::show(ui, self);
     }
 
-    /// The navigator: the resources of the selected service, once there is a connection.
+    /// The navigator: the resources of the selected service, once there is a connection. Its
+    /// sentence follows the state: no connection, connections but none open, or one open.
     pub fn navigator(&mut self, ui: &mut Ui) {
+        let explanation = match (self.active_view(), self.connections.listed().is_empty()) {
+            (Some(view), _) => tr!(
+                "Browsing the collections, users, files and data of {name} comes in a later \
+                 version of FireCraft.",
+                name = view.name.as_str()
+            ),
+            (None, false) => tr!(
+                "Open a project from Home: its collections, users, files and data will be \
+                 browsed here."
+            ),
+            (None, true) => tr!(
+                "The collections, users, files and data of a connection appear here once you \
+                 add one."
+            ),
+        };
         view::nothing_yet(
             ui,
             Icon::Folder,
             &tr!("Nothing to browse yet"),
-            &tr!(
-                "The collections, users, files and data of a connection appear here once you \
-                 add one."
-            ),
+            &explanation,
         );
     }
 

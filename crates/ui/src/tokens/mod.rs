@@ -162,6 +162,9 @@ pub mod shape {
     pub const PEEK_MAX_WIDTH: f32 = 560.0;
     /// Width of a menu.
     pub const MENU_WIDTH: f32 = 220.0;
+    /// Width of the connection switcher's menu, which holds a name and a project ID side by
+    /// side; a narrower window gives it what it has.
+    pub const SWITCHER_WIDTH: f32 = 400.0;
     /// Width of the label column of a key-value list.
     pub const KEY_COLUMN: f32 = 120.0;
     /// Share of the theme's text color mixed into a filled control's fill under the pointer,
@@ -178,6 +181,10 @@ pub mod shape {
     /// Opacity of the backdrop behind a dialog.
     pub const BACKDROP_ALPHA: u8 = 140;
 }
+
+/// The numbers of the connection colours `connection-1` to `connection-8` (CON-112), as the
+/// engine stores them.
+pub const CONNECTION_COLOURS: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
 /// Interface scale (UX-068): 80% to 200%, in steps of 10%.
 pub mod scale {

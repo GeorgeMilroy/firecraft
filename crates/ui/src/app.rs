@@ -32,6 +32,7 @@ pub(crate) mod add;
 pub mod capability;
 pub(crate) mod connections;
 pub(crate) mod data;
+pub(crate) mod editing;
 pub(crate) mod google;
 pub(crate) mod home;
 pub(crate) mod kept;
@@ -222,6 +223,7 @@ impl App {
                 connections: connections::Connections::default(),
                 accounts: google::Accounts::default(),
                 home: home::Home::default(),
+                editing: editing::Editing::default(),
                 active: None,
                 overview: overview::Overview::default(),
                 opened: false,
@@ -359,6 +361,7 @@ impl App {
         data::dialogs(&ctx, &mut self.screens);
         home::dialogs(&ctx, &mut self.screens);
         google::dialogs(&ctx, &mut self.screens);
+        editing::dialogs(&ctx, &mut self.screens);
         // Add connection (CON-001), over whatever the workspace shows.
         if let Some(mut add) = self.screens.adding.take() {
             match add.show(&ctx, &mut self.screens) {

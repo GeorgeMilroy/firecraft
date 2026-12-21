@@ -285,6 +285,22 @@ All notable changes to FireCraft are recorded here. The format follows
   first run without a reload. A browser that cannot keep data safely (no secure connection,
   IndexedDB, WebCrypto or Web Locks) runs with nothing saved, says what is missing, and points to
   the desktop app.
+- Connection settings, from a connection's menu on Home or its overview: its name, tag, read-only
+  state, colour, default database, quota project (for a user's credentials only), request
+  concurrency and notes. The project and the hosts are shown and cannot be changed. A refused
+  value names its field and nothing is saved; Escape cancels.
+- Eight connection colours for each theme, each one readable on every background and told apart
+  without color vision; a colour is shown beside the tag, never in its place, and named aloud.
+- Groups and order: make, rename and remove groups and move a connection into or out of one, or
+  up and down, from its menu or with Alt and the arrow keys. Home and the switcher show the same
+  order, and the switcher can list connections under each credential instead.
+- A service account key or a pasted token can be removed with every connection that uses it,
+  after a confirmation that lists them; a Google account is signed out instead. When a key is
+  kept because a saved connection that cannot be read may still use it, the app says so.
+- Home no longer shows the version under its heading (About shows it); the navigator's sentence
+  follows what is open; the overview lines up its test results in columns; the switcher shows
+  each tag by text, icon and colour and the lock as a mark of its own; and Add connection offers
+  only Done once a connection is saved, warning about long-lived keys once.
 
 ### Fixed
 

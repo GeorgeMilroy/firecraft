@@ -1066,22 +1066,7 @@ fn act(
                 screens.adding = Some(Add::new(Start::Google(begin)));
             }
         }
-        Chosen::SignOut => {
-            let sign_out = &mut screens.accounts.sign_out;
-            sign_out.target = Some(account.clone());
-            sign_out.statement = Some(Load::Loading);
-            sign_out.asking = Some(screens.engine.call::<RemoveCredential>(
-                RemoveCredentialParams {
-                    connection: None,
-                    account: Some(account.id.clone()),
-                },
-            ));
-            match opener {
-                Some(opener) => sign_out.overlay.open(opener),
-                None => sign_out.overlay.open_for(None),
-            }
-            screens.accounts.outcome = None;
-        }
+        Chosen::SignOut => open_sign_out(screens, account, opener),
         Chosen::Add(project) => {
             let adding = &mut screens.accounts.adding;
             adding.target = Some((account.clone(), project));
@@ -1092,6 +1077,34 @@ fn act(
         }
     }
     ui.ctx().request_repaint();
+}
+
+/// Asks what signing `account` out would do, and opens its confirmation.
+fn open_sign_out(screens: &mut Screens, account: &AccountView, opener: Option<&Response>) {
+    let sign_out = &mut screens.accounts.sign_out;
+    sign_out.target = Some(account.clone());
+    sign_out.statement = Some(Load::Loading);
+    sign_out.asking = Some(
+        screens
+            .engine
+            .call::<RemoveCredential>(RemoveCredentialParams {
+                connection: None,
+                account: Some(account.id.clone()),
+            }),
+    );
+    match opener {
+        Some(opener) => sign_out.overlay.open(opener),
+        None => sign_out.overlay.open_for(None),
+    }
+    screens.accounts.outcome = None;
+}
+
+/// Opens the sign-out of the account `id`, as its entry on Home does: from a connection of the
+/// account, removing its credential is signing it out (CON-109).
+pub(crate) fn sign_out(screens: &mut Screens, id: &str, opener: Option<&Response>) {
+    if let Some(account) = screens.accounts.account(id).cloned() {
+        open_sign_out(screens, &account, opener);
+    }
 }
 
 // ----- the dialogs -----------------------------------------------------------------------------

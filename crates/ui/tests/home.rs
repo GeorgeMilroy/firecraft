@@ -313,6 +313,14 @@ fn an_entrys_menu_opens_from_its_button_from_the_keyboard_and_as_a_context_menu(
             "Add another project",
             "Replace credential",
             "Duplicate",
+            "Settings",
+            "Move up",
+            "Move down",
+            // A disabled item is named again by the stand-in that says why.
+            "Move down",
+            "Move to group…",
+            "Remove from group",
+            "Remove key and its connections",
             "Remove"
         ]
     );

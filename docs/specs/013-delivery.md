@@ -61,14 +61,15 @@ Nothing user-facing beyond the shell, but everything later work stands on.
 | --- | --- |
 | Database and collection navigation; table, tree and JSON views ([spec 007](007-firestore.md)) | Requirements of spec 007 due in M2 verified |
 | The shell's additions for the explorer: tabs, data views, editors, confirmations, shortcuts ([spec 006](006-app-shell-design-system.md)) | Requirements of spec 006 due in M2 verified |
-| The query builder, saved queries, history | Acceptance scenarios A1 to A9 of spec 007 pass |
+| The query builder, saved queries, history | Acceptance scenarios A1 to A9 and A11 of spec 007 pass |
 | Document create, edit and delete with every value type | Property tests on the codec pass (JOB-040, QA-061) |
 | The safety policy, activity log and undo ([spec 011](011-data-jobs.md)) | Requirements of spec 003, section 7, and of spec 011 due in M2 verified |
 | The record families of M2 and the store's first migration ([spec 004](004-local-data.md)) | Requirements of spec 004 due in M2 verified; a store written by the M1 release migrates (LOC-070) and its settings file is read (LOC-071) |
 | Saved credentials on the web, under a passphrase | SEC-078, SEC-079, SEC-129 and SEC-130 verified |
 | The session cost meter and the usage history | PRD-016, PRD-050 to PRD-053 and PRD-055 verified |
 | Performance of large tables | ARC-061, ARC-063 measured and met, or the budgets revised by decision |
-| Everything else the stage's rows require | Every other requirement due in M2 verified, the project site's (REL-038) excepted |
+| Everything else the stage's rows require | Every other requirement due in M2 verified, the project site's (REL-038) excepted. The From-M2 clauses of the M1 rows ARC-024, ARC-032, ARC-045, SEC-125, LOC-013, LOC-022, LOC-040, LOC-063, LOC-064, LOC-067, LOC-068, CON-054, UX-007 and UX-361 verified with evidence of M2 |
+| Answers to the stage's questions | KC-087, KC-181, KC-205, KC-478, KC-580 to KC-583 and KC-595 to KC-600 each resolved, or dated in the register to a later stage with what FireCraft does until then, or the part of a row that waits on it recorded as not built |
 
 The project site (REL-038) waits for the owner's answer to OA-9 and is not an exit criterion of M2.
 

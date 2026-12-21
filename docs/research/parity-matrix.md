@@ -162,7 +162,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Context menu and actions button: open in new tab, copy path, copy ID, copy document data, delete | Firefoo, Firelize, Fuego | UX-028, FS-092, FS-091 | M2 | Same |
 | Copy a document as JSON in one click | Firexport, Fuego | FS-092 | M2 | Same |
 | Copy the values of chosen fields from selected documents as CSV, JSON or JSON Lines, optionally unique values only | Fuego | UX-217 | M2 | Same |
-| Page through results with load more, next and previous | Firefoo, FirePilot, Fuego | FS-009, FS-044 | M2 | Same |
+| Page through results with load more, next and previous | Firefoo, FirePilot, Fuego | FS-009, FS-044 | M2 | Same: query views page with **Load more** and **Previous** (FS-044); a listing (FS-006, FS-008, the navigator) has **Load more** only |
 | Total count of the query shown with the table | Fuego | FS-010, FS-202 | M2 | Differently: counted on demand, or automatically once the user turns it on |
 | Document count shown next to each collection in the navigator | Firefoo | FS-202 | M2 | Differently: exact count, opt-in and counted by the cost meter |
 | Virtual scrolling of large tables, with a switch to turn it off | Fuego | UX-100 | M2 | Differently: always virtualized, so no switch is needed |

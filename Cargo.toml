@@ -179,8 +179,10 @@ windows = { version = "0.62.2", default-features = false }
 # License: Zlib OR Apache-2.0 OR MIT. Maintained: madsmtm's repository; no release since 0.3.2 in
 # 2025-10, more than a year ago. Build time: no build script; no C code.
 objc2-app-kit = { version = "0.3.2", default-features = false }
-# The system's time zone and clock on macOS (ARC-072). The same release as `objc2-app-kit`, and
-# already in the build through the window library.
+# - macOS: the Foundation bindings, for the system's time zone and clock (ARC-072): `NSTimeZone`,
+#   `NSDateFormatter`, `NSLocale` and `NSDate`. Already in the build through the window library.
+# License: MIT. Maintained: madsmtm's repository, the same as `objc2-app-kit`; no release since
+# 0.3.2 in 2025-10, more than a year ago. Build time: no build script; no C code.
 objc2-foundation = { version = "0.3.2", default-features = false }
 
 # Browser bindings for `platform-web` (no handwritten JavaScript, ARC-001). `js-sys` without its

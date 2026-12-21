@@ -5,6 +5,8 @@
 //!   keyword (a withdrawn requirement keeps its row without a keyword).
 //! - Every cited requirement, register entry (`KC-`), decision record (`ADR-`), owner decision
 //!   (`OD-`) and owner action (`OA-`) exists.
+//! - The manual release checklist has an entry for every due requirement verified by manual
+//!   script, and names no other requirement ([`checklist`], REL-042).
 //! - Every relative link of every Markdown file in the repository, not only under `docs/`,
 //!   resolves to a file, and every `#anchor` to a heading. Inline links, links with a title and
 //!   reference-style links (`[text][label]` with `[label]: target`) are read; a reference whose
@@ -18,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::catalog::{self, Catalog, Doc, Problem};
-use crate::{markdown, repo};
+use crate::{checklist, markdown, repo};
 
 /// What the check reads: every Markdown file in the repository by path, and the path of every
 /// file and directory, so that links can be resolved.
@@ -84,6 +86,8 @@ pub fn docs(input: &Input) -> Vec<Doc> {
 pub fn check(input: &Input) -> Report {
     let docs = docs(input);
     let (catalog, mut problems) = Catalog::build(&docs);
+    // REL-042: every due requirement verified by manual script has its entry in the checklist.
+    problems.extend(checklist::check(&catalog, &docs));
     let mut report = Report {
         documents: docs.len(),
         requirements: catalog.requirements.len(),

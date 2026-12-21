@@ -382,6 +382,15 @@ All notable changes to FireCraft are recorded here. The format follows
   Choosing an OAuth client is checked by the engine before anything is saved, the waiting
   decisions of a Google sign-in and of the Google Cloud CLI say how many minutes they wait, and
   running the Google Cloud CLI for the first time is a caution with Cancel focused.
+- The manual release checklist (`docs/release-checklist.md`): the steps a person follows before a
+  release, on which systems, and what to record, for every requirement checked by hand. `cargo
+  xtask specs` fails when such a requirement has no entry, or an entry names another.
+- A guide to hosting the web app yourself (`docs/guide/self-hosting.md`): checking the archive,
+  the media types and headers to send, and when to write `canonical-origin.txt`.
+- `cargo xtask package hosting --origin <address>` writes the files of a deployment of the web
+  app for that address: the site, `canonical-origin.txt` and a `firebase.json` with the headers
+  for it. It refuses an address the web app would not read as exactly itself, and a configuration
+  that would not serve `canonical-origin.txt` as it is. It deploys nothing.
 
 ### Changed
 

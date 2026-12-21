@@ -24,6 +24,7 @@
 
 mod annotations;
 mod catalog;
+mod checklist;
 mod ci;
 mod coverage;
 mod cross_pr;
@@ -92,7 +93,9 @@ Commands:
   target-cfg    Check layers L0 to L4 for platform conditions (ARC-013)
   specs         Check the specifications, and the links of every Markdown file (QA-036).
                 Inline, titled and reference-style links are checked; links written as HTML
-                (<a href>) are not
+                (<a href>) are not. Also checks that docs/release-checklist.md has an entry for
+                every due requirement verified by manual script (M), and names no other
+                requirement (REL-042)
   registries    Check the append-only registries (QA-022)
   kc            Report on the knowledge register (QA-012)
   parity        Check the parity matrix (QA-039)
@@ -194,6 +197,14 @@ Commands:
                   web [--origin https://<host>]
                                  the web archive from apps/firecraft-web/dist (run `wasm`
                                  first), with header samples for that origin
+                  hosting --origin https://<host> [--archive <web archive>]
+                                 the files of a deployment of the web app for that origin, its
+                                 one canonical origin (REL-034), into
+                                 target/package/work/hosting: site/ (the web archive's site, or
+                                 apps/firecraft-web/dist), site/canonical-origin.txt and
+                                 firebase.json with the headers for that origin (REL-032). The
+                                 origin must be one the web app reads as exactly itself. Deploys
+                                 nothing
                   sums           SHA256SUMS over every artifact there
                   digests web|windows|macos
                                  the SHA-256 of exactly the files that job of package.yml

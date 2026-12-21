@@ -21,10 +21,11 @@ pub mod emulators;
 #[cfg(feature = "web")]
 pub mod web;
 
-/// The response headers a host sends with the web build, as the web archive's samples give them.
-/// `cargo xtask package web` compiles this same file to write the samples, so that the smoke
-/// tests' server sends the headers the archive ships.
-#[cfg(feature = "web")]
+/// The response headers a host sends with the web build, as the web archive's samples give them,
+/// and the canonical-origin file of a deployment. `cargo xtask package web` and `package hosting`
+/// compile this same file to write them, so that the smoke tests' server sends the headers the
+/// archive ships. Behind `web`, and alone behind `hosting`.
+#[cfg(any(feature = "web", feature = "hosting"))]
 pub mod hosting;
 
 #[cfg(feature = "property")]

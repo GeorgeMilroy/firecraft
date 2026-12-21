@@ -74,7 +74,9 @@ web-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
-firecraft-testkit.workspace = true
+# `hosting`: the deployment step's canonical-origin file, which `tests/canonical_file.rs` holds to
+# this crate's reading of it (REL-034).
+firecraft-testkit = { workspace = true, features = ["hosting"] }
 
 [lints]
 workspace = true

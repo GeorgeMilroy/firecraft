@@ -42,6 +42,12 @@ web = [
 # signed, with the same RS256 check the token endpoint's stand-in uses (`src/rs256.rs`);
 # `passphrase` gives its tests the layout and the JWT the browser probe uses.
 
+# The response headers and the canonical-origin file of a deployment (`src/hosting.rs`, REL-032,
+# REL-034) alone, with the standard library only: the web adapter's tests hold the deployment
+# step's canonical-origin file to the app's own reading of it (`firecraft-platform-web`,
+# `tests/canonical_file.rs`) without the smoke-test harness of `web`, which includes it.
+hosting = []
+
 # The passphrase half of the browser key prototype of LOC-059 (`src/passphrase.rs`): Argon2id
 # with the parameters of SEC-078, its fixed inputs and expected output, and the layout in which a
 # service account key is kept under the passphrase key. The browser probe of `firecraft-web`

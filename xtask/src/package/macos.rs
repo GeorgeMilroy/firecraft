@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use super::third_party::Scope;
 use super::zip::Entries;
-use super::{CLI_APP, Names, OUT_DIR, PRODUCT, PROGRAMS, Tool};
+use super::{APP_ID, CLI_APP, Names, OUT_DIR, PRODUCT, PROGRAMS, Tool};
 use crate::ci::Ran;
 use crate::repo;
 
@@ -167,6 +167,52 @@ fn program_paths() -> [String; 2] {
 /// be compared with what was built; `package verify dmg` compares them with this record instead,
 /// byte for byte through the hash, which `hdiutil` does not change.
 const SIGNED_RECORD: &str = "macos-signed.sha256";
+
+/// The account of the keychain item the app's self-test writes, reads and deletes under the
+/// release service on a runner (QA-054; `SELF_TEST_ACCOUNT` of
+/// `crates/platform-native/src/vault/keychain.rs`). Never the account of the device key.
+const SELF_TEST_ACCOUNT: &str = "self-test/v1";
+
+/// The arguments of `security` that delete the self-test's item from the keychain of the user
+/// running it: the release service (the app identifier) and the self-test's account, both exact.
+const SELF_TEST_ITEM_REMOVAL: [&str; 5] = [
+    "delete-generic-password",
+    "-s",
+    APP_ID,
+    "-a",
+    SELF_TEST_ACCOUNT,
+];
+
+/// After the self-test, on a runner only, where the self-test was asked for its keychain round
+/// trip: deletes the self-test's item, so that a run that stopped between writing and deleting
+/// it leaves nothing on the runner. The app deletes its own item before and after the round
+/// trip, so after a self-test that passed there is none, and finding one is a problem; when
+/// `security` deletes nothing (no such item, or it could not), that is said and is no failure.
+/// Never on a developer's machine, whose keychain is the user's own.
+fn remove_self_test_item(self_test_passed: bool) -> Option<String> {
+    super::self_test_variables(crate::annotations::in_a_workflow())?;
+    match Tool::new(
+        "verify dmg: remove the self-test's keychain item",
+        "security",
+    )
+    .args(SELF_TEST_ITEM_REMOVAL)
+    .run()
+    {
+        Ok(_) => self_test_passed.then(|| {
+            format!(
+                "verify dmg: the self-test passed but left its keychain item (account \
+                 {SELF_TEST_ACCOUNT}) behind; it is removed now"
+            )
+        }),
+        Err(_) => {
+            println!(
+                "verify dmg: security deleted no keychain item of the self-test (none was left, \
+                 or it could not be deleted; its output is above)"
+            );
+            None
+        }
+    }
+}
 
 /// The record's path.
 fn signed_record_path() -> Result<PathBuf, String> {
@@ -536,9 +582,15 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
             .map(|(name, bytes)| (format!("{}: {name}", names.dmg()), bytes.as_slice())),
     )?;
     let macos = app.join("Contents").join("MacOS");
-    super::self_test("verify dmg: self-test", macos.join(EXECUTABLE))
+    let tested = super::self_test("verify dmg: self-test", macos.join(EXECUTABLE))
         .current_dir(&work)
-        .run()?;
+        .run();
+    // Whatever the self-test's outcome, its keychain item is not left on the runner.
+    let left = remove_self_test_item(tested.is_ok());
+    tested?;
+    if let Some(problem) = left {
+        return Err(problem);
+    }
     let output = Tool::new("verify dmg: CLI version", macos.join(CLI_APP))
         .arg("--version")
         .current_dir(&work)
@@ -567,9 +619,9 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, README, check_record, credits,
-        is_volume_metadata, layout, parse_record, plist, program_paths, render_record,
-        trademark_notice,
+        APP, EXECUTABLE, MINIMUM_SYSTEM_VERSION, PLIST_TEMPLATE, README, SELF_TEST_ITEM_REMOVAL,
+        check_record, credits, is_volume_metadata, layout, parse_record, plist, program_paths,
+        render_record, trademark_notice,
     };
     use crate::package::zip::Entries;
     use firecraft_testkit::covers;
@@ -792,5 +844,33 @@ mod tests {
         assert_ne!(app, cli);
         // The Windows artifacts keep the Cargo binary's name.
         assert_eq!(super::super::DESKTOP_APP, "firecraft");
+    }
+
+    #[test]
+    fn after_the_self_test_its_own_keychain_item_and_no_other_is_removed() {
+        // The removal names exactly the release service and the self-test's account, as the
+        // desktop vault defines them; never the device key's account.
+        covers!("QA-054");
+        assert_eq!(
+            SELF_TEST_ITEM_REMOVAL,
+            [
+                "delete-generic-password",
+                "-s",
+                "io.github.georgemilroy.firecraft",
+                "-a",
+                "self-test/v1"
+            ]
+        );
+        let vault = crate::repo::read("crates/platform-native/src/vault/keychain.rs").unwrap();
+        assert!(vault.contains(&format!(
+            "pub const SERVICE: &str = \"{}\";",
+            SELF_TEST_ITEM_REMOVAL[2]
+        )));
+        assert!(vault.contains(&format!(
+            "pub const SELF_TEST_ACCOUNT: &str = \"{}\";",
+            SELF_TEST_ITEM_REMOVAL[4]
+        )));
+        assert!(vault.contains("pub const ACCOUNT: &str = \"device-key/v1\";"));
+        assert!(!SELF_TEST_ITEM_REMOVAL.contains(&"device-key/v1"));
     }
 }

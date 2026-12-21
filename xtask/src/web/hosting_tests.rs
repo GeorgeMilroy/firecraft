@@ -2,8 +2,8 @@
 //! because two crates compile it.
 
 use super::hosting::{
-    Files, HASHED_CACHE, Origin, PAGE_CACHE, Paths, Rule, distinct, header_policy, headers_for,
-    rules,
+    CANONICAL_FILE, Files, HASHED_CACHE, Origin, PAGE_CACHE, Paths, Rule, canonical_origin_file,
+    distinct, header_policy, headers_for, rules,
 };
 use firecraft_testkit::covers;
 
@@ -192,4 +192,64 @@ fn a_module_that_is_not_one_or_a_header_given_twice_is_refused() {
         headers: vec![(String::from("cache-control"), String::from("no-store"))],
     });
     assert!(distinct(&doubled, &paths).is_err());
+}
+
+#[test]
+fn the_canonical_origin_file_holds_one_https_host_name_as_the_browser_writes_it() {
+    covers!("REL-034");
+    for (given, written) in [
+        (
+            "https://demo-project.web.app",
+            "https://demo-project.web.app\n",
+        ),
+        (
+            "https://demo-project.web.app/",
+            "https://demo-project.web.app\n",
+        ),
+        (
+            "https://firecraft.example:8443",
+            "https://firecraft.example:8443\n",
+        ),
+        ("https://localhost", "https://localhost\n"),
+        ("https://a-b.c1.example", "https://a-b.c1.example\n"),
+    ] {
+        assert_eq!(
+            canonical_origin_file(given).as_deref(),
+            Ok(written),
+            "{given}"
+        );
+    }
+    // What the web app would refuse, read as another origin, or read as an address.
+    for refused in [
+        "http://demo-project.web.app",
+        "http://127.0.0.1:8080",
+        "https://Demo-Project.web.app",
+        "https://demo-project.web.app/app",
+        "https://demo-project.web.app//",
+        "https://demo-project.web.app:443",
+        "https://demo-project.web.app:0",
+        "https://demo-project.web.app:08443",
+        "https://demo-project.web.app:65536",
+        "https://demo-project.web.app:99999999999",
+        "https://demo-project..web.app",
+        "https://demo-project.web.app.",
+        "https://-demo.web.app",
+        "https://demo-.web.app",
+        "https://xn--nxasmq6b.example",
+        "https://1.2.3.4",
+        "https://demo.123",
+        "https://demo.0x1f",
+        "https://",
+        "",
+        "demo-project.web.app",
+        "https://demo site.example",
+        "https://demo-project.web.app\nhttps://other.example",
+    ] {
+        assert!(canonical_origin_file(refused).is_err(), "{refused:?}");
+    }
+    let long_label = format!("https://{}.example", "a".repeat(64));
+    assert!(canonical_origin_file(&long_label).is_err());
+    let long_host = format!("https://{}example", "abcdefghi.".repeat(26));
+    assert!(canonical_origin_file(&long_host).is_err());
+    assert_eq!(CANONICAL_FILE, "canonical-origin.txt");
 }

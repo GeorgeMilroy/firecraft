@@ -1,0 +1,403 @@
+# Release checklist
+
+**Milestone:** M1. This checklist holds every requirement due by M1 that is checked by hand from a
+written script: those whose Verify cell names `M` ([REL-042](specs/013-delivery.md)). `cargo xtask
+specs` fails when such a requirement has no entry here, and when an entry names a requirement that
+is not checked by hand. When a later milestone's requirements are refined, raise the milestone
+above and add their entries.
+
+## How to use it
+
+Run it after the `release` workflow has made the draft release, and before the draft is published
+(step 4 of the release process in [Delivery](specs/013-delivery.md#7-the-release-process)). Use the
+files of the draft release, never a build of your own.
+
+1. Download from the draft every file you need, and `SHA256SUMS`. Check each download against
+   `SHA256SUMS` as the release notes say (Windows: `Get-FileHash <file> -Algorithm SHA256`; macOS:
+   `shasum -a 256 <file>`). Do not go on with a file whose checksum differs.
+2. Use a computer or virtual machine where you can lose the FireCraft data: a separate user
+   account is best. Several entries remove saved data or keychain items. Never use a computer
+   whose FireCraft holds connections you need.
+3. Do each entry on every system its **Systems** line names. Where an entry needs data, use only
+   test data: the emulators, the project `demo-project`, made-up names. Never a real key or a real
+   person's details, except where an entry says the owner's own account.
+4. For each entry, write down what its **Record** line asks, with the date, the version of
+   FireCraft, the system and its version, and who did it.
+5. Keep the result as the release's evidence: one file per requirement at
+   `docs/evidence/<requirement ID>/<date>.md`, in the form of the records already there (what was
+   examined, the method, the result, by whom; QA-038). An entry that fails keeps the release from
+   being published until it is fixed or the failure is accepted in writing.
+
+The words in **bold** are what FireCraft or the system shows. "The emulators" means the Firebase
+Local Emulator Suite, started on the same computer with `firebase emulators:start` in a folder of
+your own (the [Firebase documentation](https://firebase.google.com/docs/emulator-suite) says how to
+install it).
+
+## The desktop apps
+
+### PRD-062 · The macOS app starts on macOS 11 and 12
+
+**Systems:** macOS 11 (Big Sur) and macOS 12 (Monterey), each on a Mac or a virtual machine; on
+Apple silicon and on Intel if you have both.
+
+1. Download `FireCraft-<version>-macos-universal.dmg` and check it against `SHA256SUMS`.
+2. Open the disk image and drag **FireCraft** to **Applications**.
+3. Open FireCraft from **Applications**. The system refuses it the first time because it is not
+   notarized: allow it the way the system offers (on these versions, Control-click the app, choose
+   **Open**, then **Open** again). Write down what the system showed.
+4. FireCraft's window opens on **Home**. Open **Settings**, then **About**: the version is the
+   release's.
+5. Open **Terminal** and run
+   `/Applications/FireCraft.app/Contents/MacOS/firecraft-cli --version`. It prints
+   `firecraft-cli <version>`.
+6. Quit FireCraft with **Cmd+Q**.
+
+**Record:** the macOS version, the processor (Apple silicon or Intel), what the system showed at
+step 3, and whether steps 4 and 5 worked. If the app does not start, the error shown and the end
+of `~/Library/Logs/FireCraft/firecraft.log`. The download page must keep saying that these versions
+are untested.
+
+### SEC-002 · One keychain item holds the device key, under FireCraft's name
+
+**Systems:** Windows 11 and macOS 15, each in a user account where FireCraft has never run.
+
+1. Install FireCraft from the draft (Windows: the setup program; macOS: the disk image, as in
+   PRD-062) and start it.
+2. Add a connection to the emulators (**Add connection**, **Emulator**), so that FireCraft saves
+   something. Quit FireCraft.
+3. Windows: open **Credential Manager** (search for it in the Start menu), then **Windows
+   Credentials**. Under **Generic Credentials**, find the entries whose name contains
+   `io.github.georgemilroy.firecraft`. macOS: open **Keychain Access**, choose the **login**
+   keychain, and search for `io.github.georgemilroy.firecraft`.
+4. There is exactly one such item. On macOS its account is `device-key/v1`. There is no item whose
+   name contains `.test.` (those belong to test builds only) and none named for `self-test/v1`.
+5. On macOS, check that the item is in the **login** keychain and not under **iCloud**.
+
+**Record:** the names of the items found (exactly as shown), how many there were, and on macOS
+the keychain that holds the item.
+
+### LOC-062 · No new device key while a store exists
+
+**Systems:** Windows 11 and macOS 15, in a user account where you can lose the FireCraft data.
+
+On Windows:
+
+1. Start FireCraft, add a connection to the emulators named `key-check`, and quit.
+2. In **Credential Manager**, remove the FireCraft item found in SEC-002. The store is still on
+   the disk, in `%LOCALAPPDATA%\FireCraft\store\`.
+3. Start FireCraft. It says that the saved data cannot be read, names the cause (the item is not
+   found), offers to try again, and changes nothing. **Erase all data** is offered only as a
+   separate action.
+4. Quit FireCraft without erasing. In **Credential Manager**, no new FireCraft item was written.
+5. Start FireCraft again and choose **Erase all data**, confirming as it asks. FireCraft returns to
+   its first start, and a new item appears in **Credential Manager**.
+
+On macOS (the experiment of KC-093, with an earlier release):
+
+1. Install the previous release, start it, add a connection to the emulators named `key-check`,
+   and quit.
+2. Drag the new release over it in **Applications**, and start it. If macOS asks whether
+   FireCraft may use its keychain item, choose **Deny**.
+3. FireCraft says that the saved data cannot be read, names the cause, offers to try again and
+   changes nothing. Quit it.
+4. In **Keychain Access**, there is still exactly one FireCraft item, the same as before.
+5. Start FireCraft again. When macOS asks, choose **Always Allow**. The connection `key-check` is
+   listed. Quit and start once more: write down whether macOS asks again.
+
+**Record:** on each system, what FireCraft said at step 3 (the words, or a screenshot), whether a
+second item was ever written, and on macOS each prompt that appeared and whether **Always Allow**
+was remembered.
+
+### SEC-122 · The CLI gives up on a keychain that does not answer
+
+**Systems:** macOS 15. Windows' keychain does not ask the user, so this entry does not apply
+there.
+
+1. Install the new release and start FireCraft once, so that the keychain item exists. Add a
+   connection to the emulators and quit.
+2. Open **Terminal** and run
+   `/Applications/FireCraft.app/Contents/MacOS/firecraft-cli run connections.list`.
+3. If macOS asks whether `firecraft-cli` may use the item, do not answer for 35 seconds. The CLI
+   ends by itself after about 30 seconds with the error `keychain_unavailable`, saying that the
+   keychain did not answer in time. Then answer **Deny** to the prompt if it is still open. Run
+   `echo $?`: it prints `1`.
+4. Run the command of step 2 again and choose **Deny** at once. The CLI ends at once with
+   `keychain_unavailable`, naming the cause. `echo $?` prints `1`.
+5. Run it again and choose **Allow**. The connection is listed.
+6. If macOS never asked, write that down: steps 3 and 4 then cannot be done on this build.
+
+**Record:** whether macOS asked, how long the CLI waited at step 3, the error text and exit code
+at steps 3 and 4, and whether step 5 listed the connection.
+
+### REL-011 · The portable archive runs without installing
+
+**Systems:** Windows 11, in a user account where FireCraft is not installed.
+
+1. Download `FireCraft-<version>-windows-x64.zip`, check it against `SHA256SUMS`, and unpack it
+   into a new folder, for example on the desktop.
+2. Write down what the folders `%LOCALAPPDATA%\FireCraft` and `%LOCALAPPDATA%\Programs\FireCraft`
+   hold (nothing, if FireCraft never ran here), and list the unpacked folder's files.
+3. Start `FireCraft.exe` from the unpacked folder. If Windows shows **Windows protected your PC**,
+   choose **More info** and **Run anyway**, as the release notes say.
+4. Add a connection to the emulators, change the theme in **Settings**, export the settings to a
+   file in your **Documents** folder, and quit.
+5. In a terminal, in the unpacked folder, run `.\firecraft-cli.exe --version`: it prints
+   `firecraft-cli <version>`.
+6. Compare: the unpacked folder holds exactly the files it held at step 2; FireCraft's data is in
+   `%LOCALAPPDATA%\FireCraft\` (`store` and `logs`); the exported file is where you chose; nothing
+   was added under `%LOCALAPPDATA%\Programs`, in the Start menu or in **Settings**, **Apps**. If you
+   want to see every file written, run Microsoft's Process Monitor during step 4 with a filter on
+   the process `FireCraft.exe` and the operation `WriteFile`; what Windows itself writes about a
+   program it started (for example under `C:\Windows\Prefetch`) is not FireCraft's.
+
+**Record:** whether the app started, every place FireCraft wrote outside `%LOCALAPPDATA%\FireCraft`,
+the system's temporary folder and the exported file, and the output of step 5.
+
+### REL-012 · An update keeps the store and the keychain item, without administrator rights
+
+**Systems:** Windows 11 and macOS 15, each with the previous release installed for a normal user
+who is not an administrator.
+
+1. Start the previous release, add a connection to the emulators named `release-check`, and quit.
+2. Install the new release over it the way a user would. Windows: run the new
+   `FireCraft-<version>-windows-x64-setup.exe`; no administrator prompt (UAC) appears, and it
+   installs into `%LOCALAPPDATA%\Programs\FireCraft`. macOS: drag the new app over the old one in
+   **Applications** and choose **Replace**.
+3. Start FireCraft. The connection `release-check` is listed and opens without a message that the
+   saved data cannot be read. On macOS, if the system asks whether FireCraft may use its keychain
+   item, write down the prompt and choose **Always Allow**.
+4. Check that the keychain item still exists, once (as in SEC-002).
+5. Remove `release-check`.
+
+**Record:** the versions before and after, the system, whether any prompt appeared (administrator,
+keychain), and whether `release-check` was listed after the update.
+
+### REL-056 · The Windows installer's shortcuts and last page
+
+**Systems:** Windows 11, for a user where FireCraft is not installed.
+
+1. Run `FireCraft-<version>-windows-x64-setup.exe`.
+2. The installer offers a desktop shortcut (a choice you can tick or leave). Tick it.
+3. On its last page it offers to start FireCraft. Leave that ticked and finish: FireCraft starts.
+4. Quit FireCraft. The Start menu has a **FireCraft** entry that starts it. The desktop has a
+   **FireCraft** shortcut that starts it.
+5. Uninstall FireCraft from **Settings**, **Apps**. The Start menu entry and the desktop shortcut
+   are gone.
+
+**Record:** each offer as worded on the installer's pages, and whether steps 3 to 5 worked.
+
+### UX-007 · The window behaves as on the platform, and comes back where it was
+
+**Systems:** Windows 11 and macOS 15.
+
+On Windows:
+
+1. Start FireCraft. The window has the system's title bar with minimize, maximize and close.
+2. **Win+Up** maximizes it, **Win+Down** restores it, **Alt+F4** closes it.
+3. Start it again, move the window and change its size, and quit. Start it again: it opens at the
+   same place and size.
+
+On macOS:
+
+1. Start FireCraft. The menu bar shows a **FireCraft** menu with **About**, **Hide** (**Cmd+H**),
+   **Hide Others**, **Show All** and **Quit** (**Cmd+Q**). Try each.
+2. **Cmd+M** minimizes the window to the Dock. Click it in the Dock: the window comes back and
+   answers clicks and keys at once.
+3. **Cmd+W** closes the window.
+4. Start it again, move the window and change its size, and quit with **Cmd+Q**. Start it again:
+   it opens at the same place and size.
+
+**Record:** each step that did not behave as written, with what happened instead.
+
+### SEC-033 · Paste from another program, and copy out of FireCraft
+
+**Systems:** Windows 11 and macOS 15, with the desktop app of the draft.
+
+1. In Notepad (Windows) or TextEdit (macOS), type `ya29.not-a-real-token`, select it and copy it.
+2. In FireCraft, open **Add connection**, choose the pasted token, click into its field and paste
+   with **Ctrl+V** (Windows) or **Cmd+V** (macOS). The text arrives in the field.
+3. When FireCraft offers to clear the clipboard, accept. Paste in Notepad or TextEdit: nothing is
+   pasted. FireCraft says that a clipboard history may still hold what was copied.
+4. Cancel the connection. Select some text that FireCraft shows and is not secret (for example a
+   connection's name in its settings) and copy it with **Ctrl+C** or **Cmd+C**. Paste it in
+   Notepad or TextEdit: it is the same text.
+5. Try to copy from a masked field (one that shows dots): nothing is copied.
+
+**Record:** what happened at each step, and the words FireCraft showed about the clipboard
+history at step 3. No automatic test can do this check: a test may not read or write the
+clipboard of the computer it runs on.
+
+### PRD-017 · The desktop app starts and keeps working on local data without a network
+
+**Systems:** Windows 11 and macOS 15, with the desktop app of the draft.
+
+1. Turn the network off: Wi-Fi off and the cable out, or the virtual machine's network adapter
+   disconnected. Check in a browser that no page loads.
+2. Start FireCraft. Its window opens as usual, on **Home** or on the first-run screen, and shows
+   no error about the network.
+3. Open **Settings** and change the theme. Quit FireCraft and start it again: the theme you chose
+   is still set.
+4. Open **Add connection**, choose the pasted token, and give the token `ya29.not-a-real-token`
+   and the project `demo-project`, tagged **Development**. FireCraft saves the connection, and its
+   test says for each service that the network could not be reached. It does not say that the
+   token is wrong: it could not ask.
+5. Remove the connection `demo-project`. Turn the network on again.
+
+**Record:** what the window showed at step 2, whether the theme was kept at step 3, and the words
+of the test's result at step 4.
+
+## The web app
+
+### REL-031 · The site serves the newest release only, and shows its version
+
+**Systems:** the deployed site, after the deploy of step 5 of the release process, in Chrome,
+Edge, Firefox and Safari.
+
+1. Open the site's address (the canonical origin, for example `https://<site>.web.app`).
+2. FireCraft starts. Open **Settings**, then **About**: the version is the release's.
+3. From the previous release's web archive, take the name of its script (the file
+   `app-<hash>.js` in its `site` folder). Open `https://<site>.web.app/<that name>`: the site
+   answers that it has no such file (404). The previous release is not served.
+4. On the release page of the previous version, its web archive can still be downloaded.
+
+**Record:** the version shown in each browser, and the answer at step 3.
+
+### SEC-073 · About shows where the page came from
+
+**Systems:** the deployed site, in Chrome, Edge, Firefox and Safari; and one copy you host
+yourself from the web archive, following the [self-hosting guide](guide/self-hosting.md).
+
+1. Open the site, then **Settings**, **About**.
+2. Under **Where this page came from**, **Served from** is exactly the origin in the browser's
+   address bar (for example `https://<site>.web.app`), and **Build hash** is the commit the
+   release's tag points at (the start of it matches).
+3. The text below says that an altered copy could show other values here, and how to check what
+   you run.
+4. Do the same on the copy you host: **Served from** is that copy's own origin.
+
+**Record:** the values shown in each browser and on the self-hosted copy, and the commit of the
+tag.
+
+### REL-033 · The web archive runs from another static host
+
+**Systems:** one static host other than Firebase Hosting (for example a web server of your own, or
+another hosting service), over HTTPS, in Chrome and one other browser.
+
+1. Follow the [self-hosting guide](guide/self-hosting.md) from the start, as a new user would:
+   check the archive, put its files on the host, send the headers, and open the site.
+2. FireCraft starts. In the browser's developer tools, on the **Network** tab, the page's answer
+   carries `Content-Security-Policy` and the other headers the guide lists, and the `.wasm` file
+   is sent as `application/wasm`. The **Console** shows no security policy error.
+3. Add a connection to the emulators and reload the page: the connection is still listed.
+4. Write down every step of the guide that was unclear, wrong or missing for this host.
+
+**Record:** the host, the browsers, whether the app started, and the guide's problems found at
+step 4 (each becomes an issue).
+
+## The release as a whole
+
+### SEC-084 · The draft release holds checked files with their checksums and attestations
+
+**Systems:** the draft release on GitHub, from any computer.
+
+1. Download every file of the draft and `SHA256SUMS`.
+2. Check every file against `SHA256SUMS` (on Linux or macOS:
+   `sha256sum --check SHA256SUMS`, or `shasum -a 256 -c SHA256SUMS`). Every line says `OK`, and
+   `SHA256SUMS` lists every file of the draft and nothing else.
+3. Every artifact has a build provenance attestation and a software bill of materials. Check the
+   provenance of each artifact with GitHub's CLI:
+   `gh attestation verify <file> --repo georgemilroy/firecraft`. Until the `release` workflow
+   makes them (it does not yet; see the note `TO ADD (SEC-084, M1)` in
+   `.github/workflows/release.yml`), this step fails, and so does the entry.
+4. In the run of the `release` workflow that made the draft, the jobs `package`, `checksums and
+   release notes` and `publish (owner approval)` passed, and the draft was made from the commit
+   the tag points at.
+
+**Record:** the result of steps 2 and 3 for each file, and the address of the workflow run.
+
+### QA-034 · Every tier-1 platform is checked on the built artifacts
+
+**Systems:** Windows, macOS and the web (Chrome, Edge, Firefox and Safari): every tier-1 platform.
+
+1. Confirm that every other entry of this checklist was done on the artifacts of the draft
+   release (by file name and checksum), not on a build made elsewhere.
+2. Confirm that each system and browser above appears in at least one entry's record.
+
+**Record:** for each platform, the artifact used (file name and SHA-256) and the entries done on
+it.
+
+### QA-035 · An exploratory session on every tier-1 platform
+
+**Systems:** Windows, macOS and the web.
+
+1. Write a charter before you start: what the milestone delivers (for M1: first start, adding each
+   kind of connection, the list of projects on **Home**, emulators, **Settings**, **Settings →
+   Data**, **Erase all data**, settings export and import, the privacy statement), what to look
+   for (anything confusing, wrong, slow, lost or unsafe), and how long (about an hour per
+   platform).
+2. On each platform, use the app freely along the charter, as a new user would, with test data
+   only. Take notes as you go.
+3. Open an issue for every finding before the milestone is closed.
+
+**Record:** the charter, the time spent on each platform, and the list of issues opened.
+
+### QA-110 · The release gates hold
+
+**Systems:** none; this is read from the records.
+
+1. `cargo xtask trace` on the tagged commit shows every requirement of the milestone verified.
+2. The latest runs of the `main` and `nightly` workflows on that commit are green.
+3. The security review before the release (QA-044) is recorded under `docs/evidence/QA-044/`, with
+   no open finding of high or critical severity.
+4. Every entry of this checklist was done on every system it names, and passed.
+5. The performance budgets due by this milestone hold, as their benchmarks report.
+
+**Record:** each of the five, with the address of the run or the file that shows it.
+
+## Other checks before the release
+
+These are not requirements checked by hand, but the release needs them done. They are here so that
+they are not forgotten.
+
+### Google sign-in with the owner's own client (OA-15, OA-16)
+
+**Systems:** the desktop app of the draft, on Windows or macOS, with the owner's Google account.
+
+1. Before the release: OA-15 is done, and its answers are in the knowledge register as Observed
+   (KC-362, KC-363 and KC-394). If it is not done, the release does not offer Google sign-in
+   (the exit criteria of M1 in [Delivery](specs/013-delivery.md#m1--connections--preview-01)).
+2. OA-16: with the OAuth client made for OA-15, sign in once from **Add connection**, add one
+   project, sign in a second time, then sign the account out.
+
+Record what happened at each step, whether the second sign-in returned a refresh token (FireCraft
+says so if it did not, KC-366), and which project a refused request named, if one was refused
+(KC-395).
+
+### The console link to a project's service accounts (KC-184)
+
+**Systems:** any browser where the owner is signed in to the Google Cloud console.
+
+1. Open `https://console.cloud.google.com/iam-admin/serviceaccounts?project=<project ID>` with a
+   project the owner has.
+2. The page that opens is the service accounts page of that project (its name shows at the top).
+3. Do the same with a second project: the page follows the address, not the project opened last.
+
+Record the result, and update KC-184 in the knowledge register from Inferred to Observed, or say
+what the console did instead.
+
+### The deployed site's headers and its canonical origin (REL-032, REL-034)
+
+**Systems:** the deployed site, from any computer with `curl`.
+
+1. `curl -sI https://<site>.web.app/` shows `content-security-policy` naming
+   `https://<site>.web.app/app-<hash>.js` and ending with `frame-ancestors 'none'`,
+   `x-frame-options: DENY`, `cross-origin-opener-policy: same-origin`,
+   `x-content-type-options: nosniff`, `referrer-policy: no-referrer`,
+   `strict-transport-security` and `cache-control: no-cache`.
+2. `curl -s https://<site>.web.app/canonical-origin.txt` prints exactly the canonical origin, and
+   `curl -sI` of the same address shows a plain text type, not `text/html`.
+3. Open `https://<site>.firebaseapp.com/`, the site's second default address. Write down what
+   happens: the page should either send you to the canonical origin or not start; it must not
+   start and keep data there.
+
+Record the headers as received and what step 3 showed.

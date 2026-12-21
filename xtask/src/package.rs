@@ -10,6 +10,10 @@
 //! | `package web` | `FireCraft-<version>-web.zip` ([`web`]) |
 //! | `package sums` | `SHA256SUMS` over every other file there ([`sums`]) |
 //!
+//! `package hosting --origin <https://host> [--archive <file>]` writes the files of a deployment of
+//! the web app for that origin into `target/package/work/hosting/` ([`hosting`]): the site, its
+//! `firebase.json` and `canonical-origin.txt`. It is not an artifact and deploys nothing.
+//!
 //! `package digests <web|windows|macos>` records the SHA-256 of what one job of `package.yml`
 //! uploads as that job's output, and `package verify digests` compares the files a release run
 //! downloaded with those outputs ([`digests`]).
@@ -33,6 +37,7 @@
 //! annotation through which a failure on a runner is diagnosed (see `main.rs`).
 
 pub mod digests;
+mod hosting;
 mod mac_app;
 mod macho;
 mod macos;
@@ -157,6 +162,7 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         ["windows"] => windows::package(&names()?).map(|()| Ran::Passed),
         ["macos"] => macos::package(&names()?).map(|()| Ran::Passed),
         ["web", rest @ ..] => web::package(&names()?, rest).map(|()| Ran::Passed),
+        ["hosting", rest @ ..] => hosting::run(&names()?, rest).map(|()| Ran::Passed),
         ["sums"] => sums::write().map(|()| Ran::Passed),
         ["digests", job] => digests::record(&names()?, job).map(|()| Ran::Passed),
         ["verify", "portable"] => windows::verify_portable(&names()?),
@@ -168,7 +174,8 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
         ["verify", "digests"] => digests::verify(&names()?).map(|()| Ran::Passed),
         ["verify", "paths"] => verify_paths(),
         _ => Err(String::from(
-            "usage: cargo xtask package <licenses|windows|macos|web [--origin <https://host>]|sums|digests \
+            "usage: cargo xtask package <licenses|windows|macos|web [--origin <https://host>]|\
+             hosting --origin <https://host> [--archive <file>]|sums|digests \
              <web|windows|macos>> or cargo xtask package verify \
              <portable|installer|dmg|mac-app [--on-this-machine]|web|digests|sums|paths>",
         )),

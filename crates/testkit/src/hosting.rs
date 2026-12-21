@@ -10,6 +10,10 @@
 //! the source is shared rather than the crate, and it uses the standard library only. Its tests
 //! are in `xtask/src/web/hosting_tests.rs`, which can name the test kit's `covers!`.
 //!
+//! It also holds the canonical-origin file of a deployment ([`canonical_origin_file`], REL-034),
+//! which `package hosting` writes. The web adapter's tests (`firecraft-platform-web`, through the
+//! test kit's feature `hosting`) hold it to the web app's own reading of that file.
+//!
 //! The rules, for a build whose page is `index.html` and whose other files are named by the hash
 //! of their bytes:
 //!
@@ -94,6 +98,72 @@ impl Origin {
     pub fn url(&self, name: &str) -> String {
         format!("{}/{name}", self.0)
     }
+}
+
+/// The file of a deployment that names its canonical origin (REL-034), at the root of the site.
+/// The web app asks its own origin for it at start (`firecraft_platform_web::canonical`). It is
+/// not part of the build: the deployment step writes it beside the built files.
+pub const CANONICAL_FILE: &str = "canonical-origin.txt";
+
+/// The contents of [`CANONICAL_FILE`] for a deployment whose canonical origin is `text`: the
+/// origin, written as the browser writes `location.origin`, and a line end.
+///
+/// Only an origin that the web app's own reading takes as exactly this origin is written, so
+/// that a deployment never names an origin the app refuses (and then keeps nothing) or reads as
+/// another one. Beyond [`Origin::parse`] this refuses: plain HTTP, the loopback origin, a port
+/// of 443 (the browser leaves the default port out), a port with a leading zero or above 65535,
+/// a host name with an empty label, a label longer than 63 characters, a label that begins or
+/// ends with `-` or begins with `xn--` (an international name, which the browser would check and
+/// may rewrite), and a host whose last label is a number or begins with `0x`, which a browser
+/// reads as an IP address. A deployment names a host name, never an address.
+pub fn canonical_origin_file(text: &str) -> Result<String, String> {
+    let origin = Origin::parse(text)?;
+    let refused = |why: &str| {
+        Err(format!(
+            "`{text}` cannot be the canonical origin of a deployment: {why}"
+        ))
+    };
+    let Some(rest) = origin.as_str().strip_prefix("https://") else {
+        return refused("it must begin with https://");
+    };
+    let (host, port) = match rest.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    if let Some(port) = port {
+        let number = port.parse::<u32>().unwrap_or(0);
+        if port.starts_with('0') || !(1..=65_535).contains(&number) {
+            return refused("the port must be a number from 1 to 65535, without a leading zero");
+        }
+        if number == 443 {
+            return refused("443 is the default port of https; write the origin without it");
+        }
+    }
+    if host.len() > 253 {
+        return refused("the host name is longer than 253 characters");
+    }
+    let labels: Vec<&str> = host.split('.').collect();
+    for label in &labels {
+        if label.is_empty() {
+            return refused("the host name has an empty part between two dots, or ends in a dot");
+        }
+        if label.len() > 63 {
+            return refused("a part of the host name is longer than 63 characters");
+        }
+        if label.starts_with('-') || label.ends_with('-') {
+            return refused("a part of the host name begins or ends with -");
+        }
+        if label.starts_with("xn--") {
+            return refused(
+                "international host names (xn--) are not accepted; connect a plain name",
+            );
+        }
+    }
+    let last = labels.last().copied().unwrap_or_default();
+    if last.chars().all(|c| c.is_ascii_digit()) || last.starts_with("0x") {
+        return refused("it names an IP address, or a host a browser reads as one");
+    }
+    Ok(format!("{}\n", origin.as_str()))
 }
 
 /// The names of the build's files that the headers name.

@@ -497,6 +497,11 @@ impl HomeRig {
     /// The app over this engine, mounted `width` by `height` screen points, with every answer
     /// of the engine in.
     pub fn mount(&self, width: f32, height: f32) -> Shell {
+        self.mount_built(width, height, |app| app)
+    }
+
+    /// The app over this engine as [`HomeRig::mount`] mounts it, built further by `build`.
+    pub fn mount_built(&self, width: f32, height: f32, build: impl FnOnce(App) -> App) -> Shell {
         let app = App::new(Host {
             platform: self.rig.platform,
             capabilities: self.rig.capabilities.clone(),
@@ -508,7 +513,7 @@ impl HomeRig {
             clock: Arc::new(self.rig.clock.clone()),
             time_format: Arc::new(self.rig.time_format.clone()),
         });
-        let mut harness = self.rig.mount_app(width, height, app);
+        let mut harness = self.rig.mount_app(width, height, build(app));
         settle(&self.rig, &mut harness);
         harness
     }

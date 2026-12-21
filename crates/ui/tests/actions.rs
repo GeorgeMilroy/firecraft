@@ -42,6 +42,40 @@ fn parity(action: &Action) -> Parity {
             InterfaceOnly("opening a connection sends no request (UX-361)")
         }
         Action::CloseTab(_) => InterfaceOnly("closes a view; nothing saved changes"),
+        Action::CloseOtherTabs(_)
+        | Action::CloseTabsToTheRight(_)
+        | Action::MoveTabLeft(_)
+        | Action::MoveTabRight(_)
+        | Action::MoveTabTo(..)
+        | Action::MoveTabToNextPane(_)
+        | Action::PinTab(_)
+        | Action::UnpinTab(_)
+        | Action::DuplicateTab(_)
+        | Action::RenameTab(_)
+        | Action::ResetTabTitle(_)
+        | Action::ChangeConnection(_)
+        | Action::SetTabConnection(..)
+        | Action::SplitRight
+        | Action::SplitBelow
+        | Action::FocusNextPane
+        | Action::FocusPreviousPane
+        | Action::NextTab
+        | Action::PreviousTab
+        | Action::GoToTab(_)
+        | Action::GoToLastTab
+        | Action::ReopenClosedTab
+        | Action::ReopenClosed(_)
+        | Action::Back(_)
+        | Action::Forward(_)
+        | Action::ClearResults(_)
+        | Action::Open(..) => InterfaceOnly(
+            "arranges the workspace's tabs and panes in memory (UX-359); nothing is stored and \
+             no request is sent",
+        ),
+        Action::LoadTab(_) | Action::TabTypeAction(..) => InterfaceOnly(
+            "hands over to the tab's type, whose content runs its own commands, each with its \
+             own row where that type is built",
+        ),
         Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => Command("settings.set"),
         Action::ResetSettings(_) => Command("settings.reset"),
         Action::ToggleVerboseLogging => InterfaceOnly(

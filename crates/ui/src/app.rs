@@ -55,6 +55,7 @@ pub(crate) mod stored;
 pub(crate) mod suggest;
 pub(crate) mod switcher;
 pub mod view;
+pub mod workspace;
 
 pub use about::{Libraries, Library, build_name, trademark_notice};
 pub use add::{client_secret_fields, secret_fields};
@@ -256,7 +257,7 @@ impl App {
                 search: String::new(),
                 about_requested: false,
                 about_opened: false,
-                tabs: Vec::new(),
+                workspace: workspace::Tabs::default(),
                 resetting: settings::Resetting::default(),
                 diagnostics: diagnostics::Diagnostics::default(),
                 renderer: None,
@@ -456,6 +457,9 @@ impl App {
         editing::dialogs(&ctx, &mut self.screens);
         settings::dialogs(&ctx, &mut self.screens);
         self.shell.dialogs(&ctx, &mut self.screens);
+        self.guard_quit(&ctx);
+        workspace::dialogs::dialogs(&ctx, &mut self.screens);
+        workspace::follow(&mut self.screens);
         // Add connection (CON-001), over whatever the workspace shows.
         if let Some(mut add) = self.screens.adding.take() {
             match add.show(&ctx, &mut self.screens) {
@@ -689,6 +693,64 @@ impl App {
     #[must_use]
     pub fn active_connection(&self) -> Option<&str> {
         self.screens.active.as_deref()
+    }
+
+    /// Adds a type of tab to the workspace (spec 006, section 4): the explorer of a service
+    /// registers its own. One registered under a kind already known replaces it.
+    #[must_use]
+    pub fn with_tab_type(mut self, tab_type: std::rc::Rc<dyn workspace::TabType>) -> Self {
+        self.screens.workspace.register(tab_type);
+        self
+    }
+
+    /// Opens `visit` as the opening rules say (UX-020, UX-305): the tab that shows it is
+    /// focused, the focused tab is replaced, or a new tab is added; with `new_tab` it never
+    /// replaces. Done at the next frame, through the confirmation of unsaved edits (UX-365).
+    pub fn open_resource(&mut self, visit: workspace::model::Visit, new_tab: bool) {
+        self.screens.asked.push((
+            action::Action::Open(Box::new(visit), new_tab),
+            shell::Via::default(),
+        ));
+    }
+
+    /// The workspace as it is now: its panes and tabs.
+    #[must_use]
+    pub fn workspace(&self) -> &workspace::model::Workspace {
+        &self.screens.workspace.model
+    }
+
+    /// The workspace session (UX-024): what another part of the app stores and gives back.
+    #[must_use]
+    pub fn workspace_session(&self) -> workspace::model::Session {
+        self.screens.workspace.model.session()
+    }
+
+    /// Restores a workspace session (UX-024): every tab not loaded, each history empty.
+    pub fn restore_workspace(&mut self, session: &workspace::model::Session) {
+        self.screens.workspace.model = workspace::model::Workspace::from_session(session);
+        workspace::follow(&mut self.screens);
+        if !self.screens.workspace.model.is_empty() {
+            self.screens.opened = true;
+        }
+    }
+
+    /// Quitting with unsaved edits asks first (UX-365): the request to close is held until the
+    /// confirmation is answered.
+    fn guard_quit(&mut self, ctx: &egui::Context) {
+        let guard = &self.screens.workspace.guard;
+        if guard.quit || guard.is_open() {
+            return;
+        }
+        if ctx.input(|input| input.viewport().close_requested())
+            && self.screens.workspace.any_unsaved()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            let tabs = self.screens.workspace.all_unsaved();
+            self.screens
+                .workspace
+                .guard
+                .ask(workspace::dialogs::After::Quit, tabs, None);
+        }
     }
 }
 

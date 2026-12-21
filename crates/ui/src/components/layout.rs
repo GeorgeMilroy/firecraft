@@ -285,6 +285,17 @@ pub fn splitter(
         };
     }
     if response.has_focus() {
+        // The arrow keys move the splitter, not the focus to the next control.
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..Default::default()
+                },
+            );
+        });
         let (forward_pressed, backward_pressed, home, end, large) = ui.input(|input| {
             (
                 input.key_pressed(forward),

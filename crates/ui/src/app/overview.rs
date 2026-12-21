@@ -497,18 +497,20 @@ fn current<'a>(screens: &'a Screens, id: &str) -> Option<&'a ConnectionView> {
         .or_else(|| screens.connections.get(id))
 }
 
-/// Draws the overview of the active connection.
-pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
+/// What the workspace shows when no tab is open: where an overview comes from.
+pub(crate) fn none_open(ui: &mut Ui) {
+    view::nothing_yet(
+        ui,
+        Icon::Database,
+        &tr!("No connection is open"),
+        &tr!("Open a project from Home to see its overview."),
+    );
+}
+
+/// Draws the overview of the connection `id`, in its tab.
+pub(crate) fn show(ui: &mut Ui, screens: &mut Screens, id: &str) {
     let palette = *Palette::of(ui.visuals().dark_mode);
-    let Some(id) = screens.active.clone() else {
-        view::nothing_yet(
-            ui,
-            Icon::Database,
-            &tr!("No connection is open"),
-            &tr!("Open a project from Home to see its overview."),
-        );
-        return;
-    };
+    let id = id.to_owned();
     let Some(view) = current(screens, &id).cloned() else {
         view::loading(ui, &tr!("Reading the connection"));
         return;

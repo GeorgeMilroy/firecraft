@@ -13,6 +13,7 @@ pub mod emulators;
 pub mod gcloud;
 pub mod google;
 pub mod home;
+pub mod workspace;
 
 use std::sync::{Arc, Mutex, OnceLock};
 

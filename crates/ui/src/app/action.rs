@@ -24,6 +24,7 @@ use firecraft_engine::connections::google::ServiceName;
 
 use super::settings::{Section, Setting};
 use super::shell::shortcuts;
+use super::workspace::model::{PaneId, Place, TabId, Visit};
 use crate::appearance::shortcuts as zoom;
 
 /// One action of the interface, with what it acts on.
@@ -45,12 +46,71 @@ pub enum Action {
     OpenPalette,
     /// Opens **Add connection** (CON-001).
     AddConnection,
-    /// Opens a saved connection in a tab of its own, or shows its tab (UX-361, UX-004).
+    /// Opens a saved connection's overview in a tab of its own, or focuses that tab when the
+    /// focused pane has it (UX-361, UX-305).
     OpenConnection(String),
-    /// Shows the open tab of a connection.
-    ShowTab(String),
-    /// Closes the tab of a connection.
-    CloseTab(String),
+    /// Focuses a tab and shows the workspace (UX-021).
+    ShowTab(TabId),
+    /// Closes a tab; an unsaved edit is asked about first (UX-021, UX-365).
+    CloseTab(TabId),
+    /// Closes every unpinned tab of a tab's pane but that one (UX-021).
+    CloseOtherTabs(TabId),
+    /// Closes every unpinned tab after a tab in its pane (UX-021).
+    CloseTabsToTheRight(TabId),
+    /// Moves a tab one place to the left (UX-021).
+    MoveTabLeft(TabId),
+    /// Moves a tab one place to the right (UX-021).
+    MoveTabRight(TabId),
+    /// Moves a tab to a place in a pane, as dragging it does (UX-021, UX-022).
+    MoveTabTo(TabId, PaneId, usize),
+    /// Moves a tab to the end of the next pane (UX-310).
+    MoveTabToNextPane(TabId),
+    /// Pins a tab (UX-021).
+    PinTab(TabId),
+    /// Unpins a tab.
+    UnpinTab(TabId),
+    /// Opens a duplicate of a tab just after it, not loaded (UX-021).
+    DuplicateTab(TabId),
+    /// Asks for a tab's new title (UX-307).
+    RenameTab(TabId),
+    /// Gives a tab its automatic title back (UX-307).
+    ResetTabTitle(TabId),
+    /// Asks for the connection a tab moves to (UX-309).
+    ChangeConnection(TabId),
+    /// Moves a tab to another connection in place (UX-309).
+    SetTabConnection(TabId, String),
+    /// Splits the focused pane to the right (UX-022).
+    SplitRight,
+    /// Splits the focused pane below.
+    SplitBelow,
+    /// Focuses the next pane (UX-310).
+    FocusNextPane,
+    /// Focuses the previous pane.
+    FocusPreviousPane,
+    /// Focuses the next tab of the focused pane (section 10).
+    NextTab,
+    /// Focuses the previous tab of the focused pane.
+    PreviousTab,
+    /// Focuses the tab of this number, from 1, in the focused pane.
+    GoToTab(usize),
+    /// Focuses the last tab of the focused pane.
+    GoToLastTab,
+    /// Reopens the tab closed last (UX-308).
+    ReopenClosedTab,
+    /// Reopens the tab at this place of **Recently closed** (UX-308).
+    ReopenClosed(usize),
+    /// Goes back in a tab's history (UX-023).
+    Back(TabId),
+    /// Goes forward in a tab's history.
+    Forward(TabId),
+    /// Empties the loaded results of a tab (UX-311).
+    ClearResults(TabId),
+    /// Loads a tab, or loads it again (UX-024).
+    LoadTab(TabId),
+    /// One of the actions a tab's type adds (UX-028).
+    TabTypeAction(TabId, u32),
+    /// Opens a resource as UX-020 says, or always in a new tab.
+    Open(Box<Visit>, bool),
     /// Makes the interface one step larger (UX-068).
     ZoomIn,
     /// Makes the interface one step smaller.
@@ -146,6 +206,7 @@ impl Action {
     pub fn examples() -> Vec<Self> {
         // Any connection ID: the parity of an action does not depend on what it acts on.
         let sample = String::new;
+        let tab = TabId::from_raw(1);
         vec![
             Self::GoHome,
             Self::GoSettings,
@@ -156,8 +217,37 @@ impl Action {
             Self::OpenPalette,
             Self::AddConnection,
             Self::OpenConnection(sample()),
-            Self::ShowTab(sample()),
-            Self::CloseTab(sample()),
+            Self::ShowTab(tab),
+            Self::CloseTab(tab),
+            Self::CloseOtherTabs(tab),
+            Self::CloseTabsToTheRight(tab),
+            Self::MoveTabLeft(tab),
+            Self::MoveTabRight(tab),
+            Self::MoveTabTo(tab, PaneId::from_raw(1), 0),
+            Self::MoveTabToNextPane(tab),
+            Self::PinTab(tab),
+            Self::UnpinTab(tab),
+            Self::DuplicateTab(tab),
+            Self::RenameTab(tab),
+            Self::ResetTabTitle(tab),
+            Self::ChangeConnection(tab),
+            Self::SetTabConnection(tab, sample()),
+            Self::SplitRight,
+            Self::SplitBelow,
+            Self::FocusNextPane,
+            Self::FocusPreviousPane,
+            Self::NextTab,
+            Self::PreviousTab,
+            Self::GoToTab(1),
+            Self::GoToLastTab,
+            Self::ReopenClosedTab,
+            Self::ReopenClosed(0),
+            Self::Back(tab),
+            Self::Forward(tab),
+            Self::ClearResults(tab),
+            Self::LoadTab(tab),
+            Self::TabTypeAction(tab, 0),
+            Self::Open(Box::new(Visit::at(Place::overview(sample()))), false),
             Self::ZoomIn,
             Self::ZoomOut,
             Self::ZoomReset,
@@ -214,6 +304,35 @@ impl Action {
             Self::OpenConnection(_) => tr!("Open connection"),
             Self::ShowTab(_) => tr!("Show tab"),
             Self::CloseTab(_) => tr!("Close tab"),
+            Self::CloseOtherTabs(_) => tr!("Close other tabs"),
+            Self::CloseTabsToTheRight(_) => tr!("Close tabs to the right"),
+            Self::MoveTabLeft(_) => tr!("Move tab left"),
+            Self::MoveTabRight(_) => tr!("Move tab right"),
+            Self::MoveTabTo(..) => tr!("Move tab"),
+            Self::MoveTabToNextPane(_) => tr!("Move tab to the next pane"),
+            Self::PinTab(_) => tr!("Pin tab"),
+            Self::UnpinTab(_) => tr!("Unpin tab"),
+            Self::DuplicateTab(_) => tr!("Duplicate tab"),
+            Self::RenameTab(_) => tr!("Rename tab…"),
+            Self::ResetTabTitle(_) => tr!("Use the automatic title"),
+            Self::ChangeConnection(_) => tr!("Change connection…"),
+            Self::SetTabConnection(..) => tr!("Change connection"),
+            Self::SplitRight => tr!("Split right"),
+            Self::SplitBelow => tr!("Split below"),
+            Self::FocusNextPane => tr!("Focus next pane"),
+            Self::FocusPreviousPane => tr!("Focus previous pane"),
+            Self::NextTab => tr!("Next tab"),
+            Self::PreviousTab => tr!("Previous tab"),
+            Self::GoToTab(number) => tr!("Go to tab {number}", number = number),
+            Self::GoToLastTab => tr!("Go to last tab"),
+            Self::ReopenClosedTab => tr!("Reopen closed tab"),
+            Self::ReopenClosed(_) => tr!("Reopen tab"),
+            Self::Back(_) => tr!("Back"),
+            Self::Forward(_) => tr!("Forward"),
+            Self::ClearResults(_) => tr!("Clear results"),
+            Self::LoadTab(_) => tr!("Load"),
+            Self::TabTypeAction(..) => tr!("Tab action"),
+            Self::Open(..) => tr!("Open"),
             Self::ZoomIn => tr!("Larger interface"),
             Self::ZoomOut => tr!("Smaller interface"),
             Self::ZoomReset => tr!("Default interface scale"),
@@ -257,12 +376,47 @@ impl Action {
 
     /// The action's keyboard shortcut on `platform`, where it has one (spec 006, section 10).
     #[must_use]
-    pub const fn shortcut(&self, platform: PlatformKind, mac: bool) -> Option<KeyboardShortcut> {
+    pub fn shortcut(&self, platform: PlatformKind, mac: bool) -> Option<KeyboardShortcut> {
+        let web = matches!(platform, PlatformKind::Web);
         match self {
             Self::GoSettings => Some(shortcuts::SETTINGS),
             Self::ToggleNavigator => Some(shortcuts::TOGGLE_NAVIGATOR),
             Self::ToggleInspector => Some(shortcuts::TOGGLE_INSPECTOR),
             Self::OpenPalette => Some(PALETTE),
+            Self::CloseTab(_) => Some(if web {
+                shortcuts::CLOSE_TAB_WEB
+            } else {
+                shortcuts::CLOSE_TAB
+            }),
+            Self::NextTab => Some(if web {
+                shortcuts::NEXT_TAB_WEB
+            } else {
+                shortcuts::NEXT_TAB
+            }),
+            Self::PreviousTab => Some(if web {
+                shortcuts::PREVIOUS_TAB_WEB
+            } else {
+                shortcuts::PREVIOUS_TAB
+            }),
+            Self::GoToTab(number) => shortcuts::numbered_tab(*number, web),
+            Self::GoToLastTab => Some(shortcuts::last_tab(web)),
+            Self::ReopenClosedTab if !web => Some(shortcuts::REOPEN_CLOSED_TAB),
+            // The browser keeps these keys for its own history: the toolbar and the palette
+            // offer them (section 10).
+            Self::Back(_) if !web => Some(if mac {
+                shortcuts::BACK_MAC
+            } else {
+                shortcuts::BACK
+            }),
+            Self::Forward(_) if !web => Some(if mac {
+                shortcuts::FORWARD_MAC
+            } else {
+                shortcuts::FORWARD
+            }),
+            Self::FocusNextPane => Some(shortcuts::FOCUS_NEXT_PANE),
+            Self::FocusPreviousPane => Some(shortcuts::FOCUS_PREVIOUS_PANE),
+            Self::MoveTabToNextPane(_) => Some(shortcuts::MOVE_TAB_TO_NEXT_PANE),
+            Self::SplitRight => Some(shortcuts::SPLIT),
             Self::ZoomIn => Some(zoom::ZOOM_IN),
             Self::ZoomOut => Some(zoom::ZOOM_OUT),
             Self::ZoomReset => Some(zoom::ZOOM_RESET),

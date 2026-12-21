@@ -235,6 +235,29 @@ pub mod shell {
     pub const DIAGNOSTIC_ROWS: usize = 12;
 }
 
+/// The workspace's tabs and panes (UX-021 to UX-023, UX-308, section 10).
+pub mod workspace {
+    /// The most entries a tab's back and forward history holds, the resource shown included
+    /// (UX-023).
+    pub const HISTORY: usize = 50;
+    /// How many closed tabs **Recently closed** keeps, the most recent first (UX-308).
+    pub const RECENTLY_CLOSED: usize = 20;
+    /// The most panes the window is split into (UX-022).
+    pub const MAX_PANES: usize = 4;
+    /// The narrowest and the lowest a pane is made, tab bar included, in points (UX-022).
+    pub const PANE_MIN_WIDTH: f32 = 240.0;
+    pub const PANE_MIN_HEIGHT: f32 = 160.0;
+    /// Where a new split divides the pane it splits: in the middle.
+    pub const SPLIT_RATIO: f32 = 0.5;
+    /// The tabs that `Mod+1` to `Mod+8` go to; `Mod+9` goes to the last (section 10).
+    pub const NUMBERED_TABS: usize = 8;
+    /// The widest a workspace tab's title is drawn before it is cut short, in points; its
+    /// accessible name stays whole.
+    pub const TAB_TITLE_MAX: f32 = 200.0;
+    /// The most characters a custom tab title keeps (UX-307).
+    pub const TITLE_CHARACTERS: usize = 120;
+}
+
 /// The command palette's ranking (UX-025) and what the app remembers of recent use.
 pub mod palette {
     /// How many entries the palette remembers as recently used.

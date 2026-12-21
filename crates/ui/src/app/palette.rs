@@ -229,17 +229,43 @@ fn entries(ctx: &Context, screens: &Screens) -> Vec<Entry> {
                 }
             }
             Source::Tabs => {
-                for id in &screens.tabs {
-                    if let Some(view) = screens.connections.get(id) {
-                        entries.push(Entry {
-                            action: Action::ShowTab(id.clone()),
-                            title: view.name.clone(),
-                            kind: tr!(
-                                "Open tab · {tag}",
-                                tag = connections::environment(view).name()
-                            ),
-                            shortcut: None,
-                        });
+                for tab in screens.workspace.model.tabs() {
+                    let connection = &tab.visit().place.connection;
+                    let tag = screens
+                        .connections
+                        .get(connection)
+                        .map(|view| connections::environment(view).name())
+                        .unwrap_or_default();
+                    entries.push(Entry {
+                        action: Action::ShowTab(tab.id()),
+                        title: super::workspace::title(screens, tab),
+                        kind: tr!(
+                            "Open tab · {kind} · {tag}",
+                            kind = super::workspace::type_name(screens, tab),
+                            tag = tag
+                        ),
+                        shortcut: None,
+                    });
+                }
+                // The tabs closed in this session (UX-308), and each tab's own actions (UX-028).
+                for (index, closed) in screens.workspace.model.closed().iter().enumerate() {
+                    entries.push(Entry {
+                        action: Action::ReopenClosed(index),
+                        title: closed.shown_title.clone(),
+                        kind: tr!("Recently closed tab"),
+                        shortcut: None,
+                    });
+                }
+                if let Some(tab) = screens.workspace.model.focused_tab() {
+                    for own in screens.workspace.type_actions(tab.id()) {
+                        if own.disabled.is_none() {
+                            entries.push(Entry {
+                                action: Action::TabTypeAction(tab.id(), own.key),
+                                title: own.title,
+                                kind: tr!("Tab action"),
+                                shortcut: None,
+                            });
+                        }
                     }
                 }
             }
@@ -274,7 +300,7 @@ fn entries(ctx: &Context, screens: &Screens) -> Vec<Entry> {
 }
 
 /// The commands the palette offers in the current state: every action that acts on nothing
-/// chosen elsewhere, and closing the tab shown.
+/// chosen elsewhere, and the workspace's actions on the focused tab and pane (UX-028).
 fn commands(screens: &Screens) -> Vec<Action> {
     let mut commands = vec![
         Action::GoHome,
@@ -292,11 +318,7 @@ fn commands(screens: &Screens) -> Vec<Action> {
         Action::MinimizeWindow,
         Action::CloseWindow,
     ];
-    if let Some(active) = &screens.active
-        && screens.tabs.contains(active)
-    {
-        commands.push(Action::CloseTab(active.clone()));
-    }
+    commands.extend(super::workspace::commands(screens));
     commands
 }
 

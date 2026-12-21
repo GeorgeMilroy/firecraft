@@ -95,8 +95,8 @@ pub(crate) struct Screens {
     pub about_requested: bool,
     /// About was opened from the app menu in this frame, which retries what failed in it.
     pub about_opened: bool,
-    /// The connections open in tabs, in the order they were opened (UX-004).
-    pub tabs: Vec<String>,
+    /// The workspace: its panes and tabs (spec 006, section 4).
+    pub workspace: super::workspace::Tabs,
     /// Resetting settings to their defaults (LOC-051).
     pub resetting: super::settings::Resetting,
     /// The diagnostics bundle of About (ARC-082).
@@ -170,46 +170,35 @@ impl Screens {
         if gone || changes.erased {
             self.active = None;
         }
-        // A connection that went takes its tab with it.
+        // A connection that went takes its tabs with it (CON-136).
         let listed = matches!(self.connections.load(), Some(Load::Ready(_)));
         if changes.erased {
-            self.tabs.clear();
+            super::workspace::clear(self);
         }
-        let connections = &self.connections;
-        self.tabs.retain(|id| {
-            !changes.connections.went.contains(id) && (!listed || connections.get(id).is_some())
-        });
+        let mut gone: Vec<String> = changes.connections.went.iter().cloned().collect();
+        if listed {
+            for tab in self.workspace.model.tabs() {
+                let connection = &tab.visit().place.connection;
+                if self.connections.get(connection).is_none() && !gone.contains(connection) {
+                    gone.push(connection.clone());
+                }
+            }
+        }
+        for connection in gone {
+            super::workspace::remove_connection(self, &connection);
+        }
         // A connection that Add connection saved opens at once (UX-361).
         if let Some(saved) = self.saved.take() {
             self.open(&saved);
         }
     }
 
-    /// Makes `id` the active connection and shows its overview (UX-361). Opening sends no
-    /// request.
+    /// Makes `id` the active connection and shows its overview (UX-361), in its tab (UX-305,
+    /// UX-020). Opening sends no request.
     pub fn open(&mut self, id: &str) {
+        super::workspace::open_overview(self, id);
         self.active = Some(id.to_owned());
         self.opened = true;
-        // In a tab of its own, after those already open; one tab a connection (UX-004).
-        if !self.tabs.iter().any(|tab| tab == id) {
-            self.tabs.push(id.to_owned());
-        }
-    }
-
-    /// Closes the tab of `id`. When it was the active connection's, the tab before it, or
-    /// else the next, becomes active; without another tab no connection is active.
-    pub fn close_tab(&mut self, id: &str) {
-        let Some(at) = self.tabs.iter().position(|tab| tab == id) else {
-            return;
-        };
-        self.tabs.remove(at);
-        if self.active.as_deref() == Some(id) {
-            self.active = self
-                .tabs
-                .get(at.saturating_sub(1))
-                .or_else(|| self.tabs.first())
-                .cloned();
-        }
     }
 
     /// Opens **Add connection** with its method chooser, unless it is open already (CON-001).
@@ -277,11 +266,6 @@ impl Screens {
     /// Home, the list of projects (UX-360), or first run in its place (UX-165).
     pub fn start(&mut self, ui: &mut Ui) {
         super::first_run::start(ui, self);
-    }
-
-    /// The overview of the active connection (UX-361).
-    pub fn overview(&mut self, ui: &mut Ui) {
-        super::overview::show(ui, self);
     }
 
     /// The navigator: the resources of the selected service, once there is a connection. Its

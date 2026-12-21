@@ -437,6 +437,14 @@ All notable changes to FireCraft are recorded here. The format follows
   network failure with a growing random delay, or the longer wait Google's answer asks for, never
   later than a minute after the first attempt; one that changes data is retried only when sending
   it twice cannot change anything twice.
+- The workspace holds tabs of several types in up to four panes, split side by side or one above
+  the other (`Mod+\`, or the tab menu) and resized with the keyboard or the pointer. Each tab shows
+  its type, connection and environment, can be pinned, renamed, duplicated, moved by dragging or
+  to the next pane, and given another connection; its menu and the command palette offer every
+  action. A tab keeps its last 50 places for **Back** and **Forward**, **Clear results** empties
+  it, and **Recently closed** reopens the last 20 tabs closed. A tab that is not loaded says what
+  **Load** will request; a tab with unsaved changes shows a dot, and leaving or quitting asks
+  once. Below the Medium width the panes show one at a time in one tab bar.
 
 ### Changed
 
@@ -498,6 +506,7 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Fixed
 
+- The arrow keys move a focused splitter and no longer also move the focus to the next control.
 - A service account key that Google refuses says what to do: set the clock, replace the key
   (which also covers a deleted service account, as Google's answer is the same), enable the key
   or account, or, when the clock cannot be told from the key, both. Before, a deleted service

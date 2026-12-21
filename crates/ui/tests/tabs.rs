@@ -72,12 +72,12 @@ fn each_tab_shows_its_connection_and_its_environment_and_tabs_of_two_connections
             (
                 String::from("Alpha"),
                 false,
-                Some(String::from("Production"))
+                Some(String::from("Alpha, Production, Connection overview"))
             ),
             (
                 String::from("Beta"),
                 true,
-                Some(String::from("Development"))
+                Some(String::from("Beta, Development, Connection overview"))
             ),
         ]
     );

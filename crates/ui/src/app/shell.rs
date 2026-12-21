@@ -33,7 +33,6 @@ use super::screens::Screens;
 use crate::appearance::Look;
 use crate::components::layout::{Split, splitter};
 use crate::components::menu::{MenuItem, menu_button};
-use crate::components::tabs::workspace_tab;
 use crate::components::{Button, IconButton};
 use crate::fonts::Type;
 use crate::icons::Icon;
@@ -69,6 +68,79 @@ pub mod shortcuts {
     /// Closes the window, which ends the app: the desktop app on macOS only (UX-007), while no
     /// tab claims the key first.
     pub const CLOSE_WINDOW: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+
+    /// Closes the focused tab (UX-021); on the web, where the browser keeps `Mod+W`, `Alt+W`.
+    pub const CLOSE_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::W);
+    pub const CLOSE_TAB_WEB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::W);
+    /// The next and the previous tab of the focused pane: Ctrl, also on macOS, as the system's
+    /// own tab bars have it; on the web `Alt+]` and `Alt+[`.
+    pub const NEXT_TAB: KeyboardShortcut = KeyboardShortcut::new(Modifiers::CTRL, Key::Tab);
+    pub const PREVIOUS_TAB: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::CTRL.plus(Modifiers::SHIFT), Key::Tab);
+    pub const NEXT_TAB_WEB: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::ALT, Key::CloseBracket);
+    pub const PREVIOUS_TAB_WEB: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::ALT, Key::OpenBracket);
+    /// Reopens the tab closed last (UX-308); no default on the web.
+    pub const REOPEN_CLOSED_TAB: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), Key::T);
+    /// Back and forward in a tab (UX-023): `Alt+Left` and `Alt+Right` on Windows and Linux,
+    /// `Cmd+[` and `Cmd+]` on macOS; no default on the web.
+    pub const BACK: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowLeft);
+    pub const FORWARD: KeyboardShortcut = KeyboardShortcut::new(Modifiers::ALT, Key::ArrowRight);
+    pub const BACK_MAC: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::OpenBracket);
+    pub const FORWARD_MAC: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND, Key::CloseBracket);
+    /// Focus the next and the previous pane, and move the focused tab to the next pane
+    /// (UX-310), the same on the web.
+    pub const FOCUS_NEXT_PANE: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::CloseBracket);
+    pub const FOCUS_PREVIOUS_PANE: KeyboardShortcut =
+        KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::ALT), Key::OpenBracket);
+    pub const MOVE_TAB_TO_NEXT_PANE: KeyboardShortcut = KeyboardShortcut::new(
+        Modifiers::COMMAND
+            .plus(Modifiers::ALT)
+            .plus(Modifiers::SHIFT),
+        Key::CloseBracket,
+    );
+    /// Splits the focused pane to the right (UX-022), the same on the web.
+    pub const SPLIT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::Backslash);
+
+    /// The keys of the numbered tabs, `1` to `8` (section 10).
+    const NUMBERS: [Key; crate::tokens::workspace::NUMBERED_TABS] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+    ];
+
+    /// The modifiers of the tab shortcuts: `Mod` on desktop, `Alt` on the web, where the
+    /// browser keeps `Mod` with these keys for its own tabs.
+    const fn tab_modifiers(web: bool) -> Modifiers {
+        if web {
+            Modifiers::ALT
+        } else {
+            Modifiers::COMMAND
+        }
+    }
+
+    /// Goes to the tab `number`, from 1 to 8, of the focused pane.
+    #[must_use]
+    pub fn numbered_tab(number: usize, web: bool) -> Option<KeyboardShortcut> {
+        let key = number.checked_sub(1).and_then(|at| NUMBERS.get(at))?;
+        Some(KeyboardShortcut::new(tab_modifiers(web), *key))
+    }
+
+    /// Goes to the last tab of the focused pane.
+    #[must_use]
+    pub const fn last_tab(web: bool) -> KeyboardShortcut {
+        KeyboardShortcut::new(tab_modifiers(web), Key::Num9)
+    }
 }
 
 /// The window shortcuts of a Mac app (UX-007): Command-M minimizes the window and Command-W
@@ -146,11 +218,17 @@ impl Via {
 fn consume_exact(ctx: &egui::Context, shortcut: &KeyboardShortcut) -> bool {
     let wanted = shortcut.modifiers;
     let exact = |pressed: &Modifiers| {
-        pressed.alt == wanted.alt
-            && pressed.shift == wanted.shift
-            && pressed.command == wanted.command
-            && !(pressed.mac_cmd && pressed.ctrl)
-            && (wanted.command || !(pressed.ctrl || pressed.mac_cmd))
+        let same = pressed.alt == wanted.alt && pressed.shift == wanted.shift;
+        // Ctrl named as such (`Ctrl+Tab`) is Ctrl on every system, the Control key on a Mac,
+        // and not Command.
+        let control = if wanted.command {
+            pressed.command && !(pressed.mac_cmd && pressed.ctrl)
+        } else if wanted.ctrl {
+            pressed.ctrl && !pressed.mac_cmd
+        } else {
+            !(pressed.command || pressed.ctrl || pressed.mac_cmd)
+        };
+        same && control
     };
     ctx.input_mut(|input| {
         let mut first_press = false;
@@ -419,6 +497,7 @@ impl Shell {
                 self.perform(ctx, action, screens, via);
             }
         }
+        self.workspace_keys(ctx, screens, via);
         let covering = overlays(self.class) && {
             let sides = self.sides.get(self.class);
             sides.navigator.open || sides.inspector.open
@@ -430,6 +509,49 @@ impl Shell {
             let sides = self.sides.get_mut(self.class);
             sides.navigator.open = false;
             sides.inspector.open = false;
+        }
+    }
+
+    /// The workspace's shortcuts (section 10), while the workspace shows its tabs and no dialog
+    /// or menu is open: each acts on the focused pane and its focused tab. `Mod+W` closes a tab
+    /// here before the window keys see it (UX-007).
+    fn workspace_keys(&mut self, ctx: &egui::Context, screens: &mut Screens, via: Via) {
+        if self.destination != Destination::Overview
+            || egui::Popup::is_any_open(ctx)
+            || self.palette.is_open()
+            || screens.workspace.model.is_empty()
+            || screens.workspace.rename.is_open()
+            || screens.workspace.chooser.is_open()
+            || screens.workspace.guard.is_open()
+        {
+            return;
+        }
+        let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+        let focused = screens.workspace.model.focused_tab().map(|tab| tab.id());
+        let mut actions = vec![
+            Action::NextTab,
+            Action::PreviousTab,
+            Action::GoToLastTab,
+            Action::ReopenClosedTab,
+            Action::FocusNextPane,
+            Action::FocusPreviousPane,
+            Action::SplitRight,
+        ];
+        actions.extend((1..=tokens::workspace::NUMBERED_TABS).map(Action::GoToTab));
+        if let Some(tab) = focused {
+            actions.extend([
+                Action::CloseTab(tab),
+                Action::Back(tab),
+                Action::Forward(tab),
+                Action::MoveTabToNextPane(tab),
+            ]);
+        }
+        for action in actions {
+            if let Some(shortcut) = action.shortcut(screens.platform, mac)
+                && consume_exact(ctx, &shortcut)
+            {
+                self.perform(ctx, action, screens, via);
+            }
         }
     }
 
@@ -470,11 +592,46 @@ impl Shell {
             }
             Action::OpenPalette => self.palette.open(via.opener),
             Action::AddConnection => screens.add_connection(),
-            Action::OpenConnection(id) | Action::ShowTab(id) => screens.open(&id),
-            Action::CloseTab(id) => {
-                screens.close_tab(&id);
-                if screens.active.is_none() && self.destination == Destination::Overview {
-                    self.go(Destination::Start);
+            Action::OpenConnection(id) => screens.open(&id),
+            Action::ShowTab(_)
+            | Action::CloseTab(_)
+            | Action::CloseOtherTabs(_)
+            | Action::CloseTabsToTheRight(_)
+            | Action::MoveTabLeft(_)
+            | Action::MoveTabRight(_)
+            | Action::MoveTabTo(..)
+            | Action::MoveTabToNextPane(_)
+            | Action::PinTab(_)
+            | Action::UnpinTab(_)
+            | Action::DuplicateTab(_)
+            | Action::RenameTab(_)
+            | Action::ResetTabTitle(_)
+            | Action::ChangeConnection(_)
+            | Action::SetTabConnection(..)
+            | Action::SplitRight
+            | Action::SplitBelow
+            | Action::FocusNextPane
+            | Action::FocusPreviousPane
+            | Action::NextTab
+            | Action::PreviousTab
+            | Action::GoToTab(_)
+            | Action::GoToLastTab
+            | Action::ReopenClosedTab
+            | Action::ReopenClosed(_)
+            | Action::Back(_)
+            | Action::Forward(_)
+            | Action::ClearResults(_)
+            | Action::LoadTab(_)
+            | Action::TabTypeAction(..)
+            | Action::Open(..) => {
+                let was_empty = screens.workspace.model.is_empty();
+                match super::workspace::perform(ctx, action, screens, via) {
+                    // Closing the last tab goes back to Home; with none open, nothing else
+                    // moves the workspace.
+                    Some(Destination::Start)
+                        if was_empty || self.destination != Destination::Overview => {}
+                    Some(destination) => self.go(destination),
+                    None => {}
                 }
             }
             Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => screens.zoom(&action),
@@ -853,12 +1010,12 @@ impl Shell {
                 if let Some(which) = self.page() {
                     self.overlay(ui, area, which, screens, false);
                 } else {
-                    workspace(ui, area, self.destination, screens, &mut self.queued);
+                    workspace(ui, area, self.destination, screens, &mut self.queued, class);
                     self.drawn.push((Region::Workspace, area));
                 }
             }
             LayoutClass::Medium => {
-                workspace(ui, area, self.destination, screens, &mut self.queued);
+                workspace(ui, area, self.destination, screens, &mut self.queued, class);
                 self.drawn.push((Region::Workspace, area));
                 for which in [Which::Navigator, Which::Inspector] {
                     let side = self.side(which);
@@ -908,7 +1065,7 @@ impl Shell {
                         self.sides.get_mut(class).navigator.width = width;
                     }
                 }
-                workspace(ui, work, self.destination, screens, &mut self.queued);
+                workspace(ui, work, self.destination, screens, &mut self.queued, class);
                 self.drawn.push((Region::Workspace, work));
                 if let Some(rect) = inspector {
                     self.drawn.push((Region::Inspector, rect));
@@ -1052,6 +1209,12 @@ impl Shell {
                     ui.close();
                 }
             }
+            // Recently closed (UX-308): here too, so that it is reached when no tab is open.
+            if let Some(action) = super::workspace::bar::recently_closed_menu(ui, screens) {
+                asked = Some((action, Via::default()));
+                from_menu = true;
+                ui.close();
+            }
             ui.separator();
             for (action, name) in [
                 (
@@ -1165,7 +1328,7 @@ impl Shell {
         let active = screens.active_view().map(|view| {
             (
                 Destination::Overview,
-                Action::ShowTab(view.id.clone()),
+                Action::OpenConnection(view.id.clone()),
                 super::connections::environment(view).icon(),
                 tr!(
                     "Overview of {connection}",
@@ -1250,19 +1413,24 @@ fn region_ui(ui: &mut Ui, region: Region, rect: Rect, layout: Layout) -> Ui {
     )
 }
 
-/// The workspace: the open tabs, then the destination's screen, scrolling on its own. What the
-/// tabs ask for is added to `queued`.
+/// The workspace: the panes of the open tabs while it shows them, or else every open tab in one
+/// bar above Home or Settings, scrolling on its own. What the tabs ask for is added to `queued`.
 fn workspace(
     ui: &mut Ui,
     rect: Rect,
     destination: Destination,
     screens: &mut Screens,
     queued: &mut Vec<(Action, Via)>,
+    class: LayoutClass,
 ) {
     let mut child = region_ui(ui, Region::Workspace, rect, Layout::top_down(Align::Min));
     let ui = &mut child;
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
-    tab_strip(ui, destination, screens, queued);
+    if destination == Destination::Overview && !screens.workspace.model.is_empty() {
+        super::workspace::bar::panes(ui, rect, screens, queued, class);
+        return;
+    }
+    super::workspace::bar::strip(ui, screens, queued);
     ScrollArea::vertical()
         .id_salt(ident!("workspace-scroll"))
         .auto_shrink([false, false])
@@ -1282,77 +1450,15 @@ fn workspace(
                 }
                 match destination {
                     Destination::Start => screens.start(ui),
-                    Destination::Overview => screens.overview(ui),
+                    Destination::Overview => super::overview::none_open(ui),
                     Destination::Settings => screens.settings(ui),
                 }
             });
         });
 }
 
-/// The workspace tabs (UX-004): one for each open connection, each showing its connection's
-/// name and environment tag (a stripe, an icon and a tooltip), side by side whatever their
-/// connections. The tab of the active connection is marked while its overview is shown. Nothing
-/// is drawn while no tab is open.
-fn tab_strip(
-    ui: &mut Ui,
-    destination: Destination,
-    screens: &Screens,
-    queued: &mut Vec<(Action, Via)>,
-) {
-    let open: Vec<_> = screens
-        .tabs
-        .iter()
-        .filter_map(|id| screens.connections.get(id))
-        .collect();
-    if open.is_empty() {
-        return;
-    }
-    let palette = *Palette::of(ui.visuals().dark_mode);
-    let inner = ui.scope_builder(
-        UiBuilder::new()
-            .accessibility_role(Role::TabList)
-            .accessibility_label(tr!("Open tabs")),
-        |ui| {
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(
-                    tokens::margin(space::S),
-                    tokens::margin(space::XS),
-                ))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        for view in &open {
-                            let active = destination == Destination::Overview
-                                && screens.active.as_deref() == Some(view.id.as_str());
-                            let events = ui
-                                .push_id(view.id.as_str(), |ui| {
-                                    workspace_tab(
-                                        ui,
-                                        &view.name,
-                                        Some(super::connections::environment(view)),
-                                        active,
-                                    )
-                                })
-                                .inner;
-                            if events.closed {
-                                queued.push((Action::CloseTab(view.id.clone()), Via::default()));
-                            } else if events.activated {
-                                queued.push((Action::ShowTab(view.id.clone()), Via::default()));
-                            }
-                        }
-                    });
-                });
-        },
-    );
-    let rect = inner.response.rect;
-    ui.painter().line_segment(
-        Edge::Bottom.of(rect),
-        Stroke::new(stroke::HAIRLINE, palette.border),
-    );
-}
-
 /// A centered column at most [`shell::COLUMN`] wide, with a margin on either side.
-fn column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn column(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     let available = ui.available_width();
     let width = (available - space::L - space::L).clamp(0.0, shell::COLUMN);
     let side = ((available - width) * shape::HALF).max(0.0);

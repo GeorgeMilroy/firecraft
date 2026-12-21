@@ -1206,7 +1206,8 @@ impl Flow {
                 ui,
                 &tr!(
                     "A service you do not choose now can be granted at any time, from the \
-                     account on Home."
+                     overview of a connection of the account: its test shows the service as not \
+                     granted, with Grant access beside it."
                 ),
             );
         }

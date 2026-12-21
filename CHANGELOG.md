@@ -413,6 +413,12 @@ All notable changes to FireCraft are recorded here. The format follows
 - The `main` workflow writes the release notes on every commit, and reports how long the checks
   took against the 20-minute target.
 - A user guide (`docs/guide/`): connecting, each method, what the device keeps, `firecraft-cli`.
+- A refused service account key says the step to take: set the clock, replace the key, use
+  another service account, or enable it.
+- **Use this account** switches a Google Cloud CLI connection to the account the CLI is signed in
+  to, after a caution that names both accounts.
+- Times follow the system's time zone and its 12- or 24-hour clock where the system reports them
+  (Windows and the browsers do); Settings says what the system reports.
 
 ### Changed
 
@@ -435,6 +441,10 @@ All notable changes to FireCraft are recorded here. The format follows
   the site's main one, or that address could not be read, Projects and Settings, Data say so.
 - Errors said on Projects, in Settings, Data, in the Google account screens and in a connection's
   settings are counted by category and code in the diagnostics, as error panels were.
+- Add connection holds the text of a key or a token only until the command that needs it has
+  answered.
+- Add connection says that Security Rules do not apply on every way in, not only on the page
+  that offers the methods.
 
 ### Fixed
 
@@ -459,6 +469,12 @@ All notable changes to FireCraft are recorded here. The format follows
   a tab that lost the store to another deletes nothing, and a kind of data written by a newer
   version of FireCraft is left untouched. Before, the web app refused to clear, and the desktop
   app and the CLI cleared such data as well.
+- In the web app, the sentence about the Firebase CLI names the Google Cloud CLI sign-in of the
+  desktop app.
+- An OAuth client file given where a key is expected is said to be a client file; it no longer
+  says that Google sign-in is missing where it is not.
+- The hint for a pasted token names the command that prints one
+  (`gcloud auth application-default print-access-token`).
 
 ### Security
 

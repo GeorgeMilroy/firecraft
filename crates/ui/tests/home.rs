@@ -17,6 +17,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily};
 use firecraft_engine::connections::view::{ConnectionState, CredentialNeed, Tag};
 use firecraft_engine::{CredentialHome, StoreState};
+use firecraft_ports::ClockHours;
 use firecraft_testkit::covers;
 use firecraft_testkit::ui::keyboard::{press, press_with};
 use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
@@ -62,10 +63,12 @@ fn choose(home: &HomeRig, harness: &mut Shell, label: &str) {
     run(home, harness);
 }
 
-/// Opens the entry `name` by a click.
+/// Opens the entry `name`, as a click does, wherever the list has scrolled it.
 fn open(home: &HomeRig, harness: &mut Shell, name: &str) {
     let label = entry_label(harness, name);
-    harness.get_by_role_and_label(Role::Button, &label).click();
+    harness
+        .get_by_role_and_label(Role::Button, &label)
+        .click_accesskit();
     run(home, harness);
 }
 
@@ -916,7 +919,9 @@ fn needs_attention_says_why_in_words_and_the_next_step_on_home_the_switcher_and_
     home.test(&alpha);
     // A key Google refuses at the exchange: deleted, or the clock is wrong.
     let reason = "Google refused it: the key was deleted, or this computer's clock is wrong";
-    let step = "supply the key again, or a new key of the service account, with Replace credential";
+    let step = "check this computer's clock and set it if it is wrong, then test it again; if the \
+                clock is right, the key was deleted: replace it with a new key, with Replace \
+                credential, from its menu.";
     let mut harness = home.mount(WIDE, HIGH);
     assert!(says(&harness, reason), "on Home: {:?}", labels(&harness));
     assert!(says(&harness, step));
@@ -939,6 +944,116 @@ fn needs_attention_says_why_in_words_and_the_next_step_on_home_the_switcher_and_
     assert!(says(&harness, reason), "on the overview");
     assert!(says(&harness, step));
     assert!(has(&harness, Role::Button, "Replace credential"));
+}
+
+/// A key connection whose token Google refused as `answer` says, its answer dated `skew` seconds
+/// from the device's clock or not dated, tested once; and its ID.
+fn refused_key(answer: Answer, skew: Option<i64>) -> (HomeRig, String) {
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.network.answer(answer);
+    home.network.dated(skew.map(|skew| home.google_date(skew)));
+    home.test(&alpha);
+    (home, alpha)
+}
+
+/// The step `step` is said on Home's entry and on the overview, with **Replace credential**
+/// offered there as `replace` says.
+fn says_the_step_on_home_and_the_overview(home: &HomeRig, step: &str, replace: bool) {
+    let mut harness = home.mount(WIDE, HIGH);
+    assert!(says(&harness, step), "on Home: {:?}", labels(&harness));
+    open(home, &mut harness, "Alpha");
+    assert!(
+        says(&harness, step),
+        "on the overview: {:?}",
+        labels(&harness)
+    );
+    assert_eq!(has(&harness, Role::Button, "Replace credential"), replace);
+    assert!(has(&harness, Role::Button, "Test again"));
+}
+
+#[test]
+fn a_refusal_that_may_be_the_clock_or_the_key_says_to_check_the_clock_then_replace_the_key() {
+    covers!(UI: "CON-015", "CON-053");
+    let (home, alpha) = refused_key(Answer::RefuseTokens, None);
+    assert!(matches!(
+        home.view(&alpha).state,
+        ConnectionState::NeedsAttention {
+            next: Some("set_clock_or_replace_key"),
+            ..
+        }
+    ));
+    says_the_step_on_home_and_the_overview(
+        &home,
+        "check this computer's clock and set it if it is wrong, then test it again; if the clock \
+         is right, the key was deleted: replace it with a new key, with Replace credential, from \
+         its menu.",
+        true,
+    );
+}
+
+#[test]
+fn a_deleted_key_or_service_account_names_both_and_the_replacement_for_each() {
+    covers!(UI: "CON-015", "CON-053");
+    // Google's own date agrees with the device's: the clock is not the cause.
+    let (home, alpha) = refused_key(Answer::RefuseTokens, Some(0));
+    assert!(matches!(
+        home.view(&alpha).state,
+        ConnectionState::NeedsAttention {
+            next: Some("replace_key_or_account"),
+            ..
+        }
+    ));
+    says_the_step_on_home_and_the_overview(
+        &home,
+        "the key, or its service account, was deleted. Replace the key with a new key of the \
+         service account, or with a key of another service account if the account itself is \
+         gone, with Replace credential, from its menu.",
+        true,
+    );
+}
+
+#[test]
+fn a_disabled_service_account_says_to_enable_it_or_replace_the_key() {
+    covers!(UI: "CON-015", "CON-053");
+    let (home, alpha) = refused_key(Answer::DisableClient, None);
+    assert!(matches!(
+        home.view(&alpha).state,
+        ConnectionState::NeedsAttention {
+            next: Some("enable_or_replace_key"),
+            ..
+        }
+    ));
+    says_the_step_on_home_and_the_overview(
+        &home,
+        "enable the service account in the Google Cloud console, then test it again, or replace \
+         the key with one of another service account, with Replace credential, from its menu.",
+        true,
+    );
+}
+
+#[test]
+fn a_clock_an_hour_from_googles_is_said_on_the_overview_with_the_step_to_set_it() {
+    covers!(UI: "CON-015", "UX-361");
+    let first = HomeRig::new();
+    first.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    // After a restart no token is held, so the test asks Google for one.
+    let home = first.restarted(CredentialHome::Vault, true);
+    home.network.answer(Answer::RefuseTokens);
+    home.network.dated(Some(home.google_date(3_600)));
+    let alpha = home.list()[0].id.clone();
+    home.test(&alpha);
+    let mut harness = home.mount(WIDE, HIGH);
+    open(&home, &mut harness, "Alpha");
+    assert!(
+        says(
+            &harness,
+            "This computer's clock is too far from Google's: set it to the right time, with its \
+             time zone, then test again."
+        ),
+        "{:?}",
+        home.view(&alpha).last_test
+    );
 }
 
 #[test]
@@ -988,4 +1103,89 @@ fn times_follow_the_time_zone_and_clock_settings() {
     assert!(says(&harness, "just now (2026-12-21 2:03 PM UTC)"));
     // Added at the epoch, the fake clock's start.
     assert!(says(&harness, "days ago (1970-01-01 12:00 AM UTC)"));
+}
+
+/// Alpha, tested at 2026-12-21 14:03:20 UTC, on a system whose readings the test sets.
+fn tested_on_a_system(offset: Option<i32>, clock: Option<ClockHours>) -> (HomeRig, Shell) {
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.rig
+        .clock
+        .set_utc(firecraft_model::UtcTime::from_millis_since_epoch(
+            1_797_861_800_000,
+        ));
+    home.test(&alpha);
+    home.rig.time_format.set(offset, clock);
+    let mut harness = home.mount(WIDE, HIGH);
+    let mut preferences = harness.state().0.preferences();
+    preferences.time_zone = firecraft_engine::settings::TimeZone::System;
+    preferences.clock = firecraft_engine::settings::ClockFormat::System;
+    harness.state_mut().0.set_preferences(preferences);
+    run(&home, &mut harness);
+    (home, harness)
+}
+
+#[test]
+fn times_follow_the_time_zone_and_clock_the_system_reports() {
+    covers!(UI: "ARC-072");
+    let (home, mut harness) = tested_on_a_system(Some(240), Some(ClockHours::Twelve));
+    open(&home, &mut harness, "Alpha");
+    assert!(
+        says(&harness, "Last tested 2026-12-21 6:03 PM UTC+04:00"),
+        "{:?}",
+        labels(&harness)
+    );
+    // West of UTC, half an hour, on a 24-hour clock.
+    let (home, mut harness) = tested_on_a_system(Some(-210), Some(ClockHours::TwentyFour));
+    open(&home, &mut harness, "Alpha");
+    assert!(says(&harness, "Last tested 2026-12-21 10:33 UTC-03:30"));
+    // A system that reports neither: UTC, named, and the 24-hour clock.
+    let (home, mut harness) = tested_on_a_system(None, None);
+    open(&home, &mut harness, "Alpha");
+    assert!(says(&harness, "Last tested 2026-12-21 14:03 UTC"));
+}
+
+#[test]
+fn settings_say_what_time_zone_the_system_reports_or_that_it_reports_none() {
+    covers!(UI: "ARC-072");
+    let (home, mut harness) = tested_on_a_system(Some(240), None);
+    click(&mut harness, "Settings");
+    run(&home, &mut harness);
+    assert!(
+        says(&harness, "Your system reports the time zone UTC+04:00 now."),
+        "{:?}",
+        labels(&harness)
+    );
+    let (home, mut harness) = tested_on_a_system(None, None);
+    click(&mut harness, "Settings");
+    run(&home, &mut harness);
+    assert!(says(
+        &harness,
+        "This system does not report its time zone, so times are shown in UTC."
+    ));
+}
+
+#[test]
+fn the_overview_with_a_system_offset_and_a_twelve_hour_clock_in_both_themes() {
+    covers!(UI: "ARC-072");
+    let mut failures = Vec::new();
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let (home, mut harness) = tested_on_a_system(Some(240), Some(ClockHours::Twelve));
+        let mut preferences = harness.state().0.preferences();
+        preferences.theme = theme;
+        harness.state_mut().0.set_preferences(preferences);
+        run(&home, &mut harness);
+        open(&home, &mut harness, "Alpha");
+        harness.remove_cursor();
+        harness.run_ok();
+        let name = snapshot_name("overview-system-time", &Mount::new(WIDE).theme(theme));
+        if let Err(error) = snapshot(&harness, &name) {
+            failures.push(format!("{name}: {error}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "snapshots differ:\n{}",
+        failures.join("\n")
+    );
 }

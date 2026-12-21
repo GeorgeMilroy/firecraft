@@ -10,7 +10,7 @@ pub(crate) mod colour;
 pub(crate) mod credential;
 pub(crate) mod settings_of;
 
-use egui::{Response, Ui};
+use egui::Ui;
 use firecraft_engine::connections::view::{ConnectionView, Tag};
 use firecraft_i18n::tr;
 
@@ -35,7 +35,7 @@ pub(crate) struct Editing {
     pub settings: settings_of::Flow,
     pub credential: credential::Flow,
     pub arrange: arrange::Arranging,
-    outcome: Option<Outcome>,
+    pub(crate) outcome: Option<Outcome>,
 }
 
 /// The environment `tag` as the chips draw it (SEC-051).
@@ -169,24 +169,6 @@ pub(crate) fn menu_items(
         );
     }
     chosen
-}
-
-/// Does what was chosen for `view`; `opener` gets the focus back when a dialog closes.
-pub(crate) fn act(
-    ui: &Ui,
-    screens: &mut Screens,
-    view: &ConnectionView,
-    chosen: &Chosen,
-    opener: Option<&Response>,
-) {
-    screens.editing.outcome = None;
-    match chosen {
-        Chosen::Settings => screens.editing.settings.open(view, opener),
-        Chosen::Move(change) => arrange::apply(screens, view, change),
-        Chosen::ToGroup => arrange::ask_group(screens, view, opener),
-        Chosen::RemoveCredential => credential::start(ui.ctx(), screens, view, opener),
-    }
-    ui.ctx().request_repaint();
 }
 
 /// The switcher's list in sections by credential (CON-108): each credential's connections under

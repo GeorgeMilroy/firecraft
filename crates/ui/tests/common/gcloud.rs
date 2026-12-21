@@ -30,6 +30,8 @@ pub const FOLDER: &str = "/home/someone/google-cloud-sdk/bin";
 pub const GCLOUD: &str = "/home/someone/google-cloud-sdk/bin/gcloud";
 /// The account token information names.
 pub const USER: &str = "someone@example.com";
+/// Another account, which the CLI names once it is signed in to it.
+pub const OTHER: &str = "someone-else@example.com";
 /// The project the account reaches.
 pub const PROJECT: &str = "demo-project";
 /// What the version check prints.
@@ -42,6 +44,8 @@ pub enum Info {
     User,
     /// It names no address: the account is unknown.
     NoAddress,
+    /// It names [`OTHER`]: the CLI was signed in to another account.
+    Other,
 }
 
 struct Body(Option<Vec<u8>>);
@@ -78,6 +82,9 @@ impl Google {
             return match *self.info.lock().unwrap() {
                 Info::User => response(200, &format!(r#"{{"expires_in":3599,"email":"{USER}"}}"#)),
                 Info::NoAddress => response(200, r#"{"expires_in":3599}"#),
+                Info::Other => {
+                    response(200, &format!(r#"{{"expires_in":3599,"email":"{OTHER}"}}"#))
+                }
             };
         }
         if host == "firebase.googleapis.com" && path == "/v1beta1/projects" {
@@ -250,6 +257,7 @@ impl Clouding {
             opener: Some(Arc::new(FakeOpener::new()) as Arc<dyn Opener>),
             storage: None,
             clock: Arc::new(self.rig.clock.clone()),
+            time_format: Arc::new(self.rig.time_format.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);
@@ -259,6 +267,19 @@ impl Clouding {
     /// Runs the engine and the frames until neither has more to do.
     pub fn settle(&self, harness: &mut Shell) {
         settle(&self.rig, harness);
+    }
+
+    /// Tests the first saved connection through the engine, as another window would.
+    pub fn engine_test(&self) -> Result<(), Error> {
+        let id = self.connections().first().unwrap().id.clone();
+        let mut invocation = self
+            .engine
+            .by(Caller::Interface)
+            .call::<firecraft_engine::commands::connections::Test>(
+            firecraft_engine::commands::connections::TestParams { connection: id },
+        );
+        self.rig.spawner.run_until_stalled();
+        finished(&mut invocation).unwrap().map(|_| ())
     }
 
     /// The saved connections, as `connections.list` gives them.

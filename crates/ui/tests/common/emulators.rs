@@ -228,6 +228,7 @@ impl Emulating {
             opener: Some(Arc::new(FakeOpener::new()) as Arc<dyn Opener>),
             storage: None,
             clock: Arc::new(self.rig.clock.clone()),
+            time_format: Arc::new(self.rig.time_format.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, build(app));
         settle(&self.rig, &mut harness);

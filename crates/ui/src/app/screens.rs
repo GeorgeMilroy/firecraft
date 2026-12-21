@@ -109,6 +109,8 @@ pub(crate) struct Screens {
     pub suggestions: super::suggest::Suggestions,
     /// The engine's clock, for how long ago something happened (SEC-009).
     pub clock: std::sync::Arc<dyn firecraft_ports::Clock>,
+    /// The system's time zone and clock, as the host's port reports them (ARC-072).
+    pub system_time: crate::dates::SystemTime,
     /// The browser the web app runs in and whether its page is HTTPS, as the browser host says
     /// (CON-030); `None` on desktop, or when the host does not say.
     pub browser: Option<(super::capability::Browser, bool)>,

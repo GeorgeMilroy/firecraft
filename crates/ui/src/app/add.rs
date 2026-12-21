@@ -17,10 +17,13 @@
 //! account the connection uses now beside the new one (CON-101).
 //!
 //! The secrets the interface holds: the masked fields' text, and once a key or token was taken
-//! from them or read from a file, one buffer that erases itself ([`SecretBytes`]), kept until
-//! Add connection ends so that a test can be run again with another project ID (CON-102). Each
-//! command gets a copy of its own, which the engine erases. Closing Add connection, by any way,
-//! erases them all.
+//! from them or read from a file, one buffer that erases itself ([`SecretBytes`]), held only
+//! while a command still needs it (CON-012): from the check of a key to the add that saves it,
+//! and after an add that saved nothing because Google did not know the project, until it is
+//! tried again with another project ID (CON-102). It is erased as soon as the connection is
+//! saved or given its credential, when a check refuses it, when another key is chosen or read,
+//! when a pasted token is refused (it is pasted again) and when Add connection closes, by any
+//! way. Each command gets a copy of its own, which the engine erases.
 
 mod emulator;
 mod file;
@@ -292,6 +295,9 @@ pub(crate) struct Add {
     /// Whether the location step of the Google Cloud CLI was shown last frame: when it appears,
     /// **Cancel** takes the focus, not **Run this program** (SEC-126).
     location_shown: bool,
+    /// Whether the method chooser said that Security Rules do not apply (CON-107): a way in that
+    /// skips the chooser says it at the top of its first step instead.
+    rules_said: bool,
 }
 
 impl Add {
@@ -323,6 +329,7 @@ impl Add {
             focus_done: false,
             done_shown: false,
             location_shown: false,
+            rules_said: false,
         }
     }
 
@@ -488,6 +495,8 @@ impl Add {
             return;
         }
         self.problem = None;
+        // Another key comes: the one held goes (CON-012).
+        self.forget_key();
         let picker = screens.files.clone();
         let mailbox = file::Mailbox::new();
         let answer = mailbox.clone();
@@ -558,6 +567,22 @@ impl Add {
         }
     }
 
+    /// Erases the key held, and what was read of it, before another arrives (CON-012). Nothing
+    /// that still runs needs it: a key is read only while nothing runs.
+    fn forget_key(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.kept = None;
+        self.key_names = None;
+        self.clipboard = Clipboard::None;
+    }
+
+    /// Whether Add connection holds the text of a key or token, beyond its masked fields.
+    pub(crate) const fn holds_secret(&self) -> bool {
+        self.kept.is_some()
+    }
+
     /// Whether a file is being read or a command runs.
     fn busy(&self) -> bool {
         self.reading.is_some() || self.checking.is_some() || self.pending.is_some()
@@ -568,6 +593,8 @@ impl Add {
             return;
         }
         self.problem = None;
+        // Another key comes: the one held goes (CON-012).
+        self.forget_key();
         let picker = screens.files.clone();
         let mailbox = file::Mailbox::new();
         let answer = mailbox.clone();
@@ -588,6 +615,8 @@ impl Add {
             return;
         };
         self.problem = None;
+        // Another key comes: the one held goes (CON-012).
+        self.forget_key();
         let mailbox = file::Mailbox::new();
         let answer = mailbox.clone();
         let ctx = ctx.clone();
@@ -677,6 +706,11 @@ impl Add {
                 self.pending = None;
                 match result {
                     Ok(output) => {
+                        // Saved: no later command needs the key or token (CON-012). A project
+                        // Google did not know saved nothing; it is tried again with it.
+                        if output.connection.is_some() {
+                            self.kept = None;
+                        }
                         for notice in &output.notices {
                             if !self.notices.contains(notice) {
                                 self.notices.push(*notice);
@@ -687,6 +721,10 @@ impl Add {
                         self.focus_done = true;
                     }
                     Err(error) => {
+                        // A token is pasted again before the next add: the field takes it.
+                        if matches!(self.flow, Flow::Token) {
+                            self.kept = None;
+                        }
                         self.stage = back;
                         self.problem = Some(self.failed(&error));
                     }
@@ -699,6 +737,8 @@ impl Add {
                 self.pending = None;
                 match result {
                     Ok(output) => {
+                        // Given: no later command needs it (CON-012).
+                        self.kept = None;
                         self.outcome = Some(Outcome::Credential(
                             Box::new(output.connection),
                             output.kept_for_unreadable,
@@ -767,7 +807,7 @@ impl Add {
                     screens,
                 )));
             } else {
-                self.problem = Some(oauth_client(&read.name, screens.platform));
+                self.problem = Some(oauth_client(&read.name, screens.platform, signs_in));
             }
             return;
         }
@@ -936,6 +976,10 @@ impl Add {
             feedback::banner(ui, Status::Danger, &problem, None);
             ui.add_space(space::S);
         }
+        // CON-107: every way in that skips the chooser says it before anything is confirmed.
+        if !self.rules_said && !matches!(self.flow, Flow::Choose) {
+            sentence(ui, &words::rules_do_not_apply());
+        }
         if let Flow::Google(flow) = &mut self.flow {
             flow.body(ui, screens);
             return;
@@ -967,7 +1011,8 @@ impl Add {
         // Where the credential is chosen: what it is allowed decides what FireCraft can do
         // (CON-107), and the Firebase CLI's sign-in is not among the ways (CON-124).
         sentence(ui, &words::rules_do_not_apply());
-        sentence(ui, &words::firebase_cli_not_used());
+        self.rules_said = true;
+        sentence(ui, &words::firebase_cli_not_used(screens.platform));
         if let Some(chosen) = super::suggest::show(ui, &screens.suggestions, store.as_ref()) {
             self.choose_suggestion(chosen);
             return;
@@ -1214,8 +1259,9 @@ impl Add {
             ui,
             &tr!("Access token"),
             &tr!(
-                "For example what gcloud auth print-access-token prints. It stays hidden, is \
-                 kept in memory only, and is erased from this field once it is used."
+                "For example what gcloud auth application-default print-access-token prints. \
+                 It stays hidden, is kept in memory only, and is erased from this field once it \
+                 is used."
             ),
             store.as_deref(),
         );
@@ -1694,8 +1740,18 @@ fn not_read(error: &Error) -> String {
     )
 }
 
-/// The answer to an OAuth client file, which belongs to Google sign-in (CON-129).
-fn oauth_client(name: &str, platform: PlatformKind) -> String {
+/// The answer to an OAuth client file, which belongs to Google sign-in (CON-129), where it was
+/// given in place of a key: where this build signs in with Google (`signs_in`), that it is not a
+/// key and where a client is supplied; elsewhere, that this build has no Google sign-in.
+fn oauth_client(name: &str, platform: PlatformKind, signs_in: bool) -> String {
+    if signs_in {
+        return tr!(
+            "{name} is an OAuth client file, not a service account key: it is for signing in with \
+             a Google account. Give the key file of the service account here. A client is \
+             supplied when you add a connection with Sign in with a Google account.",
+            name = name
+        );
+    }
     match platform {
         PlatformKind::Desktop => tr!(
             "{name} is an OAuth client file, which is for signing in with a Google account. \

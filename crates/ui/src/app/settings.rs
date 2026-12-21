@@ -733,6 +733,18 @@ fn row_contents(
             if let Some(choice) = choices.get(index) {
                 preferences.time_zone = *choice;
             }
+            // What "Your system's time zone" comes to now (ARC-072).
+            let reported = screens.system_time.offset_minutes(screens.clock.now_utc());
+            let said = match reported {
+                Some(offset) => tr!(
+                    "Your system reports the time zone {zone} now.",
+                    zone = crate::dates::zone(Some(offset))
+                ),
+                None => {
+                    tr!("This system does not report its time zone, so times are shown in UTC.")
+                }
+            };
+            ui.label(Type::Small.wrapped(said).color(DESCRIPTION.color(&palette)));
         }
         Setting::Clock => {
             let choices = CLOCKS;

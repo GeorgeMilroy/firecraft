@@ -7,15 +7,20 @@
 //! variant added here without a row in it does not compile.
 //!
 //! The shell's own actions, the workspace tabs, the palette, the settings, Home's **Add
-//! project**, the overview's test and settings and emulator discovery go through it. A step
-//! inside one dialog or one flow (typing, choosing a file, a choice that only moves the flow on,
-//! the dialog's own Cancel or Save) stays with the dialog: it acts on nothing outside it.
+//! project** and each item of a connection's menu, the overview's test, settings, refresh,
+//! credential and account actions, the Google accounts' actions and emulator discovery go
+//! through it: an action goes through it when it starts or cancels an engine command on a
+//! connection, an account or the device, or opens a dialog of its own. A handler stays local
+//! when it acts only inside the dialog or flow that draws it: a step inside one dialog or one
+//! flow (typing, choosing a file, a choice that only moves the flow on, the dialog's own Cancel,
+//! Save or confirmation) acts on nothing outside it.
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
 use firecraft_engine::commands::data::DataFamily;
+use firecraft_engine::connections::google::ServiceName;
 
 use super::settings::{Section, Setting};
 use super::shell::shortcuts;
@@ -82,6 +87,53 @@ pub enum Action {
     ExportSettings,
     /// Imports settings from a file the user chooses, after its review (LOC-045).
     ImportSettings,
+    /// Opens **Add connection** for another project with the credential of a saved connection
+    /// (CON-014).
+    AddProjectWith(String),
+    /// Gives a saved connection its credential again (CON-101, CON-028, CON-130, SEC-126): a new
+    /// key, the next pasted token, a Google sign-in again, or the Google Cloud CLI's location
+    /// confirmed again, as its kind of credential calls for.
+    GiveCredential(String),
+    /// Duplicates a saved connection; the copy shares its credential (CON-060).
+    DuplicateConnection(String),
+    /// Asks to remove a saved connection; removing waits for the confirmation this opens
+    /// (CON-109).
+    RemoveConnection(String),
+    /// Moves a saved connection one place up in the user's order (CON-061).
+    MoveUp(String),
+    /// Moves a saved connection one place down (CON-061).
+    MoveDown(String),
+    /// Moves a saved connection out of its group (CON-061).
+    MoveOutOfGroup(String),
+    /// Asks for the group a saved connection goes into; moving waits for the name (CON-061).
+    MoveToGroup(String),
+    /// Asks to remove the credential of a saved connection; removing waits for the confirmation
+    /// this opens (CON-109).
+    RemoveCredential(String),
+    /// Reads the project list of a connection's credential again (CON-110).
+    RefreshProjects(String),
+    /// Makes the account a Google Cloud CLI connection's token names its account, when none was
+    /// known (CON-021).
+    ConfirmAccount(String),
+    /// Asks to use, for a Google Cloud CLI connection, the account its token now names in place
+    /// of the one confirmed before (CON-021); the switch waits for the caution this opens.
+    SwitchAccount(String),
+    /// Lists the projects of a Google account, or lists them again (CON-024, CON-110).
+    ListProjects(String),
+    /// Stops the listing of a Google account's projects.
+    CancelProjectList(String),
+    /// Asks to sign a Google account out; signing out waits for the confirmation this opens
+    /// (CON-106).
+    SignOut(String),
+    /// Asks for the settings of a new connection to a project of a Google account (CON-024): the
+    /// project chosen in its listing, or typed when none is given.
+    AddFromAccount(String, Option<String>),
+    /// Signs a Google account in again (CON-130).
+    SignInAgain(String),
+    /// Supplies the OAuth client of a Google account again (CON-133).
+    SupplyClient(String),
+    /// Grants a Google account access to one more service (CON-105).
+    GrantAccess(String, ServiceName),
 }
 
 /// The palette's shortcut: `Mod+K` on every platform (spec 006, section 10).
@@ -123,6 +175,25 @@ impl Action {
             Self::EraseAllData,
             Self::ExportSettings,
             Self::ImportSettings,
+            Self::AddProjectWith(sample()),
+            Self::GiveCredential(sample()),
+            Self::DuplicateConnection(sample()),
+            Self::RemoveConnection(sample()),
+            Self::MoveUp(sample()),
+            Self::MoveDown(sample()),
+            Self::MoveOutOfGroup(sample()),
+            Self::MoveToGroup(sample()),
+            Self::RemoveCredential(sample()),
+            Self::RefreshProjects(sample()),
+            Self::ConfirmAccount(sample()),
+            Self::SwitchAccount(sample()),
+            Self::ListProjects(sample()),
+            Self::CancelProjectList(sample()),
+            Self::SignOut(sample()),
+            Self::AddFromAccount(sample(), None),
+            Self::SignInAgain(sample()),
+            Self::SupplyClient(sample()),
+            Self::GrantAccess(sample(), ServiceName::Firestore),
         ]
     }
 
@@ -163,6 +234,24 @@ impl Action {
             Self::EraseAllData => tr!("Erase all data"),
             Self::ExportSettings => tr!("Export settings"),
             Self::ImportSettings => tr!("Import settings"),
+            Self::AddProjectWith(_) => tr!("Add another project"),
+            Self::GiveCredential(_) => tr!("Replace credential"),
+            Self::DuplicateConnection(_) => tr!("Duplicate"),
+            Self::RemoveConnection(_) => tr!("Remove"),
+            Self::MoveUp(_) => tr!("Move up"),
+            Self::MoveDown(_) => tr!("Move down"),
+            Self::MoveOutOfGroup(_) => tr!("Remove from group"),
+            Self::MoveToGroup(_) => tr!("Move to group…"),
+            Self::RemoveCredential(_) => tr!("Remove credential"),
+            Self::RefreshProjects(_) => tr!("Refresh the project list"),
+            Self::ConfirmAccount(_) | Self::SwitchAccount(_) => tr!("Use this account"),
+            Self::ListProjects(_) => tr!("Show projects"),
+            Self::CancelProjectList(_) => tr!("Cancel the listing"),
+            Self::SignOut(_) => tr!("Sign out"),
+            Self::AddFromAccount(..) => tr!("Add the project"),
+            Self::SignInAgain(_) => tr!("Sign in again"),
+            Self::SupplyClient(_) => tr!("Supply the client"),
+            Self::GrantAccess(..) => tr!("Grant access"),
         }
     }
 

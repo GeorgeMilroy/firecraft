@@ -219,10 +219,14 @@ pub(crate) fn category_of(name: &str) -> Option<Category> {
 pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
     Some(match &view.state {
         ConnectionState::Ready => return None,
-        ConnectionState::NeedsAttention { category, code, .. } => Said {
+        ConnectionState::NeedsAttention {
+            category,
+            code,
+            next,
+        } => Said {
             status: Status::Danger,
             state: tr!("Needs attention"),
-            next_step: attention(view, category, code),
+            next_step: attention(view, category, code, *next),
         },
         ConnectionState::CredentialNeeded { reason } => Said {
             status: Status::Warning,
@@ -279,16 +283,19 @@ pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
     })
 }
 
-/// Why the credential of `view` stopped working, in words, and the next step for its kind of
-/// credential (CON-053): supply the key again, sign in again, run the Google Cloud CLI's sign-in
-/// or paste a new token. Its settings stay whatever the step.
-fn attention(view: &ConnectionView, category: &str, code: &str) -> String {
+/// Why the credential of `view` stopped working, in words, and the next step (CON-053): the one
+/// the engine names in `next` where it names one for a key (CON-015), otherwise the step of its
+/// kind of credential: supply the key again, sign in again, run the Google Cloud CLI's sign-in or
+/// paste a new token. Its settings stay whatever the step.
+fn attention(view: &ConnectionView, category: &str, code: &str, next: Option<&str>) -> String {
     let reason = if code == wire!("auth.token.credential_refused") {
         tr!("Google no longer accepts it: it was revoked, deleted or disabled")
     } else if code == wire!("auth.token.rejected_twice") {
         tr!("Google refused its token twice in a row")
     } else if code == wire!("auth.token.clock_or_key") {
         tr!("Google refused it: the key was deleted, or this computer's clock is wrong")
+    } else if code == wire!("auth.token.clock_wrong") {
+        tr!("this computer's clock is too far from Google's")
     } else if code == wire!("auth.gcloud.not_signed_in") {
         tr!("the Google Cloud CLI is not signed in")
     } else if code == wire!("auth.gcloud.no_token") {
@@ -308,6 +315,15 @@ fn attention(view: &ConnectionView, category: &str, code: &str) -> String {
         );
         tr!("{problem}, code {code}", problem = problem, code = code)
     };
+    if view.method == MethodName::ServiceAccountKey
+        && let Some(step) = next.and_then(key_step)
+    {
+        return tr!(
+            "Its credential stopped working ({reason}). Its settings are kept: {step}",
+            reason = reason,
+            step = step
+        );
+    }
     match view.method {
         MethodName::PastedToken => tr!(
             "Its token stopped working ({reason}). Paste a new token, from its menu.",
@@ -345,6 +361,36 @@ fn attention(view: &ConnectionView, category: &str, code: &str) -> String {
             reason = reason
         ),
     }
+}
+
+/// The step the engine names for a refused key (CON-015, CON-053), in words; `None` for a step
+/// this version does not know, whose connection then gets the step of its kind of credential.
+/// Google answers a deleted key and a deleted service account alike (KC-263, KC-265), so the
+/// step for that answer names both.
+pub(crate) fn key_step(next: &str) -> Option<String> {
+    Some(if next == wire!("set_clock") {
+        tr!("set this computer's clock to the right time, with its time zone, then test it again.")
+    } else if next == wire!("set_clock_or_replace_key") {
+        tr!(
+            "check this computer's clock and set it if it is wrong, then test it again; if the \
+             clock is right, the key was deleted: replace it with a new key, with Replace \
+             credential, from its menu."
+        )
+    } else if next == wire!("replace_key_or_account") {
+        tr!(
+            "the key, or its service account, was deleted. Replace the key with a new key of the \
+             service account, or with a key of another service account if the account itself is \
+             gone, with Replace credential, from its menu."
+        )
+    } else if next == wire!("enable_or_replace_key") {
+        tr!(
+            "enable the service account in the Google Cloud console, then test it again, or \
+             replace the key with one of another service account, with Replace credential, from \
+             its menu."
+        )
+    } else {
+        return None;
+    })
 }
 
 /// Whether a request can be sent for `view` now: the engine refuses a test of a connection
@@ -450,4 +496,81 @@ pub(crate) fn whole_list_state(listed: &[ConnectionView]) -> Option<Said> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use firecraft_engine::connections::view::QuotaProject;
+
+    /// A key connection that needs attention for `code`, with the step `next`.
+    fn refused(code: &'static str, next: Option<&'static str>) -> ConnectionView {
+        ConnectionView {
+            id: "c1".to_owned(),
+            name: "Alpha".to_owned(),
+            project_id: "demo-project".to_owned(),
+            method: MethodName::ServiceAccountKey,
+            environment: Tag::Development,
+            read_only: false,
+            read_only_by: None,
+            principal: None,
+            principal_label: None,
+            credential: None,
+            quota_project: QuotaProject::ConnectionProject,
+            group: None,
+            position: 0,
+            colour: None,
+            notes: String::new(),
+            default_database: String::new(),
+            request_concurrency: 1,
+            state: ConnectionState::NeedsAttention {
+                category: "auth",
+                code,
+                next,
+            },
+            project_gone: false,
+            last_test: None,
+            gcloud: None,
+            emulators: Vec::new(),
+            added: None,
+            last_used: None,
+        }
+    }
+
+    fn step_of(view: &ConnectionView) -> String {
+        said(view).map(|said| said.next_step).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_clock_too_far_from_googles_says_to_set_the_clock() {
+        firecraft_testkit::covers!("CON-015", "CON-053");
+        let step = step_of(&refused("auth.token.clock_wrong", Some("set_clock")));
+        assert!(
+            step.contains("this computer's clock is too far from Google's"),
+            "{step}"
+        );
+        assert!(
+            step.contains("set this computer's clock to the right time"),
+            "{step}"
+        );
+        assert!(!step.contains("Replace credential"), "{step}");
+    }
+
+    #[test]
+    fn a_step_this_version_does_not_know_gives_the_step_of_the_kind_of_credential() {
+        firecraft_testkit::covers!("CON-053");
+        let step = step_of(&refused(
+            "auth.token.credential_refused",
+            Some("unknown_step"),
+        ));
+        assert!(
+            step.contains("supply the key again, or a new key of the service account"),
+            "{step}"
+        );
+        let step = step_of(&refused("auth.token.credential_refused", None));
+        assert!(
+            step.contains("supply the key again, or a new key of the service account"),
+            "{step}"
+        );
+    }
 }

@@ -68,7 +68,9 @@ use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::{Caller, Engine, Event, Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
-use firecraft_ports::{CapabilityReport, Clock, FilePicker, Opener, PlatformKind, Spawner};
+use firecraft_ports::{
+    CapabilityReport, Clock, FilePicker, LocalTimeFormat, Opener, PlatformKind, Spawner,
+};
 use std::sync::Arc;
 
 use crate::appearance::{Appearance, Motion, Pointer};
@@ -129,6 +131,10 @@ pub struct Host {
     /// The engine's clock: the overview says how long ago a connection was added, used and
     /// tested by it (SEC-009). The apps pass the clock their engine runs on; the rigs a fake.
     pub clock: Arc<dyn Clock>,
+    /// The system's time zone and clock (ARC-072), which "Your system's time zone" and "As your
+    /// system shows it" follow: the desktop app passes the system's, the web app the browser's,
+    /// a platform that reports neither [`firecraft_ports::UnknownTimeFormat`], the rigs a fake.
+    pub time_format: Arc<dyn LocalTimeFormat>,
 }
 
 impl std::fmt::Debug for Host {
@@ -198,6 +204,7 @@ impl App {
             opener,
             storage,
             clock,
+            time_format,
         } = host;
         let engine = engine.by(Caller::Interface);
         let following = Following {
@@ -253,6 +260,7 @@ impl App {
                 asked: Vec::new(),
                 suggestions: suggest::Suggestions::default(),
                 clock,
+                system_time: crate::dates::SystemTime::new(time_format),
                 browser: None,
                 not_canonical: None,
             },
@@ -393,6 +401,9 @@ impl App {
             return;
         }
         self.screens.system = system;
+        self.screens
+            .system_time
+            .follow(self.screens.clock.now_utc());
         self.zoom_shortcuts(&ctx, system);
         self.follow(&ctx, system);
         self.keep_minimum_size(&ctx);
@@ -427,6 +438,7 @@ impl App {
         let _ = ui.advance_cursor_after_rect(ui.max_rect());
         data::dialogs(&ctx, &mut self.screens);
         home::dialogs(&ctx, &mut self.screens);
+        overview::dialogs(&ctx, &mut self.screens);
         google::dialogs(&ctx, &mut self.screens);
         editing::dialogs(&ctx, &mut self.screens);
         settings::dialogs(&ctx, &mut self.screens);
@@ -646,6 +658,17 @@ impl App {
             AddStart::Credential(connection) => add::Start::Credential(Box::new(connection)),
         };
         self.screens.adding = Some(add::Add::new(start));
+    }
+
+    /// Whether **Add connection** holds the text of a key or token beyond its masked fields
+    /// (CON-012): from the check of a key to the add that saves it, and never once it is saved,
+    /// refused or replaced, or Add connection has closed.
+    #[must_use]
+    pub fn holds_credential_text(&self) -> bool {
+        self.screens
+            .adding
+            .as_ref()
+            .is_some_and(add::Add::holds_secret)
     }
 
     /// The active connection's ID, if one is open (UX-361). A connection that **Add connection**

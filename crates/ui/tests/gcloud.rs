@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::gcloud::{Clouding, GCLOUD, Info, PROJECT, USER};
+use common::gcloud::{Clouding, GCLOUD, Info, OTHER, PROJECT, USER};
 use common::{Shell, activate, copies, has};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -312,6 +312,14 @@ fn screens() -> Vec<(&'static str, Screen)> {
             press(clouding, harness, "Test again");
             press(clouding, harness, "Confirm the location again");
         }),
+        ("switch-account", |clouding, harness| {
+            kept(clouding, harness, PROJECT);
+            clouding.info(Info::Other);
+            later(clouding);
+            clouding.prints();
+            press(clouding, harness, "Test again");
+            press(clouding, harness, "Use this account");
+        }),
         ("project-gone", |clouding, harness| {
             kept(clouding, harness, PROJECT);
             clouding.project_deleted();
@@ -550,6 +558,132 @@ fn an_account_the_cli_now_names_is_offered_and_used_only_when_the_user_says_so()
     assert_eq!(clouding.connections()[0].principal, None);
 }
 
+/// A connection confirmed for [`USER`], tested once the CLI is signed in to [`OTHER`]: its
+/// overview names both accounts.
+fn switched_away() -> (Clouding, Shell) {
+    let clouding = Clouding::new();
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    kept(&clouding, &mut harness, PROJECT);
+    assert_eq!(principal(&clouding).as_deref(), Some(USER));
+    clouding.info(Info::Other);
+    later(&clouding);
+    clouding.prints();
+    press(&clouding, &mut harness, "Test again");
+    assert!(
+        says(
+            &harness,
+            &format!("not to this connection's account {USER}")
+        ),
+        "{}",
+        everything(&harness)
+    );
+    (clouding, harness)
+}
+
+fn principal(clouding: &Clouding) -> Option<String> {
+    clouding.connections()[0]
+        .principal
+        .as_ref()
+        .map(|principal| principal.shown.clone())
+}
+
+/// The dialog of the switch, by its title.
+const SWITCH: &str = "Use this account for demo-project?";
+
+#[test]
+fn use_this_account_names_both_accounts_and_switches_only_once_confirmed() {
+    // CON-021 has no UI in its Verify cell: a plain marker until it has.
+    covers!("CON-021");
+    let (clouding, mut harness) = switched_away();
+    press(&clouding, &mut harness, "Use this account");
+    // The engine was asked for both accounts, and nothing was saved.
+    assert!(
+        has(&harness, Role::Dialog, SWITCH),
+        "{}",
+        everything(&harness)
+    );
+    assert_eq!(
+        principal(&clouding).as_deref(),
+        Some(USER),
+        "saved before the confirmation"
+    );
+    let shown = everything(&harness);
+    assert!(
+        shown.contains(&format!(
+            "demo-project was confirmed for the account {USER}, and the Google Cloud CLI is now \
+             signed in to {OTHER}."
+        )),
+        "{shown}"
+    );
+    assert!(shown.contains("FireCraft then uses its tokens"), "{shown}");
+    // Cancel has the first focus, as in every caution.
+    assert_eq!(
+        harness
+            .query_all_by_role(Role::Button)
+            .find(|node| node.is_focused())
+            .and_then(|node| node.accesskit_node().label()),
+        Some("Cancel".to_owned())
+    );
+    let dialog_buttons: Vec<_> = harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| node.accesskit_node().label().as_deref() == Some("Use this account"))
+        .collect();
+    dialog_buttons.last().unwrap().click_accesskit();
+    harness.run_ok();
+    clouding.settle(&mut harness);
+    assert!(!has(&harness, Role::Dialog, SWITCH));
+    assert_eq!(principal(&clouding).as_deref(), Some(OTHER));
+    assert!(says(
+        &harness,
+        &format!("demo-project now uses the account {OTHER}.")
+    ));
+}
+
+#[test]
+fn cancelling_the_switch_sends_nothing_and_keeps_the_account() {
+    covers!("CON-021");
+    let (clouding, mut harness) = switched_away();
+    press(&clouding, &mut harness, "Use this account");
+    assert!(has(&harness, Role::Dialog, SWITCH));
+    press(&clouding, &mut harness, "Cancel");
+    assert!(!has(&harness, Role::Dialog, SWITCH));
+    assert_eq!(principal(&clouding).as_deref(), Some(USER));
+    assert!(says(
+        &harness,
+        &format!("not to this connection's account {USER}")
+    ));
+}
+
+#[test]
+fn accounts_that_changed_while_the_switch_was_asked_close_it_and_say_so() {
+    covers!("CON-021");
+    let (clouding, mut harness) = switched_away();
+    press(&clouding, &mut harness, "Use this account");
+    assert!(has(&harness, Role::Dialog, SWITCH));
+    // Meanwhile the CLI is signed in to the connection's own account again.
+    clouding.info(Info::User);
+    later(&clouding);
+    clouding.prints();
+    let _ = clouding.engine_test();
+    let dialog_buttons: Vec<_> = harness
+        .query_all_by_role(Role::Button)
+        .filter(|node| node.accesskit_node().label().as_deref() == Some("Use this account"))
+        .collect();
+    dialog_buttons.last().unwrap().click_accesskit();
+    harness.run_ok();
+    clouding.settle(&mut harness);
+    assert!(!has(&harness, Role::Dialog, SWITCH));
+    assert_eq!(principal(&clouding).as_deref(), Some(USER));
+    assert!(
+        says(
+            &harness,
+            "The accounts changed meanwhile, so the account was not switched."
+        ),
+        "{}",
+        everything(&harness)
+    );
+}
+
 #[test]
 fn a_changed_program_is_not_run_and_its_location_is_confirmed_again() {
     covers!(UI: "CON-053", "SEC-126");
@@ -687,4 +821,27 @@ fn first_run_offers_what_the_device_holds_and_leads_to_its_method() {
     press(&clouding, &mut harness, "Use the Google Cloud CLI found");
     assert!(has(&harness, Role::Button, "Run this program"));
     assert!(clouding.process.runs().is_empty());
+}
+
+#[test]
+fn from_first_run_add_connection_says_that_security_rules_do_not_apply() {
+    covers!(UI: "CON-107");
+    let mut clouding = Clouding::new();
+    clouding.rig.first_run = true;
+    clouding.process.set_sign_in_files(SignInFiles {
+        application_default_credentials: true,
+        credentials_file: None,
+    });
+    let mut harness = clouding.mount(WIDE, HEIGHT);
+    clouding.settle(&mut harness);
+    press(&clouding, &mut harness, "Use the Google Cloud CLI found");
+    // The chooser was skipped: the method's first step says it, once.
+    let shown = everything(&harness);
+    assert_eq!(
+        shown
+            .matches("your Security Rules do not apply to what it reads or writes")
+            .count(),
+        1,
+        "{shown}"
+    );
 }

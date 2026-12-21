@@ -25,6 +25,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::PlatformKind;
 
+use super::action::Action as ShellAction;
 use super::add::{Add, Start};
 use super::connections::{self, Listed};
 use super::kept::ended;
@@ -793,48 +794,65 @@ fn menu_items(
     chosen.or_else(|| editing.map(Action::Editing))
 }
 
-/// Does what was chosen for `view`.
+/// Asks the shell for what was chosen for `view` (ARC-034): each choice acts on the connection,
+/// so it goes through [`ShellAction`] and the shell performs it; `entry` gets the focus back when
+/// a dialog it opens closes.
 fn act(ui: &Ui, screens: &mut Screens, view: &ConnectionView, action: Action, entry: &Response) {
-    match action {
-        Action::Open => screens.open(&view.id),
-        Action::Test => {
-            screens.open(&view.id);
-            screens.overview.test(&screens.engine, &view.id);
+    use super::editing::Chosen;
+    use super::editing::arrange::Move;
+    let id = view.id.clone();
+    let asked = match action {
+        Action::Open => vec![ShellAction::OpenConnection(id)],
+        Action::Test => vec![
+            ShellAction::OpenConnection(id.clone()),
+            ShellAction::TestConnection(id),
+        ],
+        Action::AddProject => vec![ShellAction::AddProjectWith(id)],
+        Action::Credential => vec![ShellAction::GiveCredential(id)],
+        Action::Duplicate => vec![ShellAction::DuplicateConnection(id)],
+        Action::Remove => vec![ShellAction::RemoveConnection(id)],
+        Action::Editing(Chosen::Settings) => vec![ShellAction::ConnectionSettings(id)],
+        Action::Editing(Chosen::Move(Move::Up)) => vec![ShellAction::MoveUp(id)],
+        Action::Editing(Chosen::Move(Move::Down)) => vec![ShellAction::MoveDown(id)],
+        Action::Editing(Chosen::Move(Move::Out)) => vec![ShellAction::MoveOutOfGroup(id)],
+        // The menu offers no move into a group by name: that is the dialog of Move to group.
+        Action::Editing(Chosen::Move(Move::Into(_)) | Chosen::ToGroup) => {
+            vec![ShellAction::MoveToGroup(id)]
         }
-        Action::AddProject => {
-            screens.adding = Some(Add::new(Start::Project(Box::new(view.clone()))));
-        }
-        Action::Credential => {
-            let start = super::overview::credential_start(screens, view);
-            screens.adding = Some(Add::new(start));
-        }
-        Action::Duplicate => {
-            screens.home.outcome = None;
-            screens.home.duplicating = Some((
-                view.name.clone(),
-                screens.engine.call::<Duplicate>(DuplicateParams {
-                    connection: view.id.clone(),
-                    name: None,
-                    read_only: None,
-                    environment: None,
-                }),
-            ));
-        }
-        Action::Editing(chosen) => {
-            super::editing::act(ui, screens, view, &chosen, Some(entry));
-        }
-        Action::Remove => {
-            let remove = &mut screens.home.remove;
-            remove.target = Some(view.clone());
-            remove.statement = Some(Load::Loading);
-            remove.asking = Some(screens.engine.call::<Remove>(RemoveParams {
-                connection: view.id.clone(),
-            }));
-            remove.overlay.open(entry);
-            screens.home.outcome = None;
-        }
-    }
+        Action::Editing(Chosen::RemoveCredential) => vec![ShellAction::RemoveCredential(id)],
+    };
+    let via = Via::opened_by(entry);
+    screens
+        .asked
+        .extend(asked.into_iter().map(|action| (action, via)));
     ui.ctx().request_repaint();
+}
+
+/// Duplicates `view` (CON-060); Home says when it is done.
+pub(crate) fn duplicate(screens: &mut Screens, view: &ConnectionView) {
+    screens.home.outcome = None;
+    screens.home.duplicating = Some((
+        view.name.clone(),
+        screens.engine.call::<Duplicate>(DuplicateParams {
+            connection: view.id.clone(),
+            name: None,
+            read_only: None,
+            environment: None,
+        }),
+    ));
+}
+
+/// Asks the engine what removing `view` would do, and opens the confirmation (CON-109);
+/// `opener` gets the focus back when it closes.
+pub(crate) fn ask_remove(screens: &mut Screens, view: &ConnectionView, opener: Option<Id>) {
+    let remove = &mut screens.home.remove;
+    remove.target = Some(view.clone());
+    remove.statement = Some(Load::Loading);
+    remove.asking = Some(screens.engine.call::<Remove>(RemoveParams {
+        connection: view.id.clone(),
+    }));
+    remove.overlay.open_for(opener);
+    screens.home.outcome = None;
 }
 
 /// The dialogs of Home, drawn every frame whatever the workspace shows, so that one that is

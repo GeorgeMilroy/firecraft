@@ -52,7 +52,7 @@ fn parity(action: &Action) -> Parity {
         }
         Action::MinimizeWindow | Action::CloseWindow => InterfaceOnly("acts on the window"),
         Action::TestConnection(_) => Command("connections.test"),
-        Action::CancelTest(_) | Action::StopFindingEmulators => {
+        Action::CancelTest(_) | Action::StopFindingEmulators | Action::CancelProjectList(_) => {
             InterfaceOnly("cancels a command the interface started; the CLI stops one by ending it")
         }
         Action::ConnectionSettings(_) => {
@@ -63,6 +63,24 @@ fn parity(action: &Action) -> Parity {
         Action::EraseAllData => Command("data.erase_all"),
         Action::ExportSettings => Command("settings.export"),
         Action::ImportSettings => Command("settings.import"),
+        Action::AddProjectWith(_) => Command("connections.add_project"),
+        Action::GiveCredential(_) => Command("connections.set_credential"),
+        Action::DuplicateConnection(_) => Command("connections.duplicate"),
+        Action::RemoveConnection(_) => Command("connections.remove"),
+        Action::MoveUp(_)
+        | Action::MoveDown(_)
+        | Action::MoveOutOfGroup(_)
+        | Action::MoveToGroup(_) => Command("connections.arrange"),
+        Action::RemoveCredential(_) | Action::SignOut(_) => {
+            Command("connections.remove_credential")
+        }
+        Action::RefreshProjects(_) | Action::ListProjects(_) => Command("projects.list"),
+        Action::ConfirmAccount(_) => Command("connections.confirm_principal"),
+        Action::SwitchAccount(_) => Command("connections.switch_principal"),
+        Action::AddFromAccount(..) => Command("connections.add_project"),
+        Action::SignInAgain(_) => Command("connections.add_google"),
+        Action::GrantAccess(..) => Command("connections.grant_scopes"),
+        Action::SupplyClient(_) => Command("connections.google_client.set"),
     }
 }
 

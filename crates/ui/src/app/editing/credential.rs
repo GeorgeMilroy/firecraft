@@ -8,7 +8,7 @@
 //! not type. A Google sign-in is removed by
 //! signing the account out, which Home already offers; it is not built twice.
 
-use egui::{Id, Response, RichText, Ui};
+use egui::{Id, RichText, Ui};
 use firecraft_engine::commands::connections::{
     CredentialUsers, CredentialUsersOutput, RemoveCredential, RemoveCredentialOutput,
     RemoveCredentialParams,
@@ -179,7 +179,7 @@ pub(crate) fn start(
     ctx: &egui::Context,
     screens: &mut Screens,
     view: &ConnectionView,
-    opener: Option<&Response>,
+    opener: Option<egui::Id>,
 ) {
     let Some(removal) = Removal::of(view) else {
         return;
@@ -201,10 +201,7 @@ pub(crate) fn start(
                 account: None,
             }),
     );
-    match opener {
-        Some(opener) => flow.overlay.open(opener),
-        None => flow.overlay.open_for(None),
-    }
+    flow.overlay.open_for(opener);
     ctx.request_repaint();
 }
 

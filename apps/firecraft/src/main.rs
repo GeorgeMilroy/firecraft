@@ -316,6 +316,8 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 // The desktop keeps its data in its own folder: no browser to ask (SEC-077).
                 storage: None,
                 clock: host_clock,
+                // The system's time zone and clock (ARC-072).
+                time_format: Arc::new(firecraft_platform_native::SystemTimeFormat),
             });
             // What the diagnostics bundle says draws the window (ARC-082).
             if let Some(state) = &cc.wgpu_render_state {

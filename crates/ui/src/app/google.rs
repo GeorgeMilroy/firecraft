@@ -28,10 +28,12 @@ use firecraft_engine::{
 use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 
+use super::action::Action;
 use super::add::{self, Add, Begin, Start};
 use super::kept::ended;
 use super::layout::LayoutClass;
 use super::screens::Screens;
+use super::shell::Via;
 use super::view::{self, Load};
 use crate::a11y;
 use crate::appearance::Look;
@@ -631,7 +633,8 @@ pub(crate) fn section(
         ui.add_space(space::S);
     }
     if let Some((account, action, opener)) = chosen {
-        act(ui, screens, &account, action, opener.as_ref());
+        act(screens, &account, action, opener.as_ref());
+        ui.ctx().request_repaint();
     }
     entries
 }
@@ -1062,56 +1065,86 @@ fn project_entry(ui: &mut Ui, project: &ProjectView, palette: &Palette) -> (Resp
     (response, clicked)
 }
 
-/// Does what was chosen on `account`.
-fn act(
-    ui: &Ui,
-    screens: &mut Screens,
-    account: &AccountView,
-    action: Chosen,
-    opener: Option<&Response>,
-) {
-    match action {
-        Chosen::ShowProjects => {
-            let engine = screens.engine.clone();
-            screens.accounts.list(&engine, &account.id);
-        }
-        Chosen::CancelListing => {
-            if let Some(Listing::Running(running)) = screens.accounts.listing(&account.id) {
-                running.cancel();
-            }
-        }
-        Chosen::Need(need) => {
-            if screens.adding.is_none() {
-                let begin = match need {
-                    Need::SignInAgain => Begin::Again {
-                        account: account.id.clone(),
-                    },
-                    Need::SupplyClient => Begin::SupplyClient {
-                        client: account.client.id.clone(),
-                    },
-                    Need::Grant(service) => Begin::Grant {
-                        account: account.id.clone(),
-                        service: Some(service),
-                    },
-                };
-                screens.adding = Some(Add::new(Start::Google(begin)));
-            }
-        }
-        Chosen::SignOut => open_sign_out(screens, account, opener),
+/// Asks the shell for what was chosen on `account` (ARC-034): each choice acts on the account,
+/// so it goes through [`Action`] and the shell performs it.
+fn act(screens: &mut Screens, account: &AccountView, action: Chosen, opener: Option<&Response>) {
+    let id = account.id.clone();
+    let asked = match action {
+        Chosen::ShowProjects => Action::ListProjects(id),
+        Chosen::CancelListing => Action::CancelProjectList(id),
+        Chosen::Need(Need::SignInAgain) => Action::SignInAgain(id),
+        Chosen::Need(Need::SupplyClient) => Action::SupplyClient(id),
+        Chosen::Need(Need::Grant(service)) => Action::GrantAccess(id, service),
+        Chosen::SignOut => Action::SignOut(id),
         Chosen::Add(project) => {
-            let adding = &mut screens.accounts.adding;
-            adding.target = Some((account.clone(), project));
-            adding.typed.clear();
-            adding.tag = usize::MAX;
-            adding.problem = None;
-            adding.overlay.open_for(None);
+            Action::AddFromAccount(id, project.map(|project| project.project_id.details))
         }
+    };
+    let via = opener.map_or_else(Via::default, Via::opened_by);
+    screens.asked.push((asked, via));
+}
+
+/// Lists the projects of the account `id` (CON-024), or lists them again (CON-110).
+pub(crate) fn list_projects(screens: &mut Screens, id: &str) {
+    let engine = screens.engine.clone();
+    screens.accounts.list(&engine, id);
+}
+
+/// Stops the listing of the account `id`, if it runs.
+pub(crate) fn cancel_listing(screens: &Screens, id: &str) {
+    if let Some(Listing::Running(running)) = screens.accounts.listing(id) {
+        running.cancel();
     }
-    ui.ctx().request_repaint();
+}
+
+/// Opens Google sign-in for the account `id` as its state needs (CON-130, CON-133, CON-105):
+/// again, with its client supplied again, or for one more service.
+pub(crate) fn begin(screens: &mut Screens, id: &str, need: Option<ServiceName>, client: bool) {
+    let Some(account) = screens.accounts.account(id).cloned() else {
+        return;
+    };
+    if screens.adding.is_some() {
+        return;
+    }
+    let begin = match (need, client) {
+        (Some(service), _) => Begin::Grant {
+            account: account.id.clone(),
+            service: Some(service),
+        },
+        (None, true) => Begin::SupplyClient {
+            client: account.client.id.clone(),
+        },
+        (None, false) => Begin::Again {
+            account: account.id.clone(),
+        },
+    };
+    screens.adding = Some(Add::new(Start::Google(begin)));
+}
+
+/// Opens the settings of a new connection to a project of the account `id` (CON-024): the
+/// project `project` of its listing, or one to type when it is `None` or no longer listed.
+pub(crate) fn ask_add(screens: &mut Screens, id: &str, project: Option<&str>) {
+    let Some(account) = screens.accounts.account(id).cloned() else {
+        return;
+    };
+    let project = project.and_then(|wanted| match screens.accounts.listing(id) {
+        Some(Listing::Listed(output)) => output
+            .projects
+            .iter()
+            .find(|listed| listed.project_id.details == wanted)
+            .cloned(),
+        _ => None,
+    });
+    let adding = &mut screens.accounts.adding;
+    adding.target = Some((account, project));
+    adding.typed.clear();
+    adding.tag = usize::MAX;
+    adding.problem = None;
+    adding.overlay.open_for(None);
 }
 
 /// Asks what signing `account` out would do, and opens its confirmation.
-fn open_sign_out(screens: &mut Screens, account: &AccountView, opener: Option<&Response>) {
+fn open_sign_out(screens: &mut Screens, account: &AccountView, opener: Option<egui::Id>) {
     let sign_out = &mut screens.accounts.sign_out;
     sign_out.target = Some(account.clone());
     sign_out.statement = Some(Load::Loading);
@@ -1123,16 +1156,13 @@ fn open_sign_out(screens: &mut Screens, account: &AccountView, opener: Option<&R
                 account: Some(account.id.clone()),
             }),
     );
-    match opener {
-        Some(opener) => sign_out.overlay.open(opener),
-        None => sign_out.overlay.open_for(None),
-    }
+    sign_out.overlay.open_for(opener);
     screens.accounts.outcome = None;
 }
 
 /// Opens the sign-out of the account `id`, as its entry on Home does: from a connection of the
 /// account, removing its credential is signing it out (CON-109).
-pub(crate) fn sign_out(screens: &mut Screens, id: &str, opener: Option<&Response>) {
+pub(crate) fn sign_out(screens: &mut Screens, id: &str, opener: Option<egui::Id>) {
     if let Some(account) = screens.accounts.account(id).cloned() {
         open_sign_out(screens, &account, opener);
     }

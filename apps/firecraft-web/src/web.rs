@@ -121,6 +121,8 @@ pub fn start() {
                             shared(crate::store::BrowserStorage) as Arc<dyn PersistentStorage>
                         }),
                         clock: host_clock,
+                        // The browser's time zone and clock (ARC-072).
+                        time_format: shared(firecraft_platform_web::BrowserTimeFormat),
                     });
                     // What About and the diagnostics bundle say of this page (SEC-073, ARC-082).
                     if let Some(origin) = page::origin() {

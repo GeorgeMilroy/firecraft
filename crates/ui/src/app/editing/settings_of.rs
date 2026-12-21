@@ -356,11 +356,6 @@ pub(crate) struct Flow {
 }
 
 impl Flow {
-    /// Opens the settings of `view`; `opener` gets the focus back when the dialog closes.
-    pub(crate) fn open(&mut self, view: &ConnectionView, opener: Option<&Response>) {
-        self.open_for(view, opener.map(|opener| opener.id));
-    }
-
     /// Opens the settings of `view`; the control of the ID `opener` gets the focus back when the
     /// dialog closes.
     pub(crate) fn open_for(&mut self, view: &ConnectionView, opener: Option<egui::Id>) {

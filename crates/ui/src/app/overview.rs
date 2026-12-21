@@ -12,19 +12,21 @@ use egui::{RichText, Ui};
 use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{Test, TestOutput, TestParams};
 use firecraft_engine::commands::gcloud::{
-    ConfirmPrincipal, ConfirmPrincipalOutput, ConfirmPrincipalParams,
+    ConfirmPrincipal, ConfirmPrincipalOutput, ConfirmPrincipalParams, SwitchPrincipal,
+    SwitchPrincipalOutput, SwitchPrincipalParams,
 };
 use firecraft_engine::commands::projects::{List, ListOutput, ListParams};
+use firecraft_engine::connections::gcloud::NO_SWITCH_OFFERED;
 use firecraft_engine::connections::google::ServiceName as GrantedService;
 use firecraft_engine::connections::view::{
     ConnectionState, ConnectionView, CredentialNeed, LastTest, MethodName, Outcome, RemedyReport,
-    ServiceName, ServiceReport,
+    ServiceName, ServiceReport, Shown,
 };
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
 use super::action::Action;
-use super::add::{Add, Begin, Start};
+use super::add::{Begin, Start};
 use super::connections::{self, Connections};
 use super::kept::ended;
 use super::screens::Screens;
@@ -35,6 +37,7 @@ use crate::components::Button;
 use crate::components::chip::{Status, Tone, chip, environment_tag};
 use crate::components::feedback::{self, ErrorReport};
 use crate::components::layout::{Face, key_value_rows};
+use crate::components::overlay::{self, Overlay};
 use crate::dates;
 use crate::fonts::{self, Type};
 use crate::icons::Icon;
@@ -44,7 +47,7 @@ use crate::tokens::{self, space};
 use crate::wire;
 
 /// The colors the overview draws (UX-064).
-pub const INKS: &[Ink] = &[TITLE, TEXT, DETAIL, MARK];
+pub const INKS: &[Ink] = &[TITLE, TEXT, DETAIL, MARK, DIALOG_TEXT];
 /// The connection's name.
 const TITLE: Ink = Ink::text(Token::Text, &[Token::Canvas]);
 /// A service's name and a sentence.
@@ -53,6 +56,8 @@ const TEXT: Ink = Ink::text(Token::Text, &[Token::Canvas]);
 const DETAIL: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 /// The lock beside a read-only connection's name.
 const MARK: Ink = Ink::graphic(Token::TextSecondary, &[Token::Canvas]);
+/// A sentence of the overview's dialogs, on their raised surface.
+const DIALOG_TEXT: Ink = Ink::text(Token::Text, &[Token::Raised]);
 
 /// The overview's test, kept between frames.
 #[derive(Default)]
@@ -76,6 +81,32 @@ pub(crate) struct Overview {
     refreshing: Option<(String, Invocation<ListOutput>)>,
     /// What the last refresh found, for the connection named: how it is said, and the sentence.
     refreshed: Option<(String, Status, String)>,
+    /// The switch of a Google Cloud CLI connection to the account its token now names
+    /// (CON-021), from the reading of both accounts to the answer of the confirmed switch.
+    switch: Option<Switch>,
+    /// What the last switch did, for the connection named.
+    switched: Option<(String, String)>,
+}
+
+/// A switch of a Google Cloud CLI connection's account (CON-021).
+struct Switch {
+    /// The connection, and its name as the overview showed it.
+    connection: String,
+    name: String,
+    overlay: Overlay,
+    step: SwitchStep,
+}
+
+/// Where a switch is.
+enum SwitchStep {
+    /// `connections.switch_principal` without the accounts: it names both and saves nothing.
+    Reading(Invocation<SwitchPrincipalOutput>),
+    /// Both accounts, as the engine named them, for the user to confirm.
+    Confirm { principal: Shown, account: Shown },
+    /// `connections.switch_principal` with both accounts: the switch itself.
+    Saving(Invocation<SwitchPrincipalOutput>),
+    /// It ended: the dialog closes at its next frame.
+    Ended,
 }
 
 impl Overview {
@@ -183,6 +214,7 @@ impl Overview {
                 ),
             });
         }
+        self.follow_switch();
         if let Some(fresh) = &self.fresh
             && let Some(listed) = connections.get(&fresh.id)
             && listed.last_test.as_ref().map(|last| last.at)
@@ -190,6 +222,267 @@ impl Overview {
         {
             self.fresh = None;
         }
+    }
+}
+
+impl Overview {
+    /// Reads the project list of the credential of `id` again (CON-110), in place of a reading
+    /// still on its way.
+    pub(crate) fn refresh(&mut self, engine: &firecraft_engine::Invoker, id: &str) {
+        self.refreshed = None;
+        if let Some((_, earlier)) = self.refreshing.take() {
+            earlier.cancel();
+        }
+        self.refreshing = Some((
+            id.to_owned(),
+            engine.call::<List>(ListParams {
+                connection: Some(id.to_owned()),
+                account: None,
+                decision: None,
+            }),
+        ));
+    }
+
+    /// Makes the account the token of the Google Cloud CLI connection `view` names its account,
+    /// when none was known (CON-021).
+    pub(crate) fn confirm_account(
+        &mut self,
+        engine: &firecraft_engine::Invoker,
+        view: &ConnectionView,
+    ) {
+        let Some(offered) = view
+            .gcloud
+            .as_ref()
+            .and_then(|gcloud| gcloud.offered_principal.as_ref())
+        else {
+            return;
+        };
+        if view.principal.is_some() || self.confirming.is_some() {
+            return;
+        }
+        let invocation = engine.call::<ConfirmPrincipal>(ConfirmPrincipalParams {
+            connection: view.id.clone(),
+            address: offered.details.clone(),
+        });
+        self.principal_problem = None;
+        self.confirming = Some((view.id.clone(), invocation));
+    }
+
+    /// Reads both accounts of the Google Cloud CLI connection `id` (CON-021) and opens the
+    /// caution that names them; nothing is saved until the user confirms.
+    pub(crate) fn ask_switch(
+        &mut self,
+        engine: &firecraft_engine::Invoker,
+        view: &ConnectionView,
+        opener: Option<egui::Id>,
+    ) {
+        if let Some(switch) = self.switch.take() {
+            switch.cancel();
+        }
+        self.principal_problem = None;
+        self.switched = None;
+        let mut overlay = Overlay::default();
+        overlay.open_for(opener);
+        self.switch = Some(Switch {
+            connection: view.id.clone(),
+            name: view.name.clone(),
+            overlay,
+            step: SwitchStep::Reading(engine.call::<SwitchPrincipal>(SwitchPrincipalParams {
+                connection: view.id.clone(),
+                address: None,
+                replaces: None,
+            })),
+        });
+    }
+
+    /// Takes in the answers of a switch.
+    fn follow_switch(&mut self) {
+        let Some(switch) = &mut self.switch else {
+            return;
+        };
+        let result = match &mut switch.step {
+            SwitchStep::Reading(invocation) | SwitchStep::Saving(invocation) => ended(invocation),
+            SwitchStep::Confirm { .. } | SwitchStep::Ended => None,
+        };
+        let Some(result) = result else {
+            return;
+        };
+        let saving = matches!(switch.step, SwitchStep::Saving(_));
+        let id = switch.connection.clone();
+        switch.step = SwitchStep::Ended;
+        match result {
+            Ok(SwitchPrincipalOutput::ConfirmNeeded { principal, account }) if !saving => {
+                switch.step = SwitchStep::Confirm { principal, account };
+            }
+            Ok(SwitchPrincipalOutput::ConfirmNeeded { .. }) => {
+                self.principal_problem = Some((id, changed_meanwhile()));
+            }
+            Ok(SwitchPrincipalOutput::Switched { connection, .. }) => {
+                let account = connections::principal(&connection);
+                self.switched = Some((
+                    id,
+                    tr!(
+                        "{name} now uses the account {account}.",
+                        name = connection.name.as_str(),
+                        account = account
+                    ),
+                ));
+                self.fresh = Some(*connection);
+            }
+            // The accounts are not what the dialog showed any more (CON-021).
+            Err(error) if error.code() == NO_SWITCH_OFFERED => {
+                self.principal_problem = Some((id, changed_meanwhile()));
+            }
+            Err(error) if error.category() == Category::Cancelled => {}
+            Err(error) => {
+                self.principal_problem = Some((
+                    id,
+                    tr!(
+                        "The account was not switched: {failure}.",
+                        failure = super::add::failure_words(&error)
+                    ),
+                ));
+            }
+        }
+    }
+}
+
+impl Switch {
+    fn cancel(&self) {
+        match &self.step {
+            SwitchStep::Reading(invocation) | SwitchStep::Saving(invocation) => {
+                invocation.cancel();
+            }
+            SwitchStep::Confirm { .. } | SwitchStep::Ended => {}
+        }
+    }
+}
+
+/// Why a switch did not happen when the accounts changed while the dialog was open.
+fn changed_meanwhile() -> String {
+    tr!(
+        "The accounts changed meanwhile, so the account was not switched. Test the connection \
+         again to see which account the Google Cloud CLI names now."
+    )
+}
+
+/// The dialogs of the overview, drawn every frame whatever the workspace shows: the caution of a
+/// switch of account (CON-021).
+pub(crate) fn dialogs(ctx: &egui::Context, screens: &mut Screens) {
+    switch_dialog(ctx, screens);
+}
+
+/// The caution of **Use this account** (CON-021): it names the account the connection was
+/// confirmed for and the account the Google Cloud CLI is signed in to, both as the engine named
+/// them, and what changes; Cancel has the first focus, and the switch sends those two accounts
+/// back.
+fn switch_dialog(ctx: &egui::Context, screens: &mut Screens) {
+    let Some(switch) = &mut screens.overview.switch else {
+        return;
+    };
+    if matches!(switch.step, SwitchStep::Ended) {
+        switch.overlay.close(ctx);
+        screens.overview.switch = None;
+        return;
+    }
+    let name = switch.name.clone();
+    let accounts = match &switch.step {
+        SwitchStep::Confirm { principal, account } => Some((principal.clone(), account.clone())),
+        _ => None,
+    };
+    let saving = matches!(switch.step, SwitchStep::Saving(_));
+    let answer = overlay::decision(
+        ctx,
+        egui::Id::unique(crate::ident!("overview-switch-account")),
+        &tr!("Use this account for {name}?", name = name.as_str()),
+        &mut switch.overlay,
+        |ui| {
+            let palette = *Palette::of(ui.visuals().dark_mode);
+            let say = |ui: &mut Ui, text: &str| {
+                ui.label(Type::Body.wrapped(text).color(DIALOG_TEXT.color(&palette)));
+                ui.add_space(space::S);
+            };
+            match &accounts {
+                None if saving => view::loading(ui, &tr!("Switching the account")),
+                None => view::loading(ui, &tr!("Reading both accounts")),
+                Some((principal, account)) => {
+                    say(
+                        ui,
+                        &tr!(
+                            "{name} was confirmed for the account {principal}, and the Google \
+                             Cloud CLI is now signed in to {account}.",
+                            name = name.as_str(),
+                            principal = principal.shown.as_str(),
+                            account = account.shown.as_str()
+                        ),
+                    );
+                    key_value_rows(
+                        ui,
+                        [
+                            (
+                                tr!("Connection's account").as_str(),
+                                principal.details.as_str(),
+                                Face::Data,
+                            ),
+                            (
+                                tr!("Google Cloud CLI signed in to").as_str(),
+                                account.details.as_str(),
+                                Face::Data,
+                            ),
+                        ],
+                    );
+                    ui.add_space(space::S);
+                    say(
+                        ui,
+                        &tr!(
+                            "Using this account makes {account} the connection's account: \
+                             FireCraft then uses its tokens, with what that account is allowed to \
+                             reach, and no longer uses a token of {principal}. Nothing else of \
+                             the connection changes, and FireCraft keeps no credential of either \
+                             account.",
+                            principal = principal.shown.as_str(),
+                            account = account.shown.as_str()
+                        ),
+                    );
+                }
+            }
+        },
+        |ui, first| {
+            let cancel = Button::new(tr!("Cancel")).show(ui);
+            if first {
+                cancel.request_focus();
+            }
+            let wait = accounts
+                .is_none()
+                .then(|| tr!("Wait until both accounts are read."));
+            let confirm = Button::primary(tr!("Use this account"))
+                .disabled_if(wait)
+                .show(ui);
+            (confirm.clicked(), cancel.clicked())
+        },
+    );
+    let Some((confirmed, cancelled)) = answer else {
+        if !switch.overlay.is_open() {
+            switch.cancel();
+            screens.overview.switch = None;
+        }
+        return;
+    };
+    if cancelled {
+        switch.cancel();
+        switch.overlay.close(ctx);
+        screens.overview.switch = None;
+        return;
+    }
+    if confirmed && let Some((principal, account)) = accounts {
+        // Exactly the two accounts the engine named, sent back: a change since is refused.
+        switch.step = SwitchStep::Saving(screens.engine.call::<SwitchPrincipal>(
+            SwitchPrincipalParams {
+                connection: switch.connection.clone(),
+                address: Some(account.details),
+                replaces: Some(principal.details),
+            },
+        ));
     }
 }
 
@@ -280,10 +573,10 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
                 next_step = said.next_step
             ),
             action.as_deref(),
-        ) && screens.adding.is_none()
-        {
-            let start = credential_start(screens, &view);
-            screens.adding = Some(Add::new(start));
+        ) {
+            screens
+                .asked
+                .push((Action::GiveCredential(view.id.clone()), Via::default()));
         }
         ui.add_space(space::S);
         if connections::usable(&view) {
@@ -306,12 +599,11 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             let at = tested_at(last, formatting(screens));
             if let Some(service) = results(ui, last, &at, &palette, google.is_some())
                 && let Some(account) = google
-                && screens.adding.is_none()
             {
-                screens.adding = Some(Add::new(Start::Google(Begin::Grant {
-                    account: account.to_owned(),
-                    service: Some(granted_service(service)),
-                })));
+                screens.asked.push((
+                    Action::GrantAccess(account.to_owned(), granted_service(service)),
+                    Via::default(),
+                ));
             }
         }
         Some(_) => {}
@@ -338,6 +630,13 @@ fn credential_action(view: &ConnectionView) -> Option<String> {
         ConnectionState::Ready => false,
     };
     if !mended_by_credential || view.method == MethodName::Emulator {
+        return None;
+    }
+    // A clock that is wrong is mended on this computer, not by a new key (CON-015).
+    if matches!(
+        &view.state,
+        ConnectionState::NeedsAttention { next: Some(next), .. } if *next == wire!("set_clock")
+    ) {
         return None;
     }
     if view.method == MethodName::Gcloud && !missing(view) {
@@ -442,20 +741,20 @@ fn test_controls(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView) {
 }
 
 /// The time of a test, as the settings show times (ARC-072): `Last tested 2026-12-21 14:03 UTC`.
-fn tested_at(last: &LastTest, formatting: dates::Formatting) -> String {
+fn tested_at(last: &LastTest, formatting: dates::Formatting<'_>) -> String {
     tr!(
         "Last tested {date_time}",
         date_time = dates::date_time(last.at, formatting)
     )
 }
 
-/// How the settings show a time. No platform here reports the system's offset from UTC, so
-/// "Your system's time zone" shows UTC and says so (see [`dates`]).
-const fn formatting(screens: &Screens) -> dates::Formatting {
+/// How the settings show a time, with the system's time zone and clock where they are followed
+/// (see [`dates`]).
+pub(crate) const fn formatting(screens: &Screens) -> dates::Formatting<'_> {
     dates::Formatting {
         time_zone: screens.preferences.time_zone,
         clock: screens.preferences.clock,
-        system_offset_minutes: None,
+        system: &screens.system_time,
     }
 }
 
@@ -539,17 +838,9 @@ fn project_list(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView) {
             .disabled_if(running.then(|| tr!("The project list is being read.")))
             .show(ui);
         if refresh.clicked() {
-            screens.overview.refreshed = None;
-            if let Some((_, earlier)) = screens.overview.refreshing.take() {
-                earlier.cancel();
-            }
-            screens.overview.refreshing = Some((
-                view.id.clone(),
-                screens.engine.call::<List>(ListParams {
-                    connection: Some(view.id.clone()),
-                    account: None,
-                    decision: None,
-                }),
+            screens.asked.push((
+                Action::RefreshProjects(view.id.clone()),
+                Via::opened_by(&refresh),
             ));
         }
         if running {
@@ -742,20 +1033,12 @@ fn gcloud(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView, palette: &P
             ui.add_space(space::XS);
             ui.horizontal_wrapped(|ui| {
                 let busy = confirming.then(|| tr!("Wait until the account is confirmed."));
-                if Button::primary(tr!("Use this account"))
+                let confirm = Action::ConfirmAccount(view.id.clone());
+                let button = Button::primary(confirm.title())
                     .disabled_if(busy.clone())
-                    .show(ui)
-                    .clicked()
-                {
-                    let invocation =
-                        screens
-                            .engine
-                            .call::<ConfirmPrincipal>(ConfirmPrincipalParams {
-                                connection: view.id.clone(),
-                                address: offered.details.clone(),
-                            });
-                    screens.overview.principal_problem = None;
-                    screens.overview.confirming = Some((view.id.clone(), invocation));
+                    .show(ui);
+                if button.clicked() {
+                    screens.asked.push((confirm, Via::opened_by(&button)));
                 }
                 if Button::new(tr!("Keep waiting"))
                     .disabled_if(busy)
@@ -787,12 +1070,30 @@ fn gcloud(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView, palette: &P
             &tr!(
                 "The Google Cloud CLI's token belongs to {account}, not to this connection's \
                  account {principal}, so it is not used. Sign the Google Cloud CLI in to \
-                 {principal} again, in your own terminal.",
+                 {principal} again, in your own terminal, or use {account} for this connection.",
                 account = mismatch.account.shown.as_str(),
                 principal = mismatch.principal.shown.as_str()
             ),
             None,
         );
+        ui.add_space(space::XS);
+        // CON-021: the user may accept the account the token names now, after a caution.
+        let switch = Action::SwitchAccount(view.id.clone());
+        let busy = screens
+            .overview
+            .switch
+            .is_some()
+            .then(|| tr!("Wait until the account is switched or the switch is cancelled."));
+        let button = Button::new(switch.title()).disabled_if(busy).show(ui);
+        if button.clicked() {
+            screens.asked.push((switch, Via::opened_by(&button)));
+        }
+        ui.add_space(space::S);
+    }
+    if let Some((id, sentence)) = &screens.overview.switched
+        && *id == view.id
+    {
+        feedback::banner(ui, Status::Success, sentence, None);
         ui.add_space(space::S);
     }
     if let Some(command) = gcloud.command {
@@ -990,6 +1291,16 @@ fn details(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: bool
                     None => tr!("{problem}.", problem = problem),
                 },
             },
+        );
+    }
+    if service.code == Some(wire!("auth.token.clock_wrong")) {
+        // CON-015: the token was refused because of this computer's clock, not the credential.
+        detail(
+            ui,
+            tr!(
+                "This computer's clock is too far from Google's: set it to the right time, with \
+                 its time zone, then test again."
+            ),
         );
     }
     if let Some(permission) = &service.permission {

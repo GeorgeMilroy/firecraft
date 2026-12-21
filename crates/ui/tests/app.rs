@@ -74,6 +74,7 @@ impl Rig {
             opener: None,
             storage: None,
             clock: Arc::new(clock),
+            time_format: Arc::new(firecraft_ports::UnknownTimeFormat),
         })
         // These tests are about the frame, not about first run.
         .past_first_run()

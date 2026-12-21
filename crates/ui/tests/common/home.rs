@@ -34,7 +34,8 @@ use firecraft_engine::{
 use firecraft_model::{Category, Error, error_code};
 use firecraft_ports::fakes::{FakeLogSink, FakeRandom, FakeSigner, block_on};
 use firecraft_ports::{
-    BodyStream, BoxFuture, EgressPolicy, HttpClient, HttpRequest, HttpResponse, Logger,
+    BodyStream, BoxFuture, Clock as _, EgressPolicy, Header, HttpClient, HttpRequest, HttpResponse,
+    Logger,
 };
 use firecraft_ui::app::{App, Host};
 
@@ -160,11 +161,15 @@ pub enum Answer {
     Unreachable,
     /// The token endpoint refuses the key (`invalid_grant`).
     RefuseTokens,
+    /// The token endpoint says the key's service account is disabled (`disabled_client`).
+    DisableClient,
 }
 
 #[derive(Default)]
 struct NetState {
     answer: Answer,
+    /// The `Date` header of the token endpoint's answers, if they carry one.
+    date: Option<String>,
     /// Each request, as `host path`.
     sent: Vec<String>,
     issued: u32,
@@ -211,6 +216,11 @@ impl Network {
         self.state.lock().unwrap().answer = answer;
     }
 
+    /// From now on the token endpoint's answers carry `date` as their `Date` header, or none.
+    pub fn dated(&self, date: Option<String>) {
+        self.state.lock().unwrap().date = date;
+    }
+
     fn reply(&self, request: &HttpRequest) -> Result<HttpResponse, Error> {
         let mut state = self.state.lock().unwrap();
         let url = request.url();
@@ -218,8 +228,19 @@ impl Network {
         let path = url.path().to_owned();
         state.sent.push(format!("{host} {path}"));
         if host == "oauth2.googleapis.com" {
-            if state.answer == Answer::RefuseTokens {
-                return Ok(response(400, r#"{"error":"invalid_grant"}"#));
+            let refusal = match state.answer {
+                Answer::RefuseTokens => Some(r#"{"error":"invalid_grant"}"#),
+                Answer::DisableClient => Some(r#"{"error":"disabled_client"}"#),
+                _ => None,
+            };
+            if let Some(body) = refusal {
+                let mut answer = response(400, body);
+                if let Some(date) = &state.date {
+                    answer
+                        .headers
+                        .push(Header::new("date", date.as_bytes()).unwrap());
+                }
+                return Ok(answer);
             }
             state.issued += 1;
             return Ok(response(
@@ -239,7 +260,7 @@ impl Network {
                 Category::Network,
                 error_code!("test.network.unreachable"),
             )),
-            Answer::Reachable | Answer::RefuseTokens => {
+            Answer::Reachable | Answer::RefuseTokens | Answer::DisableClient => {
                 if host == "firebase.googleapis.com" {
                     Ok(response(200, r#"{"projectNumber":"123456789012"}"#))
                 } else {
@@ -433,6 +454,25 @@ impl HomeRig {
     }
 
     /// Tests the connection `id`, as the CLI or another window would.
+    /// The rig's clock `skew_seconds` later, as Google writes it in a `Date` header.
+    pub fn google_date(&self, skew_seconds: i64) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let now = self.rig.clock.now_utc().millis_since_epoch() + skew_seconds * 1_000;
+        let civil = firecraft_model::UtcTime::from_millis_since_epoch(now).to_civil();
+        // The name of the day is not read: any day serves.
+        format!(
+            "Mon, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
+            civil.day,
+            MONTHS[usize::from(civil.month) - 1],
+            civil.year,
+            civil.hour,
+            civil.minute,
+            civil.second
+        )
+    }
+
     pub fn test(&self, id: &str) -> TestOutput {
         self.call::<Test>(
             TestParams {
@@ -465,6 +505,7 @@ impl HomeRig {
             opener: None,
             storage: None,
             clock: Arc::new(self.rig.clock.clone()),
+            time_format: Arc::new(self.rig.time_format.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);

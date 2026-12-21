@@ -454,6 +454,7 @@ impl Adding {
             opener: Some(Arc::new(self.opener.clone()) as Arc<dyn Opener>),
             storage: None,
             clock: Arc::new(self.rig.clock.clone()),
+            time_format: Arc::new(self.rig.time_format.clone()),
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);

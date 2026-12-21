@@ -27,7 +27,7 @@ use firecraft_model::Error;
 use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{
     FakeClock, FakeFilePicker, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink,
-    FakeRandom, FakeSpawner,
+    FakeRandom, FakeSpawner, FakeTimeFormat,
 };
 use firecraft_ports::{
     BoxFuture, CapabilityReport, FilePicker, InstanceGuard, InstanceLock as _, KeyProtector,
@@ -175,6 +175,9 @@ pub struct Rig {
     pub first_run: bool,
     /// The clock of the engine and of the host: at the epoch unless a test moves it.
     pub clock: FakeClock,
+    /// The system's time zone and clock, as the host's port reports them: neither is reported
+    /// unless a test sets them.
+    pub time_format: FakeTimeFormat,
     context: Arc<OnceLock<egui::Context>>,
 }
 
@@ -198,6 +201,7 @@ impl Rig {
             files: None,
             first_run: false,
             clock: FakeClock::default(),
+            time_format: FakeTimeFormat::default(),
             context: Arc::new(OnceLock::new()),
         }
     }
@@ -262,6 +266,7 @@ impl Rig {
             opener: None,
             storage: self.storage.clone(),
             clock: Arc::new(self.clock.clone()),
+            time_format: Arc::new(self.time_format.clone()),
         });
         if self.saved.is_none() {
             app.set_preferences(self.preferences);

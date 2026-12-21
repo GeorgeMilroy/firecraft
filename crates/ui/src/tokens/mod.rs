@@ -313,4 +313,10 @@ pub mod time {
     pub const DAY_HOURS: i64 = 24;
     /// Hours a 12-hour clock counts; noon and midnight are shown as 12.
     pub const HALF_DAY_HOURS: u8 = 12;
+    /// How long the system's readings of its time zone and clock are used before they are read
+    /// again, in milliseconds: a change of either shows within a minute, and the system is not
+    /// asked on every frame.
+    pub const READINGS_KEPT_MILLIS: i64 = 60_000;
+    /// How many instants' offsets are kept between readings: more than any screen shows at once.
+    pub const READINGS_KEPT_INSTANTS: usize = 64;
 }

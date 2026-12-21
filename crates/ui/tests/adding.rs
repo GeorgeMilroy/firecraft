@@ -1058,6 +1058,77 @@ fn the_chooser_says_that_rules_do_not_apply_and_that_the_firebase_cli_sign_in_is
     ));
 }
 
+/// How often the tree says that Security Rules do not apply (CON-107).
+fn rules_said(harness: &Shell) -> usize {
+    everything(harness)
+        .matches("your Security Rules do not apply to what it reads or writes")
+        .count()
+}
+
+#[test]
+fn every_way_in_that_skips_the_chooser_says_that_rules_do_not_apply_once() {
+    covers!(UI: "CON-107");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    // A key dropped on the window.
+    adding.picker.place_dropped(
+        "/dropped/key.json",
+        FakeFileSource::new("key.json", key_file(ACCOUNT, 4).into_bytes()),
+    );
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Dropped(dropped("/dropped/key.json")));
+    harness.run_ok();
+    adding.settle(&mut harness);
+    assert!(says(&harness, "The key was accepted."));
+    assert_eq!(rules_said(&harness), 1, "a dropped key");
+    choose_tag(&mut harness, "Staging");
+    press(&adding, &mut harness, "Add and test");
+    press(&adding, &mut harness, "Done");
+    let first = adding.connections().pop().unwrap();
+
+    // Another project with the credential of a connection, from Home's menu.
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Project(first.clone()));
+    harness.run_ok();
+    assert_eq!(rules_said(&harness), 1, "another project");
+    press(&adding, &mut harness, "Cancel");
+
+    // A new credential for a connection, from Home's menu or the overview.
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    assert_eq!(rules_said(&harness), 1, "a new credential");
+    press(&adding, &mut harness, "Cancel");
+
+    // Through the chooser it is said there, and not again on the method's step.
+    harness.state_mut().0.add_connection(AddStart::Methods);
+    harness.run_ok();
+    assert_eq!(rules_said(&harness), 1, "the chooser");
+    press(&adding, &mut harness, "Use a service account key");
+    assert_eq!(rules_said(&harness), 0, "said again after the chooser");
+}
+
+#[test]
+fn on_the_web_the_google_cloud_cli_sign_in_is_said_to_be_in_the_desktop_app() {
+    covers!(UI: "CON-124");
+    let adding = Adding::on(PlatformKind::Web);
+    let harness = opened(&adding, 1280.0);
+    assert!(says(
+        &harness,
+        "use the Google Cloud CLI sign-in in the desktop app, or a service account key, instead."
+    ));
+    assert!(!says(
+        &harness,
+        "use the Google Cloud CLI sign-in or a service account key instead."
+    ));
+}
+
 #[test]
 fn a_key_read_names_its_project_and_service_account_before_the_tag_is_chosen() {
     covers!(UI: "CON-010");
@@ -1193,4 +1264,176 @@ fn the_overview_of_a_key_says_how_to_revoke_it_and_opens_nothing_by_itself() {
     );
     assert!(shown.contains("Last used"), "{shown}");
     assert!(adding.opener.opened().is_empty(), "a page opened by itself");
+}
+
+// ----- how long a key or token is held (CON-012) ----------------------------------------------
+
+/// Whether Add connection holds the text of a key or token beyond its fields.
+fn holds(harness: &Shell) -> bool {
+    harness.state().0.holds_credential_text()
+}
+
+#[test]
+fn a_key_file_is_held_from_its_check_to_the_add_and_erased_once_saved() {
+    covers!(UI: "CON-012");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    assert!(says(&harness, "The key was accepted."));
+    assert!(holds(&harness), "the add needs the key");
+    // The user goes on at once: the add has the key it needs.
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved"));
+    assert!(!holds(&harness), "the key is held after the add saved it");
+    assert_eq!(adding.connections().len(), 1);
+}
+
+#[test]
+fn a_pasted_key_is_erased_once_saved() {
+    covers!(UI: "CON-012");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a service account key");
+    paste(
+        &adding,
+        &mut harness,
+        "Key file text",
+        &key_file(ACCOUNT, 4),
+    );
+    press(&adding, &mut harness, "Use the pasted key");
+    assert!(holds(&harness));
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved"));
+    assert!(!holds(&harness));
+}
+
+#[test]
+fn another_key_chosen_or_a_key_refused_leaves_nothing_held() {
+    covers!(UI: "CON-012");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    assert!(holds(&harness));
+    press(&adding, &mut harness, "Use another key");
+    assert!(!holds(&harness), "Use another key keeps the key");
+    // A file that is not a key is refused, and nothing is held.
+    adding
+        .picker
+        .choose_files(vec![FakeFileSource::new("notes.json", b"{}".to_vec())]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(!holds(&harness), "a refused key is held");
+    // The next key read is checked and added at once.
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "key.json",
+        key_file(ACCOUNT, 5).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(holds(&harness));
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved"));
+    assert!(!holds(&harness));
+}
+
+#[test]
+fn closing_add_connection_leaves_nothing_held() {
+    covers!(UI: "CON-012");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    assert!(holds(&harness));
+    press(&adding, &mut harness, "Cancel");
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    assert!(!holds(&harness));
+}
+
+#[test]
+fn a_token_is_erased_once_saved_and_held_only_to_try_another_project() {
+    covers!(UI: "CON-012", "CON-102");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a pasted access token");
+    paste(&adding, &mut harness, "Access token", PASTED);
+    type_into(&mut harness, "Project ID", "nobody-knows");
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(
+        &harness,
+        "Google does not know the project nobody-knows"
+    ));
+    // Nothing was saved: Try again needs the token.
+    assert!(holds(&harness));
+    let field = harness.get_by_role_and_label(Role::TextInput, "Project ID");
+    field.focus();
+    harness.run_ok();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_ok();
+    harness.event(egui::Event::Text(PROJECT.to_owned()));
+    harness.run_ok();
+    press(&adding, &mut harness, "Try again");
+    assert!(says(&harness, "Connection saved: demo-project."));
+    assert!(!holds(&harness), "the token is held after it was saved");
+}
+
+#[test]
+fn a_new_credential_is_erased_once_the_connection_has_it() {
+    covers!(UI: "CON-012", "CON-101");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "rotated.json",
+        key_file(ACCOUNT, 9).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(says(&harness, "uses the new credential"));
+    assert!(!holds(&harness));
+}
+
+#[test]
+fn an_oauth_client_file_given_for_a_new_key_says_it_is_not_a_key_where_google_sign_in_exists() {
+    covers!(UI: "CON-129", "CON-101");
+    let mut adding = Adding::new();
+    // A desktop build that signs in with Google: its listener and opener are there (CON-080).
+    for port in [
+        firecraft_ports::PortKind::LocalListener,
+        firecraft_ports::PortKind::Opener,
+    ] {
+        adding.rig.capabilities =
+            adding
+                .rig
+                .capabilities
+                .clone()
+                .with(port, None, firecraft_ports::Support::Supported);
+    }
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "client.json",
+        oauth_client_file().into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    let text = everything(&harness);
+    assert!(
+        text.contains("client.json is an OAuth client file, not a service account key"),
+        "{text}"
+    );
+    assert!(
+        text.contains("A client is supplied when you add a connection with Sign in with a Google"),
+        "{text}"
+    );
+    assert!(!text.contains("not in this build"), "{text}");
+    assert!(!text.contains("googleusercontent"), "the file is quoted");
 }

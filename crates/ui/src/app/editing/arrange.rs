@@ -7,7 +7,7 @@
 //! Everything is reached from a menu, which the keyboard opens as well as the pointer, and a
 //! focused entry also moves with Alt and the up or down arrow.
 
-use egui::{Id, Key, Modifiers, Popup, Response, RichText, Ui, UiBuilder};
+use egui::{Id, Key, Modifiers, Popup, RichText, Ui, UiBuilder};
 use firecraft_engine::Invocation;
 use firecraft_engine::commands::connections::{Arrange, ArrangeOutput, ArrangeParams, Placement};
 use firecraft_engine::connections::view::ConnectionView;
@@ -257,7 +257,7 @@ pub(crate) fn apply(screens: &mut Screens, view: &ConnectionView, change: &Move)
 }
 
 /// Opens the dialog that moves `view` into a group, an existing one or a new one.
-pub(crate) fn ask_group(screens: &mut Screens, view: &ConnectionView, opener: Option<&Response>) {
+pub(crate) fn ask_group(screens: &mut Screens, view: &ConnectionView, opener: Option<egui::Id>) {
     let arrange = &mut screens.editing.arrange;
     arrange.naming = Some(Naming::Into {
         connection: Box::new(view.clone()),
@@ -268,10 +268,7 @@ pub(crate) fn ask_group(screens: &mut Screens, view: &ConnectionView, opener: Op
         typed: String::new(),
     });
     arrange.problem = None;
-    match opener {
-        Some(opener) => arrange.overlay.open(opener),
-        None => arrange.overlay.open_for(None),
-    }
+    arrange.overlay.open_for(opener);
 }
 
 /// Alt and the up or down arrow move the focused entry `focused` (UX-364).

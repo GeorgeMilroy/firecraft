@@ -163,12 +163,20 @@ pub(crate) fn rules_do_not_apply() -> String {
     )
 }
 
-/// That the Firebase CLI's sign-in is not used, and what to use instead (CON-124).
-pub(crate) fn firebase_cli_not_used() -> String {
-    tr!(
-        "FireCraft does not use the Firebase CLI's sign-in, because that CLI gives no short-lived \
-         token: use the Google Cloud CLI sign-in or a service account key instead."
-    )
+/// That the Firebase CLI's sign-in is not used, and what to use instead (CON-124): in the web
+/// app, which cannot run the Google Cloud CLI, its sign-in is in the desktop app.
+pub(crate) fn firebase_cli_not_used(platform: PlatformKind) -> String {
+    match platform {
+        PlatformKind::Desktop => tr!(
+            "FireCraft does not use the Firebase CLI's sign-in, because that CLI gives no \
+             short-lived token: use the Google Cloud CLI sign-in or a service account key instead."
+        ),
+        PlatformKind::Web => tr!(
+            "FireCraft does not use the Firebase CLI's sign-in, because that CLI gives no \
+             short-lived token: use the Google Cloud CLI sign-in in the desktop app, or a service \
+             account key, instead."
+        ),
+    }
 }
 
 /// Why a connection cannot be added while the store is in `state`, or `None` when it can.

@@ -25,6 +25,8 @@ use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
 use super::action::Action;
+use super::add::{Add, Start as AddStart};
+use super::editing::arrange::{self, Move};
 use super::layout::{LayoutClass, PerClass};
 use super::palette;
 use super::screens::Screens;
@@ -102,6 +104,14 @@ fn window_action(ctx: &egui::Context, action: &Action) {
         Action::MinimizeWindow => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
         Action::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
         _ => {}
+    }
+}
+
+/// Moves the connection `id` in the user's order (CON-061).
+fn move_connection(screens: &mut Screens, id: &str, change: &Move) {
+    if let Some(view) = screens.connections.get(id).cloned() {
+        screens.editing.outcome = None;
+        arrange::apply(screens, &view, change);
     }
 }
 
@@ -504,7 +514,75 @@ impl Shell {
             Action::EraseAllData => super::data::ask_erase(screens, via.opener),
             Action::ExportSettings => super::data::start_export(screens, ctx),
             Action::ImportSettings => super::data::ask_import(screens, ctx, via.opener),
+            Action::AddProjectWith(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned()
+                    && screens.adding.is_none()
+                {
+                    screens.adding = Some(Add::new(AddStart::Project(Box::new(view))));
+                }
+            }
+            Action::GiveCredential(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned()
+                    && screens.adding.is_none()
+                {
+                    let start = super::overview::credential_start(screens, &view);
+                    screens.adding = Some(Add::new(start));
+                }
+            }
+            Action::DuplicateConnection(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    super::home::duplicate(screens, &view);
+                }
+            }
+            Action::RemoveConnection(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    super::home::ask_remove(screens, &view, via.opener);
+                }
+            }
+            Action::MoveUp(id) => move_connection(screens, &id, &Move::Up),
+            Action::MoveDown(id) => move_connection(screens, &id, &Move::Down),
+            Action::MoveOutOfGroup(id) => move_connection(screens, &id, &Move::Out),
+            Action::MoveToGroup(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    screens.editing.outcome = None;
+                    arrange::ask_group(screens, &view, via.opener);
+                }
+            }
+            Action::RemoveCredential(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    screens.editing.outcome = None;
+                    super::editing::credential::start(ctx, screens, &view, via.opener);
+                }
+            }
+            Action::RefreshProjects(id) => {
+                let engine = screens.engine.clone();
+                screens.overview.refresh(&engine, &id);
+            }
+            Action::ConfirmAccount(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    let engine = screens.engine.clone();
+                    screens.overview.confirm_account(&engine, &view);
+                }
+            }
+            Action::SwitchAccount(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    let engine = screens.engine.clone();
+                    screens.overview.ask_switch(&engine, &view, via.opener);
+                }
+            }
+            Action::ListProjects(account) => super::google::list_projects(screens, &account),
+            Action::CancelProjectList(account) => super::google::cancel_listing(screens, &account),
+            Action::SignOut(account) => super::google::sign_out(screens, &account, via.opener),
+            Action::AddFromAccount(account, project) => {
+                super::google::ask_add(screens, &account, project.as_deref());
+            }
+            Action::SignInAgain(account) => super::google::begin(screens, &account, None, false),
+            Action::SupplyClient(account) => super::google::begin(screens, &account, None, true),
+            Action::GrantAccess(account, service) => {
+                super::google::begin(screens, &account, Some(service), false);
+            }
         }
+        ctx.request_repaint();
     }
 
     /// The dialogs the shell owns, over everything else: the command palette (UX-025). What

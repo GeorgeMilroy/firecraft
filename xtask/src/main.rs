@@ -29,6 +29,7 @@
 )]
 
 mod annotations;
+mod canary;
 mod catalog;
 mod checklist;
 mod ci;
@@ -239,6 +240,14 @@ Commands:
   durations <jobs.json> <job>...
                 Report how long the named jobs of a workflow run took, from GitHub's list of
                 the run's jobs, against the 20-minute target of QA-092, as a notice
+  canary [--list]
+                Send a credential-free cross-origin preflight to every host of the egress allow
+                list that the web build reaches, through curl, from the origin
+                https://canary.invalid, and judge the CORS headers of each answer (QA-053,
+                KC-003, KC-014, KC-497). A probe not reached is tried once more and then reported
+                apart from one answered without the headers. Exit code 1 when a probe failed,
+                2 when curl could not be run. The nightly workflow runs it; --list prints the
+                probes and sends nothing
   help          Show this message";
 
 fn main() -> ExitCode {
@@ -294,6 +303,16 @@ fn main() -> ExitCode {
         ["coverage", rest @ ..] => coverage::run(rest),
         ["e2e", extra @ ..] => e2e(extra).map(|()| Ran::Passed),
         ["keychain"] => keychain::run(),
+        ["canary", rest @ ..] => {
+            // The probes report their own failures, one annotation each, and exit with 2 when
+            // curl could not be run.
+            let (notes, code) = canary::run(rest);
+            drop(commands_off);
+            for line in notes {
+                println!("{line}");
+            }
+            return code;
+        }
         ["help" | "--help" | "-h"] => {
             println!("{USAGE}");
             Ok(Ran::Passed)

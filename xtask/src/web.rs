@@ -36,7 +36,7 @@ pub mod hosting;
 #[cfg(test)]
 mod hosting_tests;
 mod html;
-mod policy;
+pub(crate) mod policy;
 mod size;
 
 use std::path::{Path, PathBuf};

@@ -427,6 +427,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - A settings file carries your connections, never their credentials: on import you choose for
   each one to add it, skip it, replace the saved one or add a copy, and confirm each change that
   makes a replaced connection less safe; an added connection asks for its credential.
+- The nightly workflow checks that every Google host the web app calls still answers a browser's
+  cross-origin requests: `cargo xtask canary` sends each host one preflight without any
+  credential, for the method and headers the web app's request needs, and names any host whose
+  answer no longer allows them.
 
 ### Changed
 

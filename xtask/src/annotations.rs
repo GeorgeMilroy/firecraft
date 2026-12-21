@@ -263,6 +263,12 @@ pub fn for_command(
     limited(report.into_iter().chain(tests(failed_tests)).collect())
 }
 
+/// One error annotation for each entry (a title and its text), within the same limit: for a
+/// command that reports several failures of its own, such as the canary's probes.
+pub fn errors(entries: Vec<(String, String)>) -> Vec<String> {
+    limited(entries)
+}
+
 fn tests(failed: &[(String, String)]) -> impl Iterator<Item = (String, String)> + '_ {
     failed
         .iter()

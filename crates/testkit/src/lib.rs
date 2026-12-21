@@ -65,7 +65,12 @@ pub mod fuzzing;
 
 /// The words of the drive-letter contract test (KC-398), tested on every machine.
 pub mod drives;
+/// The search of saved bytes and memory for a secret, which the web app's browser tests run
+/// (SEC-076, LOC-014), tested on every machine.
+pub mod leaks;
 mod net;
+/// What the files of the built web site may hold (REL-036), tested on every machine.
+pub mod site;
 mod temp;
 
 pub use net::{loopback_listener, loopback_listener_at};

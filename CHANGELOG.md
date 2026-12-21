@@ -513,3 +513,7 @@ All notable changes to FireCraft are recorded here. The format follows
   read and one of them may use it.
 - Only a test the user runs, from the interface or the CLI, ends the pause after a failed
   renewal; a script or an automation client waits as before.
+- The web app keeps its data only at the site's canonical address: a deployment names it in
+  `canonical-origin.txt`, and the app opened at another address of the same site goes there and
+  keeps nothing where it was. A deployment without that file keeps its data where it is served.
+  The page carries the release's version.

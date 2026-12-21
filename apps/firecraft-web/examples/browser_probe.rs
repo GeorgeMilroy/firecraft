@@ -2444,7 +2444,9 @@ mod vault {
 
     use firecraft_model::{Error, SecretBytes};
     use firecraft_platform_web::indexeddb::{COPY_KEYS, KEYS, RECORDS, STORE_OBJECT_STORES};
-    use firecraft_platform_web::storage::{deletes_after_seven_days, persisted, user_agent};
+    use firecraft_platform_web::storage::{
+        deletes_after_seven_days, persisted, request_persistence, user_agent,
+    };
     use firecraft_platform_web::vault::{INDEX_KEY, PEM_BEGIN, PEM_END, key_name};
     use firecraft_platform_web::{IndexedDbStore, WebKeyProtector, WebOpener, WebSigner};
     use firecraft_ports::keys::{AUTHENTICATION_FAILED, NO_SUCH_KEY};
@@ -2505,7 +2507,7 @@ mod vault {
         let _ = Reflect::set(object, &JsValue::from_str(field), &value.into());
     }
 
-    fn name_of(value: &JsValue) -> String {
+    pub(super) fn name_of(value: &JsValue) -> String {
         Reflect::get(value, &JsValue::from_str("name"))
             .ok()
             .and_then(|name| name.as_string())
@@ -2533,7 +2535,7 @@ mod vault {
     }
 
     /// Waits for an IndexedDB request of the probe's own.
-    async fn done(request: &IdbRequest) -> Result<JsValue, String> {
+    pub(super) async fn done(request: &IdbRequest) -> Result<JsValue, String> {
         let promise = Promise::new(&mut |resolve, reject| {
             request.set_onsuccess(Some(&resolve));
             request.set_onerror(Some(&reject));
@@ -2552,7 +2554,7 @@ mod vault {
     }
 
     /// The database `name` as it is, opened by the probe itself, not by an adapter.
-    async fn raw_open(name: &str) -> Result<IdbDatabase, String> {
+    pub(super) async fn raw_open(name: &str) -> Result<IdbDatabase, String> {
         let factory = web_sys::window()
             .ok_or("no window")?
             .indexed_db()
@@ -2567,7 +2569,10 @@ mod vault {
     }
 
     /// Every key and value of the object store `store` of `database`, read in one transaction.
-    async fn everything(database: &IdbDatabase, store: &str) -> Result<(Array, Array), String> {
+    pub(super) async fn everything(
+        database: &IdbDatabase,
+        store: &str,
+    ) -> Result<(Array, Array), String> {
         let failed = |thrown: JsValue| format!("read {store}: {}", name_of(&thrown));
         let transaction = database.transaction_with_str(store).map_err(failed)?;
         let object_store = transaction.object_store(store).map_err(failed)?;
@@ -2614,7 +2619,7 @@ mod vault {
         }
     }
 
-    fn subtle() -> Result<JsValue, String> {
+    pub(super) fn subtle() -> Result<JsValue, String> {
         let crypto: JsValue = web_sys::window()
             .ok_or("no window")?
             .crypto()
@@ -2624,7 +2629,10 @@ mod vault {
     }
 
     /// Calls `method` of `crypto.subtle` and waits for its answer, or the name of the refusal.
-    async fn call_subtle(method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
+    pub(super) async fn call_subtle(
+        method: &str,
+        arguments: &[JsValue],
+    ) -> Result<JsValue, String> {
         let subtle = subtle()?;
         let function: Function = Reflect::get(&subtle, &JsValue::from_str(method))
             .map_err(|thrown| name_of(&thrown))?
@@ -2649,7 +2657,7 @@ mod vault {
         }
     }
 
-    fn params(members: &[(&str, JsValue)]) -> JsValue {
+    pub(super) fn params(members: &[(&str, JsValue)]) -> JsValue {
         let object = Object::new();
         for (name, value) in members {
             set(&object, name, value.clone());
@@ -2657,7 +2665,7 @@ mod vault {
         object.into()
     }
 
-    fn usages(items: &[&str]) -> JsValue {
+    pub(super) fn usages(items: &[&str]) -> JsValue {
         items
             .iter()
             .map(|item| JsValue::from_str(item))
@@ -2665,7 +2673,7 @@ mod vault {
             .into()
     }
 
-    fn member(value: &JsValue, name: &str) -> JsValue {
+    pub(super) fn member(value: &JsValue, name: &str) -> JsValue {
         Reflect::get(value, &JsValue::from_str(name)).unwrap_or(JsValue::NULL)
     }
 
@@ -3018,7 +3026,7 @@ mod vault {
     }
 
     /// The bytes of `value` when it is a sequence of bytes: an `ArrayBuffer` or a view of one.
-    fn bytes_of(value: &JsValue) -> Option<Vec<u8>> {
+    pub(super) fn bytes_of(value: &JsValue) -> Option<Vec<u8>> {
         if value.is_instance_of::<js_sys::ArrayBuffer>() {
             return Some(Uint8Array::new(value).to_vec());
         }
@@ -3602,6 +3610,286 @@ mod vault {
                 .map_err(|error| format!("persisted() failed: {}", describe(&error)))
         })
     }
+
+    /// What the browser answers to `navigator.storage.persist()`, the request the app makes at
+    /// the first save (SEC-077), and what `persisted()` says after it. Called only in browsers
+    /// that answer it without asking the user (Chrome, Edge and Safari, KC-339): the test never
+    /// runs it in Firefox, which prompts.
+    #[wasm_bindgen]
+    pub fn storage_request(_prefix: String) -> Promise {
+        report(async move {
+            let asked = request_persistence()
+                .await
+                .map_err(|error| format!("persist() failed: {}", describe(&error)))?;
+            let after = persisted().await.map_err(|error| {
+                format!("persisted() after persist() failed: {}", describe(&error))
+            })?;
+            Ok(format!(
+                "persist() answered {} without a prompt; persisted() then answered {}",
+                asked.as_str(),
+                after.as_str()
+            ))
+        })
+    }
+
+    /// The fixed test vector of LOC-065, kept in the store crate.
+    const VECTOR: &str = include_str!("../../../crates/store/tests/vectors/layout-v1.json");
+
+    /// The bytes of the hexadecimal text `text`.
+    fn unhex(text: &str) -> Result<Vec<u8>, String> {
+        let digits = text.as_bytes();
+        if !digits.len().is_multiple_of(2) {
+            return Err(format!("{text} is not hexadecimal"));
+        }
+        let (pairs, _) = digits.as_chunks::<2>();
+        pairs
+            .iter()
+            .map(|pair| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                    .ok_or_else(|| format!("{text} is not hexadecimal"))
+            })
+            .collect()
+    }
+
+    /// The nonces of the vector, handed out through the `Random` port in the order they are
+    /// drawn, as the store draws its nonces (ARC-020).
+    struct Nonces(RefCell<Vec<u8>>);
+
+    impl firecraft_ports::Random for Nonces {
+        fn fill(&self, buffer: &mut [u8]) -> Result<(), Error> {
+            let mut left = self.0.borrow_mut();
+            if left.len() < buffer.len() {
+                return Err(Error::new(
+                    firecraft_model::Category::Internal,
+                    firecraft_model::error_code!("probe.nonces_used_up"),
+                ));
+            }
+            let rest = left.split_off(buffer.len());
+            buffer.copy_from_slice(&left);
+            *left = rest;
+            Ok(())
+        }
+    }
+
+    /// `bytes` imported as a key that script cannot read: HMAC-SHA-256 for the index key,
+    /// AES-GCM otherwise, with the usages the adapter gives the keys it makes.
+    async fn import_raw(bytes: &[u8], hmac: bool) -> Result<JsValue, String> {
+        let data: JsValue = Uint8Array::from(bytes).into();
+        let (algorithm, uses) = if hmac {
+            (
+                params(&[
+                    ("name", JsValue::from_str("HMAC")),
+                    ("hash", JsValue::from_str("SHA-256")),
+                ]),
+                usages(&["sign", "verify"]),
+            )
+        } else {
+            (
+                params(&[("name", JsValue::from_str("AES-GCM"))]),
+                usages(&["encrypt", "decrypt"]),
+            )
+        };
+        call_subtle(
+            "importKey",
+            &[
+                JsValue::from_str("raw"),
+                data,
+                algorithm,
+                JsValue::FALSE,
+                uses,
+            ],
+        )
+        .await
+    }
+
+    /// Puts `key` into the object store `keys` of `database` under `name`, as the adapter keeps
+    /// the keys it makes.
+    async fn put_key(database: &IdbDatabase, name: &str, key: &JsValue) -> Result<(), String> {
+        let failed = |thrown: JsValue| format!("keep {name}: {}", name_of(&thrown));
+        let transaction = database
+            .transaction_with_str_and_mode(KEYS, web_sys::IdbTransactionMode::Readwrite)
+            .map_err(failed)?;
+        let request = transaction
+            .object_store(KEYS)
+            .and_then(|store| store.put_with_key(key, &JsValue::from_str(name)))
+            .map_err(failed)?;
+        done(&request).await.map(drop)
+    }
+
+    /// The first 16 hexadecimal digits of `bytes`, for a line that says what differed.
+    fn short(bytes: &[u8]) -> String {
+        bytes
+            .iter()
+            .take(8)
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// Fails unless `found` is the vector's `wanted` (hexadecimal).
+    fn same(what: &str, found: &[u8], wanted: &str) -> Result<(), String> {
+        let wanted = unhex(wanted)?;
+        if found == wanted.as_slice() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{what}: {} bytes beginning {}, not the vector's {} bytes beginning {}",
+                found.len(),
+                short(found),
+                wanted.len(),
+                short(&wanted)
+            ))
+        }
+    }
+
+    /// The vector of LOC-065 through the web key protector: the derived keys imported as keys
+    /// that script cannot read and kept where the adapter keeps its own, then the keyed hash,
+    /// the store key and associated data the store's layout builds from it, and the record and
+    /// pointer sealed with the nonces drawn through the `Random` port, each compared byte for
+    /// byte with the vector.
+    #[wasm_bindgen]
+    pub fn vault_vector(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-vector");
+            let outcome = vector(&name).await;
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    async fn vector(name: &str) -> Result<String, String> {
+        use firecraft_store::layout::{associated_data, envelope, hashed_key};
+        let vector: serde_json::Value =
+            serde_json::from_str(VECTOR).map_err(|_| String::from("the vector is not JSON"))?;
+        let text = |path: &str| -> Result<String, String> {
+            vector
+                .pointer(path)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("the vector has no {path}"))
+        };
+        let number = |path: &str| -> Result<u32, String> {
+            vector
+                .pointer(path)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| format!("the vector has no {path}"))
+        };
+        let family = KeyFamily::new("connections");
+        if text("/inputs/family")? != family.name() {
+            return Err(String::from("the vector names another family"));
+        }
+        let generation = number("/inputs/generation")?;
+        let meta = number("/inputs/meta_generation")?;
+        let family_key = KeyId::Family { family, generation };
+        let meta_key = KeyId::Meta { generation: meta };
+
+        fresh(name).await?;
+        drop(
+            IndexedDbStore::open_named(name)
+                .await
+                .map_err(|error| format!("open {name}: {}", describe(&error)))?,
+        );
+        let database = raw_open(name).await?;
+        let kept = async {
+            for (label, path, hmac) in [
+                (INDEX_KEY.to_owned(), "/adapter/index_key", true),
+                (key_name(family_key), "/adapter/family_key", false),
+                (key_name(meta_key), "/adapter/meta_key", false),
+            ] {
+                let key = import_raw(&unhex(&text(path)?)?, hmac)
+                    .await
+                    .map_err(|why| format!("import {label}: {why}"))?;
+                if member(&key, "extractable") != JsValue::FALSE {
+                    return Err(format!("{label} was imported extractable"));
+                }
+                put_key(&database, &label, &key).await?;
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        database.close();
+        kept?;
+
+        let keys = WebKeyProtector::named(name);
+        let found = state(&keys).await?;
+        if found != DeviceKeyState::Ready {
+            return Err(format!(
+                "with the vector's keys: state {found:?}, not Ready"
+            ));
+        }
+        let natural_key = text("/inputs/natural_key")?;
+        let hash = keys
+            .keyed_hash(family, natural_key.as_bytes())
+            .await
+            .map_err(|error| format!("keyed hash: {}", describe(&error)))?;
+        same("the keyed hash", &hash, &text("/adapter/index_hash")?)?;
+        let store_key = hashed_key(family.name(), generation, &hash);
+        if store_key != text("/adapter/record_store_key")? {
+            return Err(format!("the store key is {store_key}, not the vector's"));
+        }
+        let schema = number("/inputs/schema_version")?;
+        let associated = associated_data(family.name(), &store_key, schema);
+        same(
+            "the record's associated data",
+            &associated,
+            &text("/adapter/record_associated_data")?,
+        )?;
+
+        let mut nonces = unhex(&text("/inputs/record_nonce")?)?;
+        nonces.extend(unhex(&text("/inputs/pointer_nonce")?)?);
+        let random = Nonces(RefCell::new(nonces));
+        let mut seals = Vec::new();
+        for (what, key, plaintext, associated, sealed, bytes) in [
+            (
+                "the record",
+                family_key,
+                text("/inputs/record_plaintext")?.into_bytes(),
+                associated,
+                "/adapter/record_sealed",
+                "/adapter/record_bytes",
+            ),
+            (
+                "the pointer",
+                meta_key,
+                unhex(&text("/layout/pointer_plaintext")?)?,
+                unhex(&text("/layout/pointer_associated_data")?)?,
+                "/adapter/pointer_sealed",
+                "/adapter/pointer_bytes",
+            ),
+        ] {
+            let mut nonce = [0_u8; 12];
+            firecraft_ports::Random::fill(&random, &mut nonce)
+                .map_err(|error| format!("{what}'s nonce: {}", describe(&error)))?;
+            let sealed_now = keys
+                .seal(key, nonce, &plaintext, &associated)
+                .await
+                .map_err(|error| format!("seal {what}: {}", describe(&error)))?;
+            same(&format!("{what} sealed"), &sealed_now, &text(sealed)?)?;
+            same(
+                &format!("{what}'s bytes"),
+                &envelope(&nonce, &sealed_now),
+                &text(bytes)?,
+            )?;
+            let opened = keys
+                .open(key, nonce, &sealed_now, &associated)
+                .await
+                .map_err(|error| format!("open {what}: {}", describe(&error)))?;
+            if opened.expose() != plaintext.as_slice() {
+                return Err(format!("{what} opened to other bytes"));
+            }
+            seals.push(sealed_now.len());
+        }
+        Ok(format!(
+            "from the vector's derived keys, imported as keys script cannot read, the keyed hash \
+             gave the store key {store_key}; the associated data and the bytes of the record \
+             ({} sealed) and of the pointer ({} sealed) were the vector's, with the nonces drawn \
+             through the Random port, and both opened again",
+            seals.first().copied().unwrap_or(0),
+            seals.get(1).copied().unwrap_or(0)
+        ))
+    }
 }
 
 /// The app's own store and network adapters, as `src/store.rs` makes them, for `mod app`.
@@ -3624,7 +3912,8 @@ mod app {
     use firecraft_model::Error;
     use firecraft_platform_web::indexeddb::{DATABASE, RECORDS};
     use firecraft_platform_web::{
-        BrowserClock, BrowserSpawner, IndexedDbStore, PLATFORM, WebKeyProtector, capabilities_here,
+        BrowserClock, BrowserSpawner, IndexedDbStore, PLATFORM, WebInstanceLock, WebKeyProtector,
+        capabilities_here,
     };
     use firecraft_ports::{KeyProtector, Logger, RingBufferSink, Table};
     use js_sys::Promise;
@@ -3634,14 +3923,14 @@ mod app {
     use wasm_bindgen::{JsCast, JsValue};
 
     /// The setting the probes write and read back.
-    const THEME: &str = "appearance.theme";
+    pub(super) const THEME: &str = "appearance.theme";
 
-    fn describe(error: &Error) -> String {
+    pub(super) fn describe(error: &Error) -> String {
         format!("{:?} {}", error.category(), error.code().as_str())
     }
 
     /// The promise of a probe's report line.
-    fn report(work: impl Future<Output = Result<String, String>> + 'static) -> Promise {
+    pub(super) fn report(work: impl Future<Output = Result<String, String>> + 'static) -> Promise {
         future_to_promise(async move {
             let line = match work.await {
                 Ok(line) => format!("pass: {line}"),
@@ -3653,7 +3942,7 @@ mod app {
 
     /// An engine as the app's start makes it: the page's capability report, the store's ports of
     /// `src/store.rs` and the network's. Nothing is opened yet.
-    fn engine() -> Result<Engine, String> {
+    pub(super) fn engine() -> Result<Engine, String> {
         let clock = Arc::new(BrowserClock);
         let logger = Logger::new(Arc::new(RingBufferSink::default()), clock.clone());
         let registry = commands::registry(About {
@@ -3678,7 +3967,7 @@ mod app {
     }
 
     /// Runs the command `id` as the interface does, with the confirmation `confirm` when given.
-    async fn run(
+    pub(super) async fn run(
         engine: &Engine,
         id: &str,
         params: &Value,
@@ -3695,7 +3984,7 @@ mod app {
             .await
     }
 
-    async fn set_theme(engine: &Engine, value: &str) -> Result<(), Error> {
+    pub(super) async fn set_theme(engine: &Engine, value: &str) -> Result<(), Error> {
         run(
             engine,
             "settings.set",
@@ -3706,7 +3995,7 @@ mod app {
         .map(|_| ())
     }
 
-    async fn theme(engine: &Engine) -> Result<Value, String> {
+    pub(super) async fn theme(engine: &Engine) -> Result<Value, String> {
         run(engine, "settings.get", &json!({"key": THEME}), None)
             .await
             .map(|shown| {
@@ -3718,8 +4007,14 @@ mod app {
             .map_err(|error| format!("settings.get: {}", describe(&error)))
     }
 
+    /// Waits `millis` milliseconds on the browser's clock.
+    pub(super) async fn pause(millis: u64) {
+        firecraft_ports::Clock::sleep(&BrowserClock, std::time::Duration::from_millis(millis))
+            .await;
+    }
+
     /// Opens the engine's store and fails unless it ends `Ready` with `created` as given.
-    async fn ready(engine: &Engine, created: bool, when: &str) -> Result<(), String> {
+    pub(super) async fn ready(engine: &Engine, created: bool, when: &str) -> Result<(), String> {
         match engine.open_store().await {
             StoreState::Ready { created: found } if found == created => Ok(()),
             other => Err(format!(
@@ -3729,7 +4024,7 @@ mod app {
     }
 
     /// Whether the database `name` exists, where the browser says (`indexedDB.databases()`).
-    async fn database_exists(name: &str) -> Result<bool, String> {
+    pub(super) async fn database_exists(name: &str) -> Result<bool, String> {
         let window = web_sys::window().ok_or("no window")?;
         let factory = window.indexed_db().ok().flatten().ok_or("no IndexedDB")?;
         let databases = js_sys::Reflect::get(&factory, &"databases".into())
@@ -3754,34 +4049,177 @@ mod app {
         }))
     }
 
-    /// The first half of the reload: the app's store, new, with a setting written to it.
+    /// Whether this origin holds the app's database, for the canonical origin's tests (REL-034):
+    /// the page of the app at an origin that is not canonical must have opened none.
+    #[wasm_bindgen]
+    pub fn app_database_here(_prefix: String) -> Promise {
+        report(async move {
+            let here = database_exists(DATABASE).await?;
+            let origin = web_sys::window()
+                .and_then(|window| window.location().origin().ok())
+                .unwrap_or_default();
+            Ok(format!("{origin} holds {DATABASE}: {here}"))
+        })
+    }
+
+    /// How long one step of the reload's probes may take: well under the harness's 150 s for
+    /// the whole line, so that a step that waits without end is named rather than the probe
+    /// writing nothing.
+    const STEP_LIMIT: u64 = 20;
+
+    /// Marks the root element with `data-fc-step-<step>` when a step starts and with
+    /// `data-fc-step-<step>-done` when it ends, so that the harness's diagnosis of a page that
+    /// wrote no line (its `marks`) shows how far the probe got.
+    fn mark_step(step: &str, done: bool) {
+        let name = if done {
+            format!("data-fc-step-{step}-done")
+        } else {
+            format!("data-fc-step-{step}")
+        };
+        if let Some(root) = web_sys::window()
+            .and_then(|window| window.document())
+            .and_then(|document| document.document_element())
+        {
+            let _ = root.set_attribute(&name, "");
+        }
+    }
+
+    /// `work`, unless it takes longer than [`STEP_LIMIT`] seconds: then the step fails with its
+    /// name, `<step> did not finish within N s`, and `work` is dropped where it waited.
+    pub(super) async fn within<T>(step: &str, work: impl Future<Output = T>) -> Result<T, String> {
+        use std::task::Poll;
+        mark_step(step, false);
+        let mut work = std::pin::pin!(work);
+        let mut timer = std::pin::pin!(firecraft_ports::Clock::sleep(
+            &BrowserClock,
+            std::time::Duration::from_secs(STEP_LIMIT)
+        ));
+        let outcome = std::future::poll_fn(|context| {
+            if let Poll::Ready(value) = work.as_mut().poll(context) {
+                return Poll::Ready(Ok(value));
+            }
+            if timer.as_mut().poll(context).is_ready() {
+                return Poll::Ready(Err(format!("{step} did not finish within {STEP_LIMIT} s")));
+            }
+            Poll::Pending
+        })
+        .await;
+        if outcome.is_ok() {
+            mark_step(step, true);
+        }
+        outcome
+    }
+
+    /// Whether the store's Web Lock can be had now (`ifAvailable`), taken and let go at once,
+    /// with a short pause after, so that the engine asked next finds it as it was.
+    async fn lock_free(step: &str) -> Result<&'static str, String> {
+        let guard = within(step, WebInstanceLock::new().acquire())
+            .await?
+            .map_err(|error| format!("{step}: {}", describe(&error)))?;
+        let free = guard.is_some();
+        drop(guard);
+        pause(300).await;
+        Ok(if free { "free" } else { "held elsewhere" })
+    }
+
+    /// The adapters the engine opens, each alone and each within its limit, before the engine:
+    /// the Web Lock, the database with a read of the records, and the key protector's state.
+    async fn adapters_alone(steps: &mut Vec<String>) -> Result<(), String> {
+        steps.push(format!("the lock alone: {}", lock_free("lock").await?));
+        let store = within("open-database", IndexedDbStore::open())
+            .await?
+            .map_err(|error| format!("open-database: {}", describe(&error)))?;
+        let read = within(
+            "read-records",
+            firecraft_ports::KvStore::scan(
+                &store,
+                Table::new(RECORDS),
+                firecraft_ports::KeyRange::all(),
+                1,
+            ),
+        )
+        .await?;
+        store.close();
+        let read = read.map_err(|error| format!("read-records: {}", describe(&error)))?;
+        steps.push(format!(
+            "the database alone opened and gave {} record",
+            read.len()
+        ));
+        let keys = WebKeyProtector::new();
+        let state = within("keys", keys.state())
+            .await?
+            .map_err(|error| format!("keys: {}", describe(&error)))?;
+        drop(keys);
+        steps.push(format!("the keys alone: {state:?}"));
+        Ok(())
+    }
+
+    /// Fails with the steps that ended before `problem`, so that the line says how far it got.
+    fn after(steps: &[String], problem: String) -> String {
+        if steps.is_empty() {
+            problem
+        } else {
+            format!("{problem} (after: {})", steps.join("; "))
+        }
+    }
+
+    /// The first half of the reload: the app's store, new, with a setting written to it. Each
+    /// step has its limit; once the engine is dropped, the line says whether the store's lock
+    /// was let go before the test moves to the next document.
     #[wasm_bindgen]
     pub fn app_store_keep(_prefix: String) -> Promise {
         report(async move {
-            IndexedDbStore::delete_named(DATABASE)
-                .await
+            let mut steps = Vec::new();
+            within("delete", IndexedDbStore::delete_named(DATABASE))
+                .await?
                 .map_err(|error| format!("a store left before: {}", describe(&error)))?;
             let engine = engine()?;
-            ready(&engine, true, "the first start").await?;
-            set_theme(&engine, "dark")
+            within("open-store", ready(&engine, true, "the first start"))
                 .await
-                .map_err(|error| format!("settings.set: {}", describe(&error)))?;
-            Ok(String::from(
-                "a new store was made and the theme set to dark",
+                .and_then(|ready| ready)
+                .map_err(|problem| after(&steps, problem))?;
+            steps.push(String::from("the store opened"));
+            within("set-theme", set_theme(&engine, "dark"))
+                .await
+                .map_err(|problem| after(&steps, problem))?
+                .map_err(|error| after(&steps, format!("settings.set: {}", describe(&error))))?;
+            drop(engine);
+            pause(300).await;
+            let lock = lock_free("lock-after")
+                .await
+                .map_err(|problem| after(&steps, problem))?;
+            Ok(format!(
+                "a new store was made and the theme set to dark; once the engine was dropped \
+                 the lock was {lock}"
             ))
         })
     }
 
     /// The second half, in a new document: the store opens as it was left, with the setting.
+    /// The adapters are first opened alone, each within its limit, then the engine's opening
+    /// and the reading of the setting are timed, so that a step that waits without end names
+    /// itself: `fail: <step> did not finish within 20 s (after: …)`.
     #[wasm_bindgen]
     pub fn app_store_reopened(_prefix: String) -> Promise {
         report(async move {
+            let mut steps = Vec::new();
+            adapters_alone(&mut steps)
+                .await
+                .map_err(|problem| after(&steps, problem))?;
             let engine = engine()?;
-            ready(&engine, false, "after the reload").await?;
-            let found = theme(&engine).await?;
+            within("open-store", ready(&engine, false, "after the reload"))
+                .await
+                .and_then(|ready| ready)
+                .map_err(|problem| after(&steps, problem))?;
+            steps.push(String::from("the engine opened the store"));
+            let found = within("read-theme", theme(&engine))
+                .await
+                .and_then(|found| found)
+                .map_err(|problem| after(&steps, problem))?;
             if found == json!("dark") {
-                Ok(String::from(
-                    "the store opened as it was left; the theme is still dark",
+                Ok(format!(
+                    "the store opened as it was left; the theme is still dark ({})",
+                    steps.join("; ")
                 ))
             } else {
                 Err(format!(
@@ -3886,6 +4324,979 @@ mod app {
             Ok(format!(
                 "the browser lists no {DATABASE} database, the store was closed, and opening it \
                  again made a new one whose theme is {found}"
+            ))
+        })
+    }
+}
+
+/// What the web app does with credentials across a reload, with emulators, and without a
+/// network, through the engine as `mod app` makes it, for `crates/testkit/tests/web/session.rs`.
+/// Every request the engine sends goes through `window.fetch`, which [`Fetch`] replaces for the
+/// probe's document: nothing leaves the page for Google, and what was asked is recorded.
+#[cfg(target_arch = "wasm32")]
+mod session {
+    use std::cell::RefCell;
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::rc::Rc;
+
+    use firecraft_platform_web::IndexedDbStore;
+    use firecraft_platform_web::indexeddb::DATABASE;
+    use firecraft_testkit::leaks;
+    use js_sys::futures::JsFuture;
+    use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+    use serde_json::{Value, json};
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::prelude::wasm_bindgen;
+    use wasm_bindgen::{JsCast, JsValue};
+
+    use super::app::{describe, engine, pause, ready, report, run, set_theme, theme};
+    use super::vault::{bytes_of, everything, member, name_of, raw_open, subtle};
+
+    /// The file the session tests serve beside the probe: the key file, the token, and the key's
+    /// private bytes in hexadecimal.
+    const SECRETS: &str = "/probe/session-secrets.json";
+    /// The project of every connection the probe adds.
+    const PROJECT: &str = "demo-project";
+    /// What the stand-in answers every Google API request with: enough for each probe of the
+    /// connection test to count the service as reached.
+    const API_ANSWER: &str = r#"{"projectNumber":"123456789012","projectId":"demo-project"}"#;
+    /// The size of the pieces in which a secret is searched for (`firecraft_testkit::leaks`).
+    const PIECE: usize = 16;
+
+    /// How the replaced `fetch` answers.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Mode {
+        /// As Google would: the token endpoint with an access token, every other Google API with
+        /// [`API_ANSWER`]; any other host is refused as a network failure.
+        Google,
+        /// As a browser without a network: every request rejected with a `TypeError`.
+        Offline,
+        /// Loopback requests go to the browser's own `fetch`, and what it does is recorded; any
+        /// other host is refused without being asked.
+        Loopback,
+    }
+
+    /// One request the replaced `fetch` was asked for.
+    struct Seen {
+        method: String,
+        url: String,
+        /// Whether its `Authorization` header named the bearer given to [`Fetch::install`].
+        bearer: bool,
+        /// The `targetAddressSpace` the request carried, or `absent` (KC-303).
+        space: String,
+        /// What became of it.
+        outcome: Rc<RefCell<String>>,
+    }
+
+    type FetchClosure = Closure<dyn FnMut(JsValue, JsValue) -> JsValue>;
+
+    /// `window.fetch` replaced for this document, put back when dropped.
+    struct Fetch {
+        original: JsValue,
+        _closure: FetchClosure,
+        seen: Rc<RefCell<Vec<Seen>>>,
+    }
+
+    fn text_member(value: &JsValue, name: &str) -> Option<String> {
+        Reflect::get(value, &JsValue::from_str(name))
+            .ok()
+            .and_then(|found| found.as_string())
+    }
+
+    /// The value of the header `name` of the request `request`.
+    fn header(request: &JsValue, name: &str) -> Option<String> {
+        let headers = member(request, "headers");
+        let get: Function = Reflect::get(&headers, &JsValue::from_str("get"))
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        get.call1(&headers, &JsValue::from_str(name))
+            .ok()?
+            .as_string()
+    }
+
+    /// The host of `url`, as the URL parser of the ports reads it.
+    fn host_of(url: &str) -> String {
+        firecraft_ports::Url::parse(url)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    fn loopback(host: &str) -> bool {
+        firecraft_testkit::site::is_loopback(host)
+    }
+
+    /// A response of the stand-in: status 200, JSON.
+    fn answer(body: &str) -> JsValue {
+        let init = web_sys::ResponseInit::new();
+        init.set_status(200);
+        let headers = Object::new();
+        let _ = Reflect::set(
+            &headers,
+            &JsValue::from_str("content-type"),
+            &JsValue::from_str("application/json"),
+        );
+        let _ = Reflect::set(&init, &JsValue::from_str("headers"), &headers);
+        match web_sys::Response::new_with_opt_str_and_init(Some(body), &init) {
+            Ok(response) => Promise::resolve(&response).into(),
+            Err(thrown) => Promise::reject(&thrown).into(),
+        }
+    }
+
+    /// A rejection as a browser gives one for a request that found no network.
+    fn refused() -> JsValue {
+        Promise::reject(&js_sys::TypeError::new("Failed to fetch")).into()
+    }
+
+    /// What became of a request the browser itself answered.
+    async fn settled(promise: Promise) -> String {
+        match JsFuture::from(promise).await {
+            Ok(response) => format!(
+                "answered {}",
+                member(&response, "status")
+                    .as_f64()
+                    .map_or_else(|| String::from("?"), |status| format!("{status}"))
+            ),
+            Err(thrown) => format!("rejected with {}", name_of(&thrown)),
+        }
+    }
+
+    impl Fetch {
+        /// Replaces `window.fetch`; `bearer` is the token Google requests must carry, and the one
+        /// the stand-in of the token endpoint hands out.
+        fn install(mode: Mode, bearer: &str) -> Result<Self, String> {
+            let window = web_sys::window().ok_or("no window")?;
+            let original = Reflect::get(&window, &JsValue::from_str("fetch"))
+                .map_err(|thrown| format!("read fetch: {}", name_of(&thrown)))?;
+            let forward: Function = original
+                .clone()
+                .dyn_into()
+                .map_err(|_| String::from("fetch is not a function"))?;
+            let seen: Rc<RefCell<Vec<Seen>>> = Rc::new(RefCell::new(Vec::new()));
+            let record = Rc::clone(&seen);
+            let expected = format!("Bearer {bearer}");
+            let token_answer = json!({
+                "access_token": bearer,
+                "expires_in": 3599,
+                "token_type": "Bearer",
+            })
+            .to_string();
+            let page = window.clone();
+            let closure: FetchClosure =
+                Closure::wrap(Box::new(move |input: JsValue, init: JsValue| -> JsValue {
+                    let url = input
+                        .as_string()
+                        .or_else(|| text_member(&input, "url"))
+                        .unwrap_or_default();
+                    let method =
+                        text_member(&input, "method").unwrap_or_else(|| String::from("GET"));
+                    let space = text_member(&input, "targetAddressSpace")
+                        .unwrap_or_else(|| String::from("absent"));
+                    let bearer = header(&input, "authorization").is_some_and(|v| v == expected);
+                    let outcome = Rc::new(RefCell::new(String::from("pending")));
+                    record.borrow_mut().push(Seen {
+                        method: method.clone(),
+                        url: url.clone(),
+                        bearer,
+                        space,
+                        outcome: Rc::clone(&outcome),
+                    });
+                    let host = host_of(&url);
+                    let say = |text: &str| *outcome.borrow_mut() = text.to_owned();
+                    match mode {
+                        Mode::Offline => {
+                            say("refused as without a network");
+                            refused()
+                        }
+                        Mode::Google if host == "oauth2.googleapis.com" && method == "POST" => {
+                            say("answered with a token");
+                            answer(&token_answer)
+                        }
+                        Mode::Google if host.ends_with(".googleapis.com") => {
+                            say("answered");
+                            answer(API_ANSWER)
+                        }
+                        Mode::Loopback if loopback(&host) => {
+                            match forward.call2(&page, &input, &init) {
+                                Ok(promise) => {
+                                    let promise: Promise = promise.unchecked_into();
+                                    let waited = promise.clone();
+                                    let outcome = Rc::clone(&outcome);
+                                    js_sys::futures::spawn_local(async move {
+                                        let found = settled(waited).await;
+                                        *outcome.borrow_mut() = found;
+                                    });
+                                    promise.into()
+                                }
+                                Err(thrown) => {
+                                    say(&format!("threw {}", name_of(&thrown)));
+                                    Promise::reject(&thrown).into()
+                                }
+                            }
+                        }
+                        Mode::Google | Mode::Loopback => {
+                            say("refused by the stand-in");
+                            refused()
+                        }
+                    }
+                }));
+            Reflect::set(&window, &JsValue::from_str("fetch"), closure.as_ref())
+                .map_err(|thrown| format!("replace fetch: {}", name_of(&thrown)))?;
+            Ok(Self {
+                original,
+                _closure: closure,
+                seen,
+            })
+        }
+
+        /// Each request as `METHOD URL (outcome)`.
+        fn lines(&self) -> Vec<String> {
+            self.seen
+                .borrow()
+                .iter()
+                .map(|seen| format!("{} {} ({})", seen.method, seen.url, seen.outcome.borrow()))
+                .collect()
+        }
+
+        /// How many requests went to each `METHOD host/path`, the query left out.
+        fn tally(&self) -> String {
+            let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+            for seen in self.seen.borrow().iter() {
+                let place = firecraft_ports::Url::parse(&seen.url).map_or_else(
+                    |_| seen.url.clone(),
+                    |url| format!("{}{}", url.host_str().unwrap_or_default(), url.path()),
+                );
+                let count = counts
+                    .entry(format!("{} {place}", seen.method))
+                    .or_insert(0);
+                *count = count.saturating_add(1);
+            }
+            counts
+                .iter()
+                .map(|(place, count)| format!("{place} x{count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.seen
+                .borrow()
+                .iter()
+                .map(|seen| seen.url.clone())
+                .collect()
+        }
+    }
+
+    impl Drop for Fetch {
+        fn drop(&mut self) {
+            if let Some(window) = web_sys::window() {
+                let _ = Reflect::set(&window, &JsValue::from_str("fetch"), &self.original);
+            }
+        }
+    }
+
+    type SubtleClosure =
+        Closure<dyn FnMut(JsValue, JsValue, JsValue, JsValue, JsValue) -> Result<JsValue, JsValue>>;
+
+    /// What the WebCrypto calls of the app's code were given (LOC-014).
+    #[derive(Default)]
+    struct Calls {
+        /// Calls per method.
+        counts: BTreeMap<&'static str, u32>,
+        /// Calls of `encrypt`, `decrypt` or `sign` whose key was not a key object that script
+        /// cannot read, each with what it was.
+        readable_keys: Vec<String>,
+        /// The `keyData` of each `importKey`, kept to see that it was cleared after the call.
+        imported: Vec<Uint8Array>,
+        /// `importKey` calls that asked for an extractable key.
+        extractable_imports: u32,
+    }
+
+    /// `encrypt`, `decrypt`, `sign` and `importKey` of `crypto.subtle` replaced by recorders
+    /// that call the browser's own, for this document; put back when dropped.
+    struct Spy {
+        subtle: Object,
+        _closures: Vec<SubtleClosure>,
+        calls: Rc<RefCell<Calls>>,
+    }
+
+    const SPIED: [&str; 4] = ["encrypt", "decrypt", "sign", "importKey"];
+
+    impl Spy {
+        fn install() -> Result<Self, String> {
+            let subtle: Object = subtle()?.unchecked_into();
+            let calls = Rc::new(RefCell::new(Calls::default()));
+            let mut closures = Vec::new();
+            for method in SPIED {
+                let original: Function = Reflect::get(&subtle, &JsValue::from_str(method))
+                    .ok()
+                    .and_then(|value| value.dyn_into().ok())
+                    .ok_or_else(|| format!("crypto.subtle has no {method}"))?;
+                let record = Rc::clone(&calls);
+                let target = subtle.clone();
+                let closure: SubtleClosure = Closure::wrap(Box::new(
+                    move |a: JsValue, b: JsValue, c: JsValue, d: JsValue, e: JsValue| {
+                        {
+                            let mut calls = record.borrow_mut();
+                            let count = calls.counts.entry(method).or_insert(0);
+                            *count = count.saturating_add(1);
+                            if method == "importKey" {
+                                if js_sys::ArrayBuffer::is_view(&b) {
+                                    calls.imported.push(b.clone().unchecked_into());
+                                }
+                                if d != JsValue::FALSE {
+                                    calls.extractable_imports =
+                                        calls.extractable_imports.saturating_add(1);
+                                }
+                            } else if !b.is_instance_of::<web_sys::CryptoKey>() {
+                                calls
+                                    .readable_keys
+                                    .push(format!("{method}: not a key object"));
+                            } else if member(&b, "extractable") != JsValue::FALSE {
+                                calls
+                                    .readable_keys
+                                    .push(format!("{method}: an extractable key"));
+                            }
+                        }
+                        let arguments: Array = if method == "importKey" {
+                            [a, b, c, d, e].iter().collect()
+                        } else {
+                            [a, b, c].iter().collect()
+                        };
+                        original.apply(&target, &arguments)
+                    },
+                ));
+                Reflect::set(&subtle, &JsValue::from_str(method), closure.as_ref())
+                    .map_err(|thrown| format!("replace {method}: {}", name_of(&thrown)))?;
+                closures.push(closure);
+            }
+            Ok(Self {
+                subtle,
+                _closures: closures,
+                calls,
+            })
+        }
+
+        /// What the calls show, or the first thing in them that breaks LOC-014.
+        fn judge(&self) -> Result<String, String> {
+            let calls = self.calls.borrow();
+            if let Some(first) = calls.readable_keys.first() {
+                return Err(format!(
+                    "{} WebCrypto calls had a key script can read, the first {first}",
+                    calls.readable_keys.len()
+                ));
+            }
+            if calls.extractable_imports > 0 {
+                return Err(format!(
+                    "{} importKey calls asked for an extractable key",
+                    calls.extractable_imports
+                ));
+            }
+            if calls.imported.is_empty() {
+                return Err(String::from("the key was imported without importKey"));
+            }
+            let kept: Vec<usize> = calls
+                .imported
+                .iter()
+                .map(|data| data.to_vec().iter().filter(|byte| **byte != 0).count())
+                .collect();
+            if kept.iter().any(|count| *count > 0) {
+                return Err(format!(
+                    "the bytes handed to importKey were not cleared after the call: {kept:?} \
+                     bytes of {} arrays are not zero",
+                    kept.len()
+                ));
+            }
+            let counts: Vec<String> = calls
+                .counts
+                .iter()
+                .map(|(method, count)| format!("{method} x{count}"))
+                .collect();
+            Ok(format!(
+                "WebCrypto calls [{}], each with a key object script cannot read; the {} \
+                 arrays handed to importKey were all zero after the call",
+                counts.join(", "),
+                calls.imported.len()
+            ))
+        }
+    }
+
+    impl Drop for Spy {
+        fn drop(&mut self) {
+            for method in SPIED {
+                let _ = Reflect::delete_property(&self.subtle, &JsValue::from_str(method));
+            }
+        }
+    }
+
+    /// The secrets the test made: the key file's text, the token, and the key's private bytes in
+    /// hexadecimal. Read with the browser's own `fetch`, before any stand-in.
+    struct Secrets {
+        key_file: String,
+        token: String,
+        der_hex: String,
+    }
+
+    async fn secrets() -> Result<Secrets, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        let response: web_sys::Response = JsFuture::from(window.fetch_with_str(SECRETS))
+            .await
+            .map_err(|thrown| format!("fetch {SECRETS}: {}", name_of(&thrown)))?
+            .unchecked_into();
+        if response.status() != 200 {
+            return Err(format!("fetch {SECRETS}: status {}", response.status()));
+        }
+        let text = JsFuture::from(response.text().map_err(|thrown| name_of(&thrown))?)
+            .await
+            .map_err(|thrown| name_of(&thrown))?
+            .as_string()
+            .unwrap_or_default();
+        let value: Value =
+            serde_json::from_str(&text).map_err(|_| format!("{SECRETS} is not JSON"))?;
+        let field = |name: &str| {
+            value
+                .get(name)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{SECRETS} has no {name}"))
+        };
+        Ok(Secrets {
+            key_file: field("key_file")?,
+            token: field("token")?,
+            der_hex: field("der_hex")?,
+        })
+    }
+
+    /// Whether the test adds a key (`key`, scenario 7 of spec 005) or a pasted token (`token`,
+    /// CON-026).
+    fn kind_of(argument: &str) -> Result<bool, String> {
+        match argument {
+            "key" => Ok(true),
+            "token" => Ok(false),
+            other => Err(format!("the probe knows no kind {other}")),
+        }
+    }
+
+    /// The bytes of the hexadecimal text `hex`, for the search of saved bytes (never of memory).
+    fn unhex(hex: &str) -> Vec<u8> {
+        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+        pairs
+            .iter()
+            .filter_map(|pair| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            })
+            .collect()
+    }
+
+    /// The member `name` of `value`, or null.
+    fn field<'a>(value: &'a Value, name: &str) -> &'a Value {
+        value.get(name).unwrap_or(&Value::Null)
+    }
+
+    /// Searches the memory of this WebAssembly module for pieces of the key's private bytes,
+    /// given in hexadecimal, without decoding them into memory (`leaks::find_hex`). The memory is
+    /// read 1 MiB at a time, each copied out before it is searched; the buffer is read again for
+    /// each, since memory that grows detaches the old one.
+    fn memory_search(hex_pieces: &[&str]) -> Result<(usize, Vec<String>), String> {
+        const CHUNK: u32 = 1 << 20;
+        let memory = wasm_bindgen::memory();
+        let mut at = 0_u32;
+        let mut found = Vec::new();
+        let mut searched = 0_usize;
+        loop {
+            let buffer = Reflect::get(&memory, &JsValue::from_str("buffer"))
+                .map_err(|thrown| format!("the module's memory: {}", name_of(&thrown)))?;
+            let view = Uint8Array::new(&buffer);
+            let length = view.length();
+            if at >= length {
+                break;
+            }
+            // Overlapping by one piece less one byte, so that no piece is cut in two.
+            let end = at.saturating_add(CHUNK).saturating_add(15).min(length);
+            let chunk = view.subarray(at, end).to_vec();
+            searched = searched.saturating_add(chunk.len());
+            for (index, piece) in hex_pieces.iter().enumerate() {
+                if let Some(offset) = leaks::find_hex(&chunk, piece) {
+                    let offset = u64::try_from(offset).unwrap_or(u64::MAX);
+                    found.push(format!(
+                        "piece {index} at {}",
+                        u64::from(at).saturating_add(offset)
+                    ));
+                }
+            }
+            at = at.saturating_add(CHUNK);
+        }
+        Ok((searched, found))
+    }
+
+    /// Adds a connection of the kind `argument` names, through the engine, with `fetch` as a
+    /// stand-in of Google: `key` imports the test's service account key, which the signer holds
+    /// for the session only, and the connection test fetches a token for it; `token` pastes the
+    /// test's access token, which no request may carry anywhere but to the APIs as their bearer
+    /// (CON-028). For a key, every WebCrypto call of the app's code is recorded (LOC-014), and
+    /// the module's memory is searched for the key's private bytes after the import.
+    #[wasm_bindgen]
+    pub fn session_keep(argument: String) -> Promise {
+        report(async move {
+            let key = kind_of(&argument)?;
+            let secrets = secrets().await?;
+            IndexedDbStore::delete_named(DATABASE)
+                .await
+                .map_err(|error| format!("a store left before: {}", describe(&error)))?;
+            let engine = engine()?;
+            ready(&engine, true, "the first start").await?;
+            let fetch = Fetch::install(Mode::Google, &secrets.token)?;
+            let spy = if key { Some(Spy::install()?) } else { None };
+            let (id, params) = if key {
+                (
+                    "connections.add_service_account",
+                    json!({ "key": secrets.key_file, "environment": "development" }),
+                )
+            } else {
+                (
+                    "connections.add_access_token",
+                    json!({
+                        "token": secrets.token,
+                        "project_id": PROJECT,
+                        "environment": "development",
+                    }),
+                )
+            };
+            let added = run(&engine, id, &params, None).await;
+            drop(params);
+            let calls = spy.as_ref().map(Spy::judge);
+            drop(spy);
+            let added = added.map_err(|error| format!("{id}: {}", describe(&error)))?;
+            let state = added
+                .pointer("/connection/state/state")
+                .and_then(Value::as_str)
+                .ok_or_else(|| format!("{id} saved nothing: {}", field(&added, "not_saved")))?
+                .to_owned();
+            let lines = fetch.lines();
+            let (to_apis, unauthorized, token_requests, inspected) = {
+                let seen = fetch.seen.borrow();
+                let apis: Vec<&Seen> = seen
+                    .iter()
+                    .filter(|seen| {
+                        let host = host_of(&seen.url);
+                        host.ends_with(".googleapis.com") && host != "oauth2.googleapis.com"
+                    })
+                    .collect();
+                (
+                    apis.len(),
+                    apis.iter().filter(|seen| !seen.bearer).count(),
+                    seen.iter()
+                        .filter(|seen| host_of(&seen.url) == "oauth2.googleapis.com")
+                        .count(),
+                    seen.iter()
+                        .filter(|seen| seen.url.contains("tokeninfo"))
+                        .count(),
+                )
+            };
+            if to_apis == 0 {
+                return Err(format!("no request reached a Google API: {lines:?}"));
+            }
+            if unauthorized > 0 {
+                return Err(format!(
+                    "{unauthorized} requests to the APIs did not carry the token as their \
+                     bearer: {lines:?}"
+                ));
+            }
+            if key && token_requests == 0 {
+                return Err(format!(
+                    "the key's token was never asked of the token endpoint: {lines:?}"
+                ));
+            }
+            if !key && (token_requests > 0 || inspected > 0) {
+                return Err(format!(
+                    "the pasted token was sent to be inspected: {lines:?}"
+                ));
+            }
+            let tally = fetch.tally();
+            drop(fetch);
+            let mut said = vec![format!(
+                "{id} saved the connection ({state}); the stand-in of Google answered [{tally}], \
+                 every API request with the token as its bearer"
+            )];
+            if key {
+                said.push(calls.unwrap_or_else(|| Err(String::from("no record of WebCrypto")))?);
+                let pieces: Vec<&str> = leaks::hex_pieces(&secrets.der_hex, PIECE)
+                    .into_iter()
+                    .skip(20)
+                    .step_by(6)
+                    .take(8)
+                    .collect();
+                if pieces.len() < 8 {
+                    return Err(String::from(
+                        "the key's private bytes are too short to search",
+                    ));
+                }
+                let (searched, found) = memory_search(&pieces)?;
+                if !found.is_empty() {
+                    return Err(format!(
+                        "after the import the module's memory still holds the key's private \
+                         bytes: {} of {} pieces found ({}) in {searched} bytes",
+                        found.len(),
+                        pieces.len(),
+                        found.join(", ")
+                    ));
+                }
+                said.push(format!(
+                    "none of {} pieces of {PIECE} bytes of the key's private bytes is in the \
+                     module's {searched} bytes of memory after the import",
+                    pieces.len()
+                ));
+            } else {
+                said.push(String::from(
+                    "nothing was sent to the token endpoint or to token information",
+                ));
+            }
+            Ok(said.join("; "))
+        })
+    }
+
+    /// Every sequence of bytes in `value`, walked through arrays and objects: an `ArrayBuffer`
+    /// or a view as its bytes, a string as UTF-8. A key object gives none: script cannot read
+    /// its bytes, which the vault's own probes show.
+    fn collect(value: &JsValue, out: &mut Vec<Vec<u8>>, depth: u32) {
+        if depth > 16 || value.is_instance_of::<web_sys::CryptoKey>() {
+            return;
+        }
+        if let Some(bytes) = bytes_of(value) {
+            out.push(bytes);
+        } else if let Some(text) = value.as_string() {
+            out.push(text.into_bytes());
+        } else if Array::is_array(value) {
+            for item in Array::from(value).iter() {
+                collect(&item, out, depth.saturating_add(1));
+            }
+        } else if value.is_object() {
+            for item in Object::values(value.unchecked_ref::<Object>()).iter() {
+                collect(&item, out, depth.saturating_add(1));
+            }
+        }
+    }
+
+    /// Reads every key and value of every object store of the app's database and searches them
+    /// for each secret, in pieces.
+    async fn search_database(secrets: &[(String, Vec<u8>)]) -> Result<String, String> {
+        let database = raw_open(DATABASE).await?;
+        let list = database.object_store_names();
+        let stores: Vec<String> = (0..list.length()).filter_map(|at| list.get(at)).collect();
+        let mut keys_read = 0_usize;
+        let mut values_read = 0_usize;
+        let mut bytes_read = 0_usize;
+        let mut outcome = Ok(());
+        'stores: for store in &stores {
+            let (keys, values) = match everything(&database, store).await {
+                Ok(read) => read,
+                Err(why) => {
+                    outcome = Err(why);
+                    break;
+                }
+            };
+            for (kind, list) in [("key", &keys), ("value", &values)] {
+                for (index, item) in list.iter().enumerate() {
+                    if kind == "key" {
+                        keys_read = keys_read.saturating_add(1);
+                    } else {
+                        values_read = values_read.saturating_add(1);
+                    }
+                    let mut found = Vec::new();
+                    collect(&item, &mut found, 0);
+                    for bytes in found {
+                        bytes_read = bytes_read.saturating_add(bytes.len());
+                        if let Some((secret, offset)) = leaks::first_piece(&bytes, secrets, PIECE) {
+                            outcome = Err(format!(
+                                "{store}: {kind} {index} holds a piece of {secret} at byte \
+                                 {offset}"
+                            ));
+                            break 'stores;
+                        }
+                    }
+                }
+            }
+        }
+        database.close();
+        outcome?;
+        let names: Vec<&str> = secrets.iter().map(|(name, _)| name.as_str()).collect();
+        Ok(format!(
+            "{keys_read} keys and {values_read} values ({bytes_read} bytes) read in {} object \
+             stores {stores:?}: none holds a piece of {PIECE} bytes of {}",
+            stores.len(),
+            names.join(", ")
+        ))
+    }
+
+    /// After a reload: the connection that [`session_keep`] added is listed and asks for its
+    /// credential again (`session_ended` for a key, `paste_token` for a pasted token); listing
+    /// sends nothing; and no object store of the app's database holds a piece of the key's
+    /// private bytes, its PEM text, its Base64, the key file, the token, or the token in Base64.
+    #[wasm_bindgen]
+    pub fn session_reloaded(argument: String) -> Promise {
+        report(async move {
+            let key = kind_of(&argument)?;
+            let secrets = secrets().await?;
+            let fetch = Fetch::install(Mode::Offline, &secrets.token)?;
+            let engine = engine()?;
+            ready(&engine, false, "after the reload").await?;
+            let listed = run(&engine, "connections.list", &json!({}), None)
+                .await
+                .map_err(|error| format!("connections.list: {}", describe(&error)))?;
+            let connections = field(&listed, "connections")
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let [connection] = connections.as_slice() else {
+                return Err(format!(
+                    "after the reload {} connections are listed, not 1",
+                    connections.len()
+                ));
+            };
+            let wanted = if key { "session_ended" } else { "paste_token" };
+            let state = field(connection, "state");
+            if field(state, "state") != "credential_needed" || field(state, "reason") != wanted {
+                return Err(format!(
+                    "after the reload the connection's state is {state}, not \
+                     credential_needed ({wanted})"
+                ));
+            }
+            let sent = fetch.lines();
+            drop(fetch);
+            drop(engine);
+            if !sent.is_empty() {
+                return Err(format!("listing after the reload sent requests: {sent:?}"));
+            }
+            let token = secrets.token.as_bytes();
+            let mut searched = vec![
+                (String::from("the token"), token.to_vec()),
+                (
+                    String::from("the token in Base64"),
+                    leaks::base64(token).into_bytes(),
+                ),
+                (
+                    String::from("the token in URL-safe Base64"),
+                    leaks::base64_url(token).into_bytes(),
+                ),
+            ];
+            if key {
+                let der = unhex(&secrets.der_hex);
+                let pem = serde_json::from_str::<Value>(&secrets.key_file)
+                    .ok()
+                    .and_then(|file| field(&file, "private_key").as_str().map(str::to_owned))
+                    .ok_or("the key file has no private_key")?;
+                searched.extend([
+                    (
+                        String::from("the key in URL-safe Base64"),
+                        leaks::base64_url(&der).into_bytes(),
+                    ),
+                    (
+                        String::from("the key in Base64"),
+                        leaks::base64(&der).into_bytes(),
+                    ),
+                    (String::from("the key's private bytes"), der),
+                    (String::from("the key's PEM text"), pem.into_bytes()),
+                    (
+                        String::from("the key file"),
+                        secrets.key_file.clone().into_bytes(),
+                    ),
+                ]);
+            }
+            let found = search_database(&searched).await;
+            let _ = IndexedDbStore::delete_named(DATABASE).await;
+            Ok(format!(
+                "after the reload the connection is listed as credential_needed ({wanted}) and \
+                 listing sent nothing; {}",
+                found?
+            ))
+        })
+    }
+
+    /// Emulator discovery from the page, with `fetch` passing loopback requests to the browser
+    /// and refusing any other: every address discovery asks is on loopback, and what the
+    /// browser did with each is recorded, not judged (KC-306); an emulator on another host is
+    /// refused before `fetch` is asked (CON-035).
+    #[wasm_bindgen]
+    pub fn app_emulators(_prefix: String) -> Promise {
+        report(async move {
+            IndexedDbStore::delete_named(DATABASE)
+                .await
+                .map_err(|error| format!("a store left before: {}", describe(&error)))?;
+            let engine = engine()?;
+            ready(&engine, true, "the first start").await?;
+            let fetch = Fetch::install(Mode::Loopback, "")?;
+            let found = run(&engine, "connections.discover_emulators", &json!({}), None)
+                .await
+                .map_err(|error| format!("connections.discover_emulators: {}", describe(&error)))?;
+            // Each outcome is recorded when the browser settles the request; a short wait lets
+            // the last of them in.
+            pause(500).await;
+            let asked = fetch.urls();
+            let lines = fetch.lines();
+            let spaces: BTreeSet<String> = fetch
+                .seen
+                .borrow()
+                .iter()
+                .map(|seen| seen.space.clone())
+                .collect();
+            if asked.is_empty() {
+                return Err(format!("discovery asked nothing: {found}"));
+            }
+            let elsewhere: Vec<&String> = asked
+                .iter()
+                .filter(|url| !loopback(&host_of(url)))
+                .collect();
+            if !elsewhere.is_empty() {
+                return Err(format!("discovery asked beyond loopback: {elsewhere:?}"));
+            }
+            let mut refusals = Vec::new();
+            for address in ["https://emulators.example.test:8443", "192.0.2.10:8080"] {
+                let before = fetch.urls().len();
+                let outcome = run(
+                    &engine,
+                    "connections.add_emulator",
+                    &json!({ "project_id": PROJECT, "firestore": address }),
+                    None,
+                )
+                .await;
+                let after = fetch.urls();
+                if after.len() != before {
+                    return Err(format!(
+                        "adding {address} asked fetch for {:?}",
+                        after.get(before..).unwrap_or_default()
+                    ));
+                }
+                match outcome {
+                    Ok(_) => return Err(format!("{address} was added as an emulator")),
+                    Err(error) => refusals.push(format!("{address} with {}", describe(&error))),
+                }
+            }
+            drop(fetch);
+            drop(engine);
+            let _ = IndexedDbStore::delete_named(DATABASE).await;
+            Ok(format!(
+                "discovery (ran {}, hubs {}, probed {}) asked {} addresses, all on loopback, \
+                 targetAddressSpace {spaces:?}; what the browser did, not judged (KC-306): \
+                 {lines:?}; refused before fetch: {}",
+                field(&found, "ran"),
+                field(&found, "hubs"),
+                field(&found, "probed"),
+                asked.len(),
+                refusals.join(" and ")
+            ))
+        })
+    }
+
+    /// Once loaded, without a network (every request rejected as a browser rejects one that
+    /// finds no network): local data is still listed and changed, and a remote operation fails
+    /// with the network named as its cause (PRD-017).
+    #[wasm_bindgen]
+    pub fn app_offline(_prefix: String) -> Promise {
+        report(async move {
+            IndexedDbStore::delete_named(DATABASE)
+                .await
+                .map_err(|error| format!("a store left before: {}", describe(&error)))?;
+            let engine = engine()?;
+            ready(&engine, true, "the first start").await?;
+            let fetch = Fetch::install(Mode::Offline, "")?;
+            set_theme(&engine, "dark")
+                .await
+                .map_err(|error| format!("settings.set: {}", describe(&error)))?;
+            if theme(&engine).await? != json!("dark") {
+                return Err(String::from("the theme set without a network was not kept"));
+            }
+            let added = run(
+                &engine,
+                "connections.add_access_token",
+                &json!({
+                    "token": "probe-offline-token",
+                    "project_id": PROJECT,
+                    "environment": "development",
+                }),
+                None,
+            )
+            .await
+            .map_err(|error| format!("connections.add_access_token: {}", describe(&error)))?;
+            let id = added
+                .pointer("/connection/id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "the connection was not saved: {}",
+                        field(&added, "not_saved")
+                    )
+                })?
+                .to_owned();
+            run(
+                &engine,
+                "connections.update",
+                &json!({ "connection": id, "name": "Renamed without a network" }),
+                None,
+            )
+            .await
+            .map_err(|error| format!("connections.update: {}", describe(&error)))?;
+            let listed = run(&engine, "connections.list", &json!({}), None)
+                .await
+                .map_err(|error| format!("connections.list: {}", describe(&error)))?;
+            let names: Vec<String> = field(&listed, "connections")
+                .as_array()
+                .map(|all| {
+                    all.iter()
+                        .filter_map(|one| one["name"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names != ["Renamed without a network"] {
+                return Err(format!("listed without a network: {names:?}"));
+            }
+            let tested = run(
+                &engine,
+                "connections.test",
+                &json!({ "connection": id }),
+                None,
+            )
+            .await
+            .map_err(|error| format!("connections.test: {}", describe(&error)))?;
+            let services = tested
+                .pointer("/test/services")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let causes: Vec<String> = services
+                .iter()
+                .map(|service| {
+                    format!(
+                        "{}: {} {} {}",
+                        field(service, "service").as_str().unwrap_or("?"),
+                        field(service, "outcome").as_str().unwrap_or("?"),
+                        field(service, "category").as_str().unwrap_or("-"),
+                        field(service, "code").as_str().unwrap_or("-")
+                    )
+                })
+                .collect();
+            let unnamed = services
+                .iter()
+                .filter(|service| {
+                    field(service, "outcome") != "failed" || field(service, "category") != "network"
+                })
+                .count();
+            if services.is_empty() || unnamed > 0 {
+                return Err(format!(
+                    "connections.test without a network did not name the network for every \
+                     service: {causes:?}"
+                ));
+            }
+            let refused = fetch.urls().len();
+            drop(fetch);
+            drop(engine);
+            let _ = IndexedDbStore::delete_named(DATABASE).await;
+            Ok(format!(
+                "with every request refused ({refused} were asked): the theme was changed and \
+                 read back; a pasted-token connection was added, renamed and listed; \
+                 connections.test named the cause for each service: {causes:?}"
             ))
         })
     }

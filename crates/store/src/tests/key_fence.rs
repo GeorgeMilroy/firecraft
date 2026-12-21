@@ -23,6 +23,9 @@ struct TakenOverFirst {
     rig: Rig,
     armed: Arc<AtomicBool>,
     earlier: Vec<firecraft_ports::KvEntry>,
+    /// Whether only the `retain` of the meta keys (no family named) is preceded by the takeover,
+    /// so that every family's `retain` before it still runs under the epoch held.
+    meta_retain_only: bool,
 }
 
 /// The epoch records of the store of `rig`.
@@ -73,7 +76,9 @@ impl KeyProtector for TakenOverFirst {
         key: KeyId,
         require: Option<Precondition>,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        self.take_over();
+        if !self.meta_retain_only {
+            self.take_over();
+        }
         self.rig.keys.forget(key, require)
     }
     fn retain(
@@ -82,7 +87,9 @@ impl KeyProtector for TakenOverFirst {
         live: Vec<u32>,
         require: Option<Precondition>,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        self.take_over();
+        if !self.meta_retain_only || family.is_none() {
+            self.take_over();
+        }
         self.rig.keys.retain(family, live, require)
     }
     fn seal(
@@ -115,12 +122,23 @@ impl KeyProtector for TakenOverFirst {
 /// The store of `rig`, opened with its keys reached through [`TakenOverFirst`], and the switch
 /// that arms it.
 fn open_taken_over(rig: &Rig, armed: bool) -> (Result<Store, Error>, Arc<AtomicBool>) {
+    open_taken_over_at(rig, armed, false)
+}
+
+/// As [`open_taken_over`], with the takeover coming before the `retain` of the meta keys alone
+/// when `meta_retain_only` is set.
+fn open_taken_over_at(
+    rig: &Rig,
+    armed: bool,
+    meta_retain_only: bool,
+) -> (Result<Store, Error>, Arc<AtomicBool>) {
     let switch = Arc::new(AtomicBool::new(armed));
     let ports = Ports {
         keys: Arc::new(TakenOverFirst {
             rig: rig.clone(),
             armed: Arc::clone(&switch),
             earlier: epochs(rig),
+            meta_retain_only,
         }),
         ..rig.ports()
     };
@@ -144,6 +162,37 @@ fn a_tab_that_lost_the_store_before_its_clean_up_drops_no_key() {
     // The tab that holds the store drops it.
     drop(rig.open_with(&FAMILIES, Fencing::Epoch).unwrap());
     assert!(!rig.keys.prepared().contains(&stray));
+}
+
+#[test]
+fn a_tab_that_lost_the_store_after_the_families_clean_up_drops_no_meta_key() {
+    // Every family's `retain` of the clean-up runs under the epoch the tab holds; another tab
+    // takes the store just before the `retain` of the meta keys, the last step: the meta key no
+    // record names stays, and the tab learns that it lost the store.
+    covers!("ARC-045", "LOC-067");
+    let rig = Rig::new();
+    drop(rig.open_with(&FAMILIES, Fencing::Epoch).unwrap());
+    // A meta key prepared by a process that ended before its first record was stored, and a
+    // family key of a generation no record names: the families' `retain` drops the second
+    // before the takeover, which shows that it ran under the epoch held.
+    let stray_meta = KeyId::Meta { generation: 9 };
+    run(rig.keys.prepare(stray_meta)).unwrap();
+    let stray_family = KeyId::Family {
+        family: FAMILIES[0].key_family(),
+        generation: 9,
+    };
+    run(rig.keys.prepare(stray_family)).unwrap();
+    let (opened, _) = open_taken_over_at(&rig, true, true);
+    assert_eq!(opened.err().map(|error| error.code()), Some(STORE_LOST));
+    let after = rig.keys.prepared();
+    assert!(
+        !after.contains(&stray_family),
+        "the families' clean-up ran before the takeover"
+    );
+    assert!(after.contains(&stray_meta), "the meta key was dropped");
+    // The tab that holds the store drops it.
+    drop(rig.open_with(&FAMILIES, Fencing::Epoch).unwrap());
+    assert!(!rig.keys.prepared().contains(&stray_meta));
 }
 
 #[test]

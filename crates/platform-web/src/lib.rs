@@ -35,6 +35,9 @@
 //! [`capabilities`] as the page bears it out, and [`session_only`] decides from it whether the
 //! app opens its store at all (SEC-125).
 //!
+//! Whether the page's origin is the deployment's canonical one (REL-034) is read at start by
+//! [`canonical`], whose decision is plain data.
+//!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
 //! checked by the compiler for `wasm32` only; running it needs a browser test harness, which a
@@ -43,6 +46,7 @@
 pub mod basis;
 #[cfg(target_arch = "wasm32")]
 mod browser;
+pub mod canonical;
 pub mod files;
 pub mod headers;
 pub mod indexeddb;

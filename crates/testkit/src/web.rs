@@ -432,6 +432,8 @@ pub fn guessed_by_the_browser(kind: Kind, path: &str, status: u16) -> bool {
 pub enum Need {
     /// That it offer neither WebGL nor WebGPU ([`Graphics::Withheld`]).
     WithheldGraphics,
+    /// That it answer a request for persistent storage by itself, without asking the user.
+    UnpromptedPersistence,
 }
 
 /// Why a browser of `kind` cannot give what `need` asks, if it cannot: then a test that needs it
@@ -443,6 +445,11 @@ pub fn cannot(kind: Kind, need: Need) -> Option<String> {
              WebGPU cannot be withheld from it",
         )),
         (Kind::Chrome | Kind::Edge | Kind::Firefox, Need::WithheldGraphics) => None,
+        (Kind::Firefox, Need::UnpromptedPersistence) => Some(String::from(
+            "Firefox answers a request for persistent storage with a prompt, which a WebDriver \
+             session cannot answer (KC-339)",
+        )),
+        (Kind::Chrome | Kind::Edge | Kind::Safari, Need::UnpromptedPersistence) => None,
     }
 }
 

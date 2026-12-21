@@ -32,7 +32,8 @@ workspace = true
 # app, which may depend on its platform's adapter (`cargo xtask layers`). The test kit's
 # `passphrase` feature gives the probe Argon2id for the passphrase half of the prototype of
 # LOC-059. The app's own store (`mod app` of the probe) is driven through the engine's commands,
-# whose parameters are JSON.
+# whose parameters are JSON. `ResponseInit` lets the probe answer for Google in place of the
+# network (`mod session`), so that a browser test adds a connection without sending anything out.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 firecraft-store.workspace = true
@@ -40,7 +41,7 @@ firecraft-testkit = { workspace = true, features = ["kv", "clock", "passphrase"]
 js-sys.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Crypto", "File", "HtmlAnchorElement", "IdbFactory", "IdbOpenDbRequest", "Response", "SubtleCrypto", "Url", "Window"] }
+web-sys = { workspace = true, features = ["Crypto", "File", "HtmlAnchorElement", "IdbFactory", "IdbOpenDbRequest", "Response", "ResponseInit", "SubtleCrypto", "Url", "Window"] }
 
 [[example]]
 name = "browser_probe"

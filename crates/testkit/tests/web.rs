@@ -36,6 +36,15 @@ mod vault;
 #[path = "web/app_store.rs"]
 mod app_store;
 
+// Connections added on the web, the emulators, the store's layout vector, the network gone, and
+// persistent storage, through the probe (`web/session.rs`).
+#[path = "web/session.rs"]
+mod session;
+
+// The release's version, its canonical origin and what its files carry (`web/release.rs`).
+#[path = "web/release.rs"]
+mod release;
+
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
     Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, Need, REFUSED, SETTLE, START_TIMEOUT,
@@ -43,6 +52,10 @@ use firecraft_testkit::web::{
     integrity, lacks, observe, only_file, sha256_hex, texts, violation,
 };
 use serde_json::Value;
+
+/// The file of a deployment that names its canonical origin (REL-034), which the app asks its
+/// own origin for at start (`firecraft_platform_web::canonical::FILE`).
+const CANONICAL_ORIGIN_FILE: &str = "/canonical-origin.txt";
 
 /// Records `line` for the run's public notice, as `test: line`. A test fails when its record
 /// cannot be written: the record is what a passing run leaves for others to read.
@@ -615,12 +628,19 @@ fn every_request_goes_to_the_pages_own_origin() {
     // Nothing reached this origin that the page did not need, and nothing was refused. Violation
     // reports are kept apart (see `the_page_runs_with_no_policy_violation`).
     let mut guessed = Vec::new();
+    let mut canonical_asked = 0_usize;
     for served in session.server.served() {
         // An icon the browser guessed at, answered 404, is passed over (see
         // `guessed_by_the_browser`); each one seen is recorded, so that what Safari asks for is
         // on the record rather than passed over in silence.
         if guessed_by_the_browser(session.kind, &served.path, served.status) {
             guessed.push(format!("{} {}", served.path, served.status));
+            continue;
+        }
+        // The app asks its own origin for the file that names the canonical origin (REL-034);
+        // this server has none, so it answers 404 and the page's origin is canonical.
+        if served.method == "GET" && served.path == CANONICAL_ORIGIN_FILE && served.status == 404 {
+            canonical_asked = canonical_asked.saturating_add(1);
             continue;
         }
         assert!(
@@ -634,7 +654,8 @@ fn every_request_goes_to_the_pages_own_origin() {
     record(
         "every_request_goes_to_the_pages_own_origin",
         &format!(
-            "{:?} loaded {} resources, all from the page's origin; it guessed {guessed:?} by itself",
+            "{:?} loaded {} resources, all from the page's origin; it guessed {guessed:?} by itself; \
+             the app asked for {CANONICAL_ORIGIN_FILE} {canonical_asked} times (404)",
             session.kind,
             loaded.len()
         ),

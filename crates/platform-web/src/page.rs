@@ -37,6 +37,13 @@ pub const REFUSED: &str = "data-fc-refused";
 pub const FAILED: &str = "data-fc-failed";
 /// Set on the root element after an internal error stopped the app (SEC-043).
 pub const CRASHED: &str = "data-fc-crashed";
+/// Set on the root element at start, with the version of the release as its value (REL-031), so
+/// that a test or a person reading the page sees which release the origin serves.
+pub const VERSION: &str = "data-fc-version";
+/// Set on the root element when the page found that its origin is not the deployment's canonical
+/// one and opened no store (REL-034): `elsewhere` before it sends the user on, `unreadable` when
+/// the deployment's file could not be read.
+pub const NOT_CANONICAL: &str = "data-fc-not-canonical";
 
 /// The class of the status paragraph while it only describes the canvas to assistive
 /// technology: kept out of sight, because the canvas shows the same text.
@@ -137,12 +144,41 @@ pub fn canvas() -> Result<HtmlCanvasElement, Error> {
 /// Sets a mark on the root element. A page that cannot be marked is left as it is: the mark is
 /// for tests and diagnostics, and the app runs without it.
 fn mark(attribute: &str) {
+    mark_with(attribute, "");
+}
+
+/// Sets a mark with a value on the root element, as [`mark`] does.
+fn mark_with(attribute: &str, value: &str) {
     if let Some(root) = document()
         .ok()
         .and_then(|document| document.document_element())
     {
-        let _ = root.set_attribute(attribute, "");
+        let _ = root.set_attribute(attribute, value);
     }
+}
+
+/// Marks the page with the version of the release it runs (REL-031).
+pub fn mark_version(version: &str) {
+    mark_with(VERSION, version);
+}
+
+/// Marks the page as one whose origin is not the canonical one (REL-034), with why: `elsewhere`
+/// or `unreadable`.
+pub fn mark_not_canonical(why: &str) {
+    mark_with(NOT_CANONICAL, why);
+}
+
+/// Sends the browser to `address` in place of this page, so that the back button does not
+/// return to it (REL-034).
+///
+/// # Errors
+///
+/// `Internal` when the page has no window, or the browser refused the address.
+pub fn go_to(address: &str) -> Result<(), Error> {
+    window()?
+        .location()
+        .replace(address)
+        .map_err(|_| missing(error_code!("page.navigation_refused")))
 }
 
 /// Puts `text` in the status paragraph, for assistive technology only or for everyone. A message

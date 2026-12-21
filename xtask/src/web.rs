@@ -627,12 +627,20 @@ fn no_driver(browser: Option<&str>) -> String {
 /// reason). Such a test refuses to pass in that browser (`cannot` in `crates/testkit/src/web.rs`
 /// gives the same reason), so its run leaves it out by name and says so in a notice; the other
 /// browsers run it. A test named here must exist, which a unit test checks.
-pub const NOT_APPLICABLE: &[(&str, &str, &str)] = &[(
-    "safari",
-    "without_a_graphics_interface_the_page_says_why_once",
-    "Safari takes no browser arguments or preferences through WebDriver, so WebGL and WebGPU \
-     cannot be withheld from it; the test runs in Chrome and Firefox",
-)];
+pub const NOT_APPLICABLE: &[(&str, &str, &str)] = &[
+    (
+        "safari",
+        "without_a_graphics_interface_the_page_says_why_once",
+        "Safari takes no browser arguments or preferences through WebDriver, so WebGL and WebGPU \
+         cannot be withheld from it; the test runs in Chrome and Firefox",
+    ),
+    (
+        "firefox",
+        "the_browser_answers_a_request_for_persistent_storage_without_a_prompt",
+        "Firefox answers a request for persistent storage with a prompt, which a WebDriver \
+         session cannot answer (KC-339); the test runs in Chrome, Edge and Safari",
+    ),
+];
 
 /// The tests left out of `browser`'s run, with why.
 fn not_applicable(browser: &str) -> Vec<(&'static str, &'static str)> {
@@ -914,19 +922,27 @@ mod tests {
     #[test]
     fn safari_runs_one_test_at_a_time_without_the_tests_it_cannot_carry_out() {
         covers!("QA-053");
-        let firefox = nextest_arguments("firefox", &["--no-capture"]);
+        let chrome = nextest_arguments("chrome", &["--no-capture"]);
         assert_eq!(
-            firefox.join(" "),
+            chrome.join(" "),
             "nextest run --locked --package firecraft-testkit --features web --profile web \
              --run-ignored only --no-capture"
         );
-        // The other browsers keep the profile's parallelism and run every test.
-        for browser in ["chrome", "edge", "firefox"] {
+        // Chrome and Edge keep the profile's parallelism and run every test.
+        for browser in ["chrome", "edge"] {
             let args = nextest_arguments(browser, &[]);
             assert!(!args.iter().any(|arg| arg == "--test-threads"), "{browser}");
             assert!(!args.iter().any(|arg| arg == "-E"), "{browser}");
             assert!(not_applicable(browser).is_empty(), "{browser}");
         }
+        // Firefox keeps the parallelism too, without the one test it cannot carry out.
+        let firefox = nextest_arguments("firefox", &[]);
+        assert!(!firefox.iter().any(|arg| arg == "--test-threads"));
+        assert_eq!(
+            firefox.last().unwrap(),
+            "package(firecraft-testkit) & binary(web) & not \
+             (test(=the_browser_answers_a_request_for_persistent_storage_without_a_prompt))"
+        );
         let safari = nextest_arguments("safari", &["--no-capture"]);
         let after = |flag: &str| {
             safari
@@ -949,7 +965,12 @@ mod tests {
     #[test]
     fn every_test_left_out_of_a_browser_exists_and_refuses_to_pass_there() {
         covers!("QA-053");
-        let tests = include_str!("../../crates/testkit/tests/web.rs");
+        let tests = [
+            include_str!("../../crates/testkit/tests/web.rs"),
+            include_str!("../../crates/testkit/tests/web/session.rs"),
+            include_str!("../../crates/testkit/tests/web/release.rs"),
+        ]
+        .concat();
         for (browser, test, reason) in NOT_APPLICABLE {
             assert!(
                 super::DRIVERS
@@ -960,7 +981,7 @@ mod tests {
             assert!(!reason.trim().is_empty(), "{test}");
             let (_, from) = tests
                 .split_once(&format!("fn {test}() {{"))
-                .unwrap_or_else(|| panic!("tests/web.rs has no test {test}"));
+                .unwrap_or_else(|| panic!("the browser tests have no test {test}"));
             // The test asks the harness whether the browser can carry it out, so that run
             // anyway it fails rather than passes.
             let body = from.split_once("\n}\n").map_or(from, |(body, _)| body);

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
+use firecraft_platform_web::canonical::{self, Canonical};
 use firecraft_platform_web::page::{self, Framing, Preferences};
 use firecraft_platform_web::{
     BrowserClock, BrowserSpawner, PLATFORM, WebOpener, capabilities_here, session_only,
@@ -31,6 +32,8 @@ pub fn start() {
         return;
     }
     page::describe(&texts::accessibility_notice());
+    // The release this origin serves, readable from the page (REL-031).
+    page::mark_version(env!("CARGO_PKG_VERSION"));
     let Ok(canvas) = page::canvas() else {
         page::fail(&texts::start_failed());
         return;
@@ -41,9 +44,26 @@ pub fn start() {
     // page that lacks any of it starts in session-only mode, with no store, and the interface
     // names what is missing from this report (SEC-125).
     let report = capabilities_here();
-    let store = session_only(&report).is_none().then(crate::store::ports);
     let network = crate::store::network(&logger);
     let started = BrowserSpawner.spawn(Box::pin(async move {
+        // At an origin that is not the deployment's canonical one the page reads and saves no
+        // local data, and sends the user to the canonical origin; it decides before anything is
+        // opened (REL-034). Without the deployment's file, this origin is canonical.
+        let keeps_data = match canonical::check().await {
+            (Canonical::Here, _) => true,
+            (Canonical::Elsewhere(origin), path) => {
+                page::mark_not_canonical("elsewhere");
+                if page::go_to(&canonical::target(&origin, &path)).is_ok() {
+                    return;
+                }
+                false
+            }
+            (Canonical::Unreadable, _) => {
+                page::mark_not_canonical("unreadable");
+                false
+            }
+        };
+        let store = (keeps_data && session_only(&report).is_none()).then(crate::store::ports);
         let result = runner
             .start(
                 canvas,

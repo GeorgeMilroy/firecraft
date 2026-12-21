@@ -35,6 +35,14 @@
 //! session-only mode: it opens no store, saves nothing, and says why (SEC-125). Either way the
 //! engine reaches the network through `fetch`, and addresses open in a new tab (`WebOpener`).
 //!
+//! Before it opens the store, the task asks the page's own origin for the deployment's
+//! `/canonical-origin.txt` (`firecraft_platform_web::canonical`, REL-034). When it names another
+//! origin, the page goes there, keeping its path, and opens nothing here; when it cannot be read,
+//! the app keeps nothing at this origin. When there is none (a 404 or 410 answer, or the host's
+//! page served in its place), this origin is canonical. The root element carries the release's
+//! version as `data-fc-version` (REL-031), and `data-fc-not-canonical` when the app keeps nothing
+//! because of this rule.
+//!
 //! The theme follows the browser's `prefers-color-scheme` live (the toolkit passes it to egui).
 //! Reduced motion and a coarse pointer come from the browser's media queries, read on every
 //! frame (UX-125, UX-044).

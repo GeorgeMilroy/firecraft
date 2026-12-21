@@ -153,10 +153,10 @@ fn statement() -> Vec<Block> {
                  admin token and never a credential of yours."
             ),
             tr!(
-                "In the desktop app once at start, to find running emulators, unless you turn \
-                 Find emulators at start off; when you open the emulators method of Add \
-                 connection, or ask to find emulators; and when you add, test or use an \
-                 emulator connection."
+                "In the desktop app on Windows and macOS once at start, to find running emulators, \
+                 unless you turn Find emulators at start off; when you open the emulators \
+                 method of Add connection, or ask to find emulators; and when you add, test \
+                 or use an emulator connection."
             ),
         ),
         host(
@@ -231,7 +231,7 @@ fn statement() -> Vec<Block> {
              device in a store that is encrypted. The key that protects it is held by your \
              operating-system account (Windows Credential Manager, the macOS keychain). On \
              Linux this version keeps no credentials, connections or settings, because it has \
-             no key store there yet."
+             no key store there yet, and so it can add no connection and sends no request."
         )),
         Paragraph(tr!(
             "The desktop app's logs are plain text files in a folder of their own \
@@ -257,8 +257,7 @@ fn statement() -> Vec<Block> {
              data when it runs short of space. Safari, whether or not it agreed, deletes a \
              site's data after seven days of use in which you did not open the site. In a \
              browser that offers no secure connection, IndexedDB, WebCrypto or Web Locks to the \
-             page, the web app saves nothing, says what is missing, and what you enter is gone \
-             when you close or reload the tab."
+             page, the web app saves nothing, says what is missing, and can add no connection."
         )),
         Paragraph(tr!(
             "Erase all data, under Data in Settings, removes the store, its key, the copy of the \
@@ -357,9 +356,9 @@ pub fn short_statement() -> Vec<String> {
              added, straight from your device."
         ),
         tr!(
-            "The desktop app also looks for emulators on this machine when it starts, unless \
-             you turn that off, and the web app is loaded from the site that serves it, which \
-             sees your address as every web host does."
+            "On Windows and macOS the desktop app also looks for emulators on this machine when \
+             it starts, unless you turn that off, and the web app is loaded from the site \
+             that serves it, which sees your address as every web host does."
         ),
         tr!(
             "FireCraft sends nothing else. What it saves of your connections and settings, and \

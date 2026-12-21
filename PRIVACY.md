@@ -23,7 +23,7 @@ Nothing passes through a server of FireCraft's.
 | `firebase.googleapis.com` | Your access token and a request for the list of projects it can reach, or for one project's number | Right after you sign in with a Google account, when you list an account's projects, and in the connection test |
 | `firestore.googleapis.com`, `identitytoolkit.googleapis.com`, `firebasedatabase.googleapis.com`, `firebasestorage.googleapis.com` | Your access token and one small read-only request per service. The answers are used only to say whether the service can be reached; they are not shown and not kept | In the connection test, which runs when you add a connection and when you ask for it |
 | `storage.googleapis.com`, `*.firebaseio.com`, `*.firebasedatabase.app` | Nothing in this version. These hosts are admitted for the Cloud Storage and Realtime Database screens, which later versions add | — |
-| This machine (`127.0.0.1`, `::1`, `localhost`) | Requests to find running Firebase emulators, which carry nothing of yours; and the requests of an emulator connection, which carry the emulators' own fixed admin token and never a credential of yours | In the desktop app once at start, to find running emulators, unless you turn **Find emulators at start** off; when you open the emulators method of Add connection, or ask to find emulators; and when you add, test or use an emulator connection |
+| This machine (`127.0.0.1`, `::1`, `localhost`) | Requests to find running Firebase emulators, which carry nothing of yours; and the requests of an emulator connection, which carry the emulators' own fixed admin token and never a credential of yours | In the desktop app on Windows and macOS once at start, to find running emulators, unless you turn **Find emulators at start** off; when you open the emulators method of Add connection, or ask to find emulators; and when you add, test or use an emulator connection |
 | An emulator host you added (desktop app only) | The same requests as to an emulator on this machine, over plain HTTP unless you gave an `https` address. The app marks such a connection as not encrypted | Only after you add that host yourself |
 
 Every request of the desktop app names the app as `FireCraft/<version>`; in the web app your
@@ -75,7 +75,8 @@ choose them. FireCraft itself never requests these hosts.
 In the desktop app your credentials, connections and settings are kept on your device in a
 store that is encrypted. The key that protects it is held by your operating-system account
 (Windows Credential Manager, the macOS keychain). On Linux this version keeps no credentials,
-connections or settings, because it has no key store there yet.
+connections or settings, because it has no key store there yet, and so it can add no connection
+and sends no request.
 
 The desktop app's logs are plain text files in a folder of their own
 (`%LOCALAPPDATA%\FireCraft\logs` on Windows, `~/Library/Logs/FireCraft` on macOS,
@@ -95,8 +96,8 @@ When you first save something in the web app, it asks your browser to keep that 
 **Settings → Data** shows the answer. Without it, the browser may clear the data when it runs
 short of space. Safari, whether or not it agreed, deletes a site's data after seven days of use
 in which you did not open the site. In a browser that offers no secure connection, IndexedDB,
-WebCrypto or Web Locks to the page, the web app saves nothing, says what is missing, and what
-you enter is gone when you close or reload the tab.
+WebCrypto or Web Locks to the page, the web app saves nothing, says what is missing, and can
+add no connection.
 
 **Settings → Data → Erase all data** removes the store, its key, the copy of the store kept
 before an upgrade, and the logs with any crash notes; in the web app it removes the site's

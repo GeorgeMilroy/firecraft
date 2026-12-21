@@ -399,6 +399,45 @@ fn every_host_in_the_apps_statement_is_written_where_the_tests_read_it() {
     }
 }
 
+/// The systems a text names.
+fn systems_in(text: &str) -> Vec<&'static str> {
+    ["Windows", "macOS", "Linux"]
+        .into_iter()
+        .filter(|system| text.contains(system))
+        .collect()
+}
+
+#[test]
+fn the_short_statement_names_no_host_and_the_systems_the_whole_one_names() {
+    covers!("SEC-093");
+    let short: Vec<String> = privacy::short_statement()
+        .into_iter()
+        .chain([privacy::release_check_sentence()])
+        .collect();
+    // The short form says in words who is asked; the hosts are the whole statement's to name,
+    // where the tests below hold them to the policy.
+    for word in words(&short) {
+        let dotted = word
+            .as_bytes()
+            .windows(3)
+            .any(|w| w[0].is_ascii_alphanumeric() && w[1] == b'.' && w[2].is_ascii_alphanumeric());
+        assert!(!dotted, "{word} reads as a host in the short statement");
+    }
+    // The search at start is said of the same systems in both: where the whole statement
+    // leaves a system out, the short one does not say it of every desktop.
+    let whole = privacy::statement_texts();
+    let in_whole = whole
+        .iter()
+        .find(|text| text.contains("once at start"))
+        .expect("the whole statement says when this machine is asked");
+    let in_short = short
+        .iter()
+        .find(|text| text.contains("when it starts"))
+        .expect("the short statement says that emulators are looked for at start");
+    assert!(!systems_in(in_whole).is_empty());
+    assert_eq!(systems_in(in_short), systems_in(in_whole));
+}
+
 #[test]
 fn the_apps_statement_names_as_requested_exactly_the_hosts_the_policy_can_admit() {
     covers!("SEC-093", "SEC-020");

@@ -1,0 +1,236 @@
+{
+  "firecraft": "query",
+  "formatVersion": 1,
+  "database": "orders-eu",
+  "parent": "users/{uid}",
+  "structuredQuery": {
+    "select": {
+      "fields": [
+        {
+          "fieldPath": "status"
+        },
+        {
+          "fieldPath": "total"
+        }
+      ]
+    },
+    "from": [
+      {
+        "collectionId": "orders",
+        "allDescendants": true
+      }
+    ],
+    "where": {
+      "compositeFilter": {
+        "op": "OR",
+        "filters": [
+          {
+            "compositeFilter": {
+              "op": "AND",
+              "filters": [
+                {
+                  "fieldFilter": {
+                    "field": {
+                      "fieldPath": "status"
+                    },
+                    "op": "EQUAL",
+                    "value": {
+                      "$parameter": "status"
+                    }
+                  }
+                },
+                {
+                  "fieldFilter": {
+                    "field": {
+                      "fieldPath": "total"
+                    },
+                    "op": "GREATER_THAN_OR_EQUAL",
+                    "value": {
+                      "integerValue": "40"
+                    }
+                  }
+                },
+                {
+                  "fieldFilter": {
+                    "field": {
+                      "fieldPath": "createdAt"
+                    },
+                    "op": "GREATER_THAN",
+                    "value": {
+                      "$parameter": "since"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "fieldFilter": {
+              "field": {
+                "fieldPath": "tags"
+              },
+              "op": "ARRAY_CONTAINS_ANY",
+              "value": {
+                "arrayValue": {
+                  "values": [
+                    {
+                      "stringValue": "vip"
+                    },
+                    {
+                      "stringValue": "gift"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "unaryFilter": {
+              "op": "IS_NAN",
+              "field": {
+                "fieldPath": "score"
+              }
+            }
+          },
+          {
+            "fieldFilter": {
+              "field": {
+                "fieldPath": "`delivery address`.city"
+              },
+              "op": "IN",
+              "value": {
+                "arrayValue": {
+                  "values": [
+                    {
+                      "stringValue": "Zürich"
+                    },
+                    {
+                      "nullValue": "NULL_VALUE"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "fieldFilter": {
+              "field": {
+                "fieldPath": "__name__"
+              },
+              "op": "EQUAL",
+              "value": {
+                "referenceValue": "projects/demo-project/databases/(default)/documents/users/u1/orders/o1"
+              }
+            }
+          },
+          {
+            "fieldFilter": {
+              "field": {
+                "fieldPath": "pickup"
+              },
+              "op": "EQUAL",
+              "value": {
+                "geoPointValue": {
+                  "latitude": 47.37,
+                  "longitude": 8.54
+                }
+              }
+            }
+          },
+          {
+            "fieldFilter": {
+              "field": {
+                "fieldPath": "weight"
+              },
+              "op": "LESS_THAN",
+              "value": {
+                "doubleValue": -0
+              }
+            }
+          },
+          {
+            "fieldFilter": {
+              "field": {
+                "fieldPath": "code"
+              },
+              "op": "NOT_EQUAL",
+              "value": {
+                "bytesValue": "AAH+"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "orderBy": [
+      {
+        "field": {
+          "fieldPath": "createdAt"
+        },
+        "direction": "DESCENDING"
+      },
+      {
+        "field": {
+          "fieldPath": "total"
+        },
+        "direction": "ASCENDING"
+      }
+    ],
+    "startAt": {
+      "values": [
+        {
+          "timestampValue": "2026-12-01T00:00:00.000000Z"
+        }
+      ],
+      "before": true
+    },
+    "endAt": {
+      "values": [
+        {
+          "timestampValue": "2026-12-31T23:59:59.999999Z"
+        },
+        {
+          "integerValue": "9007199254740993"
+        }
+      ],
+      "before": false
+    },
+    "offset": 5,
+    "limit": 50
+  },
+  "parameters": [
+    {
+      "name": "since",
+      "type": "timestampValue",
+      "whenEmpty": "dropCondition"
+    },
+    {
+      "name": "status",
+      "type": "stringValue",
+      "whenEmpty": "error"
+    }
+  ],
+  "aggregations": [
+    {
+      "alias": "orders",
+      "count": {
+        "upTo": "1000"
+      }
+    },
+    {
+      "sum": {
+        "field": {
+          "fieldPath": "total"
+        }
+      }
+    },
+    {
+      "alias": "mean",
+      "avg": {
+        "field": {
+          "fieldPath": "total"
+        }
+      }
+    }
+  ]
+}

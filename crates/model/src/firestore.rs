@@ -11,6 +11,8 @@
 //!   FS-080 from the bytes it is handed.
 //! - [`Edition`], [`document_size`] and [`validate_write`] are the limits of FS-028, FS-081,
 //!   FS-083 and FS-093 (ARC-054).
+//! - [`query`] is the query model: the builder's query, its JSON, its checks, its wire form
+//!   and the local filter (spec 007, section 5).
 //!
 //! Everything here may hold a project's data, which no error, fact, log line or `Debug` form
 //! may show (SEC-091): every type's `Debug` form names its kind and its size only, and the
@@ -28,6 +30,7 @@ mod field;
 mod id;
 mod limits;
 mod path;
+pub mod query;
 mod time;
 mod value;
 

@@ -23,6 +23,10 @@ cargo-fuzz = true
 
 [dependencies]
 # libFuzzer's entry point and its Rust bindings, the one dependency that is not FireCraft's own.
+# License: (MIT OR Apache-2.0) AND NCSA (an exception in `deny.toml`). Maintained: rust-fuzz
+# organisation; last release 2026-06. Build time: a build script that compiles libFuzzer's C++
+# sources, shipped in the crate, with cc. Its one default feature, `link_libfuzzer`, is that build
+# and link, which every target needs.
 libfuzzer-sys = "0.4"
 # The harnesses.
 firecraft-testkit = { path = "../crates/testkit", features = ["fuzzing"] }

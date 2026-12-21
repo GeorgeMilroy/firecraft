@@ -124,11 +124,16 @@ pub(super) fn passes(function: &str) -> Result<(), String> {
     }
 }
 
-/// What the origin holds outside IndexedDB, as `{ cookies, local, session, caches, files }`.
+/// What the origin holds outside IndexedDB, and the names of its IndexedDB databases, as
+/// `{ cookies, local, session, local_keys, session_keys, caches, files, databases }`.
 const OUTSIDE_INDEXEDDB: &str = "const done = arguments[arguments.length - 1];\
      setTimeout(() => done({ error: 'no answer' }), 15000);\
      const found = { cookies: document.cookie, local: localStorage.length, \
-       session: sessionStorage.length };\
+       session: sessionStorage.length, local_keys: Object.keys(localStorage), \
+       session_keys: Object.keys(sessionStorage) };\
+     const databases = typeof indexedDB.databases === 'function' \
+       ? indexedDB.databases().then(list => list.map(database => database.name).sort()) \
+       : Promise.resolve('none');\
      const caches_ = typeof caches === 'undefined' ? Promise.resolve('none') \
        : caches.keys().then(keys => keys.length);\
      const files = navigator.storage && navigator.storage.getDirectory \
@@ -136,8 +141,25 @@ const OUTSIDE_INDEXEDDB: &str = "const done = arguments[arguments.length - 1];\
            for await (const entry of root.keys()) { n += 1; } return n; }) \
            .catch(error => 'refused ' + error.name) \
        : Promise.resolve('none');\
-     Promise.all([caches_, files]).then(([c, f]) => { found.caches = c; found.files = f; \
-       done(found); }, error => done({ error: String(error) }));";
+     Promise.all([caches_, files, databases]).then(([c, f, d]) => { found.caches = c; \
+       found.files = f; found.databases = d; done(found); }, \
+       error => done({ error: String(error) }));";
+
+/// The databases of the origin that are not the probe's own (named with its prefix,
+/// `fc-probe-`): exactly the app's store, `firecraft`, which the app's page opened at start
+/// (LOC-008). Its copy before a migration, `firecraft-premigration`, exists only while a
+/// migration runs, and none runs here. `None` when the answer is not a list of names.
+fn app_databases(databases: &serde_json::Value) -> Option<Vec<String>> {
+    let names = databases.as_array()?;
+    let mut found = Vec::new();
+    for name in names {
+        let name = name.as_str()?;
+        if !name.starts_with("fc-probe-") {
+            found.push(name.to_owned());
+        }
+    }
+    Some(found)
+}
 
 /// Runs the store through the probe, then fails unless the origin holds nothing outside
 /// IndexedDB; the line is recorded either way.
@@ -149,9 +171,13 @@ fn nothing_outside_indexeddb() -> Result<(), String> {
     }
     let found = session.browser.execute_async(OUTSIDE_INDEXEDDB)?;
     let at = |field: &str| found.get(field).cloned().unwrap_or_default();
+    let no_keys = serde_json::Value::Array(Vec::new());
     let clean = at("cookies") == ""
         && at("local") == 0
         && at("session") == 0
+        && at("local_keys") == no_keys
+        && at("session_keys") == no_keys
+        && app_databases(&at("databases")).is_some_and(|names| names == ["firecraft"])
         && (at("caches") == 0 || at("caches") == "none")
         && (at("files") == 0
             || at("files") == "none"
@@ -231,9 +257,10 @@ fn requests_are_placed_where_the_browser_admits_them() {
 #[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn the_store_leaves_nothing_outside_indexeddb() {
     // After the store has been written and read through the probe, the origin holds no cookie,
-    // nothing in `localStorage` or `sessionStorage`, no Cache API entry and nothing in the
-    // origin-private file system (LOC-008). Where an interface is missing, the browser cannot
-    // hold anything in it, and the line says so.
+    // no key in `localStorage` or `sessionStorage`, no Cache API entry and nothing in the
+    // origin-private file system, and its IndexedDB databases are exactly the app's store and
+    // the probe's own (LOC-008). Where an interface is missing, the browser cannot hold anything
+    // in it, and the line says so; every engine FireCraft supports lists its databases.
     covers!(W: "LOC-008");
     nothing_outside_indexeddb().unwrap_or_else(|problem| panic!("{problem}"));
 }

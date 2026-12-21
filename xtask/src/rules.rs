@@ -12,10 +12,11 @@
 //! | [`log_text`] | ARC-081, CON-135 | `Literal` and serde's traits implemented by hand where log text forbids it, and `Kept` outside the store's keeping module, auth's test support and the test kit |
 //! | [`property_config`] | QA-074 | property tests configured by the test kit alone, no failure files |
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |
+//! | [`web_storage`] | LOC-008 | no `localStorage`, `sessionStorage`, `document.cookie` or `eframe` persistence in the web build |
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
 //! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`
-//! runs all nine in its `rules` row. Every problem is printed as `path:line: message [ID]`.
+//! runs all ten in its `rules` row. Every problem is printed as `path:line: message [ID]`.
 
 mod callers;
 mod dependencies;
@@ -26,6 +27,7 @@ mod pull_requests;
 mod telemetry;
 mod test_data;
 mod toolchain;
+mod web_storage;
 
 pub use crate::workflows::Finding;
 
@@ -144,10 +146,11 @@ pub fn run() -> Result<(), String> {
     findings.extend(log_text::run()?);
     findings.extend(property_config::run()?);
     findings.extend(callers::run()?);
+    findings.extend(web_storage::run()?);
     if findings.is_empty() {
         println!(
-            "rules: the repository follows ARC-003, ARC-005, ARC-039, ARC-081, CON-135, PRD-005, QA-011, \
-             QA-042, QA-071 and QA-074"
+            "rules: the repository follows ARC-003, ARC-005, ARC-039, ARC-081, CON-135, LOC-008, \
+             PRD-005, QA-011, QA-042, QA-071 and QA-074"
         );
         return Ok(());
     }

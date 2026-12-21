@@ -304,11 +304,6 @@ impl Local {
         }
     }
 
-    /// How the store keeps a second instance out, when the program has a store.
-    pub(crate) fn fencing(&self) -> Option<Fencing> {
-        self.ports.as_ref().map(|ports| ports.fencing)
-    }
-
     /// The token driver, the safety policy's marks and the network ports.
     pub(crate) const fn net(&self) -> &Net {
         &self.net

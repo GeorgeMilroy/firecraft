@@ -302,10 +302,10 @@ fn an_earlier_store_is_migrated_and_its_copy_kept_until_it_opens() {
 
 /// One writing instance: while another holds the store, a CLI command that would write fails at
 /// once, says that the store is held elsewhere, and changes nothing; once it is released the same
-/// command runs (LOC-031, ARC-045).
+/// command runs (LOC-031, ARC-045). It is the conflict a user meets in M1 (QA-032).
 #[test]
 fn a_second_writer_fails_at_once_with_the_cause() {
-    covers!(E: "LOC-031");
+    covers!(E: "LOC-031", "QA-032");
     let machine = Machine::new("cli-one-writer");
     machine.ok(
         "settings.set",

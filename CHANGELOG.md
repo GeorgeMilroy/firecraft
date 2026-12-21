@@ -455,6 +455,10 @@ All notable changes to FireCraft are recorded here. The format follows
 - On macOS the Google sign-in says when the browser could not be opened: the result of the
   system's `open` is read. Before, a failure there went unnoticed until the sign-in ran out of
   time.
+- Clearing one kind of saved data is the store's own clearing: it works in the web app too, where
+  a tab that lost the store to another deletes nothing, and a kind of data written by a newer
+  version of FireCraft is left untouched. Before, the web app refused to clear, and the desktop
+  app and the CLI cleared such data as well.
 
 ### Security
 

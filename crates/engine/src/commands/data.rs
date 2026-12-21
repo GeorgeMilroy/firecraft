@@ -4,14 +4,13 @@ use std::sync::Arc;
 
 use firecraft_i18n::key;
 use firecraft_model::{
-    Category, Confirm, Effect, Error, Level, Record, RunsAs, Scope, StaticText, Undo, error_code,
-    text,
+    Confirm, Effect, Error, Level, Record, RunsAs, Scope, StaticText, Undo, error_code, text,
 };
 use firecraft_ports::{BoxFuture, KeyRange, KvStore, WriteBatch};
 use firecraft_store::layout::RECORDS;
 use firecraft_store::records::{Connections, CredentialRecord, Credentials};
 use firecraft_store::{
-    CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, Fencing, Refusal, SETTINGS, Store,
+    CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, Refusal, SETTINGS, Store,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -302,10 +301,6 @@ pub struct ClearOutput {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Clear;
 
-/// The code of a clearing refused because the store keeps a second instance out by its epoch
-/// (the web), which a clearing does not check yet.
-const CLEAR_UNSUPPORTED: firecraft_model::ErrorCode = error_code!("data.clear.unsupported");
-
 impl Command for Clear {
     type Params = ClearParams;
     type Output = ClearOutput;
@@ -351,27 +346,17 @@ impl Command for Clear {
     ) -> BoxFuture<'a, Result<ClearOutput, Error>> {
         Box::pin(async move {
             let mut slot = context.hold(StoreNeed::Open).await?;
-            let kv = slot.kv()?;
-            if context.local().fencing() != Some(Fencing::Exclusive) {
-                return Err(Error::new(Category::Unsupported, CLEAR_UNSUPPORTED));
-            }
             let store = slot.store()?;
-            if let Some(refusal) = store.write_refusal() {
-                return Err(refusal);
-            }
-            let id = params.family.spec().id();
-            // Every record of every generation of the family, set-aside records included; its
-            // pointer records stay, so that the counts of its keys go on from where they were
-            // and no nonce count starts again under a key that sealed before (LOC-012).
-            let keys = keys_in(&*kv, &KeyRange::prefix(format!("{id}/").as_bytes())).await?;
-            let removed = u64::try_from(keys.len()).unwrap_or(u64::MAX);
-            // One batch: the family is cleared whole or not at all (LOC-030).
-            let batch = keys
-                .into_iter()
-                .fold(WriteBatch::new(), |batch, key| batch.delete(RECORDS, key));
-            if !batch.is_empty() {
-                kv.write(batch).await?;
-            }
+            // The store's own clearing: one batch, fenced as every write of the store is, so
+            // that a tab that lost the store deletes nothing (LOC-030, ARC-045); every record of
+            // every generation goes, set-aside records included, and the family's pointer
+            // records stay, so that the counts of its keys go on from where they were (LOC-012);
+            // a family the store refuses is left untouched (LOC-023).
+            let removed = match params.family {
+                DataFamily::Settings => store.clear::<SettingsFamily>().await?,
+                DataFamily::Connections => store.clear::<Connections>().await?,
+                DataFamily::Credentials => store.clear::<Credentials>().await?,
+            };
             // The connections are read again from what is left, so that a cleared connection
             // keeps no token and no mark of the safety policy.
             if params.family != DataFamily::Settings {

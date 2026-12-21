@@ -76,6 +76,33 @@ impl ProxyRecorder {
     }
 }
 
+/// Why `source`, the register entry a recorded answer cites, cannot back it, or `None` when it
+/// can (QA-057): the entry must be a row of `register` (the text of
+/// `docs/research/knowledge-register.md`), and its status must not be `Open`, since an open
+/// question is not a recording. A placeholder that says so in what it prints may cite an open
+/// entry: `placeholder` lets it.
+#[must_use]
+pub fn citation_problem(register: &str, source: &str, placeholder: bool) -> Option<String> {
+    let row = register
+        .lines()
+        .find(|line| line.starts_with(&format!("| {source} |")));
+    let Some(row) = row else {
+        return Some(format!("{source} is not an entry of the register"));
+    };
+    // `| ID | Claim | Status | ...`: the status is the third cell.
+    let status = row.split('|').nth(3).map(str::trim).unwrap_or_default();
+    match status {
+        "Verified" | "Observed" | "Inferred" => None,
+        "Open" if placeholder => None,
+        "Open" => Some(format!(
+            "{source} is Open: an answer resting on it must be marked a placeholder"
+        )),
+        other => Some(format!(
+            "{source} has the status {other:?}, which the register does not use"
+        )),
+    }
+}
+
 /// QA-046 and SEC-090: fails the test when any entry of `entries` names a host outside the
 /// allow list of `policy`, listing every such host.
 ///

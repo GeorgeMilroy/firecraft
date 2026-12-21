@@ -8,6 +8,10 @@
 //! ([`CREDENTIAL_HEADERS`]) reduced to its scheme and length, and with every query parameter's
 //! value reduced to its length, so that no token or key it was sent is kept or shown (SEC-040).
 //! The handler sees the request in that form too, and the body as it arrived.
+//!
+//! A server started with a [`Fault`] gives no answer a handler could: it plays a network that
+//! fails after the connection was made (QA-032), by keeping every connection open without a word,
+//! or by ending it in the middle of an answer.
 
 use std::fmt;
 use std::io::{Read as _, Write as _};
@@ -173,10 +177,26 @@ impl fmt::Debug for Answer {
 /// answers.
 pub type Handler = dyn Fn(&ReceivedRequest, &[u8]) -> Answer + Send + Sync;
 
+/// How a faulty server fails each request (QA-032).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// It accepts the connection, reads the request and then says nothing, keeping the
+    /// connection open until the server is dropped: the client waits until its own limit.
+    Silent,
+    /// It reads the request, sends the head of a `200` answer that announces a longer body than
+    /// it sends, sends part of that body, and closes the connection.
+    EndsMidAnswer,
+}
+
+/// What the server does with one accepted connection.
+type OnConnection = dyn Fn(TcpStream) + Send + Sync;
+
 /// A running server. Dropping it stops it.
 pub struct Server {
     address: SocketAddr,
     received: Arc<Mutex<Vec<ReceivedRequest>>>,
+    /// The connections a [`Fault::Silent`] server keeps open, closed when it is dropped.
+    held: Arc<Mutex<Vec<TcpStream>>>,
     stop: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
 }
@@ -201,21 +221,53 @@ impl Server {
         Self::serve_on(crate::loopback_listener_at(address)?, handler)
     }
 
+    /// Starts a server on a loopback port of its own that fails every request as `fault` says.
+    ///
+    /// # Errors
+    ///
+    /// The operating system's error when no loopback port can be bound.
+    pub fn start_faulty(fault: Fault) -> std::io::Result<Self> {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let on_connection: Arc<OnConnection> = {
+            let received = Arc::clone(&received);
+            let held = Arc::clone(&held);
+            Arc::new(move |stream| fail(stream, fault, &received, &held))
+        };
+        Self::accept_on(crate::loopback_listener()?, received, held, on_connection)
+    }
+
     fn serve_on(listener: std::net::TcpListener, handler: Arc<Handler>) -> std::io::Result<Self> {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let on_connection: Arc<OnConnection> = {
+            let received = Arc::clone(&received);
+            Arc::new(move |stream| serve(stream, &*handler, &received))
+        };
+        Self::accept_on(
+            listener,
+            received,
+            Arc::new(Mutex::new(Vec::new())),
+            on_connection,
+        )
+    }
+
+    fn accept_on(
+        listener: std::net::TcpListener,
+        received: Arc<Mutex<Vec<ReceivedRequest>>>,
+        held: Arc<Mutex<Vec<TcpStream>>>,
+        on_connection: Arc<OnConnection>,
+    ) -> std::io::Result<Self> {
         listener.set_nonblocking(true)?;
         let address = listener.local_addr()?;
-        let received = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let accepting = {
-            let received = Arc::clone(&received);
             let stop = Arc::clone(&stop);
             std::thread::spawn(move || {
                 while !stop.load(Ordering::SeqCst) {
                     match listener.accept() {
                         Ok((stream, _)) => {
-                            let handler = Arc::clone(&handler);
-                            let received = Arc::clone(&received);
-                            std::thread::spawn(move || serve(stream, &*handler, &received));
+                            let on_connection = Arc::clone(&on_connection);
+                            std::thread::spawn(move || on_connection(stream));
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(POLL);
@@ -228,6 +280,7 @@ impl Server {
         Ok(Self {
             address,
             received,
+            held,
             stop,
             accepting: Some(accepting),
         })
@@ -255,6 +308,10 @@ impl Drop for Server {
         if let Some(accepting) = self.accepting.take() {
             let _ = accepting.join();
         }
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 }
 
@@ -292,6 +349,39 @@ fn serve(mut stream: TcpStream, handler: &Handler, received: &Mutex<Vec<Received
     let _ = stream.write_all(head.as_bytes());
     let _ = stream.write_all(&answer.body);
     let _ = stream.flush();
+}
+
+/// Reads one request, records it, and fails it as `fault` says.
+fn fail(
+    mut stream: TcpStream,
+    fault: Fault,
+    received: &Mutex<Vec<ReceivedRequest>>,
+    held: &Mutex<Vec<TcpStream>>,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+    let Some((request, _)) = read_request(&mut stream) else {
+        return;
+    };
+    received
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(request);
+    match fault {
+        Fault::Silent => held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(stream),
+        Fault::EndsMidAnswer => {
+            let body = b"{\"results\": [{\"projectId\": \"demo-";
+            let head = "HTTP/1.1 200 Stand-in\r\ncontent-type: application/json; charset=utf-8\r\n\
+                        content-length: 4096\r\nconnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+            let _ = stream.flush();
+            // Dropped here: the connection ends with most of the announced body missing.
+        }
+    }
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<(ReceivedRequest, Vec<u8>)> {

@@ -440,8 +440,13 @@ async fn revocation_is_confirmed_only_by_a_200_and_a_silent_endpoint_does_not_ho
 #[test]
 fn every_recorded_answer_of_the_sign_in_cites_the_register() {
     covers!("QA-057");
+    let register = include_str!("../../../docs/research/knowledge-register.md");
     for answer in signin::recorded::all() {
-        assert!(answer.source.starts_with("KC-"), "{answer:?}");
+        assert_eq!(
+            firecraft_testkit::standins::citation_problem(register, answer.source, false),
+            None,
+            "{answer:?}"
+        );
     }
 }
 

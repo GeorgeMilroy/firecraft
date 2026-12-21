@@ -29,6 +29,7 @@ use firecraft_testkit::covers;
 use firecraft_testkit::kv::block_on;
 use firecraft_testkit::standins::ProxyRecorder;
 use firecraft_testkit::standins::apis::{Probe, ProbeAnswer};
+use firecraft_testkit::standins::server::{Fault, Server};
 use serde_json::{Value, json};
 
 const PASTED: &str = "synthetic-pasted-token";
@@ -200,6 +201,55 @@ fn offline_reports_the_network_and_sends_nothing() {
     end_to_end::assert_nowhere(&machine.data(), &key.forms());
 }
 
+/// `google`'s token endpoint, and the project listing's host routed to a server that fails as
+/// `fault` says.
+fn listing_fails(google: &Google, faulty: &Server) -> RoutingTable {
+    google
+        .oauth
+        .routing()
+        .unwrap()
+        .with_route(Probe::ProjectList.host(), faulty.address())
+        .unwrap()
+}
+
+/// Offline beyond a refused connection: the project listing's host accepts the connection, reads
+/// the request and then says nothing. The CLI waits until its read limit (30 seconds), then fails
+/// with the category `network` and the code `network.timeout`, and the saved connection is as it
+/// was (QA-032).
+#[test]
+fn a_connection_that_says_nothing_ends_at_the_limit_with_the_network_as_cause() {
+    covers!(E: "QA-032");
+    let google = Google::start();
+    let (mut machine, id) = machine_with_a_connection(&google, "cli-silent");
+    let before = machine.connections();
+    let silent = Server::start_faulty(Fault::Silent).unwrap();
+    machine.route(&listing_fails(&google, &silent));
+    let listed = machine.fails("projects.list", &json!({ "connection": id }));
+    assert_eq!(listed["category"], "network", "{listed}");
+    assert_eq!(listed["code"], "network.timeout", "{listed}");
+    assert_eq!(silent.received().len(), 1, "the request arrived");
+    assert_eq!(machine.connections(), before);
+}
+
+/// Offline in the middle of an answer: the project listing's host sends the head of an answer
+/// and part of its body, then ends the connection. The CLI fails with the category `network`
+/// and the code `network.body`, and nothing of the partial answer is kept (QA-032).
+#[test]
+fn a_connection_that_ends_in_the_middle_of_an_answer_reports_the_network() {
+    covers!(E: "QA-032");
+    let google = Google::start();
+    let (mut machine, id) = machine_with_a_connection(&google, "cli-cut");
+    let before = machine.connections();
+    let cut = Server::start_faulty(Fault::EndsMidAnswer).unwrap();
+    machine.route(&listing_fails(&google, &cut));
+    let listed = machine.fails("projects.list", &json!({ "connection": id }));
+    assert_eq!(listed["category"], "network", "{listed}");
+    assert_eq!(listed["code"], "network.body", "{listed}");
+    assert!(!listed.to_string().contains("demo-"), "{listed}");
+    assert_eq!(cut.received().len(), 1, "the request arrived");
+    assert_eq!(machine.connections(), before);
+}
+
 fn logger() -> Logger {
     Logger::new(
         Arc::new(RingBufferSink::default()),
@@ -304,26 +354,39 @@ fn invalid_input_saves_and_sends_nothing() {
     end_to_end::assert_nowhere(&machine.data(), &key.forms());
 }
 
-/// Cancellation: Ctrl+C while a connection test waits for the token endpoint ends the CLI with
-/// 130 and the category `cancelled`, and the connection keeps its earlier test (QA-032,
-/// ARC-037).
-///
-/// No safe code can send a console Ctrl+C to another process on Windows (it takes
-/// `GenerateConsoleCtrlEvent`, through `unsafe`), so there the test only checks that the command
-/// still runs to its end with the handler in place, as the CLI's own test of Ctrl+C does.
-#[test]
-fn cancellation_ends_the_command_and_keeps_what_was_saved() {
-    covers!(E: "QA-032");
-    let google = Google::start();
+/// A machine routed to `google` with one service account connection, added and tested once, and
+/// that connection's id.
+fn machine_with_a_connection(google: &Google, name: &str) -> (Machine, String) {
     let key = ServiceKey::new("deploy");
-    let machine = routed_machine("cli-cancel", &google);
+    let machine = routed_machine(name, google);
     let added = machine.ok(
         "connections.add_service_account",
         &json!({ "key": key.file(), "name": "Slow", "environment": "development" }),
     );
     let id = added["connection"]["id"].as_str().unwrap().to_owned();
+    (machine, id)
+}
+
+/// Cancellation, as each system can prove it (QA-032, ARC-037).
+///
+/// - macOS and Linux: an interrupt (SIGINT, what Ctrl+C sends) to the child this test started,
+///   while a connection test waits for the token endpoint, ends the CLI with 130 and the
+///   category `cancelled`, and the connection keeps its earlier test. The CI's Unix runners make
+///   this proof.
+/// - Windows: no safe code can send a console Ctrl+C to another process (it takes
+///   `GenerateConsoleCtrlEvent`, through `unsafe`), and the CLI has no other trigger, so the test
+///   proves only that the command runs to its end with the handler in place. The trace allows no
+///   test compiled on one system alone, so the test runs everywhere and its name says what each
+///   system proves. QA-032's other failure paths are proven on Windows by the tests below.
+#[test]
+fn an_interrupt_cancels_on_unix_and_on_windows_the_command_runs_with_the_handler() {
+    covers!(E: "QA-032");
+    let google = Google::start();
+    let (machine, id) = machine_with_a_connection(&google, "cli-cancel");
     let before = machine.connections()[0]["last_test"].clone();
     if cfg!(windows) {
+        // What Windows proves: the command runs to its end with the handler in place. It
+        // proves no cancellation.
         let tested = machine.ok("connections.test", &json!({ "connection": id }));
         assert_eq!(tested["connection"]["state"]["state"], "ready");
         return;
@@ -339,6 +402,7 @@ fn cancellation_ends_the_command_and_keeps_what_was_saved() {
     let mut outcome = None;
     for wait in [500_u64, 1_500, 4_000] {
         let child = machine.command(&["run", "connections.test", "--params-file", &params]);
+        // The child this test started, by the id its handle gives.
         let child_id = child.id().to_string();
         std::thread::sleep(std::time::Duration::from_millis(wait));
         let killed = std::process::Command::new("kill")

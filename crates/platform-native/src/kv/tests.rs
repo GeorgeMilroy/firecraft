@@ -14,8 +14,8 @@ use firecraft_testkit::{TempDir, covers};
 
 use super::{
     BACKUP_DIR, BACKUP_PARTIAL, COPY_CHUNK_BYTES, RedbStore, STORE_ACCESS_DENIED, STORE_DAMAGED,
-    STORE_DISK_FULL, STORE_FILE, STORE_IO_FAILED, STORE_LOCATION_LINK, cause_text, io_error,
-    is_empty_range, location_error,
+    STORE_DISK_FULL, STORE_FILE, STORE_IO_FAILED, STORE_LOCATION_LINK, WRITE_DURABILITY,
+    cause_text, io_error, is_empty_range, location_error,
 };
 
 const T: Table = Table::new("records");
@@ -35,6 +35,14 @@ fn fill(store: &RedbStore, count: usize, size: usize) {
         );
     }
     block_on(store.write(batch)).unwrap();
+}
+
+/// Every write transaction asks `redb` for `Immediate` durability itself, which LOC-030 names,
+/// rather than relying on it being the default of the version in use (KC-334).
+#[test]
+fn every_write_transaction_asks_for_immediate_durability() {
+    covers!("LOC-030");
+    assert!(matches!(WRITE_DURABILITY, redb::Durability::Immediate));
 }
 
 #[test]

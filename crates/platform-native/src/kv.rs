@@ -29,8 +29,9 @@
 //!
 //! A [`WriteBatch`] is one `redb` write transaction. Its precondition is read inside that
 //! transaction and compared on exact bytes; when it does not hold, the transaction is aborted and
-//! nothing is committed (ARC-024). Commits keep `redb`'s default durability, `Immediate`: a commit
-//! is persistent when it returns (KC-334). Two-phase commit is turned on as well: values come,
+//! nothing is committed (ARC-024). Every write transaction sets `redb`'s durability `Immediate`
+//! itself, rather than relying on it being the default: a commit is persistent when it returns
+//! (KC-334), and a later version of `redb` with another default cannot change that unnoticed. Two-phase commit is turned on as well: values come,
 //! encrypted, from data that others can influence, and `redb`'s documentation advises it for
 //! workloads that write input from others, at the cost of a second `fsync` per commit.
 //!
@@ -64,8 +65,8 @@ use firecraft_ports::{
 };
 use redb::backends::FileBackend;
 use redb::{
-    Builder, CommitError, Database, DatabaseError, ReadableDatabase, ReadableTable, StorageError,
-    TableDefinition, TableError, TableHandle, TransactionError, WriteTransaction,
+    Builder, CommitError, Database, DatabaseError, Durability, ReadableDatabase, ReadableTable,
+    StorageError, TableDefinition, TableError, TableHandle, TransactionError, WriteTransaction,
 };
 
 use crate::paths::{self, Access, Narrowed};
@@ -83,6 +84,11 @@ pub const BACKUP_PARTIAL: &str = "premigration.partial";
 /// The most memory `redb` may use to cache pages. Its default, 1 GiB, is far beyond what the
 /// store needs; the cache is filled on demand, so this is a ceiling, not an allocation.
 pub const CACHE_BYTES: usize = 64 * 1024 * 1024;
+
+/// The durability of every write transaction: a commit is persistent when it returns (LOC-030,
+/// KC-334). It is set on each transaction rather than left to `redb`'s default, so that a
+/// version of `redb` with another default cannot weaken it.
+pub(crate) const WRITE_DURABILITY: Durability = Durability::Immediate;
 
 /// How many bytes of keys and values the copy of [`KvStore::make_backup`] writes per
 /// transaction, so that a large store is copied in bounded memory. The copy is complete only once
@@ -245,6 +251,10 @@ fn open_database(file: fs::File) -> Result<Database, Error> {
 /// Begins a write transaction with the commit settings of the module documentation.
 fn begin_write(db: &Database) -> Result<WriteTransaction, Error> {
     let mut txn = db.begin_write().map_err(transaction_error)?;
+    // Only a persistent savepoint, which the store never makes, or a database that several
+    // processes write, which the instance lock rules out, could refuse it.
+    txn.set_durability(WRITE_DURABILITY)
+        .map_err(|_| self::error(Category::Internal, ENGINE_FAILED))?;
     txn.set_two_phase_commit(true);
     Ok(txn)
 }

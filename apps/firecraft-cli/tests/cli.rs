@@ -545,17 +545,19 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     assert_eq!(files_under(home.path()), [PathBuf::from("read-only.txt")]);
 }
 
-/// Ctrl+C while the CLI waits for its parameters on standard input ends it with 130, not with
-/// the signal's own effect: the handler is installed before the first read.
+/// An interrupt (SIGINT, what Ctrl+C sends) while the CLI waits for its parameters on standard
+/// input ends it with 130, not with the signal's own effect: the handler is installed before
+/// the first read.
 ///
-/// On Unix the test sends a real SIGINT with `kill`. It cannot know when the CLI has reached the
-/// read, so it waits a little before the signal, and longer on each attempt that found the CLI
-/// still starting (which the signal then ends the default way). On Windows no safe code can send
-/// a console Ctrl+C to another process (that takes `GenerateConsoleCtrlEvent`, through `unsafe`),
-/// so there the test checks only that reading the parameters from standard input still works
-/// with the handler in place.
+/// The test sends a real SIGINT with `kill`, to the child it started. It cannot know when the
+/// CLI has reached the read, so it waits a little before the signal, and longer on each attempt
+/// that found the CLI still starting (which the signal then ends the default way). The CI's
+/// Unix runners make this proof. On Windows no safe code can send a console Ctrl+C to another
+/// process (that takes `GenerateConsoleCtrlEvent`, through `unsafe`), so there the test proves
+/// only that reading the parameters from standard input works with the handler in place; the
+/// trace allows no test compiled on one system alone, so the name says what each proves.
 #[test]
-fn an_interrupt_while_the_parameters_are_read_ends_with_the_cancelled_exit_code() {
+fn an_interrupt_while_reading_parameters_ends_with_130_on_unix_and_reading_works_on_windows() {
     covers!(E: "ARC-035");
     let home = temp_dir();
     let args = ["run", "app.info", "--params-file", "-"];

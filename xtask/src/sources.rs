@@ -91,15 +91,7 @@ pub fn run_rust_only() -> Result<(), String> {
     let files = repo::files()?;
     let mut problems = script_files(&files);
     let graph = layers::metadata()?;
-    for name in graph.package_names() {
-        if layers::WEBVIEWS.contains(&name) {
-            problems.push(Problem::new(
-                "Cargo.lock",
-                0,
-                format!("the dependency graph contains the webview crate `{name}` (ARC-001)"),
-            ));
-        }
-    }
+    problems.extend(webview_crates(graph.package_names()));
     println!(
         "rust-only: {} files, {} packages in the dependency graph",
         files.len(),
@@ -108,6 +100,21 @@ pub fn run_rust_only() -> Result<(), String> {
     repo::report("rust-only", &problems)?;
     println!("rust-only: passed");
     Ok(())
+}
+
+/// A problem for every crate of `names` that embeds or binds a web-page renderer (ARC-001).
+fn webview_crates<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Problem> {
+    names
+        .into_iter()
+        .filter(|name| layers::WEBVIEWS.contains(name))
+        .map(|name| {
+            Problem::new(
+                "Cargo.lock",
+                0,
+                format!("the dependency graph contains the webview crate `{name}` (ARC-001)"),
+            )
+        })
+        .collect()
 }
 
 /// A way a source file brings another file into the crate.
@@ -563,7 +570,7 @@ pub fn run_target_cfg() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Crate, check_crate, platform_conditions, script_files};
+    use super::{Crate, check_crate, platform_conditions, script_files, webview_crates};
     use firecraft_testkit::covers;
     use std::collections::BTreeMap;
 
@@ -691,6 +698,18 @@ fn f() {}
                 .message
                 .contains("from OUT_DIR, which cannot be scanned: no build")
         }));
+    }
+
+    #[test]
+    fn every_listed_webview_crate_is_refused_and_no_other() {
+        covers!("ARC-001");
+        let listed = crate::layers::WEBVIEWS.iter().copied();
+        let refused = webview_crates(listed.clone().chain(["egui", "eframe", "webpki-roots"]));
+        let named: Vec<String> = refused
+            .iter()
+            .map(|problem| problem.message.split('`').nth(1).unwrap().to_owned())
+            .collect();
+        assert_eq!(named, listed.map(str::to_owned).collect::<Vec<_>>());
     }
 
     #[test]

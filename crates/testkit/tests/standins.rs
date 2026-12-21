@@ -35,6 +35,7 @@ use firecraft_testkit::standins::oauth::{
 use firecraft_testkit::standins::server::Answer;
 use firecraft_testkit::standins::{
     EgressEntry, ProxyRecorder, assert_only_allowed_hosts, assert_only_allowed_names,
+    citation_problem,
 };
 use firecraft_testkit::{TempDir, covers};
 use rcgen::{KeyPair, PKCS_RSA_SHA256, SigningKey as _};
@@ -441,19 +442,36 @@ async fn each_recorded_error_answer_maps_to_its_category() {
 #[test]
 fn every_recorded_answer_cites_an_entry_of_the_register() {
     covers!("QA-057");
-    let mut sources: Vec<&str> = oauth::recorded::all()
+    // Every cited entry exists and is settled; only a placeholder may cite an open one.
+    let mut sources: Vec<(&str, bool)> = oauth::recorded::all()
         .iter()
         .chain(firecraft_testkit::standins::apis::recorded::all().iter())
-        .map(|answer: &Answer| answer.source)
+        .map(|answer: &Answer| (answer.source, false))
         .collect();
-    sources.extend(gcloud::recorded::ALL.iter().map(|run| run.source));
-    for source in sources {
-        let row = format!("| {source} |");
-        assert!(
-            REGISTER.contains(&row),
-            "{source} is not an entry of the register"
+    sources.extend(
+        gcloud::recorded::ALL
+            .iter()
+            .map(|run| (run.source, run.placeholder)),
+    );
+    for (source, placeholder) in sources {
+        assert_eq!(
+            citation_problem(REGISTER, source, placeholder),
+            None,
+            "{source}"
         );
     }
+    // The check itself: an entry that does not exist, and an open one, are refused.
+    assert!(citation_problem(REGISTER, "KC-0", false).is_some());
+    let open = REGISTER
+        .lines()
+        .find_map(|line| {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            (cells.get(1).is_some_and(|id| id.starts_with("KC-")) && cells.get(3) == Some(&"Open"))
+                .then(|| cells[1])
+        })
+        .unwrap();
+    assert!(citation_problem(REGISTER, open, false).is_some());
+    assert_eq!(citation_problem(REGISTER, open, true), None);
     // A placeholder says so in what it prints, so that no test mistakes it for a recording.
     for run in gcloud::recorded::ALL {
         if run.placeholder {

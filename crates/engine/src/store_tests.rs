@@ -17,7 +17,9 @@ use firecraft_store::layout::RECORDS;
 use firecraft_store::records::{
     CredentialRecord, GoogleSignInRecord, OAuthClientRecord, RecordId, Secret,
 };
-use firecraft_store::{CONNECTIONS, CREDENTIALS, Family, FamilySpec, Fencing, M1_FAMILIES};
+use firecraft_store::{
+    CONNECTIONS, CREDENTIALS, Family, FamilySpec, Fencing, M1_FAMILIES, SETTINGS,
+};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
@@ -86,6 +88,11 @@ pub(crate) fn new_source() -> Source {
 
 /// An engine over `source`, as a new process would make it.
 fn rig_on(source: &Source) -> Rig {
+    rig_fenced(source, Fencing::Exclusive)
+}
+
+/// An engine over `source` whose store keeps a second instance out by `fencing`.
+fn rig_fenced(source: &Source, fencing: Fencing) -> Rig {
     let spawner = FakeSpawner::new();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
     let ports = Ports {
@@ -97,7 +104,7 @@ fn rig_on(source: &Source) -> Rig {
         source: Arc::new(source.clone()),
         random: Arc::new(FakeRandom::with_seed(7)),
         clock: Arc::new(FakeClock::default()),
-        fencing: Fencing::Exclusive,
+        fencing,
         credentials: CredentialHome::Vault,
     };
     let notified = Arc::new(AtomicUsize::new(0));
@@ -827,6 +834,116 @@ fn clearing_runs_only_with_the_family_name_as_confirmation() {
     assert_eq!(summary["families"][2]["records"], 1, "the others are left");
     let changes = rig.engine.take_changes();
     assert!(changes.cleared.contains("connections"), "{changes:?}");
+}
+
+/// The connections family at a schema version newer than this build's, as a later build would
+/// have written it.
+struct NewerConnections;
+
+impl Family for NewerConnections {
+    const SPEC: FamilySpec = FamilySpec::new(
+        CONNECTIONS.id(),
+        CONNECTIONS.schema_version() + 1,
+        CONNECTIONS.lookup(),
+    );
+    type Record = Value;
+}
+
+/// Clearing a family is the store's own clearing: where the store keeps a second instance out by
+/// its epoch (the web), a tab that lost the store deletes nothing, and the tab that holds it
+/// clears the family in one batch and keeps the family's pointer record, with its count
+/// (LOC-042, ARC-045, LOC-012).
+#[test]
+fn clearing_is_fenced_by_the_epoch_and_keeps_the_family_s_pointer() {
+    covers!("LOC-042", "ARC-045", "LOC-012");
+    let source = new_source();
+    seed(&source, 2, &[other_credential()]);
+    let first = rig_fenced(&source, Fencing::Epoch);
+    block_on(first.engine.open_store()).unwrap();
+    // A second tab, with a lock of its own, takes the store over.
+    let other_tab = Source {
+        lock: FakeInstanceLock::new(),
+        ..source.clone()
+    };
+    let second = rig_fenced(&other_tab, Fencing::Epoch);
+    block_on(second.engine.open_store()).unwrap();
+    let before = source.kv.entries(RECORDS);
+    let lost = first
+        .confirmed(
+            "data.clear",
+            &json!({"family": "connections"}),
+            "connections",
+        )
+        .unwrap_err();
+    assert_eq!(lost.code(), firecraft_store::errors::STORE_LOST);
+    assert_eq!(source.kv.entries(RECORDS), before, "nothing was deleted");
+    let committed = source.kv.committed();
+    let cleared = second
+        .confirmed(
+            "data.clear",
+            &json!({"family": "connections"}),
+            "connections",
+        )
+        .unwrap();
+    assert_eq!(cleared["removed"], 2);
+    assert_eq!(
+        Some(source.kv.committed()),
+        committed.checked_add(1),
+        "one batch"
+    );
+    let keys: Vec<String> = source
+        .kv
+        .entries(RECORDS)
+        .into_iter()
+        .map(|(key, _)| String::from_utf8(key).unwrap())
+        .collect();
+    assert!(!keys.iter().any(|key| key.starts_with("connections/")));
+    assert!(
+        keys.iter()
+            .any(|key| key.starts_with("_meta/g") && key.ends_with("/current/connections")),
+        "{keys:?}"
+    );
+    assert!(keys.iter().any(|key| key.starts_with("credentials/")));
+}
+
+/// A family the store refuses, here one written by a newer build, is left untouched by
+/// `data.clear` (LOC-023, LOC-042).
+#[test]
+fn clearing_leaves_a_refused_family_untouched() {
+    covers!("LOC-023", "LOC-042");
+    let source = new_source();
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let families = [SETTINGS, NewerConnections::SPEC, CREDENTIALS];
+        let mut store = firecraft_store::Store::open(ports, &families, Fencing::Exclusive)
+            .await
+            .unwrap();
+        store
+            .put::<NewerConnections>(
+                firecraft_store::RecordKey::Natural(
+                    b"00000000-0000-4000-8000-000000000001".to_vec(),
+                ),
+                json!({"name": "demo-project"}),
+            )
+            .await
+            .unwrap();
+    });
+    let rig = rig_on(&source);
+    let before = source.kv.entries(RECORDS);
+    let refused = rig
+        .confirmed(
+            "data.clear",
+            &json!({"family": "connections"}),
+            "connections",
+        )
+        .unwrap_err();
+    assert_eq!(refused.code(), firecraft_store::errors::FAMILY_REFUSED);
+    assert_eq!(source.kv.entries(RECORDS), before, "nothing was deleted");
 }
 
 /// Clearing the credentials, or erasing everything, while a Google sign-in is stored says that

@@ -43,6 +43,9 @@ pub use conditional::Witness;
 /// How many entries one scan asks for.
 const PAGE: usize = 256;
 
+/// Seals counted under each key.
+type Seals = BTreeMap<KeyId, u64>;
+
 /// How many records one batch of a migration or rewrite carries.
 const COPY_CHUNK: usize = 64;
 
@@ -439,8 +442,11 @@ impl Store {
             }
         }
         let mut attempt = 0_u32;
+        // The seals of every attempt whose batch did not commit: the next attempt counts them,
+        // so that this process still counts every seal it made (LOC-012).
+        let mut carried = Seals::new();
         loop {
-            match Self::open_once(&ports, families, fencing).await {
+            match Self::open_once(&ports, families, fencing, &mut carried).await {
                 // Another tab changed the store while this one took it over: this tab waits a
                 // time of its own and starts again, a bounded number of times (ARC-045).
                 Err(error) if error.code() == PRECONDITION_FAILED => {
@@ -460,6 +466,7 @@ impl Store {
         ports: &Ports,
         families: &[FamilySpec],
         fencing: Fencing,
+        carried: &mut Seals,
     ) -> Result<Self, Error> {
         let empty = ports.kv.scan(RECORDS, KeyRange::all(), 1).await?.is_empty();
         match ports.keys.state().await? {
@@ -471,12 +478,14 @@ impl Store {
                 if ports.keys.state().await? != DeviceKeyState::Ready {
                     return Err(errors::error(Category::Internal, KEY_NOT_CREATED));
                 }
-                Self::create(ports, families, fencing).await?;
+                Self::create(ports, families, fencing, carried).await?;
             }
-            DeviceKeyState::Ready if empty => Self::create(ports, families, fencing).await?,
+            DeviceKeyState::Ready if empty => {
+                Self::create(ports, families, fencing, carried).await?;
+            }
             DeviceKeyState::Ready => {}
         }
-        Self::open_existing(ports, families, fencing).await
+        Self::open_existing(ports, families, fencing, carried).await
     }
 
     fn empty(ports: &Ports, families: &[FamilySpec], fencing: Fencing, meta: u32) -> Self {
@@ -497,34 +506,47 @@ impl Store {
 
     /// The first batch of a new store (LOC-064): the format and a count of one step, which
     /// covers the batch's own seals. It applies only while no format record exists, so two
-    /// instances cannot both create the store.
-    async fn create(ports: &Ports, families: &[FamilySpec], fencing: Fencing) -> Result<(), Error> {
+    /// instances cannot both create the store; the seals of a batch that did not commit go to
+    /// `carried` (LOC-012).
+    async fn create(
+        ports: &Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+        carried: &mut Seals,
+    ) -> Result<(), Error> {
         let mut store = Self::empty(ports, families, fencing, 1);
+        store.count_carried(carried);
         ports.keys.prepare(KeyId::Meta { generation: 1 }).await?;
         let batch = WriteBatch::new().require(RECORDS, OwnRecord::Format.key(1).into_bytes(), None);
         let format = OwnChanges::put(OwnRecord::Format, STORE_FORMAT.to_be_bytes().to_vec());
-        store.commit(batch, format).await
+        let created = store.commit(batch, format).await;
+        store.carry_on_error(created, carried)
     }
 
+    /// Opens a store that exists. Every seal made by an attempt whose batch did not commit goes
+    /// to `carried`, and each store this attempt reads counts the seals `carried` holds
+    /// (LOC-012).
     async fn open_existing(
         ports: &Ports,
         families: &[FamilySpec],
         fencing: Fencing,
+        carried: &mut Seals,
     ) -> Result<Self, Error> {
-        let (mut store, mut inventory) = Self::load(ports, families, fencing).await?;
+        let (mut store, mut inventory) = Self::load(ports, families, fencing, carried).await?;
         if fencing == Fencing::Epoch {
             let count = inventory
                 .own
                 .get(&(store.meta, String::from("count")))
                 .cloned();
-            match store.take_over(count).await {
+            let taken = store.take_over(count).await;
+            match taken {
                 // The store cannot be taken over now: it is read, and changes are refused with
                 // the reason (LOC-023, LOC-061, ARC-045).
                 Err(error) if error.code() == META_REPLACEMENT_BLOCKED => {
                     store.not_held = Some(error);
                     return Ok(store);
                 }
-                other => other?,
+                other => store.carry_on_error(other, carried)?,
             }
             let held = store.epoch_sealed.take();
             let meta = KeyId::Meta {
@@ -533,7 +555,8 @@ impl Store {
             let taken = (store.meta_reserved, store.used.get(&meta).copied());
             // The tab that held the store may have raised a count meanwhile, so everything is
             // read again before anything is sealed (ARC-045).
-            let (mut again, inventory_again) = Self::load(ports, families, fencing).await?;
+            let (mut again, inventory_again) =
+                Self::load(ports, families, fencing, carried).await?;
             if again.epoch_sealed != held {
                 return Err(firecraft_ports::kv::precondition_failed());
             }
@@ -551,22 +574,78 @@ impl Store {
             inventory = inventory_again;
             // Holding the store, this tab makes room before anything else, so that no own
             // record is written where a later takeover would not fit (LOC-061).
-            match store.make_meta_room(1).await {
+            let room = store.make_meta_room(1).await;
+            match room {
                 // Every change will be refused with the reason, and the store is read.
                 Err(error) if error.code() == META_REPLACEMENT_BLOCKED => {}
-                other => other?,
+                other => store.carry_on_error(other, carried)?,
             }
         }
-        store.clean_up(&inventory).await?;
-        store.settle_backup().await?;
+        let cleaned = store.clean_up(&inventory).await;
+        store.carry_on_error(cleaned, carried)?;
+        let settled = store.settle_backup().await;
+        store.carry_on_error(settled, carried)?;
         Ok(store)
     }
 
+    /// Adds the seals of `carried` to what this store counts: seals that an earlier attempt of
+    /// this process made in a batch that did not commit, which no stored count covers
+    /// (LOC-012).
+    fn count_carried(&mut self, carried: &Seals) {
+        for (key, seals) in carried {
+            let used = self.used.entry(*key).or_insert(0);
+            *used = used.saturating_add(*seals);
+        }
+    }
+
+    /// `result`; when it is an error, first adds to `carried` every seal this store counts
+    /// above the counts it knows to be committed, so that the next attempt of the same opening
+    /// still counts them (LOC-012).
+    fn carry_on_error<T>(&self, result: Result<T, Error>, carried: &mut Seals) -> Result<T, Error> {
+        if result.is_err() {
+            for (key, seals) in self.unstored() {
+                let total = carried.entry(key).or_insert(0);
+                *total = total.saturating_add(seals);
+            }
+        }
+        result
+    }
+
+    /// The seals counted under each key above the count this store knows to be committed for
+    /// it: those of batches that did not commit. A key with no committed count, such as that of
+    /// a meta generation whose replacement failed, has all its seals here.
+    fn unstored(&self) -> Seals {
+        self.used
+            .iter()
+            .filter_map(|(key, used)| {
+                let committed = match *key {
+                    KeyId::Meta { generation } if generation == self.meta => self.meta_reserved,
+                    KeyId::Meta { .. } => 0,
+                    KeyId::Family { family, generation } => self
+                        .known
+                        .iter()
+                        .filter(|spec| spec.key_family() == family)
+                        .filter_map(|spec| self.families.get(spec.id()))
+                        .flat_map(|state| [state.current, state.next])
+                        .flatten()
+                        .filter(|pointer| pointer.generation == generation)
+                        .map(|pointer| pointer.count)
+                        .max()
+                        .unwrap_or(0),
+                };
+                let above = used.saturating_sub(committed);
+                (above > 0).then_some((*key, above))
+            })
+            .collect()
+    }
+
     /// Reads the whole store and opens its own records, writing nothing (LOC-016, LOC-023).
+    /// The store counts every seal reserved before, and those of `carried` (LOC-012).
     async fn load(
         ports: &Ports,
         families: &[FamilySpec],
         fencing: Fencing,
+        carried: &Seals,
     ) -> Result<(Self, Inventory), Error> {
         let inventory = Inventory::read(&*ports.kv).await?;
         // A newer format may lay its own records out differently, so the format records are
@@ -674,6 +753,7 @@ impl Store {
         for id in ids {
             store.judge(&id, &inventory);
         }
+        store.count_carried(carried);
         Ok((store, inventory))
     }
 
@@ -989,6 +1069,13 @@ impl Store {
     #[must_use]
     pub const fn meta_count(&self) -> u64 {
         self.meta_reserved
+    }
+
+    /// The seals this instance counts under `key`: every seal reserved before it opened the
+    /// store, and every seal this process made since (LOC-012).
+    #[cfg(test)]
+    pub(crate) fn seals_counted(&self, key: KeyId) -> u64 {
+        self.used.get(&key).copied().unwrap_or(0)
     }
 
     /// The `current` pointer of the family `id`, if it has one: its generation, schema version

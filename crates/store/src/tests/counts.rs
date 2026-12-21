@@ -6,10 +6,10 @@ use firecraft_ports::KeyId;
 use firecraft_ports::fakes::FakeKvStore;
 use firecraft_testkit::covers;
 
-use super::{Notes, Rig, note, note_key, run};
+use super::{FAMILIES, Notes, Rig, note, note_key, run};
 use crate::family::Family;
 use crate::layout::{COUNT_BOUND, OwnRecord, Pointer};
-use crate::store::{Change, Found, RecordKey};
+use crate::store::{Change, Fencing, Found, RecordKey};
 
 const NOTES_G1: KeyId = KeyId::Family {
     family: Notes::SPEC.key_family(),
@@ -82,6 +82,79 @@ fn a_seal_whose_batch_did_not_commit_is_still_counted() {
     run(store.write::<Notes>(changes(0))).unwrap();
     assert_eq!(rig.keys.seals_under(NOTES_G1), 8192);
     assert_eq!(store.current("test_notes").unwrap().count, 8192);
+}
+
+/// Has another tab open the store, as `Rig::hold_back` says: its batches land just before the
+/// next batch of the instance the test opens. Returns the meta count it committed under meta
+/// generation `meta` and how many seals had been made under that generation's key.
+fn opened_first_by_another_tab(rig: &Rig, meta: u32) -> (u64, u64) {
+    rig.hold_back(|| {
+        drop(rig.open_with(&FAMILIES, Fencing::Epoch).unwrap());
+        (
+            stored_count(rig, meta),
+            sealed(rig, KeyId::Meta { generation: meta }),
+        )
+    })
+}
+
+fn sealed(rig: &Rig, key: KeyId) -> u64 {
+    u64::try_from(rig.keys.seals_under(key)).unwrap()
+}
+
+/// Opens the store as a tab after another tab's opening landed first, and checks that the
+/// opened store counts every seal reserved before and every seal this opening made under the
+/// meta key `meta`, those of its attempt that did not commit included.
+fn counts_the_seals_of_its_failed_attempt(rig: &Rig, meta: u32, failed: u64) {
+    let key = KeyId::Meta { generation: meta };
+    let (reserved, before) = opened_first_by_another_tab(rig, meta);
+    let committed = rig.kv.committed();
+    let store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(store.meta_generation(), meta);
+    let made = sealed(rig, key) - before;
+    // The attempt that met the other tab's batch, then the takeover that committed.
+    assert_eq!(made, failed + 2, "seals made under the meta key");
+    assert!(rig.kv.committed() > committed);
+    assert!(
+        store.seals_counted(key) >= reserved + made,
+        "{} counted, {reserved} reserved before and {made} made since",
+        store.seals_counted(key)
+    );
+}
+
+/// Two tabs find no store and create it at the same moment: the one whose first batch fails
+/// still counts that batch's two seals (LOC-012).
+#[test]
+fn the_seals_of_a_creation_another_tab_made_first_are_still_counted() {
+    covers!("LOC-012");
+    let rig = Rig::new();
+    counts_the_seals_of_its_failed_attempt(&rig, 1, 2);
+}
+
+/// A tab's takeover meets another tab's and starts again: the seals of the attempt that failed
+/// are counted by the next (LOC-012, ARC-045).
+#[test]
+fn the_seals_of_a_takeover_another_tab_overtook_are_still_counted() {
+    covers!("LOC-012", "ARC-045");
+    let rig = Rig::new();
+    drop(rig.open_with(&FAMILIES, Fencing::Epoch).unwrap());
+    counts_the_seals_of_its_failed_attempt(&rig, 1, 2);
+}
+
+/// A takeover by replacing the meta key meets another tab's replacement: the seals made under
+/// the new meta key by the attempt that failed are counted by the next, which opens the store
+/// at that meta generation (LOC-012, LOC-061).
+#[test]
+fn the_seals_of_a_meta_replacement_another_tab_overtook_are_still_counted() {
+    covers!("LOC-012", "LOC-061");
+    // Derived keys, so that the other tab's replacement leaves the old meta key readable.
+    let rig = Rig::new().on_device(7);
+    let mut store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+    drop(store);
+    // One step below the bound: no takeover fits, so taking the store replaces the meta key.
+    rig.plant_own(1, &OwnRecord::Count, &(COUNT_BOUND - 4096).to_be_bytes());
+    // The failed replacement sealed the format, the epoch, the notes' pointer and the count.
+    counts_the_seals_of_its_failed_attempt(&rig, 2, 4);
 }
 
 #[test]

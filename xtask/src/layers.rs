@@ -171,8 +171,22 @@ pub const INTERFACE_LIBRARIES: &[&str] = &[
     "web-view",
 ];
 
-/// Crates that embed a webview, which the app must never contain (ARC-001).
-pub const WEBVIEWS: &[&str] = &["tauri", "wry", "webview2-com", "web-view", "webkit2gtk"];
+/// Crates that embed or bind a web-page renderer, which the app must never contain (ARC-001,
+/// CON-080). A list cannot name every such crate: a renderer under another name passes it, so
+/// every new dependency is also read when it is added. Besides the shells (`tauri`, `wry`,
+/// `web-view`), the list names the bindings to each system's renderer: WebView2 on Windows,
+/// WebKitGTK on Linux and `WKWebView` on macOS, with their `-sys` crates.
+pub const WEBVIEWS: &[&str] = &[
+    "tauri",
+    "tauri-runtime-wry",
+    "wry",
+    "web-view",
+    "webview2-com",
+    "webview2-com-sys",
+    "webkit2gtk",
+    "webkit2gtk-sys",
+    "objc2-web-kit",
+];
 
 /// External crates that `model` may reach through normal and build dependencies (ARC-014). Each
 /// entry needs a review showing that the crate, with the features `model` enables, performs no
@@ -2451,12 +2465,35 @@ mod tests {
     /// The modules that hold them, each declared only for the adapter's test-only feature.
     const STAND_IN_MODULES: &[&str] = &["test_browser", "test_clock"];
 
-    /// Where a release build's code comes from: the desktop adapter and the two native apps.
-    const RELEASE_SOURCES: &[&str] = &[
-        "crates/platform-native/src/",
-        "apps/firecraft-cli/src/",
-        "apps/firecraft/src/",
-    ];
+    /// Where a release build's code comes from: the `src/` folder of every workspace crate that a
+    /// shipped program ([`super::RELEASE_BUILDS`]) builds in, through its normal and build
+    /// dependencies that are not optional or that its default features turn on, read from the
+    /// same `cargo metadata` graph as the rest of `cargo xtask layers`.
+    fn release_sources(graph: &super::Graph) -> Vec<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut pending: Vec<String> = super::RELEASE_BUILDS
+            .iter()
+            .map(|(app, _)| (*app).to_owned())
+            .collect();
+        while let Some(name) = pending.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            for dependency in graph.members.get(&name).into_iter().flatten() {
+                let built = !dependency.dev && (!dependency.optional || dependency.default_on);
+                if built && graph.members.contains_key(&dependency.name) {
+                    pending.push(dependency.name.clone());
+                }
+            }
+        }
+        seen.iter()
+            .filter_map(|name| graph.manifests.get(name))
+            .filter_map(|manifest| {
+                let folder = std::path::Path::new(manifest).parent()?;
+                Some(format!("{}/src/", crate::repo::relative(folder)?))
+            })
+            .collect()
+    }
 
     /// The attribute that keeps an item out of every build without the `testkit` feature.
     fn gated(attribute: &str) -> bool {
@@ -2470,13 +2507,13 @@ mod tests {
     /// module or a function declared only for the `testkit` feature, as `path:line`. The
     /// stand-in modules' own files, which the adapter's `lib.rs` declares that way, are not read
     /// here: [`undeclared_modules`] holds them to it.
-    fn ungated_mentions(sources: &[(String, String)]) -> Vec<String> {
+    fn ungated_mentions(sources: &[(String, String)], roots: &[String]) -> Vec<String> {
         let mut found = Vec::new();
         for (path, text) in sources {
             let own = STAND_IN_MODULES.iter().any(|module| {
                 path.ends_with(&format!("/{module}.rs")) || path.contains(&format!("/{module}/"))
             });
-            if own || !RELEASE_SOURCES.iter().any(|root| path.starts_with(root)) {
+            if own || !roots.iter().any(|root| path.starts_with(root.as_str())) {
                 continue;
             }
             let lines: Vec<&str> = text.lines().collect();
@@ -2544,11 +2581,36 @@ mod tests {
         covers!("ARC-091", "QA-057");
         let lib = crate::repo::read("crates/platform-native/src/lib.rs").unwrap();
         assert_eq!(undeclared_modules(&lib), Vec::<&str>::new());
+        let roots = release_sources(&super::metadata().unwrap());
+        // Every crate of a shipped program is read, not only the adapter and the apps.
+        for expected in [
+            "apps/firecraft/src/",
+            "apps/firecraft-cli/src/",
+            "apps/firecraft-web/src/",
+            "crates/platform-native/src/",
+            "crates/platform-web/src/",
+            "crates/engine/src/",
+            "crates/ui/src/",
+            "crates/auth/src/",
+            "crates/clients/src/",
+            "crates/store/src/",
+            "crates/ports/src/",
+            "crates/model/src/",
+        ] {
+            assert!(
+                roots.iter().any(|root| root == expected),
+                "{expected}: {roots:?}"
+            );
+        }
+        assert!(
+            !roots.iter().any(|root| root.contains("testkit")),
+            "{roots:?}"
+        );
         let sources: Vec<(String, String)> = crate::repo::files()
             .unwrap()
             .into_iter()
             .filter(|path| path.ends_with(".rs"))
-            .filter(|path| RELEASE_SOURCES.iter().any(|root| path.starts_with(root)))
+            .filter(|path| roots.iter().any(|root| path.starts_with(root.as_str())))
             .map(|path| {
                 let text = crate::repo::read(&path).unwrap();
                 (path, text)
@@ -2561,7 +2623,7 @@ mod tests {
                     && text.contains("TestBrowser")),
             "the CLI's test build uses the stand-in browser"
         );
-        assert_eq!(ungated_mentions(&sources), Vec::<String>::new());
+        assert_eq!(ungated_mentions(&sources, &roots), Vec::<String>::new());
         for (package, feature) in [
             ("firecraft-platform-native", "testkit"),
             ("firecraft-cli", "testkit"),
@@ -2606,8 +2668,12 @@ mod tests {
                 String::from(plain_use),
             ),
         ];
+        let roots = [
+            String::from("apps/firecraft-cli/src/"),
+            String::from("apps/firecraft/src/"),
+        ];
         assert_eq!(
-            ungated_mentions(&sources),
+            ungated_mentions(&sources, &roots),
             ["apps/firecraft-cli/src/b.rs:2", "apps/firecraft/src/c.rs:2"]
         );
         let gated_lib = "#[cfg(all(feature = \"testkit\", not(target_arch = \"wasm32\")))]\n\

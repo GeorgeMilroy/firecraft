@@ -648,7 +648,11 @@ mod probe {
             ]
             .iter()
             .any(|answer| line.contains(&format!("after awaiting WebCrypto: {answer}")));
-            if whole { Ok(line) } else { Err(line) }
+            // LOC-030: every write transaction of the adapter asks for durability `strict`, and
+            // the engine reads it back as such (KC-335); an engine that reports another value,
+            // or none, fails.
+            let strict = line.ends_with("write durability: strict");
+            if whole && strict { Ok(line) } else { Err(line) }
         })
     }
 

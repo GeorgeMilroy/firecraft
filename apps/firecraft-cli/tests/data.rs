@@ -249,6 +249,42 @@ fn settings_exported_and_imported_into_an_empty_store_are_the_same() {
     assert_eq!(fact(&newer, "found"), Some(&json!(2)));
 }
 
+/// A settings file that cannot be imported is refused through the CLI with the category
+/// `invalid_input` and the code that says why, and the saved settings are as they were: a file
+/// that is not JSON, a file of another kind, and a file whose setting has a value of the wrong
+/// type (QA-032, LOC-040, SEC-061).
+#[test]
+fn a_refused_settings_import_changes_nothing() {
+    covers!(E: "QA-032", "LOC-040");
+    let home = folder();
+    set(home.path(), "appearance.theme", json!("dark"));
+    let before = get(home.path());
+    let exported = ok(&run(home.path(), "settings.export", &json!({}), None));
+    for (contents, code) in [
+        ("{\"firecraft\": \"settings\", ", "settings.file.not_json"),
+        (
+            r#"{"firecraft":"other","formatVersion":1}"#,
+            "settings.file.other_kind",
+        ),
+        (
+            r#"{"firecraft":"settings","formatVersion":1,"settings":{"appearance.theme":7}}"#,
+            "settings.invalid_value",
+        ),
+    ] {
+        let refused = failed(&run(
+            home.path(),
+            "settings.import",
+            &json!({"contents": contents, "sections": ["settings"], "apply": true}),
+            None,
+        ));
+        assert_eq!(refused["category"], "invalid_input", "{refused}");
+        assert_eq!(refused["code"], code, "{refused}");
+        assert_eq!(get(home.path()), before, "{code}");
+    }
+    let again = ok(&run(home.path(), "settings.export", &json!({}), None));
+    assert_eq!(again["contents"], exported["contents"]);
+}
+
 /// Clearing one family leaves the others; without the family's name as confirmation nothing is
 /// cleared (LOC-042, SEC-124).
 #[test]
@@ -370,10 +406,10 @@ fn a_store_whose_key_is_gone_is_reported_and_erased_on_request() {
 }
 
 /// While another instance holds the store, a command that needs it fails at once and says so
-/// (ARC-045).
+/// (ARC-045): the conflict of QA-032 that a user meets in M1.
 #[test]
 fn a_command_fails_at_once_while_another_instance_holds_the_store() {
-    covers!(E: "ARC-045");
+    covers!(E: "ARC-045", "QA-032");
     let home = folder();
     get(home.path());
     let lock = FileInstanceLock::new(home.path().join("store"), logger());

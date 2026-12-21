@@ -107,10 +107,14 @@ LOC-011, LOC-012, LOC-013, LOC-019, LOC-021, LOC-023, LOC-060, LOC-061 and LOC-0
    names it (`current` for the live generation, `next` for one being written), a meta generation's
    in its `count`. A count is reserved in steps of 4,096: for seals that the count does not yet
    cover, the store raises it by as many steps as they need, and commits the raised count no later
-   than the batch that stores the first of them. The seal of a `count`, `current` or `next` record
-   is covered by the value that record carries, and a seal whose batch did not commit is never
-   stored, though the process that made it still counts it. A crash can therefore leave the count
-   too high, never too low. Because the seals that a
+   than the batch that stores the first of them. The seal of a `count` record is covered by the
+   value it carries, and the seal of a `current` or `next` record by the meta generation's count
+   raised in the same batch. A seal whose batch did not commit is never stored; the process that
+   made it counts it for as long as it holds the store, and an opening that starts again after
+   another instance's change counts the seals of its earlier attempts. The few seals of a failed
+   batch that a later process makes again under the same derived key, such as a meta key
+   replacement started anew, are covered by the margin of the bound (decision 7). A crash can
+   therefore leave the count too high, never too low. Because the seals that a
    process reserved but did not make cannot be known after it ends, every reserved seal counts as
    made when the store is opened, and a count is never lowered. A start of the app or the CLI that
    writes therefore uses at most 4,096 of a count, so one generation lasts at least 2^31 / 4,096 =

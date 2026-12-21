@@ -1530,15 +1530,14 @@ mod tests {
         assert!(accepted > 1_000, "only {accepted} mutations were accepted");
     }
 
-    /// The privacy statement names exactly the hosts the policy can admit (SEC-093): a host that
-    /// joins the policy without a word to the user fails here, and so does a host the statement
-    /// names that the policy would refuse.
-    #[test]
-    fn the_privacy_statement_names_exactly_the_hosts_the_policy_can_admit() {
-        covers!("SEC-093", "SEC-020");
-        let statement = include_str!("../../../PRIVACY.md");
-        // Every piece of code in the statement that reads as a host name or an IPv4 address.
-        let named: std::collections::BTreeSet<&str> = statement
+    /// The host names and IPv4 addresses written as code in the section of the privacy statement
+    /// under `heading`.
+    fn hosts_named<'a>(statement: &'a str, heading: &str) -> std::collections::BTreeSet<&'a str> {
+        let section = statement
+            .split("\n## ")
+            .find_map(|part| part.strip_prefix(heading))
+            .unwrap();
+        section
             .split('`')
             .skip(1)
             .step_by(2)
@@ -1548,7 +1547,19 @@ mod tests {
                         .chars()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".*-".contains(c))
             })
-            .collect();
+            .collect()
+    }
+
+    /// The privacy statement's list of what FireCraft sends names exactly the hosts the policy
+    /// can admit (SEC-093): a host that joins the policy without a word to the user fails here,
+    /// and so does a host the list names that the policy would refuse. The hosts the statement
+    /// says are only opened in the user's browser are each refused by the policy.
+    #[test]
+    fn the_privacy_statement_names_exactly_the_hosts_the_policy_can_admit() {
+        covers!("SEC-093", "SEC-020");
+        let statement = include_str!("../../../PRIVACY.md");
+        let policy = EgressPolicy::with_conditional(conditional(&[], true));
+        let named = hosts_named(statement, "What FireCraft sends\n");
         let wildcards: Vec<String> = WILDCARD_SUFFIXES
             .iter()
             .map(|suffix| format!("*.{suffix}"))
@@ -1564,11 +1575,21 @@ mod tests {
         for loopback in ["`::1`", "`localhost`"] {
             assert!(statement.contains(loopback), "{loopback} is not named");
         }
-        // And each is admitted as written, where a wildcard stands for one label.
+        // Each is admitted as written, where a wildcard stands for one label.
         for host in &admitted {
             let url = format!("https://{}/", host.replace('*', "one"));
-            let policy = EgressPolicy::with_conditional(conditional(&[], true));
             assert!(policy.parse(&url).is_ok(), "{host} is named and refused");
+        }
+        // What only the browser opens is named, and FireCraft itself can request none of it.
+        let mut opened = hosts_named(statement, "What FireCraft opens in your browser\n");
+        assert!(
+            opened.remove("127.0.0.1"),
+            "the redirect's address is named"
+        );
+        assert!(opened.contains("accounts.google.com"));
+        for host in &opened {
+            let url = format!("https://{host}/");
+            assert!(policy.parse(&url).is_err(), "{host} is opened and admitted");
         }
     }
 }

@@ -28,7 +28,9 @@
 //! - [`placement`]: whether a request placed from a continuation of a Rust future, which runs as
 //!   a microtask during a request's success event, is still admitted, whether one placed after
 //!   awaiting a WebCrypto call is refused or admitted, which differs by engine (KC-089), and the
-//!   durability the adapter's write transactions report (KC-335).
+//!   durability the adapter's write transactions report (KC-335);
+//! - [`late_request`]: a request the adapter awaits only after it has ended still gives its
+//!   outcome, where a handler set after its event would wait for ever.
 //!
 //! The browser's vault through its adapters (`mod vault`), for `crates/testkit/tests/web/vault.rs`:
 //!
@@ -47,6 +49,10 @@
 //! `src/store.rs`, for `crates/testkit/tests/web/app_store.rs`:
 //!
 //! - `app_store_keep` and `app_store_reopened`: a setting written, then read in a later document;
+//!   before the engine, the second runs each step of opening an existing store alone (a keyed
+//!   hash, a strict write, a conditional write, the key protector's conditional `retain`, the
+//!   store's opening and the reading of a setting through it), and a failure carries the last
+//!   lines the engine and the store logged as each phase began;
 //! - `app_second_tab`: a second engine finds the store held and cannot change it, and the key
 //!   protector deletes no key under an epoch that no longer holds;
 //! - `app_erase`: **Erase all data** leaves no database, closes the store, and the next opening
@@ -653,6 +659,90 @@ mod probe {
             // or none, fails.
             let strict = line.ends_with("write durability: strict");
             if whole && strict { Ok(line) } else { Err(line) }
+        })
+    }
+
+    /// Two requests of one read-only transaction, awaited through the adapter's wait only after
+    /// both have ended, as a scan awaits its second request after its first: each must still
+    /// give its outcome (a record, and none), where a wait that set its handlers after the
+    /// events had fired would never end (ARC-024).
+    #[wasm_bindgen]
+    pub fn late_request(prefix: String) -> Promise {
+        use firecraft_platform_web::kv::finished;
+        report(async move {
+            let name = format!("{prefix}-late");
+            let kv = fresh(&name).await?;
+            kv.write(WriteBatch::new().put(
+                Table::new(RECORDS),
+                b"present".to_vec(),
+                b"v".to_vec(),
+            ))
+            .await
+            .map_err(|error| format!("the record was not written: {}", describe(&error)))?;
+            kv.close();
+            drop(kv);
+            let outcome = async {
+                let factory = web_sys::window()
+                    .and_then(|window| window.indexed_db().ok().flatten())
+                    .ok_or("no IndexedDB")?;
+                let open = factory
+                    .open(&name)
+                    .map_err(|thrown| format!("open threw {}", name_of(&thrown)))?;
+                let database: web_sys::IdbDatabase = finished(&open, false)
+                    .await
+                    .map_err(|error| format!("open: {}", describe(&error)))?
+                    .dyn_into()
+                    .map_err(|_| "open gave no database")?;
+                let placed = database
+                    .transaction_with_str(RECORDS)
+                    .and_then(|transaction| transaction.object_store(RECORDS))
+                    .and_then(|store| {
+                        Ok((
+                            store.get(&JsValue::from_str("present"))?,
+                            store.get(&JsValue::from_str("absent"))?,
+                        ))
+                    });
+                let result = match placed {
+                    Ok((present, absent)) => {
+                        // Nothing waits on either request while they run.
+                        super::app::pause(300).await;
+                        let state = |request: &web_sys::IdbRequest| {
+                            js_sys::Reflect::get(request, &"readyState".into())
+                                .ok()
+                                .and_then(|value| value.as_string())
+                                .unwrap_or_default()
+                        };
+                        if state(&present) != "done" || state(&absent) != "done" {
+                            Err(String::from(
+                                "the requests had not ended after 300 ms, so nothing was shown",
+                            ))
+                        } else {
+                            let present = super::app::within("late-request", finished(&present, false))
+                                .await?
+                                .map_err(|error| format!("late-request: {}", describe(&error)))?;
+                            let absent = super::app::within("late-absent", finished(&absent, false))
+                                .await?
+                                .map_err(|error| format!("late-absent: {}", describe(&error)))?;
+                            let bytes = present.dyn_into::<Uint8Array>().map(|bytes| bytes.to_vec());
+                            if bytes.as_deref() == Ok(b"v".as_slice()) && absent.is_undefined() {
+                                Ok(String::from(
+                                    "two requests awaited after they had ended gave the record and none",
+                                ))
+                            } else {
+                                Err(String::from(
+                                    "two requests awaited after they had ended gave other values",
+                                ))
+                            }
+                        }
+                    }
+                    Err(thrown) => Err(format!("the reads threw {}", name_of(&thrown))),
+                };
+                database.close();
+                result
+            }
+            .await;
+            remove(&name).await;
+            outcome
         })
     }
 
@@ -3910,16 +4000,23 @@ mod store;
 mod app {
     use std::sync::Arc;
 
+    use firecraft_engine::settings::SettingsFamily;
     use firecraft_engine::{
-        About, BuildInfo, Caller, Engine, Options, Ports, StoreState, commands,
+        About, BuildInfo, Caller, CredentialHome, Engine, Fencing, Options, Ports, StoreState,
+        commands,
     };
-    use firecraft_model::Error;
+    use firecraft_model::{Error, Level};
     use firecraft_platform_web::indexeddb::{DATABASE, RECORDS};
     use firecraft_platform_web::{
-        BrowserClock, BrowserSpawner, IndexedDbStore, PLATFORM, WebInstanceLock, WebKeyProtector,
-        capabilities_here,
+        BrowserClock, BrowserRandom, BrowserSpawner, IndexedDbStore, PLATFORM, WebInstanceLock,
+        WebKeyProtector, capabilities_here,
     };
-    use firecraft_ports::{KeyProtector, Logger, RingBufferSink, Table};
+    use firecraft_ports::{
+        KeyFamily, KeyProtector, KeyRange, KvStore, Logger, Precondition, RingBufferSink, Table,
+        WriteBatch, shared,
+    };
+    use firecraft_store::Store;
+    use firecraft_store::keeping::families_for;
     use js_sys::Promise;
     use js_sys::futures::{JsFuture, future_to_promise};
     use serde_json::{Value, json};
@@ -3947,8 +4044,49 @@ mod app {
     /// An engine as the app's start makes it: the page's capability report, the store's ports of
     /// `src/store.rs` and the network's. Nothing is opened yet.
     pub(super) fn engine() -> Result<Engine, String> {
+        engine_with(Logger::new(
+            Arc::new(RingBufferSink::default()),
+            Arc::new(BrowserClock),
+        ))
+    }
+
+    /// A logger that keeps every level in a buffer of its own, which the probe reads when a step
+    /// fails: the phases the engine and the store tell as they open the store are at
+    /// [`Level::Debug`], which the app's own logger does not keep.
+    fn traced() -> (Logger, Arc<RingBufferSink>) {
+        let sink = Arc::new(RingBufferSink::default());
+        let logger = Logger::new(sink.clone(), Arc::new(BrowserClock)).with_max_level(Level::Debug);
+        (logger, sink)
+    }
+
+    /// How many of the last lines logged a failure's text carries.
+    const TRACE_LINES: usize = 20;
+
+    /// The last [`TRACE_LINES`] lines `sink` kept, oldest first, each with its time.
+    fn trace(sink: &RingBufferSink) -> String {
+        let entries = sink.entries();
+        let start = entries.len().saturating_sub(TRACE_LINES);
+        let lines: Vec<String> = entries
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        if lines.is_empty() {
+            String::from("nothing")
+        } else {
+            lines.join(" | ")
+        }
+    }
+
+    /// [`after`], with the last lines the engine and the store logged.
+    fn after_traced(steps: &[String], problem: String, sink: &RingBufferSink) -> String {
+        format!("{} [last logged: {}]", after(steps, problem), trace(sink))
+    }
+
+    /// An engine as [`engine`] makes it, logging through `logger`.
+    fn engine_with(logger: Logger) -> Result<Engine, String> {
         let clock = Arc::new(BrowserClock);
-        let logger = Logger::new(Arc::new(RingBufferSink::default()), clock.clone());
         let registry = commands::registry(About {
             build: BuildInfo::this_build(),
             platform: PLATFORM,
@@ -4158,6 +4296,161 @@ mod app {
         Ok(())
     }
 
+    /// A table of the probe's own in the store's database. Its keys are arrays in the object store
+    /// `records`, which sort after every key of the store's table, so the store never reads them
+    /// (`firecraft_platform_web::indexeddb`); what is written there is deleted again.
+    const SCRATCH: Table = Table::new("probe_scratch");
+
+    /// The key and bytes of the store's own record `name` (`count`, `epoch`) of its meta
+    /// generation, `None` when there is none.
+    async fn own_record(
+        kv: &IndexedDbStore,
+        name: &str,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, String> {
+        let ending = format!("/{name}");
+        let own = kv
+            .scan(Table::new(RECORDS), KeyRange::prefix(b"_meta/"), 64)
+            .await
+            .map_err(|error| format!("read-{name}: {}", describe(&error)))?;
+        Ok(own
+            .into_iter()
+            .find(|(key, _)| key.ends_with(ending.as_bytes())))
+    }
+
+    /// Each write the engine's opening makes, alone and within its limit, on the adapters the
+    /// engine uses: a keyed hash with the stored index key, a strict write, a write under the
+    /// condition a takeover uses (the count record), and the key protector's `retain` under the
+    /// epoch, for a family that has no key, so that it deletes nothing.
+    async fn writes_alone(steps: &mut Vec<String>) -> Result<(), String> {
+        let keys = WebKeyProtector::new();
+        within(
+            "keyed-hash",
+            keys.keyed_hash(KeyFamily::new("settings"), b"probe"),
+        )
+        .await?
+        .map_err(|error| format!("keyed-hash: {}", describe(&error)))?;
+        steps.push(String::from("a keyed hash alone"));
+        let kv = within("open-database-again", IndexedDbStore::open())
+            .await?
+            .map_err(|error| format!("open-database-again: {}", describe(&error)))?;
+        let outcome = scratch_writes(&kv, &keys, steps).await;
+        kv.close();
+        drop(keys);
+        outcome
+    }
+
+    /// Milliseconds since `start` (`Date.now()`), for the steps a failure's text lists: how long
+    /// a strict write took while the key protector's own connection was open beside it.
+    fn took(start: f64) -> String {
+        format!("{:.0} ms", js_sys::Date::now() - start)
+    }
+
+    async fn scratch_writes(
+        kv: &IndexedDbStore,
+        keys: &WebKeyProtector,
+        steps: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let key = b"write".to_vec();
+        let start = js_sys::Date::now();
+        within(
+            "strict-write",
+            kv.write(WriteBatch::new().put(SCRATCH, key.clone(), vec![1])),
+        )
+        .await?
+        .map_err(|error| format!("strict-write: {}", describe(&error)))?;
+        steps.push(format!("a strict write alone in {}", took(start)));
+        let (count_key, count) = within("read-count", own_record(kv, "count"))
+            .await??
+            .ok_or("read-count: the store has no count record")?;
+        let start = js_sys::Date::now();
+        within(
+            "conditional-write",
+            kv.write(
+                WriteBatch::new()
+                    .require(Table::new(RECORDS), count_key.clone(), Some(count.clone()))
+                    .put(SCRATCH, key.clone(), vec![2]),
+            ),
+        )
+        .await?
+        .map_err(|error| format!("conditional-write: {}", describe(&error)))?;
+        within(
+            "scratch-delete",
+            kv.write(WriteBatch::new().delete(SCRATCH, key)),
+        )
+        .await?
+        .map_err(|error| format!("scratch-delete: {}", describe(&error)))?;
+        steps.push(format!("a conditional write alone in {}", took(start)));
+        // The fence of the key protector's deletions is the epoch record; a store that has
+        // none yet is fenced by its count record instead, which the opening reads as well.
+        let (fence_key, fence) = within("read-epoch", own_record(kv, "epoch"))
+            .await??
+            .unwrap_or((count_key, count));
+        let require = Precondition {
+            table: Table::new(RECORDS),
+            key: fence_key,
+            expected: Some(fence),
+        };
+        let start = js_sys::Date::now();
+        within(
+            "conditional-retain",
+            keys.retain(Some(KeyFamily::new("probe")), Vec::new(), Some(require)),
+        )
+        .await?
+        .map_err(|error| format!("conditional-retain: {}", describe(&error)))?;
+        steps.push(format!("a conditional retain alone in {}", took(start)));
+        Ok(())
+    }
+
+    /// The store's opening alone, on adapters of its own with the families and fencing of the
+    /// web app's engine, telling its phases to `logger`, and the reading of the settings through
+    /// it; then everything it opened is closed, as dropping the engine closes it.
+    async fn store_alone(steps: &mut Vec<String>, logger: &Logger) -> Result<(), String> {
+        let kv = shared(
+            within("store-alone-database", IndexedDbStore::open())
+                .await?
+                .map_err(|error| format!("store-alone-database: {}", describe(&error)))?,
+        );
+        let ports = firecraft_store::Ports {
+            kv: kv.clone(),
+            keys: shared(WebKeyProtector::new()),
+            random: Arc::new(BrowserRandom),
+            clock: Arc::new(BrowserClock),
+        };
+        let start = js_sys::Date::now();
+        let opened = within(
+            "store-alone",
+            Store::open_logged(
+                ports,
+                families_for(CredentialHome::Session),
+                Fencing::Epoch,
+                logger,
+            ),
+        )
+        .await
+        .and_then(|opened| opened.map_err(|error| format!("store-alone: {}", describe(&error))));
+        let read = match opened {
+            Ok(store) => {
+                steps.push(format!("the store alone opened in {}", took(start)));
+                let read = within("read-setting", store.list::<SettingsFamily>())
+                    .await
+                    .and_then(|read| {
+                        read.map_err(|error| format!("read-setting: {}", describe(&error)))
+                    });
+                drop(store);
+                read
+            }
+            Err(problem) => Err(problem),
+        };
+        kv.close();
+        let read = read?;
+        steps.push(format!(
+            "it read {} setting and {} unreadable",
+            read.records.len(),
+            read.unreadable.len()
+        ));
+        Ok(())
+    }
+
     /// Fails with the steps that ended before `problem`, so that the line says how far it got.
     fn after(steps: &[String], problem: String) -> String {
         if steps.is_empty() {
@@ -4177,16 +4470,17 @@ mod app {
             within("delete", IndexedDbStore::delete_named(DATABASE))
                 .await?
                 .map_err(|error| format!("a store left before: {}", describe(&error)))?;
-            let engine = engine()?;
+            let (logger, sink) = traced();
+            let engine = engine_with(logger)?;
             within("open-store", ready(&engine, true, "the first start"))
                 .await
                 .and_then(|ready| ready)
-                .map_err(|problem| after(&steps, problem))?;
+                .map_err(|problem| after_traced(&steps, problem, &sink))?;
             steps.push(String::from("the store opened"));
             within("set-theme", set_theme(&engine, "dark"))
                 .await
-                .map_err(|problem| after(&steps, problem))?
-                .map_err(|error| after(&steps, format!("settings.set: {}", describe(&error))))?;
+                .and_then(|set| set.map_err(|error| format!("settings.set: {}", describe(&error))))
+                .map_err(|problem| after_traced(&steps, problem, &sink))?;
             drop(engine);
             pause(300).await;
             let lock = lock_free("lock-after")
@@ -4199,31 +4493,92 @@ mod app {
         })
     }
 
+    /// The engine of a document after a reload, with the store it found opened, and what the
+    /// steps before it found: `shown` for a passing line (the adapters alone and the engine, as
+    /// short as before), `alone` for a failure's text, with the buffer of the phases logged.
+    pub(super) struct Reopened {
+        pub(super) engine: Engine,
+        pub(super) shown: Vec<String>,
+        alone: Vec<String>,
+        sink: Arc<RingBufferSink>,
+    }
+
+    impl Reopened {
+        /// `problem`, with the steps that ended before it and the last lines logged.
+        pub(super) fn failed(&self, problem: String) -> String {
+            after_traced(&self.alone, problem, &self.sink)
+        }
+
+        /// `work` within its limit as [`within`] runs it, counted among the steps once it ends.
+        pub(super) async fn within<T>(
+            &mut self,
+            step: &'static str,
+            work: impl Future<Output = T>,
+        ) -> Result<T, String> {
+            let done = within(step, work).await?;
+            self.alone.push(format!("{step} ended"));
+            Ok(done)
+        }
+    }
+
+    /// Opens the store that exists through a new engine, in a document after a reload, as every
+    /// probe run of a second document does: the adapters alone, each write of the opening
+    /// alone, the store's opening alone, the lock again, then the engine's opening, each within
+    /// its limit, so that a step that waits without end fails with its own name and, from the
+    /// store's opening on, the last lines the engine and the store logged as each phase began.
+    pub(super) async fn reopen(when: &str) -> Result<Reopened, String> {
+        let mut shown = Vec::new();
+        adapters_alone(&mut shown)
+            .await
+            .map_err(|problem| after(&shown, problem))?;
+        let (logger, sink) = traced();
+        let mut alone = shown.clone();
+        writes_alone(&mut alone)
+            .await
+            .map_err(|problem| after(&alone, problem))?;
+        store_alone(&mut alone, &logger)
+            .await
+            .map_err(|problem| after_traced(&alone, problem, &sink))?;
+        let lock = lock_free("lock-again")
+            .await
+            .map_err(|problem| after_traced(&alone, problem, &sink))?;
+        alone.push(format!("the lock again: {lock}"));
+        let engine = engine_with(logger)?;
+        within("open-store", ready(&engine, false, when))
+            .await
+            .and_then(|ready| ready)
+            .map_err(|problem| after_traced(&alone, problem, &sink))?;
+        shown.push(String::from("the engine opened the store"));
+        alone.push(String::from("the engine opened the store"));
+        Ok(Reopened {
+            engine,
+            shown,
+            alone,
+            sink,
+        })
+    }
+
     /// The second half, in a new document: the store opens as it was left, with the setting.
-    /// The adapters are first opened alone, each within its limit, then the engine's opening
-    /// and the reading of the setting are timed, so that a step that waits without end names
-    /// itself: `fail: <step> did not finish within 20 s (after: …)`.
+    /// The adapters are first opened alone, then each write of the opening and the store's
+    /// opening itself are run alone, each within its limit, then the engine's opening and the
+    /// reading of the setting are timed, so that a step that waits without end names itself:
+    /// `fail: <step> did not finish within 20 s (after: …)`, with the last lines the engine and
+    /// the store logged as each phase began, `[last logged: …]`. A passing line names only the
+    /// adapters' steps, as short as before.
     #[wasm_bindgen]
     pub fn app_store_reopened(_prefix: String) -> Promise {
         report(async move {
-            let mut steps = Vec::new();
-            adapters_alone(&mut steps)
-                .await
-                .map_err(|problem| after(&steps, problem))?;
-            let engine = engine()?;
-            within("open-store", ready(&engine, false, "after the reload"))
-                .await
-                .and_then(|ready| ready)
-                .map_err(|problem| after(&steps, problem))?;
-            steps.push(String::from("the engine opened the store"));
-            let found = within("read-theme", theme(&engine))
+            let mut reopened = reopen("after the reload").await?;
+            let engine = reopened.engine.clone();
+            let found = reopened
+                .within("read-theme", theme(&engine))
                 .await
                 .and_then(|found| found)
-                .map_err(|problem| after(&steps, problem))?;
+                .map_err(|problem| reopened.failed(problem))?;
             if found == json!("dark") {
                 Ok(format!(
                     "the store opened as it was left; the theme is still dark ({})",
-                    steps.join("; ")
+                    reopened.shown.join("; ")
                 ))
             } else {
                 Err(format!(
@@ -4353,7 +4708,9 @@ mod session {
     use wasm_bindgen::prelude::wasm_bindgen;
     use wasm_bindgen::{JsCast, JsValue};
 
-    use super::app::{describe, engine, pause, ready, report, run, set_theme, theme};
+    use super::app::{
+        describe, engine, pause, ready, reopen, report, run, set_theme, theme, within,
+    };
     use super::vault::{bytes_of, everything, member, name_of, raw_open, subtle};
 
     /// The file the session tests serve beside the probe: the key file, the token, and the key's
@@ -5058,13 +5415,22 @@ mod session {
     pub fn session_reloaded(argument: String) -> Promise {
         report(async move {
             let key = kind_of(&argument)?;
-            let secrets = secrets().await?;
+            let secrets = within("secrets", secrets()).await??;
             let fetch = Fetch::install(Mode::Offline, &secrets.token)?;
-            let engine = engine()?;
-            ready(&engine, false, "after the reload").await?;
-            let listed = run(&engine, "connections.list", &json!({}), None)
-                .await
-                .map_err(|error| format!("connections.list: {}", describe(&error)))?;
+            // The store is opened step by step, each within its limit (`app::reopen`), so that a
+            // wait after the reload names its step rather than leaving the page without a line.
+            let mut reopened = reopen("after the reload").await?;
+            let engine = reopened.engine.clone();
+            let listed = reopened
+                .within(
+                    "list-connections",
+                    run(&engine, "connections.list", &json!({}), None),
+                )
+                .await?
+                .map_err(|error| {
+                    reopened.failed(format!("connections.list: {}", describe(&error)))
+                })?;
+            drop(reopened);
             let connections = field(&listed, "connections")
                 .as_array()
                 .cloned()
@@ -5124,7 +5490,9 @@ mod session {
                     ),
                 ]);
             }
-            let found = search_database(&searched).await;
+            let found = within("search-database", search_database(&searched))
+                .await
+                .and_then(|found| found);
             let _ = IndexedDbStore::delete_named(DATABASE).await;
             Ok(format!(
                 "after the reload the connection is listed as credential_needed ({wanted}) and \

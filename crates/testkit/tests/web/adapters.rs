@@ -255,6 +255,16 @@ fn requests_are_placed_where_the_browser_admits_them() {
 
 #[test]
 #[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_request_awaited_after_it_has_ended_still_gives_its_outcome() {
+    // Two reads of one transaction, awaited through the adapter's wait only once both have
+    // ended, as a scan awaits its second read after its first: each gives its outcome, where a
+    // wait that set its handlers after the events had fired would never end.
+    covers!(W: "ARC-024");
+    passes("late_request").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn the_store_leaves_nothing_outside_indexeddb() {
     // After the store has been written and read through the probe, the origin holds no cookie,
     // no key in `localStorage` or `sessionStorage`, no Cache API entry and nothing in the

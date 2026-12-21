@@ -15,7 +15,7 @@ mod lock;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use firecraft_model::{Category, Error, ErrorCode, StaticText, error_code, text};
+use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
 use firecraft_ports::{
     BoxFuture, Clock, InstanceGuard, KeyProtector, KeyRange, KvStore, MaybeSend, MaybeSync, Random,
     shared,
@@ -438,19 +438,31 @@ impl Local {
         Ok(slot)
     }
 
+    /// Tells the phase of the store's opening that begins (ARC-081): at [`Level::Debug`], text
+    /// written here only (SEC-041), so that an opening that never ends can be placed. A logger
+    /// that does not keep that level keeps nothing.
+    fn phase(&self, phase: StaticText) {
+        if let Some(logger) = &self.net.logger {
+            logger.log(Record::new(Level::Debug, phase));
+        }
+    }
+
     /// Takes the instance lock and makes the adapters, if not done yet. `false` when another
     /// instance holds the store.
     async fn take_ports(&self, slot: &mut Slot, ports: &StorePorts) -> Result<bool, Error> {
         if slot.guard.is_none() {
+            self.phase(text!("engine store: taking the instance lock"));
             match ports.source.lock().await? {
                 Some(guard) => slot.guard = Some(guard),
                 None => return Ok(false),
             }
         }
         if slot.kv.is_none() {
+            self.phase(text!("engine store: opening the key-value store"));
             slot.kv = Some(ports.source.open_kv().await?);
         }
         if slot.keys.is_none() {
+            self.phase(text!("engine store: making the key protector"));
             slot.keys = Some(ports.source.key_protector()?);
         }
         Ok(true)
@@ -475,18 +487,21 @@ impl Local {
         }
         let kv = slot.kv()?;
         let keys = slot.keys()?;
+        self.phase(text!("engine store: looking for a record"));
         let created = kv.scan(RECORDS, KeyRange::all(), 1).await?.is_empty();
-        let store = Store::open(
-            firecraft_store::Ports {
-                kv,
-                keys,
-                random: Arc::clone(&ports.random),
-                clock: Arc::clone(&ports.clock),
-            },
-            families_for(ports.credentials),
-            ports.fencing,
-        )
-        .await?;
+        self.phase(text!("engine store: opening the store"));
+        let store_ports = firecraft_store::Ports {
+            kv,
+            keys,
+            random: Arc::clone(&ports.random),
+            clock: Arc::clone(&ports.clock),
+        };
+        let families = families_for(ports.credentials);
+        let store = match &self.net.logger {
+            Some(logger) => Store::open_logged(store_ports, families, ports.fencing, logger).await,
+            None => Store::open(store_ports, families, ports.fencing).await,
+        }?;
+        self.phase(text!("engine store: making the keeper"));
         let mut keeper = Keeper::new(&store, ports.credentials)?;
         // The signer lets go of a session's key when the session drops its credential: on the
         // web the key is held apart from the credential, which is only a handle (SEC-076).
@@ -501,7 +516,9 @@ impl Local {
         slot.keeper = Some(keeper);
         // The connections are read as the store opens; a failure leaves them to the first
         // command that needs them, which reports it.
+        self.phase(text!("engine store: reading the connections"));
         let _ = self.read_connections(slot).await;
+        self.phase(text!("engine store: open"));
         Ok(state)
     }
 
@@ -531,5 +548,117 @@ fn classify(error: Error) -> StoreState {
         StoreState::Refused { error }
     } else {
         StoreState::Failed { error }
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    //! The phases the engine tells as it opens the store (ARC-081), with the store's own between
+    //! them, for a diagnosis of an opening that never ends.
+
+    use std::sync::Arc;
+
+    use firecraft_model::{Level, UtcTime};
+    use firecraft_ports::fakes::{FakeClock, FakeRandom, FakeSpawner, block_on};
+    use firecraft_ports::{Logger, RingBufferSink};
+    use firecraft_store::Fencing;
+    use firecraft_testkit::covers;
+
+    use crate::store_tests::{Source, about, new_source};
+    use crate::{CredentialHome, Engine, Ports, StorePorts, StoreState, commands};
+
+    fn engine(source: &Source, level: Level) -> (Engine, Arc<RingBufferSink>) {
+        let sink = Arc::new(RingBufferSink::default());
+        let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+        let ports = Ports {
+            spawner: Arc::new(FakeSpawner::new()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(sink.clone(), Arc::new(clock)).with_max_level(level),
+        };
+        let store = StorePorts {
+            source: Arc::new(source.clone()),
+            random: Arc::new(FakeRandom::with_seed(7)),
+            clock: Arc::new(FakeClock::default()),
+            fencing: Fencing::Epoch,
+            credentials: CredentialHome::Session,
+        };
+        let engine = Engine::with_store(
+            commands::registry(about()).unwrap(),
+            ports,
+            Some(store),
+            None,
+        );
+        (engine, sink)
+    }
+
+    fn messages(sink: &RingBufferSink) -> Vec<&'static str> {
+        sink.entries()
+            .iter()
+            .map(|entry| entry.record.message().as_str())
+            .collect()
+    }
+
+    #[test]
+    fn opening_the_store_tells_each_phase_with_the_store_s_own_between() {
+        covers!("ARC-081", "SEC-041");
+        let source = new_source();
+        let (first, _) = engine(&source, Level::Debug);
+        assert_eq!(
+            block_on(first.open_store()),
+            Some(StoreState::Ready { created: true })
+        );
+        drop(first);
+        let (engine, sink) = engine(&source, Level::Debug);
+        assert_eq!(
+            block_on(engine.open_store()),
+            Some(StoreState::Ready { created: false })
+        );
+        let told = messages(&sink);
+        let order = [
+            "engine store: taking the instance lock",
+            "engine store: opening the key-value store",
+            "engine store: making the key protector",
+            "engine store: looking for a record",
+            "engine store: opening the store",
+            "store opening: attempt",
+            "store opening: taking the store over",
+            "store opening: opened",
+            "engine store: making the keeper",
+            "engine store: reading the connections",
+            "engine store: open",
+        ];
+        // Each phase is found after the one before it.
+        let mut rest = told.iter();
+        for phase in order {
+            assert!(
+                rest.any(|message| *message == phase),
+                "{phase} is not told in order: {told:?}"
+            );
+        }
+        for entry in sink.entries().iter().filter(|entry| {
+            let message = entry.record.message().as_str();
+            message.starts_with("engine store: ") || message.starts_with("store opening: ")
+        }) {
+            assert_eq!(entry.record.level(), Level::Debug);
+            assert!(entry.record.facts().is_empty(), "{}", entry.record);
+        }
+    }
+
+    #[test]
+    fn a_logger_at_its_usual_level_keeps_none_of_the_phases() {
+        covers!("ARC-081");
+        let (engine, sink) = engine(&new_source(), Logger::DEFAULT_MAX_LEVEL);
+        assert_eq!(
+            block_on(engine.open_store()),
+            Some(StoreState::Ready { created: true })
+        );
+        assert!(
+            messages(&sink)
+                .iter()
+                .all(|message| !message.starts_with("engine store: ")
+                    && !message.starts_with("store opening: ")),
+            "{:?}",
+            messages(&sink)
+        );
     }
 }

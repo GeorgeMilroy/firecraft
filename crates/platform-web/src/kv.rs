@@ -63,8 +63,8 @@ use web_sys::{
 use crate::indexeddb::{
     COMPLETE, COPIED, COPY_OBJECT_STORES, COPY_PAGE, COPY_STATE, DATABASE, IdbBound, IdbKey,
     IdbRange, LEGACY_COPIED, LEGACY_STATE, RECORDS, SCHEMA_VERSION, bytes_of, closed, damaged,
-    engine_failed, error_for, key_of, legacy_copy_name, range_of, request_count, stores_to_create,
-    unavailable,
+    engine_failed, error_for, key_of, legacy_copy_name, range_of, request_count, request_ended,
+    stores_to_create, unavailable,
 };
 
 /// The browser's IndexedDB factory.
@@ -88,19 +88,37 @@ pub(crate) fn thrown(value: &JsValue, writing: bool) -> Error {
 }
 
 /// Completes with the request's result once it succeeds, or with its error.
-pub(crate) async fn finished(request: &IdbRequest, writing: bool) -> Result<JsValue, Error> {
-    let promise = Promise::new(&mut |resolve, reject| {
-        request.set_onsuccess(Some(&resolve));
-        request.set_onerror(Some(&reject));
-    });
-    let outcome = JsFuture::from(promise).await;
-    request.set_onsuccess(None);
-    request.set_onerror(None);
-    if outcome.is_err() {
-        let name = exception_name(request.error().ok().flatten());
-        return Err(error_for(name.as_deref(), writing));
+///
+/// A request that has already ended when this is called (its `readyState` is `done`) fires no
+/// event again, so its outcome is read at once: a handler set after its event would wait for
+/// ever. A scan awaits its second request after its first, and nothing in a browser's order of
+/// events promises that the second has not ended by then ([`request_ended`]).
+///
+/// # Errors
+///
+/// The error the request failed with, as [`error_for`] names it.
+pub async fn finished(request: &IdbRequest, writing: bool) -> Result<JsValue, Error> {
+    let state = Reflect::get(request, &"readyState".into())
+        .ok()
+        .and_then(|value| value.as_string());
+    if !request_ended(state.as_deref()) {
+        let promise = Promise::new(&mut |resolve, reject| {
+            request.set_onsuccess(Some(&resolve));
+            request.set_onerror(Some(&reject));
+        });
+        let outcome = JsFuture::from(promise).await;
+        request.set_onsuccess(None);
+        request.set_onerror(None);
+        if outcome.is_err() {
+            let name = exception_name(request.error().ok().flatten());
+            return Err(error_for(name.as_deref(), writing));
+        }
     }
-    request.result().map_err(|value| thrown(&value, writing))
+    match request.error() {
+        Ok(Some(exception)) => Err(error_for(Some(&exception.name()), writing)),
+        Ok(None) => request.result().map_err(|value| thrown(&value, writing)),
+        Err(value) => Err(thrown(&value, writing)),
+    }
 }
 
 /// A promise that resolves when `transaction` commits and rejects when it aborts. Made before

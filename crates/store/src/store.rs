@@ -14,12 +14,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use firecraft_model::secret::erase;
-use firecraft_model::{Category, Error, SecretBytes, StaticText, text};
+use firecraft_model::{Category, Error, Level, Record, SecretBytes, StaticText, text};
 use firecraft_ports::keys::{AUTHENTICATION_FAILED, NONCE_LEN, TAG_LEN};
 use firecraft_ports::kv::PRECONDITION_FAILED;
 use firecraft_ports::{
-    Clock, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Precondition, Random,
-    WriteBatch,
+    Clock, DeviceKeyState, KeyId, KeyProtector, KeyRange, KvEntry, KvStore, Logger, Precondition,
+    Random, WriteBatch,
 };
 
 use crate::errors::{
@@ -109,6 +109,21 @@ pub struct Ports {
     pub random: Arc<dyn Random>,
     /// The waits of a takeover that starts again (ARC-045).
     pub clock: Arc<dyn Clock>,
+}
+
+/// Where an opening tells each phase as it begins (ARC-081), so that an opening that never ends
+/// can be placed: one record at [`Level::Debug`] per phase, of text written here only, with no
+/// key, record, identifier or count (SEC-041). Nothing is kept unless the logger keeps that
+/// level, and an opening given no logger tells nothing.
+#[derive(Clone, Default)]
+struct Phases(Option<Logger>);
+
+impl Phases {
+    fn begin(&self, phase: StaticText) {
+        if let Some(logger) = &self.0 {
+            logger.log(Record::new(Level::Debug, phase));
+        }
+    }
 }
 
 /// How the store keeps a second instance from writing (ARC-045).
@@ -385,6 +400,8 @@ pub struct Store {
     /// Whether this instance made the pre-migration copy: the migrated store has then not yet
     /// been opened, and the copy is kept whatever else it migrates (LOC-022).
     made_copy: bool,
+    /// Where the phases are told while the store is being opened; nothing once it is open.
+    phases: Phases,
 }
 
 impl fmt::Debug for Store {
@@ -432,6 +449,31 @@ impl Store {
         families: &[FamilySpec],
         fencing: Fencing,
     ) -> Result<Self, Error> {
+        Self::open_telling(ports, families, fencing, None).await
+    }
+
+    /// [`Store::open`], telling `logger` each phase of the opening as it begins, at
+    /// [`Level::Debug`] (ARC-081): a logger that does not keep that level keeps nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::open`].
+    pub async fn open_logged(
+        ports: Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+        logger: &Logger,
+    ) -> Result<Self, Error> {
+        Self::open_telling(ports, families, fencing, Some(logger.clone())).await
+    }
+
+    async fn open_telling(
+        ports: Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+        logger: Option<Logger>,
+    ) -> Result<Self, Error> {
+        let phases = Phases(logger);
         for (index, spec) in families.iter().enumerate() {
             if families
                 .iter()
@@ -446,7 +488,8 @@ impl Store {
         // so that this process still counts every seal it made (LOC-012).
         let mut carried = Seals::new();
         loop {
-            match Self::open_once(&ports, families, fencing, &mut carried).await {
+            phases.begin(text!("store opening: attempt"));
+            match Self::open_once(&ports, families, fencing, &mut carried, &phases).await {
                 // Another tab changed the store while this one took it over: this tab waits a
                 // time of its own and starts again, a bounded number of times (ARC-045).
                 Err(error) if error.code() == PRECONDITION_FAILED => {
@@ -455,9 +498,18 @@ impl Store {
                         return Err(errors::error(Category::Conflict, TAKEOVER_FAILED));
                     }
                     let wait = takeover_wait(&*ports.random, attempt)?;
+                    phases.begin(text!("store opening: waiting to take over again"));
                     ports.clock.sleep(wait).await;
                 }
-                other => return other,
+                Ok(mut store) => {
+                    phases.begin(text!("store opening: opened"));
+                    store.phases = Phases::default();
+                    return Ok(store);
+                }
+                Err(error) => {
+                    phases.begin(text!("store opening: failed"));
+                    return Err(error);
+                }
             }
         }
     }
@@ -467,28 +519,38 @@ impl Store {
         families: &[FamilySpec],
         fencing: Fencing,
         carried: &mut Seals,
+        phases: &Phases,
     ) -> Result<Self, Error> {
+        phases.begin(text!("store opening: looking for a record"));
         let empty = ports.kv.scan(RECORDS, KeyRange::all(), 1).await?.is_empty();
+        phases.begin(text!("store opening: reading the device key's state"));
         match ports.keys.state().await? {
             DeviceKeyState::Unavailable(cause) => return Err(errors::key_unavailable(cause)),
             // The store exists: a new key would make it unreadable for good (LOC-062).
             DeviceKeyState::Absent if !empty => return Err(errors::key_not_found()),
             DeviceKeyState::Absent => {
+                phases.begin(text!("store opening: creating the device key"));
                 ports.keys.create().await?;
                 if ports.keys.state().await? != DeviceKeyState::Ready {
                     return Err(errors::error(Category::Internal, KEY_NOT_CREATED));
                 }
-                Self::create(ports, families, fencing, carried).await?;
+                Self::create(ports, families, fencing, carried, phases).await?;
             }
             DeviceKeyState::Ready if empty => {
-                Self::create(ports, families, fencing, carried).await?;
+                Self::create(ports, families, fencing, carried, phases).await?;
             }
             DeviceKeyState::Ready => {}
         }
-        Self::open_existing(ports, families, fencing, carried).await
+        Self::open_existing(ports, families, fencing, carried, phases).await
     }
 
-    fn empty(ports: &Ports, families: &[FamilySpec], fencing: Fencing, meta: u32) -> Self {
+    fn empty(
+        ports: &Ports,
+        families: &[FamilySpec],
+        fencing: Fencing,
+        meta: u32,
+        phases: &Phases,
+    ) -> Self {
         Self {
             ports: ports.clone(),
             known: families.to_vec(),
@@ -501,6 +563,7 @@ impl Store {
             used: BTreeMap::new(),
             not_held: None,
             made_copy: false,
+            phases: phases.clone(),
         }
     }
 
@@ -513,8 +576,10 @@ impl Store {
         families: &[FamilySpec],
         fencing: Fencing,
         carried: &mut Seals,
+        phases: &Phases,
     ) -> Result<(), Error> {
-        let mut store = Self::empty(ports, families, fencing, 1);
+        phases.begin(text!("store opening: creating the store"));
+        let mut store = Self::empty(ports, families, fencing, 1, phases);
         store.count_carried(carried);
         ports.keys.prepare(KeyId::Meta { generation: 1 }).await?;
         let batch = WriteBatch::new().require(RECORDS, OwnRecord::Format.key(1).into_bytes(), None);
@@ -531,13 +596,16 @@ impl Store {
         families: &[FamilySpec],
         fencing: Fencing,
         carried: &mut Seals,
+        phases: &Phases,
     ) -> Result<Self, Error> {
-        let (mut store, mut inventory) = Self::load(ports, families, fencing, carried).await?;
+        let (mut store, mut inventory) =
+            Self::load(ports, families, fencing, carried, phases).await?;
         if fencing == Fencing::Epoch {
             let count = inventory
                 .own
                 .get(&(store.meta, String::from("count")))
                 .cloned();
+            phases.begin(text!("store opening: taking the store over"));
             let taken = store.take_over(count).await;
             match taken {
                 // The store cannot be taken over now: it is read, and changes are refused with
@@ -555,8 +623,9 @@ impl Store {
             let taken = (store.meta_reserved, store.used.get(&meta).copied());
             // The tab that held the store may have raised a count meanwhile, so everything is
             // read again before anything is sealed (ARC-045).
+            phases.begin(text!("store opening: reading the store again"));
             let (mut again, inventory_again) =
-                Self::load(ports, families, fencing, carried).await?;
+                Self::load(ports, families, fencing, carried, phases).await?;
             if again.epoch_sealed != held {
                 return Err(firecraft_ports::kv::precondition_failed());
             }
@@ -574,6 +643,7 @@ impl Store {
             inventory = inventory_again;
             // Holding the store, this tab makes room before anything else, so that no own
             // record is written where a later takeover would not fit (LOC-061).
+            phases.begin(text!("store opening: making room under the meta key"));
             let room = store.make_meta_room(1).await;
             match room {
                 // Every change will be refused with the reason, and the store is read.
@@ -581,8 +651,10 @@ impl Store {
                 other => store.carry_on_error(other, carried)?,
             }
         }
+        phases.begin(text!("store opening: cleaning up"));
         let cleaned = store.clean_up(&inventory).await;
         store.carry_on_error(cleaned, carried)?;
+        phases.begin(text!("store opening: settling the copy before a migration"));
         let settled = store.settle_backup().await;
         store.carry_on_error(settled, carried)?;
         Ok(store)
@@ -646,11 +718,14 @@ impl Store {
         families: &[FamilySpec],
         fencing: Fencing,
         carried: &Seals,
+        phases: &Phases,
     ) -> Result<(Self, Inventory), Error> {
+        phases.begin(text!("store opening: reading every record"));
         let inventory = Inventory::read(&*ports.kv).await?;
         // A newer format may lay its own records out differently, so the format records are
         // read before the layout of the others is judged (LOC-023).
-        Self::refuse_newer_format(ports, families, fencing, &inventory).await?;
+        phases.begin(text!("store opening: checking the format"));
+        Self::refuse_newer_format(ports, families, fencing, &inventory, phases).await?;
         if inventory.malformed_own {
             return Err(errors::format_unreadable());
         }
@@ -660,7 +735,8 @@ impl Store {
             (_, 0) => return Err(errors::format_unreadable()),
             _ => return Err(errors::error(Category::Internal, TWO_META_GENERATIONS)),
         };
-        let mut store = Self::empty(ports, families, fencing, meta);
+        phases.begin(text!("store opening: opening the store's own records"));
+        let mut store = Self::empty(ports, families, fencing, meta, phases);
         let mut format_found = false;
         let mut count_found = false;
         // The format record first: whether this device's key opens the store is decided by it
@@ -764,12 +840,13 @@ impl Store {
         families: &[FamilySpec],
         fencing: Fencing,
         inventory: &Inventory,
+        phases: &Phases,
     ) -> Result<(), Error> {
         for ((meta, name), stored) in &inventory.own {
             if name != "format" {
                 continue;
             }
-            let reader = Self::empty(ports, families, fencing, *meta);
+            let reader = Self::empty(ports, families, fencing, *meta, phases);
             // A keychain that cannot be used ends the opening here (LOC-016): passing over it
             // would leave the format unchecked if the keychain answered the next call. Any
             // other record that does not open is judged later, as said above.
@@ -904,6 +981,9 @@ impl Store {
                         .next
                         .is_some_and(|next| next.generation == *generation);
                 if !named {
+                    self.phases.begin(text!(
+                        "store opening: deleting a generation no pointer names"
+                    ));
                     self.delete_prefix(&generation_prefix(id, *generation))
                         .await?;
                 }
@@ -928,6 +1008,9 @@ impl Store {
             {
                 live.extend(generations.keys());
             }
+            self.phases.begin(text!(
+                "store opening: dropping the keys of a family's old generations"
+            ));
             self.ports
                 .keys
                 .retain(
@@ -938,6 +1021,8 @@ impl Store {
                 .await
                 .map_err(|error| self.fenced_copy_error(error))?;
         }
+        self.phases
+            .begin(text!("store opening: dropping the old meta keys"));
         self.ports
             .keys
             .retain(None, vec![self.meta], self.copy_fence())
@@ -956,9 +1041,17 @@ impl Store {
                 || state.refused.is_some()
                 || matches!(self.status(id), FamilyStatus::NeedsMigration { .. })
         });
-        if pending || self.not_held.is_some() || !self.ports.kv.has_backup().await? {
+        if pending || self.not_held.is_some() {
             return Ok(());
         }
+        self.phases.begin(text!(
+            "store opening: looking for the copy before a migration"
+        ));
+        if !self.ports.kv.has_backup().await? {
+            return Ok(());
+        }
+        self.phases
+            .begin(text!("store opening: removing the copy before a migration"));
         match self.ports.kv.remove_backup(self.copy_fence()).await {
             // A tab that has lost the store leaves the copy to the one that holds it, which may
             // have just made it for its own migration (ARC-045): its next write says why.
@@ -1161,6 +1254,7 @@ impl Store {
         schema_version: u32,
         plaintext: &[u8],
     ) -> Result<Vec<u8>, Error> {
+        self.phases.begin(text!("store opening: sealing a record"));
         let used = self.used.entry(key).or_insert(0);
         *used = used.saturating_add(1);
         let mut nonce = [0_u8; NONCE_LEN];
@@ -1739,6 +1833,7 @@ impl Store {
         } else {
             batch
         };
+        self.phases.begin(text!("store opening: writing a batch"));
         match self.ports.kv.write(batch).await {
             Err(error) if fenced && error.code() == PRECONDITION_FAILED => {
                 Err(errors::error(Category::Conflict, STORE_LOST))
@@ -2136,5 +2231,141 @@ mod bound_tests {
             EXHAUSTED
         );
         assert_eq!(rig.entries(), before);
+    }
+}
+
+#[cfg(test)]
+mod phase_tests {
+    //! The phases an opening tells (ARC-081): what a diagnosis of an opening that never ends
+    //! reads, and nothing for a logger that does not keep the level.
+
+    use std::sync::Arc;
+
+    use firecraft_model::Level;
+    use firecraft_ports::fakes::FakeClock;
+    use firecraft_ports::{Logger, RingBufferSink};
+    use firecraft_testkit::covers;
+
+    use super::{Fencing, Store};
+    use crate::tests::{FAMILIES, Notes, Rig, note, note_key, run};
+
+    fn logger(level: Level) -> (Logger, Arc<RingBufferSink>) {
+        let sink = Arc::new(RingBufferSink::default());
+        let logger =
+            Logger::new(sink.clone(), Arc::new(FakeClock::default())).with_max_level(level);
+        (logger, sink)
+    }
+
+    fn messages(sink: &RingBufferSink) -> Vec<&'static str> {
+        sink.entries()
+            .iter()
+            .map(|entry| entry.record.message().as_str())
+            .collect()
+    }
+
+    #[test]
+    fn opening_an_existing_store_tells_each_phase_as_it_begins_and_nothing_once_open() {
+        covers!("ARC-081", "SEC-041");
+        let rig = Rig::fenced();
+        drop(rig.open_with(&FAMILIES, Fencing::Epoch).unwrap());
+        let (logger, sink) = logger(Level::Debug);
+        let mut store = run(Store::open_logged(
+            rig.ports(),
+            &FAMILIES,
+            Fencing::Epoch,
+            &logger,
+        ))
+        .unwrap();
+        let told = messages(&sink);
+        // In the order the opening of a store that exists takes them.
+        let order = [
+            "store opening: attempt",
+            "store opening: looking for a record",
+            "store opening: reading the device key's state",
+            "store opening: reading every record",
+            "store opening: checking the format",
+            "store opening: opening the store's own records",
+            "store opening: taking the store over",
+            "store opening: sealing a record",
+            "store opening: writing a batch",
+            "store opening: reading the store again",
+            "store opening: making room under the meta key",
+            "store opening: cleaning up",
+            "store opening: dropping the keys of a family's old generations",
+            "store opening: dropping the old meta keys",
+            "store opening: settling the copy before a migration",
+            "store opening: looking for the copy before a migration",
+            "store opening: opened",
+        ];
+        // Each phase is found after the one before it.
+        let mut rest = told.iter();
+        for phase in order {
+            assert!(
+                rest.any(|message| *message == phase),
+                "{phase} is not told in order: {told:?}"
+            );
+        }
+        // Static text alone: no code, fact or place that could carry a key, a name or a count.
+        for entry in sink.entries() {
+            assert_eq!(entry.record.level(), Level::Debug);
+            assert!(entry.record.facts().is_empty(), "{}", entry.record);
+            assert!(entry.record.code().is_none(), "{}", entry.record);
+        }
+        // Once open, the store's own writes tell nothing more.
+        let before = sink.entries().len();
+        run(store.put::<Notes>(note_key(1), note(1))).unwrap();
+        assert_eq!(sink.entries().len(), before);
+    }
+
+    #[test]
+    fn a_logger_that_keeps_no_debug_record_keeps_nothing_of_an_opening() {
+        covers!("ARC-081", "SEC-041");
+        let rig = Rig::fenced();
+        let (logger, sink) = logger(Logger::DEFAULT_MAX_LEVEL);
+        drop(
+            run(Store::open_logged(
+                rig.ports(),
+                &FAMILIES,
+                Fencing::Epoch,
+                &logger,
+            ))
+            .unwrap(),
+        );
+        drop(
+            run(Store::open_logged(
+                rig.ports(),
+                &FAMILIES,
+                Fencing::Epoch,
+                &logger,
+            ))
+            .unwrap(),
+        );
+        assert!(sink.entries().is_empty());
+    }
+
+    #[test]
+    fn a_new_store_tells_that_it_is_created() {
+        covers!("ARC-081");
+        let rig = Rig::fenced();
+        let (logger, sink) = logger(Level::Debug);
+        drop(
+            run(Store::open_logged(
+                rig.ports(),
+                &FAMILIES,
+                Fencing::Epoch,
+                &logger,
+            ))
+            .unwrap(),
+        );
+        let told = messages(&sink);
+        assert!(
+            told.contains(&"store opening: creating the device key"),
+            "{told:?}"
+        );
+        assert!(
+            told.contains(&"store opening: creating the store"),
+            "{told:?}"
+        );
+        assert_eq!(told.last(), Some(&"store opening: opened"));
     }
 }

@@ -210,6 +210,15 @@ pub fn request_count(limit: usize) -> Option<u32> {
     }
 }
 
+/// Whether a request whose `readyState` reads `state` has ended: `done` once its `success` or
+/// `error` event has been fired, `pending` before (W3C Indexed Database API 3.0, `IDBRequest`).
+/// An ended request fires no event again, so its outcome is read as it stands; anything else,
+/// a value no engine gives included, is waited for.
+#[must_use]
+pub fn request_ended(state: Option<&str>) -> bool {
+    state == Some("done")
+}
+
 /// The browser's IndexedDB is missing: the page is in a browser or a mode that offers none.
 pub const UNAVAILABLE: ErrorCode = error_code!("store.unavailable");
 /// The connection was closed because another tab deletes or upgrades the database; the store
@@ -500,6 +509,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_request_that_has_ended_is_read_as_it_stands_and_any_other_is_waited_for() {
+        // A handler set on a request that has already fired its event would wait for ever.
+        covers!("ARC-024");
+        assert!(super::request_ended(Some("done")));
+        assert!(!super::request_ended(Some("pending")));
+        assert!(!super::request_ended(None));
+        assert!(!super::request_ended(Some("DONE")));
     }
 
     #[test]

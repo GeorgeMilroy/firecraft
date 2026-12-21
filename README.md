@@ -14,6 +14,7 @@ Inspect data, run queries and review changes in one place, on Windows, macOS and
 
 [Features](#planned-scope) ·
 [Downloads](#downloads) ·
+[User guide](docs/guide/README.md) ·
 [Specifications](docs/specs/README.md) ·
 [Delivery plan](docs/specs/013-delivery.md) ·
 [Contributing](CONTRIBUTING.md) ·

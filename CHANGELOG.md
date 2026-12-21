@@ -412,6 +412,7 @@ All notable changes to FireCraft are recorded here. The format follows
   and when an advisory is published. A published release is never deleted.
 - The `main` workflow writes the release notes on every commit, and reports how long the checks
   took against the 20-minute target.
+- A user guide (`docs/guide/`): connecting, each method, what the device keeps, `firecraft-cli`.
 
 ### Changed
 

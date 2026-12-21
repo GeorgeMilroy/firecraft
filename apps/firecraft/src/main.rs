@@ -315,6 +315,11 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 // The desktop keeps its data in its own folder: no browser to ask (SEC-077).
                 storage: None,
             });
+            // What the diagnostics bundle says draws the window (ARC-082).
+            if let Some(state) = &cc.wgpu_render_state {
+                let backend = state.adapter.get_info().backend;
+                app = app.with_renderer(format!("wgpu, {backend:?}"));
+            }
             app.start(&cc.egui_ctx);
             Ok(Box::new(Desktop {
                 app,

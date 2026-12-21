@@ -586,8 +586,8 @@ fn the_keyboard_reaches_every_control_in_reading_order_with_its_ring_on_screen()
     for width in [360.0, 800.0, 1920.0] {
         for screen in ["Home", "Settings"] {
             // Tall enough that nothing scrolls, so the positions read after the walk are
-            // those the focus met.
-            let mut harness = Rig::new().mount_at(width, 5000.0);
+            // those the focus met: Settings at the narrowest width is the tallest.
+            let mut harness = Rig::new().mount_at(width, 7000.0);
             click(&mut harness, screen);
             harness.remove_cursor();
             harness.run_ok();

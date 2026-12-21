@@ -202,3 +202,108 @@ pub fn report_list(ui: &mut Ui, report: &CapabilityReport) -> usize {
     );
     absent.len()
 }
+
+// ----- the web's own warnings ------------------------------------------------------------------
+
+/// What the web app says on first use and whenever a credential is added (SEC-074): the page is
+/// only as trustworthy as the server that delivered it, so the desktop app or a copy the user
+/// hosts is the safer place for production credentials.
+#[must_use]
+pub fn safer_choice() -> String {
+    tr!(
+        "For production credentials, the desktop app or a copy of FireCraft that you host \
+         yourself is the safer choice: this page is only as trustworthy as the server that \
+         delivered it."
+    )
+}
+
+/// Shows [`safer_choice`] as a notice when the app runs on the web, and nothing on desktop.
+/// Returns whether it showed it. First run and **Add connection** call it where a credential is
+/// about to be added; Home shows it in its notices.
+pub fn safer_choice_notice(ui: &mut Ui, platform: firecraft_ports::PlatformKind) -> bool {
+    if platform != firecraft_ports::PlatformKind::Web {
+        return false;
+    }
+    feedback::banner(ui, Status::Info, &safer_choice(), None);
+    true
+}
+
+/// What the web app says before it looks for emulators (CON-030): the browser may ask for
+/// permission to reach this computer's local network (KC-302, KC-304).
+#[must_use]
+pub fn local_network_notice() -> String {
+    tr!(
+        "To look for emulators, this page sends requests to this computer. Your browser may ask \
+         whether the page may reach devices on your local network: allow it to find emulators, \
+         or add one by its address instead."
+    )
+}
+
+/// The browsers that the web build tells apart for loopback requests from an HTTPS page. The
+/// browser host says which one it runs in; the interface decides from that alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Browser {
+    /// A browser that asks the user before a page reaches loopback (Chrome from version 142,
+    /// Firefox from version 153: KC-302, KC-304), or lets it.
+    AsksOrAllows,
+    /// Safari, which blocks a request from an HTTPS page to loopback as mixed content and has
+    /// no permission to ask for (KC-305).
+    Safari,
+}
+
+/// Whether the web app, served from a page that is `secure` (HTTPS) or not, can reach an
+/// emulator on loopback in `browser` (CON-030).
+///
+/// This rests on KC-305, which the knowledge register holds as Inferred: that Safari blocks a
+/// request from an HTTPS page to `http://127.0.0.1` and `http://localhost` and offers no
+/// permission to allow it. Until a Safari web test settles it, every decision about Safari goes
+/// through this one function.
+#[must_use]
+pub const fn can_reach_loopback(browser: Browser, secure: bool) -> bool {
+    !(secure && matches!(browser, Browser::Safari))
+}
+
+/// What the web app says, in place of looking for emulators, in a browser that cannot reach
+/// loopback from this page (CON-030): why, and the desktop app.
+#[must_use]
+pub fn loopback_blocked_notice() -> String {
+    tr!(
+        "This browser does not let a page served over HTTPS reach this computer, so it cannot \
+         find or reach emulators running here. The desktop app for Windows and macOS can."
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Browser, can_reach_loopback, local_network_notice, safer_choice};
+
+    #[test]
+    fn safari_on_an_https_page_cannot_reach_loopback_and_the_others_can_once_allowed() {
+        firecraft_testkit::covers!("CON-030");
+        // The assumption of KC-305 (Inferred): Safari blocks loopback from an HTTPS page.
+        assert!(!can_reach_loopback(Browser::Safari, true));
+        // Over plain HTTP the request is not mixed content.
+        assert!(can_reach_loopback(Browser::Safari, false));
+        // Chrome and Firefox ask the user first (KC-302, KC-304).
+        assert!(can_reach_loopback(Browser::AsksOrAllows, true));
+        assert!(can_reach_loopback(Browser::AsksOrAllows, false));
+        let asked = local_network_notice();
+        assert!(
+            asked.contains("may ask") && asked.contains("local network"),
+            "{asked}"
+        );
+    }
+
+    #[test]
+    fn the_safer_choice_names_the_desktop_app_and_a_copy_hosted_by_the_user() {
+        let said = safer_choice();
+        for words in [
+            "production credentials",
+            "desktop app",
+            "host yourself",
+            "safer",
+        ] {
+            assert!(said.contains(words), "{words}: {said}");
+        }
+    }
+}

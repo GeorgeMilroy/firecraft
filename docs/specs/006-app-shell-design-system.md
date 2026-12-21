@@ -116,7 +116,7 @@ app.
 | UX-022 | From the Medium breakpoint up, the workspace MUST support splitting into panes horizontally and vertically, moving tabs between panes by dragging, and resizing panes. | M2 | UI |
 | UX-023 | Each tab MUST keep back and forward history of the resources visited in it. | M2 | UI |
 | UX-024 | On restart the app MUST restore every window with its open tabs, splits and selections (UX-301). Restored tabs MUST NOT issue remote requests until the user focuses them and chooses to load, so that reopening the app costs nothing. | M2 | UI, E |
-| UX-025 | The **command palette** MUST open with one shortcut and list, with fuzzy matching: every command available in the current context with its shortcut, open tabs, connections, known resources of every connection (UX-316), saved queries and settings. Recently used entries rank first. | M1 | UI |
+| UX-025 | The **command palette** MUST open with one shortcut and list, with fuzzy matching: every command available in the current context with its shortcut, open tabs, connections, known resources of every connection (UX-316), saved queries and settings. Recently used entries rank first. Resources join the list in M2 (UX-316) and saved queries in the milestone that brings them (spec 007). | M1 | UI |
 | UX-026 | **Go to path** MUST accept a typed or pasted resource path for the active service, with completion from names already known locally, and open it. | M2 | UI |
 | UX-027 | Every resource view MUST show its full path as an editable breadcrumb with a copy action. | M2 | UI |
 | UX-028 | Context menus MUST offer every action that applies to the item under the pointer or focus, and MUST be openable from the keyboard. Every context-menu action is also in the command palette. | M2 | UI |

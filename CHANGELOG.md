@@ -348,8 +348,23 @@ All notable changes to FireCraft are recorded here. The format follows
   started.
 - Listing the projects of a Google Cloud CLI account while adding it uses the token printed when
   its location was confirmed, so the CLI is not run a second time.
+- A command palette (Ctrl+K, Command-K on macOS) finds commands, open tabs, connections and
+  settings by fuzzy search, shows each one's shortcut, and lists the ones used last first. Every
+  menu item, shortcut and palette entry runs the same action.
+- Tabs for the open connections, each named with its environment, and closed with its button.
+- Settings can be reset as a whole or one section at a time, after a question whose default
+  answer is Cancel.
+- About gives diagnostics to copy: version, build, platform, renderer, what this platform can do
+  and the errors shown since start by category, with no project ID, path, document data or
+  credential. Verbose logging can be turned on for one session and shows a marker in the status
+  bar while it is on. On the web, About says where the page came from and its build hash.
+- The web app says on Home that the desktop app or a copy you host yourself is the safer choice
+  for production credentials.
 
 ### Fixed
+
+- Settings, Data shows what is kept even when the store was open before the window was built;
+  before, the section stayed empty.
 
 - A program whose network could not be set up, such as one whose trust store cannot be read,
   logs why and lists its connections as unavailable because the network failed, rather than as

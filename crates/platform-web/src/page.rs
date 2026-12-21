@@ -96,6 +96,13 @@ pub fn framing() -> Framing {
     Framing::OtherOrigin
 }
 
+/// The origin the page was served from, as the browser gives it (SEC-073), or `None` when it
+/// cannot be read. The page shows it; it proves nothing, since it comes from the same server.
+#[must_use]
+pub fn origin() -> Option<String> {
+    web_sys::window()?.location().origin().ok()
+}
+
 fn missing(code: firecraft_model::ErrorCode) -> Error {
     Error::new(Category::Internal, code)
 }

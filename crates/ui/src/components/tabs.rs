@@ -135,9 +135,16 @@ fn tab(
             Stroke::new(stroke::MARK, UNDERLINE.color(&palette)),
         );
     }
-    if let Some(environment) = environment {
-        a11y::describe(&response, &environment.name());
-    }
+    let response = match environment {
+        // The environment is said by its stripe and icon, by the tooltip on hover and focus,
+        // and to assistive technology as the tab's description (UX-004).
+        Some(environment) => {
+            let name = environment.name();
+            a11y::describe(&response, &name);
+            a11y::tooltip(response, &name)
+        }
+        None => response,
+    };
     match disabled {
         Some(reason) => a11y::explain_disabled(ui, &response, reason),
         None => response,

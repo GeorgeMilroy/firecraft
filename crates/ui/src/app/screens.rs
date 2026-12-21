@@ -92,6 +92,19 @@ pub(crate) struct Screens {
     pub about_requested: bool,
     /// About was opened from the app menu in this frame, which retries what failed in it.
     pub about_opened: bool,
+    /// The connections open in tabs, in the order they were opened (UX-004).
+    pub tabs: Vec<String>,
+    /// Resetting settings to their defaults (LOC-051).
+    pub resetting: super::settings::Resetting,
+    /// The diagnostics bundle of About (ARC-082).
+    pub diagnostics: super::diagnostics::Diagnostics,
+    /// What draws the window, as the host reports it (ARC-082).
+    pub renderer: Option<String>,
+    /// The origin the web app was served from, as the browser host reports it (SEC-073).
+    pub origin: Option<String>,
+    /// The actions the screens asked for in this frame, which the shell performs once they are
+    /// drawn (ARC-034).
+    pub asked: Vec<(super::action::Action, super::shell::Via)>,
 }
 
 impl Screens {
@@ -142,6 +155,15 @@ impl Screens {
         if gone || changes.erased {
             self.active = None;
         }
+        // A connection that went takes its tab with it.
+        let listed = matches!(self.connections.load(), Some(Load::Ready(_)));
+        if changes.erased {
+            self.tabs.clear();
+        }
+        let connections = &self.connections;
+        self.tabs.retain(|id| {
+            !changes.connections.went.contains(id) && (!listed || connections.get(id).is_some())
+        });
         // A connection that Add connection saved opens at once (UX-361).
         if let Some(saved) = self.saved.take() {
             self.open(&saved);
@@ -153,6 +175,52 @@ impl Screens {
     pub fn open(&mut self, id: &str) {
         self.active = Some(id.to_owned());
         self.opened = true;
+        // In a tab of its own, after those already open; one tab a connection (UX-004).
+        if !self.tabs.iter().any(|tab| tab == id) {
+            self.tabs.push(id.to_owned());
+        }
+    }
+
+    /// Closes the tab of `id`. When it was the active connection's, the tab before it, or
+    /// else the next, becomes active; without another tab no connection is active.
+    pub fn close_tab(&mut self, id: &str) {
+        let Some(at) = self.tabs.iter().position(|tab| tab == id) else {
+            return;
+        };
+        self.tabs.remove(at);
+        if self.active.as_deref() == Some(id) {
+            self.active = self
+                .tabs
+                .get(at.saturating_sub(1))
+                .or_else(|| self.tabs.first())
+                .cloned();
+        }
+    }
+
+    /// Opens **Add connection** with its method chooser, unless it is open already (CON-001).
+    pub fn add_connection(&mut self) {
+        if self.adding.is_none() {
+            self.adding = Some(Add::new(super::add::Start::Methods));
+        }
+    }
+
+    /// Changes the interface scale by one step, or back to its default, as the zoom shortcuts
+    /// and the scale setting's buttons do (UX-068).
+    pub fn zoom(&mut self, action: &super::action::Action) {
+        use super::action::Action;
+        let mut appearance = crate::appearance::Appearance {
+            scale: self.preferences.scale,
+            ..crate::appearance::Appearance::default()
+        };
+        match action {
+            Action::ZoomIn => appearance.zoom_in(),
+            Action::ZoomOut => appearance.zoom_out(),
+            Action::ZoomReset => appearance.reset_zoom(),
+            _ => return,
+        }
+        let mut preferences = self.preferences;
+        preferences.scale = appearance.scale;
+        self.set_preferences(preferences);
     }
 
     /// The active connection, as last listed.

@@ -625,7 +625,9 @@ fn section_heading(ui: &mut Ui, palette: &Palette, text: String) {
 /// What is saved, family by family, with a way to clear each (LOC-042).
 fn summary(ui: &mut Ui, screens: &mut Screens, palette: &Palette) {
     let data = &mut screens.data;
-    if data.stale && data.reading.is_none() {
+    // Read when something changed, and the first time the section is drawn: the store may
+    // have opened before the app was built, which changes nothing the section sees.
+    if (data.stale || data.summary.is_none()) && data.reading.is_none() {
         data.stale = false;
         data.reading = Some(screens.engine.call::<Summary>(SummaryParams {}));
         if data.summary.is_none() {

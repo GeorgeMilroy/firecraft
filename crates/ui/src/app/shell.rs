@@ -24,11 +24,14 @@ use egui::{
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
+use super::action::Action;
 use super::layout::{LayoutClass, PerClass};
+use super::palette;
 use super::screens::Screens;
 use crate::appearance::Look;
 use crate::components::layout::{Split, splitter};
 use crate::components::menu::{MenuItem, menu_button};
+use crate::components::tabs::workspace_tab;
 use crate::components::{Button, IconButton};
 use crate::fonts::Type;
 use crate::icons::Icon;
@@ -84,12 +87,39 @@ pub(crate) fn handle_window_keys(ctx: &egui::Context, platform: PlatformKind) {
     if platform != PlatformKind::Desktop || ctx.os() != egui::os::OperatingSystem::Mac {
         return;
     }
-    let pressed = |shortcut: &KeyboardShortcut| consume_exact(ctx, shortcut);
-    if pressed(&shortcuts::MINIMIZE_WINDOW) {
-        ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+    for action in [Action::MinimizeWindow, Action::CloseWindow] {
+        if let Some(shortcut) = action.shortcut(platform, true)
+            && consume_exact(ctx, &shortcut)
+        {
+            window_action(ctx, &action);
+        }
     }
-    if pressed(&shortcuts::CLOSE_WINDOW) {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
+}
+
+/// Performs an action on the window: the window keys of a Mac app (UX-007).
+fn window_action(ctx: &egui::Context, action: &Action) {
+    match action {
+        Action::MinimizeWindow => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+        Action::CloseWindow => ctx.send_viewport_cmd(ViewportCommand::Close),
+        _ => {}
+    }
+}
+
+/// How an action was asked for: the control that asked, which gets the focus back when what it
+/// opens closes, and whether it was used from the keyboard (or by assistive technology).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Via {
+    pub opener: Option<Id>,
+    pub keyboard: bool,
+}
+
+impl Via {
+    /// Asked for by the control of `response`, which gets the focus back.
+    pub(crate) fn opened_by(response: &egui::Response) -> Self {
+        Self {
+            opener: Some(response.id),
+            keyboard: !response.clicked_by(egui::PointerButton::Primary),
+        }
     }
 }
 
@@ -235,6 +265,10 @@ pub(crate) struct Shell {
     focus_into: Option<Which>,
     /// The layer the regions are drawn on; pages and drawers have layers of their own.
     layer: Option<LayerId>,
+    /// The command palette (UX-025).
+    palette: palette::Palette,
+    /// The actions the regions asked for while they were drawn, performed once all are.
+    queued: Vec<(Action, Via)>,
 }
 
 impl Default for Shell {
@@ -259,6 +293,8 @@ impl Default for Shell {
             last_focused: None,
             focus_into: None,
             layer: None,
+            palette: palette::Palette::default(),
+            queued: Vec::new(),
         }
     }
 }
@@ -347,24 +383,31 @@ impl Shell {
     /// Handles the shell's shortcuts, and Escape on an open page or drawer, from this frame's
     /// input. Each shortcut has the Command or Ctrl modifier, so typing never triggers one, and
     /// acts only with its own modifiers.
-    pub(crate) fn handle_keys(&mut self, ctx: &egui::Context) {
+    pub(crate) fn handle_keys(&mut self, ctx: &egui::Context, screens: &mut Screens) {
         self.keep_focus_after_escape(ctx);
-        let pressed = |shortcut: &KeyboardShortcut| consume_exact(ctx, shortcut);
         // What has the focus in a region now opens a side region by shortcut, and gets the
         // focus back.
         let opener = ctx
             .memory(|memory| memory.focused())
             .filter(|_| self.focus_in.is_some());
-        for (shortcut, which) in [
-            (shortcuts::TOGGLE_NAVIGATOR, Which::Navigator),
-            (shortcuts::TOGGLE_INSPECTOR, Which::Inspector),
+        let via = Via {
+            opener,
+            keyboard: true,
+        };
+        // The shell's shortcuts, each the shortcut of its action (ARC-034). The window keys
+        // come last in the frame ([`handle_window_keys`]), and the zoom keys with the app's
+        // appearance.
+        for action in [
+            Action::ToggleNavigator,
+            Action::ToggleInspector,
+            Action::GoSettings,
+            Action::OpenPalette,
         ] {
-            if pressed(&shortcut) && self.toggle(which, opener) && overlays(self.class) {
-                self.focus_into = Some(which);
+            if let Some(shortcut) = action.shortcut(screens.platform, false)
+                && consume_exact(ctx, &shortcut)
+            {
+                self.perform(ctx, action, screens, via);
             }
-        }
-        if pressed(&shortcuts::SETTINGS) {
-            self.go(Destination::Settings);
         }
         let covering = overlays(self.class) && {
             let sides = self.sides.get(self.class);
@@ -378,6 +421,81 @@ impl Shell {
             sides.navigator.open = false;
             sides.inspector.open = false;
         }
+    }
+
+    /// Performs `action`, asked for as `via` says: the one place the shell's actions, its
+    /// shortcuts, the tabs and the command palette lead to (ARC-034).
+    pub(crate) fn perform(
+        &mut self,
+        ctx: &egui::Context,
+        action: Action,
+        screens: &mut Screens,
+        via: Via,
+    ) {
+        match action {
+            Action::GoHome => self.go(Destination::Start),
+            Action::GoSettings => self.go(Destination::Settings),
+            Action::ShowAbout => {
+                self.go(Destination::Settings);
+                screens.about_requested = true;
+                screens.about_opened = true;
+            }
+            Action::ShowSetting(setting) => {
+                self.go(Destination::Settings);
+                screens.search = setting.label();
+            }
+            Action::ToggleNavigator | Action::ToggleInspector => {
+                let which = if action == Action::ToggleNavigator {
+                    Which::Navigator
+                } else {
+                    Which::Inspector
+                };
+                // Opened from the keyboard, a page or drawer takes the focus: it covers the
+                // workspace, and the keyboard goes on inside it. A side region beside the
+                // workspace leaves the focus where it is, as a button that shows and hides a
+                // panel does. The pointer never moves the focus.
+                if self.toggle(which, via.opener) && via.keyboard && overlays(self.class) {
+                    self.focus_into = Some(which);
+                }
+            }
+            Action::OpenPalette => self.palette.open(via.opener),
+            Action::AddConnection => screens.add_connection(),
+            Action::OpenConnection(id) | Action::ShowTab(id) => screens.open(&id),
+            Action::CloseTab(id) => {
+                screens.close_tab(&id);
+                if screens.active.is_none() && self.destination == Destination::Overview {
+                    self.go(Destination::Start);
+                }
+            }
+            Action::ZoomIn | Action::ZoomOut | Action::ZoomReset => screens.zoom(&action),
+            Action::ResetSettings(section) => {
+                self.go(Destination::Settings);
+                screens.resetting.ask(section, via.opener);
+            }
+            Action::ToggleVerboseLogging => {
+                let logger = screens.engine.engine().logger();
+                logger.set_verbose(!logger.is_verbose());
+            }
+            Action::ShowDiagnostics => {
+                self.go(Destination::Settings);
+                screens.diagnostics.shown = true;
+                screens.about_requested = true;
+                screens.about_opened = true;
+            }
+            Action::MinimizeWindow | Action::CloseWindow => window_action(ctx, &action),
+        }
+    }
+
+    /// The dialogs the shell owns, over everything else: the command palette (UX-025). What
+    /// is chosen in it is performed at once.
+    pub(crate) fn dialogs(&mut self, ctx: &egui::Context, screens: &mut Screens) {
+        // The palette gives the focus back to what opened it as it closes; what it runs
+        // moves the focus no further.
+        if let Some(action) = palette::show(ctx, &mut self.palette, screens) {
+            self.perform(ctx, action, screens, Via::default());
+        }
+        // What the screens' dialogs asked for.
+        self.perform_asked(ctx, screens);
     }
 
     /// Escape never leaves the focus on nothing (UX-121). egui drops the focus on Escape before
@@ -609,6 +727,17 @@ impl Shell {
         }
         self.confirm_focus(ui.ctx());
         self.note_focus(ui.ctx());
+        self.perform_asked(ui.ctx(), screens);
+    }
+
+    /// Performs what the regions and the screens asked for while they were drawn.
+    fn perform_asked(&mut self, ctx: &egui::Context, screens: &mut Screens) {
+        let asked = core::mem::take(&mut self.queued)
+            .into_iter()
+            .chain(core::mem::take(&mut screens.asked));
+        for (action, via) in asked.collect::<Vec<_>>() {
+            self.perform(ctx, action, screens, via);
+        }
     }
 
     fn middle(&mut self, ui: &mut Ui, area: Rect, layout_width: f32, screens: &mut Screens) {
@@ -625,12 +754,12 @@ impl Shell {
                 if let Some(which) = self.page() {
                     self.overlay(ui, area, which, screens, false);
                 } else {
-                    workspace(ui, area, self.destination, screens);
+                    workspace(ui, area, self.destination, screens, &mut self.queued);
                     self.drawn.push((Region::Workspace, area));
                 }
             }
             LayoutClass::Medium => {
-                workspace(ui, area, self.destination, screens);
+                workspace(ui, area, self.destination, screens, &mut self.queued);
                 self.drawn.push((Region::Workspace, area));
                 for which in [Which::Navigator, Which::Inspector] {
                     let side = self.side(which);
@@ -680,7 +809,7 @@ impl Shell {
                         self.sides.get_mut(class).navigator.width = width;
                     }
                 }
-                workspace(ui, work, self.destination, screens);
+                workspace(ui, work, self.destination, screens, &mut self.queued);
                 self.drawn.push((Region::Workspace, work));
                 if let Some(rect) = inspector {
                     self.drawn.push((Region::Inspector, rect));
@@ -784,73 +913,90 @@ impl Shell {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.add_space(space::S);
         let sides = *self.sides.get(self.class);
-        // Which side region to show or hide, and the control that asked.
-        let mut toggle: Option<(Which, Option<Id>)> = None;
+        // The action asked for, and how (ARC-034).
+        let mut asked: Option<(Action, Via)> = None;
         let mut from_menu = false;
         // Whether the control that asked was used from the keyboard (or by assistive
         // technology), not with the pointer.
-        let mut by_keyboard = false;
         let not_pointer =
             |response: &egui::Response| !response.clicked_by(egui::PointerButton::Primary);
-        let mut go = None;
+        let platform = screens.platform;
         let menu = menu_button(ui, &tr!("Menu"), Some(Icon::Menu), |ui| {
-            if MenuItem::new(tr!("Home"))
-                .icon(Icon::House)
-                .show(ui)
-                .clicked()
-            {
-                go = Some(Destination::Start);
-                ui.close();
-            }
-            if MenuItem::new(tr!("Settings"))
-                .icon(Icon::Settings)
-                .shortcut(shortcuts::SETTINGS)
-                .show(ui)
-                .clicked()
-            {
-                go = Some(Destination::Settings);
-                ui.close();
-            }
-            if MenuItem::new(tr!("About FireCraft"))
-                .icon(Icon::Info)
-                .show(ui)
-                .clicked()
-            {
-                go = Some(Destination::Settings);
-                screens.about_requested = true;
-                screens.about_opened = true;
-                ui.close();
+            let items = [
+                (Action::GoHome, tr!("Home"), Some(Icon::House)),
+                (Action::GoSettings, tr!("Settings"), Some(Icon::Settings)),
+                (Action::ShowAbout, tr!("About FireCraft"), Some(Icon::Info)),
+                (
+                    Action::OpenPalette,
+                    tr!("Command palette"),
+                    Some(Icon::Search),
+                ),
+            ];
+            for (action, name, icon) in items {
+                let mut item = MenuItem::new(name);
+                if let Some(icon) = icon {
+                    item = item.icon(icon);
+                }
+                if let Some(shortcut) = action.shortcut(platform, false) {
+                    item = item.shortcut(shortcut);
+                }
+                let item = item.show(ui);
+                if item.clicked() {
+                    asked = Some((
+                        action,
+                        Via {
+                            opener: None,
+                            keyboard: not_pointer(&item),
+                        },
+                    ));
+                    from_menu = true;
+                    ui.close();
+                }
             }
             ui.separator();
-            let item = MenuItem::new(navigator_action(sides.navigator.open))
-                .shortcut(shortcuts::TOGGLE_NAVIGATOR)
-                .show(ui);
-            if item.clicked() {
-                toggle = Some((Which::Navigator, None));
-                from_menu = true;
-                by_keyboard = not_pointer(&item);
-                ui.close();
-            }
-            let item = MenuItem::new(inspector_action(sides.inspector.open))
-                .shortcut(shortcuts::TOGGLE_INSPECTOR)
-                .show(ui);
-            if item.clicked() {
-                toggle = Some((Which::Inspector, None));
-                from_menu = true;
-                by_keyboard = not_pointer(&item);
-                ui.close();
+            for (action, name) in [
+                (
+                    Action::ToggleNavigator,
+                    navigator_action(sides.navigator.open),
+                ),
+                (
+                    Action::ToggleInspector,
+                    inspector_action(sides.inspector.open),
+                ),
+            ] {
+                let mut item = MenuItem::new(name);
+                if let Some(shortcut) = action.shortcut(platform, false) {
+                    item = item.shortcut(shortcut);
+                }
+                let item = item.show(ui);
+                if item.clicked() {
+                    asked = Some((
+                        action,
+                        Via {
+                            opener: None,
+                            keyboard: not_pointer(&item),
+                        },
+                    ));
+                    from_menu = true;
+                    ui.close();
+                }
             }
         });
-        if from_menu && let Some((_, opener)) = &mut toggle {
-            *opener = Some(menu.response.id);
+        if from_menu && let Some((_, via)) = &mut asked {
+            via.opener = Some(menu.response.id);
         }
         let navigator = IconButton::new(Icon::Folder, navigator_action(sides.navigator.open))
             .selected(sides.navigator.open)
             .show(ui);
         self.toggles.navigator = Some(navigator.id);
         if navigator.clicked() {
-            toggle = Some((Which::Navigator, Some(navigator.id)));
-            by_keyboard = not_pointer(&navigator);
+            asked = Some((
+                Action::ToggleNavigator,
+                Via {
+                    opener: Some(navigator.id),
+                    keyboard: not_pointer(&navigator),
+                },
+            ));
         }
         // In Compact the switcher takes the product name's place, so that both fit the bar.
         if self.class != LayoutClass::Compact || screens.connections.listed().is_empty() {
@@ -870,7 +1016,7 @@ impl Shell {
             })
             .inner;
         if let Some(chosen) = chosen {
-            screens.open(&chosen);
+            asked = Some((Action::OpenConnection(chosen), Via::default()));
         }
         // The right-hand group, at the end of the bar, drawn after the rest so that the focus
         // moves from left to right.
@@ -884,29 +1030,26 @@ impl Shell {
             .show(ui);
         self.toggles.inspector = Some(inspector.id);
         if inspector.clicked() {
-            toggle = Some((Which::Inspector, Some(inspector.id)));
-            by_keyboard = not_pointer(&inspector);
+            asked = Some((
+                Action::ToggleInspector,
+                Via {
+                    opener: Some(inspector.id),
+                    keyboard: not_pointer(&inspector),
+                },
+            ));
         }
         let width = ui.min_rect().right() - before;
         if (width - self.top_right).abs() > shape::HALF {
             self.top_right = width;
             ui.ctx().request_repaint();
         }
-        if let Some((which, opener)) = toggle {
-            // Opened from the keyboard, by its toggle or from the menu, a page or drawer takes
-            // the focus, as from the shortcut: it covers the workspace, and the keyboard goes
-            // on inside it. A side region beside the workspace leaves the focus on the toggle,
-            // as a button that shows and hides a panel does. The pointer never moves the focus.
-            if self.toggle(which, opener) && by_keyboard && overlays(self.class) {
-                self.focus_into = Some(which);
-            }
-        }
-        if let Some(destination) = go {
-            self.go(destination);
+        // Performed at once: a toggle changes what this frame draws below the bar.
+        if let Some((action, via)) = asked {
+            self.perform(ui.ctx(), action, screens, via);
         }
     }
 
-    fn rail(&mut self, ui: &mut Ui, rect: Rect, screens: &Screens) {
+    fn rail(&mut self, ui: &mut Ui, rect: Rect, screens: &mut Screens) {
         let compact = self.class == LayoutClass::Compact;
         let layout = if compact {
             Layout::left_to_right(Align::Center)
@@ -917,12 +1060,13 @@ impl Shell {
         let ui = &mut child;
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.add_space(space::S);
-        let mut go = None;
+        let mut go: Option<Action> = None;
         // The active connection between Home and Settings, by its tag's icon, its name, tag and
         // lock (UX-361).
         let active = screens.active_view().map(|view| {
             (
                 Destination::Overview,
+                Action::ShowTab(view.id.clone()),
                 super::connections::environment(view).icon(),
                 tr!(
                     "Overview of {connection}",
@@ -930,26 +1074,32 @@ impl Shell {
                 ),
             )
         });
-        for (destination, icon, name) in [Some((Destination::Start, Icon::House, tr!("Home")))]
-            .into_iter()
-            .chain([active])
-            .chain([Some((
-                Destination::Settings,
-                Icon::Settings,
-                tr!("Settings"),
-            ))])
-            .flatten()
+        for (destination, action, icon, name) in [Some((
+            Destination::Start,
+            Action::GoHome,
+            Icon::House,
+            tr!("Home"),
+        ))]
+        .into_iter()
+        .chain([active])
+        .chain([Some((
+            Destination::Settings,
+            Action::GoSettings,
+            Icon::Settings,
+            tr!("Settings"),
+        ))])
+        .flatten()
         {
             if IconButton::new(icon, name)
                 .selected(self.destination == destination)
                 .show(ui)
                 .clicked()
             {
-                go = Some(destination);
+                go = Some(action);
             }
         }
-        if let Some(destination) = go {
-            self.go(destination);
+        if let Some(action) = go {
+            self.perform(ui.ctx(), action, screens, Via::default());
         }
     }
 }
@@ -1001,11 +1151,19 @@ fn region_ui(ui: &mut Ui, region: Region, rect: Rect, layout: Layout) -> Ui {
     )
 }
 
-/// The workspace: the destination's screen, scrolling on its own.
-fn workspace(ui: &mut Ui, rect: Rect, destination: Destination, screens: &mut Screens) {
+/// The workspace: the open tabs, then the destination's screen, scrolling on its own. What the
+/// tabs ask for is added to `queued`.
+fn workspace(
+    ui: &mut Ui,
+    rect: Rect,
+    destination: Destination,
+    screens: &mut Screens,
+    queued: &mut Vec<(Action, Via)>,
+) {
     let mut child = region_ui(ui, Region::Workspace, rect, Layout::top_down(Align::Min));
     let ui = &mut child;
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+    tab_strip(ui, destination, screens, queued);
     ScrollArea::vertical()
         .id_salt(ident!("workspace-scroll"))
         .auto_shrink([false, false])
@@ -1015,6 +1173,12 @@ fn workspace(ui: &mut Ui, rect: Rect, destination: Destination, screens: &mut Sc
                 if screens.notices(ui, destination == Destination::Settings) {
                     screens.data_asked = true;
                 }
+                // On the web, Home says where production credentials are safer (SEC-074).
+                if destination == Destination::Start
+                    && super::capability::safer_choice_notice(ui, screens.platform)
+                {
+                    ui.add_space(space::S);
+                }
                 match destination {
                     Destination::Start => screens.start(ui),
                     Destination::Overview => screens.overview(ui),
@@ -1022,6 +1186,68 @@ fn workspace(ui: &mut Ui, rect: Rect, destination: Destination, screens: &mut Sc
                 }
             });
         });
+}
+
+/// The workspace tabs (UX-004): one for each open connection, each showing its connection's
+/// name and environment tag (a stripe, an icon and a tooltip), side by side whatever their
+/// connections. The tab of the active connection is marked while its overview is shown. Nothing
+/// is drawn while no tab is open.
+fn tab_strip(
+    ui: &mut Ui,
+    destination: Destination,
+    screens: &Screens,
+    queued: &mut Vec<(Action, Via)>,
+) {
+    let open: Vec<_> = screens
+        .tabs
+        .iter()
+        .filter_map(|id| screens.connections.get(id))
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    let inner = ui.scope_builder(
+        UiBuilder::new()
+            .accessibility_role(Role::TabList)
+            .accessibility_label(tr!("Open tabs")),
+        |ui| {
+            egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(
+                    tokens::margin(space::S),
+                    tokens::margin(space::XS),
+                ))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        for view in &open {
+                            let active = destination == Destination::Overview
+                                && screens.active.as_deref() == Some(view.id.as_str());
+                            let events = ui
+                                .push_id(view.id.as_str(), |ui| {
+                                    workspace_tab(
+                                        ui,
+                                        &view.name,
+                                        Some(super::connections::environment(view)),
+                                        active,
+                                    )
+                                })
+                                .inner;
+                            if events.closed {
+                                queued.push((Action::CloseTab(view.id.clone()), Via::default()));
+                            } else if events.activated {
+                                queued.push((Action::ShowTab(view.id.clone()), Via::default()));
+                            }
+                        }
+                    });
+                });
+        },
+    );
+    let rect = inner.response.rect;
+    ui.painter().line_segment(
+        Edge::Bottom.of(rect),
+        Stroke::new(stroke::HAIRLINE, palette.border),
+    );
 }
 
 /// A centered column at most [`shell::COLUMN`] wide, with a margin on either side.
@@ -1160,6 +1386,16 @@ fn status_bar(ui: &mut Ui, rect: Rect, screens: &Screens) {
     let ui = &mut child;
     ui.set_clip_rect(rect.intersect(ui.clip_rect()));
     ui.add_space(space::M);
+    // While verbose logging is on, the status bar says so first (SEC-041).
+    if screens.engine.engine().logger().is_verbose() {
+        let warning = crate::components::chip::Status::Warning;
+        let _ = crate::components::chip::chip(
+            ui,
+            &super::diagnostics::verbose_indicator(),
+            Some(warning.icon()),
+            crate::components::chip::Tone::Status(warning),
+        );
+    }
     ui.label(
         RichText::new(screens.status())
             .text_style(Type::Caption.style())

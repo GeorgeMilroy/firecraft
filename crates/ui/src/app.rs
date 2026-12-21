@@ -28,10 +28,12 @@
 //! platform lacks (PRD-003).
 
 pub(crate) mod about;
+pub mod action;
 pub(crate) mod add;
 pub mod capability;
 pub(crate) mod connections;
 pub(crate) mod data;
+pub mod diagnostics;
 pub(crate) mod editing;
 pub(crate) mod emulators;
 pub(crate) mod first_run;
@@ -40,6 +42,7 @@ pub(crate) mod home;
 pub(crate) mod kept;
 pub mod layout;
 pub(crate) mod overview;
+pub mod palette;
 pub mod persist;
 pub mod preferences;
 pub mod privacy;
@@ -237,6 +240,12 @@ impl App {
                 search: String::new(),
                 about_requested: false,
                 about_opened: false,
+                tabs: Vec::new(),
+                resetting: settings::Resetting::default(),
+                diagnostics: diagnostics::Diagnostics::default(),
+                renderer: None,
+                origin: None,
+                asked: Vec::new(),
             },
         }
     }
@@ -246,6 +255,22 @@ impl App {
     #[must_use]
     pub fn with_libraries(mut self, libraries: Libraries) -> Self {
         self.screens.libraries = libraries;
+        self
+    }
+
+    /// The app with `renderer` as what draws its window, for the diagnostics bundle (ARC-082):
+    /// the host says it, since only the host knows.
+    #[must_use]
+    pub fn with_renderer(mut self, renderer: impl Into<String>) -> Self {
+        self.screens.renderer = Some(renderer.into());
+        self
+    }
+
+    /// The app with `origin` as the origin its page was served from, which About shows on the
+    /// web (SEC-073). The browser host gives it.
+    #[must_use]
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.screens.origin = Some(origin.into());
         self
     }
 
@@ -345,7 +370,7 @@ impl App {
         self.follow(&ctx, system);
         self.keep_minimum_size(&ctx);
         let before = self.shell.destination;
-        self.shell.handle_keys(&ctx);
+        self.shell.handle_keys(&ctx, &mut self.screens);
         self.follow_engine();
         self.follow_store(&ctx);
         // The shell owns the whole window, whatever margin the host's `Ui` has.
@@ -377,6 +402,8 @@ impl App {
         home::dialogs(&ctx, &mut self.screens);
         google::dialogs(&ctx, &mut self.screens);
         editing::dialogs(&ctx, &mut self.screens);
+        settings::dialogs(&ctx, &mut self.screens);
+        self.shell.dialogs(&ctx, &mut self.screens);
         // Add connection (CON-001), over whatever the workspace shows.
         if let Some(mut add) = self.screens.adding.take() {
             match add.show(&ctx, &mut self.screens) {
@@ -420,13 +447,20 @@ impl App {
         }
     }
 
-    /// The zoom shortcuts change the interface scale setting, as its buttons do (UX-068).
+    /// The zoom shortcuts change the interface scale setting, as its buttons do (UX-068),
+    /// each through its action (ARC-034).
     fn zoom_shortcuts(&mut self, ctx: &egui::Context, system: System) {
         let mut appearance = self.screens.preferences.appearance(system);
+        let before = appearance.clamped_scale();
         if appearance.handle_shortcuts(ctx) {
-            let mut preferences = self.screens.preferences;
-            preferences.scale = appearance.scale;
-            self.screens.set_preferences(preferences);
+            let action = if appearance.clamped_scale() > before {
+                action::Action::ZoomIn
+            } else if (appearance.scale - Appearance::default().scale).abs() < f32::EPSILON {
+                action::Action::ZoomReset
+            } else {
+                action::Action::ZoomOut
+            };
+            self.screens.zoom(&action);
         }
     }
 

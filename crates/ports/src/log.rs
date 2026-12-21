@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use firecraft_model::{Error, Level, Record, UtcTime};
@@ -54,11 +54,18 @@ pub trait LogSink: MaybeSend + MaybeSync {
 }
 
 /// The one way to log, for every layer and adapter (ARC-081). Cheap to clone.
+///
+/// Verbose logging (SEC-041) is a switch that every clone shares: turned on through any of
+/// them, every record is kept, down to [`Level::Debug`], until it is turned off. It lives in
+/// memory only, so it lasts for the session of the process that turned it on; nothing saves it.
+/// A record holds static text only ([`Record`]), so no level, verbose included, can carry an
+/// identifier read at run time.
 #[derive(Clone)]
 pub struct Logger {
     sink: Arc<dyn LogSink>,
     clock: Arc<dyn Clock>,
     max_level: Level,
+    verbose: Arc<AtomicBool>,
 }
 
 impl Logger {
@@ -73,6 +80,7 @@ impl Logger {
             sink,
             clock,
             max_level: Self::DEFAULT_MAX_LEVEL,
+            verbose: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -86,7 +94,18 @@ impl Logger {
     /// Whether a record at `level` would be kept.
     #[must_use]
     pub fn enabled(&self, level: Level) -> bool {
-        level <= self.max_level
+        level <= self.max_level || self.is_verbose()
+    }
+
+    /// Turns verbose logging on or off for this logger and every clone of it (SEC-041).
+    pub fn set_verbose(&self, on: bool) {
+        self.verbose.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether verbose logging is on.
+    #[must_use]
+    pub fn is_verbose(&self) -> bool {
+        self.verbose.load(Ordering::Relaxed)
     }
 
     /// Removes every entry kept so far ([`LogSink::erase`]).
@@ -113,6 +132,7 @@ impl fmt::Debug for Logger {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Logger")
             .field("max_level", &self.max_level)
+            .field("verbose", &self.is_verbose())
             .finish_non_exhaustive()
     }
 }
@@ -253,5 +273,28 @@ mod tests {
         verbose.log(Record::new(Level::Debug, text!("now kept")));
         assert_eq!(sink.records().len(), 3);
         assert!(format!("{verbose:?}").contains("Debug"));
+    }
+
+    #[test]
+    fn verbose_logging_is_off_at_first_and_one_switch_turns_it_on_for_every_clone() {
+        covers!("SEC-041");
+        let sink = FakeLogSink::new();
+        let logger = Logger::new(Arc::new(sink.clone()), Arc::new(FakeClock::default()));
+        let clone = logger.clone();
+        assert!(!logger.is_verbose());
+        clone.log(Record::new(Level::Debug, text!("dropped")));
+        assert!(sink.records().is_empty());
+        // Turned on through one clone, it is on for the other: the engine's logger and the
+        // interface's handle are clones of one logger.
+        logger.set_verbose(true);
+        assert!(clone.is_verbose() && clone.enabled(Level::Debug));
+        clone.log(Record::new(Level::Debug, text!("kept while verbose")));
+        assert_eq!(sink.records().len(), 1);
+        logger.set_verbose(false);
+        clone.log(Record::new(Level::Debug, text!("dropped again")));
+        assert_eq!(sink.records().len(), 1);
+        // A logger made anew, as at the next start, begins with it off.
+        let next = Logger::new(Arc::new(sink), Arc::new(FakeClock::default()));
+        assert!(!next.is_verbose());
     }
 }

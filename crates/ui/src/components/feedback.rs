@@ -413,11 +413,52 @@ pub struct ErrorReport {
     pub message: String,
     pub next_step: String,
     pub detail: String,
+    /// The error's category and code, when the report is of an engine error: what the
+    /// diagnostics bundle counts (ARC-082). Never the message or the detail, which may name a
+    /// project or a path.
+    pub source: Option<(firecraft_model::Category, firecraft_model::ErrorCode)>,
+}
+
+/// The key of the errors shown in this session, in the context's memory.
+fn recent_errors_id() -> egui::Id {
+    egui::Id::unique(crate::ident!("recent-errors"))
+}
+
+/// Notes that the error of `source` was shown, for the diagnostics bundle (ARC-082): its
+/// category and code only, the most recent first, each once however many frames show it.
+fn note_shown(
+    ctx: &egui::Context,
+    source: (firecraft_model::Category, firecraft_model::ErrorCode),
+) {
+    ctx.data_mut(|data| {
+        let list = data.get_temp_mut_or_default::<Vec<(firecraft_model::Category, firecraft_model::ErrorCode)>>(
+            recent_errors_id(),
+        );
+        if list.first() == Some(&source) {
+            return;
+        }
+        list.retain(|kept| *kept != source);
+        list.insert(0, source);
+        list.truncate(tokens::palette::RECENT_ERRORS);
+    });
+}
+
+/// The errors error panels showed in this session, by category and code, the most recent first
+/// (ARC-082). Nothing else of them is kept.
+#[must_use]
+pub fn recent_errors(
+    ctx: &egui::Context,
+) -> Vec<(firecraft_model::Category, firecraft_model::ErrorCode)> {
+    ctx.data(|data| data.get_temp(recent_errors_id()))
+        .unwrap_or_default()
 }
 
 /// An error panel. Returns whether the user asked to copy the detail.
 pub fn error_panel(ui: &mut Ui, report: &ErrorReport) -> bool {
     let palette = *Palette::of(ui.visuals().dark_mode);
+    if let Some(source) = report.source {
+        note_shown(ui.ctx(), source);
+    }
     let inner = ui.scope_builder(
         UiBuilder::new()
             .accessibility_role(Role::Alert)

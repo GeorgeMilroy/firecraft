@@ -149,6 +149,15 @@ impl Engine {
         &self.inner.local
     }
 
+    /// The logger the engine's commands log through, for the interface's session switch of
+    /// verbose logging (SEC-041): [`set_verbose`](firecraft_ports::Logger::set_verbose) on it
+    /// changes what every command logs. The interface sends no command for it, since it changes
+    /// nothing saved (ARC-030).
+    #[must_use]
+    pub fn logger(&self) -> &firecraft_ports::Logger {
+        &self.inner.ports.logger
+    }
+
     /// The registered commands.
     #[must_use]
     pub fn registry(&self) -> &Registry {

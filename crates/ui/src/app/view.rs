@@ -92,6 +92,11 @@ pub fn partial(ui: &mut Ui, message: &str, action: Option<&str>) -> bool {
 
 /// The error report of ARC-050 for an engine `error` met while doing `what`: its category in
 /// words, what failed, the next step, and the code as the detail.
+///
+/// This is the one place that turns an engine error into what the interface shows: every error
+/// panel is built here or by [`cancelled`]. The detail holds the error's code and nothing the
+/// error came with, so no payload reaches the screen unredacted: an engine error carries static
+/// text and numbers only.
 #[must_use]
 pub fn report(error: &Error, what: &str) -> ErrorReport {
     ErrorReport {
@@ -99,6 +104,7 @@ pub fn report(error: &Error, what: &str) -> ErrorReport {
         message: what.to_owned(),
         next_step: next_step(error.category()),
         detail: error.code().as_str().to_owned(),
+        source: Some((error.category(), error.code())),
     }
 }
 
@@ -110,6 +116,7 @@ pub fn cancelled(what: &str) -> ErrorReport {
         message: what.to_owned(),
         next_step: next_step(Category::Cancelled),
         detail: tr!("The request was cancelled before it finished."),
+        source: None,
     }
 }
 
@@ -166,4 +173,36 @@ pub(crate) fn file_name(raw: &str) -> String {
         .collect();
     cut.push(firecraft_model::outside::ELLIPSIS);
     cut
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_model::{Category, Error, error_code};
+
+    use super::{cancelled, report};
+
+    #[test]
+    fn every_category_is_shown_with_its_name_a_message_and_a_next_step_and_only_the_code() {
+        firecraft_testkit::covers!("ARC-050");
+        let mut names = Vec::new();
+        for category in Category::ALL {
+            let error = Error::new(category, error_code!("demo.failed"));
+            let shown = report(&error, "The list could not be read.");
+            assert!(!shown.category.trim().is_empty(), "{category:?}");
+            assert_eq!(shown.message, "The list could not be read.");
+            assert!(!shown.next_step.trim().is_empty(), "{category:?}");
+            // The detail is the code alone: nothing else the error came with.
+            assert_eq!(shown.detail, "demo.failed", "{category:?}");
+            assert_eq!(shown.source, Some((category, error.code())));
+            names.push(shown.category);
+        }
+        // Each category has a name of its own, so that what is shown tells them apart.
+        let mut distinct = names.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+        let stopped = cancelled("The list could not be read.");
+        assert!(!stopped.category.is_empty() && !stopped.next_step.is_empty());
+        assert!(stopped.source.is_none());
+    }
 }

@@ -231,6 +231,24 @@ pub mod shell {
     pub const COLUMN: f32 = 720.0;
     /// How much of a commit hash About shows.
     pub const SHORT_HASH: usize = 12;
+    /// How many lines the diagnostics bundle shows before it scrolls (ARC-082).
+    pub const DIAGNOSTIC_ROWS: usize = 12;
+}
+
+/// The command palette's ranking (UX-025) and what the app remembers of recent use.
+pub mod palette {
+    /// How many entries the palette remembers as recently used.
+    pub const RECENT: usize = 8;
+    /// A matched character right after the one before it.
+    pub const RUN: i32 = 4;
+    /// A matched character at the start of a word.
+    pub const WORD_START: i32 = 3;
+    /// The most a late start of the match costs, in characters.
+    pub const LATE_START: usize = 20;
+    /// What a match in an entry's kind, not its name, costs.
+    pub const KIND_ONLY: i32 = 10;
+    /// How many distinct errors the diagnostics bundle counts (ARC-082).
+    pub const RECENT_ERRORS: usize = 20;
 }
 
 /// Widths at which every screen is snapshotted (UX-046), in points.

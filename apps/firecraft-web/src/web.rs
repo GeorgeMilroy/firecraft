@@ -89,6 +89,14 @@ pub fn start() {
                             shared(crate::store::BrowserStorage) as Arc<dyn PersistentStorage>
                         }),
                     });
+                    // What About and the diagnostics bundle say of this page (SEC-073, ARC-082).
+                    if let Some(origin) = page::origin() {
+                        app = app.with_origin(origin);
+                    }
+                    if let Some(state) = &cc.wgpu_render_state {
+                        let backend = state.adapter.get_info().backend;
+                        app = app.with_renderer(format!("wgpu, {backend:?}"));
+                    }
                     app.start(&cc.egui_ctx);
                     Ok(Box::new(Browser {
                         app,

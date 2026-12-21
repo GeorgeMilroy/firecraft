@@ -20,11 +20,16 @@ use firecraft_engine::BuildInfo;
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
+use super::action::Action;
 use super::screens::Screens;
+use super::shell::Via;
 use super::{capability, view};
+use crate::components::Button;
+use crate::components::choice::switch;
 use crate::components::feedback;
 use crate::components::layout::{Face, key_value_rows};
 use crate::fonts::{self, Type};
+use crate::icons::Icon;
 use crate::ident;
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
@@ -157,7 +162,7 @@ pub fn build_name(commit: &str) -> String {
 }
 
 /// Draws About inside its Settings section.
-pub fn show(ui: &mut Ui, screens: &Screens) {
+pub fn show(ui: &mut Ui, screens: &mut Screens) {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let heading = |ui: &mut Ui, text: String| {
         ui.add_space(space::M);
@@ -318,6 +323,114 @@ pub fn show(ui: &mut Ui, screens: &Screens) {
             ui,
             tr!("Everything FireCraft does so far works on this platform."),
         );
+    }
+
+    if screens.platform == PlatformKind::Web {
+        heading(ui, tr!("Where this page came from"));
+        served_from(ui, screens);
+    }
+
+    heading(ui, tr!("Diagnostics"));
+    diagnostics(ui, screens);
+}
+
+/// The origin the web app was served from and its build hash (SEC-073), labelled as what an
+/// altered copy could falsify: they come from the same server as the page.
+fn served_from(ui: &mut Ui, screens: &Screens) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    let unknown = tr!("not reported by this page");
+    let origin = screens.origin.clone().unwrap_or_else(|| unknown.clone());
+    let hash = screens
+        .info
+        .ready()
+        .map_or_else(|| unknown.clone(), |info| info.commit.to_owned());
+    key_value_rows(
+        ui,
+        [
+            (tr!("Served from"), origin, Face::Data),
+            (tr!("Build hash"), hash, Face::Data),
+        ]
+        .iter()
+        .map(|(key, value, face)| (key.as_str(), value.as_str(), *face)),
+    );
+    ui.label(
+        Type::Small
+            .wrapped(tr!(
+                "An altered copy of FireCraft could show other values here: the page, and what \
+                 it says about itself, come from the same server. To check what you run, compare \
+                 the hashes each release publishes for its web files, or host a copy from a \
+                 release archive you checked first."
+            ))
+            .color(LICENSE_TEXT.color(&palette)),
+    );
+}
+
+/// Verbose logging for the session (SEC-041) and the diagnostics bundle (ARC-082).
+fn diagnostics(ui: &mut Ui, screens: &mut Screens) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    let note = |ui: &mut Ui, text: String| {
+        ui.label(
+            Type::Small
+                .wrapped(text)
+                .color(LICENSE_TEXT.color(&palette)),
+        );
+    };
+    let toggle = Action::ToggleVerboseLogging;
+    let mut verbose = screens.engine.engine().logger().is_verbose();
+    let switched = switch(ui, &mut verbose, &toggle.title(), None);
+    if switched.changed() {
+        screens.asked.push((toggle, Via::default()));
+    }
+    note(
+        ui,
+        tr!(
+            "Keeps more detail in the log until FireCraft closes; it is off again at the next \
+             start. The log never holds a project ID, a path, an email address or a user ID, at \
+             any level."
+        ),
+    );
+    ui.add_space(space::S);
+    note(
+        ui,
+        tr!(
+            "The diagnostics give the version, build, platform, renderer, what this platform can \
+             do and the errors shown since FireCraft started, by category. They hold no project \
+             ID, path, document data or credential."
+        ),
+    );
+    let show = Action::ShowDiagnostics;
+    let button = Button::new(show.title()).icon(Icon::Copy).show(ui);
+    if button.clicked() {
+        screens.asked.push((show, Via::opened_by(&button)));
+    }
+    if !screens.diagnostics.shown {
+        return;
+    }
+    let errors = feedback::recent_errors(ui.ctx());
+    let text = super::diagnostics::bundle(&super::diagnostics::Facts {
+        version: screens.info.ready().map(|info| info.version),
+        commit: screens.info.ready().map(|info| info.commit),
+        platform: screens.platform,
+        system: ui.ctx().os(),
+        renderer: screens.renderer.as_deref(),
+        capabilities: &screens.capabilities,
+        verbose: screens.engine.engine().logger().is_verbose(),
+        errors: &errors,
+    });
+    ui.add_space(space::S);
+    // Read-only, to select; the Copy button below copies all of it.
+    let mut shown = text.as_str();
+    let field = ui.add(
+        egui::TextEdit::multiline(&mut shown)
+            .font(Type::MonoSmall.style())
+            .desired_width(f32::INFINITY)
+            .desired_rows(shell::DIAGNOSTIC_ROWS),
+    );
+    crate::a11y::node(&field, |node| {
+        node.set_label(tr!("Diagnostics").as_str());
+    });
+    if Button::new(tr!("Copy")).icon(Icon::Copy).show(ui).clicked() {
+        ui.ctx().copy_text(text.clone());
     }
 }
 

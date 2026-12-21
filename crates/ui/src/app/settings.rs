@@ -9,19 +9,24 @@
 //! open for writing, they last for the session, and the screen says so once, with the reason; a
 //! change the engine refused goes back to what is saved, and its row says why.
 
-use egui::{Align, Ui};
+use egui::{Align, Context, Id, Ui};
+use firecraft_engine::Invocation;
+use firecraft_engine::commands::settings::{Reset, ResetParams, SettingsOutput};
 use firecraft_engine::settings::{ClockFormat, TimeZone};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
 
+use super::action::Action;
 use super::preferences::{MotionChoice, Preferences};
 use super::screens::Screens;
+use super::shell::Via;
 use super::{about, data, stored, view};
 use crate::appearance::{Appearance, Density, ThemeChoice};
 use crate::components::chip::Status;
 use crate::components::choice::{segmented, switch};
 use crate::components::feedback;
 use crate::components::layout::card;
+use crate::components::overlay::{self, Overlay};
 use crate::components::{Button, IconButton, TextField};
 use crate::fonts::{self, Type};
 use crate::icons::Icon;
@@ -39,7 +44,7 @@ const DESCRIPTION: Ink = Ink::text(Token::TextSecondary, &[Token::Surface]);
 const VALUE: Ink = Ink::text(Token::Text, &[Token::Surface]);
 
 /// The sections of the screen, in order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
     Appearance,
     Behavior,
@@ -95,6 +100,154 @@ impl Section {
             Self::Behavior => &BEHAVIOR,
             Self::Safety | Self::Privacy | Self::Data | Self::About => &[],
         }
+    }
+
+    /// The engine's section of the same settings, for a section that holds any (LOC-051).
+    #[must_use]
+    pub const fn kept_as(self) -> Option<firecraft_engine::settings::Section> {
+        match self {
+            Self::Appearance => Some(firecraft_engine::settings::Section::Appearance),
+            Self::Behavior => Some(firecraft_engine::settings::Section::Behavior),
+            Self::Safety | Self::Privacy | Self::Data | Self::About => None,
+        }
+    }
+}
+
+/// Resetting the settings, all or one section's, to their defaults (LOC-051): asked, confirmed
+/// in a dialog, then sent as `settings.reset`, which leaves connections, credentials and every
+/// other saved record as they are. While the store is not open for writing, the session's
+/// settings are reset and nothing is sent.
+#[derive(Default)]
+pub(crate) struct Resetting {
+    overlay: Overlay,
+    /// What the dialog asks about: every setting (`None`) or one section's.
+    asked: Option<Option<Section>>,
+    running: Option<Invocation<SettingsOutput>>,
+    /// What the last reset came to, for the banner at the top of Settings.
+    outcome: Option<(Status, String)>,
+}
+
+impl Resetting {
+    /// Opens the confirmation for `section`, or for every setting; `opener` gets the focus back
+    /// when it closes.
+    pub(crate) fn ask(&mut self, section: Option<Section>, opener: Option<Id>) {
+        self.asked = Some(section);
+        self.overlay.open_for(opener);
+    }
+
+    /// Takes in the end of the reset on its way, without waiting.
+    fn follow(&mut self) {
+        if let Some(running) = &mut self.running
+            && let Some(result) = super::kept::ended(running)
+        {
+            self.running = None;
+            self.outcome = Some(match result {
+                Ok(_) => (
+                    Status::Success,
+                    tr!("The settings are back to their defaults."),
+                ),
+                Err(error) => {
+                    let report = view::report(&error, &tr!("The settings were not reset."));
+                    (
+                        Status::Danger,
+                        tr!(
+                            "{message} {category}: {next_step}",
+                            message = report.message,
+                            category = report.category,
+                            next_step = report.next_step
+                        ),
+                    )
+                }
+            });
+        }
+    }
+}
+
+/// The settings `section` resets, or every setting the interface shows.
+fn reset_scope(section: Option<Section>) -> Vec<Setting> {
+    match section {
+        Some(section) => section.settings().to_vec(),
+        None => Setting::ALL.to_vec(),
+    }
+}
+
+/// The confirmation of a reset (LOC-051), while it is asked for.
+pub(crate) fn dialogs(ctx: &Context, screens: &mut Screens) {
+    screens.resetting.follow();
+    let Some(section) = screens.resetting.asked else {
+        return;
+    };
+    let (title, body) = match section {
+        None => (
+            tr!("Reset all settings?"),
+            tr!(
+                "Every setting goes back to its default. Your connections, credentials and \
+                 other saved data stay as they are."
+            ),
+        ),
+        Some(section) => (
+            tr!("Reset the {section} settings?", section = section.title()),
+            tr!(
+                "Every {section} setting goes back to its default. Your other settings, \
+                 connections, credentials and other saved data stay as they are.",
+                section = section.title()
+            ),
+        ),
+    };
+    let answer = overlay::decision(
+        ctx,
+        Id::unique(crate::ident!("settings-reset-dialog")),
+        &title,
+        &mut screens.resetting.overlay,
+        |ui| {
+            let palette = *Palette::of(ui.visuals().dark_mode);
+            ui.label(
+                Type::Body
+                    .wrapped(body.as_str())
+                    .color(LABEL.color(&palette)),
+            );
+        },
+        |ui, first| {
+            let cancel = Button::new(tr!("Cancel")).show(ui);
+            if first {
+                cancel.request_focus();
+            }
+            let confirm = Button::primary(tr!("Reset settings")).show(ui);
+            (confirm.clicked(), cancel.clicked())
+        },
+    );
+    if !screens.resetting.overlay.is_open() {
+        // Closed by Escape or the backdrop: nothing changes.
+        screens.resetting.asked = None;
+        return;
+    }
+    let Some((confirmed, cancelled)) = answer else {
+        return;
+    };
+    if confirmed {
+        let scope = reset_scope(section);
+        screens.drafts.retain(|(draft, _)| !scope.contains(draft));
+        screens.resetting.outcome = None;
+        if screens.store.keeps() {
+            screens.resetting.running = Some(screens.engine.call::<Reset>(ResetParams {
+                section: section.and_then(Section::kept_as),
+            }));
+        } else {
+            // The settings last for this session: reset them here, as the engine would.
+            let mut preferences = screens.preferences;
+            for setting in scope {
+                setting.reset(&mut preferences);
+            }
+            screens.set_preferences(preferences);
+            screens.resetting.outcome = Some((
+                Status::Success,
+                tr!("The settings are back to their defaults."),
+            ));
+        }
+    }
+    if confirmed || cancelled {
+        screens.resetting.overlay.close(ctx);
+        screens.resetting.asked = None;
     }
 }
 
@@ -156,7 +309,7 @@ impl Setting {
 
     /// Whether the setting exists on `platform`: the web app never looks for emulators at
     /// start (CON-117).
-    const fn applies(self, platform: PlatformKind) -> bool {
+    pub(crate) const fn applies(self, platform: PlatformKind) -> bool {
         !matches!((self, platform), (Self::FindEmulators, PlatformKind::Web))
     }
 
@@ -399,6 +552,20 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
     ui.add_space(space::S);
     let _ = TextField::search(tr!("Search settings"), &mut screens.search).show(ui);
     ui.add_space(space::S);
+    if let Some((status, text)) = &screens.resetting.outcome {
+        feedback::banner(ui, *status, text, None);
+        ui.add_space(space::S);
+    }
+    let all = Action::ResetSettings(None);
+    let mut reset_all = Button::quiet(all.title()).icon(Icon::Undo);
+    if screens.resetting.running.is_some() {
+        reset_all = reset_all.disabled(tr!("The settings are being reset."));
+    }
+    let reset_all = reset_all.show(ui);
+    if reset_all.clicked() {
+        screens.asked.push((all, Via::opened_by(&reset_all)));
+    }
+    ui.add_space(space::S);
     // While the store is not open for writing, the settings last for this session: say so
     // once, and why.
     if !screens.store.keeps()
@@ -434,6 +601,20 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
                     for setting in settings {
                         ui.add_space(space::S);
                         row(ui, screens, setting);
+                    }
+                    ui.add_space(space::M);
+                    let action = Action::ResetSettings(Some(section));
+                    let mut reset = Button::quiet(action.title()).icon(Icon::Undo);
+                    if section
+                        .settings()
+                        .iter()
+                        .all(|setting| setting.is_default(&screens.preferences))
+                    {
+                        reset = reset.disabled(tr!("Every setting here is already its default"));
+                    }
+                    let reset = reset.show(ui);
+                    if reset.clicked() {
+                        screens.asked.push((action, Via::opened_by(&reset)));
                     }
                 }
             });

@@ -1433,6 +1433,7 @@ fn feedback_samples(ui: &mut Ui, state: &mut GalleryState) {
         detail: String::from(data!(
             "PERMISSION_DENIED: Missing or insufficient permissions."
         )),
+        source: None,
     };
     if feedback::error_panel(ui, &report) {
         state.last_action = Some(tr!("Copy details"));

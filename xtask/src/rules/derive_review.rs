@@ -1,0 +1,525 @@
+//! ARC-081 and SEC-082: the review of what the derive macros generate stays the review of the
+//! code that is built.
+//!
+//! The log facility's guarantee rests in part on code that `serde_derive` and `schemars_derive`
+//! generate for the product's types, which no token scan reads: it was reviewed instead, for the
+//! versions in the lock file and the attribute keys the product used then. Two checks hold the
+//! build to that review:
+//!
+//! - **The reviewed versions.** The root manifest names the version of each crate of
+//!   [`REVIEWED_CRATES`] whose generated code was reviewed, in a comment line that starts with
+//!   [`REVIEWED_MARK`] above the dependency it comes with (`serde`, `schemars`). `Cargo.lock`
+//!   may hold no other version of those crates: a new one is reviewed again before the line
+//!   changes. The manifest is the one place the versions are written; this check reads them
+//!   there.
+//! - **The reviewed attribute keys.** Every key of a `#[serde(…)]` or `#[schemars(…)]`
+//!   attribute in the product's crates (every `.rs` file under `crates/` and `apps/` but the
+//!   test kit's, tests, benches and examples, and outside items under `#[cfg(test)]`), also
+//!   inside `#[cfg_attr(…)]`, is one of [`SERDE_KEYS`] or [`SCHEMARS_KEYS`]: a key changes what
+//!   is generated, such as `flatten`, whose unknown-field error carries the field's name in its
+//!   message, so a new one is reviewed before it is added to the list.
+//!
+//! What it cannot see: an attribute that a macro of the product writes from pieces. The log text
+//! rule refuses a macro variable among a `serde(…)` attribute's arguments, and an attribute
+//! named by one.
+
+use std::collections::BTreeMap;
+use std::str::FromStr;
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+
+use super::dependencies::{LOCK, package_line};
+use super::{Finding, ROOT_MANIFEST, finding};
+use crate::markers::unraw;
+use crate::repo;
+
+const ID: &str = "ARC-081";
+
+/// The crates whose generated code was reviewed: the two derives that run on the product's
+/// types, and the crate through which `schemars_derive` reads serde's attributes.
+pub const REVIEWED_CRATES: &[&str] = &["serde_derive", "serde_derive_internals", "schemars_derive"];
+
+/// The start of a comment line of the root manifest that names a reviewed version, followed by
+/// the crate's name and its version.
+pub const REVIEWED_MARK: &str = "Generated code reviewed (ARC-081, SEC-082):";
+
+/// The keys of `#[serde(…)]` whose generated code was reviewed.
+pub const SERDE_KEYS: &[&str] = &[
+    "default",
+    "deny_unknown_fields",
+    "rename",
+    "rename_all",
+    "tag",
+    "try_from",
+    "transparent",
+    "skip_serializing_if",
+    "serialize_with",
+];
+
+/// The keys of `#[schemars(…)]` whose generated code was reviewed.
+pub const SCHEMARS_KEYS: &[&str] = &["with"];
+
+/// The directories whose files the key check reads, and those inside them it leaves out: the
+/// test kit, which no release build holds (ARC-091).
+const PRODUCT_DIRS: &[&str] = &["crates/", "apps/"];
+const LEFT_OUT_DIRS: &[&str] = &["crates/testkit/"];
+const LEFT_OUT_FOLDERS: &[&str] = &["/tests/", "/benches/", "/examples/"];
+
+/// The reviewed versions the root manifest names, by crate, each with its line.
+pub fn reviewed_versions(manifest: &str) -> (BTreeMap<String, (String, usize)>, Vec<Finding>) {
+    let mut versions = BTreeMap::new();
+    let mut out = Vec::new();
+    for (index, line) in manifest.lines().enumerate() {
+        let number = index.saturating_add(1);
+        let Some(rest) = line
+            .trim_start()
+            .strip_prefix('#')
+            .and_then(|comment| comment.trim_start().strip_prefix(REVIEWED_MARK))
+        else {
+            continue;
+        };
+        match rest.split_whitespace().collect::<Vec<_>>().as_slice() {
+            [name, version] if REVIEWED_CRATES.contains(name) => {
+                if versions
+                    .insert((*name).to_owned(), ((*version).to_owned(), number))
+                    .is_some()
+                {
+                    out.push(finding(
+                        ROOT_MANIFEST,
+                        number,
+                        ID,
+                        format!("`{name}` has a reviewed version named twice; name it once"),
+                    ));
+                }
+            }
+            _ => out.push(finding(
+                ROOT_MANIFEST,
+                number,
+                ID,
+                format!(
+                    "this line should name one of {REVIEWED_CRATES:?} and the version whose \
+                     generated code was reviewed, as `{REVIEWED_MARK} <crate> <version>`"
+                ),
+            )),
+        }
+    }
+    (versions, out)
+}
+
+/// The findings of the lock file against the reviewed versions that `manifest` names.
+pub fn check_versions(manifest: &str, lock: &str) -> Vec<Finding> {
+    let (versions, mut out) = reviewed_versions(manifest);
+    for name in REVIEWED_CRATES {
+        if !versions.contains_key(*name) {
+            out.push(finding(
+                ROOT_MANIFEST,
+                1,
+                ID,
+                format!(
+                    "no line `{REVIEWED_MARK} {name} <version>` names the version of `{name}` \
+                     whose generated code was reviewed"
+                ),
+            ));
+        }
+    }
+    let table = match lock.parse::<toml::Table>() {
+        Ok(table) => table,
+        Err(error) => {
+            out.push(finding(LOCK, 1, ID, format!("not valid TOML: {error}")));
+            return out;
+        }
+    };
+    let packages = table
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    for package in packages {
+        let text = |key: &str| package.get(key).and_then(toml::Value::as_str);
+        let (Some(name), Some(version)) = (text("name"), text("version")) else {
+            continue;
+        };
+        let Some((reviewed, line)) = versions.get(name) else {
+            continue;
+        };
+        if version != reviewed {
+            out.push(finding(
+                LOCK,
+                package_line(lock, name, version),
+                ID,
+                format!(
+                    "`{name}` {version} is not the version whose generated code was reviewed \
+                     ({reviewed}, named in {ROOT_MANIFEST} line {line}): the code it generates \
+                     must be reviewed again against ARC-081 (SEC-082) before the version there \
+                     changes"
+                ),
+            ));
+        }
+    }
+    out
+}
+
+/// Whether the key check reads the file at `path`.
+fn in_scope(path: &str) -> bool {
+    path.ends_with(".rs")
+        && PRODUCT_DIRS.iter().any(|dir| path.starts_with(dir))
+        && !LEFT_OUT_DIRS.iter().any(|dir| path.starts_with(dir))
+        && !LEFT_OUT_FOLDERS.iter().any(|folder| path.contains(folder))
+}
+
+/// One key of a `serde` or `schemars` attribute.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key {
+    /// `serde` or `schemars`.
+    pub attribute: String,
+    /// The key, or `None` when the argument does not start with a name.
+    pub key: Option<String>,
+    pub line: usize,
+}
+
+/// Every key of a `serde` or `schemars` attribute in `text`, outside items under `#[cfg(test)]`.
+pub fn keys(text: &str) -> Result<Vec<Key>, String> {
+    let stream = TokenStream::from_str(text).map_err(|error| error.to_string())?;
+    let mut found = Vec::new();
+    scan(&stream.into_iter().collect::<Vec<_>>(), &mut found);
+    Ok(found)
+}
+
+fn scan(tokens: &[TokenTree], found: &mut Vec<Key>) {
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        at = at.saturating_add(1);
+        match token {
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                let inner =
+                    matches!(tokens.get(at), Some(TokenTree::Punct(bang)) if bang.as_char() == '!');
+                let Some(TokenTree::Group(group)) =
+                    tokens.get(if inner { at.saturating_add(1) } else { at })
+                else {
+                    continue;
+                };
+                if group.delimiter() != Delimiter::Bracket {
+                    continue;
+                }
+                at = at.saturating_add(if inner { 2 } else { 1 });
+                let content: Vec<TokenTree> = group.stream().into_iter().collect();
+                if is_cfg_test(&content) {
+                    if inner {
+                        // `#![cfg(test)]`: the rest of the file or module is test code.
+                        return;
+                    }
+                    at = item_end(tokens, at);
+                    continue;
+                }
+                attribute(&content, found);
+            }
+            TokenTree::Group(group) => {
+                scan(&group.stream().into_iter().collect::<Vec<_>>(), found);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether an attribute's content is exactly `cfg(test)`.
+fn is_cfg_test(content: &[TokenTree]) -> bool {
+    match content {
+        [TokenTree::Ident(cfg), TokenTree::Group(group)] => {
+            unraw(cfg) == "cfg"
+                && group.delimiter() == Delimiter::Parenthesis
+                && group.stream().to_string().trim() == "test"
+        }
+        _ => false,
+    }
+}
+
+/// The index after the item that starts at `at`: past its first block or its `;`.
+fn item_end(tokens: &[TokenTree], at: usize) -> usize {
+    let mut index = at;
+    while let Some(token) = tokens.get(index) {
+        index = index.saturating_add(1);
+        match token {
+            TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => return index,
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return index,
+            _ => {}
+        }
+    }
+    index
+}
+
+/// The arguments of `tokens`, split at its top-level commas; empty ones left out.
+fn arguments(tokens: Vec<TokenTree>) -> Vec<Vec<TokenTree>> {
+    let mut split = vec![Vec::new()];
+    for token in tokens {
+        match &token {
+            TokenTree::Punct(punct) if punct.as_char() == ',' => split.push(Vec::new()),
+            _ => {
+                if let Some(last) = split.last_mut() {
+                    last.push(token);
+                }
+            }
+        }
+    }
+    split.retain(|argument| !argument.is_empty());
+    split
+}
+
+/// The keys of one attribute's content: `serde(…)`, `schemars(…)`, or each attribute inside
+/// `cfg_attr(…)` after its condition.
+fn attribute(content: &[TokenTree], found: &mut Vec<Key>) {
+    let [TokenTree::Ident(name), TokenTree::Group(group)] = content else {
+        return;
+    };
+    if group.delimiter() != Delimiter::Parenthesis {
+        return;
+    }
+    let name = unraw(name);
+    let inside: Vec<TokenTree> = group.stream().into_iter().collect();
+    match name.as_str() {
+        "serde" | "schemars" => {
+            for argument in arguments(inside) {
+                let (key, line) = match argument.first() {
+                    Some(TokenTree::Ident(key)) => (Some(unraw(key)), key.span().start().line),
+                    Some(other) => (None, other.span().start().line),
+                    None => continue,
+                };
+                found.push(Key {
+                    attribute: name.clone(),
+                    key,
+                    line,
+                });
+            }
+        }
+        "cfg_attr" => {
+            for nested in arguments(inside).iter().skip(1) {
+                attribute(nested, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The findings of one source file of the product.
+pub fn check_file(path: &str, text: &str) -> Vec<Finding> {
+    if !in_scope(path) {
+        return Vec::new();
+    }
+    let found = match keys(text) {
+        Ok(found) => found,
+        Err(error) => {
+            return vec![finding(
+                path,
+                1,
+                ID,
+                format!(
+                    "cannot read this file as Rust tokens, so its serde attributes cannot be checked: {error}"
+                ),
+            )];
+        }
+    };
+    found
+        .into_iter()
+        .filter_map(
+            |Key {
+                 attribute,
+                 key,
+                 line,
+             }| {
+                let reviewed = if attribute == "serde" {
+                    SERDE_KEYS
+                } else {
+                    SCHEMARS_KEYS
+                };
+                match key {
+                    Some(key) if reviewed.contains(&key.as_str()) => None,
+                    Some(key) => Some(finding(
+                        path,
+                        line,
+                        ID,
+                        format!(
+                            "`#[{attribute}({key} …)]` is not among the attribute keys whose \
+                         generated code was reviewed against ARC-081 (SEC-082): review what the \
+                         derive generates for it, then add it to the list in \
+                         xtask/src/rules/derive_review.rs"
+                        ),
+                    )),
+                    None => Some(finding(
+                        path,
+                        line,
+                        ID,
+                        format!(
+                            "an argument of `#[{attribute}(…)]` does not start with a key, so it \
+                         cannot be held to the reviewed keys; write the key out"
+                        ),
+                    )),
+                }
+            },
+        )
+        .collect()
+}
+
+/// Runs both checks on the repository.
+pub fn run() -> Result<Vec<Finding>, String> {
+    let mut out = check_versions(&repo::read(ROOT_MANIFEST)?, &repo::read(LOCK)?);
+    for path in repo::files()? {
+        if in_scope(&path) {
+            out.extend(check_file(&path, &repo::read(&path)?));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{REVIEWED_MARK, check_file, check_versions, run};
+    use firecraft_testkit::covers;
+
+    const MANIFEST: &str = "\
+# Generated code reviewed (ARC-081, SEC-082): serde_derive 1.0.230
+#   Generated code reviewed (ARC-081, SEC-082): serde_derive_internals 0.30.0
+serde = \"1\"
+# Generated code reviewed (ARC-081, SEC-082): schemars_derive 1.2.3
+schemars = \"1\"
+";
+
+    fn lock(serde_derive: &str) -> String {
+        format!(
+            "version = 4\n\n[[package]]\nname = \"serde_derive\"\nversion = \"{serde_derive}\"\n\n\
+             [[package]]\nname = \"serde_derive_internals\"\nversion = \"0.30.0\"\n\n\
+             [[package]]\nname = \"schemars_derive\"\nversion = \"1.2.3\"\n"
+        )
+    }
+
+    fn found(path: &str, text: &str) -> Vec<(usize, String)> {
+        check_file(path, text)
+            .into_iter()
+            .map(|finding| (finding.line, finding.message))
+            .collect()
+    }
+
+    #[test]
+    fn a_lock_file_with_another_version_of_a_reviewed_derive_is_refused() {
+        covers!("ARC-081");
+        assert!(check_versions(MANIFEST, &lock("1.0.230")).is_empty());
+        let refused = check_versions(MANIFEST, &lock("1.0.231"));
+        assert_eq!(refused.len(), 1, "{refused:#?}");
+        assert_eq!(refused[0].file, "Cargo.lock");
+        assert_eq!(refused[0].line, 4);
+        assert!(
+            refused[0].message.contains("`serde_derive` 1.0.231")
+                && refused[0]
+                    .message
+                    .contains("(1.0.230, named in Cargo.toml line 1)")
+                && refused[0]
+                    .message
+                    .contains("reviewed again against ARC-081 (SEC-082)"),
+            "{}",
+            refused[0].message
+        );
+        // A crate with no reviewed version named, and a line that names something else.
+        let missing = MANIFEST.replace(
+            &format!("# {REVIEWED_MARK} schemars_derive 1.2.3\n"),
+            &format!("# {REVIEWED_MARK} schemars 1.2.3\n"),
+        );
+        let refused = check_versions(&missing, &lock("1.0.230"));
+        assert_eq!(refused.len(), 2, "{refused:#?}");
+        assert!(refused.iter().any(|found| found.line == 4));
+        assert!(
+            refused
+                .iter()
+                .any(|found| found.message.contains("`schemars_derive`"))
+        );
+    }
+
+    #[test]
+    fn serde_and_schemars_keys_off_the_reviewed_list_are_refused_in_every_spelling() {
+        covers!("ARC-081");
+        let text = r#"
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct A {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    a: Option<u8>,
+    #[serde(rename(serialize = "b"), flatten)]
+    b: B,
+    #[cfg_attr(feature = "x", serde(default), serde(alias = "c"))]
+    c: u8,
+    #[cfg_attr(all(), cfg_attr(unix, serde(r#untagged)))]
+    d: u8,
+    #[schemars(range(min = 1))]
+    e: u8,
+    #[serde(bound = "T: X")]
+    f: u8,
+}
+mod inner {
+    #[serde(with = "module")]
+    struct G;
+}
+#[cfg(test)]
+mod tests {
+    #[serde(flatten)]
+    struct Test;
+}
+#[cfg(test)]
+#[serde(other)]
+struct AlsoTest;
+"#;
+        let lines: Vec<(usize, String)> = found("crates/x/src/lib.rs", text)
+            .into_iter()
+            .map(|(line, message)| {
+                let key = message
+                    .split('(')
+                    .nth(1)
+                    .and_then(|rest| rest.split(' ').next())
+                    .unwrap_or_default()
+                    .to_owned();
+                (line, key)
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                (8, String::from("flatten")),
+                (10, String::from("alias")),
+                (12, String::from("untagged")),
+                (14, String::from("range")),
+                (16, String::from("bound")),
+                (20, String::from("with")),
+            ]
+        );
+        // Each key on the list, alone, passes.
+        assert!(found("apps/x/src/main.rs", "#[serde(transparent)] struct T(u8);").is_empty());
+        // An argument that is not a key cannot be held to the list.
+        assert_eq!(
+            found("crates/x/src/lib.rs", "#[serde(\"text\")] struct T;").len(),
+            1
+        );
+        // Outside the product's crates, in the test kit and in tests nothing is refused.
+        for path in [
+            "xtask/src/x.rs",
+            "crates/testkit/src/x.rs",
+            "crates/x/tests/x.rs",
+            "apps/x/benches/x.rs",
+        ] {
+            assert!(
+                found(path, "#[serde(flatten)] struct T;").is_empty(),
+                "{path}"
+            );
+        }
+        assert!(
+            found(
+                "crates/x/src/lib.rs",
+                "#![cfg(test)]\n#[serde(flatten)] struct T;"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_derives_and_their_attributes_are_the_reviewed_ones() {
+        covers!("ARC-081");
+        let found = run().unwrap();
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}

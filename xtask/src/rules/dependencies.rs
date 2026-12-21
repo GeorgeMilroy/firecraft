@@ -81,7 +81,7 @@ fn parse(path: &str, text: &str, out: &mut Vec<Finding>) -> Option<toml::Table> 
 }
 
 /// The line of the `[[package]]` entry for `name` at `version`.
-fn package_line(lock: &str, name: &str, version: &str) -> usize {
+pub fn package_line(lock: &str, name: &str, version: &str) -> usize {
     let name_line = format!("name = \"{name}\"");
     let version_line = format!("version = \"{version}\"");
     let lines: Vec<&str> = lock.lines().collect();

@@ -52,6 +52,13 @@ firecraft-testkit = { path = "crates/testkit" }
 # build script that reads the compiler version and sets cfg flags; `derive` compiles the
 # `serde_derive` procedural macro; no C code.
 # Renderer: none embedded or bound.
+# Generated code: what `serde_derive` writes for the attribute keys the product uses was read
+# against ARC-081 (SEC-082; docs/evidence/ARC-081/2026-12-21.md) at the versions below, with
+# `serde_derive_internals`, through which `schemars_derive` reads serde's attributes.
+# `cargo xtask rules` refuses a Cargo.lock with other versions: review the generated code again,
+# then change the versions here.
+# Generated code reviewed (ARC-081, SEC-082): serde_derive 1.0.230
+# Generated code reviewed (ARC-081, SEC-082): serde_derive_internals 0.30.0
 serde = { version = "1.0.230", default-features = false, features = ["std", "derive"] }
 # xtask reads the output of `cargo metadata` and writes the trace matrix with it; the engine
 # carries command parameters, results and schemas as JSON values.
@@ -64,6 +71,9 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 # License: MIT. Maintained: one person's repository (GREsau); last release 2026-10. Build time: no
 # build script; `derive` compiles the `schemars_derive` procedural macro; no C code.
 # Renderer: none embedded or bound.
+# Generated code: what `schemars_derive` writes was read against ARC-081 (SEC-082;
+# docs/evidence/ARC-081/2026-12-21.md) at the version below; `cargo xtask rules` refuses another.
+# Generated code reviewed (ARC-081, SEC-082): schemars_derive 1.2.3
 schemars = { version = "1.2.3", default-features = false, features = ["std", "derive"] }
 # The CLI's argument parser, through its builder interface so that no derive macro is compiled.
 # Without colour, suggestions or terminal-width wrapping: `help` and `usage` render `--help`;

@@ -66,7 +66,8 @@
 //! renderer, reads one back from the graphics adapter and checks both a marker painted into it
 //! and the app's own drawing (see `self_test.rs` for what that proves), and exits with the code
 //! of its verdict. Before the window opens it checks the rest of QA-054 (`system_check.rs`): that
-//! the test-kit feature is absent, a request over loopback through the app's own HTTP adapter,
+//! the test kit is absent (the app's `testkit` feature and the test routing of the desktop adapter
+//! and the ports), a request over loopback through the app's own HTTP adapter,
 //! and, only when continuous integration asks for them through `FIRECRAFT_SELF_TEST_SYSTEM`, a
 //! store of its own in a temporary folder and a keychain round trip on an item of its own
 //! (`self-test/v1`). It never opens the user's store and never builds a key protector: it runs

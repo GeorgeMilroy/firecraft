@@ -547,6 +547,11 @@ All notable changes to FireCraft are recorded here. The format follows
   constructors of `process-wrap`) everywhere but the two adapters that start `gcloud` and the
   system's opener. The test kit, `xtask`, the engine's build script and the tests that start a
   program each carry an allowance that says why.
+- The packaged desktop app's self-test also fails when the test kit's endpoint redirection and
+  egress record are compiled into the desktop adapter or the ports without the app's own test
+  feature, and names which. `cargo xtask rules` refuses a lock file with another version of the
+  derive macros whose generated code was reviewed for the log facility, named in the workspace
+  manifest, and a serde or schemars attribute key in the product that was not reviewed.
 - The check of the workflows holds the order of every job's steps, so that a step which checks
   cannot be moved behind the step it guards, and the reader of release archives bounds its memory
   by the sizes the entries declare.

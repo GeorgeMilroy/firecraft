@@ -108,11 +108,15 @@ fn without_a_network_the_test_build_refuses_itself_and_asks_no_google_host() {
         .unwrap_or("(the app logged no system checks)");
     // The checks ran without a network, the request over loopback among them, and the test
     // kit's presence ended the self-test before the window, as it must in a build that ships.
+    // Each part of the kit this build holds is named: the app's feature and the routing of the
+    // desktop adapter and of the ports (ARC-091).
     assert_eq!(output.status.code(), Some(SYSTEM_CHECK), "{checks}");
     assert!(
         checks.contains("ERROR self-test system checks ")
             && checks.ends_with(
-                "testkit_absent=failed loopback=passed store=not_asked keychain=not_asked"
+                "testkit_absent=failed loopback=passed store=not_asked keychain=not_asked \
+                 testkit_app_feature=present testkit_adapter_routing=present \
+                 testkit_ports_routing=present"
             ),
         "{checks}"
     );

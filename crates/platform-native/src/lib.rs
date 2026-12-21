@@ -77,6 +77,12 @@ use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
 /// The kind of platform these adapters serve, for `app.info` (ARC-083).
 pub const PLATFORM: PlatformKind = PlatformKind::Desktop;
 
+/// Whether this build compiled the test kit's endpoint redirection and egress record (QA-057),
+/// that is this crate's test-only `testkit` feature. For the self-test of packaged artifacts
+/// (QA-054), which fails when it is true: no release build may hold the routing (ARC-091), and
+/// cargo's feature unification can turn this crate's feature on without the app's own.
+pub const TEST_ROUTING: bool = cfg!(feature = "testkit");
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use files::{FilterLabels, NativeFilePicker, PathSink, PathSource};
 #[cfg(not(target_arch = "wasm32"))]

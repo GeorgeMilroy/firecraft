@@ -37,6 +37,12 @@ pub mod system;
 #[cfg(any(test, feature = "testkit"))]
 pub mod routing;
 
+/// Whether this build compiled the test routing and egress record of QA-057 for the desktop
+/// adapter, that is this crate's test-only `testkit` feature (this crate's own unit tests see the
+/// module without it). For the self-test of packaged artifacts (QA-054), which fails when it is
+/// true: no release build may hold the routing (ARC-091).
+pub const TEST_ROUTING: bool = cfg!(feature = "testkit");
+
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;
 

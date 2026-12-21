@@ -1,6 +1,8 @@
-//! The parts of `--self-test` beyond the renderer (QA-054): that the test-kit feature is absent
-//! (ARC-091), a request over loopback through the app's own HTTP adapter to its own loopback
-//! listener, and, only when asked, the store and a keychain round trip.
+//! The parts of `--self-test` beyond the renderer (QA-054): that the test kit is absent
+//! (ARC-091), which means the app's own `testkit` feature and the test routing of the desktop
+//! adapter and of the ports, which cargo's feature unification could turn on without the app's
+//! feature; a request over loopback through the app's own HTTP adapter to its own loopback
+//! listener; and, only when asked, the store and a keychain round trip.
 //!
 //! The store and the keychain are those of the machine the self-test runs on: a release build
 //! keeps the user's store and the user's device key there (LOC-017). So they are checked only
@@ -72,10 +74,35 @@ impl Outcome {
     }
 }
 
+/// What of the test kit this build compiled (ARC-091): each `true` fails the self-test.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TestKit {
+    /// The app's own `testkit` feature.
+    pub app: bool,
+    /// The endpoint redirection and egress record of the desktop adapter
+    /// (`firecraft_platform_native::TEST_ROUTING`).
+    pub adapter_routing: bool,
+    /// The test routing types of the ports (`firecraft_ports::TEST_ROUTING`).
+    pub ports_routing: bool,
+}
+
+impl TestKit {
+    /// What this build compiled.
+    pub const fn compiled() -> Self {
+        Self {
+            app: cfg!(feature = "testkit"),
+            adapter_routing: firecraft_platform_native::TEST_ROUTING,
+            ports_routing: firecraft_ports::TEST_ROUTING,
+        }
+    }
+}
+
 /// The outcome of every check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Report {
     pub testkit: Outcome,
+    /// Which parts of the test kit the build holds, named in the record when present.
+    pub testkit_parts: TestKit,
     pub loopback: Outcome,
     pub store: Outcome,
     pub keychain: Outcome,
@@ -96,11 +123,23 @@ impl Report {
         } else {
             Level::Error
         };
-        Record::new(level, text!("self-test system checks"))
+        let mut record = Record::new(level, text!("self-test system checks"))
             .with_fact(text!("testkit_absent"), self.testkit.word())
             .with_fact(text!("loopback"), self.loopback.word())
             .with_fact(text!("store"), self.store.word())
-            .with_fact(text!("keychain"), self.keychain.word())
+            .with_fact(text!("keychain"), self.keychain.word());
+        // Which part of the test kit failed the check, only when one is present.
+        let parts = self.testkit_parts;
+        for (present, name) in [
+            (parts.app, text!("testkit_app_feature")),
+            (parts.adapter_routing, text!("testkit_adapter_routing")),
+            (parts.ports_routing, text!("testkit_ports_routing")),
+        ] {
+            if present {
+                record = record.with_fact(name, text!("present"));
+            }
+        }
+        record
     }
 }
 
@@ -111,9 +150,9 @@ pub fn asked(value: Option<&std::ffi::OsStr>) -> bool {
 }
 
 /// ARC-091: a build with the test-kit feature keeps its store and key elsewhere and routes its
-/// requests to stand-ins; it must never be what a package holds.
-pub const fn testkit(compiled_in: bool) -> Outcome {
-    if compiled_in {
+/// requests to stand-ins; it must never be what a package holds. Fails when any part is present.
+pub const fn testkit(parts: TestKit) -> Outcome {
+    if parts.app || parts.adapter_routing || parts.ports_routing {
         Outcome::Failed
     } else {
         Outcome::Passed
@@ -131,8 +170,10 @@ pub fn run(runtime: &tokio::runtime::Runtime, logger: &Logger, asked: bool) -> R
     } else {
         (Outcome::NotAsked, Outcome::NotAsked)
     };
+    let parts = TestKit::compiled();
     Report {
-        testkit: testkit(cfg!(feature = "testkit")),
+        testkit: testkit(parts),
+        testkit_parts: parts,
         loopback: Outcome::of(&loopback),
         store,
         keychain,
@@ -244,13 +285,16 @@ fn keychain_round_trip() -> Result<(), Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASKED, Outcome, Report, SELF_TEST_ACCOUNT, asked, loopback, store, testkit};
+    use super::{
+        ASKED, Outcome, Report, SELF_TEST_ACCOUNT, TestKit, asked, loopback, store, testkit,
+    };
     use firecraft_testkit::covers;
     use std::ffi::OsStr;
 
     fn report(store: Outcome, keychain: Outcome) -> Report {
         Report {
             testkit: Outcome::Passed,
+            testkit_parts: TestKit::default(),
             loopback: Outcome::Passed,
             store,
             keychain,
@@ -327,10 +371,60 @@ mod tests {
     #[test]
     fn a_build_with_the_test_kit_fails_and_the_item_is_the_self_tests_own() {
         covers!("QA-054", "ARC-091");
-        assert_eq!(testkit(true), Outcome::Failed);
-        assert_eq!(testkit(false), Outcome::Passed);
+        let app = TestKit {
+            app: true,
+            ..TestKit::default()
+        };
+        assert_eq!(testkit(app), Outcome::Failed);
+        assert_eq!(testkit(TestKit::default()), Outcome::Passed);
         // The round trip names the self-test's own item, never the device key's.
         assert_eq!(SELF_TEST_ACCOUNT, "self-test/v1");
         assert_ne!(SELF_TEST_ACCOUNT, firecraft_platform_native::vault::ACCOUNT);
+    }
+
+    /// The routing of the adapter or of the ports fails the check without the app's own feature,
+    /// as feature unification could build it, and the record names which part is present.
+    #[test]
+    fn the_test_routing_of_a_dependency_fails_the_self_test_and_is_named() {
+        covers!("QA-054", "ARC-091");
+        for (parts, fact) in [
+            (
+                TestKit {
+                    adapter_routing: true,
+                    ..TestKit::default()
+                },
+                "testkit_adapter_routing=present",
+            ),
+            (
+                TestKit {
+                    ports_routing: true,
+                    ..TestKit::default()
+                },
+                "testkit_ports_routing=present",
+            ),
+            (
+                TestKit {
+                    app: true,
+                    ..TestKit::default()
+                },
+                "testkit_app_feature=present",
+            ),
+        ] {
+            assert_eq!(testkit(parts), Outcome::Failed, "{parts:?}");
+            let report = Report {
+                testkit: testkit(parts),
+                testkit_parts: parts,
+                ..report(Outcome::NotAsked, Outcome::NotAsked)
+            };
+            assert!(!report.passed());
+            let line = report.record().to_string();
+            assert!(line.contains("testkit_absent=failed"), "{line}");
+            assert!(line.ends_with(fact), "{line}");
+        }
+        // A build without any part names none.
+        let line = report(Outcome::NotAsked, Outcome::NotAsked)
+            .record()
+            .to_string();
+        assert!(!line.contains("=present"), "{line}");
     }
 }

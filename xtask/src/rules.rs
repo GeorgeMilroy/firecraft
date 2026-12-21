@@ -9,6 +9,7 @@
 //! | [`guards`] | QA-011 | that every Observed register entry names its test or its recheck |
 //! | [`pull_requests`] | QA-042 | what the `pr` workflow runs on every pull request |
 //! | [`test_data`] | QA-071 | real e-mail addresses, project IDs and API keys in tracked files |
+//! | [`derive_review`] | ARC-081 | the versions of the derive macros and the serde and schemars attribute keys whose generated code was reviewed (SEC-082) |
 //! | [`log_text`] | ARC-081, CON-135 | `Literal` and serde's traits implemented by hand where log text forbids it, and `Kept` outside the store's keeping module, auth's test support and the test kit |
 //! | [`property_config`] | QA-074 | property tests configured by the test kit alone, no failure files |
 //! | [`callers`] | ARC-039 | `Caller::Interface` named only by the interface, the apps' wiring and tests |
@@ -16,10 +17,11 @@
 //!
 //! Each rule is a pure function over file contents, tested with fixtures, and has one test that
 //! runs it on the repository: that test is the proof `cargo xtask trace` reads. `cargo xtask ci`
-//! runs all ten in its `rules` row. Every problem is printed as `path:line: message [ID]`.
+//! runs all eleven in its `rules` row. Every problem is printed as `path:line: message [ID]`.
 
 mod callers;
 mod dependencies;
+mod derive_review;
 mod guards;
 mod log_text;
 mod property_config;
@@ -145,6 +147,7 @@ pub fn run() -> Result<(), String> {
     findings.extend(pull_requests::run()?);
     findings.extend(test_data::run()?);
     findings.extend(log_text::run()?);
+    findings.extend(derive_review::run()?);
     findings.extend(property_config::run()?);
     findings.extend(callers::run()?);
     findings.extend(web_storage::run()?);

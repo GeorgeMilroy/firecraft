@@ -142,12 +142,18 @@ fn rig_on(source: &Source) -> Rig {
 
 /// An engine over `source` whose store keeps a second instance out by `fencing`.
 fn rig_fenced(source: &Source, fencing: Fencing) -> Rig {
+    rig_logged(source, fencing, &FakeLogSink::new())
+}
+
+/// An engine over `source` whose store keeps a second instance out by `fencing`, logging to
+/// `log`.
+fn rig_logged(source: &Source, fencing: Fencing, log: &FakeLogSink) -> Rig {
     let spawner = FakeSpawner::new();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
     let ports = Ports {
         spawner: Arc::new(spawner.clone()),
         clock: Arc::new(clock.clone()),
-        logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+        logger: Logger::new(Arc::new(log.clone()), Arc::new(clock)),
     };
     let store = StorePorts {
         source: Arc::new(source.clone()),
@@ -226,6 +232,14 @@ struct AnyConnection;
 
 impl Family for AnyConnection {
     const SPEC: FamilySpec = CONNECTIONS;
+    type Record = Value;
+}
+
+/// A settings record, as JSON.
+struct AnySettings;
+
+impl Family for AnySettings {
+    const SPEC: FamilySpec = SETTINGS;
     type Record = Value;
 }
 
@@ -606,6 +620,86 @@ fn an_unreadable_settings_record_is_reported_and_kept() {
     assert_eq!(summary["families"][0]["unreadable"], 1);
     let kept = rig.source.kv.entries(RECORDS);
     assert!(kept.contains(&(key, value)));
+}
+
+/// A stored record and an imported settings file that hold a member this build does not know
+/// are refused, and the member's name, a marker, reaches no error fact, no error message and no
+/// log record: derived `Deserialize` code hands that name only to `unknown_field`, whose text
+/// the store and the parameter reader drop (ARC-081).
+#[test]
+fn an_unknown_member_of_a_stored_record_or_an_imported_file_is_refused_without_its_name() {
+    covers!("ARC-081", "SEC-040", "SEC-041");
+    const MARKER: &str = "zq_marker_member_7f3c";
+    let source = new_source();
+    // The settings record with one member more than the record type declares.
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        store
+            .put::<AnySettings>(
+                firecraft_store::RecordKey::Natural(Vec::new()),
+                json!({ "values": {}, MARKER: 1 }),
+            )
+            .await
+            .unwrap();
+    })
+    .unwrap();
+    let log = FakeLogSink::new();
+    let rig = rig_logged(&source, Fencing::Exclusive, &log);
+    let shown = rig.run("settings.get", &json!({})).unwrap();
+    assert_eq!(shown["unreadable"], true, "the record is set aside");
+    let mut errors = vec![
+        rig.run(
+            "settings.set",
+            &json!({"key": "appearance.theme", "value": "dark"}),
+        )
+        .unwrap_err(),
+    ];
+    // A settings file whose connection has the same member more than the file's type declares.
+    let file = |extra: Option<&str>| {
+        let mut connection = json!({
+            "id": "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e14", "name": "Here",
+            "projectId": "demo-project", "method": "emulator", "environment": "local",
+            "quotaProject": { "kind": "connectionProject" },
+            "emulators": [{ "service": "firestore", "address": "http://127.0.0.1:8080" }],
+            "defaultDatabase": "(default)", "requestConcurrency": 8,
+        });
+        if let Some(member) = extra {
+            connection[member] = json!(1);
+        }
+        json!({ "firecraft": "settings", "formatVersion": 1, "connections": [connection] })
+            .to_string()
+    };
+    let import = |contents: String| {
+        rig.run(
+            "settings.import",
+            &json!({"contents": contents, "sections": ["connections"]}),
+        )
+    };
+    import(file(None)).expect("the file without the member is read");
+    errors.push(import(file(Some(MARKER))).unwrap_err());
+    for error in &errors {
+        assert_ne!(error.category(), Category::Internal, "{error:?}");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains(MARKER), "{shown}");
+        for fact in error.facts() {
+            let shown = format!("{} {:?}", fact.name, fact.value);
+            assert!(!shown.contains(MARKER), "{shown}");
+        }
+    }
+    let records = log.records();
+    assert!(!records.is_empty(), "the failed commands are logged");
+    for record in &records {
+        let shown = format!("{record} {record:?}");
+        assert!(!shown.contains(MARKER), "{shown}");
+    }
 }
 
 /// Export, then import into an empty store, gives the same settings; a preview changes

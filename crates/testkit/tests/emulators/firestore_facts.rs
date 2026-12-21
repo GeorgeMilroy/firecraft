@@ -1,16 +1,16 @@
 //! The Firestore emulator experiments of `docs/research/firestore-emulator-experiments.md` (E1 to
-//! E24) as contract tests: each step sends the experiment's requests to the pinned emulator and
+//! E27) as contract tests: each step sends the experiment's requests to the pinned emulator and
 //! asserts what the knowledge register records as seen, so that an emulator that behaves
 //! differently fails the test and names the entry to check again (QA-011).
 //!
-//! Starting a suite takes tens of seconds, so one test starts one suite and runs E2 to E24 as
+//! Starting a suite takes tens of seconds, so one test starts one suite and runs E2 to E27 as
 //! named steps, and E1, which needs a configuration of its own, has a test of its own. A step that
 //! finds something wrong does not stop the others: each finding is collected, and the test fails
 //! once at the end with all of them, each naming its experiment and its register entry. Every
 //! answer is printed, so a failed run shows what the emulator said.
 //!
 //! Every request goes to `127.0.0.1` on the suite's Firestore port, with `Authorization: Bearer
-//! owner`, except those of E2 and two of E1, which send no token on purpose.
+//! owner`, except those of E2, two of E1 and some of E25, which send no token on purpose.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -243,11 +243,24 @@ impl Firestore {
     /// Sends one request with `Authorization: Bearer owner` and prints what came back.
     async fn call(&self, step: &str, method: Method, url: &str, body: &Value) -> Reply {
         let payload = if body.is_null() {
-            Vec::new()
+            String::new()
         } else {
-            serde_json::to_vec(body).unwrap()
+            serde_json::to_string(body).unwrap()
         };
-        let (status, bytes) = send(&self.client, method, url, "application/json", payload).await;
+        self.call_text(step, method, url, payload).await
+    }
+
+    /// Sends one request whose body is `payload` as written, with `Authorization: Bearer owner`,
+    /// and prints what came back.
+    async fn call_text(&self, step: &str, method: Method, url: &str, payload: String) -> Reply {
+        let (status, bytes) = send(
+            &self.client,
+            method,
+            url,
+            "application/json",
+            payload.into_bytes(),
+        )
+        .await;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         let path = url.strip_prefix(&self.origin).unwrap_or(url);
@@ -266,22 +279,33 @@ impl Firestore {
     /// Creates `c/d` in `database` with a `POST` and no `Authorization` header, on a bare
     /// connection, as a client that is not signed in would.
     fn create_without_token(&self, step: &str, database: &str) -> Reply {
-        let port = self.port;
         let path = format!(
             "/v1/projects/{}/databases/{database}/documents/c?documentId=d",
             self.project
         );
-        let body = r#"{"fields":{}}"#;
+        self.without_token(step, "POST", &path, Some(r#"{"fields":{}}"#))
+    }
+
+    /// Sends `method` to `path` (from `/v1/…`) with no `Authorization` header, on a bare
+    /// connection, with `body` as JSON when there is one.
+    fn without_token(&self, step: &str, method: &str, path: &str, body: Option<&str>) -> Reply {
+        let port = self.port;
+        let content = body.map_or_else(String::new, |body| {
+            format!(
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            )
+        });
         let answer = ask(
             port,
             &format!(
-                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
-                 Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
+                "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\
+                 {content}\r\n{}",
+                body.unwrap_or_default()
             ),
         );
         eprintln!(
-            "{step}: POST {path} without a token -> {}\n{}\n",
+            "{step}: {method} {path} without a token -> {}\n{}\n",
             answer.status,
             shown(&answer.body)
         );
@@ -517,7 +541,7 @@ async fn a_second_database_in_firebase_json_at_startup() {
     found.finish();
 }
 
-/// E2 to E24 against one suite of the default configuration: one `firestore` entry with the
+/// E2 to E27 against one suite of the default configuration: one `firestore` entry with the
 /// harness's closed rules.
 #[tokio::test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
@@ -550,6 +574,9 @@ async fn the_firestore_emulator_answers_as_the_register_records() {
     e22_read_time_on_paging_methods(&firestore, &mut found).await;
     e23_create_an_existing_document(&firestore, &mut found).await;
     e24_an_edit_as_one_commit_write(&firestore, &mut found).await;
+    e25_the_admin_token_against_closed_rules(&firestore, &mut found).await;
+    e26_a_negative_zero_on_a_round_trip(&firestore, &mut found).await;
+    e27_the_create_time_after_a_create(&firestore, &mut found).await;
 
     suite.stop().unwrap();
     found.finish();
@@ -2493,5 +2520,466 @@ async fn e24_an_edit_as_one_commit_write(firestore: &Firestore, found: &mut Find
             200,
             &json!({ "a.b": int(2), "a": map(json!({ "b": int(1) })) }),
         ),
+    );
+}
+
+/// E25: with the harness's closed rules loaded, the admin token `Bearer owner` creates, updates,
+/// reads, queries, lists collection IDs and deletes in `(default)`, and each write sent without a
+/// token is refused by the rules. Every other step of this suite also writes and reads with the
+/// admin token under these rules; this step states it on its own (KC-599).
+async fn e25_the_admin_token_against_closed_rules(firestore: &Firestore, found: &mut Findings) {
+    let (e25, kc599) = ("E25", "KC-599");
+    let path = format!("/v1/{}/documents/e25/d", firestore.database("(default)"));
+    let create_path = format!(
+        "/v1/{}/documents/e25?documentId=d",
+        firestore.database("(default)")
+    );
+    let body = |value: i64| json!({ "fields": { "v": int(value) } });
+    let text = |value: i64| serde_json::to_string(&body(value)).unwrap();
+
+    let refused = firestore.without_token(
+        "E25 create without a token",
+        "POST",
+        &create_path,
+        Some(&text(1)),
+    );
+    found.error(
+        e25,
+        kc599,
+        "create without a token",
+        &refused,
+        (403, "PERMISSION_DENIED", "false for 'create' @ L5"),
+    );
+    let created = firestore
+        .post(
+            "E25 create with the admin token",
+            &firestore.documents("/e25?documentId=d"),
+            &body(1),
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "create with the admin token: status, fields",
+        &(created.status, &created.json["fields"]),
+        &(200, &body(1)["fields"]),
+    );
+
+    let refused =
+        firestore.without_token("E25 update without a token", "PATCH", &path, Some(&text(2)));
+    found.error(
+        e25,
+        kc599,
+        "update without a token",
+        &refused,
+        (403, "PERMISSION_DENIED", "false for 'update' @ L5"),
+    );
+    let updated = firestore
+        .call(
+            "E25 update with the admin token",
+            Method::Patch,
+            &firestore.documents("/e25/d"),
+            &body(2),
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "update with the admin token: status, fields",
+        &(updated.status, &updated.json["fields"]),
+        &(200, &body(2)["fields"]),
+    );
+
+    let refused = firestore.without_token("E25 get without a token", "GET", &path, None);
+    found.error(
+        e25,
+        kc599,
+        "get without a token",
+        &refused,
+        (403, "PERMISSION_DENIED", "false for 'get' @ L5"),
+    );
+    let read = firestore
+        .get(
+            "E25 get with the admin token",
+            &firestore.documents("/e25/d"),
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "get with the admin token: status, fields",
+        &(read.status, &read.json["fields"]),
+        &(200, &body(2)["fields"]),
+    );
+    let queried = firestore
+        .query(
+            "E25 runQuery with the admin token",
+            &json!({ "from": [{ "collectionId": "e25" }] }),
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "runQuery with the admin token: status, documents",
+        &(queried.status, queried.ids()),
+        &(200, strings(&["d"])),
+    );
+    firestore.put("e25/d/sub/x", &json!({})).await;
+    let ids = firestore
+        .post(
+            "E25 listCollectionIds with the admin token",
+            &firestore.documents("/e25/d:listCollectionIds"),
+            &json!({}),
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "listCollectionIds with the admin token: status, IDs",
+        &(ids.status, &ids.json["collectionIds"]),
+        &(200, &json!(["sub"])),
+    );
+
+    let refused = firestore.without_token("E25 delete without a token", "DELETE", &path, None);
+    found.error(
+        e25,
+        kc599,
+        "delete without a token",
+        &refused,
+        (403, "PERMISSION_DENIED", "false for 'delete' @ L5"),
+    );
+    let kept = firestore
+        .get(
+            "E25 get after the refused delete",
+            &firestore.documents("/e25/d"),
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "the document after the refused delete",
+        &kept.status,
+        &200,
+    );
+    let deleted = firestore
+        .call(
+            "E25 delete with the admin token",
+            Method::Delete,
+            &firestore.documents("/e25/d"),
+            &Value::Null,
+        )
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "delete with the admin token: status, body",
+        &(deleted.status, &deleted.json),
+        &(200, &json!({})),
+    );
+    let gone = firestore
+        .get("E25 get after the delete", &firestore.documents("/e25/d"))
+        .await;
+    found.equal(
+        e25,
+        kc599,
+        "get after the delete",
+        &(gone.status, gone.error_status()),
+        &(404, "NOT_FOUND"),
+    );
+}
+
+/// A request body as JSON text in which each string `"-0.0"` of `body` becomes the JSON number
+/// `-0.0`, so that the number is sent exactly as written whatever the JSON library would write.
+fn with_negative_zero(body: &Value) -> String {
+    serde_json::to_string(body)
+        .unwrap()
+        .replace(r#""-0.0""#, "-0.0")
+}
+
+/// Every `doubleValue` of an answer exactly as the emulator wrote it, in the order of the text.
+fn doubles(text: &str) -> Vec<String> {
+    text.match_indices(r#""doubleValue""#)
+        .map(|(at, key)| {
+            text[at + key.len()..]
+                .trim_start()
+                .trim_start_matches(':')
+                .trim_start()
+                .chars()
+                .take_while(|c| !matches!(c, ',' | '}' | ']') && !c.is_whitespace())
+                .collect()
+        })
+        .collect()
+}
+
+/// E26: a double −0.0 written in a `commit` as an edit is sent, in a field, in an array and in a
+/// map, comes back from `get`, `batchGet` and `runQuery` as `0.0`; `== 0.0` and `== -0.0` each
+/// match it and a document holding +0.0; an edit that sets the field from −0.0 to +0.0, like a
+/// write of +0.0 over +0.0, changes nothing and keeps the document's update time.
+async fn e26_a_negative_zero_on_a_round_trip(firestore: &Firestore, found: &mut Findings) {
+    let e26 = "E26";
+    let negative = json!({ "doubleValue": "-0.0" });
+    let fields = json!({
+        "f": negative,
+        "arr": { "arrayValue": { "values": [negative] } },
+        "m": { "mapValue": { "fields": { "z": negative } } },
+    });
+    let time = firestore.put("e26/neg", &json!({})).await;
+    let edit = with_negative_zero(&json!({ "writes": [{
+        "update": { "name": firestore.name("e26/neg"), "fields": fields },
+        "updateMask": { "fieldPaths": ["f", "arr", "m"] },
+        "currentDocument": { "updateTime": time },
+    }] }));
+    found.expect(
+        e26,
+        "KC-610",
+        edit.contains(r#"{"doubleValue":-0.0}"#),
+        || format!("the body does not hold the number -0.0: {edit}"),
+    );
+    let written = firestore
+        .call_text(
+            "E26 commit of -0.0",
+            Method::Post,
+            &firestore.documents(":commit"),
+            edit,
+        )
+        .await;
+    let negative_time = written.json["writeResults"][0]["updateTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    found.equal(
+        e26,
+        "KC-610",
+        "commit of -0.0: status",
+        &written.status,
+        &200,
+    );
+    let positive_time = firestore
+        .put("e26/pos", &json!({ "f": { "doubleValue": 0.0 } }))
+        .await;
+
+    let read = firestore
+        .get("E26 get of -0.0", &firestore.documents("/e26/neg"))
+        .await;
+    found.equal(
+        e26,
+        "KC-610",
+        "get of -0.0: status, the doubles as written",
+        &(read.status, doubles(&read.text)),
+        &(200, strings(&["0.0", "0.0", "0.0"])),
+    );
+    let batch = firestore
+        .post(
+            "E26 batchGet of -0.0",
+            &firestore.documents(":batchGet"),
+            &json!({ "documents": [firestore.name("e26/neg")] }),
+        )
+        .await;
+    found.equal(
+        e26,
+        "KC-610",
+        "batchGet of -0.0: status, the doubles as written",
+        &(batch.status, doubles(&batch.text)),
+        &(200, strings(&["0.0", "0.0", "0.0"])),
+    );
+    let queried = firestore
+        .query(
+            "E26 runQuery of -0.0",
+            &json!({
+                "from": [{ "collectionId": "e26" }],
+                "orderBy": [{ "field": { "fieldPath": "__name__" } }],
+                "limit": 1,
+            }),
+        )
+        .await;
+    found.equal(
+        e26,
+        "KC-610",
+        "runQuery of -0.0: status, documents, the doubles as written",
+        &(queried.status, queried.ids(), doubles(&queried.text)),
+        &(200, strings(&["neg"]), strings(&["0.0", "0.0", "0.0"])),
+    );
+    let positive = firestore
+        .get("E26 get of +0.0", &firestore.documents("/e26/pos"))
+        .await;
+    found.equal(
+        e26,
+        "KC-610",
+        "get of +0.0: status, the doubles as written",
+        &(positive.status, doubles(&positive.text)),
+        &(200, strings(&["0.0"])),
+    );
+
+    for (label, operand, expected) in [
+        ("== 0.0", "0.0", strings(&["neg", "pos"])),
+        ("== -0.0", "-0.0", strings(&["neg", "pos"])),
+    ] {
+        let body = with_negative_zero(&json!({ "structuredQuery": {
+            "from": [{ "collectionId": "e26" }],
+            "where": { "fieldFilter": {
+                "field": { "fieldPath": "f" },
+                "op": "EQUAL",
+                "value": { "doubleValue": "OPERAND" },
+            } },
+            "orderBy": [{ "field": { "fieldPath": "__name__" } }],
+        } }))
+        .replace(r#""OPERAND""#, operand);
+        let reply = firestore
+            .call_text(
+                &format!("E26 runQuery f {label}"),
+                Method::Post,
+                &firestore.documents(":runQuery"),
+                body,
+            )
+            .await;
+        found.equal(
+            e26,
+            "KC-611",
+            &format!("runQuery f {label}: status, documents"),
+            &(reply.status, reply.ids()),
+            &(200, expected),
+        );
+    }
+
+    let flipped = firestore
+        .commit(
+            "E26 edit of f from -0.0 to +0.0",
+            &[json!({
+                "update": { "name": firestore.name("e26/neg"), "fields": {
+                    "f": { "doubleValue": 0.0 },
+                } },
+                "updateMask": { "fieldPaths": ["f"] },
+                "currentDocument": { "updateTime": negative_time },
+            })],
+        )
+        .await;
+    let flipped_time = flipped.json["writeResults"][0]["updateTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let after = firestore
+        .get(
+            "E26 get after the edit to +0.0",
+            &firestore.documents("/e26/neg"),
+        )
+        .await;
+    // The write result keeps the update time of the -0.0 write, while the commit time is new.
+    found.equal(
+        e26,
+        "KC-612",
+        "edit of f from -0.0 to +0.0: status, the write's update time kept, a new commit time, \
+         the get's update time kept, the doubles as written",
+        &(
+            flipped.status,
+            flipped_time == negative_time,
+            flipped.json["commitTime"]
+                .as_str()
+                .is_some_and(|commit| commit != negative_time),
+            after.json["updateTime"].as_str() == Some(negative_time.as_str()),
+            doubles(&after.text),
+        ),
+        &(200, true, true, true, strings(&["0.0", "0.0", "0.0"])),
+    );
+    // The same with +0.0 written over +0.0 and no precondition: a write that changes nothing.
+    let same = firestore
+        .commit(
+            "E26 +0.0 written again over +0.0",
+            &[
+                json!({ "update": { "name": firestore.name("e26/pos"), "fields": {
+                "f": { "doubleValue": 0.0 },
+            } } }),
+            ],
+        )
+        .await;
+    let again = firestore
+        .get(
+            "E26 get after +0.0 written again",
+            &firestore.documents("/e26/pos"),
+        )
+        .await;
+    found.equal(
+        e26,
+        "KC-612",
+        "+0.0 written again over +0.0: status, the write's update time kept, the get's update \
+         time kept",
+        &(
+            same.status,
+            same.json["writeResults"][0]["updateTime"].as_str() == Some(positive_time.as_str()),
+            again.json["updateTime"].as_str() == Some(positive_time.as_str()),
+        ),
+        &(200, true, true),
+    );
+}
+
+/// E27: a document created with one `update` write of a `commit` with `currentDocument.exists`
+/// false, then updated once: the create time and update time a `get` shows against the write
+/// results and commit times.
+async fn e27_the_create_time_after_a_create(firestore: &Firestore, found: &mut Findings) {
+    let e27 = "E27";
+    let created = firestore
+        .commit(
+            "E27 create in a commit",
+            &[json!({
+                "update": { "name": firestore.name("e27/d"), "fields": { "v": int(1) } },
+                "currentDocument": { "exists": false },
+            })],
+        )
+        .await;
+    let written = created.json["writeResults"][0]["updateTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let committed = created.json["commitTime"].as_str().unwrap_or_default();
+    let read = firestore
+        .get("E27 get after the create", &firestore.documents("/e27/d"))
+        .await;
+    let create_time = read.json["createTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    found.equal(
+        e27,
+        "KC-613",
+        "create: status, an update time, commitTime = updateTime, the get's createTime and \
+         updateTime = the write's updateTime",
+        &(
+            created.status,
+            !written.is_empty(),
+            committed == written,
+            create_time == written,
+            read.json["updateTime"].as_str() == Some(written.as_str()),
+        ),
+        &(200, true, true, true, true),
+    );
+
+    let updated = firestore
+        .commit(
+            "E27 update in a commit",
+            &[json!({
+                "update": { "name": firestore.name("e27/d"), "fields": { "v": int(2) } },
+                "currentDocument": { "updateTime": written },
+            })],
+        )
+        .await;
+    let rewritten = updated.json["writeResults"][0]["updateTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let after = firestore
+        .get("E27 get after the update", &firestore.documents("/e27/d"))
+        .await;
+    found.equal(
+        e27,
+        "KC-614",
+        "update: status, a new update time, commitTime = updateTime, the get's createTime kept, \
+         its updateTime = the write's",
+        &(
+            updated.status,
+            !rewritten.is_empty() && rewritten != written,
+            updated.json["commitTime"].as_str() == Some(rewritten.as_str()),
+            after.json["createTime"].as_str() == Some(create_time.as_str()),
+            after.json["updateTime"].as_str() == Some(rewritten.as_str()),
+        ),
+        &(200, true, true, true, true),
     );
 }

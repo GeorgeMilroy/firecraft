@@ -1,9 +1,9 @@
 # Firestore emulator experiments
 
-**Written:** 2026-12-21 · **Status:** E1 to E24 run on 2026-12-21 against Firebase CLI 15.26.0 and
+**Written:** 2026-12-21 · **Status:** E1 to E27 run on 2026-12-21 against Firebase CLI 15.26.0 and
 its Firestore emulator 1.22.0, as the tests
 `firestore_facts::a_second_database_in_firebase_json_at_startup` (E1) and
-`firestore_facts::the_firestore_emulator_answers_as_the_register_records` (E2 to E24) of the
+`firestore_facts::the_firestore_emulator_answers_as_the_register_records` (E2 to E27) of the
 `emulators` test binary of `firecraft-testkit`
 
 Some entries of the [knowledge register](knowledge-register.md) cannot be settled by reading
@@ -210,6 +210,35 @@ seen. An experiment never runs against a real project.
   shows, and `commitTime`; with the stale update time it is refused with 400 FAILED_PRECONDITION
   and nothing changes (KC-571); the quoted path sets the field `a.b` and not `a` → `b`
   (KC-572). Test `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E25 (KC-599, KC-020, KC-321): the admin token against closed rules.** With the harness's
+  closed rules loaded, on `(default)`, send a create, an update, a `get`, a `runQuery`, a
+  `listCollectionIds` and a delete with `Authorization: Bearer owner`, and the create, the update,
+  the `get` and the delete again without a token. Record each status and body.
+  **Seen:** every request with the admin token succeeds with 200 and does what it asks; each
+  request without a token is refused with 403 PERMISSION_DENIED naming the rule line ("false for
+  'create' @ L5", "false for 'create' @ L5, false for 'update' @ L5" for the `PATCH`, "false for
+  'get' @ L5", "false for 'delete' @ L5"), and the refused delete leaves the document (KC-599).
+  Every other step of the test also works with the admin token under these rules. Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E26 (KC-597, KC-503): a double −0.0 on a round trip.** Write a document with a `commit` of one
+  masked `update` write with `currentDocument.updateTime`, whose body, sent as text, holds the JSON
+  number `-0.0` as `doubleValue` in a field, an array and a map; write another with +0.0. Read the
+  first back with `get`, `batchGet` and `runQuery` and record the raw text of each value; query
+  `== 0.0` and `== -0.0`; edit the field from −0.0 to +0.0 with the update time as precondition,
+  and write +0.0 again over +0.0, and record the update times.
+  **Seen:** every read writes the three values as `0.0`, as it writes +0.0, so the sign is not seen
+  over REST (KC-610); each filter returns both documents (KC-611); both writes answer 200 with
+  `writeResults[0].updateTime` equal to the earlier update time and a new `commitTime`, and the
+  document's update time does not move (KC-612). Whether the real service keeps the sign stays
+  open (KC-597). Test `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E27: the create time after a create.** Create a document with a `commit` of one `update` write
+  with `currentDocument.exists` false and read it back; update it once with its update time as
+  precondition and read it back. Compare the write results, the commit times, `createTime` and
+  `updateTime`.
+  **Seen:** after the create the write result's update time, `commitTime`, and the `createTime`
+  and `updateTime` of the `get` are one time (KC-613); after the update `createTime` stays and
+  `updateTime` becomes the new write result's, which equals its `commitTime` (KC-614). Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
 
 ## What the emulator cannot settle
 
@@ -222,3 +251,5 @@ seen. An experiment never runs against a real project.
 - **A database whose Firestore API is off** (KC-472) needs a real Enterprise-edition database and a
   Datastore-mode database.
 - **Console addresses** (KC-113) need a person in a signed-in browser.
+- **The sign of a zero** (KC-597) needs a real database, because the emulator answers a stored
+  −0.0 as `0.0` (KC-610).

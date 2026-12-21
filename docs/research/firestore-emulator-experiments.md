@@ -1,9 +1,9 @@
 # Firestore emulator experiments
 
-**Written:** 2026-12-21 · **Status:** E1 to E20 run on 2026-12-21 against Firebase CLI 15.26.0 and
+**Written:** 2026-12-21 · **Status:** E1 to E24 run on 2026-12-21 against Firebase CLI 15.26.0 and
 its Firestore emulator 1.22.0, as the tests
 `firestore_facts::a_second_database_in_firebase_json_at_startup` (E1) and
-`firestore_facts::the_firestore_emulator_answers_as_the_register_records` (E2 to E20) of the
+`firestore_facts::the_firestore_emulator_answers_as_the_register_records` (E2 to E24) of the
 `emulators` test binary of `firecraft-testkit`
 
 Some entries of the [knowledge register](knowledge-register.md) cannot be settled by reading
@@ -169,6 +169,47 @@ seen. An experiment never runs against a real project.
   **Seen:** `patch` and `delete` are refused with 400 FAILED_PRECONDITION "… does not match the
   required base version (0)"; `commit` succeeds (KC-546). Test
   `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E21 (KC-544, KC-469, KC-465): a descending order on the document name after a field.** Over
+  documents with runs of equal `a`, run `orderBy` `a` descending then `__name__` descending, written
+  out; page it by two with a `startAt` cursor (`before: false`) of both values, the name as a
+  `referenceValue`; run `a` descending then `__name__` ascending, and page it the same way; run
+  `orderBy` `a` descending alone with a cursor of two values; call `documents.list` with
+  `orderBy=__name__ desc`. Record what is accepted and the order returned.
+  **Seen:** `a` then `__name__` descending runs, ties by descending name, and each page starts
+  exactly after the one before, inside a run of equal `a` as across runs (KC-562); mixed directions
+  run, ties by ascending name, and a cursor pages them the same way (KC-563); a cursor of two
+  values after an order of one field is refused with 400 INVALID_ARGUMENT "Cursor has too many
+  values." (KC-564); `documents.list` refuses `orderBy=__name__ desc` with 400 FAILED_PRECONDITION
+  "Firestore does not support descending key scans" and, run in addition, takes
+  `orderBy=a desc, __name__ desc` (KC-565). Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E22 (KC-546, KC-551): a read time on each method that pages.** Call `documents.list` with
+  `readTime` in the query at a time the collection held fewer documents; `listCollectionIds` and
+  `runAggregationQuery` with `readTime` in the body at such a time; `runQuery` over two pages with
+  a cursor, writing a document between the pages where the second would find it, the second page
+  sent with the first page's `readTime` in its body. Record each status and body.
+  **Seen:** `list` refuses the time, as written and percent-encoded, with 400 INVALID_ARGUMENT
+  "Only timestamps past epoch are supported." (KC-566); `listCollectionIds` and
+  `runAggregationQuery` honour it (KC-567, KC-568); the second `runQuery` page at the first page's
+  `readTime` leaves out the new document, which the same page without a `readTime` returns
+  (KC-569). How far back a time is accepted stays open (KC-551). Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E23 (KC-478): creating a document whose ID exists.** Call `createDocument` with the
+  `documentId` of an existing document. Record the status, `status` string and message. The same
+  create sent as a `commit` with `currentDocument.exists=false` is E8.
+  **Seen:** 409 ALREADY_EXISTS "entity already exists: EntityRef[…]", and the document is
+  unchanged (KC-570), as `commit` answers in E8 (KC-541). Test
+  `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
+- **E24 (KC-541, KC-480): an edit as one `commit` write.** Send a `commit` of one `update` write
+  with `updateMask.fieldPaths` and `currentDocument.updateTime`, whose mask names a changed field,
+  a field absent from the body and a nested path `a.b`, over a document with a fourth field; read
+  it back; send the same write again with the now stale update time; then mask a field named
+  `a.b` with the backtick-quoted path. Record what each changes and what the answers carry.
+  **Seen:** the write sets the changed field, removes the absent one, sets `a.b` and keeps `a.c`
+  and the fourth field; the answer carries `writeResults[0].updateTime`, which a following `get`
+  shows, and `commitTime`; with the stale update time it is refused with 400 FAILED_PRECONDITION
+  and nothing changes (KC-571); the quoted path sets the field `a.b` and not `a` → `b`
+  (KC-572). Test `firestore_facts::the_firestore_emulator_answers_as_the_register_records`.
 
 ## What the emulator cannot settle
 

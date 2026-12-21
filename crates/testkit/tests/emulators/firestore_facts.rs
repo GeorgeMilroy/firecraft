@@ -1,9 +1,9 @@
 //! The Firestore emulator experiments of `docs/research/firestore-emulator-experiments.md` (E1 to
-//! E20) as contract tests: each step sends the experiment's requests to the pinned emulator and
+//! E24) as contract tests: each step sends the experiment's requests to the pinned emulator and
 //! asserts what the knowledge register records as seen, so that an emulator that behaves
 //! differently fails the test and names the entry to check again (QA-011).
 //!
-//! Starting a suite takes tens of seconds, so one test starts one suite and runs E2 to E20 as
+//! Starting a suite takes tens of seconds, so one test starts one suite and runs E2 to E24 as
 //! named steps, and E1, which needs a configuration of its own, has a test of its own. A step that
 //! finds something wrong does not stop the others: each finding is collected, and the test fails
 //! once at the end with all of them, each naming its experiment and its register entry. Every
@@ -517,7 +517,7 @@ async fn a_second_database_in_firebase_json_at_startup() {
     found.finish();
 }
 
-/// E2 to E20 against one suite of the default configuration: one `firestore` entry with the
+/// E2 to E24 against one suite of the default configuration: one `firestore` entry with the
 /// harness's closed rules.
 #[tokio::test]
 #[ignore = "needs Java 21 and the pinned Firebase CLI: run with the e2e nextest profile"]
@@ -546,6 +546,10 @@ async fn the_firestore_emulator_answers_as_the_register_records() {
     e18_page_sizes(&firestore, &mut found).await;
     e19_special_characters_in_ids(&firestore, &mut found).await;
     e20_update_time_in_the_query(&firestore, &mut found).await;
+    e21_descending_name_after_a_field(&firestore, &mut found).await;
+    e22_read_time_on_paging_methods(&firestore, &mut found).await;
+    e23_create_an_existing_document(&firestore, &mut found).await;
+    e24_an_edit_as_one_commit_write(&firestore, &mut found).await;
 
     suite.stop().unwrap();
     found.finish();
@@ -2018,5 +2022,476 @@ async fn e20_update_time_in_the_query(firestore: &Firestore, found: &mut Finding
         "delete with the right updateTime",
         &delete,
         zero,
+    );
+}
+
+/// E21: an order on `a` descending then `__name__` descending, written out, runs and pages with a
+/// cursor of both values, each page starting exactly after the last; `__name__` ascending after
+/// `a` descending runs too, ties in ascending name; a cursor with one value more than the order
+/// has fields is refused; `documents.list` refuses `__name__ desc` alone and takes it after a
+/// field.
+async fn e21_descending_name_after_a_field(firestore: &Firestore, found: &mut Findings) {
+    let e21 = "E21";
+    for (id, a) in [
+        ("d1", 1),
+        ("d2", 1),
+        ("d3", 1),
+        ("d4", 2),
+        ("d5", 2),
+        ("d6", 2),
+    ] {
+        firestore
+            .put(&format!("e21/{id}"), &json!({ "a": int(a) }))
+            .await;
+    }
+    let from = json!([{ "collectionId": "e21" }]);
+    let order = |name: &str| {
+        json!([
+            { "field": { "fieldPath": "a" }, "direction": "DESCENDING" },
+            { "field": { "fieldPath": "__name__" }, "direction": name },
+        ])
+    };
+    let both = firestore
+        .query(
+            "E21 a descending, __name__ descending",
+            &json!({ "from": from, "orderBy": order("DESCENDING") }),
+        )
+        .await;
+    found.equal(
+        e21,
+        "KC-562",
+        "a descending, __name__ descending: status and documents",
+        &(both.status, both.ids()),
+        &(200, strings(&["d6", "d5", "d4", "d3", "d2", "d1"])),
+    );
+    // Pages of two, each after the last document of the one before: the second page starts
+    // inside the run of `a = 2`, the third inside the run of `a = 1`.
+    let mut pages = Vec::new();
+    let mut after: Option<(i64, String)> = None;
+    for page in 1..=4 {
+        let mut query = json!({ "from": from, "orderBy": order("DESCENDING"), "limit": 2 });
+        if let Some((a, id)) = &after {
+            query["startAt"] = json!({ "values": [
+                int(*a), { "referenceValue": firestore.name(&format!("e21/{id}")) }
+            ], "before": false });
+        }
+        let reply = firestore
+            .query(&format!("E21 a, __name__ descending, page {page}"), &query)
+            .await;
+        let ids = reply.ids();
+        pages.push((reply.status, ids.clone()));
+        let Some(last) = ids.last() else { break };
+        let a = if last.as_str() > "d3" { 2 } else { 1 };
+        after = Some((a, last.clone()));
+    }
+    found.equal(
+        e21,
+        "KC-562",
+        "a, __name__ descending, paged by two with a cursor of both values",
+        &pages,
+        &vec![
+            (200, strings(&["d6", "d5"])),
+            (200, strings(&["d4", "d3"])),
+            (200, strings(&["d2", "d1"])),
+            (200, Vec::new()),
+        ],
+    );
+    let mixed = firestore
+        .query(
+            "E21 a descending, __name__ ascending",
+            &json!({ "from": from, "orderBy": order("ASCENDING") }),
+        )
+        .await;
+    found.equal(
+        e21,
+        "KC-563",
+        "a descending, __name__ ascending: status and documents",
+        &(mixed.status, mixed.ids()),
+        &(200, strings(&["d4", "d5", "d6", "d1", "d2", "d3"])),
+    );
+    let mixed_page = firestore
+        .query(
+            "E21 a descending, __name__ ascending, after (2, d4)",
+            &json!({
+                "from": from,
+                "orderBy": order("ASCENDING"),
+                "limit": 2,
+                "startAt": { "values": [
+                    int(2), { "referenceValue": firestore.name("e21/d4") }
+                ], "before": false },
+            }),
+        )
+        .await;
+    found.equal(
+        e21,
+        "KC-563",
+        "a descending, __name__ ascending, after (2, d4)",
+        &(mixed_page.status, mixed_page.ids()),
+        &(200, strings(&["d5", "d6"])),
+    );
+    let longer = firestore
+        .query(
+            "E21 a descending alone, a cursor of two values",
+            &json!({
+                "from": from,
+                "orderBy": [{ "field": { "fieldPath": "a" }, "direction": "DESCENDING" }],
+                "startAt": { "values": [
+                    int(2), { "referenceValue": firestore.name("e21/d5") }
+                ], "before": false },
+            }),
+        )
+        .await;
+    found.error(
+        e21,
+        "KC-564",
+        "a descending alone, a cursor of two values",
+        &longer,
+        (400, "INVALID_ARGUMENT", "Cursor has too many values."),
+    );
+    let list = |order: &str| firestore.documents(&format!("/e21?orderBy={}", encode(order)));
+    let listed = firestore
+        .get("E21 list ordered by __name__ desc", &list("__name__ desc"))
+        .await;
+    found.error(
+        e21,
+        "KC-565",
+        "list ordered by __name__ desc",
+        &listed,
+        (
+            400,
+            "FAILED_PRECONDITION",
+            "Firestore does not support descending key scans",
+        ),
+    );
+    let listed = firestore
+        .get(
+            "E21 list ordered by a desc, __name__ desc",
+            &list("a desc, __name__ desc"),
+        )
+        .await;
+    found.equal(
+        e21,
+        "KC-565",
+        "list ordered by a desc, __name__ desc",
+        &(listed.status, listed.listed()),
+        &(
+            200,
+            strings(&["e21/d6", "e21/d5", "e21/d4", "e21/d3", "e21/d2", "e21/d1"]),
+        ),
+    );
+}
+
+/// E22: a `readTime` on each method that pages. In the query of `documents.list` it is read as 0
+/// and refused; in the body of `listCollectionIds`, `runAggregationQuery` and `runQuery` it is
+/// honoured, and a second `runQuery` page read at the first page's `readTime` leaves out a
+/// document written between the pages.
+async fn e22_read_time_on_paging_methods(firestore: &Firestore, found: &mut Findings) {
+    let e22 = "E22";
+    firestore.put("e22/a", &json!({ "v": int(1) })).await;
+    firestore.put("e22p/parent/x1/doc", &json!({})).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let between = rfc3339(SystemTime::now());
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    firestore.put("e22/b", &json!({ "v": int(1) })).await;
+    firestore.put("e22/d", &json!({ "v": int(1) })).await;
+    firestore.put("e22p/parent/x2/doc", &json!({})).await;
+
+    for (label, time) in [
+        ("as written", between.clone()),
+        ("encoded", encode(&between)),
+    ] {
+        let listed = firestore
+            .get(
+                &format!("E22 list with readTime {label} in the query"),
+                &firestore.documents(&format!("/e22?readTime={time}")),
+            )
+            .await;
+        found.error(
+            e22,
+            "KC-566",
+            &format!("list with readTime {label} in the query"),
+            &listed,
+            (
+                400,
+                "INVALID_ARGUMENT",
+                "Only timestamps past epoch are supported.",
+            ),
+        );
+    }
+    let ids = firestore
+        .post(
+            "E22 listCollectionIds with readTime in the body",
+            &firestore.documents("/e22p/parent:listCollectionIds"),
+            &json!({ "readTime": between }),
+        )
+        .await;
+    found.equal(
+        e22,
+        "KC-567",
+        "listCollectionIds with readTime in the body",
+        &(ids.status, &ids.json["collectionIds"]),
+        &(200, &json!(["x1"])),
+    );
+    let counted = firestore
+        .post(
+            "E22 runAggregationQuery with readTime in the body",
+            &firestore.documents(":runAggregationQuery"),
+            &json!({
+                "structuredAggregationQuery": {
+                    "structuredQuery": { "from": [{ "collectionId": "e22" }] },
+                    "aggregations": [{ "alias": "c", "count": {} }],
+                },
+                "readTime": between,
+            }),
+        )
+        .await;
+    found.equal(
+        e22,
+        "KC-568",
+        "runAggregationQuery with readTime in the body",
+        &(
+            counted.status,
+            &counted.json[0]["result"]["aggregateFields"]["c"],
+        ),
+        &(200, &int(1)),
+    );
+
+    // Two pages of `runQuery`, the second read at the first page's `readTime`, with `e22/c`
+    // written between them where the second page would find it.
+    let order = json!([{ "field": { "fieldPath": "__name__" }, "direction": "ASCENDING" }]);
+    let from = json!([{ "collectionId": "e22" }]);
+    let first = firestore
+        .query(
+            "E22 runQuery, first page",
+            &json!({ "from": from, "orderBy": order, "limit": 2 }),
+        )
+        .await;
+    let read_time = first
+        .stream()
+        .first()
+        .and_then(|message| message["readTime"].as_str().map(str::to_owned))
+        .unwrap_or_default();
+    found.equal(
+        e22,
+        "KC-569",
+        "runQuery, first page: status, documents, a readTime",
+        &(first.status, first.ids(), !read_time.is_empty()),
+        &(200, strings(&["a", "b"]), true),
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    firestore.put("e22/c", &json!({ "v": int(1) })).await;
+    let second = |time: Option<&str>| {
+        let mut body = json!({ "structuredQuery": {
+            "from": from,
+            "orderBy": order,
+            "limit": 2,
+            "startAt": { "values": [
+                { "referenceValue": firestore.name("e22/b") }
+            ], "before": false },
+        } });
+        if let Some(time) = time {
+            body["readTime"] = json!(time);
+        }
+        body
+    };
+    let past = firestore
+        .post(
+            "E22 runQuery, second page at the first page's readTime",
+            &firestore.documents(":runQuery"),
+            &second(Some(&read_time)),
+        )
+        .await;
+    found.equal(
+        e22,
+        "KC-569",
+        "runQuery, second page at the first page's readTime",
+        &(past.status, past.ids()),
+        &(200, strings(&["d"])),
+    );
+    let now = firestore
+        .post(
+            "E22 runQuery, second page without a readTime",
+            &firestore.documents(":runQuery"),
+            &second(None),
+        )
+        .await;
+    found.equal(
+        e22,
+        "KC-569",
+        "runQuery, second page without a readTime",
+        &(now.status, now.ids()),
+        &(200, strings(&["c", "d"])),
+    );
+}
+
+/// E23: `createDocument` with the ID of a document that exists is refused with 409
+/// ALREADY_EXISTS and changes nothing.
+async fn e23_create_an_existing_document(firestore: &Firestore, found: &mut Findings) {
+    firestore.put("e23/d", &json!({ "v": int(1) })).await;
+    let reply = firestore
+        .post(
+            "E23 createDocument with an existing ID",
+            &firestore.documents("/e23?documentId=d"),
+            &json!({ "fields": { "v": int(2) } }),
+        )
+        .await;
+    found.error(
+        "E23",
+        "KC-570",
+        "createDocument with an existing ID",
+        &reply,
+        (409, "ALREADY_EXISTS", "entity already exists"),
+    );
+    let read = firestore
+        .get(
+            "E23 get after the refused create",
+            &firestore.documents("/e23/d"),
+        )
+        .await;
+    found.equal(
+        "E23",
+        "KC-570",
+        "the document after the refused create",
+        &(read.status, &read.json["fields"]["v"]),
+        &(200, &int(1)),
+    );
+}
+
+/// E24: one `update` write of a `commit` with `updateMask` and `currentDocument.updateTime`, as
+/// an edit is sent: a changed field, a field absent from the body and a nested path change, a
+/// fourth field stays; a stale update time changes nothing; a quoted path names a field whose
+/// name holds a dot.
+async fn e24_an_edit_as_one_commit_write(firestore: &Firestore, found: &mut Findings) {
+    let e24 = "E24";
+    let map = |fields: Value| json!({ "mapValue": { "fields": fields } });
+    let time = firestore
+        .put(
+            "e24/d",
+            &json!({
+                "x": int(1),
+                "y": int(1),
+                "a": map(json!({ "b": int(1), "c": int(1) })),
+                "k": int(1),
+            }),
+        )
+        .await;
+    let edit = |update_time: &str| {
+        json!({
+            "update": { "name": firestore.name("e24/d"), "fields": {
+                "x": int(2),
+                "a": map(json!({ "b": int(2) })),
+            } },
+            "updateMask": { "fieldPaths": ["x", "y", "a.b"] },
+            "currentDocument": { "updateTime": update_time },
+        })
+    };
+    let reply = firestore
+        .commit("E24 commit of one masked write", &[edit(&time)])
+        .await;
+    let written = reply.json["writeResults"][0]["updateTime"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    found.equal(
+        e24,
+        "KC-571",
+        "commit of one masked write: status, an updateTime, a commitTime",
+        &(
+            reply.status,
+            !written.is_empty(),
+            reply.json["commitTime"].is_string(),
+        ),
+        &(200, true, true),
+    );
+    let expected = json!({
+        "x": int(2),
+        "a": map(json!({ "b": int(2), "c": int(1) })),
+        "k": int(1),
+    });
+    let read = firestore
+        .get("E24 get after the write", &firestore.documents("/e24/d"))
+        .await;
+    found.equal(
+        e24,
+        "KC-571",
+        "the document after the write: status, fields, updateTime",
+        &(
+            read.status,
+            &read.json["fields"],
+            read.json["updateTime"].as_str(),
+        ),
+        &(200, &expected, Some(written.as_str())),
+    );
+
+    let stale = firestore
+        .commit("E24 the same write with a stale updateTime", &[edit(&time)])
+        .await;
+    found.error(
+        e24,
+        "KC-571",
+        "the same write with a stale updateTime",
+        &stale,
+        (
+            400,
+            "FAILED_PRECONDITION",
+            "does not match the required base version",
+        ),
+    );
+    let after = firestore
+        .get(
+            "E24 get after the stale write",
+            &firestore.documents("/e24/d"),
+        )
+        .await;
+    found.equal(
+        e24,
+        "KC-571",
+        "the document after the stale write: status, fields, updateTime",
+        &(
+            after.status,
+            &after.json["fields"],
+            after.json["updateTime"].as_str(),
+        ),
+        &(200, &expected, Some(written.as_str())),
+    );
+
+    let time = firestore
+        .put(
+            "e24/q",
+            &json!({ "a.b": int(1), "a": map(json!({ "b": int(1) })) }),
+        )
+        .await;
+    let quoted = firestore
+        .commit(
+            "E24 a quoted mask path",
+            &[json!({
+                "update": { "name": firestore.name("e24/q"), "fields": { "a.b": int(2) } },
+                "updateMask": { "fieldPaths": ["`a.b`"] },
+                "currentDocument": { "updateTime": time },
+            })],
+        )
+        .await;
+    found.equal(
+        e24,
+        "KC-572",
+        "a quoted mask path: status",
+        &quoted.status,
+        &200,
+    );
+    let read = firestore
+        .get(
+            "E24 get after the quoted write",
+            &firestore.documents("/e24/q"),
+        )
+        .await;
+    found.equal(
+        e24,
+        "KC-572",
+        "the document after the quoted write",
+        &(read.status, &read.json["fields"]),
+        &(
+            200,
+            &json!({ "a.b": int(2), "a": map(json!({ "b": int(1) })) }),
+        ),
     );
 }

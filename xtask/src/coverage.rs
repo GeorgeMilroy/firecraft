@@ -584,8 +584,15 @@ pub fn run(args: &[&str]) -> Result<Ran, String> {
             if !process::cargo_subcommand_installed("llvm-cov") {
                 return Ok(Ran::NotRun(String::from(NOT_INSTALLED)));
             }
+            // `cargo llvm-cov` writes the report where it is told and does not make the folder.
+            let report = repo::path(REPORT)?;
+            if let Some(folder) = report.parent() {
+                std::fs::create_dir_all(folder).map_err(|error| {
+                    format!("cannot make the folder of the coverage report: {error}")
+                })?;
+            }
             process::cargo(&measure_args())?;
-            repo::path(REPORT)?
+            report
         }
         ["--report", file] => std::path::PathBuf::from(file),
         _ => {

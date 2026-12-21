@@ -108,8 +108,11 @@ const PORT_TAKEN: [&str; 3] = ["is not open on", "already in use", "eaddrinuse"]
 /// How often the harness looks at the hub and the CLI's output while the suite starts.
 const POLL: Duration = Duration::from_millis(250);
 
-/// How long `firebase --version` may take.
-const VERSION_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `firebase --version` may take. It is the first start of the CLI in a run, and the
+/// standalone binary's first start on a machine is slow: on a Windows runner two tests that
+/// started it at the same time both waited more than 60 seconds for it. The limit only bounds a
+/// CLI that hangs; it stays well inside what the `e2e` profile gives a test before ending it.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// How much of each log an error message quotes, from its end.
 const LOG_TAIL: usize = 6 * 1024;

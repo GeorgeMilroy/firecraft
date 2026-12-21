@@ -43,6 +43,11 @@
 //! version as `data-fc-version` (REL-031), and `data-fc-not-canonical` when the app keeps nothing
 //! because of this rule.
 //!
+//! When the page is left (`pagehide`), the adapters end what it has in flight in the browser's
+//! database and let the store's lock go (LOC-069, `firecraft_platform_web::leaving`); a page shown
+//! again out of the browser's back/forward cache (`pageshow` with `persisted`) loads again, so
+//! that it opens the store anew as any start does.
+//!
 //! The theme follows the browser's `prefers-color-scheme` live (the toolkit passes it to egui).
 //! Reduced motion and a coarse pointer come from the browser's media queries, read on every
 //! frame (UX-125, UX-044).

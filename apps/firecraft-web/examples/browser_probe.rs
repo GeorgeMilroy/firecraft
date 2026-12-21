@@ -58,6 +58,17 @@
 //! - `app_erase`: **Erase all data** leaves no database, closes the store, and the next opening
 //!   makes a new one, without a reload.
 //!
+//! A page left with a write in flight (`mod leaving`), for `crates/testkit/tests/web/leaving.rs`
+//! (LOC-069):
+//!
+//! - `leave_in_flight` and `after_leave`: a strict write kept in flight through the adapters in
+//!   one document, and a strict write to the same database in the next, which must finish;
+//! - `leave_in_flight_unrecorded` and `after_leave_unrecorded`: the same with a write made with
+//!   IndexedDB directly, which no listener ends; what the next document's write did is recorded,
+//!   not judged, with whether an upgrade to a higher version frees it (KC-447, KC-448, KC-451);
+//! - `reload_when_shown_again`: the probe's page loads again when it is shown again out of the
+//!   back/forward cache, as the app's does.
+//!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
 //!
@@ -5692,6 +5703,537 @@ mod session {
                  connections.test named the cause for each service: {causes:?}"
             ))
         })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod leaving {
+    //! A page left with a write in flight, for `crates/testkit/tests/web/leaving.rs` (LOC-069).
+    //!
+    //! Each pair runs in two documents of the probe's page: the first starts a strict write on
+    //! `records` that never commits by itself (each put's success handler places the next) and
+    //! answers once the document has loaded and painted, so that the browser may keep it in its
+    //! back/forward cache (KC-439, KC-440); the test then navigates to the second, which writes to
+    //! the same database under a limit.
+    //!
+    //! - `leave_in_flight` and `after_leave`: the write is started through the adapters, so the
+    //!   page's record knows it and its `pagehide` listener aborts it; the second document's write
+    //!   must finish.
+    //! - `leave_in_flight_unrecorded` and `after_leave_unrecorded`: the write is the page's own,
+    //!   made with IndexedDB directly, which no listener ends; what the second document's write
+    //!   did is recorded, not judged, and when it waits, whether an upgrade to a higher version
+    //!   frees it (KC-451).
+
+    use std::any::Any;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use firecraft_platform_web::indexeddb::{RECORDS, SCHEMA_VERSION, STORE_OBJECT_STORES};
+    use firecraft_platform_web::kv::keep_writing;
+    use firecraft_platform_web::{BrowserClock, IndexedDbStore};
+    use firecraft_ports::{Clock, KvStore, Table, WriteBatch};
+    use js_sys::futures::JsFuture;
+    use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::prelude::wasm_bindgen;
+    use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::{IdbDatabase, IdbObjectStore, IdbTransaction};
+
+    use super::app::{describe, report};
+    use super::vault::{done, name_of};
+
+    /// How long each step of the second document may take, in seconds.
+    const LIMIT: u64 = 10;
+    /// How long the database's deletion at the end may take, in seconds: it never fails a line.
+    const CLEANUP_LIMIT: u64 = 5;
+    /// How long the first document keeps placing puts while it runs, in milliseconds: long past
+    /// the test's two documents, and bounded, so that a page shown again stops by itself.
+    const KEEP_FOR_MS: f64 = 60_000.0;
+    /// How many puts must have succeeded before the first document answers: its transaction
+    /// has then started and is in flight.
+    const IN_FLIGHT: u32 = 3;
+    /// Text that makes the first document visually non-empty, which WebKit requires of a page it
+    /// caches (KC-439).
+    const TEXT: &str = "This page of the browser probe keeps a write in flight in the browser's \
+                        database, so that the test can leave it and see whether the next page of \
+                        the origin waits behind it. It shows this text so that the browser counts \
+                        it as a page with content, which it may keep when the page is left.";
+
+    thread_local! {
+        /// What the first document keeps alive for its life: the store, the connection, the
+        /// write in flight and its handler.
+        static KEPT: RefCell<Vec<Box<dyn Any>>> = RefCell::new(Vec::new());
+    }
+
+    fn keep(value: impl Any) {
+        KEPT.with(|kept| kept.borrow_mut().push(Box::new(value)));
+    }
+
+    fn since(start: f64) -> String {
+        format!("{:.0} ms", js_sys::Date::now() - start)
+    }
+
+    /// `work`, or `None` when it takes longer than `seconds`; it is then dropped where it waited.
+    async fn limited<T>(seconds: u64, work: impl Future<Output = T>) -> Option<T> {
+        use std::task::Poll;
+        let mut work = std::pin::pin!(work);
+        let mut timer = std::pin::pin!(Clock::sleep(&BrowserClock, Duration::from_secs(seconds)));
+        std::future::poll_fn(|context| {
+            if let Poll::Ready(value) = work.as_mut().poll(context) {
+                return Poll::Ready(Some(value));
+            }
+            if timer.as_mut().poll(context).is_ready() {
+                return Poll::Ready(None);
+            }
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// How the document was loaded: `performance.getEntriesByType("navigation")[0].type`.
+    fn navigation() -> String {
+        web_sys::window()
+            .and_then(|window| window.performance())
+            .map(|performance| performance.get_entries_by_type("navigation").get(0))
+            .and_then(|entry| Reflect::get(&entry, &JsValue::from_str("type")).ok())
+            .and_then(|kind| kind.as_string())
+            .unwrap_or_else(|| String::from("unknown"))
+    }
+
+    /// Shows text, waits for the document's `load` and for two frames, and says what it saw:
+    /// a page left before its `load`, or still visually empty, is not cached but destroyed
+    /// (KC-439, KC-440), and then the pair shows nothing about the cache.
+    async fn shown() -> Result<String, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        let document = window.document().ok_or("no document")?;
+        let paragraph = document
+            .create_element("p")
+            .map_err(|thrown| name_of(&thrown))?;
+        paragraph.set_text_content(Some(TEXT));
+        document
+            .body()
+            .ok_or("the page has no body")?
+            .append_child(&paragraph)
+            .map_err(|thrown| name_of(&thrown))?;
+        let load = if document.ready_state() == "complete" {
+            String::from("loaded before")
+        } else {
+            let loaded = Promise::new(&mut |resolve, _| {
+                let _ = window.add_event_listener_with_callback("load", &resolve);
+            });
+            match limited(LIMIT, JsFuture::from(loaded)).await {
+                Some(_) => String::from("waited for load"),
+                None => format!("no load within {LIMIT} s"),
+            }
+        };
+        let mut frames = 0_u32;
+        for _ in 0..2 {
+            let frame = Promise::new(&mut |resolve, _| {
+                let _ = window.request_animation_frame(&resolve);
+            });
+            if limited(CLEANUP_LIMIT, JsFuture::from(frame))
+                .await
+                .is_none()
+            {
+                break;
+            }
+            frames = frames.saturating_add(1);
+        }
+        Ok(format!(
+            "readyState {}, {load}, {frames} frames painted, navigation {}",
+            document.ready_state(),
+            navigation()
+        ))
+    }
+
+    /// Waits until `count` reaches [`IN_FLIGHT`], within [`LIMIT`].
+    async fn in_flight(count: impl Fn() -> u32) -> Result<u32, String> {
+        let waited = limited(LIMIT, async {
+            while count() < IN_FLIGHT {
+                Clock::sleep(&BrowserClock, Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        match waited {
+            Some(()) => Ok(count()),
+            None => Err(format!(
+                "the write made {} puts, not {IN_FLIGHT}, within {LIMIT} s",
+                count()
+            )),
+        }
+    }
+
+    /// Deletes the database `name` within [`CLEANUP_LIMIT`]; a kept page may still hold it, so
+    /// this says what happened and never fails.
+    async fn cleanup(name: &str) -> String {
+        let start = js_sys::Date::now();
+        match limited(CLEANUP_LIMIT, IndexedDbStore::delete_named(name)).await {
+            Some(Ok(())) => format!("deleted in {}", since(start)),
+            Some(Err(error)) => format!("the deletion failed: {}", describe(&error)),
+            None => format!("the deletion did not finish within {CLEANUP_LIMIT} s"),
+        }
+    }
+
+    /// One strict write on `records` through the adapters.
+    fn one_write(
+        store: &IndexedDbStore,
+    ) -> impl Future<Output = Result<(), firecraft_model::Error>> {
+        store.write(WriteBatch::new().put(Table::new(RECORDS), b"after-leave".to_vec(), vec![1]))
+    }
+
+    /// The database of the pair through the adapters.
+    fn recorded_name(prefix: &str) -> String {
+        format!("{prefix}-left")
+    }
+
+    /// The database of the pair the record does not know.
+    fn unrecorded_name(prefix: &str) -> String {
+        format!("{prefix}-unrecorded")
+    }
+
+    /// The first document of the pair through the adapters: a strict write on `records` kept in
+    /// flight by `firecraft_platform_web::kv::keep_writing`, which the page's record knows.
+    #[wasm_bindgen]
+    pub fn leave_in_flight(prefix: String) -> Promise {
+        report(async move {
+            let name = recorded_name(&prefix);
+            let _ = limited(CLEANUP_LIMIT, IndexedDbStore::delete_named(&name)).await;
+            let store = match limited(LIMIT, IndexedDbStore::open_named(&name)).await {
+                Some(Ok(store)) => store,
+                Some(Err(error)) => {
+                    return Err(format!("{name} could not be opened: {}", describe(&error)));
+                }
+                None => return Err(format!("opening {name} did not finish within {LIMIT} s")),
+            };
+            let shown = shown().await?;
+            let writing = keep_writing(&store, js_sys::Date::now() + KEEP_FOR_MS)
+                .map_err(|error| format!("the write did not start: {}", describe(&error)))?;
+            let puts = in_flight(|| writing.done()).await?;
+            keep(store);
+            keep(writing);
+            Ok(format!(
+                "a strict write on {RECORDS} of {name} is in flight through the adapters \
+                 ({puts} puts so far; {shown})"
+            ))
+        })
+    }
+
+    /// The second document of the pair through the adapters: the same database, one strict
+    /// write on `records` within [`LIMIT`] seconds, which must finish.
+    #[wasm_bindgen]
+    pub fn after_leave(prefix: String) -> Promise {
+        report(async move {
+            let name = recorded_name(&prefix);
+            let start = js_sys::Date::now();
+            let store = match limited(LIMIT, IndexedDbStore::open_named(&name)).await {
+                Some(Ok(store)) => store,
+                Some(Err(error)) => {
+                    return Err(format!("{name} could not be opened: {}", describe(&error)));
+                }
+                None => return Err(format!("opening {name} did not finish within {LIMIT} s")),
+            };
+            let opened = since(start);
+            let start = js_sys::Date::now();
+            let written = limited(LIMIT, one_write(&store)).await;
+            let took = since(start);
+            store.close();
+            let removed = cleanup(&name).await;
+            match written {
+                Some(Ok(())) => Ok(format!(
+                    "a strict write on {RECORDS} of {name} finished in {took} after the page that \
+                     had one in flight there was left (opened in {opened}; {removed})"
+                )),
+                Some(Err(error)) => Err(format!(
+                    "the strict write on {RECORDS} of {name} failed: {} (opened in {opened}; \
+                     {removed})",
+                    describe(&error)
+                )),
+                None => Err(format!(
+                    "the strict write on {RECORDS} of {name} did not finish within {LIMIT} s \
+                     after the page that had one in flight there was left (opened in {opened}; \
+                     {removed})"
+                )),
+            }
+        })
+    }
+
+    /// Opens `name` at [`SCHEMA_VERSION`] with IndexedDB directly, making the object stores the
+    /// adapters expect, so that the second document can open it through them.
+    async fn raw_create(name: &str) -> Result<IdbDatabase, String> {
+        let factory = web_sys::window()
+            .ok_or("no window")?
+            .indexed_db()
+            .map_err(|thrown| name_of(&thrown))?
+            .ok_or("no IndexedDB")?;
+        let request = factory
+            .open_with_u32(name, SCHEMA_VERSION)
+            .map_err(|thrown| name_of(&thrown))?;
+        let upgrading = request.clone();
+        let upgrade = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+            if let Ok(result) = upgrading.result() {
+                let database: IdbDatabase = result.unchecked_into();
+                for store in STORE_OBJECT_STORES {
+                    let _ = database.create_object_store(store);
+                }
+            }
+        });
+        request.set_onupgradeneeded(Some(upgrade.as_ref().unchecked_ref()));
+        let outcome = done(&request).await;
+        request.set_onupgradeneeded(None);
+        drop(upgrade);
+        outcome?
+            .dyn_into::<IdbDatabase>()
+            .map_err(|_| format!("open {name}: not a database"))
+    }
+
+    /// A strict `readwrite` transaction on `records`, started with IndexedDB directly.
+    fn raw_write(database: &IdbDatabase) -> Result<(IdbTransaction, IdbObjectStore), String> {
+        let options = Object::new();
+        Reflect::set(&options, &"durability".into(), &"strict".into())
+            .map_err(|thrown| name_of(&thrown))?;
+        let open: Function = Reflect::get(database, &"transaction".into())
+            .map_err(|thrown| name_of(&thrown))?
+            .dyn_into()
+            .map_err(|_| String::from("no transaction method"))?;
+        let transaction: IdbTransaction = open
+            .call3(
+                database,
+                &Array::of1(&JsValue::from_str(RECORDS)),
+                &"readwrite".into(),
+                &options,
+            )
+            .map_err(|thrown| name_of(&thrown))?
+            .dyn_into()
+            .map_err(|_| String::from("not a transaction"))?;
+        let records = transaction
+            .object_store(RECORDS)
+            .map_err(|thrown| name_of(&thrown))?;
+        Ok((transaction, records))
+    }
+
+    /// The count of puts that succeeded, and the success handler to keep alive.
+    type Placing = (Rc<Cell<u32>>, Closure<dyn FnMut(JsValue)>);
+
+    /// Places puts on `records` one after another, each from the last one's success handler,
+    /// until `until` has passed.
+    fn keep_placing(records: &IdbObjectStore, until: f64) -> Result<Placing, String> {
+        let count = Rc::new(Cell::new(0_u32));
+        let next: Rc<RefCell<Option<Function>>> = Rc::new(RefCell::new(None));
+        let counting = Rc::clone(&count);
+        let placing = Rc::clone(&next);
+        let writing = records.clone();
+        let handler = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+            counting.set(counting.get().saturating_add(1));
+            if js_sys::Date::now() < until
+                && let Ok(request) = writing.put_with_key(
+                    &Uint8Array::new_from_slice(&counting.get().to_be_bytes()),
+                    &JsValue::from_str("probe/leaving"),
+                )
+            {
+                request.set_onsuccess(placing.borrow().as_ref());
+            }
+        });
+        next.replace(Some(handler.as_ref().unchecked_ref::<Function>().clone()));
+        let first = records
+            .put_with_key(
+                &Uint8Array::new_from_slice(&[0]),
+                &JsValue::from_str("probe/leaving"),
+            )
+            .map_err(|thrown| name_of(&thrown))?;
+        first.set_onsuccess(Some(handler.as_ref().unchecked_ref()));
+        Ok((count, handler))
+    }
+
+    /// The first document of the pair the record does not know: the same write, made with
+    /// IndexedDB directly, so that no listener ends it. The probe's page keeps what its
+    /// `pagehide` saw in `window.fcPageHide`, which the test reads after going back. Shown again
+    /// by going back and loaded anew, it starts nothing.
+    #[wasm_bindgen]
+    pub fn leave_in_flight_unrecorded(prefix: String) -> Promise {
+        report(async move {
+            if navigation() == "back_forward" {
+                return Ok(String::from(
+                    "shown again by going back and loaded anew: nothing was started",
+                ));
+            }
+            let name = unrecorded_name(&prefix);
+            let _ = limited(CLEANUP_LIMIT, IndexedDbStore::delete_named(&name)).await;
+            let database = match limited(LIMIT, raw_create(&name)).await {
+                Some(Ok(database)) => database,
+                Some(Err(why)) => return Err(format!("{name} could not be opened: {why}")),
+                None => return Err(format!("opening {name} did not finish within {LIMIT} s")),
+            };
+            let shown = shown().await?;
+            let (_transaction, records) = raw_write(&database)?;
+            let (count, handler) = keep_placing(&records, js_sys::Date::now() + KEEP_FOR_MS)?;
+            let puts = in_flight(|| count.get()).await?;
+            keep(database);
+            keep(handler);
+            Ok(format!(
+                "a strict write on {RECORDS} of {name} is in flight, made with IndexedDB \
+                 directly and unknown to the page's record ({puts} puts so far; {shown})"
+            ))
+        })
+    }
+
+    /// Opens `name` at `version` with IndexedDB directly, an upgrade that changes nothing;
+    /// `blocked` is set if the browser fires `blocked`.
+    async fn raw_upgrade(
+        name: &str,
+        version: u32,
+        blocked: &Rc<Cell<bool>>,
+    ) -> Result<IdbDatabase, String> {
+        let factory = web_sys::window()
+            .ok_or("no window")?
+            .indexed_db()
+            .map_err(|thrown| name_of(&thrown))?
+            .ok_or("no IndexedDB")?;
+        let request = factory
+            .open_with_u32(name, version)
+            .map_err(|thrown| name_of(&thrown))?;
+        let flag = Rc::clone(blocked);
+        let on_blocked = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| flag.set(true));
+        request.set_onblocked(Some(on_blocked.as_ref().unchecked_ref()));
+        let outcome = done(&request).await;
+        request.set_onblocked(None);
+        drop(on_blocked);
+        outcome?
+            .dyn_into::<IdbDatabase>()
+            .map_err(|_| format!("open {name}: not a database"))
+    }
+
+    /// One strict write on `records` with IndexedDB directly, awaited until it commits.
+    async fn raw_write_once(database: &IdbDatabase) -> Result<(), String> {
+        let (transaction, records) = raw_write(database)?;
+        let ended = Promise::new(&mut |resolve, reject| {
+            transaction.set_oncomplete(Some(&resolve));
+            transaction.set_onabort(Some(&reject));
+        });
+        records
+            .put_with_key(
+                &Uint8Array::new_from_slice(&[2]),
+                &JsValue::from_str("after-leave"),
+            )
+            .map_err(|thrown| name_of(&thrown))?;
+        let outcome = JsFuture::from(ended).await;
+        transaction.set_oncomplete(None);
+        transaction.set_onabort(None);
+        outcome.map(|_| ()).map_err(|_| {
+            transaction
+                .error()
+                .map_or_else(|| String::from("aborted without an error"), |e| e.name())
+        })
+    }
+
+    fn yes_no(flag: &Cell<bool>) -> &'static str {
+        if flag.get() { "yes" } else { "no" }
+    }
+
+    /// The second document of the pair the record does not know: one strict write through the
+    /// adapters within [`LIMIT`] seconds, recorded, not judged. When it did not finish, an
+    /// upgrade to the version after [`SCHEMA_VERSION`] within the same limit, and the write
+    /// again on the upgraded connection (KC-451). The database is then deleted, within
+    /// [`CLEANUP_LIMIT`].
+    #[wasm_bindgen]
+    pub fn after_leave_unrecorded(prefix: String) -> Promise {
+        report(async move {
+            let name = unrecorded_name(&prefix);
+            let mut seen: Vec<String> = Vec::new();
+            let start = js_sys::Date::now();
+            let store = match limited(LIMIT, IndexedDbStore::open_named(&name)).await {
+                Some(Ok(store)) => {
+                    seen.push(format!("opened through the adapters in {}", since(start)));
+                    Some(store)
+                }
+                Some(Err(error)) => {
+                    seen.push(format!(
+                        "the opening through the adapters failed: {}",
+                        describe(&error)
+                    ));
+                    None
+                }
+                None => {
+                    seen.push(format!(
+                        "the opening through the adapters did not finish within {LIMIT} s"
+                    ));
+                    None
+                }
+            };
+            let mut finished = false;
+            if let Some(store) = &store {
+                let start = js_sys::Date::now();
+                match limited(LIMIT, one_write(store)).await {
+                    Some(Ok(())) => {
+                        finished = true;
+                        seen.push(format!(
+                            "the strict write on {RECORDS} finished in {}",
+                            since(start)
+                        ));
+                    }
+                    Some(Err(error)) => seen.push(format!(
+                        "the strict write on {RECORDS} failed: {}",
+                        describe(&error)
+                    )),
+                    None => seen.push(format!(
+                        "the strict write on {RECORDS} did not finish within {LIMIT} s"
+                    )),
+                }
+            }
+            if let Some(store) = store {
+                store.close();
+            }
+            if !finished {
+                let version = SCHEMA_VERSION.saturating_add(1);
+                let blocked = Rc::new(Cell::new(false));
+                let start = js_sys::Date::now();
+                match limited(LIMIT, raw_upgrade(&name, version, &blocked)).await {
+                    Some(Ok(database)) => {
+                        seen.push(format!(
+                            "an upgrade to version {version} opened in {} (blocked event: {})",
+                            since(start),
+                            yes_no(&blocked)
+                        ));
+                        let start = js_sys::Date::now();
+                        match limited(LIMIT, raw_write_once(&database)).await {
+                            Some(Ok(())) => seen.push(format!(
+                                "the strict write again finished in {}",
+                                since(start)
+                            )),
+                            Some(Err(why)) => {
+                                seen.push(format!("the strict write again failed: {why}"));
+                            }
+                            None => seen.push(format!(
+                                "the strict write again did not finish within {LIMIT} s"
+                            )),
+                        }
+                        database.close();
+                    }
+                    Some(Err(why)) => seen.push(format!(
+                        "an upgrade to version {version} failed: {why} (blocked event: {})",
+                        yes_no(&blocked)
+                    )),
+                    None => seen.push(format!(
+                        "an upgrade to version {version} did not finish within {LIMIT} s \
+                         (blocked event: {})",
+                        yes_no(&blocked)
+                    )),
+                }
+            }
+            seen.push(cleanup(&name).await);
+            Ok(format!(
+                "what the browser did, not judged (KC-447, KC-448, KC-451): {}",
+                seen.join("; ")
+            ))
+        })
+    }
+
+    /// The probe's page loads again when it is shown again out of the back/forward cache, as
+    /// the app's does (LOC-069); the page calls this unless its address asks it not to, for
+    /// the pair whose first document must stay as it was left.
+    #[wasm_bindgen]
+    pub fn reload_when_shown_again() {
+        firecraft_platform_web::leaving::web::reload_when_shown_again();
     }
 }
 

@@ -30,6 +30,11 @@
 //! new browsing context. Their names, choices and errors are the plain data of [`vault`]. The
 //! [`storage`] module asks for and reads persistent storage (SEC-077).
 //!
+//! What the page has open in the browser's database and under the store's lock is recorded by
+//! [`leaving`], whose one `pagehide` listener ends it when the page is left, so that a page the
+//! browser keeps in its back/forward cache cannot make the next page's transactions wait
+//! (LOC-069); its bookkeeping is plain data and compiles everywhere.
+//!
 //! What the page offers of what keeping data needs (a secure context, IndexedDB, WebCrypto, Web
 //! Locks) is read once at start by [`basis`]: [`capabilities_here`] is the report of
 //! [`capabilities`] as the page bears it out, and [`session_only`] decides from it whether the
@@ -54,6 +59,7 @@ pub mod headers;
 pub mod indexeddb;
 #[cfg(target_arch = "wasm32")]
 pub mod kv;
+pub mod leaving;
 #[cfg(target_arch = "wasm32")]
 pub mod lock;
 #[cfg(target_arch = "wasm32")]

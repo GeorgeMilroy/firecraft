@@ -34,6 +34,8 @@ workspace = true
 # LOC-059. The app's own store (`mod app` of the probe) is driven through the engine's commands,
 # whose parameters are JSON. `ResponseInit` lets the probe answer for Google in place of the
 # network (`mod session`), so that a browser test adds a connection without sending anything out.
+# The document, its events and IndexedDB itself let the probe leave a page with a write in flight
+# that the adapters did not make (`mod leaving`, LOC-069).
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 firecraft-ports = { workspace = true, features = ["fakes"] }
 firecraft-store.workspace = true
@@ -41,7 +43,7 @@ firecraft-testkit = { workspace = true, features = ["kv", "clock", "passphrase"]
 js-sys.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Crypto", "File", "HtmlAnchorElement", "IdbFactory", "IdbOpenDbRequest", "Response", "ResponseInit", "SubtleCrypto", "Url", "Window"] }
+web-sys = { workspace = true, features = ["Crypto", "Document", "Element", "Event", "EventTarget", "File", "HtmlAnchorElement", "HtmlElement", "IdbDatabase", "IdbFactory", "IdbObjectStore", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "Node", "Performance", "Response", "ResponseInit", "SubtleCrypto", "Url", "Window"] }
 
 [[example]]
 name = "browser_probe"

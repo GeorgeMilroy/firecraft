@@ -1482,6 +1482,15 @@ impl Browser {
             .map_err(|problem| self.failure(&format!("open {url}"), &problem))
     }
 
+    /// Goes back one step in the session's history, as the browser's back button does (W3C
+    /// WebDriver, Back): the browser may show the page again out of its back/forward cache.
+    pub fn back(&mut self) -> Result<(), String> {
+        let answer = self.command("POST", "back", Some(json!({})));
+        answer
+            .map(|_| ())
+            .map_err(|problem| self.failure("go back", &problem))
+    }
+
     /// Runs `script` (a function body) in the current frame and returns its result.
     pub fn execute(&self, script: &str) -> Result<Value, String> {
         self.command(

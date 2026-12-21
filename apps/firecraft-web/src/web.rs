@@ -6,6 +6,7 @@ use eframe::egui;
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
 use firecraft_platform_web::agent;
 use firecraft_platform_web::canonical::{self, Canonical};
+use firecraft_platform_web::leaving;
 use firecraft_platform_web::page::{self, Framing, Preferences};
 use firecraft_platform_web::{
     BrowserClock, BrowserSpawner, PLATFORM, WebOpener, capabilities_here, session_only,
@@ -28,6 +29,10 @@ pub fn start() {
         PLATFORM,
         Box::new(|_| page::crashed(&texts::crashed())),
     );
+
+    // A page shown again out of the browser's back/forward cache had its store closed and its
+    // lock let go when it was left (LOC-069): it loads again, and opens the store as any start.
+    leaving::web::reload_when_shown_again();
 
     if page::framing() == Framing::OtherOrigin {
         page::refuse(&texts::framed_refusal());

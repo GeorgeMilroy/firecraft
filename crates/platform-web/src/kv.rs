@@ -42,6 +42,13 @@
 //! **Another tab.** When another tab deletes or upgrades the database, the browser asks this
 //! connection to close (`versionchange`); it closes, and every later call fails with
 //! `store.closed`.
+//!
+//! **The page left (LOC-069).** Every connection opened here, and every transaction started here
+//! (by [`read_transaction`] and [`write_transaction`], and the upgrade of an opening), is
+//! recorded by [`crate::leaving`] until it is closed or has ended, and every connection is closed
+//! through it. When the page is left, its `pagehide` listener aborts those transactions and
+//! closes those connections; from then on every call here fails with `store.closed` before it
+//! reaches the browser.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -66,9 +73,11 @@ use crate::indexeddb::{
     engine_failed, error_for, key_of, legacy_copy_name, range_of, request_count, request_ended,
     stores_to_create, unavailable,
 };
+use crate::leaving::web as leaving;
 
-/// The browser's IndexedDB factory.
+/// The browser's IndexedDB factory; `store.closed` once the page was left (LOC-069).
 pub(crate) fn factory() -> Result<IdbFactory, Error> {
+    leaving::check()?;
     web_sys::window()
         .ok_or_else(unavailable)?
         .indexed_db()
@@ -141,26 +150,30 @@ pub(crate) async fn end_of(transaction: &IdbTransaction, ended: Promise) -> Resu
     })
 }
 
-/// A read-only transaction over `store` of `database`.
+/// A read-only transaction over `store` of `database`, recorded until it ends (LOC-069).
 pub(crate) fn read_transaction(
     database: &IdbDatabase,
     store: &str,
 ) -> Result<(IdbTransaction, IdbObjectStore), Error> {
+    leaving::check()?;
     let transaction = database
         .transaction_with_str(store)
         .map_err(|value| thrown(&value, false))?;
+    leaving::transaction(&transaction)?;
     let object_store = transaction
         .object_store(store)
         .map_err(|value| thrown(&value, false))?;
     Ok((transaction, object_store))
 }
 
-/// A `readwrite` transaction over `stores` with durability `strict` (KC-335). The option object
-/// is passed through `Reflect` because the bindings offer it only as an unstable interface.
+/// A `readwrite` transaction over `stores` with durability `strict` (KC-335), recorded until it
+/// ends (LOC-069). The option object is passed through `Reflect` because the bindings offer it
+/// only as an unstable interface.
 pub(crate) fn write_transaction(
     database: &IdbDatabase,
     stores: &[&str],
 ) -> Result<IdbTransaction, Error> {
+    leaving::check()?;
     let names = Array::new();
     for store in stores {
         names.push(&JsValue::from_str(store));
@@ -171,10 +184,13 @@ pub(crate) fn write_transaction(
         .map_err(|_| engine_failed())?
         .dyn_into()
         .map_err(|_| engine_failed())?;
-    open.call3(database, &names, &"readwrite".into(), &options)
+    let transaction = open
+        .call3(database, &names, &"readwrite".into(), &options)
         .map_err(|value| thrown(&value, true))?
         .dyn_into::<IdbTransaction>()
-        .map_err(|_| engine_failed())
+        .map_err(|_| engine_failed())?;
+    leaving::transaction(&transaction)?;
+    Ok(transaction)
 }
 
 /// The JavaScript form of `key`.
@@ -248,13 +264,19 @@ pub(crate) fn store_names(database: &IdbDatabase) -> Vec<String> {
 /// Opens the store's database `name` at [`SCHEMA_VERSION`]. A new database gets every object
 /// store, one of version 1 the object stores of the copy ([`stores_to_create`]); what it already
 /// holds is not touched. A database of a higher version is refused by the browser itself
-/// (`VersionError`, LOC-023), unchanged.
+/// (`VersionError`, LOC-023), unchanged. The upgrade's transaction and the connection are
+/// recorded (LOC-069): a connection that comes after the page was left is closed at once, and
+/// the opening fails with `store.closed`.
 pub(crate) async fn open_database(factory: &IdbFactory, name: &str) -> Result<IdbDatabase, Error> {
     let request: IdbOpenDbRequest = factory
         .open_with_u32(name, SCHEMA_VERSION)
         .map_err(|value| thrown(&value, false))?;
     let upgrading = request.clone();
     let upgrade = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+        if let Some(transaction) = upgrading.transaction() {
+            // On a page already left it is aborted, and the opening fails.
+            let _ = leaving::transaction(&transaction);
+        }
         let Ok(result) = upgrading.result() else {
             return;
         };
@@ -268,9 +290,11 @@ pub(crate) async fn open_database(factory: &IdbFactory, name: &str) -> Result<Id
     let outcome = finished(&request, false).await;
     request.set_onupgradeneeded(None);
     drop(upgrade);
-    outcome?
+    let database = outcome?
         .dyn_into::<IdbDatabase>()
-        .map_err(|_| engine_failed())
+        .map_err(|_| engine_failed())?;
+    leaving::connection(&database)?;
+    Ok(database)
 }
 
 /// Whether the database `name` exists, where the browser can say without opening it
@@ -295,7 +319,8 @@ async fn exists(factory: &IdbFactory, name: &str) -> Option<bool> {
 /// leaves an empty database of version 0 (KC-409), which has no object store and so is never
 /// taken for a copy. Used for the second database where version 1 kept the copy. The
 /// connection has no `versionchange` handler, so that a deletion by another tab waits until
-/// this one has finished reading.
+/// this one has finished reading. The connection is recorded (LOC-069); the upgrade of an open
+/// that would create the database is aborted in its own handler, so it is not.
 async fn open_existing(factory: &IdbFactory, name: &str) -> Result<Option<IdbDatabase>, Error> {
     if exists(factory, name).await == Some(false) {
         return Ok(None);
@@ -317,10 +342,13 @@ async fn open_existing(factory: &IdbFactory, name: &str) -> Result<Option<IdbDat
     match outcome {
         Err(_) if created.get() => Ok(None),
         Err(error) => Err(error),
-        Ok(value) => value
-            .dyn_into::<IdbDatabase>()
-            .map(Some)
-            .map_err(|_| engine_failed()),
+        Ok(value) => {
+            let database = value
+                .dyn_into::<IdbDatabase>()
+                .map_err(|_| engine_failed())?;
+            leaving::connection(&database)?;
+            Ok(Some(database))
+        }
     }
 }
 
@@ -502,7 +530,7 @@ struct Connection {
 impl Drop for Connection {
     fn drop(&mut self) {
         self.database.set_onversionchange(None);
-        self.database.close();
+        leaving::close(&self.database);
     }
 }
 
@@ -544,7 +572,7 @@ impl IndexedDbStore {
         let connection = database.clone();
         let on_version_change = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
             closing.set(true);
-            connection.close();
+            leaving::close(&connection);
         });
         database.set_onversionchange(Some(on_version_change.as_ref().unchecked_ref()));
         Ok(Self {
@@ -573,10 +601,11 @@ impl IndexedDbStore {
     /// Closes the connection; every later call fails with `store.closed`.
     pub fn close(&self) {
         self.connection.closed.set(true);
-        self.connection.database.close();
+        leaving::close(&self.connection.database);
     }
 
     fn database(&self) -> Result<&IdbDatabase, Error> {
+        leaving::check()?;
         if self.connection.closed.get() {
             Err(closed())
         } else {
@@ -774,7 +803,7 @@ impl IndexedDbStore {
         match marked_whole(&legacy, LEGACY_STATE).await {
             Ok(true) => Ok(Some(legacy)),
             other => {
-                legacy.close();
+                leaving::close(&legacy);
                 other.map(|_| None)
             }
         }
@@ -811,7 +840,7 @@ impl IndexedDbStore {
                             break;
                         }
                     }
-                    legacy.close();
+                    leaving::close(&legacy);
                     copied?;
                 }
                 None => {
@@ -844,7 +873,7 @@ impl IndexedDbStore {
         Ok(self
             .legacy_whole()
             .await?
-            .map(|legacy| legacy.close())
+            .map(|legacy| leaving::close(&legacy))
             .is_some())
     }
 
@@ -916,4 +945,79 @@ pub fn write_durability(store: &IndexedDbStore) -> Result<Option<String>, Error>
 /// `store.closed` when the connection is closed.
 pub fn object_store_names(store: &IndexedDbStore) -> Result<Vec<String>, Error> {
     Ok(store_names(store.database()?))
+}
+
+/// A strict write on `records` of `store` that never ends by itself while its page runs: each
+/// put's success handler places the next, until `until` (milliseconds since the epoch, as
+/// `Date.now()` counts) has passed. For the browser tests of LOC-069 alone, which leave a page
+/// with such a write in flight: it is started by [`write_transaction`], so the page's record
+/// knows it and its `pagehide` listener aborts it.
+///
+/// # Errors
+///
+/// `store.closed` when the store or the page was closed, or another error of the browser.
+pub fn keep_writing(store: &IndexedDbStore, until: f64) -> Result<KeptWriting, Error> {
+    let transaction = write_transaction(store.database()?, &[RECORDS])?;
+    let records = transaction
+        .object_store(RECORDS)
+        .map_err(|value| thrown(&value, true))?;
+    let done = Rc::new(Cell::new(0_u32));
+    let next: Rc<RefCell<Option<Function>>> = Rc::new(RefCell::new(None));
+    let counting = Rc::clone(&done);
+    let placing = Rc::clone(&next);
+    let writing = records.clone();
+    let handler = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+        counting.set(counting.get().saturating_add(1));
+        if js_sys::Date::now() < until {
+            let placed = writing.put_with_key(
+                &Uint8Array::new_from_slice(&counting.get().to_be_bytes()),
+                &JsValue::from_str("probe/leaving"),
+            );
+            if let Ok(request) = placed {
+                request.set_onsuccess(placing.borrow().as_ref());
+            }
+        }
+    });
+    next.replace(Some(handler.as_ref().unchecked_ref::<Function>().clone()));
+    let first = records
+        .put_with_key(
+            &Uint8Array::new_from_slice(&[0]),
+            &JsValue::from_str("probe/leaving"),
+        )
+        .map_err(|value| thrown(&value, true))?;
+    first.set_onsuccess(Some(handler.as_ref().unchecked_ref()));
+    Ok(KeptWriting {
+        transaction,
+        done,
+        _handler: handler,
+    })
+}
+
+/// The write of [`keep_writing`], kept in flight while this is held.
+pub struct KeptWriting {
+    transaction: IdbTransaction,
+    done: Rc<Cell<u32>>,
+    _handler: Closure<dyn FnMut(JsValue)>,
+}
+
+impl KeptWriting {
+    /// How many puts have succeeded so far.
+    #[must_use]
+    pub fn done(&self) -> u32 {
+        self.done.get()
+    }
+
+    /// The transaction, for a test that wants to see how it ended.
+    #[must_use]
+    pub const fn transaction(&self) -> &IdbTransaction {
+        &self.transaction
+    }
+}
+
+impl std::fmt::Debug for KeptWriting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeptWriting")
+            .field("done", &self.done.get())
+            .finish_non_exhaustive()
+    }
 }

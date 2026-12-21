@@ -47,6 +47,11 @@ web-sys = { workspace = true, features = [
   "HtmlInputElement",
   "Url",
   "UserActivation",
+  # What the page has open, ended when it is left (`src/leaving.rs`, LOC-069): the `pagehide`
+  # and `pageshow` events and the transactions' own `complete` and `abort` listeners.
+  "Event",
+  "EventTarget",
+  "PageTransitionEvent",
   # The page module: the document, its canvas and status paragraph, the frames around it
   # (SEC-075) and the media queries of the user's preferences.
   "Document",

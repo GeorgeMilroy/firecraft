@@ -492,6 +492,9 @@ All notable changes to FireCraft are recorded here. The format follows
   says that Google sign-in is missing where it is not.
 - The hint for a pasted token names the command that prints one
   (`gcloud auth application-default print-access-token`).
+- In Safari, the web app no longer stays at "Opening" after a page of it was left while it was
+  saving: a page that is left ends its unfinished saves, as closing the tab does, and lets the
+  store go, and a page shown again with the back button loads again.
 
 ### Security
 

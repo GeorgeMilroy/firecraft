@@ -18,6 +18,13 @@
 //! A browser without Web Locks (a page that is not a secure context, KC-344, or an old browser)
 //! has no way to show that one tab alone writes, so both calls fail with
 //! `store.locks_unavailable` and the tab writes nothing.
+//!
+//! **The page left (LOC-069).** Every lock asked for is recorded by [`crate::leaving`] from the
+//! request on, until its guard is dropped or it is refused. When the page is left, its
+//! `pagehide` listener lets the lock go and marks the guard lost, as a takeover does: a request
+//! still waiting is then let go as soon as it is granted, and fails with `store.closed`. A held
+//! lock does not keep a page out of WebKit's back/forward cache (KC-443), so the page lets its
+//! locks go itself rather than leave that to the browser.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -29,7 +36,8 @@ use js_sys::{Function, Object, Promise, Reflect};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::indexeddb::{LOCK_NAME, engine_failed, locks_unavailable};
+use crate::indexeddb::{LOCK_NAME, closed, engine_failed, locks_unavailable};
+use crate::leaving::web::{self as leaving, HeldLock};
 
 /// The browser's `navigator.locks`, read through `Reflect` because the bindings offer it only as
 /// an unstable interface.
@@ -101,6 +109,7 @@ impl WebInstanceLock {
     }
 
     async fn request(&self, steal: bool) -> Result<Option<WebInstanceGuard>, Error> {
+        leaving::check()?;
         let locks = lock_manager()?;
         let request: Function = Reflect::get(&locks, &"request".into())
             .map_err(|_| locks_unavailable())?
@@ -115,6 +124,14 @@ impl WebInstanceLock {
         let (held, release, _) = pending()?;
         let (lost_promise, lose, _) = pending()?;
         let lost = Rc::new(Cell::new(false));
+        // Recorded before the request, so that a page left while it waits lets it go at once
+        // when it is granted (the callback then returns a promise already resolved).
+        let entry = HeldLock {
+            release,
+            lose,
+            lost: Rc::clone(&lost),
+        };
+        leaving::lock(entry.clone())?;
         let answered = grant.clone();
         // Called once by the browser with the lock, or with `null` when another tab holds it.
         let callback = Closure::once_into_js(move |lock: JsValue| -> JsValue {
@@ -126,37 +143,60 @@ impl WebInstanceLock {
                 held.into()
             }
         });
-        let outcome: Promise = request
+        let outcome: Promise = match request
             .call3(&locks, &JsValue::from_str(&self.name), &options, &callback)
-            .map_err(|_| engine_failed())?
-            .dyn_into()
-            .map_err(|_| engine_failed())?;
+            .map_err(|_| engine_failed())
+            .and_then(|outcome| outcome.dyn_into().map_err(|_| engine_failed()))
+        {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                leaving::let_go(&entry);
+                return Err(error);
+            }
+        };
         // A request the browser refuses, or a lock taken by another tab, rejects the request's
         // promise: before the lock was granted, the wait ends with an error; after, the guard
         // learns that the lock is lost, and every future of `lost` completes.
         let losing = Rc::clone(&lost);
+        let lose = entry.lose.clone();
         let on_rejected = Closure::once_into_js(move |reason: JsValue| {
             losing.set(true);
             let _ = lose.call0(&JsValue::NULL);
             let _ = refuse.call1(&JsValue::NULL, &reason);
         });
-        let catch: Function = Reflect::get(&outcome, &"catch".into())
-            .map_err(|_| engine_failed())?
-            .dyn_into()
-            .map_err(|_| engine_failed())?;
-        catch
-            .call1(&outcome, &on_rejected)
-            .map_err(|_| engine_failed())?;
-        let granted = JsFuture::from(granted).await.map_err(|_| engine_failed())?;
-        if granted.as_bool() == Some(true) {
-            Ok(Some(WebInstanceGuard {
-                release,
-                lost,
-                lost_promise,
-            }))
-        } else {
-            Ok(None)
+        let caught = Reflect::get(&outcome, &"catch".into())
+            .map_err(|_| engine_failed())
+            .and_then(|catch| catch.dyn_into::<Function>().map_err(|_| engine_failed()))
+            .and_then(|catch| {
+                catch
+                    .call1(&outcome, &on_rejected)
+                    .map_err(|_| engine_failed())
+            });
+        if let Err(error) = caught {
+            leaving::let_go(&entry);
+            return Err(error);
         }
+        match JsFuture::from(granted).await {
+            Ok(granted) if granted.as_bool() == Some(true) => {}
+            Ok(_) => {
+                leaving::let_go(&entry);
+                return Ok(None);
+            }
+            Err(_) => {
+                leaving::let_go(&entry);
+                return Err(engine_failed());
+            }
+        }
+        if leaving::is_left() {
+            // The page was left while the request waited: the lock was let go already.
+            leaving::let_go(&entry);
+            return Err(closed());
+        }
+        Ok(Some(WebInstanceGuard {
+            entry,
+            lost,
+            lost_promise,
+        }))
     }
 }
 
@@ -173,7 +213,8 @@ impl InstanceLock for WebInstanceLock {
 
 /// The held lock. Dropping it releases the lock.
 pub struct WebInstanceGuard {
-    release: Function,
+    /// What lets the lock go, as the page's record keeps it.
+    entry: HeldLock,
     lost: Rc<Cell<bool>>,
     /// Resolved when the lock is taken over, never otherwise.
     lost_promise: Promise,
@@ -198,7 +239,7 @@ impl std::fmt::Debug for WebInstanceGuard {
 
 impl Drop for WebInstanceGuard {
     fn drop(&mut self) {
-        let _ = self.release.call0(&JsValue::NULL);
+        leaving::let_go(&self.entry);
     }
 }
 

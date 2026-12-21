@@ -41,6 +41,11 @@ mod app_store;
 #[path = "web/session.rs"]
 mod session;
 
+// A page left with a write in flight, and the app shown again after it was left
+// (`web/leaving.rs`), through the probe (LOC-069).
+#[path = "web/leaving.rs"]
+mod leaving;
+
 // The release's version, its canonical origin and what its files carry (`web/release.rs`).
 #[path = "web/release.rs"]
 mod release;

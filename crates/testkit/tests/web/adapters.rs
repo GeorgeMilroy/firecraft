@@ -30,14 +30,24 @@ pub(super) const PROBE_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// The probe's page: it imports the probe, runs the function named by `run` in the address with
 /// the prefix `prefix`, and writes its line (or why it could not) into the root element.
+///
+/// It keeps what its `pagehide` saw in `window.fcPageHide` (`persisted` and the document's
+/// `readyState`), which a test reads after going back to learn whether the browser showed the
+/// page again out of its back/forward cache. Like the app's page, it loads again when it is
+/// shown again out of that cache (LOC-069), unless its address has `shown_again=keep`, for the
+/// test that must find the page as it was left.
 const PAGE: &str = "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
 <title>FireCraft browser probe</title>\n</head>\n<body>\n<script type=\"module\">\n\
 const root = document.documentElement;\n\
 const answer = line => root.setAttribute('data-fc-probe-line', line);\n\
+window.addEventListener('pagehide', event => {\n\
+  window.fcPageHide = { persisted: event.persisted, readyState: document.readyState };\n\
+});\n\
 try {\n\
   const query = new URLSearchParams(location.search);\n\
   const probe = await import('/probe/browser_probe.js');\n\
   await probe.default();\n\
+  if (query.get('shown_again') !== 'keep') { probe.reload_when_shown_again(); }\n\
   const run = probe[query.get('run')];\n\
   if (typeof run !== 'function') { answer('fail: the probe has no function ' + query.get('run')); }\n\
   else { answer(String(await run(query.get('prefix')))); }\n\

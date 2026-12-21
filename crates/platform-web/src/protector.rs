@@ -27,7 +27,9 @@
 //!
 //! **The connection.** The protector opens its own connection to the database when it first
 //! needs one, and closes it when another tab or the engine's erasure deletes or upgrades the
-//! database; the next call opens it again.
+//! database; the next call opens it again. The connection and every transaction are recorded by
+//! [`crate::leaving`], which ends them when the page is left (LOC-069); from then on every call
+//! fails with `store.closed`.
 //!
 //! **Erasure.** [`KeyProtector::erase`] clears the object store `keys` and the copy of it made
 //! before a migration (`premigration_keys`) in one transaction, so that no record of the store or
@@ -75,7 +77,7 @@ struct Link {
 impl Drop for Link {
     fn drop(&mut self) {
         self.database.set_onversionchange(None);
-        self.database.close();
+        crate::leaving::web::close(&self.database);
     }
 }
 
@@ -126,6 +128,7 @@ impl WebKeyProtector {
 
     /// The open connection, opened now when there is none or the last one was closed.
     async fn database(&self) -> Result<Rc<Link>, Error> {
+        crate::leaving::web::check()?;
         if let Some(link) = self.held() {
             return Ok(link);
         }
@@ -138,7 +141,7 @@ impl WebKeyProtector {
         let connection = database.clone();
         let on_version_change = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
             closing.set(true);
-            connection.close();
+            crate::leaving::web::close(&connection);
         });
         database.set_onversionchange(Some(on_version_change.as_ref().unchecked_ref()));
         let opened = Rc::new(Link {

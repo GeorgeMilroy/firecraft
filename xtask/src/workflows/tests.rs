@@ -154,6 +154,13 @@ jobs:
         with:
           name: fuzz-reproducers
           path: fuzz/artifacts/
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - run: cargo xtask canary
 "#;
 
 /// A `release.yml` that follows every rule.
@@ -1258,6 +1265,29 @@ fn nightly_runs_the_fuzz_targets_and_uploads_their_reproducers() {
     let real = workflow("nightly.yml", REAL_NIGHTLY);
     assert!(
         !real.iter().any(|finding| finding.contains("QA-045")),
+        "{real:?}"
+    );
+}
+
+#[test]
+fn nightly_runs_the_cross_origin_canary() {
+    covers!("QA-053");
+    assert!(workflow("nightly.yml", NIGHTLY).is_empty());
+    for changed in ["cargo xtask canary --list", "echo cargo xtask canary"] {
+        let not_sent = edit(
+            NIGHTLY,
+            "run: cargo xtask canary",
+            &format!("run: {changed}"),
+        );
+        assert_found(
+            &workflow("nightly.yml", &not_sent),
+            "no job runs `cargo xtask canary`",
+            "QA-053",
+        );
+    }
+    let real = workflow("nightly.yml", REAL_NIGHTLY);
+    assert!(
+        !real.iter().any(|finding| finding.contains("QA-053")),
         "{real:?}"
     );
 }

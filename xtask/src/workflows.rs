@@ -539,6 +539,18 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     (
+        "nightly.yml",
+        "canary",
+        &[
+            "name",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "env",
+            "steps",
+        ],
+    ),
+    (
         "checks.yml",
         "ci",
         &[
@@ -780,6 +792,16 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
             "Upload the reproducers",
         ],
     ),
+    (
+        "nightly.yml",
+        "canary",
+        &[
+            "Refuse any branch but main",
+            "Check out",
+            TOOLCHAIN,
+            "Send the cross-origin preflights and judge the answers",
+        ],
+    ),
     // package.yml: every check after what it checks, and before the digests and the upload.
     (
         "package.yml",
@@ -951,6 +973,12 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
     ),
     // The reproducers of a crash or a hang (QA-045); a run that passed has none.
     ("nightly.yml", "fuzz", Condition::Upload, "failure()"),
+    (
+        "nightly.yml",
+        "canary",
+        Condition::Step("Refuse any branch but main"),
+        "github.ref != 'refs/heads/main'",
+    ),
     // The x86-64 Firebase CLI needs Rosetta 2 on Apple silicon only.
     (
         ".github/actions/install-emulators/action.yml",
@@ -1408,6 +1436,12 @@ pub const WITH: &[Values] = &[
     },
     Values {
         file: "nightly.yml",
+        job: "canary",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "nightly.yml",
         job: "fuzz",
         step: "Upload the reproducers",
         values: &[
@@ -1691,6 +1725,12 @@ pub const ENV_VALUES: &[Values] = &[
         step: "Run every fuzz target for 60 seconds",
         values: OFFLINE,
     },
+    Values {
+        file: "nightly.yml",
+        job: "canary",
+        step: "",
+        values: &[("CARGO_TERM_COLOR", "always")],
+    },
     // package.yml.
     Values {
         file: "package.yml",
@@ -1858,6 +1898,7 @@ pub const JOB_VALUES: &[JobValues] = &[
     // nightly.yml.
     step_job("nightly.yml", "advisories", "ubuntu-24.04", "15"),
     step_job("nightly.yml", "fuzz", "ubuntu-24.04", "45"),
+    step_job("nightly.yml", "canary", "ubuntu-24.04", "15"),
     // checks.yml.
     step_job("checks.yml", "ci", "${{ matrix.os }}", "75"),
     step_job("checks.yml", "web", "ubuntu-24.04", "45"),
@@ -2229,6 +2270,30 @@ git diff --exit-code -- fuzz/Cargo.lock"#,
         job: "fuzz",
         step: "Run every fuzz target for 60 seconds",
         pin: Pin::Sha256("8b9b320767cafee49ef315ebc2ddffd756bdb71edc05b434333f3bd62e4c4092"),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "canary",
+        step: "Refuse any branch but main",
+        pin: Pin::Text(
+            r#"echo "::error::The nightly checks audit main; start them on main."
+exit 1"#,
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "canary",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(
+            r"rustup toolchain install
+cargo --version",
+        ),
+    },
+    Script {
+        file: "nightly.yml",
+        job: "canary",
+        step: "Send the cross-origin preflights and judge the answers",
+        pin: Pin::Text(r"cargo xtask canary"),
     },
     Script {
         file: "package.yml",
@@ -3879,6 +3944,16 @@ fn check_contents(context: &mut Context<'_>, root: &Node) {
                 );
             }
             check_fuzzing(context, root, jobs_line);
+            if !jobs(root)
+                .iter()
+                .any(|(_, job)| runs_command(job, "cargo xtask canary"))
+            {
+                context.add(
+                    jobs_line,
+                    "QA-053",
+                    "no job runs `cargo xtask canary`, the cross-origin canary",
+                );
+            }
         }
         "release.yml" => {
             check_release_gate(context, root, jobs_line);

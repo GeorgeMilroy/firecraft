@@ -181,9 +181,47 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # TO ADD (QA-053, M1): the cross-origin canary. Probe every allow-listed Google host, including
-  # the token endpoint, with credential-free cross-origin preflight requests (KC-003, KC-014), and
-  # check the reference deployment's response headers.
+  canary:
+    # QA-053, KC-003, KC-014, KC-497: one credential-free cross-origin preflight, through curl,
+    # to every Google host of the egress allow list that the web build reaches, including the
+    # token endpoint, from the origin https://canary.invalid; each answer must allow that origin,
+    # the method and the headers the web build's request needs. A failure names the host, the
+    # method, what was missing and the register entry, in an annotation. The requests carry no
+    # credential and name nothing of this repository; `cargo xtask canary --list` prints them.
+    name: canary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Refuse any branch but main
+        # Stops a mistake, not an attacker: a branch's own copy of this file could drop the step.
+        # Nothing here holds a secret or a write permission.
+        if: github.ref != 'refs/heads/main'
+        shell: bash
+        run: |
+          echo "::error::The nightly checks audit main; start them on main."
+          exit 1
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: |
+          rustup toolchain install
+          cargo --version
+
+      - name: Send the cross-origin preflights and judge the answers
+        shell: bash
+        run: cargo xtask canary
+
+  # TO ADD (QA-053, M1, after OA-3): check the reference deployment's response headers, once the
+  # deployment exists.
 
   # TO ADD (QA-068, M2): mutation testing, weekly (a second schedule), on `model`, `auth`, `store`
   # and the safety policy.

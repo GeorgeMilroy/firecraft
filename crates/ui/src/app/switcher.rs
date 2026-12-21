@@ -129,6 +129,21 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
     let width = tokens::shape::SWITCHER_WIDTH
         .min(ui.ctx().content_rect().width() - space::XL)
         .max(tokens::shape::MENU_WIDTH.min(ui.ctx().content_rect().width()));
+    // The OAuth client of each signed-in account, by the ID of its credential: what tells two
+    // sign-ins of one account apart when the list is grouped by credential (CON-108).
+    let clients: Vec<(String, Option<String>)> = screens
+        .accounts
+        .listed()
+        .iter()
+        .map(|account| (account.id.clone(), account.client.name.clone()))
+        .collect();
+    let client_of = |view: &ConnectionView| {
+        let credential = view.credential.as_deref()?;
+        clients
+            .iter()
+            .find(|(id, _)| id == credential)
+            .and_then(|(_, name)| name.clone())
+    };
     let search = &mut screens.switcher_search;
     // Read from and kept in the setting `interface.switcher_grouping` (CON-108).
     let mut grouping = screens.preferences.switcher_grouping;
@@ -184,16 +199,20 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
         }
         let sections = match grouping {
             SwitcherGrouping::Groups => connections::sections(&shown),
-            SwitcherGrouping::Credential => editing::by_credential(&shown),
+            SwitcherGrouping::Credential => editing::by_credential(&shown, client_of),
         };
         for (group, members) in sections {
             if let Some(group) = &group {
-                ui.label(
-                    RichText::new(group.as_str())
-                        .text_style(Type::Caption.style())
-                        .family(fonts::bold())
-                        .color(GROUP.color(&palette)),
-                );
+                // A heading that wraps, such as a principal with the end of a key's ID, keeps
+                // its words together: the menu's layout would spread them over the line.
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.label(
+                        RichText::new(group.as_str())
+                            .text_style(Type::Caption.style())
+                            .family(fonts::bold())
+                            .color(GROUP.color(&palette)),
+                    );
+                });
             }
             for index in members {
                 let Some(view) = shown.get(index) else {

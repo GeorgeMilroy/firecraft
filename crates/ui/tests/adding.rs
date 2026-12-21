@@ -573,6 +573,103 @@ fn a_refused_service_shows_the_permission_the_role_the_steps_and_the_command_to_
     assert_eq!(adding.connections().len(), 1);
 }
 
+/// 2026-12-21 14:03:20 UTC, the device's time when Google refuses the key in the tests of the
+/// clock's times.
+const DEVICE_NOW: i64 = 1_797_861_800_000;
+/// Google's `Date` an hour after [`DEVICE_NOW`]: far enough that the clock is the cause.
+const GOOGLE_AN_HOUR_LATER: &str = "Mon, 21 Dec 2026 15:03:20 GMT";
+
+/// An Add connection whose key Google refuses at the token exchange while the device's clock
+/// reads [`DEVICE_NOW`], its answer dated `date` or not dated; the system reports UTC and a
+/// 24-hour clock, which the settings follow.
+fn refused_at_a_known_time(date: Option<&str>) -> Adding {
+    let adding = Adding::new();
+    adding
+        .rig
+        .clock
+        .set_utc(firecraft_model::UtcTime::from_millis_since_epoch(
+            DEVICE_NOW,
+        ));
+    adding
+        .rig
+        .time_format
+        .set(None, Some(firecraft_ports::ClockHours::TwentyFour));
+    adding.google.refuse_tokens(date);
+    adding
+}
+
+/// Adds the key and tests it at `width`, as the user does.
+fn tested(adding: &Adding, width: f32) -> Shell {
+    let mut harness = opened(adding, width);
+    choose_key(adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    choose_tag(&mut harness, "Development");
+    press(adding, &mut harness, "Add and test");
+    harness
+}
+
+/// How many nodes are named `text` exactly, and how many name some time of the clocks: a label
+/// wrapped at a narrow width keeps its whole text as its name.
+fn named(harness: &Shell, text: &str) -> (usize, usize) {
+    let exact = harness.query_all_by_label(text).count();
+    let any = harness
+        .query_all_by_label_contains("This computer's clock: ")
+        .count();
+    (exact, any)
+}
+
+/// The four services of the report, each refused at the token exchange; Home, behind the
+/// dialog, may say the times of the connection's state too.
+const SERVICES: usize = 4;
+
+#[test]
+fn a_clock_far_from_googles_shows_both_times_in_the_tests_report() {
+    covers!(UI: "CON-015", "ARC-072");
+    for width in [360.0, 1280.0] {
+        let adding = refused_at_a_known_time(Some(GOOGLE_AN_HOUR_LATER));
+        let harness = tested(&adding, width);
+        // Every result that carries the times says them in the overview's words, and nothing
+        // else names a time of the clocks.
+        let (exact, any) = named(
+            &harness,
+            "This computer's clock: 2026-12-21 14:03 UTC. Google's clock: 2026-12-21 15:03 UTC.",
+        );
+        assert!(exact >= SERVICES, "{width}: {}", everything(&harness));
+        assert_eq!(any, exact, "{width}");
+    }
+}
+
+#[test]
+fn a_refusal_without_googles_date_shows_the_devices_time_alone_in_the_tests_report() {
+    covers!(UI: "CON-015", "ARC-072");
+    // As on the web, where a page cannot read the answer's date.
+    for width in [360.0, 1280.0] {
+        let adding = refused_at_a_known_time(None);
+        let harness = tested(&adding, width);
+        let (exact, any) = named(
+            &harness,
+            "This computer's clock: 2026-12-21 14:03 UTC. Google's time could not be read from \
+             its answer.",
+        );
+        assert!(exact >= SERVICES, "{width}: {}", everything(&harness));
+        assert_eq!(any, exact, "{width}");
+    }
+}
+
+#[test]
+fn a_refusal_the_clock_did_not_cause_shows_no_times_in_the_tests_report() {
+    covers!(UI: "CON-015");
+    for width in [360.0, 1280.0] {
+        let adding = Adding::new();
+        adding
+            .google
+            .probe("firestore.googleapis.com", Probe::Denied);
+        let harness = tested(&adding, width);
+        assert!(says(&harness, "Refused"), "{width}");
+        assert_eq!(named(&harness, "").1, 0, "{width}");
+        assert!(!says(&harness, "Google's clock"), "{width}");
+    }
+}
+
 #[test]
 fn a_project_google_does_not_know_saves_nothing_and_another_project_can_be_tried() {
     covers!(UI: "CON-102");
@@ -981,6 +1078,23 @@ fn steps() -> Vec<(&'static str, Step)> {
             choose_tag(harness, "Development");
             press(adding, harness, "Add and test");
         }),
+        ("clock", |adding, harness| {
+            // CON-015: a key Google refused while this computer's clock was an hour behind.
+            adding
+                .rig
+                .clock
+                .set_utc(firecraft_model::UtcTime::from_millis_since_epoch(
+                    DEVICE_NOW,
+                ));
+            adding
+                .rig
+                .time_format
+                .set(None, Some(firecraft_ports::ClockHours::TwentyFour));
+            adding.google.refuse_tokens(Some(GOOGLE_AN_HOUR_LATER));
+            choose_key(adding, harness, "key.json", &key_file(ACCOUNT, 3));
+            choose_tag(harness, "Development");
+            press(adding, harness, "Add and test");
+        }),
         ("project-unknown", |adding, harness| {
             press(adding, harness, "Use a pasted access token");
             paste(adding, harness, "Access token", PASTED);
@@ -1007,7 +1121,9 @@ fn steps() -> Vec<(&'static str, Step)> {
 
 #[test]
 fn each_step_in_both_themes_at_the_narrowest_and_a_wide_width() {
-    covers!(UI: "CON-001", "CON-002", "CON-010", "CON-026", "CON-101", "CON-102", "UX-120");
+    covers!(
+        UI: "CON-001", "CON-002", "CON-010", "CON-015", "CON-026", "CON-101", "CON-102", "UX-120"
+    );
     let mut failures = Vec::new();
     for (subject, step) in steps() {
         for theme in [ThemeChoice::Dark, ThemeChoice::Light] {

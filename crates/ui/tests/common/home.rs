@@ -132,15 +132,16 @@ fn synthetic_pem(seed: u8) -> String {
     )
 }
 
-/// A key file for the service account `account` of `demo-project`, as JSON text. The member
-/// names are put together here so that no source line looks like a real key file.
+/// A key file for the service account `account` of `demo-project`, as JSON text, whose key ID
+/// ends in `seed` as four hexadecimal digits. The member names are put together here so that no
+/// source line looks like a real key file.
 pub fn key_file(account: &str, seed: u8) -> String {
     let pem = synthetic_pem(seed).replace('\n', "\\n");
     let kind = ["service", "account"].join("_");
     let key_id = ["private", "key", "id"].join("_");
     let key = ["private", "key"].join("_");
     format!(
-        "{{\"type\":\"{kind}\",\"project_id\":\"{PROJECT}\",\"{key_id}\":\"0123456789abcdef\",\
+        "{{\"type\":\"{kind}\",\"project_id\":\"{PROJECT}\",\"{key_id}\":\"0123456789abcdef{seed:04x}\",\
          \"{key}\":\"{pem}\",\"client_email\":\"{account}\",\"client_id\":\"100000000000000000001\",\
          \"auth_uri\":\"https://accounts.google.com/o/oauth2/auth\",\
          \"token_uri\":\"https://oauth2.googleapis.com/token\",\"universe_domain\":\"googleapis.com\"}}"

@@ -659,6 +659,7 @@ impl Flow {
             test,
             &tr!("Emulator"),
             &connection.project_id,
+            crate::app::overview::formatting(screens),
         );
     }
 

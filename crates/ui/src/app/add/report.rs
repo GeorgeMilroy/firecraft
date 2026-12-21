@@ -17,6 +17,7 @@ use super::{DATA, SECONDARY, TEXT};
 use crate::components::Button;
 use crate::components::chip::{Status, Tone, chip};
 use crate::components::feedback::disclosure_icon;
+use crate::dates;
 use crate::fonts::{self, Type};
 use crate::icons::Icon;
 use crate::tokens::color::Palette;
@@ -44,8 +45,16 @@ fn outcome(service: &ServiceReport) -> (Status, String) {
     }
 }
 
-/// Draws `test` for a connection whose principal is `principal` in words, on `project`.
-pub(crate) fn show(ui: &mut Ui, links: &Links, test: &TestReport, principal: &str, project: &str) {
+/// Draws `test` for a connection whose principal is `principal` in words, on `project`, with
+/// its times as `formatting` shows a time.
+pub(crate) fn show(
+    ui: &mut Ui,
+    links: &Links,
+    test: &TestReport,
+    principal: &str,
+    project: &str,
+    formatting: dates::Formatting<'_>,
+) {
     let palette = *Palette::of(ui.visuals().dark_mode);
     ui.label(
         Type::Body
@@ -56,7 +65,7 @@ pub(crate) fn show(ui: &mut Ui, links: &Links, test: &TestReport, principal: &st
     for (index, service) in test.services.iter().enumerate() {
         ui.add_space(space::S);
         ui.push_id(index, |ui| {
-            service_row(ui, links, service, principal, project);
+            service_row(ui, links, service, principal, project, formatting);
         });
     }
     // An emulator connection's test lists its emulators instead (CON-002).
@@ -69,6 +78,7 @@ fn service_row(
     service: &ServiceReport,
     principal: &str,
     project: &str,
+    formatting: dates::Formatting<'_>,
 ) {
     let palette = *Palette::of(ui.visuals().dark_mode);
     let (status, word) = outcome(service);
@@ -102,6 +112,13 @@ fn service_row(
         ),
         Outcome::NotGranted => say(ui, crate::app::connections::not_granted()),
         Outcome::Refused => refused(ui, links, service, principal, project),
+    }
+    // CON-015: a result the device's clock may have caused carries this computer's time and,
+    // where Google's answer gave one, Google's; they read as on the overview's rows.
+    if let Some(times) =
+        crate::app::connections::clock_times(service.device_time, service.google_time, formatting)
+    {
+        say(ui, times);
     }
 }
 

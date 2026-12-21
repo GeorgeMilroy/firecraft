@@ -345,6 +345,27 @@ fn confirmation_words(difference: &Difference) -> String {
     }
 }
 
+/// The import dialog's title for the file `name`: it names what the file holds that the dialog
+/// can bring in, settings, connections or both (LOC-040). It follows the file, not the sections
+/// ticked, so that it stays the same while the user works in the dialog.
+pub(crate) fn title(review: &ImportOutput, name: &str) -> String {
+    title_for(
+        review.settings_in_file,
+        !review.connections.is_empty(),
+        name,
+    )
+}
+
+/// The title for a file that holds settings, connections, both, or (said as settings, the
+/// dialog's first section) neither.
+fn title_for(settings: bool, connections: bool, name: &str) -> String {
+    match (settings, connections) {
+        (true, true) => tr!("Import settings and connections from {name}?", name = name),
+        (false, true) => tr!("Import connections from {name}?", name = name),
+        (_, false) => tr!("Import settings from {name}?", name = name),
+    }
+}
+
 /// The section of the dialog that lists the file's connections; `on` is whether the section is
 /// chosen.
 pub(crate) fn section(ui: &mut Ui, review: &ImportOutput, picks: &mut Picks, on: &mut bool) {
@@ -553,4 +574,28 @@ pub(crate) fn outcome(output: &ImportOutput) -> Option<String> {
         ));
     }
     Some(sentence)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::title_for;
+
+    #[test]
+    fn the_title_names_what_the_file_holds() {
+        firecraft_testkit::covers!("LOC-045");
+        // The title names the sections of LOC-045 that the file holds; the dialog itself is
+        // proved for LOC-040 by the interface tests of Settings, Data.
+        assert_eq!(
+            title_for(true, false, "laptop.json"),
+            "Import settings from laptop.json?"
+        );
+        assert_eq!(
+            title_for(false, true, "laptop.json"),
+            "Import connections from laptop.json?"
+        );
+        assert_eq!(
+            title_for(true, true, "laptop.json"),
+            "Import settings and connections from laptop.json?"
+        );
+    }
 }

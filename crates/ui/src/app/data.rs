@@ -1302,7 +1302,7 @@ fn import_dialog(ctx: &Context, screens: &mut Screens) {
     let answer = overlay::decision(
         ctx,
         Id::unique(ident!("data-import-dialog")),
-        &tr!("Import settings from {name}?", name = name.as_str()),
+        &importing::title(&review, &name),
         &mut import.overlay,
         |ui| {
             import_body(ui, &review, settings_section, turned_on);
@@ -1600,6 +1600,7 @@ mod tests {
                 to: after.get(key).unwrap(),
                 weakens: true,
             }],
+            settings_in_file: true,
             unknown_settings: 0,
             skipped_sections: Vec::new(),
             unknown_sections: 0,

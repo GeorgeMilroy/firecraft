@@ -108,8 +108,11 @@ impl ConnectionChanges {
 /// How a saved connection holds its credential in this run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Holding {
-    /// Its source is in the driver.
-    Source,
+    /// Its source is in the driver; for a service account key, with the end of the key's ID.
+    Source {
+        /// The last characters of the key's ID, where the key file named one.
+        key: Option<KeyEnding>,
+    },
     /// A pasted-token connection; `token` once a token was given in this run (CON-028).
     Pasted {
         /// The identity of the token it holds, `None` until one is given.
@@ -123,6 +126,33 @@ pub(crate) enum Holding {
     /// An emulator connection: no source in the driver, its requests carry the emulators' admin
     /// token alone (CON-032).
     Emulator,
+}
+
+/// The last four characters of a service account key's ID (`private_key_id`): what tells two
+/// keys of one service account apart in the switcher (CON-108). Never more of the ID, and
+/// nothing of the key itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeyEnding([char; 4]);
+
+impl KeyEnding {
+    /// The ending of the key ID `id`; `None` for an ID of fewer than four characters.
+    pub(crate) fn of(id: &str) -> Option<Self> {
+        let mut ending: Vec<char> = id.chars().rev().take(4).collect();
+        ending.reverse();
+        <[char; 4]>::try_from(ending).ok().map(Self)
+    }
+
+    /// How the view gives it.
+    pub(crate) fn shown(self) -> String {
+        self.0.iter().collect()
+    }
+}
+
+impl std::fmt::Debug for KeyEnding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Like the key ID in the auth crate's own `Debug`, it is not written to a log.
+        f.write_str("KeyEnding(<identifier>)")
+    }
 }
 
 /// The identity of a pasted token in this run: made when the token is pasted, and shared by the
@@ -331,7 +361,13 @@ impl Net {
                 if pasted {
                     Holding::Pasted { token: None }
                 } else {
-                    Holding::Source
+                    let key = match credential {
+                        Some(CredentialRecord::ServiceAccountKey(key)) => {
+                            key.key_id.as_deref().and_then(KeyEnding::of)
+                        }
+                        _ => None,
+                    };
+                    Holding::Source { key }
                 }
             }
             Err(holding) => {

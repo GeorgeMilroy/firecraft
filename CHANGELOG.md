@@ -462,6 +462,13 @@ All notable changes to FireCraft are recorded here. The format follows
   pasted tokens under "Pasted tokens" and all emulators under "Emulators".
 - On Projects, the state of a connection that is not ready is written as one block beside its
   icon, across the whole entry.
+- The test report of Add connection shows this computer's time and, where Google's answer gave
+  one, Google's, for a refusal the clock may have caused, in the words of the overview.
+- The import dialog's title names what the file holds that it can bring in: settings,
+  connections, or both.
+- Grouped by credential, the switcher tells two keys of one service account apart by the last
+  four characters of each key's ID, and one Google account signed in with two OAuth clients by
+  the clients' names; a heading that is alone keeps the account alone.
 
 ### Fixed
 

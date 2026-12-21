@@ -274,6 +274,11 @@ pub struct ConnectionView {
     /// number), shared by the connections it was copied to (CON-109), and `None` until a token
     /// is given.
     pub credential: Option<String>,
+    /// For a service account key held in this run whose file named its ID, the last four
+    /// characters of that ID (`private_key_id`): they tell two keys of one service account apart
+    /// in the switcher (CON-108). Never more of the ID, and nothing of the key. `None` for any
+    /// other connection.
+    pub key_ending: Option<String>,
     /// The quota project (CON-023).
     pub quota_project: QuotaProject,
     /// The user's group (CON-061).
@@ -398,7 +403,7 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
             reason: net.without_network.as_str(),
         },
         Holding::Emulator => ConnectionState::Ready,
-        Holding::Pasted { token: Some(_) } | Holding::Source => {
+        Holding::Pasted { token: Some(_) } | Holding::Source { .. } => {
             match net.needs_attention(&held.record.id, access(&held.record)) {
                 // The signer no longer holds the key (the web app was loaded again, or the key
                 // was released): the credential is supplied again, as after a session ended
@@ -454,6 +459,10 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
         credential: match held.holding {
             Holding::Pasted { token: Some(token) } => Some(token.shown()),
             _ => record.credential.as_ref().map(|id| id.as_str().to_owned()),
+        },
+        key_ending: match held.holding {
+            Holding::Source { key: Some(key) } => Some(key.shown()),
+            _ => None,
         },
         quota_project: (&record.user_project).into(),
         group: record.group.clone(),

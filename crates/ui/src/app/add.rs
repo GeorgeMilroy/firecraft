@@ -1443,7 +1443,14 @@ impl Add {
                         ),
                         None => (tr!("Unknown"), self.form.project.trim().to_owned()),
                     };
-                    report::show(ui, &links, test, &principal, &project);
+                    report::show(
+                        ui,
+                        &links,
+                        test,
+                        &principal,
+                        &project,
+                        super::overview::formatting(screens),
+                    );
                 }
             }
             None => {}

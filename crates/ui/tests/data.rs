@@ -1274,6 +1274,216 @@ fn an_exported_connection_comes_to_another_device_without_its_credential_once_ad
     assert!(shows(&harness, "Billing"));
 }
 
+/// A settings file that holds one connection, `Imported`, of `demo-project`, signing in by
+/// `method` with the extra members `members` (each beginning with a comma), and no settings.
+/// An emulator connection is tagged Local, the only tag it takes; any other, Development.
+fn one_connection_by(method: &str, members: &str) -> String {
+    let environment = if method == "emulator" {
+        "local"
+    } else {
+        "development"
+    };
+    format!(
+        "{{\n  \"firecraft\": \"settings\",\n  \"formatVersion\": 1,\n  \"connections\": [\n    \
+         {{\"id\": \"5a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d\", \"name\": \"Imported\", \
+         \"projectId\": \"demo-project\", \"method\": \"{method}\", \"environment\": \
+         \"{environment}\", \"quotaProject\": {{\"kind\": \"connectionProject\"}}, \
+         \"defaultDatabase\": \"(default)\", \"requestConcurrency\": 8{members}}}\n  ]\n}}\n"
+    )
+}
+
+/// A device with nothing saved, where the file `file` was imported with **Add** for its one
+/// connection, and the summary's **Go to Home** was followed.
+fn imported_to_home(file: &str) -> (HomeRig, Shell) {
+    let home = HomeRig::new();
+    let mut harness = mount_over(&home);
+    open_data(&home.rig, &mut harness);
+    import(&home.rig, &mut harness, "laptop.json", file);
+    activate(&mut harness, Role::RadioButton, "Add");
+    click(&mut harness, "Import 1 change");
+    settle(&home.rig, &mut harness);
+    click(&mut harness, "Go to Home");
+    settle(&home.rig, &mut harness);
+    assert_eq!(harness.state().0.destination(), Destination::Start);
+    (home, harness)
+}
+
+/// Whether Home says `text` in a label of its own or within one.
+fn home_says(harness: &Shell, text: &str) -> bool {
+    harness.query_all_by_label_contains(text).next().is_some()
+}
+
+/// Opens the menu of the imported connection's entry on Home and returns the names of its
+/// items.
+fn imported_menu(home: &HomeRig, harness: &mut Shell) -> Vec<String> {
+    activate(harness, Role::Button, "Actions for Imported");
+    settle(&home.rig, harness);
+    harness
+        .query_all_by_role(Role::MenuItem)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect()
+}
+
+#[test]
+fn an_imported_google_cloud_cli_connection_asks_to_confirm_the_program_on_this_device() {
+    covers!(UI: "LOC-041");
+    covers!("CON-125");
+    let (home, mut harness) = imported_to_home(&one_connection_by(
+        "gcloud",
+        ", \"principal\": \"someone@example.com\"",
+    ));
+    let listed = home.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::Missing
+        }
+    );
+    assert!(
+        home_says(
+            &harness,
+            "Credential needed: The Google Cloud CLI it runs is not confirmed on this device. \
+             Confirm the program's location, from its overview."
+        ),
+        "{}",
+        everything(&harness)
+    );
+    let items = imported_menu(&home, &mut harness);
+    assert!(
+        items
+            .iter()
+            .any(|item| item == "Confirm the location again"),
+        "{items:?}"
+    );
+    assert!(
+        !items.iter().any(|item| item == "Replace credential"),
+        "{items:?}"
+    );
+    // The action leads to confirming the program's location, in Add connection.
+    activate(&mut harness, Role::MenuItem, "Confirm the location again");
+    settle(&home.rig, &mut harness);
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+}
+
+#[test]
+fn an_imported_pasted_token_connection_asks_for_a_token() {
+    covers!(UI: "LOC-041");
+    covers!("CON-028");
+    let (home, mut harness) = imported_to_home(&one_connection_by("pastedToken", ""));
+    let listed = home.list();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        matches!(listed[0].state, ConnectionState::CredentialNeeded { .. }),
+        "{:?}",
+        listed[0].state
+    );
+    // What Home says names the action its menu offers.
+    assert!(
+        home_says(
+            &harness,
+            "Credential needed: A pasted token is kept only while FireCraft runs. Paste the \
+             token again, from its menu."
+        ),
+        "{}",
+        everything(&harness)
+    );
+    let items = imported_menu(&home, &mut harness);
+    assert!(items.iter().any(|item| item == "Paste token"), "{items:?}");
+    assert!(
+        !items.iter().any(|item| item == "Replace credential"),
+        "{items:?}"
+    );
+    // The action leads to the field the token is pasted into.
+    activate(&mut harness, Role::MenuItem, "Paste token");
+    settle(&home.rig, &mut harness);
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert!(
+        harness
+            .query_all_by_role(Role::PasswordInput)
+            .any(|node| node.accesskit_node().label().as_deref() == Some("Access token")),
+        "{}",
+        everything(&harness)
+    );
+}
+
+#[test]
+fn an_imported_google_sign_in_connection_asks_for_its_client_and_a_sign_in() {
+    covers!(UI: "LOC-041");
+    covers!("CON-129");
+    let (home, mut harness) = imported_to_home(&one_connection_by(
+        "googleSignIn",
+        ", \"principal\": \"someone@example.com\"",
+    ));
+    let listed = home.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::Missing
+        }
+    );
+    assert!(
+        home_says(
+            &harness,
+            "Credential needed: Its Google sign-in is not on this device. Supply its OAuth \
+             client and sign in, with Sign in, from its menu or its overview."
+        ),
+        "{}",
+        everything(&harness)
+    );
+    let items = imported_menu(&home, &mut harness);
+    assert!(items.iter().any(|item| item == "Sign in"), "{items:?}");
+    assert!(
+        !items.iter().any(|item| item == "Replace credential"),
+        "{items:?}"
+    );
+    // The action begins with the client: one is supplied, or one saved is chosen.
+    activate(&mut harness, Role::MenuItem, "Sign in");
+    settle(&home.rig, &mut harness);
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    let shown = everything(&harness);
+    assert!(
+        shown.contains("Choose the client file") || shown.contains("Use this client"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_imported_emulator_connection_is_not_shown_as_needing_a_credential() {
+    covers!(UI: "LOC-041");
+    let (home, mut harness) = imported_to_home(&one_connection_by(
+        "emulator",
+        ", \"emulators\": [{\"service\": \"firestore\", \"address\": \"http://127.0.0.1:8080\"}]",
+    ));
+    let listed = home.list();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        !matches!(listed[0].state, ConnectionState::CredentialNeeded { .. }),
+        "{:?}",
+        listed[0].state
+    );
+    assert!(shows(&harness, "Imported"), "{}", everything(&harness));
+    assert!(
+        !home_says(&harness, "Credential needed"),
+        "{}",
+        everything(&harness)
+    );
+    let items = imported_menu(&home, &mut harness);
+    for credential in [
+        "Replace credential",
+        "Paste token",
+        "Sign in",
+        "Confirm the location again",
+    ] {
+        assert!(!items.iter().any(|item| item == credential), "{items:?}");
+    }
+    assert!(
+        items.iter().any(|item| item == "Test connection"),
+        "{items:?}"
+    );
+}
+
 #[test]
 fn a_saved_connection_is_replaced_only_once_each_change_is_confirmed_in_words() {
     covers!(UI: "LOC-041");
@@ -1492,7 +1702,11 @@ fn on_the_web_a_connection_the_page_cannot_reach_is_shown_as_left_out_with_why()
     open_data(&rig, &mut harness);
     import(&rig, &mut harness, "desktop.json", TWO_EMULATORS);
     assert!(
-        has(&harness, Role::Dialog, "Import settings from desktop.json?"),
+        has(
+            &harness,
+            Role::Dialog,
+            "Import settings and connections from desktop.json?"
+        ),
         "{}",
         everything(&harness)
     );

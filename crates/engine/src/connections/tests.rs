@@ -1359,6 +1359,34 @@ fn update_changes_the_settings_given_and_refuses_values_out_of_range() {
     assert_eq!(listed["request_concurrency"], 4);
 }
 
+/// The view of a key connection gives the last four characters of the key's ID, which tell two
+/// keys of one service account apart in the switcher, and never more of it; after a restart,
+/// read from the vault, it is the same. Nothing of it is written by `Debug` (CON-108).
+#[test]
+fn the_view_of_a_key_gives_the_end_of_its_id_and_no_more() {
+    covers!("CON-108");
+    let rig = rig();
+    let added = rig.add_key(&json!({}));
+    assert_eq!(added["connection"]["key_ending"], "cdef");
+    let shown = added.to_string();
+    assert!(!shown.contains("0123456789abcdef"), "{shown}");
+    let token = rig.add_token(&json!({}));
+    assert_eq!(token["connection"]["key_ending"], Value::Null);
+    let rig = rig.restarted(&WITH_VAULT);
+    let key = rig
+        .list()
+        .into_iter()
+        .find(|view| view["method"] == "service_account_key")
+        .unwrap();
+    assert_eq!(key["key_ending"], "cdef");
+
+    let ending = super::KeyEnding::of("0123456789abcdef").unwrap();
+    assert_eq!(ending.shown(), "cdef");
+    assert!(!format!("{ending:?}").contains("cdef"));
+    assert!(super::KeyEnding::of("abc").is_none());
+    assert_eq!(super::KeyEnding::of("é1234").unwrap().shown(), "1234");
+}
+
 /// A duplicate shares the credential, which is kept once; removing one of the two keeps the
 /// key, removing the last destroys it (CON-054, CON-108).
 #[test]

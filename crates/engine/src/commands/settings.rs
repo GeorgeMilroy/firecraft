@@ -460,6 +460,9 @@ pub struct ConnectionImport {
 pub struct ImportOutput {
     /// Whether the import was applied; `false` for a preview.
     pub applied: bool,
+    /// Whether the file holds a `settings` section, chosen or not, so that what the file can
+    /// bring in can be named before anything is chosen (LOC-040).
+    pub settings_in_file: bool,
     /// The settings that change. Each with `weakens` set must be confirmed on its own.
     pub changes: Vec<SettingChange>,
     /// How many settings of the file this build does not know: they are left out, never stored
@@ -572,8 +575,9 @@ impl Command for Import {
             }
             let settings_chosen = params.sections.contains(&ImportSection::Settings);
             let connections_chosen = params.sections.contains(&ImportSection::Connections);
+            let settings_in_file = file.settings.is_some();
             let mut skipped = Vec::new();
-            if file.settings.is_some() && !settings_chosen {
+            if settings_in_file && !settings_chosen {
                 skipped.push("settings");
             }
             if file.connections.is_some() && !connections_chosen {
@@ -692,6 +696,7 @@ impl Command for Import {
             };
             let output = ImportOutput {
                 applied: false,
+                settings_in_file,
                 changes,
                 unknown_settings: unknown,
                 skipped_sections: skipped,

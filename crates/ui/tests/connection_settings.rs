@@ -592,7 +592,17 @@ fn the_switcher_can_group_by_credential_under_each_principal() {
         on_home,
         "the menu still shows the user's group"
     );
-    assert!(shows(&harness, ACCOUNT));
+    // Alpha and Beta use two keys of one service account: each section adds the end of its
+    // key's ID to the principal, in what a screen reader is told too.
+    assert!(
+        shows(&harness, &format!("{ACCOUNT} · key …0005")),
+        "{:?}",
+        harness
+            .query_all_by_label_contains(ACCOUNT)
+            .filter_map(|node| node.accesskit_node().label())
+            .collect::<Vec<_>>()
+    );
+    assert!(shows(&harness, &format!("{ACCOUNT} · key …0003")));
     assert_eq!(
         switcher_items(&harness),
         [

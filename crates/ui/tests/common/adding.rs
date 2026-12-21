@@ -26,8 +26,8 @@ use firecraft_model::Error;
 use firecraft_ports::capability::reasons;
 use firecraft_ports::fakes::{FakeFilePicker, FakeLogSink, FakeOpener, FakeSigner};
 use firecraft_ports::{
-    BodyStream, BoxFuture, CapabilityReport, EgressPolicy, FilePicker, HttpClient, HttpRequest,
-    HttpResponse, Logger, Opener, PlatformKind, PortKind, Support,
+    BodyStream, BoxFuture, CapabilityReport, EgressPolicy, FilePicker, Header, HttpClient,
+    HttpRequest, HttpResponse, Logger, Opener, PlatformKind, PortKind, Support,
 };
 use firecraft_ui::app::{App, Host};
 
@@ -240,6 +240,9 @@ struct GoogleState {
     probes: Vec<(&'static str, Probe)>,
     /// The hosts of every request, in order.
     received: Vec<String>,
+    /// While set, the token endpoint refuses every key's assertion (`invalid_grant`), its answer
+    /// carrying the inner value as its `Date` header, or none.
+    refusing: Option<Option<String>>,
 }
 
 /// Google's endpoints, answering by host and path; while [`Google::gate`] is held, every answer
@@ -301,6 +304,13 @@ impl Google {
         state.probes.push((host, probe));
     }
 
+    /// From now on the token endpoint refuses every key's assertion (`invalid_grant`), as it
+    /// does for a deleted key or a device clock far from Google's, its answer dated `date` (as a
+    /// `Date` header is written) or not dated.
+    pub fn refuse_tokens(&self, date: Option<&str>) {
+        self.state.lock().unwrap().refusing = Some(date.map(str::to_owned));
+    }
+
     /// The hosts of every request received, in order.
     pub fn received(&self) -> Vec<String> {
         self.state.lock().unwrap().received.clone()
@@ -313,6 +323,15 @@ impl Google {
         let path = url.path().to_owned();
         state.received.push(host.clone());
         if host == "oauth2.googleapis.com" {
+            if let Some(date) = &state.refusing {
+                let mut answer = response(400, r#"{"error":"invalid_grant"}"#);
+                if let Some(date) = date {
+                    answer
+                        .headers
+                        .push(Header::new("date", date.as_bytes()).unwrap());
+                }
+                return answer;
+            }
             return response(
                 200,
                 r#"{"access_token":"synthetic-issued","expires_in":3599,"token_type":"Bearer"}"#,

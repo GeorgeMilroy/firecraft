@@ -755,6 +755,13 @@ fn added_step(ui: &mut Ui, screens: &Screens, output: &AddOutput, project: &str)
             .connection
             .as_ref()
             .map_or_else(|| tr!("Unknown"), super::super::connections::principal);
-        report::show(ui, &screens.links(), test, &principal, project);
+        report::show(
+            ui,
+            &screens.links(),
+            test,
+            &principal,
+            project,
+            crate::app::overview::formatting(screens),
+        );
     }
 }

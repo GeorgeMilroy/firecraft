@@ -561,6 +561,7 @@ mod tests {
             principal: None,
             principal_label: None,
             credential: None,
+            key_ending: None,
             quota_project: QuotaProject::ConnectionProject,
             group: None,
             position: 0,
@@ -685,7 +686,7 @@ mod tests {
             of("Eta", MethodName::ServiceAccountKey, None, None),
         ];
         let listed: Vec<&ConnectionView> = views.iter().collect();
-        let sections = super::super::editing::by_credential(&listed);
+        let sections = super::super::editing::by_credential(&listed, |_| None);
         assert_eq!(
             sections,
             [
@@ -694,6 +695,135 @@ mod tests {
                 (Some("Emulators".to_owned()), vec![2, 6]),
                 (Some("Account not known".to_owned()), vec![7]),
                 (Some("Account not known".to_owned()), vec![8]),
+            ]
+        );
+    }
+
+    /// A key connection `name` of the service account `account`, using the key `credential`
+    /// whose ID ends in `ending`.
+    fn key_of(name: &str, account: &str, credential: &str, ending: Option<&str>) -> ConnectionView {
+        ConnectionView {
+            principal: Some(firecraft_engine::connections::view::Shown::of(account)),
+            key_ending: ending.map(str::to_owned),
+            ..of(name, MethodName::ServiceAccountKey, Some(credential), None)
+        }
+    }
+
+    const ACCOUNT: &str = "fc-test@demo-project.iam.gserviceaccount.com";
+    const OTHER: &str = "other@demo-project.iam.gserviceaccount.com";
+
+    #[test]
+    fn two_keys_of_one_service_account_are_told_apart_by_the_end_of_their_ids() {
+        firecraft_testkit::covers!("CON-108");
+        let views = [
+            key_of("Alpha", ACCOUNT, "key-1", Some("a1b2")),
+            key_of("Beta", ACCOUNT, "key-2", Some("c3d4")),
+            key_of("Gamma", ACCOUNT, "key-1", Some("a1b2")),
+        ];
+        let listed: Vec<&ConnectionView> = views.iter().collect();
+        assert_eq!(
+            super::super::editing::by_credential(&listed, |_| None),
+            [
+                (Some(format!("{ACCOUNT} · key …a1b2")), vec![0, 2]),
+                (Some(format!("{ACCOUNT} · key …c3d4")), vec![1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn of_three_sections_only_the_two_that_share_a_principal_are_told_apart() {
+        firecraft_testkit::covers!("CON-108");
+        let views = [
+            key_of("Alpha", ACCOUNT, "key-1", Some("a1b2")),
+            key_of("Beta", OTHER, "key-2", Some("e5f6")),
+            key_of("Gamma", ACCOUNT, "key-3", Some("c3d4")),
+        ];
+        let listed: Vec<&ConnectionView> = views.iter().collect();
+        assert_eq!(
+            super::super::editing::by_credential(&listed, |_| None),
+            [
+                (Some(format!("{ACCOUNT} · key …a1b2")), vec![0]),
+                (Some(OTHER.to_owned()), vec![1]),
+                (Some(format!("{ACCOUNT} · key …c3d4")), vec![2]),
+            ]
+        );
+        // A key whose ID is not known, or two IDs that end alike: numbered in the list's order.
+        let unknown = [
+            key_of("Alpha", ACCOUNT, "key-1", Some("a1b2")),
+            key_of("Gamma", ACCOUNT, "key-3", None),
+        ];
+        let listed: Vec<&ConnectionView> = unknown.iter().collect();
+        assert_eq!(
+            super::super::editing::by_credential(&listed, |_| None),
+            [
+                (Some(format!("{ACCOUNT} · key 1")), vec![0]),
+                (Some(format!("{ACCOUNT} · key 2")), vec![1]),
+            ]
+        );
+        let alike = [
+            key_of("Alpha", ACCOUNT, "key-1", Some("a1b2")),
+            key_of("Gamma", ACCOUNT, "key-3", Some("a1b2")),
+        ];
+        let listed: Vec<&ConnectionView> = alike.iter().collect();
+        let headings: Vec<Option<String>> = super::super::editing::by_credential(&listed, |_| None)
+            .into_iter()
+            .map(|(heading, _)| heading)
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                Some(format!("{ACCOUNT} · key 1")),
+                Some(format!("{ACCOUNT} · key 2"))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_principal_with_one_credential_keeps_its_heading_alone() {
+        firecraft_testkit::covers!("CON-108");
+        let views = [
+            key_of("Alpha", ACCOUNT, "key-1", Some("a1b2")),
+            key_of("Beta", ACCOUNT, "key-1", Some("a1b2")),
+            key_of("Gamma", OTHER, "key-2", Some("c3d4")),
+        ];
+        let listed: Vec<&ConnectionView> = views.iter().collect();
+        assert_eq!(
+            super::super::editing::by_credential(&listed, |_| None),
+            [
+                (Some(ACCOUNT.to_owned()), vec![0, 1]),
+                (Some(OTHER.to_owned()), vec![2]),
+            ]
+        );
+    }
+
+    #[test]
+    fn one_google_account_signed_in_with_two_clients_is_told_apart_by_the_clients() {
+        firecraft_testkit::covers!("CON-108");
+        let address = "someone@example.com";
+        let sign_in = |name: &str, credential: &str| ConnectionView {
+            principal: Some(firecraft_engine::connections::view::Shown::of(address)),
+            ..of(name, MethodName::GoogleSignIn, Some(credential), None)
+        };
+        let views = [sign_in("Alpha", "sign-in-1"), sign_in("Beta", "sign-in-2")];
+        let listed: Vec<&ConnectionView> = views.iter().collect();
+        let client_of = |view: &ConnectionView| match view.credential.as_deref() {
+            Some("sign-in-1") => Some(String::from("Work laptop")),
+            Some("sign-in-2") => Some(String::from("Team client")),
+            _ => None,
+        };
+        assert_eq!(
+            super::super::editing::by_credential(&listed, client_of),
+            [
+                (Some(format!("{address} · client Work laptop")), vec![0]),
+                (Some(format!("{address} · client Team client")), vec![1]),
+            ]
+        );
+        // Clients not known yet: numbered.
+        assert_eq!(
+            super::super::editing::by_credential(&listed, |_| None),
+            [
+                (Some(format!("{address} · credential 1")), vec![0]),
+                (Some(format!("{address} · credential 2")), vec![1]),
             ]
         );
     }

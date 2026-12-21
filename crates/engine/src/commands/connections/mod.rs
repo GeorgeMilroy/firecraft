@@ -149,7 +149,7 @@ pub(crate) async fn run_test(
 pub(crate) const fn usable(holding: Holding) -> bool {
     matches!(
         holding,
-        Holding::Source | Holding::Pasted { token: Some(_) } | Holding::Emulator
+        Holding::Source { .. } | Holding::Pasted { token: Some(_) } | Holding::Emulator
     )
 }
 

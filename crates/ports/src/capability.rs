@@ -420,6 +420,10 @@ impl Process for Unsupported {
         self.fail()
     }
 
+    fn sign_in_files(&self) -> BoxFuture<'_, Result<crate::system::process::SignInFiles, Error>> {
+        self.fail()
+    }
+
     fn run(&self, _: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>> {
         self.fail()
     }

@@ -810,3 +810,49 @@ fn a_location_through_a_link_is_examined_at_its_real_path() {
         assert_eq!(error.code().as_str(), "auth.gcloud.location_file_name");
     }
 }
+
+/// The sign-in files of CON-126 are looked at by their paths: whether each is a file, never what
+/// it holds. A test gives the paths, so no variable or file of this machine is read.
+#[test]
+fn the_sign_in_files_are_looked_at_by_their_paths_only() {
+    covers!("CON-126");
+    let directory = firecraft_testkit::TempDir::new("process-sign-in-files").unwrap();
+    let adc = directory
+        .path()
+        .join("application_default_credentials.json");
+    let named = directory.path().join("named.json");
+    let inputs = firecraft_ports::system::process::SearchInputs {
+        system: host_system(),
+        path: None,
+        home: None,
+    };
+    let text = |path: &std::path::Path| path.to_str().unwrap().to_owned();
+    let process = NativeProcess::with_inputs(inputs.clone())
+        .with_sign_in_paths(Some(text(&adc)), Some(text(&named)));
+
+    let none = wait(process.sign_in_files()).unwrap();
+    assert!(!none.application_default_credentials);
+    let file = none.credentials_file.unwrap();
+    assert_eq!(file.path, text(&named));
+    assert!(!file.exists);
+
+    std::fs::write(&adc, b"synthetic, never read").unwrap();
+    std::fs::write(&named, b"synthetic, never read").unwrap();
+    let both = wait(process.sign_in_files()).unwrap();
+    assert!(both.application_default_credentials);
+    assert!(both.credentials_file.unwrap().exists);
+
+    // A folder at either path is not a file.
+    std::fs::remove_file(&adc).unwrap();
+    std::fs::create_dir(&adc).unwrap();
+    assert!(
+        !wait(process.sign_in_files())
+            .unwrap()
+            .application_default_credentials
+    );
+
+    // Without the paths given, the adapter of a test finds none.
+    let given_none = wait(NativeProcess::with_inputs(inputs).sign_in_files()).unwrap();
+    assert!(!given_none.application_default_credentials);
+    assert!(given_none.credentials_file.is_none());
+}

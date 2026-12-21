@@ -263,6 +263,9 @@ pub struct ConnectionView {
     /// The last connection test in this run, `None` until one ends (UX-361). It is kept in
     /// memory only, and forgotten when the credential is replaced or the connection goes.
     pub last_test: Option<LastTest>,
+    /// For a `gcloud` connection, its location and what its source learned (CON-021, CON-022);
+    /// `None` for any other.
+    pub gcloud: Option<super::gcloud::GcloudView>,
 }
 
 /// The last connection test of a connection in this run (UX-361), as its overview shows it.
@@ -371,6 +374,11 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
         state: state(held, net, home),
         project_gone: held.project_gone,
         last_test: held.last_test.clone(),
+        gcloud: super::gcloud::gcloud_view(
+            held,
+            net,
+            net.needs_attention(&record.id, access(record)).as_ref(),
+        ),
     }
 }
 

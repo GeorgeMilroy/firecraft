@@ -147,6 +147,11 @@ pub trait Process: MaybeSend + MaybeSync {
     /// and can write it and the folders above it, and its fingerprint. Reads no contents.
     fn inspect(&self, location: &ProgramLocation) -> BoxFuture<'_, Result<LocationFacts, Error>>;
 
+    /// The sign-in files CON-126 suggests: whether the Application Default Credentials file
+    /// exists, and the file `GOOGLE_APPLICATION_CREDENTIALS` names. By path only: no file is
+    /// opened, nothing is started and no host is contacted.
+    fn sign_in_files(&self) -> BoxFuture<'_, Result<process::SignInFiles, Error>>;
+
     /// Starts the program `run` names and waits for it to finish, within its limits.
     fn run(&self, run: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>>;
 }

@@ -307,7 +307,8 @@ pub struct ConnectionRecord {
     pub read_only: bool,
     /// The principal's e-mail address; `None` while it is unknown (CON-021, CON-029).
     pub principal: Option<String>,
-    /// The credential it uses, by ID: `None` for `gcloud`, a pasted token and emulators.
+    /// The credential it uses, by ID: for `gcloud` the confirmed location it runs (CON-125);
+    /// `None` for a pasted token and emulators.
     pub credential: Option<RecordId>,
     /// The quota project of its requests (CON-023).
     pub user_project: UserProject,
@@ -485,6 +486,42 @@ pub struct OAuthClientRecord {
     pub client_secret: Secret,
 }
 
+/// The location of `gcloud` the user confirmed, as the connections that run it remember it on
+/// this device (CON-125, SEC-011, SEC-126). It holds no credential of `gcloud` (SEC-010): only
+/// the path the user confirmed, the real path it resolved to, and the file's fingerprint, which
+/// must still match before each run. It is kept with the credentials because, like them, it is
+/// device-local: never written to a settings file, never set by an import (LOC-045), cleared
+/// with the credentials and with all data (LOC-042, SEC-092), and removed with the last
+/// connection that names it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GcloudLocationRecord {
+    /// Its own ID, the record's natural key.
+    pub id: RecordId,
+    /// The location whose full path the user confirmed.
+    pub location: String,
+    /// The real path it resolved to when it was confirmed.
+    pub real_path: String,
+    /// The file's owner, where the system gives one.
+    pub owner: Option<u32>,
+    /// The file's mode, or its attributes on Windows.
+    pub mode: u32,
+    /// The file's size in bytes.
+    pub size: u64,
+    /// The file's modification time, in nanoseconds since 1970, as decimal text: a JSON number
+    /// would not hold every value.
+    pub modified: Option<String>,
+}
+
+impl fmt::Debug for GcloudLocationRecord {
+    // A path of the user's machine is kept out of `Debug` (SEC-041).
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("GcloudLocationRecord")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A record of the `credentials` family (spec 004 section 2).
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -495,16 +532,20 @@ pub enum CredentialRecord {
     GoogleSignIn(GoogleSignInRecord),
     /// An OAuth client.
     OAuthClient(OAuthClientRecord),
+    /// The confirmed location of `gcloud`, which is no credential (SEC-010) but is kept, like
+    /// one, on this device only (CON-125).
+    GcloudLocation(GcloudLocationRecord),
 }
 
 impl CredentialRecord {
     /// Whether removing the last connection that uses this credential deletes it with the
     /// connection (CON-054, SEC-007). A Google sign-in stays until the account is signed out
     /// (CON-132), and an OAuth client until the user removes it (spec 004 section 2); neither is
-    /// deleted with a connection.
+    /// deleted with a connection. The confirmed location of `gcloud` goes with its last
+    /// connection, as a key does.
     #[must_use]
     pub const fn goes_with_its_last_connection(&self) -> bool {
-        matches!(self, Self::ServiceAccountKey(_))
+        matches!(self, Self::ServiceAccountKey(_) | Self::GcloudLocation(_))
     }
 
     /// An explicit copy, every secret in a buffer of its own.
@@ -531,6 +572,7 @@ impl CredentialRecord {
                 client_id: client.client_id.clone(),
                 client_secret: client.client_secret.duplicate(),
             }),
+            Self::GcloudLocation(location) => Self::GcloudLocation(location.clone()),
         }
     }
 }
@@ -546,6 +588,7 @@ impl fmt::Debug for CredentialRecord {
                 sign_in.scopes.len()
             ),
             Self::OAuthClient(_) => f.write_str("OAuthClient(<redacted>)"),
+            Self::GcloudLocation(_) => f.write_str("GcloudLocation(<redacted>)"),
         }
     }
 }

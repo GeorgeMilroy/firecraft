@@ -318,6 +318,37 @@ pub struct SearchInputs {
     pub home: Option<String>,
 }
 
+/// A file a variable of the environment names, and whether a file is there (CON-126).
+#[derive(Clone, PartialEq, Eq)]
+pub struct NamedFile {
+    /// The path, as the variable gives it.
+    pub path: String,
+    /// Whether a regular file is at that path, judged by the path alone.
+    pub exists: bool,
+}
+
+impl std::fmt::Debug for NamedFile {
+    // A path of the user's machine is kept out of `Debug` (SEC-041).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NamedFile")
+            .field("path", &"<path>")
+            .field("exists", &self.exists)
+            .finish()
+    }
+}
+
+/// The sign-ins already on the device that **Add connection** suggests (CON-126), found by path
+/// only: no file is opened and nothing is started.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SignInFiles {
+    /// Whether the Application Default Credentials file is where the Google Cloud CLI writes it
+    /// (KC-007): `%APPDATA%\gcloud\application_default_credentials.json` on Windows,
+    /// `$HOME/.config/gcloud/application_default_credentials.json` elsewhere.
+    pub application_default_credentials: bool,
+    /// The file `GOOGLE_APPLICATION_CREDENTIALS` names; `None` when the variable is not set.
+    pub credentials_file: Option<NamedFile>,
+}
+
 /// One run of a program (SEC-011, SEC-061, SEC-119).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {

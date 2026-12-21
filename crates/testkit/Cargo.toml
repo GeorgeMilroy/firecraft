@@ -229,3 +229,10 @@ required-features = ["standins"]
 [[test]]
 name = "google_engine"
 required-features = ["standins"]
+
+# The engine's `gcloud` commands as the desktop app runs them: the desktop `Process` adapter
+# running the stand-in program, and the routed HTTP adapter against the stand-ins of token
+# information and the APIs.
+[[test]]
+name = "gcloud_engine"
+required-features = ["standins"]

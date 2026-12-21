@@ -385,6 +385,7 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
         signer: Arc::new(FakeSigner::new()),
         policy: EgressPolicy::fixed(),
         google: None,
+        gcloud: None,
     });
     let notified = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&notified);
@@ -1372,6 +1373,10 @@ fn changing_connections_is_interactive_only() {
         "connections.add_google",
         "connections.grant_scopes",
         "connections.answer_sign_in",
+        "connections.add_gcloud",
+        "connections.confirm_gcloud_location",
+        "connections.answer_gcloud",
+        "connections.confirm_principal",
     ];
     for spec in rig.engine.registry().specs() {
         let meta = spec.meta();
@@ -1473,6 +1478,7 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
                 signer: Arc::new(signer.clone()),
                 policy: EgressPolicy::fixed(),
                 google: None,
+                gcloud: None,
             }),
         );
         let key = drive(

@@ -1,6 +1,7 @@
 //! The stand-in `gcloud` of QA-057, as a program: the test kit copies it under a directory a test
 //! made, as `gcloud`, or on Windows beside a generated `gcloud.cmd` that starts it, and it plays
-//! the scenario file it finds beside itself (see `firecraft_testkit::standins::gcloud`).
+//! the scenario file it finds beside itself (see `firecraft_testkit::standins::gcloud`), or, for
+//! a start whose first argument is `version`, the version scenario when there is one.
 //!
 //! On each start it first appends one line to the record beside it: its arguments, its working
 //! directory and its environment, so that a test can assert exactly what FireCraft passed. Then it
@@ -30,7 +31,7 @@ use std::time::Instant;
 
 use firecraft_testkit::standins::gcloud::{
     GRANDCHILD_ARG, GRANDCHILD_LIFETIME, GRANDCHILD_LOCK, GRANDCHILD_PID, GRANDCHILD_STOP,
-    HEARTBEATS, RECORD, SCENARIO, Scenario, StartRecord,
+    HEARTBEATS, RECORD, SCENARIO, Scenario, StartRecord, VERSION_SCENARIO,
 };
 
 /// How often the grandchild looks for its stop file, and the stand-in for the grandchild's id.
@@ -130,7 +131,14 @@ fn play(folder: &Path) -> io::Result<u8> {
         return grandchild(folder);
     }
     record(folder)?;
-    let scenario = Scenario::from_text(&std::fs::read_to_string(folder.join(SCENARIO))?)?;
+    let version = folder.join(VERSION_SCENARIO);
+    let file =
+        if std::env::args_os().nth(1).as_deref() == Some("version".as_ref()) && version.is_file() {
+            version
+        } else {
+            folder.join(SCENARIO)
+        };
+    let scenario = Scenario::from_text(&std::fs::read_to_string(file)?)?;
     if scenario.grandchild {
         start_grandchild(folder)?;
     }

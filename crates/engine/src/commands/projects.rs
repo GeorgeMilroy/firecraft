@@ -93,6 +93,10 @@ pub struct ListParams {
     /// of them is a connection (CON-024, UX-363).
     #[serde(default)]
     pub account: Option<String>,
+    /// The decision of a `gcloud` adding whose account is shown: the account's projects are
+    /// listed before any of them is a connection (CON-024).
+    #[serde(default)]
+    pub decision: Option<String>,
 }
 
 /// A project's state (KC-391).
@@ -171,11 +175,40 @@ struct Target {
     project: String,
     principal: Option<String>,
     google_sign_in: bool,
+    /// The listing of a `gcloud` adding: the `gcloud` connections are those it marks.
+    gcloud: bool,
 }
 
 /// `projects.list` (CON-024, CON-110).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct List;
+
+/// The listing of the `gcloud` adding `decision`, whose account is shown: through the decision's
+/// own entry in the driver, with no quota project (CON-024).
+fn gcloud_target(context: &Context, decision: &str) -> Result<Target, Error> {
+    use crate::connections::gcloud::{ANSWER_INVALID, Stage};
+    let id = parse_id(decision)?;
+    let pending = context
+        .local()
+        .net()
+        .gcloud
+        .peek(&id, context.ports().clock.monotonic())?;
+    let Stage::Account { account, .. } = pending.stage else {
+        return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
+    };
+    Ok(Target {
+        entry: id,
+        access: Access::ReadOnly,
+        credential: None,
+        project: String::new(),
+        principal: match account {
+            firecraft_auth::token_info::Account::Known(address) => Some(address),
+            firecraft_auth::token_info::Account::Unknown => None,
+        },
+        google_sign_in: false,
+        gcloud: true,
+    })
+}
 
 const fn state(state: ProjectState) -> State {
     match state {
@@ -215,8 +248,9 @@ impl Command for List {
         Box::pin(async move {
             let net = context.local().net();
             let ports = network(net)?;
-            let target = match (&params.connection, &params.account) {
-                (Some(connection), None) => {
+            let target = match (&params.connection, &params.account, &params.decision) {
+                (None, None, Some(decision)) => gcloud_target(&context, decision)?,
+                (Some(connection), None, None) => {
                     let id = parse_id(connection)?;
                     let held = {
                         let mut slot = open(&context).await?;
@@ -232,9 +266,10 @@ impl Command for List {
                         project: held.record.project_id.clone(),
                         principal: held.record.principal.clone(),
                         google_sign_in: held.record.method == Method::GoogleSignIn,
+                        gcloud: false,
                     }
                 }
-                (None, Some(account)) => {
+                (None, Some(account), None) => {
                     let id = parse_id(account)?;
                     let sign_in = {
                         let mut slot = open(&context).await?;
@@ -268,6 +303,7 @@ impl Command for List {
                         project: String::new(),
                         principal: (!email.is_empty()).then_some(email),
                         google_sign_in: true,
+                        gcloud: false,
                     }
                 }
                 _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
@@ -322,6 +358,7 @@ impl Command for List {
                 })
             };
             let same_credential = |other: &crate::connections::Held| match &target.credential {
+                _ if target.gcloud => other.record.method == Method::Gcloud,
                 Some(credential) => other.record.credential.as_ref() == Some(credential),
                 None => other.record.id == id,
             };

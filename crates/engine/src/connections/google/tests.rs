@@ -438,6 +438,7 @@ fn rig_with(source: &Source, google: &Google, browser: &Browser, made: &Made) ->
             listener: Arc::new(browser.clone()),
             opener: Arc::new(browser.clone()),
         }),
+        gcloud: None,
     };
     Rig {
         engine: Engine::with_network(

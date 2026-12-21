@@ -1,0 +1,909 @@
+//! The `gcloud` commands (CON-020 to CON-024, CON-101, CON-125, CON-126, SEC-010, SEC-011,
+//! SEC-117 to SEC-121, SEC-124, SEC-126): what is found on the device, the adding of a `gcloud`
+//! connection in its fixed order, and the confirmation of a principal learned later. The
+//! listing of the account's projects before any of them is a connection is `projects.list` with
+//! the decision named (CON-024).
+//!
+//! The order of adding is fixed, and each step needs the one before it:
+//!
+//! 1. `connections.add_gcloud` examines the location, found or typed (SEC-126, SEC-117), and
+//!    waits: nothing is started.
+//! 2. `connections.confirm_gcloud_location` needs the location's full path as its confirmation
+//!    (SEC-126, SEC-124), then checks that it is the Google Cloud CLI (SEC-118), has it print a
+//!    token (CON-021) and asks token information once whose token it is, and shows the account
+//!    (CON-020). The token is dropped there: it never reaches a request.
+//! 3. `connections.answer_gcloud` keeps the account with a project and a tag the user chose
+//!    (CON-003), tests the connection and saves it (CON-002), or declines.
+//!
+//! Cancelling any step ends the program's whole tree, through the port (ARC-037, SEC-119), and
+//! saves nothing. In the CLI, where each run is a process of its own and no decision outlives
+//! it, step 2 is given the location instead of a decision, and with `keep` the account it
+//! expects and the connection's settings: `--confirm` carries the location's full path, and the
+//! address in `keep` the account, which must be the one token information names.
+//!
+//! Every command but the detection is interactive-only (ARC-039): adding runs a program on the
+//! user's machine after a confirmation that a script could type, and every one of them changes
+//! connections. The detection is not: it starts nothing, reads no file's contents and contacts
+//! no host (CON-126).
+
+use std::sync::Arc;
+
+use firecraft_auth::gcloud::outcome::GcloudFailure;
+use firecraft_auth::gcloud::run::{
+    ConfirmedLocation, PrintFailure, confirm, examine, find, print_token,
+};
+use firecraft_auth::source::unsettled::ask_token_info;
+use firecraft_auth::token_info::Account;
+use firecraft_clients::ProjectId;
+use firecraft_i18n::key;
+use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
+use firecraft_ports::{BoxFuture, ProgramLocation};
+use firecraft_store::records::{CredentialRecord, Method, RecordId};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::command::{Command, ConfirmText, Confirmation, Context};
+use crate::commands::connections::add::{
+    AddOutput, Notice, Settings, name_of, new_record, test_and_save, yes,
+};
+use crate::commands::connections::{open, real_project_tag, saved, shown, usable};
+use crate::connections::gcloud::{
+    ANSWER_INVALID, AccountShown, DECISION_LIFETIME, GcloudPorts, NO_PRINCIPAL_OFFERED, Pending,
+    Stage, account_shown, failure_error, record_of,
+};
+use crate::connections::view::{
+    ConnectionView, NOT_READY, SETTING_INVALID, Shown, Tag, WRONG_KIND, parse_id,
+};
+use crate::spec::{CommandMeta, StoreNeed};
+
+/// The location named by `typed`, or the one CON-125's search finds.
+///
+/// # Errors
+///
+/// The refusal of SEC-117 or SEC-126 for a typed location; `auth.gcloud.not_found`, with the
+/// command for the user to run, when none is found (CON-022).
+async fn location_of(ports: &GcloudPorts, typed: Option<&str>) -> Result<ProgramLocation, Error> {
+    match typed {
+        Some(text) => {
+            ProgramLocation::new(ports.system, text).map_err(|refusal| refusal.to_error())
+        }
+        None => find(&*ports.process)
+            .await?
+            .ok_or_else(|| failure_error(GcloudFailure::NotFound)),
+    }
+}
+
+/// A run of `gcloud` that gave no token, as the error the user sees (CON-022).
+fn print_error(failure: PrintFailure) -> Error {
+    match failure {
+        PrintFailure::Gcloud(failure) => failure_error(failure),
+        PrintFailure::LocationChanged | PrintFailure::Cancelled => failure.to_error(),
+    }
+}
+
+// ----- connections.detect_gcloud ---------------------------------------------------------------
+
+/// `connections.detect_gcloud` takes no parameters: `{}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DetectParams {}
+
+/// A file a variable of the environment names, as found by its path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NamedFileView {
+    /// The path, cleaned (SEC-128).
+    pub path: Shown,
+    /// Whether a file is there.
+    pub exists: bool,
+}
+
+/// What `connections.detect_gcloud` found (CON-020, CON-126).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct DetectOutput {
+    /// Where CON-125's search found `gcloud`, cleaned; `None` when it found none, and the user
+    /// may choose its location by hand.
+    pub found: Option<Shown>,
+    /// Whether Application Default Credentials exist (KC-007).
+    pub application_default_credentials: bool,
+    /// The key file `GOOGLE_APPLICATION_CREDENTIALS` names, offered as a service account key
+    /// (CON-025, CON-126); `None` when the variable is not set.
+    pub credentials_file: Option<NamedFileView>,
+    /// The locations confirmed before and remembered on this device, cleaned.
+    pub confirmed: Vec<Shown>,
+}
+
+/// `connections.detect_gcloud` (CON-020, CON-125, CON-126): lists what is found on the device
+/// without running anything. Desktop only.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DetectGcloud;
+
+impl Command for DetectGcloud {
+    type Params = DetectParams;
+    type Output = DetectOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.detect_gcloud"),
+        title: key!("Look for the Google Cloud CLI"),
+        summary: key!(
+            "Lists the Google Cloud CLI and the sign-in files found on this device, without \
+             running anything."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        interactive_only: false,
+        store: StoreNeed::Open,
+    };
+
+    fn run<'a>(
+        &'a self,
+        _params: DetectParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<DetectOutput, Error>> {
+        Box::pin(async move {
+            let (_, ports) = context.local().net().gcloud_ports()?;
+            // By path only: nothing is started and no file's contents are read (CON-126).
+            let found = find(&*ports.process).await?;
+            let files = ports.process.sign_in_files().await?;
+            let confirmed = {
+                let mut slot = context.hold(StoreNeed::Open).await?;
+                let (store, keeper) = slot.keeper()?;
+                keeper
+                    .credentials(store)
+                    .await?
+                    .iter()
+                    .filter_map(|credential| match credential {
+                        CredentialRecord::GcloudLocation(location) => {
+                            Some(Shown::of(&location.location))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            };
+            Ok(DetectOutput {
+                found: found.map(|location| Shown::of(location.as_str())),
+                application_default_credentials: files.application_default_credentials,
+                credentials_file: files.credentials_file.map(|file| NamedFileView {
+                    path: Shown::of(&file.path),
+                    exists: file.exists,
+                }),
+                confirmed,
+            })
+        })
+    }
+}
+
+// ----- the decision as the interface shows it --------------------------------------------------
+
+/// What a decision asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GcloudAsks {
+    /// Confirm the location by its full path: `connections.confirm_gcloud_location`.
+    ConfirmLocation,
+    /// Keep the account shown with a project and a tag, or decline: `connections.answer_gcloud`.
+    KeepAccount,
+}
+
+/// A decision of an adding that waits for the user.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct GcloudDecision {
+    /// Its ID.
+    pub id: String,
+    /// What it asks.
+    pub asks: GcloudAsks,
+    /// The location, cleaned: its full path is what confirms it.
+    pub location: Shown,
+    /// The real path it resolves to, cleaned, when it differs: the confirmation shows it too
+    /// (SEC-126).
+    pub real_path: Option<Shown>,
+    /// A group can write to the file or the folder that holds it: the confirmation says so
+    /// (SEC-126).
+    pub group_can_write: bool,
+    /// For `keep_account`: the account the token belongs to (CON-020).
+    pub account: Option<AccountShown>,
+    /// The adding confirms the location again for the connections that need it.
+    pub again: bool,
+    /// How long it waits, in milliseconds.
+    pub expires_in_ms: u64,
+}
+
+fn decision_view(pending: &Pending) -> GcloudDecision {
+    let expires_in_ms = u64::try_from(DECISION_LIFETIME.as_millis()).unwrap_or(u64::MAX);
+    match &pending.stage {
+        Stage::Location { examined } => GcloudDecision {
+            id: pending.id.as_str().to_owned(),
+            asks: GcloudAsks::ConfirmLocation,
+            location: Shown::of(examined.location().as_str()),
+            real_path: examined
+                .resolves_elsewhere()
+                .then(|| Shown::of(examined.real_path().as_str())),
+            group_can_write: examined.group_can_write(),
+            account: None,
+            again: pending.again.is_some(),
+            expires_in_ms,
+        },
+        Stage::Account { confirmed, account } => GcloudDecision {
+            id: pending.id.as_str().to_owned(),
+            asks: GcloudAsks::KeepAccount,
+            location: Shown::of(confirmed.location.as_str()),
+            real_path: (confirmed.real_path != confirmed.location)
+                .then(|| Shown::of(confirmed.real_path.as_str())),
+            group_can_write: false,
+            account: Some(account_shown(account)),
+            again: false,
+            expires_in_ms,
+        },
+    }
+}
+
+// ----- connections.add_gcloud ------------------------------------------------------------------
+
+/// `connections.add_gcloud`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddGcloudParams {
+    /// The location the user chose by hand (CON-125); the one the search finds when not given.
+    #[serde(default)]
+    pub location: Option<String>,
+    /// A `gcloud` connection whose location must be confirmed again
+    /// (`auth.gcloud.location_changed`): every connection that shares its location gets the one
+    /// confirmed. Its remembered location is examined when no other is given.
+    #[serde(default)]
+    pub connection: Option<String>,
+}
+
+/// What `connections.add_gcloud` returns: the decision that waits for the location's
+/// confirmation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AddGcloudOutput {
+    /// The decision.
+    pub decision: GcloudDecision,
+}
+
+/// `connections.add_gcloud` (CON-020, CON-125, SEC-117, SEC-126): the first step of adding a
+/// `gcloud` connection, or of confirming a location again. It starts nothing.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AddGcloud;
+
+impl Command for AddGcloud {
+    type Params = AddGcloudParams;
+    type Output = AddGcloudOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.add_gcloud"),
+        title: key!("Connect with the Google Cloud CLI"),
+        summary: key!(
+            "Examines the location of the Google Cloud CLI and asks the user to confirm it."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::Inverse,
+        confirm: Confirm::None,
+        // It begins what runs a program on the user's machine (ARC-039).
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn run<'a>(
+        &'a self,
+        params: AddGcloudParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<AddGcloudOutput, Error>> {
+        Box::pin(async move {
+            let net = context.local().net();
+            let (_, ports) = net.gcloud_ports()?;
+            let mut typed = params.location.clone();
+            let again = match params.connection.as_deref() {
+                Some(connection) => {
+                    let id = parse_id(connection)?;
+                    let mut slot = open(&context).await?;
+                    let held = saved(&mut slot, &id)?;
+                    let Some(credential) = held
+                        .record
+                        .credential
+                        .filter(|_| held.record.method == Method::Gcloud)
+                    else {
+                        return Err(Error::new(Category::InvalidInput, WRONG_KIND));
+                    };
+                    let (store, keeper, _) = slot.connections()?;
+                    if typed.is_none()
+                        && let Some(CredentialRecord::GcloudLocation(location)) =
+                            keeper.credential(store, &credential).await?
+                    {
+                        typed = Some(location.location);
+                    }
+                    Some(credential)
+                }
+                None => None,
+            };
+            let location = location_of(&ports, typed.as_deref()).await?;
+            // Its facts only: nothing is started before the user confirms it (SEC-126).
+            let examined = examine(&*ports.process, location).await?;
+            let pending = Pending {
+                id: RecordId::new(&*context.local().random()?)?,
+                again,
+                stage: Stage::Location { examined },
+                until: context
+                    .ports()
+                    .clock
+                    .monotonic()
+                    .saturating_add(DECISION_LIFETIME),
+            };
+            let decision = decision_view(&pending);
+            net.hold_gcloud(pending);
+            Ok(AddGcloudOutput { decision })
+        })
+    }
+}
+
+// ----- connections.confirm_gcloud_location -----------------------------------------------------
+
+/// The account the CLI expects token information to name.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpectedAccount {
+    /// This address.
+    Address(String),
+    /// None: the account is unknown, and the connection is labelled so (CON-021).
+    Unknown,
+}
+
+impl ExpectedAccount {
+    fn is(&self, account: &Account) -> bool {
+        match (self, account) {
+            (Self::Address(expected), Account::Known(address)) => {
+                expected == address || *expected == Shown::of(address).details
+            }
+            (Self::Unknown, Account::Unknown) => true,
+            _ => false,
+        }
+    }
+}
+
+/// What keeps the account and saves the connection.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeepParams {
+    /// The account the user saw and keeps.
+    pub account: ExpectedAccount,
+    /// The project, listed (CON-024) or typed (CON-102).
+    pub project_id: String,
+    /// The connection's name; the project ID when not given.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    #[serde(default)]
+    pub environment: Option<Tag>,
+    /// Whether the connection is read-only (SEC-050), which the engine alone enforces (SEC-008).
+    #[serde(default)]
+    pub read_only: bool,
+    /// Whether to test it first (CON-002); on by default.
+    #[serde(default = "yes")]
+    pub test: bool,
+}
+
+/// `connections.confirm_gcloud_location`: `{"decision": "<ID>"}` in the interface; in the CLI
+/// `{"location": "<path>"}` or `{}` for the one found, with `keep` to end the adding in one run.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmLocationParams {
+    /// The decision `connections.add_gcloud` made.
+    #[serde(default)]
+    pub decision: Option<String>,
+    /// Without a decision: the location chosen by hand; the one found when not given.
+    #[serde(default)]
+    pub location: Option<String>,
+    /// Without a decision: the account expected and the new connection's settings.
+    #[serde(default)]
+    pub keep: Option<KeepParams>,
+}
+
+/// What `connections.confirm_gcloud_location` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ConfirmLocationOutput {
+    /// The account is shown and nothing is saved: the decision waits for
+    /// `connections.answer_gcloud` (CON-020). In the CLI, also when `keep` named another
+    /// account than the one shown.
+    AccountShown {
+        /// The decision.
+        decision: GcloudDecision,
+    },
+    /// The location was confirmed again: these connections run it from now on (SEC-126).
+    LocationConfirmed {
+        /// Their IDs.
+        connections: Vec<String>,
+    },
+    /// `keep` was given and named the account shown: the connection was tested, and saved if
+    /// a tag was chosen.
+    Added {
+        /// What adding gave.
+        added: Box<AddOutput>,
+    },
+}
+
+/// `connections.confirm_gcloud_location` (CON-020, CON-021, CON-022, SEC-118, SEC-124, SEC-126):
+/// the user's confirmation of the location, then the first run of it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConfirmGcloudLocation;
+
+/// The location a confirmation is for: the decision's, the one typed or the one found.
+async fn location_to_confirm(
+    context: &Context,
+    params: &ConfirmLocationParams,
+) -> Result<String, Error> {
+    let net = context.local().net();
+    let (_, ports) = net.gcloud_ports()?;
+    match params.decision.as_deref() {
+        Some(decision) => {
+            if params.location.is_some() || params.keep.is_some() {
+                return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
+            }
+            let id = parse_id(decision)?;
+            let pending = net.gcloud.peek(&id, context.ports().clock.monotonic())?;
+            match pending.stage {
+                Stage::Location { examined } => Ok(examined.location().as_str().to_owned()),
+                Stage::Account { .. } => Err(Error::new(Category::InvalidInput, ANSWER_INVALID)),
+            }
+        }
+        None => Ok(location_of(&ports, params.location.as_deref())
+            .await?
+            .as_str()
+            .to_owned()),
+    }
+}
+
+impl Command for ConfirmGcloudLocation {
+    type Params = ConfirmLocationParams;
+    type Output = ConfirmLocationOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.confirm_gcloud_location"),
+        title: key!("Confirm the location of the Google Cloud CLI"),
+        summary: key!(
+            "Runs the Google Cloud CLI from the location the user confirmed, and shows whose \
+             token it prints."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        // The first run of a location needs the user's action on its full path (SEC-126).
+        confirm: Confirm::Required,
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn confirmation<'a>(
+        &'a self,
+        params: &'a ConfirmLocationParams,
+        context: &'a Context,
+    ) -> BoxFuture<'a, Result<Option<Confirmation>, Error>> {
+        Box::pin(async move {
+            let location = location_to_confirm(context, params).await?;
+            Ok(Some(Confirmation {
+                text: ConfirmText::Typed {
+                    kind: text!("gcloud_location"),
+                    text: location,
+                },
+                facts: vec![(text!("runs_program"), true.into())],
+            }))
+        })
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: ConfirmLocationParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<ConfirmLocationOutput, Error>> {
+        Box::pin(async move {
+            let net = context.local().net();
+            let (network, ports) = net.gcloud_ports()?;
+            let clock = Arc::clone(&context.ports().clock);
+            let (examined, again, id) = match params.decision.as_deref() {
+                Some(decision) => {
+                    let id = parse_id(decision)?;
+                    let pending = net.take_gcloud(&id, clock.monotonic())?;
+                    match pending.stage.clone() {
+                        Stage::Location { examined } => (examined, pending.again, pending.id),
+                        Stage::Account { .. } => {
+                            net.put_back_gcloud(pending);
+                            return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
+                        }
+                    }
+                }
+                None => {
+                    let location = location_of(&ports, params.location.as_deref()).await?;
+                    let examined = examine(&*ports.process, location).await?;
+                    (examined, None, RecordId::new(&*context.local().random()?)?)
+                }
+            };
+            // The dispatcher has checked that the confirmation is this location's full path,
+            // exactly; `confirm` checks it again, examines the location again and refuses one
+            // that changed, then runs the version check (SEC-118).
+            let confirmed =
+                confirm(&*ports.process, &examined, examined.location().as_str()).await?;
+            if let Some(credential) = again {
+                return confirmed_again(&context, &credential, &confirmed).await;
+            }
+            let printed = print_token(&*ports.process, &*clock, &confirmed)
+                .await
+                .map_err(print_error)?;
+            // One call; the token goes in the `Authorization` header only (SEC-024), and is
+            // dropped, and erased, as soon as its account is known (SEC-010).
+            let info = ask_token_info(&*network.http, &printed.token).await;
+            drop(printed);
+            let pending = Pending {
+                id,
+                again: None,
+                stage: Stage::Account {
+                    confirmed,
+                    account: info.account,
+                },
+                until: clock.monotonic().saturating_add(DECISION_LIFETIME),
+            };
+            net.attach_gcloud_decision(&pending)?;
+            if let Some(keep) = params.keep
+                && let Stage::Account { account, .. } = &pending.stage
+                && keep.account.is(account)
+            {
+                let added = keep_account(&context, pending, keep).await?;
+                return Ok(ConfirmLocationOutput::Added {
+                    added: Box::new(added),
+                });
+            }
+            let decision = decision_view(&pending);
+            net.hold_gcloud(pending);
+            Ok(ConfirmLocationOutput::AccountShown { decision })
+        })
+    }
+}
+
+/// Replaces the location record `credential` with `confirmed`, and gives every connection that
+/// names it a source that runs the new one (SEC-126).
+async fn confirmed_again(
+    context: &Context,
+    credential: &RecordId,
+    confirmed: &ConfirmedLocation,
+) -> Result<ConfirmLocationOutput, Error> {
+    let net = context.local().net();
+    let mut slot = open(context).await?;
+    let (store, keeper, book) = slot.connections()?;
+    if !matches!(
+        keeper.credential(store, credential).await?,
+        Some(CredentialRecord::GcloudLocation(_))
+    ) {
+        return Err(Error::new(
+            Category::NotFound,
+            crate::connections::view::UNKNOWN,
+        ));
+    }
+    let record = CredentialRecord::GcloudLocation(record_of(credential.clone(), confirmed));
+    // A location is no secret and releases no token: the proof of the write is not needed.
+    let _written = keeper.keep_credential(store, record.duplicate()).await?;
+    let users = book.users_of(credential);
+    for user in &users {
+        if let Some(held) = book.entries.get_mut(user) {
+            held.holding = net.attach(&held.record, Some(&record));
+        }
+    }
+    drop(slot);
+    let connections: Vec<String> = users.iter().map(|id| id.as_str().to_owned()).collect();
+    context.local().changed(|changes| {
+        changes
+            .connections
+            .changed
+            .extend(connections.iter().cloned());
+    });
+    Ok(ConfirmLocationOutput::LocationConfirmed { connections })
+}
+
+/// Keeps the account of `pending` as a new connection with `keep`'s settings (CON-003,
+/// CON-020): the location is remembered on this device as the connection's credential, the
+/// connection tested (CON-002) and saved. A decision whose connection was not saved keeps
+/// waiting, so that the user can choose a tag or another project.
+async fn keep_account(
+    context: &Context,
+    pending: Pending,
+    keep: KeepParams,
+) -> Result<AddOutput, Error> {
+    let net = context.local().net();
+    let output = save_account(context, &pending, keep).await;
+    if matches!(
+        output,
+        Ok(AddOutput {
+            connection: Some(_),
+            ..
+        })
+    ) {
+        net.end_gcloud(&pending);
+    } else {
+        net.put_back_gcloud(pending);
+    }
+    output
+}
+
+async fn save_account(
+    context: &Context,
+    pending: &Pending,
+    keep: KeepParams,
+) -> Result<AddOutput, Error> {
+    let Stage::Account { confirmed, account } = &pending.stage else {
+        return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
+    };
+    let net = context.local().net();
+    if let Some(tag) = keep.environment {
+        real_project_tag(tag)?;
+    }
+    ProjectId::parse(&keep.project_id)?;
+    let name = name_of(keep.name, &keep.project_id)?;
+    let credential_id = RecordId::new(&*context.local().random()?)?;
+    let credential = CredentialRecord::GcloudLocation(record_of(credential_id.clone(), confirmed));
+    let principal = match account {
+        Account::Known(address) => Some(address.clone()),
+        Account::Unknown => None,
+    };
+    let record = new_record(
+        context,
+        name,
+        keep.project_id,
+        Method::Gcloud,
+        principal,
+        Some(credential_id.clone()),
+        keep.read_only,
+    )?;
+    let holding = net.attach(&record, Some(&credential));
+    if !usable(holding) {
+        net.detach(&record.id);
+        return Err(Error::new(Category::InvalidInput, NOT_READY));
+    }
+    let mut notices = vec![Notice::TokenInMemoryOnly];
+    if keep.read_only {
+        notices.push(Notice::ReadOnlyByEngineAlone);
+    }
+    let settings = Settings {
+        environment: keep.environment,
+        test: keep.test,
+    };
+    test_and_save(
+        context,
+        record,
+        Some((credential_id, credential)),
+        holding,
+        &settings,
+        notices,
+    )
+    .await
+}
+
+// ----- connections.answer_gcloud ---------------------------------------------------------------
+
+/// An answer to the account shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GcloudAnswer {
+    /// Keep it, as a connection to `project_id` with the tag chosen.
+    Keep,
+    /// Do not: nothing is saved.
+    Decline,
+}
+
+/// `connections.answer_gcloud`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnswerGcloudParams {
+    /// The decision.
+    pub decision: String,
+    /// The answer.
+    pub answer: GcloudAnswer,
+    /// For `keep`: the project, listed (`projects.list` with the decision, CON-024) or typed
+    /// (CON-102).
+    #[serde(default)]
+    pub project_id: Option<String>,
+    /// The connection's name; the project ID when not given.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    #[serde(default)]
+    pub environment: Option<Tag>,
+    /// Whether the connection is read-only (SEC-050).
+    #[serde(default)]
+    pub read_only: bool,
+    /// Whether to test it first (CON-002); on by default.
+    #[serde(default = "yes")]
+    pub test: bool,
+}
+
+/// What `connections.answer_gcloud` did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum AnswerGcloudOutput {
+    /// The connection was tested, and saved if a tag was chosen; when it was not saved, the
+    /// decision keeps waiting.
+    Added {
+        /// What adding gave.
+        added: Box<AddOutput>,
+    },
+    /// Nothing was saved.
+    Declined,
+}
+
+/// `connections.answer_gcloud` (CON-002, CON-003, CON-020, CON-021): keeps the account shown as a
+/// connection, or declines it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AnswerGcloud;
+
+impl Command for AnswerGcloud {
+    type Params = AnswerGcloudParams;
+    type Output = AnswerGcloudOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.answer_gcloud"),
+        title: key!("Keep the Google Cloud CLI's account"),
+        summary: key!(
+            "Keeps the account the Google Cloud CLI signed in with as a connection, or declines it."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::Inverse,
+        confirm: Confirm::None,
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn run<'a>(
+        &'a self,
+        params: AnswerGcloudParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<AnswerGcloudOutput, Error>> {
+        Box::pin(async move {
+            let net = context.local().net();
+            net.gcloud_ports()?;
+            let id = parse_id(&params.decision)?;
+            let pending = net.take_gcloud(&id, context.ports().clock.monotonic())?;
+            let Stage::Account { account, .. } = &pending.stage else {
+                net.put_back_gcloud(pending);
+                return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
+            };
+            match params.answer {
+                GcloudAnswer::Decline => {
+                    net.end_gcloud(&pending);
+                    Ok(AnswerGcloudOutput::Declined)
+                }
+                GcloudAnswer::Keep => {
+                    let Some(project_id) = params.project_id else {
+                        net.put_back_gcloud(pending);
+                        return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
+                    };
+                    let account = match account {
+                        Account::Known(address) => ExpectedAccount::Address(address.clone()),
+                        Account::Unknown => ExpectedAccount::Unknown,
+                    };
+                    let keep = KeepParams {
+                        account,
+                        project_id,
+                        name: params.name,
+                        environment: params.environment,
+                        read_only: params.read_only,
+                        test: params.test,
+                    };
+                    let added = keep_account(&context, pending, keep).await?;
+                    Ok(AnswerGcloudOutput::Added {
+                        added: Box::new(added),
+                    })
+                }
+            }
+        })
+    }
+}
+
+// ----- connections.confirm_principal -----------------------------------------------------------
+
+/// `connections.confirm_principal`: `{"connection": "<ID>", "address": "<address>"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmPrincipalParams {
+    /// A `gcloud` connection whose principal is unknown.
+    pub connection: String,
+    /// The address it offers, as shown (`gcloud.offered_principal` of `connections.list`).
+    pub address: String,
+}
+
+/// What `connections.confirm_principal` returns.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ConfirmPrincipalOutput {
+    /// The connection, with its principal.
+    pub connection: ConnectionView,
+}
+
+/// `connections.confirm_principal` (CON-021, CON-101): the user confirms, as the principal of a
+/// `gcloud` connection created while its account was unknown, the first address a later
+/// token-information answer named. From then on a token of another account, or of an account
+/// not known, is not used.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ConfirmPrincipal;
+
+impl Command for ConfirmPrincipal {
+    type Params = ConfirmPrincipalParams;
+    type Output = ConfirmPrincipalOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.confirm_principal"),
+        title: key!("Confirm the account of a connection"),
+        summary: key!(
+            "Confirms the account a Google Cloud CLI connection's tokens belong to as its \
+             principal."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        // It changes what protects the user: which account a connection's tokens must name.
+        interactive_only: true,
+        store: StoreNeed::Open,
+    };
+
+    fn connection(params: &ConfirmPrincipalParams) -> Option<&str> {
+        Some(params.connection.as_str())
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: ConfirmPrincipalParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<ConfirmPrincipalOutput, Error>> {
+        Box::pin(async move {
+            let net = context.local().net();
+            let id = parse_id(&params.connection)?;
+            let mut slot = open(&context).await?;
+            let held = saved(&mut slot, &id)?;
+            if held.record.method != Method::Gcloud {
+                return Err(Error::new(Category::InvalidInput, WRONG_KIND));
+            }
+            let not_offered = || Error::new(Category::InvalidInput, NO_PRINCIPAL_OFFERED);
+            if held.record.principal.is_some() {
+                return Err(not_offered());
+            }
+            let source = net.gcloud_source_of(&id).ok_or_else(not_offered)?;
+            let offered = source
+                .offered_principal()
+                .filter(|offered| {
+                    *offered == params.address || Shown::of(offered).details == params.address
+                })
+                .ok_or_else(not_offered)?;
+            let mut record = held.record.clone();
+            record.principal = Some(offered.clone());
+            let (store, keeper, book) = slot.connections()?;
+            keeper.save(store, &id, record.clone(), None).await?;
+            source.confirm_principal(offered);
+            let view = match book.entries.get_mut(&id) {
+                Some(entry) => {
+                    entry.record = record;
+                    shown(&context, entry)
+                }
+                None => {
+                    return Err(Error::new(
+                        Category::NotFound,
+                        crate::connections::view::UNKNOWN,
+                    ));
+                }
+            };
+            drop(slot);
+            context.local().changed(|changes| {
+                changes.connections.changed.insert(id.as_str().to_owned());
+            });
+            Ok(ConfirmPrincipalOutput { connection: view })
+        })
+    }
+}

@@ -30,7 +30,7 @@ use crate::connections::{Held, Holding, Net};
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
 
-const fn yes() -> bool {
+pub(crate) const fn yes() -> bool {
     true
 }
 
@@ -79,13 +79,13 @@ pub struct AddOutput {
 }
 
 /// The settings every new connection is given.
-struct Settings {
-    environment: Option<Tag>,
-    test: bool,
+pub(crate) struct Settings {
+    pub(crate) environment: Option<Tag>,
+    pub(crate) test: bool,
 }
 
 /// The name of a new connection: the one given, or the project ID (spec 005 section 9).
-fn name_of(name: Option<String>, project_id: &str) -> Result<String, Error> {
+pub(crate) fn name_of(name: Option<String>, project_id: &str) -> Result<String, Error> {
     match name {
         Some(name) if name.trim().is_empty() => {
             Err(Error::new(Category::InvalidInput, SETTING_INVALID))
@@ -97,7 +97,7 @@ fn name_of(name: Option<String>, project_id: &str) -> Result<String, Error> {
 
 /// Tests `record` when asked, and saves it with `credential` when a tag was chosen. Its source
 /// is already in the driver; it is taken out again when the connection is not saved.
-async fn test_and_save(
+pub(crate) async fn test_and_save(
     context: &Context,
     mut record: ConnectionRecord,
     credential: Option<(RecordId, CredentialRecord)>,
@@ -172,7 +172,7 @@ async fn test_and_save(
 }
 
 /// A new record of `method`, its tag still to be chosen.
-fn new_record(
+pub(crate) fn new_record(
     context: &Context,
     name: String,
     project_id: String,

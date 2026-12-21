@@ -289,11 +289,16 @@ fn the_registry_lists_specs_in_order_with_schemas() {
         [
             "app.info",
             "connections.add_access_token",
+            "connections.add_gcloud",
             "connections.add_google",
             "connections.add_project",
             "connections.add_service_account",
+            "connections.answer_gcloud",
             "connections.answer_sign_in",
             "connections.arrange",
+            "connections.confirm_gcloud_location",
+            "connections.confirm_principal",
+            "connections.detect_gcloud",
             "connections.duplicate",
             "connections.google_account.list",
             "connections.google_client.list",
@@ -343,7 +348,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 33);
+    assert_eq!(h.engine.registry().len(), 38);
     assert!(!h.engine.registry().is_empty());
 }
 

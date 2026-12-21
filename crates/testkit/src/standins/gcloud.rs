@@ -118,10 +118,59 @@ impl FakeGcloud {
         fs::write(&self.program, self.script(run.status)?)
     }
 
+    /// Plays `version` for every start whose first argument is `version`, and `run` for the
+    /// others, from the next start on: the version check and the token of one adding.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn play_by_args(&self, version: &Recorded, run: &Recorded) -> io::Result<()> {
+        let paths = self.version_paths();
+        fs::write(&paths.0, version.stdout)?;
+        fs::write(&paths.1, version.stderr)?;
+        fs::write(&self.stdout, run.stdout)?;
+        fs::write(&self.stderr, run.stderr)?;
+        let script = self.script(run.status)?;
+        fs::write(&self.program, self.branching(&script, version.status)?)
+    }
+
     /// The program's absolute path.
     #[must_use]
     pub fn program(&self) -> &Path {
         &self.program
+    }
+
+    fn version_paths(&self) -> (PathBuf, PathBuf) {
+        let folder = self.program.parent().unwrap_or_else(|| Path::new("."));
+        (
+            folder.join("gcloud-version-stdout.bin"),
+            folder.join("gcloud-version-stderr.bin"),
+        )
+    }
+
+    /// `script` with a first branch, after the record of the start, for a first argument
+    /// `version`.
+    #[cfg(windows)]
+    fn branching(&self, script: &str, status: u8) -> io::Result<String> {
+        let (stdout, stderr) = self.version_paths();
+        let branch = format!(
+            "if \"%~1\"==\"version\" (\r\ntype \"{stdout}\"\r\ntype \"{stderr}\" 1>&2\r\n\
+             exit /b {status}\r\n)\r\n",
+            stdout = batch_path(&stdout)?,
+            stderr = batch_path(&stderr)?,
+        );
+        Ok(insert_after_second_line(script, &branch, "\r\n"))
+    }
+
+    #[cfg(not(windows))]
+    fn branching(&self, script: &str, status: u8) -> io::Result<String> {
+        let (stdout, stderr) = self.version_paths();
+        let branch = format!(
+            "if [ \"$1\" = version ]; then cat {stdout}; cat {stderr} >&2; exit {status}; fi\n",
+            stdout = shell_path(&stdout)?,
+            stderr = shell_path(&stderr)?,
+        );
+        Ok(insert_after_second_line(script, &branch, "\n"))
     }
 
     /// The arguments of every start so far, in order, one list per start. Quotes the command
@@ -166,6 +215,16 @@ impl FakeGcloud {
     }
 }
 
+/// `script` with `inserted` after its second line: after the line that starts it and the one
+/// that records the start.
+fn insert_after_second_line(script: &str, inserted: &str, newline: &str) -> String {
+    let mut lines = script.splitn(3, newline);
+    let first = lines.next().unwrap_or_default();
+    let second = lines.next().unwrap_or_default();
+    let rest = lines.next().unwrap_or_default();
+    format!("{first}{newline}{second}{newline}{inserted}{rest}")
+}
+
 /// A path for a batch file, refused when the interpreter would read a character of it as syntax
 /// even inside quotes (the same characters SEC-117 refuses).
 #[cfg(windows)]
@@ -193,6 +252,11 @@ fn shell_path(path: &Path) -> io::Result<String> {
 
 /// The scenario file the stand-in program plays, beside it.
 pub const SCENARIO: &str = "standin-scenario.txt";
+
+/// The scenario the stand-in program plays when its first argument is `version`, beside it, when
+/// the file is there: the version check and the token can then be played in one sequence of
+/// starts, as an engine runs them, without the test changing the scenario between them.
+pub const VERSION_SCENARIO: &str = "standin-scenario-version.txt";
 
 /// The record of the program's starts, one line per start, beside it.
 pub const RECORD: &str = "standin-starts.jsonl";
@@ -448,6 +512,16 @@ impl StandinGcloud {
     /// The file system's error.
     pub fn play(&self, scenario: &Scenario) -> io::Result<()> {
         fs::write(self.folder.join(SCENARIO), scenario.to_text())
+    }
+
+    /// Plays `scenario` from the next start on for every start whose first argument is
+    /// `version`, and [`StandinGcloud::play`]'s scenario for the others.
+    ///
+    /// # Errors
+    ///
+    /// The file system's error.
+    pub fn play_version(&self, scenario: &Scenario) -> io::Result<()> {
+        fs::write(self.folder.join(VERSION_SCENARIO), scenario.to_text())
     }
 
     /// Every start so far, in order.

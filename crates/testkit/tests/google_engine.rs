@@ -155,6 +155,7 @@ fn engine(folder: &Folder, google: &Google, clock: &FakeClock) -> Engine {
             listener: Arc::new(NativeLocalListener::new()),
             opener: google.browser.clone(),
         }),
+        gcloud: None,
     };
     let about = About {
         build: BuildInfo {

@@ -236,6 +236,15 @@ All notable changes to FireCraft are recorded here. The format follows
   decline it; list the signed-in accounts and their projects, which are not stored, and add
   those projects as connections; sign the same account in again or grant it one more service;
   and sign it out. The web app says that Google sign-in arrives in a later release.
+- Connecting with the Google Cloud CLI in the engine, for the desktop app and the CLI: FireCraft
+  says whether it finds `gcloud` and the sign-in files without starting anything; adding shows
+  the program's full path for you to confirm, checks that it is the Google Cloud CLI, shows the
+  account its token belongs to for you to keep with a project and an environment tag, and tests
+  the connection before it is saved. In the CLI, one run carries both answers: `--confirm` with
+  the full path and the expected account in the parameters. The account's projects can be listed
+  before one is chosen. A token of another account than the connection's is not used, and both
+  are named; an account learned later is offered for you to confirm. A failure names the command
+  to run in your own terminal. The web app says that this needs the desktop app.
 
 ### Fixed
 
@@ -244,6 +253,11 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
+- The confirmed location of `gcloud` is kept on this device only, sealed with the credentials:
+  it is never in an exported or synced file, never set by an import, cleared with the
+  credentials, and a program changed since it was confirmed is not started until you confirm it
+  again. The token `gcloud` prints is kept in memory only, and nothing the program writes is
+  shown, logged or stored.
 - Redirects never carry a request body or an unlisted header to another origin, and never cross
   between a Google host and the local machine.
 - Independent security reviews of the network code and of the workflows, with their findings

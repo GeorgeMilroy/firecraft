@@ -343,7 +343,8 @@ impl Keeper {
 
     /// Writes a Google sign-in or an OAuth client under its own ID, with no connection: an
     /// account the user kept (CON-132), a grant that replaces the one held (CON-135), a client
-    /// the user supplied (CON-129). Returns the proof of the write ([`Written`]). The caller
+    /// the user supplied (CON-129); or the confirmed location of `gcloud` that the user confirmed
+    /// again for the connections that share it (SEC-126). Returns the proof of the write ([`Written`]). The caller
     /// holds the store alone, so that nothing changes the record between what it read and this
     /// write.
     ///
@@ -360,6 +361,8 @@ impl Keeper {
         let id = match &record {
             CredentialRecord::GoogleSignIn(sign_in) => sign_in.id.clone(),
             CredentialRecord::OAuthClient(client) => client.id.clone(),
+            // A location confirmed again replaces the one its connections share (SEC-126).
+            CredentialRecord::GcloudLocation(location) => location.id.clone(),
             CredentialRecord::ServiceAccountKey(_) => {
                 return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH));
             }

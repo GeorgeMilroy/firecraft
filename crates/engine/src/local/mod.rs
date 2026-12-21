@@ -340,6 +340,7 @@ impl Local {
     pub(crate) fn forget_connections(&self, slot: &mut Slot) {
         // The accounts' own entries and a decision that waits go with the store (CON-132).
         self.net.forget_google();
+        self.net.forget_gcloud();
         if let Some(book) = slot.book.take() {
             for id in book.entries.keys() {
                 self.net.detach(id);

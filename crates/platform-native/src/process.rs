@@ -39,8 +39,8 @@ use firecraft_model::{Category, Error, SecretBytes};
 #[cfg(windows)]
 use firecraft_ports::system::process::windows_real_path;
 use firecraft_ports::system::process::{
-    Fingerprint, HostSystem, LocationFacts, ProgramLocation, Run, SearchInputs, check_location,
-    check_run, codes,
+    Fingerprint, HostSystem, LocationFacts, NamedFile, ProgramLocation, Run, SearchInputs,
+    SignInFiles, check_location, check_run, codes,
 };
 use firecraft_ports::{BoxFuture, Process, ProcessOutput};
 
@@ -71,10 +71,25 @@ enum Inputs {
     Given(SearchInputs),
 }
 
+/// Where the paths of the sign-in files CON-126 suggests come from.
+#[derive(Clone, Debug, Default)]
+enum SignInPaths {
+    /// The process's own environment, read at each look.
+    #[default]
+    Environment,
+    /// Paths a test made: the Application Default Credentials file and the value of
+    /// `GOOGLE_APPLICATION_CREDENTIALS`, each `None` for none. No variable of the machine is read.
+    Given {
+        application_default_credentials: Option<String>,
+        credentials_file: Option<String>,
+    },
+}
+
 /// The `Process` port on desktop.
 #[derive(Clone)]
 pub struct NativeProcess {
     inputs: Inputs,
+    sign_in_paths: SignInPaths,
     starter: Arc<dyn Starter>,
 }
 
@@ -96,27 +111,85 @@ impl NativeProcess {
     pub fn new() -> Self {
         Self {
             inputs: Inputs::Environment,
+            sign_in_paths: SignInPaths::Environment,
             starter: Arc::new(SystemStarter),
         }
     }
 
     /// The adapter with the search inputs given, as a test gives the `PATH` and home folder of a
-    /// directory tree it made. Everything else is as [`NativeProcess::new`].
+    /// directory tree it made. It finds no sign-in file until
+    /// [`NativeProcess::with_sign_in_paths`] gives their paths: no variable of the machine is
+    /// read. Everything else is as [`NativeProcess::new`].
     #[must_use]
     pub fn with_inputs(inputs: SearchInputs) -> Self {
         Self {
             inputs: Inputs::Given(inputs),
+            sign_in_paths: SignInPaths::Given {
+                application_default_credentials: None,
+                credentials_file: None,
+            },
             starter: Arc::new(SystemStarter),
         }
+    }
+
+    /// The same adapter, looking for the sign-in files of CON-126 at the paths a test made: where
+    /// the Application Default Credentials file would be, and the value of
+    /// `GOOGLE_APPLICATION_CREDENTIALS`, each `None` for none.
+    #[must_use]
+    pub fn with_sign_in_paths(
+        mut self,
+        application_default_credentials: Option<String>,
+        credentials_file: Option<String>,
+    ) -> Self {
+        self.sign_in_paths = SignInPaths::Given {
+            application_default_credentials,
+            credentials_file,
+        };
+        self
     }
 
     #[cfg(test)]
     fn with_starter(starter: Arc<dyn Starter>) -> Self {
         Self {
             inputs: Inputs::Environment,
+            sign_in_paths: SignInPaths::Environment,
             starter,
         }
     }
+}
+
+/// Where the Google Cloud CLI writes the Application Default Credentials file on `system`
+/// (KC-007), from the folder the system gives: `APPDATA` on Windows, `HOME` elsewhere.
+fn application_default_credentials(system: HostSystem, folder: &str) -> String {
+    match system {
+        HostSystem::Windows => format!("{folder}\\gcloud\\application_default_credentials.json"),
+        HostSystem::MacOs | HostSystem::Linux => {
+            format!("{folder}/.config/gcloud/application_default_credentials.json")
+        }
+    }
+}
+
+/// The paths of the sign-in files of this machine (KC-007).
+fn environment_sign_in_paths() -> (Option<String>, Option<String>) {
+    let system = host_system();
+    let folder = match system {
+        HostSystem::Windows => std::env::var("APPDATA").ok(),
+        HostSystem::MacOs | HostSystem::Linux => std::env::var("HOME").ok(),
+    };
+    (
+        folder
+            .filter(|folder| !folder.is_empty())
+            .map(|folder| application_default_credentials(system, &folder)),
+        std::env::var("GOOGLE_APPLICATION_CREDENTIALS")
+            .ok()
+            .filter(|path| !path.is_empty()),
+    )
+}
+
+/// Whether a regular file is at `path`: by its metadata only, the file is never opened
+/// (CON-126).
+fn is_regular_file(path: &str) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
 fn error(category: Category, code: firecraft_model::ErrorCode) -> Error {
@@ -161,6 +234,29 @@ impl Process for NativeProcess {
             Err(error(Category::InvalidInput, codes::WRONG_SYSTEM))
         };
         Box::pin(async move { facts })
+    }
+
+    fn sign_in_files(&self) -> BoxFuture<'_, Result<SignInFiles, Error>> {
+        let (application_default_credentials, credentials_file) = match &self.sign_in_paths {
+            SignInPaths::Environment => environment_sign_in_paths(),
+            SignInPaths::Given {
+                application_default_credentials,
+                credentials_file,
+            } => (
+                application_default_credentials.clone(),
+                credentials_file.clone(),
+            ),
+        };
+        let files = SignInFiles {
+            application_default_credentials: application_default_credentials
+                .as_deref()
+                .is_some_and(is_regular_file),
+            credentials_file: credentials_file.map(|path| NamedFile {
+                exists: is_regular_file(&path),
+                path,
+            }),
+        };
+        Box::pin(async move { Ok(files) })
     }
 
     fn run(&self, run: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>> {

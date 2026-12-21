@@ -55,5 +55,10 @@ required-features = ["testkit"]
 name = "connections"
 required-features = ["testkit"]
 
+# The `gcloud` commands end to end, with the stand-in `gcloud` on the `PATH` the CLI is given.
+[[test]]
+name = "gcloud"
+required-features = ["testkit"]
+
 [lints]
 workspace = true

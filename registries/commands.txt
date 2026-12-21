@@ -38,3 +38,8 @@ connections.google_account.list
 connections.add_google
 connections.grant_scopes
 connections.answer_sign_in
+connections.detect_gcloud
+connections.add_gcloud
+connections.confirm_gcloud_location
+connections.answer_gcloud
+connections.confirm_principal

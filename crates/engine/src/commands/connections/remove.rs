@@ -32,6 +32,7 @@ const fn kind_of(credential: Option<&CredentialRecord>, method: Method) -> Stati
         (Some(CredentialRecord::ServiceAccountKey(_)), _) => text!("service_account_key"),
         (Some(CredentialRecord::GoogleSignIn(_)), _) => text!("google_sign_in"),
         (Some(CredentialRecord::OAuthClient(_)), _) => text!("oauth_client"),
+        (Some(CredentialRecord::GcloudLocation(_)), _) => text!("gcloud"),
         (None, Method::PastedToken) => text!("pasted_token"),
         (None, Method::Gcloud) => text!("gcloud"),
         (None, Method::Emulator) => text!("emulator"),

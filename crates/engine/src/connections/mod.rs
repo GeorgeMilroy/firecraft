@@ -20,6 +20,7 @@
 //! that attaches no source, with its own requests made through its own adapter rather than
 //! [`join::Joined`].
 
+pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
 pub mod view;
@@ -54,6 +55,9 @@ pub struct NetworkPorts {
     pub policy: EgressPolicy,
     /// What a Google sign-in needs besides the network; `None` where it arrives later (the web).
     pub google: Option<google::GooglePorts>,
+    /// What a `gcloud` sign-in needs besides the network; `None` where no program can be run
+    /// (the web).
+    pub gcloud: Option<gcloud::GcloudPorts>,
 }
 
 impl std::fmt::Debug for NetworkPorts {
@@ -161,6 +165,8 @@ pub(crate) struct Net {
     pub(crate) slot: Option<Arc<AsyncLock<Slot>>>,
     /// Google sign-in's state outside the store.
     pub(crate) google: google::Google,
+    /// The `gcloud` sign-in's state outside the store.
+    pub(crate) gcloud: gcloud::Gcloud,
 }
 
 /// Why a connection cannot be used by this build.
@@ -187,6 +193,7 @@ impl Net {
             clock,
             slot: None,
             google: google::Google::default(),
+            gcloud: gcloud::Gcloud::default(),
         }
     }
 
@@ -226,7 +233,14 @@ impl Net {
                 (Some(_), _) => Err(Holding::Unavailable(CREDENTIAL_OF_ANOTHER_KIND)),
                 (None, _) => Err(Holding::Missing),
             },
-            Method::Gcloud | Method::Emulator => Err(Holding::Unavailable(METHOD_NOT_AVAILABLE)),
+            Method::Gcloud => match credential {
+                Some(CredentialRecord::GcloudLocation(location)) => {
+                    self.gcloud_source(record, location)
+                }
+                Some(_) => Err(Holding::Unavailable(CREDENTIAL_OF_ANOTHER_KIND)),
+                None => Err(Holding::Missing),
+            },
+            Method::Emulator => Err(Holding::Unavailable(METHOD_NOT_AVAILABLE)),
         }
     }
 
@@ -270,6 +284,7 @@ impl Net {
     /// policy no longer knows it, so that a write to it is refused as unknown.
     pub(crate) fn detach(&self, id: &RecordId) {
         self.driver.remove(id);
+        self.gcloud.forget(id);
         self.marks.set(id.as_str(), None);
     }
 

@@ -516,6 +516,7 @@ fn engine(rig: &Rig, saved: &Saved, google: &Google) -> Engine {
             signer: Arc::new(FakeSigner::new()),
             policy: EgressPolicy::fixed(),
             google: None,
+            gcloud: None,
         }),
         Some(notify),
     )

@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
+use firecraft_engine::connections::gcloud::GcloudPorts;
 use firecraft_engine::connections::google::GooglePorts;
 use firecraft_engine::{CredentialHome, Fencing, NetworkPorts, StorePorts, StoreSource};
 use firecraft_model::Error;
 use firecraft_platform_native::{
-    DesktopSigner, NativeHttpClient, NativeLocalListener, NativeOpener, OsRandom, StoreSetup,
-    SystemClock,
+    DesktopSigner, NativeHttpClient, NativeLocalListener, NativeOpener, NativeProcess, OsRandom,
+    StoreSetup, SystemClock,
 };
 use firecraft_ports::{
     BoxFuture, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore, Logger,
@@ -53,7 +54,8 @@ pub fn ports(logger: Logger) -> StorePorts {
 
 /// The ports a connection's requests need: the HTTP adapter under the fixed egress policy,
 /// logging each exchange (SEC-042), the signer of service account keys (CON-012), and the
-/// listener and browser of a Google sign-in (CON-080). `None`
+/// listener and browser of a Google sign-in (CON-080), and the `Process` port that finds and runs
+/// `gcloud` (SEC-011). `None`
 /// when the HTTP adapter cannot be set up, which leaves the saved connections listed and every
 /// request refused.
 pub fn network(logger: &Logger) -> Option<NetworkPorts> {
@@ -68,6 +70,12 @@ pub fn network(logger: &Logger) -> Option<NetworkPorts> {
         google: Some(GooglePorts {
             listener: Arc::new(NativeLocalListener::new()),
             opener: Arc::new(NativeOpener::new()),
+        }),
+        // `gcloud`: found by this machine's `PATH`, run only from a location the user confirmed
+        // (SEC-011, SEC-126).
+        gcloud: Some(GcloudPorts {
+            process: Arc::new(NativeProcess::new()),
+            system: firecraft_platform_native::process::host_system(),
         }),
     })
 }

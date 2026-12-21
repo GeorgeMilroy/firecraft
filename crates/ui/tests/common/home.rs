@@ -315,6 +315,7 @@ impl HomeRig {
             signer: Arc::new(FakeSigner::new()),
             policy: EgressPolicy::fixed(),
             google: None,
+            gcloud: None,
         });
         let notify: Arc<dyn Notify> = Arc::new(|| {});
         let engine = Engine::with_network(registry, ports, Some(store), net, Some(notify));

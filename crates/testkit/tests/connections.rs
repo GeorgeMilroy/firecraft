@@ -177,6 +177,7 @@ fn engine(folder: &Folder, google: &Google) -> Engine {
         signer: Arc::new(DesktopSigner::new()),
         policy: EgressPolicy::fixed(),
         google: None,
+        gcloud: None,
     };
     let about = About {
         build: BuildInfo {

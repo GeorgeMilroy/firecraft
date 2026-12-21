@@ -12,7 +12,7 @@ use url::Url;
 use super::{Faults, lock};
 use crate::maybe_send::BoxFuture;
 use crate::system::process::{
-    HostSystem, LocationFacts, ProgramLocation, Run, SearchInputs, check_run, codes,
+    HostSystem, LocationFacts, ProgramLocation, Run, SearchInputs, SignInFiles, check_run, codes,
 };
 use crate::system::{
     InstanceGuard, InstanceLock, LocalListener, LoopbackListener, LoopbackStream, Opener, Process,
@@ -81,6 +81,8 @@ struct ProcessState {
     script: VecDeque<(&'static [&'static str], Result<ScriptedRun, Error>)>,
     runs: Vec<Run>,
     looked_at: Vec<String>,
+    sign_in_files: SignInFiles,
+    sign_in_files_asked: usize,
 }
 
 impl Default for ProcessState {
@@ -95,6 +97,8 @@ impl Default for ProcessState {
             script: VecDeque::new(),
             runs: Vec::new(),
             looked_at: Vec::new(),
+            sign_in_files: SignInFiles::default(),
+            sign_in_files_asked: 0,
         }
     }
 }
@@ -180,6 +184,17 @@ impl FakeProcess {
     pub fn looked_at(&self) -> Vec<String> {
         lock(&self.state).looked_at.clone()
     }
+
+    /// Sets what [`Process::sign_in_files`] answers.
+    pub fn set_sign_in_files(&self, files: SignInFiles) {
+        lock(&self.state).sign_in_files = files;
+    }
+
+    /// How many times [`Process::sign_in_files`] was asked.
+    #[must_use]
+    pub fn sign_in_files_asked(&self) -> usize {
+        lock(&self.state).sign_in_files_asked
+    }
 }
 
 impl std::fmt::Debug for FakeProcess {
@@ -219,6 +234,13 @@ impl Process for FakeProcess {
             }
         };
         Box::pin(async move { result })
+    }
+
+    fn sign_in_files(&self) -> BoxFuture<'_, Result<SignInFiles, Error>> {
+        let mut state = lock(&self.state);
+        state.sign_in_files_asked = state.sign_in_files_asked.saturating_add(1);
+        let files = state.sign_in_files.clone();
+        Box::pin(async move { Ok(files) })
     }
 
     fn run(&self, run: Run) -> BoxFuture<'_, Result<ProcessOutput, Error>> {

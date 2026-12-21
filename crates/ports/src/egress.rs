@@ -1580,12 +1580,25 @@ mod tests {
             let url = format!("https://{}/", host.replace('*', "one"));
             assert!(policy.parse(&url).is_ok(), "{host} is named and refused");
         }
-        // A host is always written as code, or this test would not see it.
+        // A host is always written as code, or this test would not see it: outside code, no
+        // word is two or more lower-case labels joined by dots, but for a file's name.
         for prose in statement.split('`').step_by(2) {
-            for ending in [".com", ".app", ".net", ".org", ".dev", ".io"] {
+            for word in prose.split(|c: char| c.is_whitespace() || "()[]/,;:".contains(c)) {
+                let word = word.trim_end_matches('.');
+                let labels: Vec<&str> = word.split('.').collect();
+                let dotted = labels.len() > 1
+                    && labels.iter().all(|label| {
+                        !label.is_empty()
+                            && label
+                                .chars()
+                                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                    })
+                    && labels
+                        .last()
+                        .is_some_and(|last| last.chars().all(|c| c.is_ascii_lowercase()));
                 assert!(
-                    !prose.contains(ending),
-                    "a host name outside code: {ending}"
+                    !dotted || word.ends_with(".md"),
+                    "a host name outside code: {word}"
                 );
             }
         }

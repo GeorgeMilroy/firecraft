@@ -72,12 +72,13 @@ choose them. FireCraft itself never requests these hosts.
 
 Your credentials, connections and settings are kept on your device in a store that is
 encrypted. In the desktop app the key that protects it is held by your operating-system account
-(Windows Credential Manager, the macOS keychain). On Linux this version saves nothing, because
-it has no key store there yet.
+(Windows Credential Manager, the macOS keychain). On Linux this version keeps no credentials,
+connections or settings, because it has no key store there yet.
 
 The desktop app's logs are plain text files in a folder of their own
-(`%LOCALAPPDATA%\FireCraft\logs` on Windows, `~/Library/Logs/FireCraft` on macOS). They are not
-encrypted, which is why they hold nothing of yours: a line about a request records its method,
+(`%LOCALAPPDATA%\FireCraft\logs` on Windows, `~/Library/Logs/FireCraft` on macOS,
+`~/.local/state/firecraft/logs` on Linux, or under `$XDG_STATE_HOME` when that is set). They are
+not encrypted, which is why they hold nothing of yours: a line about a request records its method,
 host, path template, status, duration and sizes, every other line holds only fixed words and
 numbers, and no line holds a token, a key, an identifier of yours or data read from a project.
 A crash leaves a note in the same logs and sends nothing.
@@ -87,8 +88,8 @@ close or reload the tab.
 
 **Settings → Data → Erase all data** removes the store, its key, the copy of the store kept
 before an upgrade, and the logs with any crash notes. It does not revoke a Google sign-in at
-Google; the confirmation names the page of your Google Account where you do
-that.
+Google; the confirmation names the page of your Google Account where you do that. On Linux,
+where there is no store to erase yet, remove the logs by deleting their folder.
 
 ## The hosted web app
 

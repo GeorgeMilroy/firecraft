@@ -270,9 +270,11 @@ async fn exists(factory: &IdbFactory, name: &str) -> Option<bool> {
 }
 
 /// Opens the database `name` as it is, if it exists, without creating or upgrading it: an open
-/// that would create it is aborted in its upgrade, which leaves no database (`None`). Used for
-/// the second database where version 1 kept the copy. The connection has no `versionchange`
-/// handler, so that a deletion by another tab waits until this one has finished reading.
+/// that would create it is aborted in its upgrade and answers `None`. The specification then
+/// leaves an empty database of version 0 (KC-409), which has no object store and so is never
+/// taken for a copy. Used for the second database where version 1 kept the copy. The
+/// connection has no `versionchange` handler, so that a deletion by another tab waits until
+/// this one has finished reading.
 async fn open_existing(factory: &IdbFactory, name: &str) -> Result<Option<IdbDatabase>, Error> {
     if exists(factory, name).await == Some(false) {
         return Ok(None);

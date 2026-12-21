@@ -259,7 +259,6 @@ async fn a_service_account_connection_from_its_key_to_its_removal() {
             name: Some(String::from("Demo development")),
             environment: Some(firecraft_engine::connections::view::Tag::Development),
             read_only: false,
-            test: true,
             pasted: false,
         })
         .outcome()
@@ -270,7 +269,7 @@ async fn a_service_account_connection_from_its_key_to_its_removal() {
         connection.state,
         firecraft_engine::connections::view::ConnectionState::Ready
     );
-    let test = serde_json::to_value(added.test.unwrap()).unwrap();
+    let test = serde_json::to_value(added.test).unwrap();
     assert_eq!(reachable(&test), ["reachable"; 4]);
     let id = connection.id.clone();
     // Each assertion was signed with the key and verified by the stand-in.
@@ -403,7 +402,7 @@ async fn a_read_only_connection_is_refused_by_the_gate() {
         "connections.add_access_token",
         json!({
             "token": PASTED, "project_id": "demo-project", "environment": "production",
-            "read_only": true, "test": false,
+            "read_only": true,
         }),
     )
     .await
@@ -413,7 +412,6 @@ async fn a_read_only_connection_is_refused_by_the_gate() {
         "connections.add_access_token",
         json!({
             "token": PASTED, "project_id": "demo-project", "environment": "development",
-            "test": false,
         }),
     )
     .await

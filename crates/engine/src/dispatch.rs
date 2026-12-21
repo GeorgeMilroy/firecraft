@@ -61,6 +61,7 @@ pub(crate) fn admit<C: Command>(
     };
     safety::admit_caller(&check)?;
     safety::gate(&check, marks)?;
+    let context = context.by(options.caller);
     Ok(Box::pin(async move {
         confirmed(&*command, &params, &context, options.confirm.as_deref()).await?;
         command.run(params, context).await

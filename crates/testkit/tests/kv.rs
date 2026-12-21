@@ -133,6 +133,10 @@ impl KvStore for Broken {
             _ => self.0.remove_backup(require),
         }
     }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.destroy()
+    }
 }
 
 #[test]

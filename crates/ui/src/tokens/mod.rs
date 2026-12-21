@@ -248,6 +248,11 @@ pub const TOAST_DURATION: Duration = Duration::from_secs(6);
 /// the connection switcher (UX-003, UX-364).
 pub const SEARCH_ABOVE: usize = 8;
 
+/// The most characters of a file's name, as the system gives it, that the interface shows or
+/// speaks before an ellipsis: a name fills a dialog's title or one line of a message, and the
+/// rest of the sentence stays in view (SEC-128).
+pub const FILE_NAME_CHARACTERS: usize = 80;
+
 /// How many skeleton rows a loading placeholder shows.
 pub const SKELETON_ROWS: usize = 3;
 

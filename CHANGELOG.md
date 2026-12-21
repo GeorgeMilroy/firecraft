@@ -356,3 +356,21 @@ All notable changes to FireCraft are recorded here. The format follows
   revokes: Google is asked first, with ten seconds to answer, and the account and its
   connections are deleted whatever the answer. A client used by a signed-in account is not
   replaced or removed, and a client is never part of a settings export.
+- Erase all data now also removes the store's database file, the copy kept while saved data is
+  updated and every log file with the notes of earlier crashes, after the keys and the records;
+  the file that keeps a second instance out stays. The confirmation says so.
+- A setting this version does not know is left out of an import and counted, never stored; one a
+  newer version stored is still kept.
+- A connection is always tested before it is saved: the adding commands no longer take a
+  parameter that skipped the test. Called without an environment tag they check the credential,
+  send nothing and save nothing.
+- A file's name, as the system or the browser gives it, is shown and spoken with its control
+  characters made visible and cut to a fixed length.
+- A character that must not be shown as it is now appears as a white square, which the app's own
+  fonts draw; they have no glyph for the replacement character used before.
+- Removing a pasted token removes every connection it was copied to, and they are grouped as one
+  credential; the confirmation counts them all.
+- A service account key is kept, and the result says why, while some saved connections cannot be
+  read and one of them may use it.
+- Only a test the user runs, from the interface or the CLI, ends the pause after a failed
+  renewal; a script or an automation client waits as before.

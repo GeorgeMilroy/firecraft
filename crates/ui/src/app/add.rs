@@ -7,8 +7,9 @@
 //! `connections.add_access_token`, `connections.add_project` and `connections.set_credential`.
 //!
 //! A key is checked by the engine as soon as it arrives, by the same command sent without an
-//! environment tag and without a test: the engine imports it, refuses it with its one reason or
-//! answers that nothing was saved because no tag was chosen (`not_saved: environment_needed`).
+//! environment tag: the engine imports it, refuses it with its one reason or answers that
+//! nothing was sent and nothing was saved because no tag was chosen (`not_saved:
+//! environment_needed`).
 //! The engine gives back neither the project nor the service account the key names without
 //! saving the connection, so those are shown once the test has run and the connection is saved.
 //!
@@ -612,14 +613,13 @@ impl Add {
             _ => {
                 self.flow = Flow::Key;
                 self.stage = Stage::Supply;
-                // Checked, not saved: no tag and no test (CON-003).
+                // Checked, not tested and not saved: no tag (CON-003).
                 let params = AddServiceAccountParams {
                     key: secret::parameter(&key),
                     project_id: None,
                     name: None,
                     environment: None,
                     read_only: false,
-                    test: false,
                     pasted: self.pasted,
                 };
                 self.kept = Some(key);
@@ -647,7 +647,6 @@ impl Add {
                             name: self.form.name(),
                             environment: Some(tag),
                             read_only: self.form.read_only,
-                            test: true,
                             pasted: false,
                         },
                     ))
@@ -666,7 +665,6 @@ impl Add {
                         },
                         environment: Some(tag),
                         read_only: self.form.read_only,
-                        test: true,
                     }))
                 }
                 Flow::Project(from) => {
@@ -677,7 +675,6 @@ impl Add {
                         name: self.form.name(),
                         environment: Some(tag),
                         read_only: self.form.read_only,
-                        test: true,
                     }))
                 }
                 Flow::Choose | Flow::Credential(_) => return,

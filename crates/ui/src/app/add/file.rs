@@ -131,7 +131,8 @@ pub(crate) async fn read(mut source: Box<dyn FileSource>) -> Result<Read, Error>
             _ => break,
         }
     }
-    let name = source.name().to_owned();
+    // Shown in messages about the file, cleaned and cut (SEC-128).
+    let name = crate::app::view::file_name(source.name());
     // The file is no longer needed: it is closed before anything else happens (SEC-006).
     drop(source);
     Ok(Read { name, bytes })

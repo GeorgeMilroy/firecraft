@@ -305,3 +305,79 @@ fn a_weakening_change_is_listed_and_counted_until_confirmed_on_its_own() {
     let bad = plan(&current, &map(json!({"appearance.theme": 3})), &table).unwrap_err();
     assert_eq!(bad.code(), INVALID_VALUE);
 }
+
+/// Whatever a file holds, an import leaves in the settings only the keys that were stored before
+/// it and the keys this build knows: a setting this build does not know is never taken from a
+/// file (SEC-065, LOC-045).
+mod properties {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use firecraft_testkit::covers;
+    use firecraft_testkit::property::proptest::prelude::*;
+    use firecraft_testkit::property::{config, hostile_text};
+    use serde_json::{Value, json};
+
+    use super::super::{Settings, TABLE, plan};
+
+    /// A key: one of the table's, one a later build might add, or any text.
+    fn key() -> impl Strategy<Value = String> {
+        prop_oneof![
+            (0..TABLE.len()).prop_map(|index| TABLE[index].key.to_owned()),
+            prop::sample::select(vec![
+                "safety.production_confirmation_threshold",
+                "safety.skip_release_check",
+                "later.feature",
+            ])
+            .prop_map(str::to_owned),
+            hostile_text(24),
+        ]
+    }
+
+    /// A value that fits some setting of the table, or none.
+    fn value() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            prop::sample::select(vec![
+                json!("dark"),
+                json!("system"),
+                json!("compact"),
+                json!("24h"),
+                json!("utc"),
+                json!(100),
+                json!(4401),
+                json!(true),
+                json!(0),
+                json!(null),
+                json!({"nested": [1, 2]}),
+            ]),
+            any::<i64>().prop_map(Value::from),
+        ]
+    }
+
+    fn values() -> impl Strategy<Value = BTreeMap<String, Value>> {
+        prop::collection::btree_map(key(), value(), 0..8)
+    }
+
+    proptest! {
+        #![proptest_config(config(512))]
+
+        #[test]
+        fn an_import_keeps_only_the_stored_keys_and_those_this_build_knows(
+            stored in values(),
+            incoming in values(),
+        ) {
+            covers!(P: "SEC-065", "LOC-045");
+            let current = Settings::from_values(&stored);
+            let before: BTreeSet<String> = current.to_values().into_keys().collect();
+            let known: BTreeSet<String> =
+                TABLE.iter().map(|setting| setting.key.to_owned()).collect();
+            if let Ok(planned) = plan(&current, &incoming, TABLE) {
+                for key in planned.after.to_values().into_keys() {
+                    prop_assert!(
+                        before.contains(&key) || known.contains(&key),
+                        "an imported key this build does not know was kept"
+                    );
+                }
+            }
+        }
+    }
+}

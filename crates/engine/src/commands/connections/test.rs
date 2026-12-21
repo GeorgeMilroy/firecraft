@@ -28,9 +28,9 @@ pub struct TestOutput {
     pub connection: ConnectionView,
 }
 
-/// `connections.test`: sends the probe of each service and reports each (CON-002). The pause
-/// after a failed renewal and "needs attention" end first, so that the test renews at once
-/// (CON-051). The answers are not kept; the report is, in memory, as the connection's last test
+/// `connections.test`: sends the probe of each service and reports each (CON-002). Called by the
+/// interface or the CLI, the pause after a failed renewal and "needs attention" end first, so
+/// that the test renews at once (CON-051); a script or an automation client waits as any other. The answers are not kept; the report is, in memory, as the connection's last test
 /// (UX-361).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Test;
@@ -73,7 +73,9 @@ impl Command for Test {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));
             }
             let net = context.local().net();
-            let test = run_test(net, &held.record, true).await?;
+            // Only the user's own test ends the pause after a failed renewal (CON-051).
+            let renew = context.caller().is_interactive();
+            let test = run_test(net, &held.record, renew).await?;
             let ended = net.clock.now_utc();
             // Kept as the connection's last test (UX-361), unless the connection went or its
             // credential was replaced while the probes ran: this test is not of that one.

@@ -49,7 +49,7 @@ fn a_refusal_and_googles_other_errors_end_the_wait_typed_and_cleaned() {
     let RequestVerdict::Ends(RedirectAnswer::GoogleError(code)) = &verdict else {
         panic!("{verdict:?}");
     };
-    assert_eq!(code.shown(), "server_error\u{FFFD}\u{FFFD}");
+    assert_eq!(code.shown(), "server_error\u{25A1}\u{25A1}");
     assert_eq!(verdict.page(), Page::Failure);
 }
 

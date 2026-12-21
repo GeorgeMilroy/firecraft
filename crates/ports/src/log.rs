@@ -10,9 +10,9 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use firecraft_model::{Level, Record, UtcTime};
+use firecraft_model::{Error, Level, Record, UtcTime};
 
-use crate::maybe_send::{MaybeSend, MaybeSync};
+use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 use crate::system::Clock;
 
 /// A record with the time it was logged.
@@ -41,6 +41,16 @@ impl fmt::Display for LogEntry {
 pub trait LogSink: MaybeSend + MaybeSync {
     /// Keeps `entry`, or drops it if it cannot.
     fn write(&self, entry: LogEntry);
+
+    /// Removes every entry kept, with the crash notes among them, for the erasure of SEC-092:
+    /// on desktop every file of the rotation, the current one included; in memory the buffer.
+    /// The future completes once they are gone. The sink goes on working: the next entry starts
+    /// a new log.
+    ///
+    /// # Errors
+    ///
+    /// When what is kept cannot be removed.
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 /// The one way to log, for every layer and adapter (ARC-081). Cheap to clone.
@@ -77,6 +87,15 @@ impl Logger {
     #[must_use]
     pub fn enabled(&self, level: Level) -> bool {
         level <= self.max_level
+    }
+
+    /// Removes every entry kept so far ([`LogSink::erase`]).
+    ///
+    /// # Errors
+    ///
+    /// When what is kept cannot be removed.
+    pub fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.sink.erase()
     }
 
     /// Logs `record`.
@@ -161,6 +180,11 @@ impl LogSink for RingBufferSink {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
         entries.push_back(entry);
+    }
+
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.lock().clear();
+        Box::pin(async { Ok(()) })
     }
 }
 

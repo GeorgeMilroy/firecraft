@@ -49,15 +49,12 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::fs;
-use std::future::Future;
 use std::io;
 use std::ops::Bound;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::pin::Pin;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use firecraft_model::{Category, Error, ErrorCode, Level, Record, StaticText, error_code, text};
@@ -72,6 +69,7 @@ use redb::{
 };
 
 use crate::paths::{self, Access, Narrowed};
+use crate::reply::reply;
 
 /// The database file in the store directory, and in the copy of [`BACKUP_DIR`].
 pub const STORE_FILE: &str = "firecraft.redb";
@@ -290,7 +288,8 @@ fn is_empty_range(range: &KeyRange) -> bool {
 
 /// What the adapter's thread owns.
 struct Worker {
-    db: Database,
+    /// The open database; `None` once it is destroyed.
+    db: Option<Database>,
     dir: PathBuf,
     /// Where a mode narrowed on the copy is logged (LOC-007).
     logger: Logger,
@@ -307,7 +306,7 @@ impl Worker {
             .map_err(|error| location_error(&error))?;
         log_narrowed(logger, narrowed, text!("file"));
         Ok(Self {
-            db: open_database(file)?,
+            db: Some(open_database(file)?),
             dir: dir.to_path_buf(),
             logger: logger.clone(),
             #[cfg(test)]
@@ -315,8 +314,27 @@ impl Worker {
         })
     }
 
+    /// The open database.
+    fn db(&self) -> Result<&Database, Error> {
+        self.db.as_ref().ok_or_else(engine_failed)
+    }
+
+    /// Closes the database and deletes its file, then the copy (SEC-092). Both are tried; the
+    /// first failure is returned.
+    fn destroy(&mut self) -> Result<(), Error> {
+        // Dropped, the database closes its file, which can then be deleted on every system.
+        drop(self.db.take());
+        let file = match fs::remove_file(self.dir.join(STORE_FILE)) {
+            Ok(()) => paths::sync_dir(&self.dir).map_err(|error| io_error(&error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(&error)),
+        };
+        let copy = self.remove_backup(None);
+        file.and(copy)
+    }
+
     fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let txn = self.db.begin_read().map_err(transaction_error)?;
+        let txn = self.db()?.begin_read().map_err(transaction_error)?;
         let table = match txn.open_table(definition(table)) {
             Ok(table) => table,
             Err(TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -330,7 +348,7 @@ impl Worker {
         if limit == 0 || is_empty_range(range) {
             return Ok(Vec::new());
         }
-        let txn = self.db.begin_read().map_err(transaction_error)?;
+        let txn = self.db()?.begin_read().map_err(transaction_error)?;
         let table = match txn.open_table(definition(table)) {
             Ok(table) => table,
             Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
@@ -352,7 +370,7 @@ impl Worker {
         if batch.is_empty() && batch.precondition().is_none() {
             return Ok(());
         }
-        let txn = begin_write(&self.db)?;
+        let txn = begin_write(self.db()?)?;
         match apply(&txn, batch) {
             Ok(()) => txn.commit().map_err(commit_error),
             Err(error) => {
@@ -447,7 +465,7 @@ impl Worker {
     /// Copies every table, from one read transaction so that the copy is one committed state,
     /// in transactions of at most [`COPY_CHUNK_BYTES`].
     fn copy_into(&mut self, target: &Database) -> Result<(), Error> {
-        let read = self.db.begin_read().map_err(transaction_error)?;
+        let read = self.db()?.begin_read().map_err(transaction_error)?;
         let names: Vec<String> = read
             .list_tables()
             .map_err(storage_error)?
@@ -591,71 +609,8 @@ fn remove_partial(partial: &Path) -> Result<(), Error> {
     }
 }
 
-/// Where the answer to one job lands.
-struct Slot<T> {
-    answer: Option<Result<T, Error>>,
-    waker: Option<Waker>,
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The sending side of a [`Reply`]. Dropped without an answer, because the job panicked or was
-/// never run, it answers with [`ENGINE_FAILED`], so that no caller waits for ever.
-struct Answer<T>(Option<Arc<Mutex<Slot<T>>>>);
-
-impl<T> Answer<T> {
-    fn send(mut self, answer: Result<T, Error>) {
-        if let Some(slot) = self.0.take() {
-            fill(&slot, answer);
-        }
-    }
-}
-
-impl<T> Drop for Answer<T> {
-    fn drop(&mut self) {
-        if let Some(slot) = self.0.take() {
-            fill(&slot, Err(engine_failed()));
-        }
-    }
-}
-
-fn fill<T>(slot: &Mutex<Slot<T>>, answer: Result<T, Error>) {
-    let waker = {
-        let mut slot = lock(slot);
-        slot.answer = Some(answer);
-        slot.waker.take()
-    };
-    if let Some(waker) = waker {
-        waker.wake();
-    }
-}
-
-/// The future of one job's answer.
-struct Reply<T>(Arc<Mutex<Slot<T>>>);
-
-impl<T> Future for Reply<T> {
-    type Output = Result<T, Error>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut slot = lock(&self.0);
-        match slot.answer.take() {
-            Some(answer) => Poll::Ready(answer),
-            None => {
-                slot.waker = Some(context.waker().clone());
-                Poll::Pending
-            }
-        }
-    }
-}
-
-fn reply<T>() -> (Answer<T>, Reply<T>) {
-    let slot = Arc::new(Mutex::new(Slot {
-        answer: None,
-        waker: None,
-    }));
-    (Answer(Some(Arc::clone(&slot))), Reply(slot))
 }
 
 /// A job for the adapter's thread: `None` once the engine has failed.
@@ -703,7 +658,7 @@ impl RedbStore {
     /// [`STORE_IO_FAILED`]; [`ENGINE_FAILED`] when the thread cannot be started.
     pub fn open(dir: PathBuf, logger: Logger) -> BoxFuture<'static, Result<Self, Error>> {
         let (sender, receiver) = mpsc::channel::<Job>();
-        let (answer, opened) = reply::<()>();
+        let (answer, opened) = reply::<()>(engine_failed);
         let spawned = thread::Builder::new()
             .name(String::from("firecraft-store"))
             .spawn(move || {
@@ -740,7 +695,7 @@ impl RedbStore {
         &self,
         work: impl FnOnce(&mut Worker) -> Result<T, Error> + Send + 'static,
     ) -> BoxFuture<'_, Result<T, Error>> {
-        let (answer, reply) = reply::<T>();
+        let (answer, reply) = reply::<T>(engine_failed);
         let job: Job = Box::new(move |worker| match worker {
             Some(worker) => answer.send(work(worker)),
             None => answer.send(Err(engine_failed())),
@@ -811,6 +766,10 @@ impl KvStore for RedbStore {
 
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         self.call(move |worker| worker.remove_backup(require.as_ref()))
+    }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.call(Worker::destroy)
     }
 }
 

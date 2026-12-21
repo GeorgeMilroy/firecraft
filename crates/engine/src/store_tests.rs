@@ -515,7 +515,7 @@ fn an_unreadable_settings_record_is_reported_and_kept() {
 }
 
 /// Export, then import into an empty store, gives the same settings; a preview changes
-/// nothing; settings this build does not know are kept and exported again (LOC-045).
+/// nothing; settings of the file this build does not know are counted and left out (LOC-045).
 #[test]
 fn an_export_imported_into_an_empty_store_gives_the_same_settings() {
     covers!("LOC-045");
@@ -577,7 +577,7 @@ fn an_export_imported_into_an_empty_store_gives_the_same_settings() {
     assert_eq!(imported["unknown_sections"], 1);
     let again = empty.run("settings.export", &json!({})).unwrap();
     let file: Value = serde_json::from_str(again["contents"].as_str().unwrap()).unwrap();
-    assert_eq!(file["settings"]["later.setting"], json!({"x": 1}));
+    assert!(file["settings"].get("later.setting").is_none());
     assert_eq!(file["settings"]["appearance.density"], "compact");
 
     // A section that was not chosen is skipped and changes nothing.
@@ -589,6 +589,101 @@ fn an_export_imported_into_an_empty_store_gives_the_same_settings() {
         .unwrap();
     assert_eq!(skipped["skipped_sections"], json!(["settings"]));
     assert!(skipped["changes"].as_array().unwrap().is_empty());
+}
+
+/// Settings this build does not know, read from an imported file, are left out and counted: the
+/// import applies without them, the stored record holds neither, and an export after it holds
+/// neither, so that a later build that knows them never applies a value nobody confirmed
+/// (SEC-065, LOC-045).
+#[test]
+fn an_imported_setting_this_build_does_not_know_is_left_out_and_never_stored() {
+    covers!("SEC-065", "LOC-045");
+    let rig = rig();
+    let file = json!({
+        "firecraft": "settings",
+        "formatVersion": 1,
+        "settings": {
+            "safety.production_confirmation_threshold": 0,
+            "safety.skip_release_check": true,
+            "appearance.theme": "dark"
+        }
+    })
+    .to_string();
+    let preview = rig
+        .run(
+            "settings.import",
+            &json!({"contents": file, "sections": ["settings"]}),
+        )
+        .unwrap();
+    assert_eq!(preview["unknown_settings"], 2);
+    let applied = rig
+        .run(
+            "settings.import",
+            &json!({"contents": file, "sections": ["settings"], "apply": true}),
+        )
+        .unwrap();
+    assert_eq!(applied["applied"], true);
+    assert_eq!(applied["unknown_settings"], 2, "counted as left out");
+    assert_eq!(rig.setting("appearance.theme"), json!("dark"));
+    // The stored record, read again by the next run on the same store.
+    let source = rig.source.clone();
+    drop(rig);
+    let next = rig_on(&source);
+    assert_eq!(next.run("settings.get", &json!({})).unwrap()["unknown"], 0);
+    let exported = next.run("settings.export", &json!({})).unwrap();
+    let contents = exported["contents"].as_str().unwrap();
+    assert!(!contents.contains("safety.production_confirmation_threshold"));
+    assert!(!contents.contains("safety.skip_release_check"));
+}
+
+/// A setting this build does not know, in the stored record (a newer build wrote it), survives
+/// a load, a change of another setting and the save that follows (LOC-045).
+#[test]
+fn a_stored_setting_this_build_does_not_know_survives_a_change_of_another() {
+    covers!("LOC-045");
+    // What a newer build would have written: the record with one more key.
+    let source = new_source();
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(3)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        let record = crate::settings::SettingsRecord {
+            values: [
+                (String::from("appearance.theme"), json!("dark")),
+                (String::from("later.feature"), json!({"on": true})),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        store
+            .put::<crate::settings::SettingsFamily>(
+                firecraft_store::RecordKey::Natural(Vec::new()),
+                record,
+            )
+            .await
+            .unwrap();
+    })
+    .unwrap();
+    let rig = rig_on(&source);
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.density", "value": "compact"}),
+    )
+    .unwrap();
+    drop(rig);
+    let next = rig_on(&source);
+    assert_eq!(next.run("settings.get", &json!({})).unwrap()["unknown"], 1);
+    let exported = next.run("settings.export", &json!({})).unwrap();
+    let file: Value = serde_json::from_str(exported["contents"].as_str().unwrap()).unwrap();
+    assert_eq!(file["settings"]["later.feature"], json!({"on": true}));
+    assert_eq!(file["settings"]["appearance.density"], "compact");
+    assert_eq!(file["settings"]["appearance.theme"], "dark");
 }
 
 /// An import of a file that is refused changes nothing (SEC-061).
@@ -931,4 +1026,344 @@ fn each_command_says_what_it_needs_of_the_store() {
         };
         assert_eq!(meta.store, expected, "{}", meta.id);
     }
+}
+
+// ----- the erasure, step by step -----------------------------------------------------------------
+
+/// What the erasure's adapters were asked, in order; and whether the keys refuse to go.
+#[derive(Clone, Default)]
+struct Steps(
+    Arc<std::sync::Mutex<Vec<&'static str>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
+
+impl Steps {
+    fn push(&self, step: &'static str) {
+        let mut steps = self.0.lock().unwrap();
+        // Several batches of deletions are one step.
+        if steps.last() != Some(&step) {
+            steps.push(step);
+        }
+    }
+
+    fn taken(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// The fake key protector, noting its erasure.
+struct NotedKeys(FakeKeyProtector, Steps);
+
+impl KeyProtector for NotedKeys {
+    fn state(&self) -> BoxFuture<'_, Result<firecraft_ports::DeviceKeyState, Error>> {
+        self.0.state()
+    }
+    fn create(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.create()
+    }
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.1.push("keys");
+        if self.1.1.load(Ordering::SeqCst) {
+            return Box::pin(async {
+                Err(Error::new(
+                    Category::Permission,
+                    firecraft_model::error_code!("fake.keys.held"),
+                ))
+            });
+        }
+        self.0.erase()
+    }
+    fn prepare(&self, key: firecraft_ports::KeyId) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.prepare(key)
+    }
+    fn forget(&self, key: firecraft_ports::KeyId) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.forget(key)
+    }
+    fn retain(
+        &self,
+        family: Option<firecraft_ports::KeyFamily>,
+        live: Vec<u32>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.retain(family, live)
+    }
+    fn seal(
+        &self,
+        key: firecraft_ports::KeyId,
+        nonce: [u8; firecraft_ports::keys::NONCE_LEN],
+        plaintext: &[u8],
+        associated_data: &[u8],
+    ) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
+        self.0.seal(key, nonce, plaintext, associated_data)
+    }
+    fn open(
+        &self,
+        key: firecraft_ports::KeyId,
+        nonce: [u8; firecraft_ports::keys::NONCE_LEN],
+        sealed: &[u8],
+        associated_data: &[u8],
+    ) -> BoxFuture<'_, Result<SecretBytes, Error>> {
+        self.0.open(key, nonce, sealed, associated_data)
+    }
+    fn keyed_hash(
+        &self,
+        family: firecraft_ports::KeyFamily,
+        natural_key: &[u8],
+    ) -> BoxFuture<'_, Result<[u8; 32], Error>> {
+        self.0.keyed_hash(family, natural_key)
+    }
+}
+
+/// The fake store, noting the batches that delete records and its removal.
+struct NotedKv(FakeKvStore, Steps);
+
+impl KvStore for NotedKv {
+    fn get(
+        &self,
+        table: firecraft_ports::Table,
+        key: &[u8],
+    ) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        self.0.get(table, key)
+    }
+    fn scan(
+        &self,
+        table: firecraft_ports::Table,
+        range: firecraft_ports::KeyRange,
+        limit: usize,
+    ) -> BoxFuture<'_, Result<Vec<firecraft_ports::KvEntry>, Error>> {
+        self.0.scan(table, range, limit)
+    }
+    fn write(&self, batch: firecraft_ports::WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
+        if batch
+            .ops()
+            .iter()
+            .all(|op| matches!(op, firecraft_ports::WriteOp::Delete { .. }))
+        {
+            self.1.push("records");
+        }
+        self.0.write(batch)
+    }
+    fn make_backup(
+        &self,
+        require: Option<firecraft_ports::Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.make_backup(require)
+    }
+    fn has_backup(&self) -> BoxFuture<'_, Result<bool, Error>> {
+        self.0.has_backup()
+    }
+    fn remove_backup(
+        &self,
+        require: Option<firecraft_ports::Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        self.1.push("copy");
+        self.0.remove_backup(require)
+    }
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        // The adapter removes the database, then the copy (the port's contract).
+        self.1.push("store");
+        self.1.push("copy");
+        self.0.destroy()
+    }
+}
+
+/// The fake log, noting its erasure.
+struct NotedLog(FakeLogSink, Steps);
+
+impl firecraft_ports::LogSink for NotedLog {
+    fn write(&self, entry: firecraft_ports::LogEntry) {
+        self.0.write(entry);
+    }
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.1.push("logs");
+        self.0.erase()
+    }
+}
+
+/// The source of a store whose adapters note what the erasure asks of them.
+#[derive(Clone)]
+struct NotedSource(Source, Steps);
+
+impl StoreSource for NotedSource {
+    fn lock(&self) -> BoxFuture<'_, Result<Option<Box<dyn InstanceGuard>>, Error>> {
+        self.0.lock()
+    }
+    fn open_kv(&self) -> BoxFuture<'_, Result<Arc<dyn KvStore>, Error>> {
+        self.0.kv_opened.fetch_add(1, Ordering::SeqCst);
+        let kv: Arc<dyn KvStore> = Arc::new(NotedKv(self.0.kv.clone(), self.1.clone()));
+        Box::pin(async move { Ok(kv) })
+    }
+    fn key_protector(&self) -> Result<Arc<dyn KeyProtector>, Error> {
+        self.0.keys_made.fetch_add(1, Ordering::SeqCst);
+        Ok(Arc::new(NotedKeys(self.0.keys.clone(), self.1.clone())))
+    }
+}
+
+/// An engine over `source` whose adapters and log note the erasure's steps in `steps`.
+fn noted_rig(source: &Source, log: &FakeLogSink, steps: &Steps) -> Rig {
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let ports = Ports {
+        spawner: Arc::new(spawner.clone()),
+        clock: Arc::new(clock.clone()),
+        logger: Logger::new(
+            Arc::new(NotedLog(log.clone(), steps.clone())),
+            Arc::new(clock),
+        ),
+    };
+    let store = StorePorts {
+        source: Arc::new(NotedSource(source.clone(), steps.clone())),
+        random: Arc::new(FakeRandom::with_seed(7)),
+        clock: Arc::new(FakeClock::default()),
+        fencing: Fencing::Exclusive,
+        credentials: CredentialHome::Vault,
+    };
+    Rig {
+        engine: Engine::with_store(
+            commands::registry(about()).unwrap(),
+            ports,
+            Some(store),
+            None,
+        ),
+        spawner,
+        source: source.clone(),
+        notified: Arc::new(AtomicUsize::new(0)),
+    }
+}
+
+/// A store with settings, a connection and a copy kept from a migration, opened, with a line in
+/// the log.
+fn erasable() -> (Rig, FakeLogSink, Steps) {
+    let source = new_source();
+    seed(&source, 1, &[other_credential()]);
+    let log = FakeLogSink::new();
+    let steps = Steps::default();
+    let rig = noted_rig(&source, &log, &steps);
+    rig.run(
+        "settings.set",
+        &json!({"key": "appearance.theme", "value": "dark"}),
+    )
+    .unwrap();
+    // A copy left as a migration that stopped would leave it; then only the erasure is noted.
+    block_on(source.kv.make_backup(None)).unwrap().unwrap();
+    steps.0.lock().unwrap().clear();
+    firecraft_ports::LogSink::write(
+        &log,
+        firecraft_ports::LogEntry {
+            time: UtcTime::EPOCH,
+            record: firecraft_model::Record::new(
+                firecraft_model::Level::Info,
+                firecraft_model::text!("a line before the erasure"),
+            ),
+        },
+    );
+    assert!(!log.entries().is_empty());
+    (rig, log, steps)
+}
+
+/// Whether the line logged before the erasure is still in the log.
+fn logged_before(log: &FakeLogSink) -> bool {
+    log.records()
+        .iter()
+        .any(|record| record.message() == "a line before the erasure")
+}
+
+/// The erasure removes, in this order, the keys, the records, the store itself, the copy kept
+/// from a migration and the logs with the crash notes; it leaves the first-run state, without a
+/// restart, and the instance lock held (SEC-092, LOC-042, SEC-043).
+#[test]
+fn erasing_removes_the_keys_the_records_the_store_the_copy_and_the_logs_in_that_order() {
+    covers!("SEC-092", "SEC-043");
+    let (rig, log, steps) = erasable();
+    let _ = rig.engine.take_changes();
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(
+        steps.taken(),
+        ["keys", "records", "store", "copy", "logs"],
+        "the order of SEC-092"
+    );
+    assert_eq!(rig.source.kv.destroyed(), 1);
+    assert_eq!(rig.entries(), 0);
+    assert!(!block_on(rig.source.kv.has_backup()).unwrap().unwrap());
+    // The log goes on: it starts with the note of the erasure, which has no fact.
+    let records = log.records();
+    assert!(!logged_before(&log), "{records:?}");
+    assert_eq!(records[0].message(), "all data erased");
+    assert!(records[0].facts().is_empty());
+    // The first-run state: closed, nothing held, the lock still held.
+    assert_eq!(rig.engine.store_state(), StoreState::Closed);
+    assert!(rig.engine.take_changes().erased);
+    assert!(rig.source.lock.is_held(), "the instance lock stays");
+    let opened = rig.source.kv_opened.load(Ordering::SeqCst);
+    assert_eq!(rig.setting("appearance.theme"), json!("system"));
+    assert_eq!(
+        rig.source.kv_opened.load(Ordering::SeqCst),
+        opened.saturating_add(1),
+        "a new store is opened"
+    );
+}
+
+/// A store whose removal fails after its keys and records are gone fails the command with its
+/// own error: nothing readable is left, the logs are still erased, and erasing again finishes
+/// (SEC-092, LOC-016).
+#[test]
+fn a_store_that_cannot_be_removed_fails_the_erasure_with_its_own_error() {
+    covers!("SEC-092", "LOC-016");
+    let (rig, log, steps) = erasable();
+    rig.source.kv.faults().fail_next(
+        FakeKvStore::DESTROY,
+        Error::new(
+            Category::Permission,
+            firecraft_model::error_code!("fake.kv.held"),
+        ),
+    );
+    let error = rig
+        .confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap_err();
+    assert_eq!(error.code(), commands::data::STORE_NOT_REMOVED);
+    assert_eq!(error.category(), Category::Permission);
+    assert_eq!(steps.taken(), ["keys", "records", "store", "copy", "logs"]);
+    assert_eq!(rig.entries(), 0, "nothing readable is left");
+    assert_eq!(rig.source.kv.destroyed(), 0);
+    assert!(!logged_before(&log), "the logs are erased all the same");
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(rig.source.kv.destroyed(), 1);
+}
+
+/// A log that cannot be emptied fails the command with its own error, after the store is gone
+/// (SEC-092, SEC-043).
+#[test]
+fn a_log_that_cannot_be_emptied_fails_the_erasure_with_its_own_error() {
+    covers!("SEC-092", "SEC-043");
+    let (rig, log, steps) = erasable();
+    log.refuse_next_erase(Error::new(
+        Category::Permission,
+        firecraft_model::error_code!("fake.log.held"),
+    ));
+    let error = rig
+        .confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap_err();
+    assert_eq!(error.code(), commands::data::LOGS_NOT_REMOVED);
+    assert_eq!(steps.taken(), ["keys", "records", "store", "copy", "logs"]);
+    assert_eq!(rig.source.kv.destroyed(), 1, "the store is gone");
+    assert!(logged_before(&log), "the log is as it was");
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert!(!logged_before(&log));
+}
+
+/// When the keys cannot be erased, nothing else is touched (SEC-092).
+#[test]
+fn keys_that_cannot_be_erased_stop_the_erasure_before_anything_else() {
+    covers!("SEC-092");
+    let (rig, log, steps) = erasable();
+    let before = rig.entries();
+    steps.1.store(true, Ordering::SeqCst);
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap_err();
+    assert_eq!(steps.taken(), ["keys"]);
+    assert_eq!(rig.entries(), before);
+    assert_eq!(rig.source.kv.destroyed(), 0);
+    assert!(logged_before(&log));
 }

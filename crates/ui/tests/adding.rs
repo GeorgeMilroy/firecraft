@@ -873,6 +873,38 @@ fn a_dropped_oauth_client_file_is_recognised_and_another_file_is_refused_unquote
     assert!(adding.connections().is_empty());
 }
 
+/// The name of a dropped or chosen file is the system's: a message about it shows it cleaned and
+/// cut (SEC-128).
+#[test]
+fn a_key_files_name_is_shown_cleaned_and_cut() {
+    covers!(UI: "SEC-128");
+    let name = format!("client\u{202E}nosj.json{}", "x".repeat(300));
+    let mut shown: String = format!("client\u{25A1}nosj.json{}", "x".repeat(300))
+        .chars()
+        .take(80)
+        .collect();
+    shown.push('\u{2026}');
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    adding.picker.place_dropped(
+        "/dropped/client.json",
+        FakeFileSource::new(&name, oauth_client_file().into_bytes()),
+    );
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Dropped(dropped("/dropped/client.json")));
+    harness.run_ok();
+    adding.settle(&mut harness);
+    let text = everything(&harness);
+    assert!(
+        text.contains(&format!("{shown} is an OAuth client file")),
+        "{text}"
+    );
+    assert!(!text.contains('\u{202E}'), "{text}");
+    assert!(!text.contains(&"x".repeat(100)), "{text}");
+}
+
 // ----- the console page ------------------------------------------------------------------------
 
 #[test]

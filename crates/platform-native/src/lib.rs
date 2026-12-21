@@ -44,6 +44,8 @@ pub mod opener;
 pub mod paths;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
+#[cfg(not(target_arch = "wasm32"))]
+mod reply;
 /// The test routing and egress record of QA-057: only in a build with the test-only `testkit`
 /// feature (ARC-091).
 #[cfg(all(feature = "testkit", not(target_arch = "wasm32")))]

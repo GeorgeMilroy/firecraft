@@ -2,11 +2,12 @@
 //! `connections.add_project` (CON-002, CON-003, CON-010 to CON-014, CON-024, CON-026 to CON-029,
 //! CON-102, SEC-013, SEC-051, SEC-076).
 //!
-//! Each tests the new connection first when asked to (the default, CON-002), and saves it only
-//! with an environment tag the caller chose (CON-003). A connection is saved although a service
-//! is unreachable: the test reports each service, and the rows ask only that the user sees it;
-//! it is not saved when the test says that Google does not know the project at all, since CON-102
-//! asks that a typed project be checked before it is saved.
+//! Each saves the connection only with an environment tag the caller chose (CON-003), and tests
+//! it first, always: no parameter skips the test (CON-002). Called without a tag, a command
+//! checks that the credential can be read, sends nothing and saves nothing. A connection is saved
+//! although a service is unreachable: the test reports each service, and the rows ask only that
+//! the user sees it; it is not saved when the test says that Google does not know the project at
+//! all, since CON-102 asks that a typed project be checked before it is saved.
 
 use firecraft_auth::ScopeSet;
 use firecraft_auth::import_key_file;
@@ -29,10 +30,6 @@ use crate::connections::view::{
 use crate::connections::{Held, Holding, Net};
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
-
-pub(crate) const fn yes() -> bool {
-    true
-}
 
 /// Why a connection was not saved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -72,7 +69,9 @@ pub struct AddOutput {
     pub connection: Option<ConnectionView>,
     /// Why it was not saved.
     pub not_saved: Option<NotSaved>,
-    /// What the test found per service (CON-002), when it ran.
+    /// What the test found per service (CON-002). The test runs before every save and no
+    /// parameter skips it; it is absent only when no tag was given, when nothing could be saved
+    /// and nothing was sent.
     pub test: Option<TestReport>,
     /// What to tell the user.
     pub notices: Vec<Notice>,
@@ -81,7 +80,6 @@ pub struct AddOutput {
 /// The settings every new connection is given.
 pub(crate) struct Settings {
     pub(crate) environment: Option<Tag>,
-    pub(crate) test: bool,
 }
 
 /// The name of a new connection: the one given, or the project ID (spec 005 section 9).
@@ -95,8 +93,10 @@ pub(crate) fn name_of(name: Option<String>, project_id: &str) -> Result<String, 
     }
 }
 
-/// Tests `record` when asked, and saves it with `credential` when a tag was chosen. Its source
-/// is already in the driver; it is taken out again when the connection is not saved.
+/// Tests `record` and saves it with `credential`, when a tag was chosen and Google knows the
+/// project. Without a tag nothing can be saved (CON-003), so nothing is sent either: the caller
+/// learns only that the credential can be read. Its source is already in the driver; it is taken
+/// out again when the connection is not saved.
 pub(crate) async fn test_and_save(
     context: &Context,
     mut record: ConnectionRecord,
@@ -108,32 +108,29 @@ pub(crate) async fn test_and_save(
     let net = context.local().net();
     let new_id = record.id.clone();
     let outcome = async {
-        let test = if settings.test {
-            Some(run_test(net, &record, false).await?)
-        } else {
-            None
-        };
-        // The overview shows this test as the connection's last one (UX-361).
-        let ended = net.clock.now_utc();
-        let not_saved = match (&settings.environment, &test) {
-            (None, _) => Some(NotSaved::EnvironmentNeeded),
-            (Some(_), Some(test)) if test.project_unknown => Some(NotSaved::ProjectUnknown),
-            (Some(_), _) => None,
-        };
-        if let Some(reason) = not_saved {
+        let Some(tag) = settings.environment else {
             return Ok(AddOutput {
                 connection: None,
-                not_saved: Some(reason),
-                test,
+                not_saved: Some(NotSaved::EnvironmentNeeded),
+                test: None,
+                notices: notices.clone(),
+            });
+        };
+        let test = run_test(net, &record, false).await?;
+        // The overview shows this test as the connection's last one (UX-361).
+        let ended = net.clock.now_utc();
+        if test.project_unknown {
+            return Ok(AddOutput {
+                connection: None,
+                not_saved: Some(NotSaved::ProjectUnknown),
+                test: Some(test),
                 notices: notices.clone(),
             });
         }
         let mut slot = open(context).await?;
         let (store, keeper, book) = slot.connections()?;
         record.position = book.next_position();
-        if let Some(tag) = settings.environment {
-            record.environment = real_project_tag(tag)?.into();
-        }
+        record.environment = real_project_tag(tag)?.into();
         keeper
             .save(store, &record.id, record.clone(), credential)
             .await?;
@@ -144,7 +141,10 @@ pub(crate) async fn test_and_save(
             record,
             holding,
             project_gone: false,
-            last_test: test.clone().map(|test| LastTest { at: ended, test }),
+            last_test: Some(LastTest {
+                at: ended,
+                test: test.clone(),
+            }),
         };
         let view = shown(context, &held);
         book.entries.insert(id.clone(), held);
@@ -154,7 +154,7 @@ pub(crate) async fn test_and_save(
         Ok(AddOutput {
             connection: Some(view),
             not_saved: None,
-            test,
+            test: Some(test),
             notices: notices.clone(),
         })
     }
@@ -218,15 +218,12 @@ pub struct AddServiceAccountParams {
     /// The connection's name; the project ID when not given.
     #[serde(default)]
     pub name: Option<String>,
-    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    /// The environment tag. Without it nothing is tested and nothing is saved (CON-003).
     #[serde(default)]
     pub environment: Option<Tag>,
     /// Whether the connection is read-only (SEC-050).
     #[serde(default)]
     pub read_only: bool,
-    /// Whether to test it first (CON-002); on by default.
-    #[serde(default = "yes")]
-    pub test: bool,
     /// Whether the key was pasted rather than chosen or dropped, so that the user is offered to
     /// clear the clipboard (CON-010).
     #[serde(default)]
@@ -300,7 +297,6 @@ impl Command for AddServiceAccount {
             session_notice(&context, &mut notices);
             let settings = Settings {
                 environment: params.environment,
-                test: params.test,
             };
             test_and_save(
                 &context,
@@ -332,15 +328,12 @@ pub struct AddAccessTokenParams {
     /// A label for the principal, which is otherwise shown as unknown (CON-029).
     #[serde(default)]
     pub label: Option<String>,
-    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    /// The environment tag. Without it nothing is tested and nothing is saved (CON-003).
     #[serde(default)]
     pub environment: Option<Tag>,
     /// Whether the connection is read-only (SEC-050), which the engine alone enforces.
     #[serde(default)]
     pub read_only: bool,
-    /// Whether to test it first (CON-002); on by default.
-    #[serde(default = "yes")]
-    pub test: bool,
 }
 
 /// `connections.add_access_token` (CON-026 to CON-029).
@@ -404,13 +397,14 @@ impl Command for AddAccessToken {
             }
             let settings = Settings {
                 environment: params.environment,
-                test: params.test,
             };
             test_and_save(
                 &context,
                 record,
                 None,
-                Holding::Pasted { supplied: true },
+                Holding::Pasted {
+                    token: Some(net.pasted()),
+                },
                 &settings,
                 notices,
             )
@@ -437,15 +431,12 @@ pub struct AddProjectParams {
     /// The connection's name; the project ID when not given.
     #[serde(default)]
     pub name: Option<String>,
-    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    /// The environment tag. Without it nothing is tested and nothing is saved (CON-003).
     #[serde(default)]
     pub environment: Option<Tag>,
     /// Whether the connection is read-only (SEC-050).
     #[serde(default)]
     pub read_only: bool,
-    /// Whether to test it first (CON-002, CON-102); on by default.
-    #[serde(default = "yes")]
-    pub test: bool,
 }
 
 /// `connections.add_project`: another project reached with a credential already held (CON-014,
@@ -478,11 +469,20 @@ pub(crate) async fn attach_shared(
     match from.record.method {
         Method::PastedToken => {
             net.attach(record, None);
-            let supplied = match pasted_token(net, &from.record.id).await {
-                Some(token) => net.driver.supply_pasted(&record.id, token).is_ok(),
-                None => false,
+            // The copy holds the same token, by its identity too (CON-109).
+            let shared = match from.holding {
+                Holding::Pasted { token } => token,
+                _ => None,
             };
-            Ok(Holding::Pasted { supplied })
+            let token = match (shared, pasted_token(net, &from.record.id).await) {
+                (Some(shared), Some(token)) => net
+                    .driver
+                    .supply_pasted(&record.id, token)
+                    .is_ok()
+                    .then_some(shared),
+                _ => None,
+            };
+            Ok(Holding::Pasted { token })
         }
         _ => {
             let credential = match &record.credential {
@@ -544,7 +544,6 @@ async fn add_from_account(
     session_notice(context, &mut notices);
     let settings = Settings {
         environment: params.environment,
-        test: params.test,
     };
     test_and_save(context, record, None, holding, &settings, notices).await
 }
@@ -618,7 +617,6 @@ impl Command for AddProject {
             session_notice(&context, &mut notices);
             let settings = Settings {
                 environment: params.environment,
-                test: params.test,
             };
             test_and_save(&context, record, None, holding, &settings, notices).await
         })

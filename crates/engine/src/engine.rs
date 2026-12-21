@@ -114,6 +114,12 @@ impl Engine {
         self.inner.local.net().marks.set(id, marks);
     }
 
+    /// The engine's part of the store and the connections, for the engine's own tests.
+    #[cfg(test)]
+    pub(crate) fn local(&self) -> &Local {
+        &self.inner.local
+    }
+
     /// The registered commands.
     #[must_use]
     pub fn registry(&self) -> &Registry {

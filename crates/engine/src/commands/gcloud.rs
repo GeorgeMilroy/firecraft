@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::connections::add::{
-    AddOutput, Notice, Settings, name_of, new_record, test_and_save, yes,
+    AddOutput, Notice, Settings, name_of, new_record, test_and_save,
 };
 use crate::commands::connections::{open, real_project_tag, saved, shown, usable};
 use crate::connections::gcloud::{
@@ -377,15 +377,12 @@ pub struct KeepParams {
     /// The connection's name; the project ID when not given.
     #[serde(default)]
     pub name: Option<String>,
-    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    /// The environment tag. Without it nothing is tested and nothing is saved (CON-003).
     #[serde(default)]
     pub environment: Option<Tag>,
     /// Whether the connection is read-only (SEC-050), which the engine alone enforces (SEC-008).
     #[serde(default)]
     pub read_only: bool,
-    /// Whether to test it first (CON-002); on by default.
-    #[serde(default = "yes")]
-    pub test: bool,
 }
 
 /// `connections.confirm_gcloud_location`: `{"decision": "<ID>"}` in the interface; in the CLI
@@ -670,7 +667,6 @@ async fn save_account(
     }
     let settings = Settings {
         environment: keep.environment,
-        test: keep.test,
     };
     test_and_save(
         context,
@@ -710,15 +706,12 @@ pub struct AnswerGcloudParams {
     /// The connection's name; the project ID when not given.
     #[serde(default)]
     pub name: Option<String>,
-    /// The environment tag. Without it the connection is tested and not saved (CON-003).
+    /// The environment tag. Without it nothing is tested and nothing is saved (CON-003).
     #[serde(default)]
     pub environment: Option<Tag>,
     /// Whether the connection is read-only (SEC-050).
     #[serde(default)]
     pub read_only: bool,
-    /// Whether to test it first (CON-002); on by default.
-    #[serde(default = "yes")]
-    pub test: bool,
 }
 
 /// What `connections.answer_gcloud` did.
@@ -794,7 +787,6 @@ impl Command for AnswerGcloud {
                         name: params.name,
                         environment: params.environment,
                         read_only: params.read_only,
-                        test: params.test,
                     };
                     let added = keep_account(&context, pending, keep).await?;
                     Ok(AnswerGcloudOutput::Added {

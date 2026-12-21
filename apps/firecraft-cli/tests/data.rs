@@ -300,11 +300,12 @@ fn clearing_one_family_leaves_the_others() {
     assert_eq!(left, 0);
 }
 
-/// Erasing everything leaves no record and no key, and only with the word `erase` as
-/// confirmation (SEC-092, LOC-042).
+/// Erasing everything leaves no record, no key, no database file and no log file, and only with
+/// the word `erase` as confirmation; the next command starts a new store (SEC-092, LOC-042,
+/// SEC-043).
 #[test]
 fn erasing_everything_leaves_no_record_and_no_key() {
-    covers!(E: "SEC-092", "LOC-042");
+    covers!(E: "SEC-092", "LOC-042", "SEC-043");
     let home = folder();
     set(home.path(), "appearance.theme", json!("dark"));
     let key = home.path().join(TEST_KEY_FILE);
@@ -324,9 +325,24 @@ fn erasing_everything_leaves_no_record_and_no_key() {
     ));
     assert_eq!(erased["removed"], json!(before));
     assert!(!key.exists(), "the device key is gone");
-    assert_eq!(stored_entries(home.path()), 0, "no record is left");
-    // The next start is a first start.
+    let store = home.path().join("store");
+    assert!(
+        !store.join("firecraft.redb").exists(),
+        "the database file is gone"
+    );
+    assert!(!store.join("premigration").exists());
+    // What is left is the instance lock alone, which stays (SEC-092); no log file either.
+    let left = files_under(home.path());
+    assert!(
+        left.iter().all(|file| file
+            .file_name()
+            .is_some_and(|name| name == "firecraft.lock")),
+        "{left:?}"
+    );
+    // The next start is a first start, with a new store.
     assert_eq!(get(home.path())["settings"][0]["value"], "system");
+    assert!(store.join("firecraft.redb").exists());
+    assert!(key.exists(), "with a new key");
 }
 
 /// A store whose key is gone is reported with the cause, left untouched, and can be erased

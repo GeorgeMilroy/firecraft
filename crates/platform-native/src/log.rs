@@ -70,7 +70,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use firecraft_model::{Category, Error, Level, Record, error_code, text};
-use firecraft_ports::{LogEntry, LogSink};
+use firecraft_ports::{BoxFuture, LogEntry, LogSink};
+
+use crate::reply::{Answer, reply};
 
 /// How many files are kept and how large each may grow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,6 +223,31 @@ impl RotatingFiles {
             }
             .to_string()
         })
+    }
+
+    /// Removes every file of the log, the current one included, for the erasure of SEC-092: the
+    /// files of every generation and one moved aside for deletion. Every file is tried; the
+    /// first failure is returned. The next line starts a new current file.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be removed.
+    pub fn erase(&mut self) -> io::Result<()> {
+        self.current = None;
+        let mut names: Vec<String> = (0..self.policy.max_files.max(1)).map(file_name).collect();
+        names.push(String::from(DOOMED_FILE));
+        let mut failed = None;
+        for name in names {
+            if let Err(error) = remove_if_present(&self.dir.join(name)) {
+                failed.get_or_insert(error);
+            }
+        }
+        self.current_size = 0;
+        self.retry_in = 0;
+        self.held_back = 0;
+        self.unterminated = false;
+        self.ended_at = None;
+        failed.map_or(Ok(()), Err)
     }
 
     /// How many lines are waiting to be reported as dropped.
@@ -440,11 +467,34 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
+/// What the writer thread is handed: an entry, or the erasure of every file with the answer to
+/// send once it is done.
+enum Message {
+    Entry(LogEntry),
+    Erase(Answer<()>),
+}
+
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Entry(entry) => f.debug_tuple("Entry").field(entry).finish(),
+            Self::Erase(_) => f.write_str("Erase"),
+        }
+    }
+}
+
+/// The log's files could not all be removed.
+pub const LOG_NOT_ERASED: firecraft_model::ErrorCode = error_code!("log.not_erased");
+
+fn not_erased() -> Error {
+    Error::new(Category::Internal, LOG_NOT_ERASED)
+}
+
 /// The desktop [`LogSink`]: hands entries to a writer thread that appends them to
 /// [`RotatingFiles`].
 #[derive(Debug)]
 pub struct RotatingFileSink {
-    sender: Mutex<Option<SyncSender<LogEntry>>>,
+    sender: Mutex<Option<SyncSender<Message>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
     dropped: Arc<AtomicU64>,
 }
@@ -506,14 +556,17 @@ impl RotatingFileSink {
     }
 }
 
-fn write_until_closed(
-    mut files: RotatingFiles,
-    receiver: &Receiver<LogEntry>,
-    dropped: &AtomicU64,
-) {
-    while let Ok(entry) = receiver.recv() {
-        if files.write_entry(&entry).is_err() {
-            dropped.fetch_add(1, Ordering::Relaxed);
+fn write_until_closed(mut files: RotatingFiles, receiver: &Receiver<Message>, dropped: &AtomicU64) {
+    while let Ok(message) = receiver.recv() {
+        match message {
+            Message::Entry(entry) => {
+                if files.write_entry(&entry).is_err() {
+                    dropped.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Message::Erase(answer) => {
+                answer.send(files.erase().map_err(|_| not_erased()));
+            }
         }
     }
 }
@@ -522,7 +575,7 @@ impl LogSink for RotatingFileSink {
     fn write(&self, entry: LogEntry) {
         let sender = self.sender.lock().unwrap_or_else(PoisonError::into_inner);
         let sent = match sender.as_ref() {
-            Some(sender) => match sender.try_send(entry) {
+            Some(sender) => match sender.try_send(Message::Entry(entry)) {
                 Ok(()) => true,
                 Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
             },
@@ -531,6 +584,22 @@ impl LogSink for RotatingFileSink {
         if !sent {
             self.dropped.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Hands the erasure to the writer thread, after the entries already queued, and completes
+    /// once it is done. It waits for room in the queue, which the writer thread empties.
+    fn erase(&self) -> BoxFuture<'_, Result<(), Error>> {
+        let (answer, reply) = reply::<()>(not_erased);
+        let sender = self
+            .sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        // A closed sink has no thread: the answer, dropped unsent, reports the failure.
+        if let Some(sender) = sender {
+            let _ = sender.send(Message::Erase(answer));
+        }
+        Box::pin(reply)
     }
 }
 
@@ -822,6 +891,53 @@ mod tests {
         // After closing, entries are dropped and counted, never written or panicked on.
         logger.log(Record::new(Level::Info, text!("too late")));
         assert_eq!(sink.dropped(), 1);
+    }
+
+    /// Erasing removes every file of the rotation, the current one included, once the entries
+    /// queued before it are written; the next entry lands in a new first file (SEC-092, SEC-043).
+    #[test]
+    fn erasing_removes_every_file_of_the_log_and_the_next_entry_starts_a_new_one() {
+        covers!("SEC-092", "SEC-043");
+        let temp = temp_dir("erase");
+        let policy = RotationPolicy {
+            max_file_bytes: 64,
+            max_files: 3,
+        };
+        // A file moved aside by a rotation cut short is part of the log too.
+        fs::write(temp.path().join(super::DOOMED_FILE), b"old\n").unwrap();
+        let sink = Arc::new(RotatingFileSink::open(temp.path(), policy).unwrap());
+        let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+        let logger = Logger::new(sink.clone(), Arc::new(clock));
+        for _ in 0..12 {
+            logger.log(Record::new(Level::Info, text!("command finished")));
+        }
+        firecraft_testkit::kv::block_on(logger.erase()).unwrap();
+        let left: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        logger.log(Record::new(Level::Info, text!("all data erased")));
+        sink.close();
+        assert_eq!(
+            read(temp.path(), 0).unwrap(),
+            "2025-12-19T00:00:00.000Z INFO all data erased\n"
+        );
+        for generation in 1..3 {
+            assert_eq!(read(temp.path(), generation), None);
+        }
+        assert_eq!(sink.dropped(), 0);
+    }
+
+    /// A closed sink cannot erase, and says so rather than waiting for ever.
+    #[test]
+    fn a_closed_sink_reports_that_it_could_not_erase() {
+        covers!("SEC-092");
+        let temp = temp_dir("erase-closed");
+        let sink = RotatingFileSink::open(temp.path(), RotationPolicy::default()).unwrap();
+        sink.close();
+        let error = firecraft_testkit::kv::block_on(sink.erase()).unwrap_err();
+        assert_eq!(error.code(), super::LOG_NOT_ERASED);
     }
 
     #[test]

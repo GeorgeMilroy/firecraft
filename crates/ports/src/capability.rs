@@ -374,6 +374,10 @@ impl KvStore for Unsupported {
     fn remove_backup(&self, _: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         self.fail()
     }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        self.fail()
+    }
 }
 
 impl FilePicker for Unsupported {

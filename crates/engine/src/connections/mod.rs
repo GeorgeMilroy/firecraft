@@ -27,6 +27,7 @@ pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use firecraft_auth::driver::TokenDriver;
 use firecraft_auth::source::{PastedSource, ServiceAccountSource, TokenSource};
@@ -95,16 +96,28 @@ impl ConnectionChanges {
 pub(crate) enum Holding {
     /// Its source is in the driver.
     Source,
-    /// A pasted-token connection; `supplied` once a token was given in this run (CON-028).
+    /// A pasted-token connection; `token` once a token was given in this run (CON-028).
     Pasted {
-        /// Whether a token was given.
-        supplied: bool,
+        /// The identity of the token it holds, `None` until one is given.
+        token: Option<PastedToken>,
     },
     /// The record names a credential that is not kept: the session ended (SEC-076), the record
     /// cannot be read, or it was never there (LOC-041).
     Missing,
     /// This build cannot use it yet, for the reason given.
     Unavailable(StaticText),
+}
+
+/// The identity of a pasted token in this run: made when the token is pasted, and shared by the
+/// connections it is copied to (CON-109). It is never stored and says nothing of the token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PastedToken(u64);
+
+impl PastedToken {
+    /// How the view names it: the switcher groups by it as by a credential's ID (CON-108).
+    pub(crate) fn shown(self) -> String {
+        format!("pasted-{}", self.0)
+    }
 }
 
 /// A saved connection as the engine holds it.
@@ -152,6 +165,15 @@ impl Book {
             .map(|(id, _)| id.clone())
             .collect()
     }
+
+    /// The connections that hold the pasted token `token` (CON-109).
+    pub(crate) fn holders_of(&self, token: PastedToken) -> Vec<RecordId> {
+        self.entries
+            .iter()
+            .filter(|(_, held)| held.holding == Holding::Pasted { token: Some(token) })
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 }
 
 /// The engine's part of connections that lives outside the slot: the token driver, the safety
@@ -167,6 +189,8 @@ pub(crate) struct Net {
     pub(crate) google: google::Google,
     /// The `gcloud` sign-in's state outside the store.
     pub(crate) gcloud: gcloud::Gcloud,
+    /// The identity the next pasted token gets.
+    pasted: AtomicU64,
 }
 
 /// Why a connection cannot be used by this build.
@@ -194,7 +218,13 @@ impl Net {
             slot: None,
             google: google::Google::default(),
             gcloud: gcloud::Gcloud::default(),
+            pasted: AtomicU64::new(1),
         }
+    }
+
+    /// A new identity, for a token just pasted (CON-109).
+    pub(crate) fn pasted(&self) -> PastedToken {
+        PastedToken(self.pasted.fetch_add(1, Ordering::Relaxed))
     }
 
     /// The token source of a connection with `record` and its credential, or why it has none.
@@ -258,7 +288,7 @@ impl Net {
                 let pasted = record.method == Method::PastedToken;
                 self.driver.add(record.id.clone(), source);
                 if pasted {
-                    Holding::Pasted { supplied: false }
+                    Holding::Pasted { token: None }
                 } else {
                     Holding::Source
                 }

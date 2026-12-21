@@ -125,7 +125,7 @@ fn the_palettes_are_opaque_where_contrast_is_measured() {
 
 #[test]
 fn fonts_and_icons_are_embedded() {
-    covers!("UX-065");
+    covers!("UX-065", "SEC-128");
     let definitions = fonts::definitions();
     assert_eq!(definitions.font_data.len(), 5);
     for (name, data) in &definitions.font_data {
@@ -152,6 +152,18 @@ fn fonts_and_icons_are_embedded() {
                 fonts.has_glyphs(&kind.font(), text),
                 "{kind:?} lacks glyphs"
             );
+            // What stands for a character that is not shown, and what follows a cut value
+            // (SEC-128): a mark the fonts could not draw would not be a visible one.
+            for mark in [
+                firecraft_model::outside::MARK,
+                firecraft_model::outside::ELLIPSIS,
+            ] {
+                assert!(
+                    fonts.has_glyph(&kind.font(), mark),
+                    "{kind:?} lacks U+{:04X}",
+                    u32::from(mark)
+                );
+            }
         }
     });
 }

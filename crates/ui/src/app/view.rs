@@ -144,3 +144,26 @@ fn next_step(category: Category) -> String {
         }
     }
 }
+
+/// A file's name as the system or the browser gives it, made safe to show and to speak: every
+/// control and format character (a right-to-left override among them) replaced by a visible
+/// mark, as [`OutsideText`](firecraft_model::OutsideText) does, and cut at
+/// [`FILE_NAME_CHARACTERS`](crate::tokens::FILE_NAME_CHARACTERS) with an ellipsis (SEC-128). Whoever named the file is outside
+/// FireCraft.
+pub(crate) fn file_name(raw: &str) -> String {
+    let cleaned = firecraft_model::OutsideText::clean(raw);
+    let shown = cleaned.shown();
+    if shown
+        .chars()
+        .nth(crate::tokens::FILE_NAME_CHARACTERS)
+        .is_none()
+    {
+        return shown.to_owned();
+    }
+    let mut cut: String = shown
+        .chars()
+        .take(crate::tokens::FILE_NAME_CHARACTERS)
+        .collect();
+    cut.push(firecraft_model::outside::ELLIPSIS);
+    cut
+}

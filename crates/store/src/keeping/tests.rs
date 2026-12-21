@@ -10,15 +10,22 @@
 use firecraft_testkit::covers;
 
 use super::{
-    CREDENTIAL_MISMATCH, CredentialHome, Keeper, NO_SUCH_CONNECTION, REPLACE_NEEDS_VAULT, Removal,
-    SESSION_STORE_HOLDS_CREDENTIALS, families_for,
+    CREDENTIAL_MISMATCH, CredentialHome, ID_MISMATCH, Keeper, NO_SUCH_CONNECTION,
+    REPLACE_NEEDS_VAULT, Removal, SESSION_STORE_HOLDS_CREDENTIALS, Saved, families_for,
 };
 use crate::errors::{FAMILY_UNKNOWN, RECORD_CHANGED, SAME_FAMILY};
 use crate::layout::RECORDS;
 use crate::records::tests::{connection, google_sign_in, id, oauth_client, service_account_key};
-use crate::records::{CredentialRecord, Credentials, Method, RecordId};
+use crate::records::{ConnectionRecord, CredentialRecord, Credentials, Method, RecordId};
 use crate::store::{Change, Fencing, Store};
 use crate::tests::{Rig, run};
+
+/// A connection record whose ID is `id`, the key it is saved under.
+fn connection_of(id: &RecordId, credential: Option<RecordId>) -> ConnectionRecord {
+    let mut record = connection(credential);
+    record.id = id.clone();
+    record
+}
 
 fn open(rig: &Rig, home: CredentialHome) -> (Store, Keeper) {
     let fencing = match home {
@@ -55,7 +62,7 @@ fn on_desktop_a_connection_and_its_key_are_saved_in_one_batch_and_read_back() {
     run(keeper.save(
         &mut store,
         &connection_id,
-        connection(Some(credential_id.clone())),
+        connection_of(&connection_id, Some(credential_id.clone())),
         Some((credential_id.clone(), service_account_key())),
     ))
     .unwrap();
@@ -63,7 +70,7 @@ fn on_desktop_a_connection_and_its_key_are_saved_in_one_batch_and_read_back() {
     assert_eq!(credential_keys(&rig).len(), 1);
     assert_eq!(
         run(keeper.connection(&store, &connection_id)).unwrap(),
-        Some(connection(Some(credential_id.clone())))
+        Some(connection_of(&connection_id, Some(credential_id.clone())))
     );
     let read = run(keeper.credential(&store, &credential_id))
         .unwrap()
@@ -77,14 +84,14 @@ fn a_save_that_does_not_commit_leaves_neither_the_connection_nor_the_credential(
     let rig = Rig::new();
     let (mut store, keeper) = open(&rig, CredentialHome::Vault);
     // A connection of another kind first, so that both families' first batches are behind us.
-    run(keeper.save(&mut store, &id(9), connection(None), None)).unwrap();
+    run(keeper.save(&mut store, &id(9), connection_of(&id(9), None), None)).unwrap();
     rig.kv.cut_after(0);
     let credential_id = id(2);
     assert!(
         run(keeper.save(
             &mut store,
             &id(1),
-            connection(Some(credential_id.clone())),
+            connection_of(&id(1), Some(credential_id.clone())),
             Some((credential_id, service_account_key())),
         ))
         .is_err()
@@ -107,7 +114,7 @@ fn in_a_web_shaped_configuration_no_credential_record_is_ever_written() {
     run(keeper.save(
         &mut store,
         &connection_id,
-        connection(Some(credential_id.clone())),
+        connection_of(&connection_id, Some(credential_id.clone())),
         Some((credential_id.clone(), service_account_key())),
     ))
     .unwrap();
@@ -158,7 +165,7 @@ fn removing_the_last_connection_deletes_its_key_in_the_same_batch() {
     run(keeper.save(
         &mut store,
         &first,
-        connection(Some(credential_id.clone())),
+        connection_of(&first, Some(credential_id.clone())),
         Some((credential_id.clone(), service_account_key())),
     ))
     .unwrap();
@@ -166,7 +173,7 @@ fn removing_the_last_connection_deletes_its_key_in_the_same_batch() {
     run(keeper.save(
         &mut store,
         &second,
-        connection(Some(credential_id.clone())),
+        connection_of(&second, Some(credential_id.clone())),
         None,
     ))
     .unwrap();
@@ -206,7 +213,7 @@ fn a_removal_that_does_not_commit_leaves_both_records() {
     run(keeper.save(
         &mut store,
         &connection_id,
-        connection(Some(credential_id.clone())),
+        connection_of(&connection_id, Some(credential_id.clone())),
         Some((credential_id.clone(), service_account_key())),
     ))
     .unwrap();
@@ -235,9 +242,9 @@ fn a_google_sign_in_and_its_client_stay_when_the_last_connection_goes() {
     let connection_id = id(22);
     // The client is saved with a connection that does not use it, as the sign-in package will
     // save it on its own; then the sign-in with the connection that uses it.
-    run(keeper.save(&mut store, &id(23), connection(None), None)).unwrap();
+    run(keeper.save(&mut store, &id(23), connection_of(&id(23), None), None)).unwrap();
     run(store.put::<Credentials>(client_id.record_key(), oauth_client())).unwrap();
-    let mut signed_in = connection(Some(sign_in_id.clone()));
+    let mut signed_in = connection_of(&connection_id, Some(sign_in_id.clone()));
     signed_in.method = Method::GoogleSignIn;
     run(keeper.save(
         &mut store,
@@ -272,13 +279,19 @@ fn a_connection_must_name_the_credential_saved_with_it() {
     let mismatch = run(keeper.save(
         &mut store,
         &id(32),
-        connection(Some(named.clone())),
+        connection_of(&id(32), Some(named.clone())),
         Some((other, service_account_key())),
     ))
     .unwrap_err();
     assert_eq!(mismatch.code(), CREDENTIAL_MISMATCH);
     // A credential that is not kept cannot be named alone either.
-    let missing = run(keeper.save(&mut store, &id(33), connection(Some(named)), None)).unwrap_err();
+    let missing = run(keeper.save(
+        &mut store,
+        &id(33),
+        connection_of(&id(33), Some(named)),
+        None,
+    ))
+    .unwrap_err();
     assert_eq!(missing.code(), CREDENTIAL_MISMATCH);
     assert!(
         rig.keys_text()
@@ -311,7 +324,7 @@ fn saved_with_key(rig: &Rig, connection_seed: u64, credential_seed: u64) -> (Sto
     run(keeper.save(
         &mut store,
         &id(connection_seed),
-        connection(Some(credential_id.clone())),
+        connection_of(&id(connection_seed), Some(credential_id.clone())),
         Some((credential_id, service_account_key())),
     ))
     .unwrap();
@@ -331,7 +344,7 @@ fn a_replaced_key_is_deleted_with_the_write_that_replaces_it() {
     run(keeper.save(
         &mut store,
         &id(1),
-        connection(Some(new.clone())),
+        connection_of(&id(1), Some(new.clone())),
         Some((new.clone(), service_account_key())),
     ))
     .unwrap();
@@ -354,7 +367,7 @@ fn a_connection_saved_without_its_key_deletes_the_key_it_named() {
     covers!("SEC-007", "CON-054");
     let rig = Rig::new();
     let (mut store, keeper) = saved_with_key(&rig, 1, 2);
-    run(keeper.save(&mut store, &id(1), connection(None), None)).unwrap();
+    run(keeper.save(&mut store, &id(1), connection_of(&id(1), None), None)).unwrap();
     assert!(run(keeper.credential(&store, &id(2))).unwrap().is_none());
     assert!(credential_keys(&rig).is_empty());
 }
@@ -364,11 +377,11 @@ fn a_replaced_key_that_another_connection_uses_is_kept() {
     covers!("SEC-007", "CON-054", "CON-014");
     let rig = Rig::new();
     let (mut store, keeper) = saved_with_key(&rig, 1, 2);
-    run(keeper.save(&mut store, &id(4), connection(Some(id(2))), None)).unwrap();
+    run(keeper.save(&mut store, &id(4), connection_of(&id(4), Some(id(2))), None)).unwrap();
     run(keeper.save(
         &mut store,
         &id(1),
-        connection(Some(id(3))),
+        connection_of(&id(1), Some(id(3))),
         Some((id(3), service_account_key())),
     ))
     .unwrap();
@@ -382,9 +395,9 @@ fn a_replaced_google_sign_in_is_kept_until_it_is_signed_out() {
     let rig = Rig::new();
     let (mut store, keeper) = open(&rig, CredentialHome::Vault);
     let (client, sign_in) = (id(20), id(21));
-    run(keeper.save(&mut store, &id(23), connection(None), None)).unwrap();
+    run(keeper.save(&mut store, &id(23), connection_of(&id(23), None), None)).unwrap();
     run(store.put::<Credentials>(client.record_key(), oauth_client())).unwrap();
-    let mut signed_in = connection(Some(sign_in.clone()));
+    let mut signed_in = connection_of(&id(22), Some(sign_in.clone()));
     signed_in.method = Method::GoogleSignIn;
     run(keeper.save(
         &mut store,
@@ -396,7 +409,7 @@ fn a_replaced_google_sign_in_is_kept_until_it_is_signed_out() {
     run(keeper.save(
         &mut store,
         &id(22),
-        connection(Some(id(24))),
+        connection_of(&id(22), Some(id(24))),
         Some((id(24), service_account_key())),
     ))
     .unwrap();
@@ -409,11 +422,11 @@ fn the_same_key_saved_again_deletes_nothing() {
     covers!("SEC-007", "CON-054");
     let rig = Rig::new();
     let (mut store, keeper) = saved_with_key(&rig, 1, 2);
-    run(keeper.save(&mut store, &id(1), connection(Some(id(2))), None)).unwrap();
+    run(keeper.save(&mut store, &id(1), connection_of(&id(1), Some(id(2))), None)).unwrap();
     run(keeper.save(
         &mut store,
         &id(1),
-        connection(Some(id(2))),
+        connection_of(&id(1), Some(id(2))),
         Some((id(2), service_account_key())),
     ))
     .unwrap();
@@ -432,7 +445,7 @@ fn a_new_connection_deletes_nothing() {
     run(keeper.save(
         &mut store,
         &id(5),
-        connection(Some(id(6))),
+        connection_of(&id(5), Some(id(6))),
         Some((id(6), service_account_key())),
     ))
     .unwrap();
@@ -462,7 +475,7 @@ fn a_save_that_cannot_read_the_stored_connection_writes_nothing() {
         run(keeper.save(
             &mut store,
             &id(1),
-            connection(Some(id(3))),
+            connection_of(&id(1), Some(id(3))),
             Some((id(3), service_account_key())),
         ))
         .is_err()
@@ -480,7 +493,7 @@ fn in_the_session_a_replaced_key_is_dropped_from_memory() {
         run(keeper.save(
             &mut store,
             &id(1),
-            connection(Some(id(credential))),
+            connection_of(&id(1), Some(id(credential))),
             Some((id(credential), service_account_key())),
         ))
         .unwrap();
@@ -495,7 +508,7 @@ const RENEWED_SCOPE: &str = "https://www.googleapis.com/auth/cloud-platform";
 fn signed_in(rig: &Rig) -> (Store, Keeper, RecordId) {
     let (mut store, keeper) = open(rig, CredentialHome::Vault);
     let sign_in = id(41);
-    let mut connection_record = connection(Some(sign_in.clone()));
+    let mut connection_record = connection_of(&id(40), Some(sign_in.clone()));
     connection_record.method = Method::GoogleSignIn;
     run(keeper.save(
         &mut store,
@@ -575,7 +588,7 @@ fn a_credential_replaced_meanwhile_is_not_overwritten() {
         &mut store,
         &id(40),
         {
-            let mut record = connection(Some(sign_in.clone()));
+            let mut record = connection_of(&id(40), Some(sign_in.clone()));
             record.method = Method::GoogleSignIn;
             record
         },
@@ -769,5 +782,79 @@ fn in_the_session_removing_a_key_drops_it_with_its_connections() {
             .unwrap()
             .is_none()
     );
+    assert_eq!(connection_keys(&rig), 0);
+}
+
+/// Saves connection `id`, naming `credential`, then makes its stored record one that cannot be
+/// read (LOC-015). Keys are not readable, so its key is the one the save added.
+fn save_unreadable(
+    rig: &Rig,
+    store: &mut crate::Store,
+    keeper: &Keeper,
+    id: &RecordId,
+    credential: RecordId,
+) {
+    let before = rig.keys_text();
+    run(keeper.save(store, id, connection_of(id, Some(credential)), None)).unwrap();
+    let added = rig
+        .keys_text()
+        .into_iter()
+        .find(|key| key.starts_with("connections/") && !before.contains(key))
+        .unwrap();
+    // Bytes that fail authentication: the record is set aside, not read.
+    rig.kv.tamper(RECORDS, added.into_bytes(), vec![1; 40]);
+}
+
+/// A connection that cannot be read may name the credential: removing the last readable user
+/// keeps the key, and says so, rather than leave a record that names a key that is gone
+/// (LOC-015, SEC-007).
+#[test]
+fn a_key_an_unreadable_connection_may_name_is_kept_when_the_last_readable_user_goes() {
+    covers!("LOC-015", "SEC-007");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    save_unreadable(&rig, &mut store, &keeper, &id(4), id(2));
+    let removal = run(keeper.remove(&mut store, &id(1))).unwrap();
+    assert!(
+        run(keeper.credential(&store, &id(2))).unwrap().is_some(),
+        "the key is kept"
+    );
+    assert_eq!(removal, Removal::KeptForUnreadable);
+    assert_eq!(credential_keys(&rig).len(), 1);
+}
+
+/// The same when the last readable user's key is replaced: the old key stays, and the save says
+/// why (LOC-015, SEC-007).
+#[test]
+fn a_replaced_key_an_unreadable_connection_may_name_is_kept() {
+    covers!("LOC-015", "SEC-007");
+    let rig = Rig::new();
+    let (mut store, keeper) = saved_with_key(&rig, 1, 2);
+    save_unreadable(&rig, &mut store, &keeper, &id(4), id(2));
+    let saved = run(keeper.save(
+        &mut store,
+        &id(1),
+        connection_of(&id(1), Some(id(3))),
+        Some((id(3), service_account_key())),
+    ))
+    .unwrap();
+    assert!(
+        run(keeper.credential(&store, &id(2))).unwrap().is_some(),
+        "the old key is kept"
+    );
+    assert_eq!(saved, Saved::OldKeptForUnreadable);
+    assert_eq!(credential_keys(&rig).len(), 2);
+}
+
+/// A record is saved only under its own ID, so that the counts of a credential's users, which
+/// read the records, are those of the keys (SEC-007).
+#[test]
+fn a_connection_is_saved_only_under_its_own_id() {
+    covers!("SEC-007");
+    let rig = Rig::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Vault);
+    let refused =
+        run(keeper.save(&mut store, &id(5), connection_of(&id(6), None), None)).unwrap_err();
+    assert_eq!(refused.code(), ID_MISMATCH);
     assert_eq!(connection_keys(&rig), 0);
 }

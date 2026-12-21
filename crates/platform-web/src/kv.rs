@@ -866,6 +866,13 @@ impl KvStore for IndexedDbStore {
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(self.drop_backup(require))
     }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        // Closed first: the browser deletes a database only once no connection holds it open.
+        self.close();
+        let name = self.connection.name.clone();
+        Box::pin(async move { Self::delete_named(&name).await })
+    }
 }
 
 /// The durability a write transaction of this adapter reports, as the browser reads it back

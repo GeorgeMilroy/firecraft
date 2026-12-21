@@ -239,7 +239,9 @@ pub struct ConnectionView {
     /// The label typed for a pasted-token connection's principal (CON-029).
     pub principal_label: Option<String>,
     /// The credential's ID, shared by the connections that use it: the switcher groups by it
-    /// (CON-108).
+    /// (CON-108). For a pasted token it is the token's identity in this run (`pasted-` and a
+    /// number), shared by the connections it was copied to (CON-109), and `None` until a token
+    /// is given.
     pub credential: Option<String>,
     /// The quota project (CON-023).
     pub quota_project: QuotaProject,
@@ -334,10 +336,10 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
         Holding::Unavailable(reason) => ConnectionState::Unavailable {
             reason: reason.as_str(),
         },
-        Holding::Pasted { supplied: false } => ConnectionState::CredentialNeeded {
+        Holding::Pasted { token: None } => ConnectionState::CredentialNeeded {
             reason: CredentialNeed::PasteToken,
         },
-        Holding::Pasted { supplied: true } | Holding::Source => {
+        Holding::Pasted { token: Some(_) } | Holding::Source => {
             match net.needs_attention(&held.record.id, access(&held.record)) {
                 Some(error) => ConnectionState::NeedsAttention {
                     category: error.category().as_str(),
@@ -363,7 +365,10 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
         read_only_by: read_only_by(record),
         principal: record.principal.as_deref().map(Shown::of),
         principal_label: record.principal_label.clone(),
-        credential: record.credential.as_ref().map(|id| id.as_str().to_owned()),
+        credential: match held.holding {
+            Holding::Pasted { token: Some(token) } => Some(token.shown()),
+            _ => record.credential.as_ref().map(|id| id.as_str().to_owned()),
+        },
         quota_project: (&record.user_project).into(),
         group: record.group.clone(),
         position: record.position,

@@ -353,11 +353,14 @@ fn take_dropped_files(ui: &Ui, screens: &mut Screens, blocked: Option<&str>) {
     let Some(file) = files.next() else {
         return;
     };
-    let name = file
-        .path()
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    // Shown in the messages below, cleaned and cut (SEC-128).
+    let name = view::file_name(
+        &file
+            .path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
     let json = file
         .path()
         .extension()

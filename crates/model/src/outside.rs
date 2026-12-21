@@ -20,9 +20,10 @@ use crate::literal::must_escape;
 /// The most characters shown before the ellipsis (SEC-128).
 pub const SHOWN_CHARACTERS: usize = 200;
 
-/// What a character that must not be shown as it is becomes: U+FFFD, the replacement character,
-/// which every font that FireCraft ships draws as a visible mark.
-pub const MARK: char = '\u{FFFD}';
+/// What a character that must not be shown as it is becomes: U+25A1, the white square. The
+/// replacement character U+FFFD would say the same, but the fonts that FireCraft embeds have no
+/// glyph for it; they all draw this one, and a test of the interface holds them to it.
+pub const MARK: char = '\u{25A1}';
 
 /// What follows a value that was cut: U+2026, the horizontal ellipsis.
 pub const ELLIPSIS: char = '\u{2026}';

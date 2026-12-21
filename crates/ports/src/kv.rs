@@ -264,6 +264,15 @@ pub trait KvStore: MaybeSend + MaybeSync {
     /// lost the store cannot remove the copy of the one that holds it (LOC-022, ARC-045). `None`
     /// is refused where `make_backup` refuses it.
     fn remove_backup(&self, require: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>>;
+
+    /// Closes the store and removes it from the device, for the erasure of SEC-092: the database
+    /// first, then the copy of [`KvStore::make_backup`]. On desktop the database file and the
+    /// directory of the copy are deleted; on the web the store's IndexedDB database, which holds
+    /// the copy, and any older copy beside it. Both steps are tried; the first failure is
+    /// returned. The instance lock is not the store's and stays.
+    ///
+    /// Afterwards every call fails: the caller asks its source for a new store.
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>>;
 }
 
 #[cfg(test)]

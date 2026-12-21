@@ -174,6 +174,8 @@ struct GoogleState {
     known: BTreeSet<String>,
     /// The token endpoint refuses the key (`invalid_grant`, no `Date`).
     refuse_tokens: bool,
+    /// The token endpoint fails for a reason other than the credential (503).
+    fail_tokens: bool,
     /// Every probe is refused for want of a permission.
     deny_probes: bool,
     issued: u32,
@@ -247,6 +249,9 @@ impl Google {
         if host == "oauth2.googleapis.com" {
             if state.refuse_tokens {
                 return response(400, r#"{"error":"invalid_grant"}"#);
+            }
+            if state.fail_tokens {
+                return response(503, r#"{"error":"backend_error"}"#);
             }
             state.issued += 1;
             return response(
@@ -565,9 +570,9 @@ fn a_service_account_key_is_imported_tested_and_saved() {
     assert!(rig.notified.load(Ordering::SeqCst) > 0);
 }
 
-/// Without a tag the connection is tested and not saved; a project Google does not know is not
-/// saved either; Local is the emulators' tag. Nothing is left in the driver or the store, and a
-/// write to the connection is refused as unknown (CON-003, CON-102, CON-033).
+/// Without a tag the key is checked, nothing is sent and nothing is saved; a project Google does
+/// not know is not saved either; Local is the emulators' tag. Nothing is left in the driver or
+/// the store, and a write to the connection is refused as unknown (CON-003, CON-102, CON-033).
 #[test]
 fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
     covers!("CON-033");
@@ -580,7 +585,8 @@ fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
         .unwrap();
     assert_eq!(untagged["not_saved"], "environment_needed");
     assert!(untagged["connection"].is_null());
-    assert!(untagged["test"]["services"].is_array(), "the test ran");
+    assert!(untagged["test"].is_null(), "no test without a tag");
+    assert!(rig.google.received().is_empty(), "nothing was sent");
     let unknown = rig
         .run(
             "connections.add_service_account",
@@ -602,10 +608,43 @@ fn a_connection_is_not_saved_without_a_tag_or_for_an_unknown_project() {
     assert_eq!(rig.stored("credentials"), 0);
     assert!(rig.list().is_empty());
     assert!(rig.engine.take_changes().connections.appeared.is_empty());
-    // Without a test, a tag is enough to save.
-    let untested = rig.add_key(&json!({ "test": false, "project_id": "demo-gone" }));
-    assert!(untested["test"].is_null());
-    assert_eq!(untested["connection"]["project_id"], "demo-gone");
+}
+
+/// Every command that adds a connection tests it, and none saves one for a project Google does
+/// not know: no parameter skips the test (CON-002, CON-102).
+#[test]
+fn no_adding_command_saves_a_connection_its_test_did_not_check() {
+    covers!("CON-002");
+    let rig = rig();
+    let from = id_of(&rig.add_key(&json!({})));
+    let saved = rig.stored("connections");
+    let adding = [
+        (
+            "connections.add_service_account",
+            json!({ "key": key_file(ACCOUNT, 11), "project_id": "demo-gone",
+                    "environment": "production" }),
+        ),
+        (
+            "connections.add_access_token",
+            json!({ "token": PASTED, "project_id": "demo-gone", "environment": "production" }),
+        ),
+        (
+            "connections.add_project",
+            json!({ "from": from, "project_id": "demo-gone", "environment": "production" }),
+        ),
+    ];
+    for (id, params) in &adding {
+        let added = rig.run(id, params).unwrap();
+        assert_eq!(added["not_saved"], "project_unknown", "{id}");
+        assert_eq!(added["test"]["project_unknown"], true, "{id}");
+        // Asking to skip the test is refused before anything is sent or kept.
+        let mut untested = params.clone();
+        merge(&mut untested, &json!({ "test": false }));
+        let refused = rig.run(id, &untested).unwrap_err();
+        assert_eq!(refused.category(), Category::InvalidInput, "{id}");
+    }
+    assert_eq!(rig.stored("connections"), saved);
+    assert_eq!(rig.list().len(), 1);
 }
 
 /// A file that is not a key, a typed project ID that is not one, and a program with no network
@@ -912,6 +951,58 @@ fn the_test_reports_refusals_and_a_credential_that_stopped_working() {
     assert_eq!(tested["test"]["services"][0]["outcome"], "reachable");
     assert_eq!(rig.list()[0]["state"], json!({"state": "ready"}));
     assert!(rig.engine.take_changes().connections.changed.contains(&id));
+}
+
+/// After a renewal that failed for a reason other than the credential, only the user ends the
+/// pause, by the connection test run from the interface or the CLI. A script or an automation
+/// client still tests, with what the cache holds, and starts no renewal inside the pause
+/// (CON-051).
+#[test]
+fn only_the_users_test_ends_the_pause_after_a_failed_renewal() {
+    covers!("CON-051");
+    for (caller, renews) in [
+        (Caller::Script, false),
+        (Caller::Automation, false),
+        (Caller::Interface, true),
+        (Caller::Cli, true),
+    ] {
+        let rig = rig();
+        let id = id_of(&rig.add_key(&json!({})));
+        // A new run: no token is cached.
+        let rig = rig.restarted(&WITH_VAULT);
+        rig.google.set(|state| state.fail_tokens = true);
+        let failed = rig
+            .run_as(
+                caller,
+                "connections.test",
+                &json!({ "connection": id }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            failed["test"]["services"][0]["outcome"], "failed",
+            "{caller:?}"
+        );
+        // Within the ten seconds, with the token endpoint working again.
+        rig.google.set(|state| state.fail_tokens = false);
+        let asked = rig.google.token_requests().len();
+        let again = rig
+            .run_as(
+                caller,
+                "connections.test",
+                &json!({ "connection": id }),
+                None,
+            )
+            .unwrap();
+        let outcome = &again["test"]["services"][0]["outcome"];
+        if renews {
+            assert_eq!(outcome, "reachable", "{caller:?}");
+            assert!(rig.google.token_requests().len() > asked, "{caller:?}");
+        } else {
+            assert_eq!(outcome, "failed", "{caller:?}: the pause holds");
+            assert_eq!(rig.google.token_requests().len(), asked, "{caller:?}");
+        }
+    }
 }
 
 // ----- settings, duplicates and order ----------------------------------------------------------
@@ -1243,6 +1334,102 @@ fn removing_a_credential_removes_its_connections_and_signs_a_google_account_out(
     assert!(rig.list().is_empty());
 }
 
+/// A pasted token given to other connections, by adding another project with it and by
+/// duplicating, is one credential: removing it from any of them names every connection that
+/// holds it, removes them all, and leaves no copy of the token in the driver (CON-109, CON-054).
+#[test]
+fn removing_a_pasted_token_removes_every_connection_that_holds_it() {
+    covers!("CON-109", "CON-054");
+    for named in 0..3 {
+        let rig = rig();
+        let first = id_of(&rig.add_token(&json!({ "name": "First" })));
+        let second = id_of(
+            &rig.run(
+                "connections.add_project",
+                &json!({ "from": first, "project_id": "demo-other", "name": "Second",
+                         "environment": "staging" }),
+            )
+            .unwrap(),
+        );
+        let third = rig
+            .run(
+                "connections.duplicate",
+                &json!({ "connection": second, "name": "Third" }),
+            )
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // Another token, pasted on its own, is another credential and stays.
+        let other = id_of(&rig.add_token(&json!({ "name": "Other" })));
+        let holders = [&first, &second, &third];
+        let listed = rig.list();
+        let token_of = |id: &str| {
+            listed
+                .iter()
+                .find(|view| view["id"] == id)
+                .map(|view| view["credential"].clone())
+                .unwrap()
+        };
+        assert!(token_of(&first).is_string());
+        for holder in holders {
+            assert_eq!(
+                token_of(holder),
+                token_of(&first),
+                "grouped as one credential"
+            );
+        }
+        assert_ne!(token_of(&other), token_of(&first));
+
+        let (id, name) = [(&first, "First"), (&second, "Second"), (&third, "Third")][named];
+        let refused = rig
+            .run(
+                "connections.remove_credential",
+                &json!({ "connection": id }),
+            )
+            .unwrap_err();
+        assert_eq!(refused.code(), CONFIRMATION_REQUIRED);
+        assert_eq!(refused.fact("connections"), Some(3_u64.into()), "{name}");
+        assert_eq!(refused.fact("credential_destroyed"), Some(true.into()));
+        let removed = rig
+            .confirmed(
+                "connections.remove_credential",
+                &json!({ "connection": id }),
+                name,
+            )
+            .unwrap();
+        let mut gone: Vec<&str> = removed["removed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect();
+        gone.sort_unstable();
+        let mut expected: Vec<&str> = holders.iter().map(|id| id.as_str()).collect();
+        expected.sort_unstable();
+        assert_eq!(gone, expected, "{name}");
+        let left: Vec<Value> = rig.list();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0]["id"], other.as_str());
+        let net = rig.engine.local().net();
+        for holder in holders {
+            let held = RecordId::parse(holder).unwrap();
+            assert!(
+                block_on(crate::commands::connections::add::pasted_token(net, &held))
+                    .unwrap()
+                    .is_none(),
+                "no driver entry holds the token: {name}"
+            );
+        }
+        let kept = RecordId::parse(&other).unwrap();
+        assert!(
+            block_on(crate::commands::connections::add::pasted_token(net, &kept))
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
 /// Writes a Google sign-in connection as an earlier run would have, and returns its ID.
 fn seed_google_sign_in(source: &Source) -> String {
     let ports = firecraft_store::Ports {
@@ -1554,9 +1741,6 @@ fn the_last_test_is_kept_from_the_add_and_from_each_test() {
     assert_eq!(last["test"], added["test"], "the add's own test");
     assert_eq!(rig.list()[0]["last_test"], *last);
 
-    let untested = rig.add_token(&json!({ "name": "Untested", "test": false }));
-    assert_eq!(untested["connection"]["last_test"], Value::Null);
-
     // A test replaces the last one: here every service is now refused.
     rig.google.set(|state| state.deny_probes = true);
     let tested = rig
@@ -1636,4 +1820,35 @@ fn the_last_test_goes_with_its_connection_and_with_the_run() {
         .unwrap();
     assert_eq!(rig.stored("connections"), before);
     assert_eq!(rig.list()[0]["last_test"]["at"], RIG_TIME);
+}
+
+/// Erasing all data forgets every connection held in memory: the book, the safety policy's
+/// marks and the token driver's entries, a pasted token's included (SEC-092, CON-054).
+#[test]
+fn erasing_all_data_forgets_every_connection_and_its_token() {
+    covers!("SEC-092", "CON-054");
+    let rig = rig();
+    let key = id_of(&rig.add_key(&json!({ "name": "Key" })));
+    let pasted = id_of(&rig.add_token(&json!({ "name": "Pasted" })));
+    let net = rig.engine.local().net();
+    for id in [&key, &pasted] {
+        assert!(net.marks.get(id).is_some());
+    }
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert!(rig.list().is_empty());
+    for id in [&key, &pasted] {
+        assert!(net.marks.get(id).is_none(), "no mark is left");
+        let held = block_on(net.driver.with_token(
+            &RecordId::parse(id).unwrap(),
+            firecraft_auth::scopes::ScopeSet::NONE,
+            |_, _, _| (),
+        ))
+        .unwrap();
+        assert_eq!(
+            held.unwrap_err().code(),
+            firecraft_auth::driver::UNKNOWN_CONNECTION,
+            "no driver entry is left"
+        );
+    }
 }

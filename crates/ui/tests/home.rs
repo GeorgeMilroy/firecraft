@@ -457,6 +457,8 @@ fn opening_makes_the_connection_active_and_sends_no_request() {
     covers!(UI: "UX-361", "UX-006");
     let home = HomeRig::new();
     three(&home);
+    // A new run: the test each add ended with is not of this session.
+    let home = home.restarted(CredentialHome::Vault, true);
     let mut harness = home.mount(WIDE, HIGH);
     open(&home, &mut harness, "Alpha");
     assert_eq!(harness.state().0.destination(), Destination::Overview);
@@ -741,6 +743,39 @@ fn a_dropped_json_file_starts_adding_and_any_other_file_is_refused() {
         &harness,
         "The files were not opened: drop one file at a time."
     ));
+}
+
+/// A dropped file's name is the system's: the message that refuses it shows it cleaned and cut
+/// (SEC-128).
+#[test]
+fn a_dropped_files_name_is_shown_cleaned_and_cut() {
+    covers!(UI: "SEC-128");
+    let home = HomeRig::new();
+    let mut harness = home.mount(WIDE, HIGH);
+    let name = format!("notes\u{202E}txt.{}", "x".repeat(300));
+    drop_files(&mut harness, &[name.as_str()]);
+    run(&home, &mut harness);
+    let mut shown: String = format!("notes\u{25A1}txt.{}", "x".repeat(300))
+        .chars()
+        .take(80)
+        .collect();
+    shown.push('\u{2026}');
+    assert!(
+        shows(
+            &harness,
+            &format!(
+                "{shown} was not opened: only a JSON file, such as a service account key, \
+                 starts adding a project."
+            )
+        ),
+        "{:#?}",
+        labels(&harness)
+    );
+    assert!(
+        labels(&harness)
+            .iter()
+            .all(|label| !label.contains('\u{202E}'))
+    );
 }
 
 #[test]

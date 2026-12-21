@@ -231,6 +231,14 @@ impl Slot {
         self.keys.clone().ok_or_else(|| self.state.unavailable())
     }
 
+    /// Lets go of the key-value store and the key protector once the store is removed from the
+    /// device (SEC-092): the next opening asks the source for new ones. The instance lock stays
+    /// held.
+    pub(crate) fn forget_adapters(&mut self) {
+        self.kv = None;
+        self.keys = None;
+    }
+
     /// The opened store and its keeper, whether or not the connections were read.
     pub(crate) fn keeper(&mut self) -> Result<(&mut Store, &Keeper), Error> {
         let unavailable = self.state.unavailable();

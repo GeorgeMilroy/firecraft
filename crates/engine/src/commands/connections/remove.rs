@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::{open, saved};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::commands::google::account_confirmation;
+use crate::connections::Holding;
 use crate::connections::google::{
     MANUAL_REVOCATION_PAGE, NO_SUCH_ACCOUNT, attention_of, secret_copy, sign_in_of,
 };
@@ -98,6 +99,9 @@ pub struct RemoveOutput {
     /// Its credential was deleted with it: it was the last connection to use a service account
     /// key (SEC-007). A Google sign-in stays until it is signed out (CON-132).
     pub credential_destroyed: bool,
+    /// Its credential would have been deleted with it, but is kept: some saved connections
+    /// cannot be read, and one of them may use it (LOC-015).
+    pub kept_for_unreadable: bool,
 }
 
 /// `connections.remove` (CON-054, SEC-007, CON-132, SEC-124).
@@ -165,6 +169,7 @@ impl Command for Remove {
             Ok(RemoveOutput {
                 removed: id.as_str().to_owned(),
                 credential_destroyed: removal == Removal::WithCredential,
+                kept_for_unreadable: removal == Removal::KeptForUnreadable,
             })
         })
     }
@@ -286,10 +291,14 @@ async fn credential_users(
     let held = saved(slot, &id)?;
     let (store, keeper, book) = slot.connections()?;
     match held.record.method {
+        // Every connection that holds the same pasted token goes with it (CON-109).
         Method::PastedToken => Ok(Target::Kept {
             name: held.record.name,
             credential: None,
-            users: vec![id.clone()],
+            users: match held.holding {
+                Holding::Pasted { token: Some(token) } => book.holders_of(token),
+                _ => vec![id.clone()],
+            },
         }),
         Method::ServiceAccountKey | Method::GoogleSignIn => {
             let Some(credential) = held.record.credential.clone() else {
@@ -477,14 +486,25 @@ impl Command for RemoveCredential {
                 } => (credential, users),
             };
             let (store, keeper, book) = slot.connections()?;
+            let mut failed = None;
             let removed = match credential {
                 Some(credential) => keeper.remove_credential(store, &credential).await?,
                 None => {
-                    let Some(id) = users.first() else {
+                    if users.is_empty() {
                         return Err(Error::new(Category::InvalidInput, WRONG_KIND));
-                    };
-                    keeper.remove(store, id).await?;
-                    vec![id.clone()]
+                    }
+                    // Those removed before a failure are gone: the engine forgets them too.
+                    let mut removed = Vec::with_capacity(users.len());
+                    for id in users {
+                        match keeper.remove(store, &id).await {
+                            Ok(_) => removed.push(id),
+                            Err(error) => {
+                                failed = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    removed
                 }
             };
             for gone in &removed {
@@ -496,6 +516,9 @@ impl Command for RemoveCredential {
             context.local().changed(|changes| {
                 changes.connections.went.extend(removed.iter().cloned());
             });
+            if let Some(error) = failed {
+                return Err(error);
+            }
             Ok(RemoveCredentialOutput {
                 removed,
                 revocation: None,

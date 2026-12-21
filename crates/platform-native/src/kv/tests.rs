@@ -150,3 +150,30 @@ fn a_range_that_ends_before_it_starts_is_empty_without_asking_the_engine() {
     assert!(!is_empty_range(&KeyRange::all()));
     assert!(!is_empty_range(&KeyRange::prefix(b"\xff")));
 }
+
+/// Destroying the store closes it and deletes its database file, then the copy; afterwards every
+/// call fails, and the store opened next in the same place is a new, empty one (SEC-092).
+#[test]
+fn destroying_the_store_deletes_its_file_and_its_copy() {
+    covers!("SEC-092", "LOC-022");
+    let temp = TempDir::new("firecraft-kv-unit-destroy").unwrap();
+    let dir = temp.path().join("store");
+    let store = open(&dir);
+    fill(&store, 4, 16);
+    block_on(store.make_backup(None)).unwrap();
+    assert!(dir.join(STORE_FILE).exists());
+    assert!(dir.join(BACKUP_DIR).exists());
+    block_on(store.destroy()).unwrap();
+    assert!(!dir.join(STORE_FILE).exists(), "the database file is gone");
+    assert!(!dir.join(BACKUP_DIR).exists(), "the copy is gone");
+    assert!(!dir.join(BACKUP_PARTIAL).exists());
+    let after = block_on(store.scan(T, KeyRange::all(), usize::MAX)).unwrap_err();
+    assert_eq!(after.code(), super::ENGINE_FAILED);
+    drop(store);
+    let next = open(&dir);
+    assert!(
+        block_on(next.scan(T, KeyRange::all(), usize::MAX))
+            .unwrap()
+            .is_empty()
+    );
+}

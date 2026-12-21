@@ -362,7 +362,8 @@ pub struct ImportOutput {
     pub applied: bool,
     /// The settings that change. Each with `weakens` set must be confirmed on its own.
     pub changes: Vec<SettingChange>,
-    /// How many settings of the file this build does not know: they are kept as they are.
+    /// How many settings of the file this build does not know: they are left out, never stored
+    /// (SEC-065).
     pub unknown_settings: usize,
     /// The sections of the file that were not imported: not chosen, or not read by this build.
     pub skipped_sections: Vec<&'static str>,

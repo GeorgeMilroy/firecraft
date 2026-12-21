@@ -69,6 +69,9 @@ pub const REPLACE_NEEDS_VAULT: firecraft_model::ErrorCode =
 pub const SIGN_IN_NEEDS_VAULT: firecraft_model::ErrorCode =
     error_code!("store.keeping.sign_in_needs_vault");
 
+/// A connection record was given to be saved under another connection's ID.
+pub const ID_MISMATCH: firecraft_model::ErrorCode = error_code!("store.keeping.id_mismatch");
+
 /// An OAuth client is used by a Google sign-in, which must be signed out first (CON-133).
 pub const CLIENT_IN_USE: firecraft_model::ErrorCode = error_code!("store.keeping.client_in_use");
 
@@ -110,6 +113,33 @@ pub enum Removal {
     /// The connection was deleted; its credential, if it had one, stays: another connection uses
     /// it, or it is a kind that outlives its connections.
     ConnectionOnly,
+    /// The connection was deleted. It was the last readable one to use its credential, which
+    /// would have gone with it, but some saved connections cannot be read and one of them may
+    /// name it: the credential is kept (LOC-015, SEC-007).
+    KeptForUnreadable,
+}
+
+/// What saving a connection did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Saved {
+    /// The connection was saved, and the credential it no longer names, if that one goes with
+    /// its last connection, was deleted with the save.
+    Done,
+    /// The connection was saved. The credential it no longer names would have gone, but some
+    /// saved connections cannot be read and one of them may name it: it is kept (LOC-015,
+    /// SEC-007).
+    OldKeptForUnreadable,
+}
+
+/// The credential that a save or a removal leaves without a readable user.
+enum Unused {
+    /// None: the connection named none, another connection uses it, or it outlives its
+    /// connections.
+    None,
+    /// This one, which goes.
+    Goes(RecordId),
+    /// One that would go, kept because a connection that cannot be read may name it.
+    Kept,
 }
 
 /// Saves, reads and removes connections and their credentials, keeping each credential where
@@ -166,26 +196,38 @@ impl Keeper {
     /// and that goes with its last connection (a service account key), that credential is deleted
     /// in the same batch, or dropped from the session's memory (SEC-007, CON-054, CON-101).
     ///
+    /// When some saved connections cannot be read, one of them may name that credential: it is
+    /// then kept, and the result says so (LOC-015).
+    ///
     /// # Errors
     ///
-    /// [`CREDENTIAL_MISMATCH`] when the connection does not name the credential given, or names
-    /// one when none is given and none is kept; otherwise the store's error.
+    /// [`ID_MISMATCH`] when the record's ID is not `id`; [`CREDENTIAL_MISMATCH`] when the
+    /// connection does not name the credential given, or names one when none is given and none
+    /// is kept; otherwise the store's error.
     pub async fn save(
         &self,
         store: &mut Store,
         id: &RecordId,
         connection: ConnectionRecord,
         credential: Option<(RecordId, CredentialRecord)>,
-    ) -> Result<(), Error> {
+    ) -> Result<Saved, Error> {
+        if connection.id != *id {
+            return Err(Error::new(Category::InvalidInput, ID_MISMATCH));
+        }
         match (&connection.credential, &credential) {
             (Some(named), Some((given, _))) if named == given => {}
             (None, None) => {}
             (Some(named), None) if self.credential(store, named).await?.is_some() => {}
             _ => return Err(Error::new(Category::InvalidInput, CREDENTIAL_MISMATCH)),
         }
-        let replaced = self
+        let (replaced, saved) = match self
             .replaced(store, id, connection.credential.as_ref())
-            .await?;
+            .await?
+        {
+            Unused::None => (None, Saved::Done),
+            Unused::Goes(old) => (Some(old), Saved::Done),
+            Unused::Kept => (None, Saved::OldKeptForUnreadable),
+        };
         let put_connection = vec![Change::Put(id.record_key(), connection)];
         match self.home {
             CredentialHome::Vault => {
@@ -197,12 +239,13 @@ impl Keeper {
                     credentials.push(Change::Delete(old.record_key()));
                 }
                 if credentials.is_empty() {
-                    store.write::<Connections>(put_connection).await
+                    store.write::<Connections>(put_connection).await?;
                 } else {
                     store
                         .write_pair::<Connections, Credentials>(put_connection, credentials)
-                        .await
+                        .await?;
                 }
+                Ok(saved)
             }
             CredentialHome::Session => {
                 store.write::<Connections>(put_connection).await?;
@@ -213,7 +256,7 @@ impl Keeper {
                 if let Some((credential_id, record)) = credential {
                     session.insert(credential_id, record);
                 }
-                Ok(())
+                Ok(saved)
             }
         }
     }
@@ -232,33 +275,43 @@ impl Keeper {
         store: &Store,
         id: &RecordId,
         named: Option<&RecordId>,
-    ) -> Result<Option<RecordId>, Error> {
+    ) -> Result<Unused, Error> {
         let Some(old) = self
             .connection(store, id)
             .await?
             .and_then(|stored| stored.credential)
         else {
-            return Ok(None);
+            return Ok(Unused::None);
         };
         if named == Some(&old) {
-            return Ok(None);
+            return Ok(Unused::None);
         }
-        let users = store
-            .list::<Connections>()
-            .await?
+        self.unused(store, old).await
+    }
+
+    /// Whether the credential `old`, used by the connection being saved or removed, goes with
+    /// it: when no other readable connection names it and it goes with its last connection. It
+    /// is kept when some connections cannot be read, since one of them may name it (LOC-015).
+    async fn unused(&self, store: &Store, old: RecordId) -> Result<Unused, Error> {
+        let listing = store.list::<Connections>().await?;
+        let users = listing
             .records
             .iter()
             .filter(|listed| listed.record.credential.as_ref() == Some(&old))
             .count();
-        // The stored connection being saved is one of them.
+        // The stored connection being saved or removed is one of them.
         if users > 1 {
-            return Ok(None);
+            return Ok(Unused::None);
         }
         let goes = self
             .credential(store, &old)
             .await?
             .is_some_and(|credential| credential.goes_with_its_last_connection());
-        Ok(goes.then_some(old))
+        Ok(match (goes, listing.unreadable.is_empty()) {
+            (false, _) => Unused::None,
+            (true, true) => Unused::Goes(old),
+            (true, false) => Unused::Kept,
+        })
     }
 
     /// The connection `id`, if it is stored and readable.
@@ -554,7 +607,8 @@ impl Keeper {
     /// Removes the connection `id`. When it was the last connection to use its credential and
     /// that credential goes with its last connection (a service account key), the credential is
     /// deleted in the same batch (CON-054, SEC-007); in the session it is dropped from memory,
-    /// which erases it. A Google sign-in and an OAuth client stay (CON-132).
+    /// which erases it. A Google sign-in and an OAuth client stay (CON-132). While some saved
+    /// connections cannot be read, such a credential is kept (LOC-015).
     ///
     /// The caller discards the connection's tokens at once (CON-054).
     ///
@@ -571,24 +625,17 @@ impl Keeper {
             store.write::<Connections>(delete_connection).await?;
             return Ok(Removal::ConnectionOnly);
         };
-        let others = store
-            .list::<Connections>()
-            .await?
-            .records
-            .iter()
-            .filter(|listed| listed.record.credential.as_ref() == Some(&credential_id))
-            .count();
-        // The connection being removed is one of them.
-        let still_used = others > 1;
-        let goes = !still_used
-            && self
-                .credential(store, &credential_id)
-                .await?
-                .is_some_and(|credential| credential.goes_with_its_last_connection());
-        if !goes {
-            store.write::<Connections>(delete_connection).await?;
-            return Ok(Removal::ConnectionOnly);
-        }
+        let credential_id = match self.unused(store, credential_id).await? {
+            Unused::Goes(credential_id) => credential_id,
+            Unused::None => {
+                store.write::<Connections>(delete_connection).await?;
+                return Ok(Removal::ConnectionOnly);
+            }
+            Unused::Kept => {
+                store.write::<Connections>(delete_connection).await?;
+                return Ok(Removal::KeptForUnreadable);
+            }
+        };
         match self.home {
             CredentialHome::Vault => {
                 store

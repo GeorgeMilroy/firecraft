@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use firecraft_i18n::key;
 use firecraft_model::{
-    Category, Confirm, Effect, Error, RunsAs, Scope, StaticText, Undo, error_code, text,
+    Category, Confirm, Effect, Error, Level, Record, RunsAs, Scope, StaticText, Undo, error_code,
+    text,
 };
 use firecraft_ports::{BoxFuture, KeyRange, KvStore, WriteBatch};
 use firecraft_store::layout::RECORDS;
@@ -406,9 +407,11 @@ pub struct EraseOutput {
 }
 
 /// The `data.erase_all` command (SEC-092): removes the device's keys first, then every stored
-/// entry, then the pre-migration copy. An erasure that stops on the way leaves a store that
-/// nothing can read; the next start reports it (LOC-016), and this command finishes it. It runs
-/// also while the saved data cannot be read.
+/// entry, then the store itself (on desktop its database file), then the pre-migration copy,
+/// then the logs with the crash notes among them. An erasure that stops on the way leaves a
+/// store that nothing can read; the next start reports it (LOC-016), and this command finishes
+/// it. It runs also while the saved data cannot be read. The instance lock stays held: removing
+/// it could let a second instance open the store as well.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EraseAll;
 
@@ -461,6 +464,24 @@ impl Command for EraseAll {
             // Whatever happens next, the store as it was opened is no longer what is stored.
             context.local().close(&mut slot);
             let result = erase(&*keys, &kv).await;
+            let result = match result {
+                Ok(removed) => {
+                    // The store is gone from the device, or its removal was tried: whatever is
+                    // opened next is a new one.
+                    let destroyed = kv.destroy().await;
+                    slot.forget_adapters();
+                    drop(kv);
+                    let logs = context.ports().logger.erase().await;
+                    finished(removed, destroyed, logs)
+                }
+                Err(error) => Err(error),
+            };
+            if result.is_ok() {
+                context
+                    .ports()
+                    .logger
+                    .log(Record::new(Level::Info, text!("all data erased")));
+            }
             drop(slot);
             context.local().changed(|changes| {
                 changes.erased = result.is_ok();
@@ -471,7 +492,28 @@ impl Command for EraseAll {
     }
 }
 
-/// The steps of SEC-092, in its order: the keys, then the store, then the pre-migration copy.
+/// The store's files could not be removed after its keys and records were (SEC-092): nothing
+/// readable is left, and the next erasure removes them.
+pub const STORE_NOT_REMOVED: firecraft_model::ErrorCode =
+    error_code!("data.erase.store_not_removed");
+
+/// The log files, with the crash notes among them, could not all be removed (SEC-092).
+pub const LOGS_NOT_REMOVED: firecraft_model::ErrorCode = error_code!("data.erase.logs_not_removed");
+
+/// The result of the erasure, from the removal of the store and of the logs: the first failure,
+/// each with its own error.
+fn finished(
+    removed: u64,
+    destroyed: Result<(), Error>,
+    logs: Result<(), Error>,
+) -> Result<u64, Error> {
+    destroyed.map_err(|error| Error::new(error.category(), STORE_NOT_REMOVED))?;
+    logs.map_err(|error| Error::new(error.category(), LOGS_NOT_REMOVED))?;
+    Ok(removed)
+}
+
+/// The first steps of SEC-092, in its order: the keys, then every stored entry. The store's
+/// files, the copy and the logs follow in the command.
 async fn erase(
     keys: &dyn firecraft_ports::KeyProtector,
     kv: &Arc<dyn KvStore>,
@@ -489,6 +531,5 @@ async fn erase(
         });
         kv.write(batch).await?;
     }
-    kv.remove_backup(None).await?;
     Ok(removed)
 }

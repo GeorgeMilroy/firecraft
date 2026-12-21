@@ -902,7 +902,8 @@ async fn read_import(picker: &dyn FilePicker) -> Result<Option<Chosen>, Error> {
             _ => break,
         }
     }
-    let name = source.name().to_owned();
+    // Shown in the dialog's title and in messages, cleaned and cut (SEC-128).
+    let name = view::file_name(source.name());
     // The file is no longer needed: it is closed before anything else happens (SEC-006).
     drop(source);
     let contents = String::from_utf8(bytes).ok();
@@ -1023,16 +1024,9 @@ fn erase_dialog(ctx: &Context, screens: &mut Screens) {
                     ui,
                     &tr!(
                         "This removes from this device your settings, connections and \
-                         credentials, the key that protects them, and the copy kept while saved \
-                         data is updated. FireCraft then starts as it did the first time. This \
-                         cannot be undone."
-                    ),
-                );
-                dialog_text(
-                    ui,
-                    &tr!(
-                        "The log files and the notes of earlier crashes stay: this version does \
-                         not remove them yet."
+                         credentials, the key that protects them, the copy kept while saved data \
+                         is updated, and the log files with the notes of earlier crashes. \
+                         FireCraft then starts as it did the first time. This cannot be undone."
                     ),
                 );
                 if let Some(sentence) = statement.sign_ins_sentence() {
@@ -1188,7 +1182,8 @@ fn import_blocked(
         .count();
     if !settings_section {
         Some(tr!("Choose the settings section to import it."))
-    } else if review.changes.is_empty() && review.unknown_settings == 0 {
+    } else if review.changes.is_empty() {
+        // Settings this version does not know are left out, so they change nothing either.
         Some(tr!("The file changes no setting."))
     } else if off > 0 {
         Some(tr!(
@@ -1261,8 +1256,8 @@ fn import_body(
         dialog_text(
             ui,
             &tr!(
-                one: "{count} setting in the file is one this version does not know; it is kept as it is.",
-                other: "{count} settings in the file are ones this version does not know; they are kept as they are.",
+                one: "{count} setting in the file is one this version does not know; it is left out.",
+                other: "{count} settings in the file are ones this version does not know; they are left out.",
                 count = review.unknown_settings,
             ),
         );

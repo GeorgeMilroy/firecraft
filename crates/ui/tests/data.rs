@@ -582,8 +582,9 @@ fn erasing_needs_the_word_erase_and_ends_where_a_first_run_starts() {
     assert!(shows(
         &harness,
         "This removes from this device your settings, connections and credentials, the key that \
-         protects them, and the copy kept while saved data is updated. FireCraft then starts as \
-         it did the first time. This cannot be undone."
+         protects them, the copy kept while saved data is updated, and the log files with the \
+         notes of earlier crashes. FireCraft then starts as it did the first time. This cannot \
+         be undone."
     ));
     for wrong in ["Erase", "ERASE", "erase all", "settings", ""] {
         let field = harness.get_by_role_and_label(Role::TextInput, "Type erase to confirm");
@@ -735,7 +736,7 @@ fn an_exported_file_imported_shows_each_change_the_skipped_sections_and_the_unkn
     assert!(shows(&harness, "connections"));
     assert!(shows(
         &harness,
-        "1 setting in the file is one this version does not know; it is kept as it is."
+        "1 setting in the file is one this version does not know; it is left out."
     ));
     // Nothing is applied before the user imports.
     assert_eq!(harness.state().0.preferences().theme, ThemeChoice::Dark);
@@ -743,9 +744,67 @@ fn an_exported_file_imported_shows_each_change_the_skipped_sections_and_the_unkn
     settle(&rig, &mut harness);
     assert_eq!(harness.state().0.preferences().theme, ThemeChoice::Light);
     assert!(shows(&harness, "1 setting imported from laptop.json."));
-    // The setting this version does not know is kept, and exported again.
+    // The setting this version does not know was left out, so it is not exported again.
     let again = export(&rig, &mut harness);
-    assert!(again.contains("\"appearance.sparkle\": 3"), "{again}");
+    assert!(!again.contains("appearance.sparkle"), "{again}");
+}
+
+/// A name with a right-to-left override and 300 more characters, as a file can be called.
+fn hostile_file_name(extension: &str) -> String {
+    format!("invoice\u{202E}nosj.{extension}{}", "x".repeat(300))
+}
+
+/// What the interface shows of `hostile_file_name`: the override as a visible mark, cut with an
+/// ellipsis after 80 characters.
+fn shown_file_name(extension: &str) -> String {
+    let mut shown: String = format!("invoice\u{25A1}nosj.{extension}{}", "x".repeat(300))
+        .chars()
+        .take(80)
+        .collect();
+    shown.push('\u{2026}');
+    shown
+}
+
+/// The name of an imported file is the system's, so it is shown cleaned and cut, in the
+/// dialog's title, in what it says to a screen reader, and in the message after the import
+/// (SEC-128).
+#[test]
+fn an_imported_files_name_is_shown_cleaned_and_cut() {
+    covers!(UI: "SEC-128");
+    let saved = Saved::new();
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    let contents = "{\n  \"firecraft\": \"settings\",\n  \"formatVersion\": 1,\n  \"settings\": {\n    \"appearance.theme\": \"dark\"\n  }\n}\n";
+    import(&rig, &mut harness, &hostile_file_name("exe"), contents);
+    let shown = shown_file_name("exe");
+    assert!(
+        has(
+            &harness,
+            Role::Dialog,
+            &format!("Import settings from {shown}?")
+        ),
+        "{:#?}",
+        labels(&harness)
+    );
+    assert!(
+        labels(&harness)
+            .iter()
+            .all(|label| !label.contains('\u{202E}') && !label.contains(&"x".repeat(100))),
+        "{:#?}",
+        labels(&harness)
+    );
+    click(&mut harness, "Import 1 change");
+    settle(&rig, &mut harness);
+    assert!(shows(
+        &harness,
+        &format!("1 setting imported from {shown}.")
+    ));
+    assert!(
+        labels(&harness)
+            .iter()
+            .all(|label| !label.contains('\u{202E}'))
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ use firecraft_clients::ProjectId;
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
 use firecraft_ports::BoxFuture;
+use firecraft_store::keeping::Saved;
 use firecraft_store::records::{
     ConnectionRecord, CredentialRecord, Method, RecordId, ServiceAccountKeyRecord, UserProject,
 };
@@ -67,6 +68,9 @@ pub struct SetCredentialParams {
 pub struct SetCredentialOutput {
     /// The connection, with its new credential.
     pub connection: ConnectionView,
+    /// The credential it no longer uses would have been deleted, but is kept: some saved
+    /// connections cannot be read, and one of them may use it (LOC-015).
+    pub kept_for_unreadable: bool,
 }
 
 /// `connections.set_credential` (CON-028, CON-101, CON-054, LOC-041): supplies a missing
@@ -206,15 +210,17 @@ impl Command for SetCredential {
             let mut slot = open(&context).await?;
             let (store, keeper, book) = slot.connections()?;
             // The next token of a pasted-token connection changes nothing stored (CON-028).
+            let mut kept_for_unreadable = false;
             if record != held.record {
                 // One batch: the new credential, and the old key when nothing else uses it
                 // (CON-054, CON-101).
                 let credential_for_save = credential
                     .as_ref()
                     .map(|(credential_id, record)| (credential_id.clone(), record.duplicate()));
-                keeper
+                let saved = keeper
                     .save(store, &id, record.clone(), credential_for_save)
                     .await?;
+                kept_for_unreadable = saved == Saved::OldKeptForUnreadable;
             }
             // The next token of a pasted-token connection is not a replacement (CON-101): its
             // last test stays. Any other credential is a new one, not yet tested (UX-361).
@@ -229,7 +235,10 @@ impl Command for SetCredential {
             let holding = match pasted {
                 Some(token) => {
                     net.driver.supply_pasted(&id, token)?;
-                    crate::connections::Holding::Pasted { supplied: true }
+                    // A token given here is a new one, whoever held the last (CON-109).
+                    crate::connections::Holding::Pasted {
+                        token: Some(net.pasted()),
+                    }
                 }
                 None => holding,
             };
@@ -243,7 +252,10 @@ impl Command for SetCredential {
             book.entries.insert(id.clone(), held);
             drop(slot);
             changed(&context, &id);
-            Ok(SetCredentialOutput { connection: view })
+            Ok(SetCredentialOutput {
+                connection: view,
+                kept_for_unreadable,
+            })
         })
     }
 }

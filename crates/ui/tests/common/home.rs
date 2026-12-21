@@ -201,6 +201,11 @@ impl Network {
         self.state.lock().unwrap().sent.clone()
     }
 
+    /// Forgets the requests sent so far: those of the test that ends every add.
+    pub fn forget_sent(&self) {
+        self.state.lock().unwrap().sent.clear();
+    }
+
     /// Answers from now on as `answer` says.
     pub fn answer(&self, answer: Answer) {
         self.state.lock().unwrap().answer = answer;
@@ -352,7 +357,7 @@ impl HomeRig {
         block_on(invocation.outcome()).expect("the command ended")
     }
 
-    /// Saves a connection named `name` with a key of `account` and the tag `tag`, untested, and
+    /// Saves a connection named `name` with a key of `account` and the tag `tag`, tested, and
     /// returns its ID.
     pub fn add_key(&self, name: &str, account: &str, seed: u8, tag: Tag) -> String {
         let added = self
@@ -363,16 +368,17 @@ impl HomeRig {
                     name: Some(name.to_owned()),
                     environment: Some(tag),
                     read_only: false,
-                    test: false,
                     pasted: false,
                 },
                 None,
             )
             .unwrap();
+        // What the test of the add sent is not what the test of Home is about.
+        self.network.forget_sent();
         added.connection.unwrap().id
     }
 
-    /// Saves a connection named `name` with a pasted token, untested, and returns its ID.
+    /// Saves a connection named `name` with a pasted token, tested, and returns its ID.
     pub fn add_token(&self, name: &str, read_only: bool) -> String {
         let added = self
             .call::<AddAccessToken>(
@@ -383,11 +389,12 @@ impl HomeRig {
                     label: None,
                     environment: Some(Tag::Staging),
                     read_only,
-                    test: false,
                 },
                 None,
             )
             .unwrap();
+        // What the test of the add sent is not what the test of Home is about.
+        self.network.forget_sent();
         added.connection.unwrap().id
     }
 

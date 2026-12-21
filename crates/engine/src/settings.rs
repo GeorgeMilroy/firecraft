@@ -6,8 +6,11 @@
 //! CON-117 and CON-118. Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
-//! A setting this build does not know, written by a newer version or found in an imported file,
-//! is kept as it was: it is stored, exported again and never lost by this build (LOC-045).
+//! A setting this build does not know, written to the store by a newer version, is kept as it
+//! was: it is stored, exported again and never lost by this build (LOC-045). One found in an
+//! imported file is left out and counted: this build cannot show whether its value makes
+//! FireCraft less safe, so nobody could confirm it (SEC-065), and a later build that knows it
+//! would apply it unasked.
 
 use std::collections::BTreeMap;
 
@@ -128,7 +131,8 @@ pub struct Settings {
     pub emulator_hub_port: u16,
     /// `behavior.emulator_ui_port` (CON-118).
     pub emulator_ui_port: u16,
-    /// Settings this build does not know, as they were stored or imported, by key.
+    /// Settings this build does not know, as a newer version stored them, by key. An import
+    /// never adds one.
     other: BTreeMap<String, Value>,
 }
 
@@ -320,9 +324,10 @@ impl Settings {
         values
     }
 
-    /// The settings that `values` hold over the defaults. A key this build does not know is
-    /// kept; a value that does not fit its setting leaves the default, so that one setting
-    /// stored by another version never makes the others unreadable.
+    /// The settings that the stored record's `values` hold over the defaults. A key this build
+    /// does not know is kept, since only this user's own newer build can have stored it; a value
+    /// that does not fit its setting leaves the default, so that one setting stored by another
+    /// version never makes the others unreadable.
     #[must_use]
     pub fn from_values(values: &BTreeMap<String, Value>) -> Self {
         let mut settings = Self::default();
@@ -554,13 +559,15 @@ pub struct Plan {
     pub after: Settings,
     /// The settings of this build that change, in the order of [`TABLE`].
     pub changes: Vec<SettingChange>,
-    /// How many settings the section holds that this build does not know: they are kept.
+    /// How many settings the section holds that this build does not know: they are left out.
     pub unknown: usize,
 }
 
 /// What importing `incoming` over `current` would do, with `table` saying which changes weaken
 /// a protection: imported settings replace the current values; settings the file does not name
-/// keep theirs (LOC-045).
+/// keep theirs (LOC-045). A setting `table` does not know is counted and left out: it never
+/// reaches the store unconfirmed (SEC-065). The settings `current` keeps without knowing them
+/// stay as they are.
 ///
 /// # Errors
 ///
@@ -576,10 +583,7 @@ pub fn plan(
     for (key, value) in incoming {
         match table.iter().find(|setting| setting.key == key.as_str()) {
             Some(setting) => after.set(setting.key, value)?,
-            None => {
-                unknown = unknown.saturating_add(1);
-                after.other.insert(key.clone(), value.clone());
-            }
+            None => unknown = unknown.saturating_add(1),
         }
     }
     let mut changes = Vec::new();

@@ -10,6 +10,7 @@ use serde::de::DeserializeOwned;
 
 use crate::invocation::{Emitter, PartialResult, Progress};
 use crate::local::{Held, Local, Slot};
+use crate::safety::Caller;
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// A command: a type with typed parameters and output and an asynchronous `run`.
@@ -146,6 +147,7 @@ pub struct Context {
     ports: Ports,
     events: Arc<dyn Emitter>,
     local: Arc<Local>,
+    caller: Caller,
 }
 
 impl Context {
@@ -154,7 +156,20 @@ impl Context {
             ports,
             events,
             local,
+            caller: Caller::Interface,
         }
+    }
+
+    /// The context of an invocation by `caller`.
+    pub(crate) fn by(mut self, caller: Caller) -> Self {
+        self.caller = caller;
+        self
+    }
+
+    /// Who called the command.
+    #[must_use]
+    pub const fn caller(&self) -> Caller {
+        self.caller
     }
 
     /// The local store, held by this command alone until the guard is dropped.

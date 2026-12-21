@@ -199,7 +199,7 @@ fn a_refusal_of_the_token_endpoint_is_classified_by_its_code_only() {
     else {
         panic!("not a refusal");
     };
-    assert_eq!(code.shown(), "odd\u{FFFD}code");
+    assert_eq!(code.shown(), "odd\u{25A1}code");
     assert_eq!(
         read_exchange_answer(503, b"").unwrap_err(),
         ExchangeFailure::Unavailable { status: 503 }

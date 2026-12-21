@@ -37,6 +37,8 @@ struct State {
     writes_left: Option<usize>,
     /// How many batches committed since the store was made.
     committed: usize,
+    /// How many times the store was destroyed.
+    destroyed: usize,
     /// Changes another writer makes just before the next call of the named operation.
     interjected: Vec<Interjection>,
 }
@@ -75,6 +77,8 @@ impl FakeKvStore {
     pub const HAS_BACKUP: &'static str = "has_backup";
     /// The operation name of `remove_backup`, for [`FakeKvStore::interject_at`] and for a fault.
     pub const REMOVE_BACKUP: &'static str = "remove_backup";
+    /// The operation name of `destroy`, for a fault.
+    pub const DESTROY: &'static str = "destroy";
 
     /// An empty store.
     #[must_use]
@@ -132,6 +136,13 @@ impl FakeKvStore {
     /// Lifts [`FakeKvStore::cut_after`]: the next process can write again.
     pub fn restore(&self) {
         lock(&self.state).writes_left = None;
+    }
+
+    /// How many times the store was destroyed. A destroyed fake goes on as an empty store, as
+    /// the new store its source would open.
+    #[must_use]
+    pub fn destroyed(&self) -> usize {
+        lock(&self.state).destroyed
     }
 
     /// How many batches have committed since the store was made.
@@ -376,6 +387,20 @@ impl KvStore for FakeKvStore {
                 let mut state = lock(&self.state);
                 Self::land(&mut state, Self::REMOVE_BACKUP);
                 copy_condition(&state, require.as_ref()).map(|()| state.backup = None)
+            }
+        };
+        Box::pin(async move { result })
+    }
+
+    fn destroy(&self) -> BoxFuture<'_, Result<(), Error>> {
+        let result = match self.faults.take(Self::DESTROY) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                state.tables.clear();
+                state.backup = None;
+                state.destroyed = state.destroyed.saturating_add(1);
+                Ok(())
             }
         };
         Box::pin(async move { result })

@@ -33,6 +33,7 @@ pub mod capability;
 pub(crate) mod connections;
 pub(crate) mod data;
 pub(crate) mod editing;
+pub(crate) mod emulators;
 pub(crate) mod google;
 pub(crate) mod home;
 pub(crate) mod kept;
@@ -224,6 +225,7 @@ impl App {
                 accounts: google::Accounts::default(),
                 home: home::Home::default(),
                 editing: editing::Editing::default(),
+                emulators: emulators::Emulators::default(),
                 active: None,
                 overview: overview::Overview::default(),
                 opened: false,

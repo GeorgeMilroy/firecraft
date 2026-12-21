@@ -59,6 +59,8 @@ pub(crate) fn show(ui: &mut Ui, links: &Links, test: &TestReport, principal: &st
             service_row(ui, links, service, principal, project);
         });
     }
+    // An emulator connection's test lists its emulators instead (CON-002).
+    crate::app::emulators::report(ui, &test.emulators, TEXT, SECONDARY);
 }
 
 fn service_row(

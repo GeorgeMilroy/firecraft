@@ -1,0 +1,700 @@
+//! The Google Cloud CLI method of Add connection, on desktop (CON-002, CON-003, CON-020 to
+//! CON-022, CON-102, CON-125, SEC-010, SEC-118, SEC-121, SEC-126): the location of `gcloud`, its
+//! confirmation by its full path, the account its token belongs to, and keeping that account
+//! with a project and a tag, or declining it.
+//!
+//! Every step is an engine command: `connections.add_gcloud` examines a location and holds a
+//! decision; `connections.confirm_gcloud_location`, confirmed with the location's full path as
+//! the decision gives it, runs it once and shows whose token it prints; `projects.list` with the
+//! decision lists the account's projects; `connections.answer_gcloud` tests and saves, or
+//! declines. The interface never runs the program, and never shows what it printed: a failure
+//! shows the command the engine names, for the user to run in their own terminal.
+
+use egui::{RichText, Ui};
+use firecraft_engine::commands::connections::AddOutput;
+use firecraft_engine::commands::gcloud::{
+    AddGcloud, AddGcloudOutput, AddGcloudParams, AnswerGcloud, AnswerGcloudOutput,
+    AnswerGcloudParams, ConfirmGcloudLocation, ConfirmLocationOutput, ConfirmLocationParams,
+    GcloudAnswer, GcloudAsks, GcloudDecision,
+};
+use firecraft_engine::commands::projects::{
+    List as ListProjects, ListOutput as ProjectsOutput, ListParams as ProjectsParams,
+};
+use firecraft_engine::connections::view::Tag;
+use firecraft_engine::{Invocation, Options};
+use firecraft_i18n::tr;
+use firecraft_model::Error;
+
+use super::{DATA, SECONDARY, TEXT, fact, report, sentence, words};
+use crate::app::kept::ended;
+use crate::app::screens::Screens;
+use crate::components::chip::{Status, environment_tag};
+use crate::components::choice::{checkbox, radio_group};
+use crate::components::{Button, TextField, feedback};
+use crate::fonts::Type;
+use crate::icons::Icon;
+use crate::tokens::color::Palette;
+use crate::tokens::space;
+use crate::wire;
+
+/// A failure, in words, with the command the engine names for the user's own terminal.
+#[derive(Clone, Debug)]
+struct Failure {
+    text: String,
+    /// The command to run, exactly as the engine names it (CON-022).
+    command: Option<String>,
+}
+
+/// Where the method is.
+enum Step {
+    /// `connections.add_gcloud` examines the location.
+    Examining,
+    /// The location, for the user to confirm by running it (SEC-126).
+    Location(Box<GcloudDecision>),
+    /// The program runs once: version, token, token information.
+    Running,
+    /// The account its token belongs to, to keep with a project and a tag, or to decline.
+    Account(Box<GcloudDecision>),
+    /// The connection is tested and saved.
+    Answering(Box<GcloudDecision>),
+    /// Tested; saved when a tag was chosen.
+    Added(Box<AddOutput>),
+    /// Nothing was kept.
+    Declined,
+    /// It cannot go on: why, and what to do.
+    Failed(Failure),
+}
+
+/// The account's projects, as `projects.list` with the decision gave them (CON-024).
+enum Listing {
+    None,
+    Running(Invocation<ProjectsOutput>),
+    Listed(Vec<String>, bool),
+    Refused(String),
+}
+
+/// The Google Cloud CLI part of Add connection.
+pub(crate) struct Flow {
+    step: Step,
+    started: bool,
+    adding: Option<Invocation<AddGcloudOutput>>,
+    confirming: Option<Invocation<ConfirmLocationOutput>>,
+    answering: Option<Invocation<AnswerGcloudOutput>>,
+    listing: Listing,
+    /// Another location the user typed (CON-125).
+    location: String,
+    project: String,
+    /// The index of the listed project chosen.
+    listed: usize,
+    name: String,
+    /// The index of the chosen tag in [`words::TAGS`]; none at first (CON-003).
+    tag: usize,
+    read_only: bool,
+    problem: Option<String>,
+}
+
+impl Flow {
+    pub(crate) fn new() -> Self {
+        Self {
+            step: Step::Examining,
+            started: false,
+            adding: None,
+            confirming: None,
+            answering: None,
+            listing: Listing::None,
+            location: String::new(),
+            project: String::new(),
+            listed: usize::MAX,
+            name: String::new(),
+            tag: usize::MAX,
+            read_only: false,
+            problem: None,
+        }
+    }
+
+    /// The ID of the connection saved, once the engine said so.
+    pub(crate) fn saved(&self) -> Option<String> {
+        match &self.step {
+            Step::Added(output) => output.connection.as_ref().map(|view| view.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// Stops what runs; a decision left waiting ends with its lifetime.
+    pub(crate) fn end(&mut self) {
+        for cancel in [
+            self.adding
+                .take()
+                .map(|i| Box::new(move || i.cancel()) as Box<dyn FnOnce()>),
+            self.confirming
+                .take()
+                .map(|i| Box::new(move || i.cancel()) as Box<dyn FnOnce()>),
+            self.answering
+                .take()
+                .map(|i| Box::new(move || i.cancel()) as Box<dyn FnOnce()>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            cancel();
+        }
+        if let Listing::Running(listing) = &self.listing {
+            listing.cancel();
+        }
+    }
+
+    /// Examines the location found, or `location` (CON-125).
+    fn examine(&mut self, screens: &Screens, location: Option<String>) {
+        self.problem = None;
+        self.listing = Listing::None;
+        self.step = Step::Examining;
+        self.adding = Some(screens.engine.call::<AddGcloud>(AddGcloudParams {
+            location,
+            connection: None,
+        }));
+    }
+
+    /// Takes in what arrived since the last frame.
+    pub(crate) fn follow(&mut self, screens: &Screens) {
+        if !self.started {
+            self.started = true;
+            self.examine(screens, None);
+        }
+        if let Some(adding) = &mut self.adding
+            && let Some(result) = ended(adding)
+        {
+            self.adding = None;
+            self.step = match result {
+                Ok(output) => Step::Location(Box::new(output.decision)),
+                Err(error) => Step::Failed(failure(&error)),
+            };
+        }
+        if let Some(confirming) = &mut self.confirming
+            && let Some(result) = ended(confirming)
+        {
+            self.confirming = None;
+            self.step = match result {
+                Ok(ConfirmLocationOutput::AccountShown { decision }) => {
+                    Step::Account(Box::new(decision))
+                }
+                Ok(ConfirmLocationOutput::Added { added }) => Step::Added(added),
+                Ok(ConfirmLocationOutput::LocationConfirmed { .. }) => Step::Failed(Failure {
+                    text: tr!("The location was confirmed again."),
+                    command: None,
+                }),
+                Err(error) => Step::Failed(failure(&error)),
+            };
+        }
+        if let Some(answering) = &mut self.answering
+            && let Some(result) = ended(answering)
+        {
+            self.answering = None;
+            let waiting = match std::mem::replace(&mut self.step, Step::Declined) {
+                Step::Answering(decision) => Some(decision),
+                _ => None,
+            };
+            self.step = match (result, waiting) {
+                (Ok(AnswerGcloudOutput::Declined), _) => Step::Declined,
+                // Not saved: the decision waits again, for another project (CON-102).
+                (Ok(AnswerGcloudOutput::Added { added }), Some(decision))
+                    if added.connection.is_none() =>
+                {
+                    self.problem = Some(tr!(
+                        "Nothing was saved: Google does not know the project {project} for this \
+                         account. Check the project ID, or choose another one.",
+                        project = self.project.trim()
+                    ));
+                    Step::Account(decision)
+                }
+                (Ok(AnswerGcloudOutput::Added { added }), _) => Step::Added(added),
+                (Err(error), Some(decision)) if !ends(&error) => {
+                    self.problem = Some(failure(&error).text);
+                    Step::Account(decision)
+                }
+                (Err(error), _) => Step::Failed(failure(&error)),
+            };
+        }
+        if let Listing::Running(listing) = &mut self.listing
+            && let Some(result) = ended(listing)
+        {
+            self.listing = match result {
+                Ok(output) => match output.refused {
+                    Some(_) => Listing::Refused(tr!(
+                        "Google refused the listing. Type the project ID instead."
+                    )),
+                    None => Listing::Listed(
+                        output
+                            .projects
+                            .into_iter()
+                            .map(|project| project.project_id.shown)
+                            .collect(),
+                        output.complete,
+                    ),
+                },
+                Err(error) => Listing::Refused(failure(&error).text),
+            };
+        }
+    }
+
+    // ----- drawing ----------------------------------------------------------------------------
+
+    pub(crate) fn body(&mut self, ui: &mut Ui, screens: &mut Screens) {
+        if let Some(problem) = self.problem.clone() {
+            feedback::banner(ui, Status::Danger, &problem, None);
+            ui.add_space(space::S);
+        }
+        match &self.step {
+            Step::Examining => {
+                let _ = feedback::spinner(ui, &tr!("Looking at the Google Cloud CLI"));
+                sentence(
+                    ui,
+                    &tr!("Nothing is run until you confirm the program's location."),
+                );
+            }
+            Step::Location(decision) => {
+                let decision = decision.clone();
+                location_step(ui, &decision);
+                self.other_location(ui, screens);
+            }
+            Step::Running | Step::Answering(_) => {
+                let label = if matches!(self.step, Step::Running) {
+                    tr!("Running the Google Cloud CLI to learn whose token it prints")
+                } else {
+                    tr!("Testing the connection to each service")
+                };
+                let _ = feedback::spinner(ui, &label);
+            }
+            Step::Account(decision) => {
+                let decision = decision.clone();
+                self.account_step(ui, screens, &decision);
+            }
+            Step::Added(output) => {
+                let output = output.clone();
+                added_step(ui, screens, &output, self.project.trim());
+            }
+            Step::Declined => {
+                feedback::banner(
+                    ui,
+                    Status::Info,
+                    &tr!("Nothing was kept. The Google Cloud CLI's sign-in is as it was."),
+                    None,
+                );
+            }
+            Step::Failed(failed) => {
+                let failed = failed.clone();
+                failed_step(ui, &failed);
+                self.other_location(ui, screens);
+            }
+        }
+    }
+
+    /// The field for another location, and **Use this location** (CON-125).
+    fn other_location(&mut self, ui: &mut Ui, screens: &Screens) {
+        let _ = TextField::new(tr!("Another location"), &mut self.location)
+            .hint(tr!(
+                "The full path of the program, if you want another one than the one shown."
+            ))
+            .show(ui);
+        let typed = self.location.trim().to_owned();
+        if Button::new(tr!("Use this location"))
+            .disabled_if(typed.is_empty().then(|| tr!("Type the full path first.")))
+            .show(ui)
+            .clicked()
+        {
+            self.examine(screens, Some(typed));
+        }
+    }
+
+    fn account_step(&mut self, ui: &mut Ui, screens: &Screens, decision: &GcloudDecision) {
+        let palette = *Palette::of(ui.visuals().dark_mode);
+        let account = decision.account.as_ref();
+        match account.and_then(|account| account.address.as_ref()) {
+            Some(address) => {
+                sentence(
+                    ui,
+                    &tr!("The Google Cloud CLI's token belongs to this account:"),
+                );
+                data(ui, &address.shown, &palette);
+                if account.is_some_and(|account| account.service_account) {
+                    sentence(ui, &tr!("It is a service account."));
+                }
+            }
+            None => sentence(
+                ui,
+                &tr!(
+                    "The account the token belongs to could not be learned. The connection's \
+                     account is then shown as Unknown until a later token names it."
+                ),
+            ),
+        }
+        sentence(
+            ui,
+            &tr!(
+                "Keep it with a project and an environment tag, or decline. Nothing is saved \
+                 until you choose. A choice left waiting too long is dropped, and you then start \
+                 again."
+            ),
+        );
+        self.projects(ui, screens, decision);
+        let _ = TextField::new(tr!("Project ID"), &mut self.project)
+            .hint(tr!(
+                "A project this account can reach. The test checks it before anything is saved."
+            ))
+            .show(ui);
+        let _ = TextField::new(tr!("Name"), &mut self.name)
+            .hint(tr!("Leave empty to use the project ID."))
+            .show(ui);
+        ui.add_space(space::S);
+        let options: Vec<String> = words::TAGS
+            .iter()
+            .map(|tag| words::environment(*tag).name())
+            .collect();
+        let _ = radio_group(ui, &tr!("Environment"), &mut self.tag, &options, None);
+        if let Some(tag) = self.tag() {
+            let _ = environment_tag(ui, words::environment(tag));
+        }
+        let _ = checkbox(
+            ui,
+            &mut self.read_only,
+            &tr!("Read-only: refuse every change to this project's data"),
+            false,
+            None,
+        );
+    }
+
+    /// The account's projects, listed on request (CON-024), or typed (CON-102).
+    fn projects(&mut self, ui: &mut Ui, screens: &Screens, decision: &GcloudDecision) {
+        match &self.listing {
+            Listing::None => {
+                if Button::new(tr!("List the account's projects"))
+                    .icon(Icon::Search)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.listing =
+                        Listing::Running(screens.engine.call::<ListProjects>(ProjectsParams {
+                            connection: None,
+                            account: None,
+                            decision: Some(decision.id.clone()),
+                        }));
+                }
+            }
+            Listing::Running(_) => {
+                let _ = feedback::spinner(ui, &tr!("Listing the account's projects"));
+            }
+            Listing::Refused(text) => {
+                let text = text.clone();
+                feedback::banner(ui, Status::Warning, &text, None);
+            }
+            Listing::Listed(projects, complete) => {
+                if projects.is_empty() {
+                    sentence(
+                        ui,
+                        &tr!(
+                            "The account reaches no Firebase project. Type a project ID, or add \
+                             Firebase to a project in the Firebase console first."
+                        ),
+                    );
+                } else {
+                    let projects = projects.clone();
+                    let complete = *complete;
+                    let before = self.listed;
+                    let _ = radio_group(
+                        ui,
+                        &tr!("The account's projects"),
+                        &mut self.listed,
+                        &projects,
+                        None,
+                    );
+                    if self.listed != before
+                        && let Some(chosen) = projects.get(self.listed)
+                    {
+                        self.project.clone_from(chosen);
+                    }
+                    if !complete {
+                        sentence(
+                            ui,
+                            &tr!(
+                                "The listing is incomplete: type the project ID if it is not here."
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        ui.add_space(space::S);
+    }
+
+    fn tag(&self) -> Option<Tag> {
+        words::TAGS.get(self.tag).copied()
+    }
+
+    /// Answers the decision: keeps the account with the settings typed, or declines.
+    fn answer(&mut self, screens: &Screens, decision: Box<GcloudDecision>, answer: GcloudAnswer) {
+        let project = self.project.trim().to_owned();
+        let name = self.name.trim().to_owned();
+        self.problem = None;
+        self.answering = Some(screens.engine.call::<AnswerGcloud>(AnswerGcloudParams {
+            decision: decision.id.clone(),
+            answer,
+            project_id: (!project.is_empty()).then_some(project),
+            name: (!name.is_empty()).then_some(name),
+            environment: self.tag(),
+            read_only: self.read_only,
+        }));
+        self.step = Step::Answering(decision);
+    }
+
+    /// The actions of the method; returns whether **Done** or **Close** was pressed.
+    pub(crate) fn actions(&mut self, ui: &mut Ui, screens: &mut Screens) -> bool {
+        let store = super::store_blocked(screens);
+        match &self.step {
+            Step::Location(decision) => {
+                if Button::danger(tr!("Run this program"))
+                    .disabled_if(store)
+                    .show(ui)
+                    .clicked()
+                {
+                    // The engine's confirmation is the location's full path, as the decision
+                    // names it (SEC-126).
+                    let decision = decision.clone();
+                    let options = Options::default().confirmed(decision.location.details.clone());
+                    self.confirming = Some(screens.engine.call_with::<ConfirmGcloudLocation>(
+                        ConfirmLocationParams {
+                            decision: Some(decision.id.clone()),
+                            location: None,
+                            keep: None,
+                        },
+                        options,
+                    ));
+                    self.step = Step::Running;
+                }
+            }
+            Step::Account(decision) => {
+                let decision = decision.clone();
+                if Button::new(tr!("Decline")).show(ui).clicked() {
+                    self.answer(screens, decision, GcloudAnswer::Decline);
+                    return false;
+                }
+                let missing = if self.project.trim().is_empty() {
+                    Some(tr!("Enter the project ID first."))
+                } else if self.tag().is_none() {
+                    Some(tr!("Choose an environment tag first."))
+                } else {
+                    None
+                };
+                if Button::primary(tr!("Keep and test"))
+                    .disabled_if(store.or(missing))
+                    .show(ui)
+                    .clicked()
+                {
+                    self.answer(screens, decision, GcloudAnswer::Keep);
+                }
+            }
+            Step::Failed(_) | Step::Declined => {
+                if Button::new(tr!("Start again")).show(ui).clicked() {
+                    self.examine(screens, None);
+                }
+            }
+            Step::Added(output) => {
+                if output.connection.is_some() && Button::primary(tr!("Done")).show(ui).clicked() {
+                    return true;
+                }
+            }
+            Step::Examining | Step::Running | Step::Answering(_) => {}
+        }
+        false
+    }
+}
+
+/// Whether `error` ends the decision, so that the account step cannot go on.
+fn ends(error: &Error) -> bool {
+    let code = error.code().as_str();
+    code == wire!("connections.gcloud.decision_expired")
+        || code == wire!("connections.gcloud.no_decision")
+        || code == wire!("connections.gcloud.answer_invalid")
+}
+
+/// What a refusal says, and the command it names (CON-022, SEC-121).
+fn failure(error: &Error) -> Failure {
+    let code = error.code().as_str();
+    let command = error
+        .fact(wire!("command"))
+        .and_then(|value| value.as_text())
+        .map(str::to_owned);
+    let text = if code == wire!("auth.gcloud.not_found") {
+        tr!(
+            "The Google Cloud CLI was not found on this computer. Install it, then sign in by \
+             running this in your own terminal:"
+        )
+    } else if code == wire!("auth.gcloud.not_signed_in") {
+        tr!(
+            "The Google Cloud CLI is not signed in. Run this in your own terminal, then start \
+             again:"
+        )
+    } else if code == wire!("auth.gcloud.no_token") {
+        tr!(
+            "The Google Cloud CLI printed no token. Run this in your own terminal, then start \
+             again:"
+        )
+    } else if code == wire!("connections.gcloud.decision_expired")
+        || code == wire!("connections.gcloud.no_decision")
+    {
+        tr!("The choice waited too long and was dropped, and nothing was saved. Start again.")
+    } else if code == wire!("connections.gcloud.needs_desktop") {
+        tr!("Only the desktop app can run the Google Cloud CLI.")
+    } else if code == wire!("auth.gcloud.location_changed") {
+        tr!(
+            "The program changed since it was examined, so it was not run. Start again to \
+             examine it once more."
+        )
+    } else if code == wire!("auth.gcloud.not_google_cloud_cli") {
+        tr!("The program at this location is not the Google Cloud CLI, so it was not used.")
+    } else if code.starts_with(wire!("auth.gcloud.location")) {
+        tr!(
+            "This location cannot be used ({failure}): the program must be a local file that \
+             only you can change. Type another location.",
+            failure = words::failure(error)
+        )
+    } else if code == firecraft_engine::CANCELLED.as_str() {
+        tr!("This was cancelled. Nothing was saved.")
+    } else {
+        tr!(
+            "Nothing was saved: {failure}.",
+            failure = words::failure(error)
+        )
+    };
+    Failure { text, command }
+}
+
+fn data(ui: &mut Ui, text: &str, palette: &Palette) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .text_style(Type::Mono.style())
+                .color(DATA.color(palette)),
+        )
+        .selectable(true),
+    );
+    ui.add_space(space::S);
+}
+
+/// The location as the decision gives it: its full path, its real path when it differs, and
+/// whether a group can write to it (CON-125, SEC-118, SEC-126).
+fn location_step(ui: &mut Ui, decision: &GcloudDecision) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    sentence(
+        ui,
+        &tr!(
+            "FireCraft found the Google Cloud CLI here. Running it lets that program act with \
+             your Google account, so confirm only the program you installed:"
+        ),
+    );
+    data(ui, &decision.location.details, &palette);
+    if let Some(real) = &decision.real_path {
+        sentence(ui, &tr!("It leads to this file, which is what runs:"));
+        data(ui, &real.details, &palette);
+    }
+    if decision.group_can_write {
+        feedback::banner(
+            ui,
+            Status::Warning,
+            &tr!(
+                "A group of users other than you can change this program or its folder: anyone \
+                 in it could change what runs with your account."
+            ),
+            None,
+        );
+        ui.add_space(space::S);
+    }
+    if decision.asks == GcloudAsks::ConfirmLocation {
+        ui.label(
+            Type::Small
+                .wrapped(tr!(
+                    "Run this program confirms this full path. FireCraft runs it once to read its \
+                     version and print a token, and runs nothing else."
+                ))
+                .color(SECONDARY.color(&palette)),
+        );
+        ui.add_space(space::S);
+    }
+}
+
+/// A failure: its sentence, and the command to copy (CON-022). The program's own output is
+/// never shown (SEC-121).
+fn failed_step(ui: &mut Ui, failed: &Failure) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    feedback::banner(ui, Status::Danger, &failed.text, None);
+    ui.add_space(space::S);
+    if let Some(command) = &failed.command {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(command.as_str())
+                        .text_style(Type::Mono.style())
+                        .color(DATA.color(&palette)),
+                )
+                .selectable(true),
+            );
+            if Button::quiet(tr!("Copy the command"))
+                .icon(Icon::Copy)
+                .show(ui)
+                .clicked()
+            {
+                ui.ctx().copy_text(command.clone());
+            }
+        });
+        ui.label(
+            Type::Small
+                .wrapped(tr!("FireCraft never runs this command for you."))
+                .color(SECONDARY.color(&palette)),
+        );
+        ui.add_space(space::S);
+    }
+}
+
+/// What keeping the account gave: saved and tested, or tested and not saved.
+fn added_step(ui: &mut Ui, screens: &Screens, output: &AddOutput, project: &str) {
+    let palette = *Palette::of(ui.visuals().dark_mode);
+    match &output.connection {
+        Some(connection) => {
+            feedback::banner(
+                ui,
+                Status::Success,
+                &tr!("Connection saved: {name}.", name = connection.name.as_str()),
+                None,
+            );
+            ui.add_space(space::S);
+            fact(ui, &tr!("Project"), &connection.project_id);
+            fact(ui, &tr!("Principal"), &words::principal(connection));
+            let _ = environment_tag(ui, words::environment(connection.environment));
+        }
+        None => {
+            feedback::banner(
+                ui,
+                Status::Warning,
+                &tr!(
+                    "Nothing was saved: Google does not know the project {project} for this \
+                     account. Start again with another project ID.",
+                    project = project
+                ),
+                None,
+            );
+        }
+    }
+    for notice in &output.notices {
+        ui.label(
+            Type::Small
+                .wrapped(words::notice(*notice))
+                .color(TEXT.color(&palette)),
+        );
+    }
+    if let Some(test) = &output.test {
+        ui.add_space(space::S);
+        let principal = output
+            .connection
+            .as_ref()
+            .map_or_else(|| tr!("Unknown"), words::principal);
+        report::show(ui, &screens.links(), test, &principal, project);
+    }
+}

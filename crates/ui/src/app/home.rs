@@ -300,7 +300,10 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         Some(Load::Failed(report)) => {
             let _ = feedback::error_panel(ui, &report);
         }
-        Some(Load::Ready(listed)) => list(ui, screens, &listed, blocked.as_deref(), &palette),
+        Some(Load::Ready(listed)) => {
+            list(ui, screens, &listed, blocked.as_deref(), &palette);
+            super::emulators::section(ui, screens);
+        }
     }
 }
 
@@ -615,6 +618,7 @@ fn details(
         environment_tag(ui, connections::environment(view));
         // The colour beside the tag, never in its place (CON-112, SEC-051).
         let _ = super::editing::colour::mark(ui, view.colour);
+        super::emulators::marker(ui, view);
         if view.read_only {
             a11y::icon_label(ui, Icon::Lock, tokens::icon::XS, MARK.color(palette));
             ui.label(

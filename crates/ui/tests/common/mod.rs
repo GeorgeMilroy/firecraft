@@ -9,6 +9,8 @@
 )]
 
 pub mod adding;
+pub mod emulators;
+pub mod gcloud;
 pub mod google;
 pub mod home;
 

@@ -301,6 +301,20 @@ All notable changes to FireCraft are recorded here. The format follows
   follows what is open; the overview lines up its test results in columns; the switcher shows
   each tag by text, icon and colour and the lock as a mark of its own; and Add connection offers
   only Done once a connection is saved, warning about long-lived keys once.
+- Emulators in Add connection: a project ID and an address per service, prefilled with the
+  default ports or with what was found, each service optional and the connection always tagged
+  Local. Finding emulators can be stopped and says what it found and what it skipped. A host on
+  another computer is added only after a warning that its traffic is not encrypted, and keeps a
+  "not encrypted" marker wherever the connection is named; the web app says why it reaches this
+  computer only. The test names each emulator as reachable, not running, something else or
+  failed. Home lists the emulators found, each with **Add**, and an emulator connection's
+  overview shows which emulators run, checks again when you come back to it, and says how to
+  start one that is stopped.
+- The Google Cloud CLI in Add connection, on desktop: the program's full path, its real path
+  and whether a group can change it, confirmed before it runs; the account its token belongs
+  to, kept with a project chosen from the account's projects or typed, and a tag, or declined.
+  When the CLI is missing, not signed in or prints no token, the command to run in your own
+  terminal is shown to copy, never what the program wrote.
 
 ### Fixed
 

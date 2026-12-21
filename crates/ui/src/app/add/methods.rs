@@ -116,11 +116,21 @@ pub(crate) fn availability(
                 Availability::NotInThisBuild
             }
         }
-        // The engine has no command for these yet (spec 005 section 10).
-        (Method::Gcloud | Method::Emulator, PlatformKind::Desktop) => Availability::NotInThisBuild,
-        // Google sign-in reaches the web in M11, emulators on loopback in a later package of
-        // M1 (spec 005 section 3).
-        (Method::GoogleAccount | Method::Emulator, PlatformKind::Web) => Availability::ArrivesLater,
+        // The emulators on this computer, on either platform; another host on desktop only, which
+        // the method itself says (CON-035).
+        (Method::Emulator, _) => Availability::Available,
+        // The desktop runs the Google Cloud CLI where its adapters can start a program.
+        (Method::Gcloud, PlatformKind::Desktop) => {
+            if capabilities.support(PortKind::Process, None)
+                == Some(firecraft_ports::Support::Supported)
+            {
+                Availability::Available
+            } else {
+                Availability::NotInThisBuild
+            }
+        }
+        // Google sign-in reaches the web in M11 (spec 005 section 3).
+        (Method::GoogleAccount, PlatformKind::Web) => Availability::ArrivesLater,
         // A web page cannot start the Google Cloud CLI: the browser's report says why.
         (Method::Gcloud, PlatformKind::Web) => {
             capability::why_not(capabilities, PortKind::Process, None)

@@ -37,6 +37,8 @@ pub(crate) struct Listed {
     pub connections: Vec<ConnectionView>,
     /// How many saved connections cannot be read (LOC-015).
     pub unreadable: u64,
+    /// The running emulators discovery found, not saved (CON-030, CON-123).
+    pub found: Vec<firecraft_engine::connections::emulators::FoundView>,
 }
 
 impl Connections {
@@ -72,6 +74,7 @@ impl Connections {
                     self.load = Some(Load::Ready(Listed {
                         connections: output.connections,
                         unreadable: output.unreadable,
+                        found: output.found_emulators,
                     }));
                 }
                 // The store closed meanwhile: its state says why, and the next opening reads
@@ -103,6 +106,14 @@ impl Connections {
     pub(crate) fn listed(&self) -> &[ConnectionView] {
         match &self.load {
             Some(Load::Ready(listed)) => &listed.connections,
+            _ => &[],
+        }
+    }
+
+    /// The emulators discovery found, once listed (CON-030).
+    pub(crate) fn found(&self) -> &[firecraft_engine::connections::emulators::FoundView] {
+        match &self.load {
+            Some(Load::Ready(listed)) => &listed.found,
             _ => &[],
         }
     }
@@ -301,6 +312,9 @@ pub(crate) fn accessible_name(view: &ConnectionView) -> String {
     if view.read_only {
         name = tr!("{before}, read-only", before = name);
     }
+    if super::emulators::not_encrypted(view) {
+        name = tr!("{before}, not encrypted", before = name);
+    }
     if let Some(said) = said(view) {
         name = tr!("{before}, {state}", before = name, state = said.state);
     }
@@ -314,8 +328,14 @@ pub(crate) fn short_name(view: &ConnectionView) -> String {
         name = view.name.as_str(),
         tag = environment(view).name()
     );
-    if view.read_only {
+    let named = if view.read_only {
         tr!("{before} · read-only", before = named)
+    } else {
+        named
+    };
+    // The persistent marker of CON-035 and SEC-022, wherever the connection is named.
+    if super::emulators::not_encrypted(view) {
+        tr!("{before} · not encrypted", before = named)
     } else {
         named
     }

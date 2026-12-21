@@ -72,6 +72,8 @@ pub(crate) struct Screens {
     pub home: Home,
     /// Changing saved connections: settings, groups and order, credentials.
     pub editing: super::editing::Editing,
+    /// Emulator discovery, and the emulator connection last shown (CON-030, CON-034).
+    pub emulators: super::emulators::Emulators,
     /// The active connection's ID (UX-361): the switcher, the rail and the status bar show it.
     pub active: Option<String>,
     /// The overview's connection test.
@@ -127,6 +129,7 @@ impl Screens {
         self.accounts
             .follow(&self.engine, state, changes, &previous);
         self.home.follow();
+        self.emulators.follow();
         self.overview.follow(&self.connections);
         // The active connection goes when it is removed, and when a listing no longer has it.
         let gone = self.active.as_ref().is_some_and(|id| {

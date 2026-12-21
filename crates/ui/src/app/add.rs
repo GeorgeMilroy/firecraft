@@ -19,7 +19,9 @@
 //! command gets a copy of its own, which the engine erases. Closing Add connection, by any way,
 //! erases them all.
 
+mod emulator;
 mod file;
+mod gcloud;
 mod google;
 mod links;
 mod methods;
@@ -27,6 +29,7 @@ mod report;
 mod secret;
 mod words;
 
+pub(crate) use emulator::{Prefill, store_blocked};
 pub use google::client_secret_fields;
 pub(crate) use google::{Begin, CLIENT_FILES};
 pub(crate) use links::{Links, address};
@@ -112,6 +115,8 @@ pub(crate) enum Start {
     /// Google sign-in (CON-080): a new account, an account again, one more service, or a
     /// client supplied again.
     Google(Begin),
+    /// The emulators method, prefilled with emulators discovery found (CON-030).
+    Emulator(Prefill),
 }
 
 /// How a frame of Add connection ended.
@@ -138,6 +143,10 @@ enum Flow {
     Credential(Box<ConnectionView>),
     /// Signing in with a Google account.
     Google(Box<google::Flow>),
+    /// A connection to the emulators.
+    Emulator(Box<emulator::Flow>),
+    /// A connection with the Google Cloud CLI's sign-in.
+    Gcloud(Box<gcloud::Flow>),
 }
 
 /// Where the flow is.
@@ -298,6 +307,12 @@ impl Add {
         if let Flow::Google(flow) = &mut self.flow {
             flow.follow(screens);
         }
+        if let Flow::Emulator(flow) = &mut self.flow {
+            flow.follow(screens);
+        }
+        if let Flow::Gcloud(flow) = &mut self.flow {
+            flow.follow(screens);
+        }
         self.take_drops(ctx, screens);
 
         let mut overlay = self.overlay;
@@ -338,6 +353,12 @@ impl Add {
 
     /// The ID of the connection saved or given its credential, once the engine said so.
     fn saved(&self) -> Option<String> {
+        if let Flow::Emulator(flow) = &self.flow {
+            return flow.saved();
+        }
+        if let Flow::Gcloud(flow) = &self.flow {
+            return flow.saved();
+        }
         match &self.outcome {
             Some(Outcome::Added(output)) => output.connection.as_ref().map(|view| view.id.clone()),
             Some(Outcome::Credential(view, _)) => Some(view.id.clone()),
@@ -357,6 +378,12 @@ impl Add {
         self.reading = None;
         if let Flow::Google(flow) = &mut self.flow {
             flow.end(ctx);
+        }
+        if let Flow::Emulator(flow) = &mut self.flow {
+            flow.end();
+        }
+        if let Flow::Gcloud(flow) = &mut self.flow {
+            flow.end();
         }
         self.key.clear(ctx);
         self.token.clear(ctx);
@@ -387,6 +414,9 @@ impl Add {
             Start::Google(begin) => {
                 self.flow = Flow::Google(Box::new(google::Flow::new(begin, screens)));
             }
+            Start::Emulator(prefill) => {
+                self.flow = Flow::Emulator(Box::new(emulator::Flow::new(Some(prefill))));
+            }
         }
     }
 
@@ -398,7 +428,11 @@ impl Add {
             Flow::Credential(connection) => {
                 connection.method != MethodName::PastedToken && self.stage == Stage::Supply
             }
-            Flow::Token | Flow::Project(_) | Flow::Google(_) => false,
+            Flow::Token
+            | Flow::Project(_)
+            | Flow::Google(_)
+            | Flow::Emulator(_)
+            | Flow::Gcloud(_) => false,
         }
     }
 
@@ -731,7 +765,13 @@ impl Add {
                         read_only: self.form.read_only,
                     }))
                 }
-                Flow::Choose | Flow::Credential(_) | Flow::Google(_) => return,
+                Flow::Choose
+                | Flow::Credential(_)
+                | Flow::Google(_)
+                | Flow::Emulator(_)
+                | Flow::Gcloud(_) => {
+                    return;
+                }
             };
         self.outcome = None;
         self.pending = Some(invocation);
@@ -784,6 +824,14 @@ impl Add {
             flow.body(ui, screens);
             return;
         }
+        if let Flow::Emulator(flow) = &mut self.flow {
+            flow.body(ui, screens);
+            return;
+        }
+        if let Flow::Gcloud(flow) = &mut self.flow {
+            flow.body(ui, screens);
+            return;
+        }
         match (&self.flow, self.stage) {
             (Flow::Choose, _) => self.methods(ui, screens),
             (_, Stage::Running) => running(ui),
@@ -793,7 +841,7 @@ impl Add {
             (Flow::Token, _) => self.token_details(ui, screens),
             (Flow::Project(_), _) => self.project_details(ui),
             (Flow::Credential(_), _) => self.credential_supply(ui, screens),
-            (Flow::Google(_), _) => {}
+            (Flow::Google(_) | Flow::Emulator(_) | Flow::Gcloud(_), _) => {}
         }
     }
 
@@ -848,7 +896,12 @@ impl Add {
                         self.flow =
                             Flow::Google(Box::new(google::Flow::new(Begin::Method, screens)));
                     }
-                    Method::Gcloud | Method::Emulator => {}
+                    Method::Emulator => {
+                        self.flow = Flow::Emulator(Box::new(emulator::Flow::new(None)));
+                    }
+                    Method::Gcloud => {
+                        self.flow = Flow::Gcloud(Box::new(gcloud::Flow::new()));
+                    }
                 }
             }
         }
@@ -1229,6 +1282,20 @@ impl Add {
                 google::Act::Close => Act::Close,
             };
         }
+        if let Flow::Gcloud(flow) = &mut self.flow {
+            return if flow.actions(ui, screens) {
+                Act::Done
+            } else {
+                Act::Nothing
+            };
+        }
+        if let Flow::Emulator(flow) = &mut self.flow {
+            return if flow.actions(ui, screens) {
+                Act::Done
+            } else {
+                Act::Nothing
+            };
+        }
         let store = words::store_reason(screens.store.state(), screens.platform);
         match (&self.flow, self.stage) {
             (Flow::Choose, _) | (Flow::Key, Stage::Supply) => {}
@@ -1262,7 +1329,7 @@ impl Add {
                     }
                 }
             }
-            (Flow::Google(_), _) => {}
+            (Flow::Google(_) | Flow::Emulator(_) | Flow::Gcloud(_), _) => {}
             (Flow::Key | Flow::Token | Flow::Project(_), _) => {
                 let missing = self.missing();
                 let add = Button::primary(tr!("Add and test"))

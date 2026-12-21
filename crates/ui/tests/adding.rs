@@ -186,14 +186,14 @@ fn the_chooser_on_the_desktop_offers_a_key_and_a_token_and_says_the_rest_are_not
         ("Use a pasted access token", true),
         ("Sign in with a Google account", false),
         ("Use the Google Cloud CLI sign-in", false),
-        ("Connect to the emulators", false),
+        ("Connect to the emulators", true),
     ] {
         assert_eq!(enabled(&harness, button), works, "{button}");
     }
     let not_here = everything(&harness)
         .matches("This build of FireCraft does not have this method yet.")
         .count();
-    assert!(not_here >= 3, "{not_here}");
+    assert!(not_here >= 2, "{not_here}");
 }
 
 #[test]

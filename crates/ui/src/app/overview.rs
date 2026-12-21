@@ -158,6 +158,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         environment_tag(ui, connections::environment(&view));
         // The colour beside the tag, never in its place (CON-112, SEC-051).
         let _ = super::editing::colour::mark(ui, view.colour);
+        super::emulators::marker(ui, &view);
         if view.read_only {
             a11y::icon_label(ui, Icon::Lock, tokens::icon::S, MARK.color(&palette));
             ui.label(
@@ -185,6 +186,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             (account.as_str(), principal.as_str(), Face::Data),
         ],
     );
+    super::emulators::overview(ui, screens, &view);
     ui.add_space(space::L);
     heading(ui, &palette, &tr!("Connection test"));
     if let Some(said) = connections::said(&view) {

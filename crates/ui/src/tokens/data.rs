@@ -171,3 +171,38 @@ pub const EXPAND_ALL_REQUESTS: u32 = 20;
 pub const EXPAND_ALL_REQUESTS_MIN: u32 = 1;
 /// The most `behavior.expand_all_requests` may be.
 pub const EXPAND_ALL_REQUESTS_MAX: u32 = 1_000;
+
+// ----- The JSON view and editor, the typed editors and the difference view (UX-111 to UX-114,
+// UX-216, FS-081 to FS-086, FS-220) -------------------------------------------------------------
+
+/// The most cells (lines of the first text times lines of the second) a line-by-line
+/// comparison fills to find the longest common sequence; beyond it the lines that differ are
+/// listed as removed and added (UX-114).
+pub const TEXT_DIFF_CELLS: usize = 4_000_000;
+/// The share of a side-by-side difference's row given to the field's path.
+pub const DIFF_PATH_SHARE: f32 = 0.3;
+/// The narrowest a difference view may be and still set two versions side by side, in points.
+pub const DIFF_SIDE_BY_SIDE_MIN: f32 = 560.0;
+/// The width of the column of line numbers, in points.
+pub const LINE_NUMBER_WIDTH: f32 = 56.0;
+/// The largest text the JSON editor reads, as a multiple of the edition's largest document:
+/// Typed JSON writes bytes in base64 and adds markers and indentation, so a document within its
+/// limit is written in a few times its size.
+pub const JSON_TEXT_PER_DOCUMENT_BYTE: usize = 4;
+/// The hexadecimal digits of a `\u` escape.
+pub const UNICODE_ESCAPE_DIGITS: usize = 4;
+/// A document at this share of its edition's limit, or more, is warned of (FS-029).
+pub const SIZE_WARNING_SHARE: f64 = 0.9;
+/// The width of the gutter that holds a line's fold toggle, in points.
+pub const FOLD_GUTTER: f32 = 20.0;
+/// The tallest the JSON editor's text area grows before it scrolls, in rows.
+pub const JSON_EDITOR_ROWS: usize = 24;
+/// The tallest a string's editor grows before it scrolls, in rows.
+pub const STRING_EDITOR_ROWS: usize = 6;
+/// The indentation of a nested value in the typed editors, in points.
+pub const NESTED_INDENT: f32 = 16.0;
+/// Percent, for a size's share of its limit.
+pub const PERCENT: f64 = 100.0;
+/// The width of a typed editor's field for a long text (a timestamp, a path, bytes), in points,
+/// when there is room for it.
+pub const WIDE_FIELD_WIDTH: f32 = 360.0;

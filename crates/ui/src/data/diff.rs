@@ -1,0 +1,586 @@
+//! The comparison of two versions (UX-114), as pure functions: two versions of a record field
+//! by field, by field path with nested maps and arrays included, and two texts line by line.
+//!
+//! Two values are the same exactly when JOB-040's equality says so (`Value`'s `PartialEq`):
+//! the same type and the same value, every NaN equal to every NaN, −0.0 apart from +0.0, an
+//! integer never equal to a double. A map and a map are compared field by field and an array
+//! and an array item by item, at any depth; any other pair that is not the same is one change of
+//! the whole value. A value FireCraft does not edit (FS-094) is compared whole.
+//!
+//! The changes of a record, applied in their order to the first version, give the second
+//! ([`apply`]). An array's items are compared by position: the items both versions have are
+//! compared where they stand, and the items only the longer one has are added or removed at its
+//! end, so that a removed item is always at the end of what is left.
+//!
+//! [`update_mask`] turns the changes into the field paths FS-087 names in an update's mask: a
+//! changed field inside a map by its full path, any change inside an array by the array's field.
+
+use firecraft_model::firestore::{FieldPath, Map, Value};
+
+use crate::tokens::data::TEXT_DIFF_CELLS;
+
+/// One step of the path to a change: a field of a map, or an item of an array, from 0.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Step {
+    Field(String),
+    Index(usize),
+}
+
+/// The path of a change from the top of the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DiffPath(pub Vec<Step>);
+
+impl DiffPath {
+    /// The path as a person reads it: field names joined by dots, quoted as KC-480 quotes
+    /// them where they need it (FS-084), and an item's index in brackets (`items[2].name`).
+    /// It is text from outside: the caller draws it inert.
+    #[must_use]
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for step in &self.0 {
+            match step {
+                Step::Field(name) => {
+                    if !out.is_empty() {
+                        out.push('.');
+                    }
+                    let quoted = FieldPath::of(name)
+                        .map_or_else(|| format!("`{name}`"), |path| path.format());
+                    out.push_str(&quoted);
+                }
+                Step::Index(index) => {
+                    out.push('[');
+                    out.push_str(&index.to_string());
+                    out.push(']');
+                }
+            }
+        }
+        out
+    }
+
+    /// The path of the field an update's mask names for this change (FS-087): the field names
+    /// up to the first array item.
+    #[must_use]
+    pub fn mask_path(&self) -> Option<FieldPath> {
+        let names = self
+            .0
+            .iter()
+            .map_while(|step| match step {
+                Step::Field(name) => Some(name.clone()),
+                Step::Index(_) => None,
+            })
+            .collect::<Vec<_>>();
+        FieldPath::new(names)
+    }
+
+    /// The path one step further.
+    #[must_use]
+    pub fn with(&self, step: Step) -> Self {
+        let mut steps = self.0.clone();
+        steps.push(step);
+        Self(steps)
+    }
+}
+
+/// What a change does, marked `+`, `−` and `~` (UX-114).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChangeKind {
+    /// Only the second version has it.
+    Added,
+    /// Only the first version has it.
+    Removed,
+    /// Both have it, and it is not the same.
+    Changed,
+}
+
+impl ChangeKind {
+    /// The mark drawn beside the change, besides its color (UX-123).
+    #[must_use]
+    pub const fn mark(self) -> char {
+        match self {
+            Self::Added => '+',
+            Self::Removed => '\u{2212}',
+            Self::Changed => '~',
+        }
+    }
+}
+
+/// One difference between two versions of a record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Change {
+    pub kind: ChangeKind,
+    pub path: DiffPath,
+    /// The value in the first version; `None` when it was added.
+    pub before: Option<Value>,
+    /// The value in the second version; `None` when it was removed.
+    pub after: Option<Value>,
+}
+
+/// The differences between two versions of a record, either of which may not exist (a record
+/// created, or deleted).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecordDiff {
+    /// Whether the first version exists.
+    pub before_exists: bool,
+    /// Whether the second version exists.
+    pub after_exists: bool,
+    /// The changes, in the order of the fields (their names' UTF-8 order) and, inside an array,
+    /// of its items.
+    pub changes: Vec<Change>,
+}
+
+impl RecordDiff {
+    /// Whether the two versions are the same: both absent, or both present with no change.
+    #[must_use]
+    pub fn is_same(&self) -> bool {
+        self.before_exists == self.after_exists && self.changes.is_empty()
+    }
+}
+
+/// Compares two versions of a record's fields; `None` is a version that does not exist.
+#[must_use]
+pub fn diff_fields(before: Option<&Map>, after: Option<&Map>) -> RecordDiff {
+    let empty = Map::new();
+    let mut changes = Vec::new();
+    diff_maps(
+        before.unwrap_or(&empty),
+        after.unwrap_or(&empty),
+        &DiffPath::default(),
+        &mut changes,
+    );
+    RecordDiff {
+        before_exists: before.is_some(),
+        after_exists: after.is_some(),
+        changes,
+    }
+}
+
+fn diff_maps(before: &Map, after: &Map, at: &DiffPath, out: &mut Vec<Change>) {
+    // Both maps list their names in the same order, so one merge walks them.
+    let mut left = before.iter().peekable();
+    let mut right = after.iter().peekable();
+    loop {
+        match (left.peek(), right.peek()) {
+            (None, None) => break,
+            (Some((name, value)), None) => {
+                out.push(removed(at.with(Step::Field((*name).clone())), value));
+                left.next();
+            }
+            (None, Some((name, value))) => {
+                out.push(added(at.with(Step::Field((*name).clone())), value));
+                right.next();
+            }
+            (Some((left_name, left_value)), Some((right_name, right_value))) => {
+                match left_name.as_str().cmp(right_name.as_str()) {
+                    std::cmp::Ordering::Less => {
+                        out.push(removed(
+                            at.with(Step::Field((*left_name).clone())),
+                            left_value,
+                        ));
+                        left.next();
+                    }
+                    std::cmp::Ordering::Greater => {
+                        out.push(added(
+                            at.with(Step::Field((*right_name).clone())),
+                            right_value,
+                        ));
+                        right.next();
+                    }
+                    std::cmp::Ordering::Equal => {
+                        diff_values(
+                            left_value,
+                            right_value,
+                            &at.with(Step::Field((*left_name).clone())),
+                            out,
+                        );
+                        left.next();
+                        right.next();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn diff_values(before: &Value, after: &Value, at: &DiffPath, out: &mut Vec<Change>) {
+    match (before, after) {
+        (Value::Map(left), Value::Map(right))
+            if !before.is_read_only() && !after.is_read_only() =>
+        {
+            diff_maps(left, right, at, out);
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            for (index, (left, right)) in left.iter().zip(right).enumerate() {
+                diff_values(left, right, &at.with(Step::Index(index)), out);
+            }
+            for (index, value) in left.iter().enumerate().skip(right.len()) {
+                out.push(removed(at.with(Step::Index(index)), value));
+            }
+            for (index, value) in right.iter().enumerate().skip(left.len()) {
+                out.push(added(at.with(Step::Index(index)), value));
+            }
+        }
+        _ if before == after => {}
+        _ => out.push(Change {
+            kind: ChangeKind::Changed,
+            path: at.clone(),
+            before: Some(before.clone()),
+            after: Some(after.clone()),
+        }),
+    }
+}
+
+fn added(path: DiffPath, value: &Value) -> Change {
+    Change {
+        kind: ChangeKind::Added,
+        path,
+        before: None,
+        after: Some(value.clone()),
+    }
+}
+
+fn removed(path: DiffPath, value: &Value) -> Change {
+    Change {
+        kind: ChangeKind::Removed,
+        path,
+        before: Some(value.clone()),
+        after: None,
+    }
+}
+
+/// The first version with `diff`'s changes applied in their order: the second version, when
+/// `diff` was made from the two. `None` when the second version does not exist. A change whose
+/// path does not lead anywhere in what it is applied to is left out.
+#[must_use]
+pub fn apply(before: Option<&Map>, diff: &RecordDiff) -> Option<Map> {
+    if !diff.after_exists {
+        return None;
+    }
+    let mut fields = before.cloned().unwrap_or_default();
+    for change in &diff.changes {
+        apply_change(&mut fields, &change.path.0, change.after.as_ref());
+    }
+    Some(fields)
+}
+
+fn apply_change(fields: &mut Map, path: &[Step], after: Option<&Value>) {
+    let Some((Step::Field(name), rest)) = path.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        match after {
+            Some(value) => {
+                fields.insert(name.clone(), value.clone());
+            }
+            None => {
+                fields.remove(name);
+            }
+        }
+    } else if let Some(value) = fields.get_mut(name) {
+        apply_in_value(value, rest, after);
+    }
+}
+
+fn apply_in_value(value: &mut Value, path: &[Step], after: Option<&Value>) {
+    match value {
+        Value::Map(map) => apply_change(map, path, after),
+        Value::Array(items) => {
+            let Some((Step::Index(index), rest)) = path.split_first() else {
+                return;
+            };
+            let index = *index;
+            if rest.is_empty() {
+                match after {
+                    // An added item stands at the end; one that replaces stands where it was.
+                    Some(new) if index < items.len() => {
+                        if let Some(slot) = items.get_mut(index) {
+                            *slot = new.clone();
+                        }
+                    }
+                    Some(new) if index == items.len() => items.push(new.clone()),
+                    Some(_) => {}
+                    // A removed item is at the end of what is left: the array ends there.
+                    None => items.truncate(index),
+                }
+            } else if let Some(item) = items.get_mut(index) {
+                apply_in_value(item, rest, after);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The field paths an update's mask lists for `changes` (FS-087), each once, in the order of
+/// the changes: a changed field inside a map by its full path, any change inside an array by
+/// the array's field, a removed field by its path.
+#[must_use]
+pub fn update_mask(changes: &[Change]) -> Vec<FieldPath> {
+    let mut mask: Vec<FieldPath> = Vec::new();
+    for change in changes {
+        if let Some(path) = change.path.mask_path()
+            && !mask.contains(&path)
+        {
+            mask.push(path);
+        }
+    }
+    mask
+}
+
+/// What a line of a text comparison is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    /// In both texts.
+    Same,
+    /// Only in the second text.
+    Added,
+    /// Only in the first text.
+    Removed,
+}
+
+/// One line of a text comparison, with its number in each text, from 1, where it has one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Line {
+    pub kind: LineKind,
+    pub before: Option<usize>,
+    pub after: Option<usize>,
+    pub text: String,
+}
+
+/// Two texts compared line by line: the lines of both in order, each the same, added or
+/// removed, with as many lines kept the same as the longest common sequence allows. When the
+/// lines that differ between the common start and end are too many to compare
+/// ([`TEXT_DIFF_CELLS`]), those of the first text are all removed and those of the second all
+/// added: still a true comparison, only a longer one.
+#[must_use]
+pub fn diff_lines(before: &str, after: &str) -> Vec<Line> {
+    let left = before.split('\n').collect::<Vec<_>>();
+    let right = after.split('\n').collect::<Vec<_>>();
+    let prefix = left.iter().zip(&right).take_while(|(a, b)| a == b).count();
+    let suffix = left
+        .iter()
+        .skip(prefix)
+        .rev()
+        .zip(right.iter().skip(prefix).rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let left_middle = left
+        .get(prefix..left.len().saturating_sub(suffix))
+        .unwrap_or_default();
+    let right_middle = right
+        .get(prefix..right.len().saturating_sub(suffix))
+        .unwrap_or_default();
+
+    let mut out = Vec::with_capacity(left.len().max(right.len()));
+    let mut numbers = Numbers::default();
+    for line in left.iter().take(prefix) {
+        out.push(numbers.same(line));
+    }
+    for (kind, line) in middle(left_middle, right_middle) {
+        out.push(match kind {
+            LineKind::Same => numbers.same(line),
+            LineKind::Added => numbers.added(line),
+            LineKind::Removed => numbers.removed(line),
+        });
+    }
+    for line in left.iter().skip(left.len().saturating_sub(suffix)) {
+        out.push(numbers.same(line));
+    }
+    out
+}
+
+/// The numbers of the next line of each text.
+#[derive(Default)]
+struct Numbers {
+    before: usize,
+    after: usize,
+}
+
+impl Numbers {
+    fn same(&mut self, text: &str) -> Line {
+        self.before = self.before.saturating_add(1);
+        self.after = self.after.saturating_add(1);
+        Line {
+            kind: LineKind::Same,
+            before: Some(self.before),
+            after: Some(self.after),
+            text: text.to_owned(),
+        }
+    }
+
+    fn added(&mut self, text: &str) -> Line {
+        self.after = self.after.saturating_add(1);
+        Line {
+            kind: LineKind::Added,
+            before: None,
+            after: Some(self.after),
+            text: text.to_owned(),
+        }
+    }
+
+    fn removed(&mut self, text: &str) -> Line {
+        self.before = self.before.saturating_add(1);
+        Line {
+            kind: LineKind::Removed,
+            before: Some(self.before),
+            after: None,
+            text: text.to_owned(),
+        }
+    }
+}
+
+/// The lines between the common start and end, by the longest common subsequence.
+fn middle<'a>(left: &[&'a str], right: &[&'a str]) -> Vec<(LineKind, &'a str)> {
+    let width = right.len().saturating_add(1);
+    let cells = left.len().saturating_add(1).saturating_mul(width);
+    if left.is_empty() || right.is_empty() || cells > TEXT_DIFF_CELLS {
+        return left
+            .iter()
+            .map(|line| (LineKind::Removed, *line))
+            .chain(right.iter().map(|line| (LineKind::Added, *line)))
+            .collect();
+    }
+    // `table[i * width + j]` is the length of the longest common subsequence of `left[i..]`
+    // and `right[j..]`, filled from the end.
+    let mut table = vec![0_u32; cells];
+    let at = |i: usize, j: usize| i.saturating_mul(width).saturating_add(j);
+    for i in (0..left.len()).rev() {
+        for j in (0..right.len()).rev() {
+            let value = if left.get(i) == right.get(j) {
+                table
+                    .get(at(i.saturating_add(1), j.saturating_add(1)))
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1)
+            } else {
+                let down = table.get(at(i.saturating_add(1), j)).copied().unwrap_or(0);
+                let across = table.get(at(i, j.saturating_add(1))).copied().unwrap_or(0);
+                down.max(across)
+            };
+            if let Some(cell) = table.get_mut(at(i, j)) {
+                *cell = value;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(left.len().saturating_add(right.len()));
+    let (mut i, mut j) = (0, 0);
+    while i < left.len() || j < right.len() {
+        match (left.get(i), right.get(j)) {
+            (Some(a), Some(b)) if a == b => {
+                out.push((LineKind::Same, *a));
+                i = i.saturating_add(1);
+                j = j.saturating_add(1);
+            }
+            (Some(a), Some(_)) => {
+                let down = table.get(at(i.saturating_add(1), j)).copied().unwrap_or(0);
+                let across = table.get(at(i, j.saturating_add(1))).copied().unwrap_or(0);
+                if down >= across {
+                    out.push((LineKind::Removed, *a));
+                    i = i.saturating_add(1);
+                } else if let Some(b) = right.get(j) {
+                    out.push((LineKind::Added, *b));
+                    j = j.saturating_add(1);
+                }
+            }
+            (Some(a), None) => {
+                out.push((LineKind::Removed, *a));
+                i = i.saturating_add(1);
+            }
+            (None, Some(b)) => {
+                out.push((LineKind::Added, *b));
+                j = j.saturating_add(1);
+            }
+            (None, None) => break,
+        }
+    }
+    out
+}
+
+/// The second text, rebuilt from a comparison: its same and added lines, in order.
+#[must_use]
+pub fn second_text(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .filter(|line| line.kind != LineKind::Removed)
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The first text, rebuilt from a comparison: its same and removed lines, in order.
+#[must_use]
+pub fn first_text(lines: &[Line]) -> String {
+    lines
+        .iter()
+        .filter(|line| line.kind != LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A run of lines that differ, which Next difference and Previous difference step through: the
+/// index of its first and one past its last line, and whether it adds, removes or both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hunk {
+    pub start: usize,
+    pub end: usize,
+    pub kind: ChangeKind,
+}
+
+/// The runs of lines that differ, in order.
+#[must_use]
+pub fn hunks(lines: &[Line]) -> Vec<Hunk> {
+    let mut out: Vec<Hunk> = Vec::new();
+    let mut open: Option<(usize, bool, bool)> = None;
+    for (index, line) in lines.iter().enumerate() {
+        let kind = line.kind;
+        if kind == LineKind::Same {
+            if let Some((start, adds, removes)) = open.take() {
+                out.push(hunk(start, index, adds, removes));
+            }
+            continue;
+        }
+        let (start, adds, removes) = open.unwrap_or((index, false, false));
+        open = Some((
+            start,
+            adds || kind == LineKind::Added,
+            removes || kind == LineKind::Removed,
+        ));
+    }
+    if let Some((start, adds, removes)) = open {
+        out.push(hunk(start, lines.len(), adds, removes));
+    }
+    out
+}
+
+const fn hunk(start: usize, end: usize, adds: bool, removes: bool) -> Hunk {
+    let kind = match (adds, removes) {
+        (true, false) => ChangeKind::Added,
+        (false, true) => ChangeKind::Removed,
+        _ => ChangeKind::Changed,
+    };
+    Hunk { start, end, kind }
+}
+
+// A field's name and a line's text are the project's data (SEC-091): their `Debug` forms show
+// their sizes only.
+
+impl std::fmt::Debug for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut tuple = f.debug_tuple(std::any::type_name::<Self>());
+        match self {
+            Self::Field(name) => tuple.field(&name.len()),
+            Self::Index(index) => tuple.field(index),
+        };
+        tuple.finish()
+    }
+}
+
+impl std::fmt::Debug for Line {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple(std::any::type_name::<Self>())
+            .field(&self.kind)
+            .field(&self.before)
+            .field(&self.after)
+            .field(&self.text.len())
+            .finish()
+    }
+}

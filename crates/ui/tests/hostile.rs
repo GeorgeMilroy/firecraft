@@ -511,3 +511,204 @@ fn hostile_data_is_drawn_inert_in_the_tree() {
         "the preview lines are drawn"
     );
 }
+
+// ----- Hostile data in the JSON view, the typed editors and the difference view (SEC-030) -----
+
+mod json_editors_and_differences {
+    use egui::accesskit::Role;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use firecraft_model::firestore::{DatabaseName, DocumentPath, Edition, Map, Value};
+    use firecraft_model::must_escape;
+    use firecraft_testkit::covers;
+    use firecraft_testkit::ui::Mount;
+    use firecraft_ui::data_views::json::fields_text;
+    use firecraft_ui::data_views::{
+        DiffInput, DiffState, DisplaySettings, EditOffer, EditorContext, FieldsEditorInput,
+        FieldsEditorState, JsonEditorInput, JsonEditorState, JsonSource, JsonViewInput,
+        JsonViewState, diff_view, fields_editor, json_editor, json_view,
+    };
+
+    fn this() -> DatabaseName {
+        DatabaseName::new("demo-project", "(default)").unwrap()
+    }
+
+    /// Every hostile text as a value, and as a field's name.
+    fn hostile_fields() -> Map {
+        let mut fields = super::hostile_texts()
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| (format!("v{index:02}"), Value::String(text)))
+            .collect::<Map>();
+        for (index, name) in ["a\u{202E}b", "tab\tname", "nul\u{0}", "\u{2066}x\u{2069}"]
+            .into_iter()
+            .enumerate()
+        {
+            fields.insert(
+                name.to_owned(),
+                Value::Integer(i64::try_from(index).unwrap()),
+            );
+        }
+        fields
+    }
+
+    /// No node says a control or format character; a multi-line text's own line breaks aside.
+    fn assert_inert<State>(harness: &Harness<'_, State>) {
+        for node in harness.root().children_recursive() {
+            let node = node.accesskit_node();
+            let multiline = matches!(node.role(), Role::MultilineTextInput | Role::TextRun);
+            for part in [node.label(), node.value(), node.description()]
+                .into_iter()
+                .flatten()
+            {
+                assert!(
+                    !part
+                        .chars()
+                        .any(|c| !(multiline && c == '\n') && must_escape(c)),
+                    "{:?} names a control or format character: {:?}",
+                    node.role(),
+                    part.chars().take(80).collect::<String>()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_json_view_draws_hostile_data_inert() {
+        covers!(UI: "SEC-030");
+        let settings = DisplaySettings::default();
+        let this = this();
+        let fields = hostile_fields();
+        let harness = Mount::new(1280.0).height(600.0).still().build(
+            JsonViewState::default(),
+            move |ui, state| {
+                let input = JsonViewInput {
+                    label: "Hostile",
+                    source: JsonSource::Fields(&fields),
+                    revision: 1,
+                    edit: EditOffer::Offered,
+                    settings: &settings,
+                    this: &this,
+                    system: None,
+                };
+                let _ = json_view(ui, "hostile", state, &input);
+            },
+        );
+        assert!(
+            !harness
+                .state()
+                .text()
+                .chars()
+                .any(|c| c != '\n' && must_escape(c))
+        );
+        assert!(harness.query_all_by_role(Role::ListItem).count() > 1);
+        assert_inert(&harness);
+    }
+
+    #[test]
+    fn the_json_editor_opens_hostile_data_as_escapes() {
+        covers!(UI: "SEC-030");
+        let settings = DisplaySettings::default();
+        let this = this();
+        let path = DocumentPath::parse("orders/o1").unwrap();
+        let opened = hostile_fields();
+        let text = fields_text(&opened, &this);
+        assert!(!text.chars().any(|c| c != '\n' && must_escape(c)));
+        let harness = Mount::new(1280.0).height(600.0).still().build(
+            JsonEditorState::open(&opened, &this),
+            move |ui, state| {
+                let input = JsonEditorInput {
+                    label: "Hostile",
+                    path: &path,
+                    create_time: None,
+                    update_time: None,
+                    opened: &opened,
+                    edition: Edition::Standard,
+                    settings: &settings,
+                    this: &this,
+                    system: None,
+                };
+                let _ = json_editor(ui, "hostile", state, &input);
+            },
+        );
+        // The escapes read back as the same fields.
+        assert!(harness.state().checked().is_valid());
+        assert_inert(&harness);
+    }
+
+    #[test]
+    fn the_typed_editors_show_hostile_names_and_texts_inert() {
+        covers!(UI: "SEC-030");
+        let settings = DisplaySettings::default();
+        let this = this();
+        let path = DocumentPath::parse("orders/o1").unwrap();
+        let opened = hostile_fields();
+        let harness = Mount::new(1280.0).height(600.0).still().build(
+            FieldsEditorState::open(&opened, &this),
+            move |ui, state| {
+                let input = FieldsEditorInput {
+                    label: "Hostile",
+                    path: &path,
+                    create_time: None,
+                    update_time: None,
+                    opened: &opened,
+                    cx: EditorContext {
+                        edition: Edition::Standard,
+                        settings: &settings,
+                        this: &this,
+                        system: None,
+                    },
+                };
+                let _ = fields_editor(ui, "hostile", state, &input);
+            },
+        );
+        assert_inert(&harness);
+        // Shown inert, the fields still read back as they were.
+        let cx = EditorContext {
+            edition: Edition::Standard,
+            settings: &DisplaySettings::default(),
+            this: &DatabaseName::new("demo-project", "(default)").unwrap(),
+            system: None,
+        };
+        assert_eq!(harness.state().fields(&cx).ok(), Some(hostile_fields()));
+    }
+
+    #[test]
+    fn the_difference_view_draws_hostile_data_inert() {
+        covers!(UI: "SEC-030");
+        let settings = DisplaySettings::default();
+        let this = this();
+        let before = hostile_fields();
+        let mut after = before.clone();
+        after.insert(
+            "a\u{202E}b".to_owned(),
+            Value::String("\u{202E}".to_owned()),
+        );
+        after.insert("new\u{200B}".to_owned(), Value::Null);
+        let texts = super::hostile_texts().join("\n");
+        for state in [
+            DiffState::records(Some(&before), Some(&after)),
+            DiffState::texts(&texts, "plain\nline"),
+        ] {
+            let settings = settings.clone();
+            let this = this.clone();
+            let harness =
+                Mount::new(1280.0)
+                    .height(600.0)
+                    .still()
+                    .build(state, move |ui, state| {
+                        let input = DiffInput {
+                            label: "Hostile",
+                            before_label: "As read",
+                            after_label: "Your changes",
+                            settings: &settings,
+                            this: &this,
+                            system: None,
+                        };
+                        diff_view(ui, "hostile", state, &input);
+                    });
+            assert!(harness.state().count() > 0);
+            assert_inert(&harness);
+        }
+    }
+}

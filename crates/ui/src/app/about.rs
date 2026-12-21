@@ -434,23 +434,34 @@ fn diagnostics(ui: &mut Ui, screens: &mut Screens) {
     }
 }
 
-/// Where each row of the library list lies, measured once and kept between frames for as long
-/// as nothing the measure depends on has changed.
+/// How much narrower than the width a text's one line must be for it to be taken as laid out on
+/// that one line without wrapping it: a margin, so that rounding never decides.
+const FITS_BY: f32 = 1.0;
+
+/// What the library list keeps between frames to know where its rows lie (ARC-040): the size of
+/// every text of the list on one line, measured once, and the rows' tops at the last width they
+/// were measured at. A window being resized gives the list a new width every frame; at a new
+/// width only the texts too wide for it are laid out again, wrapped, and the rest keep their one
+/// line's height, which is what wrapping them gives. The rows' tops are thus the same as when
+/// every text is wrapped at that width, for a small part of the work.
 #[derive(Clone, Debug)]
 struct Measured {
-    /// What the rows were measured under: see [`measure_key`].
+    /// What the texts were measured under: see [`measure_key`].
     key: u64,
+    /// The size of each row's name and license, each on one line, in the order of the rows.
+    lines: Arc<Vec<[Vec2; 2]>>,
+    /// The width the tops were measured at, in half points, as the bits of an `f32`.
+    width: u32,
     /// The top of each row from the top of the list, and the list's height last.
     tops: Arc<Vec<f32>>,
 }
 
-/// Everything the rows' heights depend on, as one value: the width (to half a point), the
-/// physical pixels per point (the interface and display scales), the spacing between the lines
-/// of a row (which the density sets), the fonts of the two lines, and the list itself. A change
-/// to any of them measures the rows again.
-fn measure_key(ui: &Ui, width: f32, gap: f32, libraries: &Libraries) -> u64 {
+/// Everything the rows' heights depend on but the width, as one value: the physical pixels per
+/// point (the interface and display scales), the spacing between the lines of a row (which the
+/// density sets), the fonts of the two lines, and the list itself. A change to any of them
+/// measures the texts and the rows again.
+fn measure_key(ui: &Ui, gap: f32, libraries: &Libraries) -> u64 {
     let mut hasher = std::hash::DefaultHasher::new();
-    (width / shape::HALF).round().to_bits().hash(&mut hasher);
     ui.ctx().pixels_per_point().to_bits().hash(&mut hasher);
     gap.to_bits().hash(&mut hasher);
     for step in [Type::Small, Type::MonoSmall] {
@@ -461,45 +472,93 @@ fn measure_key(ui: &Ui, width: f32, gap: f32, libraries: &Libraries) -> u64 {
     hasher.finish()
 }
 
-/// The top of each row of `libraries` from the top of the list, and the list's height last, as
-/// the rows' labels lay them out at `width` with `gap` between their lines. Kept under `id` and
-/// measured again only when [`measure_key`] changes.
-fn measured_tops(ui: &Ui, id: Id, libraries: &Libraries, width: f32, gap: f32) -> Arc<Vec<f32>> {
-    let key = measure_key(ui, width, gap, libraries);
-    if let Some(kept) = ui
-        .data(|data| data.get_temp::<Measured>(id))
-        .filter(|kept| kept.key == key)
-    {
-        return kept.tops;
+/// The two texts of a row as its labels show them: the name and version, and the license.
+fn row_texts(name: &str, library: &Library) -> [RichText; 2] {
+    [
+        Type::Small.wrapped(name),
+        Type::MonoSmall.wrapped(library.license.as_str()),
+    ]
+}
+
+/// The size of `text` laid out as the rows' labels lay it out, with `wrap` at `width`, so that
+/// the measure is theirs.
+fn laid_out(ui: &Ui, text: RichText, wrap: egui::TextWrapMode, width: f32) -> Vec2 {
+    egui::WidgetText::from(text)
+        .into_galley(ui, Some(wrap), width, egui::FontSelection::Default)
+        .size()
+}
+
+/// The size of each row's two texts on one line, whatever the width.
+fn single_lines(ui: &Ui, libraries: &Libraries) -> Vec<[Vec2; 2]> {
+    libraries
+        .names
+        .iter()
+        .zip(&libraries.entries)
+        .map(|(name, library)| {
+            row_texts(name, library)
+                .map(|text| laid_out(ui, text, egui::TextWrapMode::Extend, f32::INFINITY))
+        })
+        .collect()
+}
+
+/// The height of a text at `width`: its one line's, when that line fits the width by
+/// [`FITS_BY`], and otherwise the text's own, wrapped at the width and measured.
+fn height_at(ui: &Ui, one_line: Vec2, width: f32, text: impl FnOnce() -> RichText) -> f32 {
+    if one_line.x + FITS_BY <= width {
+        one_line.y
+    } else {
+        laid_out(ui, text(), egui::TextWrapMode::Wrap, width).y
     }
-    // Laid out as the rows' labels lay them out, so the measure is theirs.
-    let measure = |text: RichText| {
-        egui::WidgetText::from(text)
-            .into_galley(
-                ui,
-                Some(egui::TextWrapMode::Wrap),
-                width,
-                egui::FontSelection::Default,
-            )
-            .size()
-            .y
-    };
+}
+
+/// The top of each row at `width`, and the list's height last, from the size of each text on
+/// one line (see [`height_at`]).
+fn tops_at(ui: &Ui, libraries: &Libraries, lines: &[[Vec2; 2]], width: f32, gap: f32) -> Vec<f32> {
     let count = libraries.entries.len();
     let mut tops = Vec::with_capacity(count.saturating_add(1));
     let mut top = 0.0;
-    for (name, library) in libraries.names.iter().zip(&libraries.entries) {
+    for ((name, library), [name_line, license_line]) in
+        libraries.names.iter().zip(&libraries.entries).zip(lines)
+    {
         tops.push(top);
-        let name = measure(Type::Small.wrapped(name.as_str()));
-        let license = measure(Type::MonoSmall.wrapped(library.license.as_str()));
-        top += name + gap + license + gap + gap;
+        let name_height = height_at(ui, *name_line, width, || {
+            let [text, _] = row_texts(name, library);
+            text
+        });
+        let license_height = height_at(ui, *license_line, width, || {
+            let [_, text] = row_texts(name, library);
+            text
+        });
+        top += name_height + gap + license_height + gap + gap;
     }
     tops.push(top);
-    let tops = Arc::new(tops);
+    tops
+}
+
+/// The top of each row of `libraries` from the top of the list, and the list's height last, as
+/// the rows' labels lay them out at `width` with `gap` between their lines. Kept under `id`: the
+/// same width (to half a point) costs nothing, and a new one lays out again only the texts too
+/// wide for it (see [`Measured`]).
+fn measured_tops(ui: &Ui, id: Id, libraries: &Libraries, width: f32, gap: f32) -> Arc<Vec<f32>> {
+    let key = measure_key(ui, gap, libraries);
+    let at = (width / shape::HALF).round().to_bits();
+    let kept = ui
+        .data(|data| data.get_temp::<Measured>(id))
+        .filter(|kept| kept.key == key);
+    if let Some(kept) = &kept
+        && kept.width == at
+    {
+        return Arc::clone(&kept.tops);
+    }
+    let lines = kept.map_or_else(|| Arc::new(single_lines(ui, libraries)), |kept| kept.lines);
+    let tops = Arc::new(tops_at(ui, libraries, &lines, width, gap));
     ui.data_mut(|data| {
         data.insert_temp(
             id,
             Measured {
                 key,
+                lines,
+                width: at,
                 tops: Arc::clone(&tops),
             },
         );
@@ -677,13 +736,10 @@ fn library_list(ui: &mut Ui, libraries: &Libraries) {
         child.spacing_mut().item_spacing.y = gap;
         // Not selectable: a click on a row makes it current. Hidden from assistive technology,
         // which reads the same words in the row's name, so that they are not read twice.
-        for (text, ink) in [
-            (Type::Small.wrapped(name.as_str()), LIBRARY),
-            (
-                Type::MonoSmall.wrapped(library.license.as_str()),
-                LIBRARY_LICENSE,
-            ),
-        ] {
+        for (text, ink) in row_texts(name, library)
+            .into_iter()
+            .zip([LIBRARY, LIBRARY_LICENSE])
+        {
             let label =
                 child.add(egui::Label::new(text.color(ink.color(&palette))).selectable(false));
             crate::a11y::node(&label, egui::accesskit::Node::set_hidden);

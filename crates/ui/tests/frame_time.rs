@@ -1,6 +1,7 @@
 //! The frame time of the shell while a command is slow (ARC-040): the interface thread never
 //! waits for a command, so frames keep their usual time while one runs, and its result still
-//! arrives through the event stream.
+//! arrives through the event stream. And the frame time of About's list of libraries while the
+//! window is resized, when every frame has a width the list has not been laid out at before.
 
 #![allow(
     clippy::unwrap_used,
@@ -18,8 +19,9 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
-use common::{Rig, Shell, click, has, shows};
+use common::{Rig, Shell, activate_label, click, has, shows};
 use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
 use firecraft_model::Error;
 use firecraft_ports::{BoxFuture, Spawner};
 use firecraft_testkit::covers;
@@ -239,4 +241,74 @@ fn frames_keep_their_time_while_a_command_runs_and_its_result_still_arrives() {
     assert!(!loading(&busy), "the result did not arrive");
     assert!(shows(&busy, common::VERSION));
     assert!(shows(&busy, "0123456789ab"));
+}
+
+/// Settings at `width` by 720 points, scrolled to About's list of the libraries compiled into
+/// the app, the list open when `open` and closed otherwise.
+fn library_list_at(width: f32, open: bool) -> Shell {
+    let rig = Rig::new();
+    let mut harness = rig.mount(width);
+    click(&mut harness, "Settings");
+    if open {
+        activate_label(&mut harness, "Show the libraries");
+    }
+    harness.get_by_label("Show the libraries").scroll_to_me();
+    harness.run_ok();
+    harness.remove_cursor();
+    harness.run_ok();
+    assert_eq!(has(&harness, Role::List, "Rust libraries"), open);
+    harness
+}
+
+/// The width the resize starts from: narrow enough that Settings' column, and so the list, is
+/// narrower than the window and follows it (at 1280 points it is held at its widest).
+const RESIZE_FROM: f32 = 960.0;
+
+/// The width of the frame `frame` of a resize: three points narrower each frame, as a window's
+/// edge dragged at an ordinary speed moves, so that no two frames share a width; 120 frames end
+/// at 600 points.
+fn resized_width(frame: usize) -> f32 {
+    RESIZE_FROM - 3.0 * frame as f32
+}
+
+#[test]
+fn frames_keep_their_time_while_the_window_is_resized_over_the_library_list() {
+    // The list's rows are measured at each width they are shown at (UX-166), and a resize gives
+    // every frame a new one. The same resize is timed with the list closed: what a new width
+    // costs the rest of Settings, every wrapped text of which is laid out again, is not the
+    // list's, and is the same in both. The list open must keep those frames' time, by the bound
+    // of the test above. Measuring every row at each new width, as the list did at first, made
+    // the frames about 70 ms each (median) against about 21 ms closed, in a debug build on the
+    // Windows machine this was written on; measuring only the texts too wide for the width
+    // brings them to about 22 ms.
+    covers!("ARC-040");
+    let mut closed = library_list_at(RESIZE_FROM, false);
+    let mut open = library_list_at(RESIZE_FROM, true);
+    let scale = open.state().0.preferences().scale;
+
+    let mut closed_times = Vec::with_capacity(FRAMES);
+    let mut open_times = Vec::with_capacity(FRAMES);
+    for frame in 0..FRAMES {
+        let size = egui::Vec2::new(resized_width(frame + 1) / scale, 720.0 / scale);
+        closed.set_size(size);
+        open.set_size(size);
+        // Each first in turn, so that both see the same load of the machine.
+        if frame % 2 == 0 {
+            closed_times.push(time_frame(&mut closed));
+            open_times.push(time_frame(&mut open));
+        } else {
+            open_times.push(time_frame(&mut open));
+            closed_times.push(time_frame(&mut closed));
+        }
+    }
+    assert!(has(&open, Role::List, "Rust libraries"));
+
+    let (closed_median, open_median) = (median(&closed_times), median(&open_times));
+    let bound = closed_median * 3 / 2 + Duration::from_millis(2);
+    assert!(
+        open_median <= bound,
+        "the frames took {open_median:?} each (median) while the window was resized over the \
+         open library list, {closed_median:?} with the list closed: more than the bound of \
+         {bound:?}"
+    );
 }

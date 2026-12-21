@@ -74,11 +74,11 @@ fn clock() -> FakeClock {
 
 const VERSION: &[u8] = br#"{"Google Cloud SDK": "500.0.0", "core": "2026.01.01"}"#;
 
-/// The variables the command interpreter of Windows defines for itself when it starts a batch
-/// file: `PROMPT`, when it is not set, and the hidden ones whose names begin with `=`. FireCraft
-/// adds none of them; the interpreter that the standard library starts does (KC-354).
-fn set_by_the_interpreter(name: &str) -> bool {
-    name.eq_ignore_ascii_case("PROMPT") || name.starts_with('=')
+/// The names of this test's own environment, as the stand-in records names.
+fn my_variables() -> Vec<String> {
+    std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Whether the stand-in stops writing heartbeats within a few seconds: whether it is gone.
@@ -155,28 +155,15 @@ async fn the_confirmed_standin_is_started_by_its_path_with_the_fixed_arguments_o
             std::fs::canonicalize(&start.working_directory).unwrap(),
             std::fs::canonicalize(&installed.folder).unwrap()
         );
-        // FireCraft's environment, unchanged (SEC-120): every variable of this process reached
-        // the program with its value, and the program saw no variable this process lacks,
-        // beyond what the command interpreter of Windows sets for itself.
-        let mine: Vec<(String, String)> = std::env::vars_os()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.to_string_lossy().into_owned(),
-                )
-            })
-            .collect();
-        let missing = mine
-            .iter()
-            .filter(|pair| !start.environment.contains(pair))
-            .count();
-        let added = start
-            .environment
-            .iter()
-            .filter(|(name, _)| !mine.iter().any(|(mine, _)| mine == name))
-            .filter(|(name, _)| !(cfg!(windows) && set_by_the_interpreter(name)))
-            .count();
-        assert_eq!((missing, added), (0, 0), "variables changed, by count");
+        // FireCraft's environment, unchanged (SEC-120): the program received the names of this
+        // process's variables, no fewer and no more, beyond what the command interpreter of
+        // Windows sets for itself. The record holds names only, never a value.
+        let (added, missing) = start.variables_against(&my_variables());
+        assert_eq!(
+            (added.len(), missing.len()),
+            (0, 0),
+            "variables added, missing, by count"
+        );
     }
 }
 

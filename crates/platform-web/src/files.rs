@@ -23,7 +23,10 @@
 //! [`web::BlobSource`] reads a `File` (or a `Blob` made from bytes, for a paste) with
 //! `Blob.slice` and `arrayBuffer()`, one piece of at most the size asked for at a time, so a large
 //! file is never in memory whole (ARC-066). Dropping the source drops the only reference to the
-//! file (SEC-006).
+//! file (SEC-006). Each piece is copied out of the `ArrayBuffer` the browser answered with, and
+//! that `ArrayBuffer` is then overwritten with zeros; pasted bytes handed to a `Blob` are
+//! overwritten likewise once the `Blob` holds them (CON-012). The browser's own copies, the
+//! `File` or `Blob` and whatever it read them through, are out of FireCraft's reach.
 //!
 //! # Writing
 //!
@@ -291,9 +294,13 @@ pub mod web {
         ///
         /// [`READ_FAILED`] when the browser cannot make a `Blob`.
         pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Self, Error> {
-            let parts = Array::of1(&Uint8Array::from(bytes));
-            let blob =
-                Blob::new_with_u8_array_sequence(&parts).map_err(|_| internal(READ_FAILED))?;
+            let array = Uint8Array::from(bytes);
+            let parts = Array::of1(&array);
+            let made = Blob::new_with_u8_array_sequence(&parts);
+            // The `Blob` holds its own copy: the array copied out of WebAssembly memory is
+            // overwritten, whether or not the `Blob` was made (CON-012).
+            crate::subtle::clear(&array);
+            let blob = made.map_err(|_| internal(READ_FAILED))?;
             let size = blob.size();
             Ok(Self {
                 blob,
@@ -320,7 +327,11 @@ pub mod web {
             let buffer = JsFuture::from(slice.array_buffer())
                 .await
                 .map_err(|_| internal(READ_FAILED))?;
-            let piece = Uint8Array::new(&buffer).to_vec();
+            // Copied into a buffer made at its length, after which the browser's `ArrayBuffer`
+            // is overwritten, so that the piece (a key file's, perhaps) is left in no buffer of
+            // the page's (CON-012). The `File` itself, and any copy the browser keeps of it,
+            // belong to the browser and cannot be erased from here.
+            let piece = crate::subtle::take_bytes(&buffer);
             self.offset = end;
             Ok((!piece.is_empty()).then_some(piece))
         }

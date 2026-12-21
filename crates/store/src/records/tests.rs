@@ -271,3 +271,61 @@ fn a_connection_written_before_its_last_use_was_kept_still_reads() {
         Some(1_766_102_400_000)
     );
 }
+
+/// A secret serializes only into the plaintext the store seals. Put in anything else that is
+/// serialized, as a command's output, an event or an export is, its serialization fails and
+/// nothing of it is written; the plaintext the store seals still holds it (SEC-001).
+#[test]
+fn a_secret_serializes_only_into_the_plaintext_the_store_seals() {
+    covers!("SEC-001");
+    #[derive(serde::Serialize)]
+    struct Output {
+        shown: &'static str,
+        credential: CredentialRecord,
+    }
+    let encoded = |secret: &[u8]| {
+        let mut text = Vec::new();
+        firecraft_auth::base64::encode_url_safe(secret, &mut text);
+        String::from_utf8(text).unwrap()
+    };
+    for (record, secret) in [
+        (service_account_key(), SEALED),
+        (google_sign_in(id(3)), REFRESH),
+        (oauth_client(), CLIENT_SECRET),
+    ] {
+        assert!(serde_json::to_value(&record).is_err(), "{record:?}");
+        assert!(serde_json::to_string(&record).is_err(), "{record:?}");
+        let mut written = Vec::new();
+        let output = Output {
+            shown: "listing",
+            credential: record.duplicate(),
+        };
+        assert!(serde_json::to_writer(&mut written, &output).is_err());
+        assert!(
+            !contains(&written, encoded(secret).as_bytes()),
+            "{record:?}"
+        );
+        assert!(!contains(&written, secret));
+        let error = serde_json::to_string(&output).unwrap_err().to_string();
+        assert!(!error.contains(&encoded(secret)), "{error}");
+        // The one place that seals still writes it.
+        let plaintext = Credentials::encode(&record).unwrap();
+        assert!(
+            contains(&plaintext, encoded(secret).as_bytes()),
+            "{record:?}"
+        );
+        // And after it, the rule holds again.
+        assert!(serde_json::to_value(&record).is_err());
+    }
+    // The record without a secret serializes as before.
+    let location = super::GcloudLocationRecord {
+        id: id(4),
+        location: String::from("/opt/google-cloud-sdk/bin/gcloud"),
+        real_path: String::from("/opt/google-cloud-sdk/bin/gcloud"),
+        owner: None,
+        mode: 0o755,
+        size: 1,
+        modified: None,
+    };
+    assert!(serde_json::to_value(CredentialRecord::GcloudLocation(location)).is_ok());
+}

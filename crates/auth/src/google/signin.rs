@@ -508,9 +508,16 @@ pub async fn sign_in(
         hint,
     )
     .map_err(|error| fail(SignInFailureKind::ListenerUnavailable(error), 0))?;
-    if ports.opener.open_url(address.url()).await.is_err() {
-        // The listener is dropped, and so closed, here; the address goes nowhere (CON-080).
-        return Err(fail(SignInFailureKind::BrowserNotOpened, 0));
+    // Raced against the ticket: the system's opener can hold the call (on Windows, while it asks
+    // the user which program opens the address), and a sign-in begun meanwhile must close this
+    // one's listener at once, not when the opener answers (CON-080).
+    match race(ports.opener.open_url(address.url()), ticket.cancelled()).await {
+        Raced::First(Ok(())) => {}
+        Raced::First(Err(_)) => {
+            // The listener is dropped, and so closed, here; the address goes nowhere (CON-080).
+            return Err(fail(SignInFailureKind::BrowserNotOpened, 0));
+        }
+        Raced::Second(()) => return Err(fail(SignInFailureKind::Cancelled, 0)),
     }
     drop(address);
     let end = wait_for_answer(listener, redirect, &state, ports, &ticket, &mut unexpected).await;

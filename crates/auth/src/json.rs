@@ -438,6 +438,16 @@ impl Parser<'_> {
     /// A string, decoded into a buffer allocated once: decoding never makes text longer, so the
     /// encoded length is enough and the buffer never moves, leaving no copy behind.
     fn string(&mut self) -> Result<Text, Failure> {
+        let mut out = SecretBytes::with_capacity(0);
+        self.string_into(&mut out)?;
+        Ok(Text(out))
+    }
+
+    /// Decodes a string into `out`, which it first gives room for the whole string: every byte
+    /// decoded goes straight into that buffer, which erases itself. A string that turns out to be
+    /// malformed part-way leaves the part decoded so far there, and nowhere else, so that it is
+    /// erased with the buffer (CON-012).
+    fn string_into(&mut self, out: &mut SecretBytes) -> Result<(), Failure> {
         let start = self.pos;
         self.bump();
         // First pass: find the closing quote, so that the buffer can be sized.
@@ -450,7 +460,15 @@ impl Parser<'_> {
                 Some(_) => end = end.saturating_add(1),
             }
         }
-        let mut out = Vec::with_capacity(end.saturating_sub(self.pos));
+        out.grow_to(end.saturating_sub(self.pos));
+        let mut push = |bytes: &[u8], at: usize| {
+            if out.extend_within_capacity(bytes) {
+                Ok(())
+            } else {
+                // Decoding never makes text longer than its encoding: this cannot happen.
+                Err(Failure::Syntax(at))
+            }
+        };
         while self.pos < end {
             let Some(byte) = self.peek() else {
                 return self.syntax();
@@ -472,31 +490,30 @@ impl Parser<'_> {
                         _ => None,
                     };
                     if let Some(decoded) = simple {
-                        out.push(decoded);
+                        push(&[decoded], self.pos)?;
                         self.bump();
                     } else if escape == Some(b'u') {
                         let at = self.pos;
                         self.bump();
                         let c = self.unicode_escape(at)?;
                         let mut buffer = [0_u8; 4];
-                        out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+                        push(c.encode_utf8(&mut buffer).as_bytes(), at)?;
                     } else {
                         return self.syntax();
                     }
                 }
                 _ => {
-                    out.push(byte);
+                    push(&[byte], self.pos)?;
                     self.bump();
                 }
             }
         }
         // The closing quote.
         self.bump();
-        let text = Text(SecretBytes::new(out));
-        if std::str::from_utf8(text.bytes()).is_err() {
+        if std::str::from_utf8(out.expose()).is_err() {
             return Err(Failure::Syntax(start));
         }
-        Ok(text)
+        Ok(())
     }
 
     /// The character of a `\u` escape whose `u` is at `at`, with the low half of a surrogate
@@ -549,7 +566,8 @@ pub(crate) fn write_string(out: &mut Vec<u8>, text: &str) {
 mod tests {
     use std::cell::Cell;
 
-    use super::{Limits, Location, ReadError, Value, read, write_string};
+    use super::{Limits, Location, Parser, ReadError, Value, read, write_string};
+    use firecraft_model::SecretBytes;
     use firecraft_testkit::covers;
 
     thread_local! {
@@ -568,6 +586,36 @@ mod tests {
         }
         text.push('}');
         text
+    }
+
+    /// A string that turns out to be malformed part-way, as a `private_key` with a control
+    /// character or a bad escape in it, leaves what was decoded so far in the buffer that erases
+    /// itself, and in no other: the part of a key decoded before the error is erased when that
+    /// buffer is dropped (CON-012).
+    #[test]
+    fn a_string_malformed_part_way_leaves_its_decoded_part_only_in_the_erasing_buffer() {
+        covers!("CON-012", "SEC-005");
+        for (input, decoded) in [
+            (&b"\"MIIEv\\u0041g\x01rest\""[..], &b"MIIEvAg"[..]),
+            (b"\"MIIE\\nvAg\\qrest\"", b"MIIE\nvAg"),
+            (b"\"MIIEvAg\\u12\"", b"MIIEvAg"),
+        ] {
+            let mut parser = Parser {
+                input,
+                pos: 0,
+                max_depth: 1,
+            };
+            let mut out = SecretBytes::with_capacity(input.len());
+            let capacity = out.capacity();
+            assert!(parser.string_into(&mut out).is_err());
+            assert_eq!(
+                out.expose(),
+                decoded,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+            assert_eq!(out.capacity(), capacity, "never moved");
+        }
     }
 
     /// The check for a name used twice compares a name only with members whose name has the

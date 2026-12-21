@@ -128,6 +128,18 @@ impl fmt::Display for Unreadable {
 
 /// A byte string that is a secret, in a record: written as base64url without padding (LOC-068)
 /// from, and read into, a buffer that erases itself (SEC-005). It cannot be printed.
+///
+/// It serializes only while [`Credentials::encode`] writes a record's plaintext for the store to
+/// seal (SEC-001). Anywhere else, such as a command's output, an event or a settings export that
+/// came to hold a record, serializing it fails, and nothing of it is written. A log record and an
+/// error cannot hold it at all: their facts take no type that holds a secret.
+///
+/// ```compile_fail
+/// use firecraft_model::{Category, Error, SecretBytes, error_code, text};
+/// use firecraft_store::records::Secret;
+/// let secret = Secret::new(SecretBytes::new(b"synthetic".to_vec()));
+/// let _ = Error::new(Category::Internal, error_code!("test.secret")).with_fact(text!("secret"), secret);
+/// ```
 #[derive(Deserialize)]
 #[serde(try_from = "EncodedSecret")]
 pub struct Secret(SecretBytes);
@@ -158,8 +170,39 @@ impl fmt::Debug for Secret {
     }
 }
 
+thread_local! {
+    /// Whether this thread is inside [`ForSealing`]'s serialization: the one time a [`Secret`]
+    /// writes its bytes.
+    static SEALING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A credential record, written as the plaintext the store seals: the one value through which a
+/// [`Secret`] serializes (SEC-001). Only [`Credentials::encode`] makes one.
+struct ForSealing<'a>(&'a CredentialRecord);
+
+/// Puts back what [`SEALING`] was when it is dropped, a panic included.
+struct Restore(bool);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        SEALING.with(|sealing| sealing.set(self.0));
+    }
+}
+
+impl Serialize for ForSealing<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let _restore = Restore(SEALING.with(|sealing| sealing.replace(true)));
+        self.0.serialize(serializer)
+    }
+}
+
 impl Serialize for Secret {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !SEALING.with(std::cell::Cell::get) {
+            return Err(serde::ser::Error::custom(
+                "a secret is written only into a record the store seals",
+            ));
+        }
         let mut text = Vec::new();
         encode_url_safe(self.0.expose(), &mut text);
         let result = match std::str::from_utf8(&text) {
@@ -655,10 +698,11 @@ impl Family for Credentials {
     /// The JSON text, written once to learn its length and once into a buffer of that size
     /// (SEC-005).
     fn encode(record: &CredentialRecord) -> Result<Vec<u8>, Error> {
+        let record = ForSealing(record);
         let mut measure = Measure(0);
-        serde_json::to_writer(&mut measure, record).map_err(|_| not_encodable())?;
+        serde_json::to_writer(&mut measure, &record).map_err(|_| not_encodable())?;
         let mut plaintext = Vec::with_capacity(measure.0);
-        if serde_json::to_writer(&mut plaintext, record).is_err() || plaintext.len() != measure.0 {
+        if serde_json::to_writer(&mut plaintext, &record).is_err() || plaintext.len() != measure.0 {
             erase(&mut plaintext);
             return Err(not_encodable());
         }

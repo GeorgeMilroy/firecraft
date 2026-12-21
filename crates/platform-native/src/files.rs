@@ -37,6 +37,11 @@
 //! afterwards. Reads are plain blocking reads of the standard library, one piece per call: a
 //! piece of a local file takes a few milliseconds, and the adapter needs no particular runtime.
 //!
+//! Each piece is read into one buffer allocated at the size the piece can have and never grown,
+//! so the adapter leaves no copy of a key file in memory it freed; the caller erases the piece
+//! (CON-012). Copies outside FireCraft's memory are out of its reach: the operating system keeps
+//! the file's pages in its file cache, and the file itself stays on disk where the user put it.
+//!
 //! # Writing
 //!
 //! [`PathSink`] writes into a new file beside the destination, under a random name of its own
@@ -117,7 +122,13 @@ pub struct PathSource {
     file: File,
     name: String,
     size: u64,
+    /// How many bytes were read so far.
+    read: u64,
 }
+
+/// The size of a piece read past the size the file had when it was opened, for a file that grew
+/// since: 64 KiB, the largest key file the interface accepts.
+const AFTER_THE_END: usize = 64 * 1024;
 
 impl PathSource {
     /// Opens the file at `path` for reading. This is also the constructor for a file dropped on
@@ -143,23 +154,51 @@ impl PathSource {
             file,
             name: display_name(path),
             size: metadata.len(),
+            read: 0,
         })
     }
 
     /// The next piece of at most `max` bytes, or `None` at the end. A `max` of zero reads nothing
     /// and answers `None`, as the port's fake does.
+    ///
+    /// The piece is read into one buffer allocated before the first byte is read, at the size
+    /// the piece can have: `max`, or less when the file, by the size it had when it was opened,
+    /// has fewer bytes left. The buffer is filled in place and only ever shortened, never grown,
+    /// so a key file's bytes are never left behind in an allocation that a growing buffer freed;
+    /// the caller erases the one buffer it receives (CON-012). A file that grew after it was
+    /// opened is still read whole, in further pieces of at most [`AFTER_THE_END`] bytes.
     fn piece(&mut self, max: usize) -> Result<Option<Vec<u8>>, Error> {
         if max == 0 {
             return Ok(None);
         }
-        let limit = u64::try_from(max).unwrap_or(u64::MAX);
-        let mut piece = Vec::new();
-        // `take` ends the piece at `max`; the vector grows only with what was read.
-        (&mut self.file)
-            .take(limit)
-            .read_to_end(&mut piece)
-            .map_err(|error| read_error(&error))?;
-        Ok((!piece.is_empty()).then_some(piece))
+        let left = usize::try_from(self.size.saturating_sub(self.read)).unwrap_or(usize::MAX);
+        let size = if left == 0 {
+            max.min(AFTER_THE_END)
+        } else {
+            max.min(left)
+        };
+        let mut piece = vec![0_u8; size];
+        let mut filled = 0_usize;
+        while let Some(room) = piece.get_mut(filled..).filter(|room| !room.is_empty()) {
+            match self.file.read(room) {
+                Ok(0) => break,
+                Ok(count) => filled = filled.saturating_add(count),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => {
+                    firecraft_model::secret::erase(&mut piece);
+                    return Err(read_error(&error));
+                }
+            }
+        }
+        // Shortening keeps the allocation: the caller's erasing reaches all of it.
+        piece.truncate(filled);
+        self.read = self
+            .read
+            .saturating_add(u64::try_from(filled).unwrap_or(u64::MAX));
+        if piece.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(piece))
     }
 }
 

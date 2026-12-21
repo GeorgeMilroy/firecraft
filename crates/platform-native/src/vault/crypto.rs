@@ -32,7 +32,7 @@ fn primitive_failed() -> Error {
 /// It has no `Debug`, `Display`, `Clone` or serialization, so it cannot be printed, logged or
 /// copied by accident (SEC-005), and its bytes are overwritten when it is dropped. Two keys can be
 /// compared, so that a keychain item that changed while the store is open is noticed; the
-/// comparison runs over every byte.
+/// comparison is the library's constant-time one.
 pub struct DeviceKey(Zeroizing<[u8; DEVICE_KEY_LEN]>);
 
 impl DeviceKey {
@@ -54,13 +54,10 @@ impl DeviceKey {
         &self.0
     }
 
-    /// Whether `other` holds the same bytes, compared without stopping at the first difference.
+    /// Whether `other` holds the same bytes, compared in constant time by `aws-lc-rs`
+    /// (`CRYPTO_memcmp`), so that no comparison of key bytes is FireCraft's own code (LOC-018).
     pub fn same_as(&self, other: &Self) -> bool {
-        self.0
-            .iter()
-            .zip(other.0.iter())
-            .fold(0_u8, |difference, (a, b)| difference | (a ^ b))
-            == 0
+        aws_lc_rs::constant_time::verify_slices_are_equal(self.0.as_ref(), other.0.as_ref()).is_ok()
     }
 
     /// The pseudorandom key of HKDF's extract step (RFC 5869, section 2.2).

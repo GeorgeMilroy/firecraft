@@ -4,8 +4,9 @@
 //! a start whose first argument is `version`, the version scenario when there is one.
 //!
 //! On each start it first appends one line to the record beside it: its arguments, its working
-//! directory and its environment, so that a test can assert exactly what FireCraft passed. Then it
-//! writes the scenario's standard output and standard error, floods either stream if asked,
+//! directory and the names of its environment's variables, never their values, so that a test
+//! can assert exactly what FireCraft passed and nothing of the machine's environment is written.
+//! Then it writes the scenario's standard output and standard error, floods either stream if asked,
 //! sleeps if asked (writing a byte to the record of heartbeats, and one to standard output, every
 //! 50 ms, and ending as soon as standard output is closed), and exits with the scenario's status.
 //!
@@ -59,13 +60,9 @@ fn record(folder: &Path) -> io::Result<()> {
             .map(|a| a.to_string_lossy().into_owned())
             .collect(),
         working_directory: std::env::current_dir()?.to_string_lossy().into_owned(),
-        environment: std::env::vars_os()
-            .map(|(k, v)| {
-                (
-                    k.to_string_lossy().into_owned(),
-                    v.to_string_lossy().into_owned(),
-                )
-            })
+        // The names only: a value of the environment never reaches the record (SEC-120).
+        variables: std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect(),
     };
     let mut line = start.to_line();

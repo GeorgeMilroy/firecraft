@@ -279,6 +279,27 @@ fn keys_of_other_labels_and_other_devices_do_not_open_a_record() {
     assert!(!device.same_as(&other));
 }
 
+/// Two device keys are the same only when every byte is: a key that differs in its first byte
+/// or in its last is another key, and an item of another length is no key at all. The
+/// comparison is the library's constant-time one (LOC-018).
+#[test]
+fn device_keys_are_the_same_only_when_every_byte_is() {
+    covers!("LOC-018");
+    let key = |bytes: Vec<u8>| DeviceKey::from_item(Zeroizing::new(bytes));
+    let base: Vec<u8> = (0_u8..32).collect();
+    let device = key(base.clone()).unwrap();
+    assert!(device.same_as(&key(base.clone()).unwrap()));
+    for at in [0, 31] {
+        let mut changed = base.clone();
+        changed[at] ^= 0x01;
+        assert!(!device.same_as(&key(changed).unwrap()), "byte {at}");
+    }
+    let mut longer = base.clone();
+    longer.push(0);
+    assert!(key(longer).is_none());
+    assert!(key(base[..31].to_vec()).is_none());
+}
+
 // The keychain library's answers, as the adapter reads them.
 
 #[test]

@@ -375,6 +375,54 @@ fn beginning_another_sign_in_or_cancelling_ends_the_wait() {
     assert!(rig.listener_closed());
 }
 
+/// An opener that takes the address and never answers, as the system's opener does while it
+/// asks the user which program opens it.
+struct HeldOpener;
+
+impl Opener for HeldOpener {
+    fn open_url(&self, _url: &Url) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// A sign-in whose address the opener still holds ends as cancelled, and closes its listener at
+/// once, when another sign-in begins: two listeners are never bound while the opener waits.
+#[test]
+fn another_sign_in_ends_one_whose_opener_has_not_answered() {
+    covers!("CON-080");
+    let rig = Rig::new(|_| Vec::new());
+    let client = client();
+    let ports = SignInPorts {
+        listener: &rig.queue,
+        opener: &HeldOpener,
+        http: &rig.http,
+        clock: &rig.clock,
+        random: &rig.random,
+    };
+    let request = SignInRequest {
+        client: &client,
+        scopes: ServiceSelection::projects_only().requested(),
+        mode: first(),
+        held: &[],
+    };
+    let mut opening = Box::pin(sign_in(ports, request, rig.gate.begin()));
+    let mut context = Context::from_waker(std::task::Waker::noop());
+    assert!(opening.as_mut().poll(&mut context).is_pending());
+    assert_eq!(*rig.queue.bound.lock().unwrap(), 1);
+    assert!(
+        !rig.listener_closed(),
+        "bound while the opener holds the address"
+    );
+    let _next = rig.gate.begin();
+    let Poll::Ready(Err(failure)) = opening.as_mut().poll(&mut context) else {
+        panic!("the replaced sign-in went on waiting for the opener");
+    };
+    assert_eq!(failure.kind, SignInFailureKind::Cancelled);
+    // Its listener is closed before the sign-in's future is even dropped.
+    assert!(rig.listener_closed());
+    assert!(rig.http.sent().is_empty());
+}
+
 #[test]
 fn an_answer_without_a_refresh_token_is_refused_at_a_first_sign_in() {
     covers!("CON-131");

@@ -30,7 +30,7 @@ use firecraft_model::{Error, UtcTime};
 use firecraft_platform_native::process::host_system;
 use firecraft_platform_native::{DesktopSigner, NativeHttpClient, NativeProcess, TokioSpawner};
 use firecraft_ports::fakes::{
-    FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom,
+    FakeClock, FakeInstanceLock, FakeKeyProtector, FakeKvStore, FakeLogSink, FakeRandom, block_on,
 };
 use firecraft_ports::kv::Table;
 use firecraft_ports::routing::EgressRecord;
@@ -39,6 +39,7 @@ use firecraft_ports::{
     BoxFuture, CapabilityReport, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore,
     Logger, PlatformKind,
 };
+use firecraft_store::{Family, FamilySpec, M1_FAMILIES};
 use firecraft_testkit::standins::apis::GoogleApis;
 use firecraft_testkit::standins::gcloud::{Scenario, StandinGcloud};
 use firecraft_testkit::standins::oauth::{OAuth, TokenInfoAnswer};
@@ -94,12 +95,82 @@ impl Folder {
             .count()
     }
 
+    /// Whether `secret` is in what the store holds, read in the clear: the store is opened a
+    /// second time over the same records and keys, and every record of every family searched as
+    /// the JSON it was sealed from. The sealed bytes would not show a token even if one were
+    /// stored (SEC-010).
     fn holds(&self, secret: &[u8]) -> bool {
-        self.kv
+        self.plaintexts().iter().any(|plain| {
+            plain
+                .as_bytes()
+                .windows(secret.len())
+                .any(|part| part == secret)
+        })
+    }
+
+    fn store(&self) -> firecraft_store::Store {
+        let ports = firecraft_store::Ports {
+            kv: Arc::new(self.kv.clone()),
+            keys: Arc::new(self.keys.clone()),
+            random: Arc::new(FakeRandom::with_seed(11)),
+            clock: Arc::new(FakeClock::default()),
+        };
+        block_on(firecraft_store::Store::open(
+            ports,
+            &M1_FAMILIES,
+            Fencing::Exclusive,
+        ))
+        .expect("the store's fakes answer at once")
+        .unwrap()
+    }
+
+    /// The plaintext of every record, each read: nothing stored escapes the search.
+    fn plaintexts(&self) -> Vec<String> {
+        let store = self.store();
+        let mut texts = Vec::new();
+        for listing in [
+            block_on(store.list::<AsJson<0>>()),
+            block_on(store.list::<AsJson<1>>()),
+            block_on(store.list::<AsJson<2>>()),
+        ] {
+            let listing = listing.unwrap().unwrap();
+            assert!(listing.unreadable.is_empty(), "every record is read");
+            texts.extend(
+                listing
+                    .records
+                    .iter()
+                    .map(|listed| listed.record.to_string()),
+            );
+        }
+        let records = self
+            .kv
             .entries(Table::new("records"))
             .iter()
-            .any(|(_, value)| value.windows(secret.len()).any(|part| part == secret))
+            .filter(|(key, _)| !key.starts_with(firecraft_store::layout::META_FAMILY.as_bytes()))
+            .count();
+        assert_eq!(texts.len(), records, "every record of the table was read");
+        texts
     }
+
+    /// Writes `text` into a connection record, sealed as every record is: what a build that
+    /// stored a token would leave, to show that the search finds it.
+    fn plant(&self, text: &[u8]) {
+        let mut store = self.store();
+        block_on(store.put::<AsJson<1>>(
+            firecraft_store::RecordKey::Natural(b"planted".to_vec()),
+            json!({ "notes": String::from_utf8_lossy(text) }),
+        ))
+        .unwrap()
+        .unwrap();
+    }
+}
+
+/// A family of the store read as JSON, whatever its records are.
+struct AsJson<const FAMILY: usize>;
+
+impl<const FAMILY: usize> Family for AsJson<FAMILY> {
+    const SPEC: FamilySpec = M1_FAMILIES[FAMILY];
+    type Record = Value;
 }
 
 /// The stand-ins, and the routed adapter that reaches them.
@@ -138,6 +209,20 @@ struct Installed {
 impl Installed {
     fn program(&self) -> String {
         self.standin.program().to_str().unwrap().to_owned()
+    }
+
+    /// Whether every start received exactly the names of this test's own environment, beyond
+    /// what the command interpreter of Windows sets for itself (SEC-120).
+    fn environment_unchanged(&self) -> bool {
+        let mine: Vec<String> = std::env::vars_os()
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        let starts = self.standin.starts().unwrap();
+        !starts.is_empty()
+            && starts.iter().all(|start| {
+                let (added, missing) = start.variables_against(&mine);
+                added.is_empty() && missing.is_empty()
+            })
     }
 
     fn starts(&self) -> Vec<Vec<String>> {
@@ -422,6 +507,11 @@ async fn a_gcloud_connection_is_added_after_both_confirmations() {
     assert_eq!(folder.stored("connections"), 1);
     assert_eq!(folder.stored("credentials"), 1);
     assert!(!folder.holds(&TOKEN[..TOKEN.len() - 1]), "no token stored");
+    // Every start, through the engine, had FireCraft's environment unchanged (SEC-120).
+    assert!(installed.environment_unchanged(), "variables changed");
+    // The search can fail: a token written into a sealed record is found there.
+    folder.plant(&TOKEN[..TOKEN.len() - 1]);
+    assert!(folder.holds(&TOKEN[..TOKEN.len() - 1]));
     // The probes of a user's token name the project to bill (CON-023).
     assert!(
         google

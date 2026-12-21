@@ -262,8 +262,20 @@ pub const SCENARIO: &str = "standin-scenario.txt";
 /// starts, as an engine runs them, without the test changing the scenario between them.
 pub const VERSION_SCENARIO: &str = "standin-scenario-version.txt";
 
-/// The record of the program's starts, one line per start, beside it.
+/// The record of the program's starts, one line per start, beside it: inside the folder the test
+/// made, never in a folder shared with other tests. It holds the names of the variables the
+/// program was given and never their values, so that nothing of the machine's environment (a
+/// token a continuous integration job holds, for one) is written to disk.
 pub const RECORD: &str = "standin-starts.jsonl";
+
+/// Whether the command interpreter of Windows defines the variable `name` for itself when it
+/// starts a batch file: `PROMPT`, when it is not set, and the hidden ones whose names begin with
+/// `=`. FireCraft adds none of them; the interpreter the standard library starts does (KC-354),
+/// and SEC-120 allows them.
+#[must_use]
+pub fn set_by_the_interpreter(name: &str) -> bool {
+    name.eq_ignore_ascii_case("PROMPT") || name.starts_with('=')
+}
 
 /// The record of the program's heartbeats while it sleeps, one byte each, beside it.
 pub const HEARTBEATS: &str = "standin-alive.txt";
@@ -402,8 +414,8 @@ pub struct StartRecord {
     pub args: Vec<String>,
     /// Its working directory.
     pub working_directory: String,
-    /// Its environment, every variable with its value.
-    pub environment: Vec<(String, String)>,
+    /// The names of the variables of its environment, without their values.
+    pub variables: Vec<String>,
 }
 
 impl std::fmt::Debug for StartRecord {
@@ -411,19 +423,41 @@ impl std::fmt::Debug for StartRecord {
         // The environment is the machine's: never shown, only counted.
         f.debug_struct("StartRecord")
             .field("args", &self.args)
-            .field("environment", &self.environment.len())
+            .field("variables", &self.variables.len())
             .finish_non_exhaustive()
     }
 }
 
 impl StartRecord {
+    /// The names this start received that are not in `expected`, the names of the test's own
+    /// environment, and those of `expected` it did not receive, each sorted: on Windows the
+    /// names the command interpreter sets for itself are left out of the first (SEC-120).
+    #[must_use]
+    pub fn variables_against(&self, expected: &[String]) -> (Vec<String>, Vec<String>) {
+        let mut added: Vec<String> = self
+            .variables
+            .iter()
+            .filter(|name| !expected.contains(name))
+            .filter(|name| !(cfg!(windows) && set_by_the_interpreter(name)))
+            .cloned()
+            .collect();
+        let mut missing: Vec<String> = expected
+            .iter()
+            .filter(|name| !self.variables.contains(name))
+            .cloned()
+            .collect();
+        added.sort();
+        missing.sort();
+        (added, missing)
+    }
+
     /// The record as one line of JSON.
     #[must_use]
     pub fn to_line(&self) -> String {
         serde_json::json!({
             "args": self.args,
             "working_directory": self.working_directory,
-            "environment": self.environment,
+            "variables": self.variables,
         })
         .to_string()
     }
@@ -443,16 +477,7 @@ impl StartRecord {
                 .map(|item| item.as_str().map(str::to_owned))
                 .collect()
         };
-        let environment = value
-            .get("environment")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(invalid)?
-            .iter()
-            .map(|pair| match texts(pair).as_deref() {
-                Some([name, value]) => Ok((name.clone(), value.clone())),
-                _ => Err(invalid()),
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        let variables = value.get("variables").and_then(texts).ok_or_else(invalid)?;
         Ok(Self {
             args: value.get("args").and_then(texts).ok_or_else(invalid)?,
             working_directory: value
@@ -460,7 +485,7 @@ impl StartRecord {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(invalid)?
                 .to_owned(),
-            environment,
+            variables,
         })
     }
 }

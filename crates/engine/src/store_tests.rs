@@ -15,7 +15,7 @@ use firecraft_ports::{
 };
 use firecraft_store::layout::RECORDS;
 use firecraft_store::records::{
-    CredentialRecord, GoogleSignInRecord, OAuthClientRecord, RecordId, Secret,
+    CredentialRecord, Credentials, GoogleSignInRecord, OAuthClientRecord, RecordId, Secret,
 };
 use firecraft_store::{
     CONNECTIONS, CREDENTIALS, Family, FamilySpec, Fencing, M1_FAMILIES, SETTINGS,
@@ -191,18 +191,17 @@ impl Family for AnyCredential {
 /// A credentials record that is not a Google sign-in, as the store writes it: an OAuth client
 /// with made-up values.
 fn other_credential() -> Value {
-    serde_json::to_value(CredentialRecord::OAuthClient(OAuthClientRecord {
+    as_stored(&CredentialRecord::OAuthClient(OAuthClientRecord {
         id: RecordId::parse("22222222-0000-4000-8000-000000000002").unwrap(),
         name: String::from("demo"),
         client_id: String::from("demo-client"),
         client_secret: Secret::new(SecretBytes::new(b"synthetic".to_vec())),
     }))
-    .unwrap()
 }
 
 /// A Google sign-in as the store writes it, with made-up values.
 fn google_sign_in() -> Value {
-    serde_json::to_value(CredentialRecord::GoogleSignIn(GoogleSignInRecord {
+    as_stored(&CredentialRecord::GoogleSignIn(GoogleSignInRecord {
         id: RecordId::parse("22222222-0000-4000-8000-000000000003").unwrap(),
         client: RecordId::parse("22222222-0000-4000-8000-000000000001").unwrap(),
         client_id: String::new(),
@@ -211,7 +210,12 @@ fn google_sign_in() -> Value {
         scopes: Vec::new(),
         refresh_token: Secret::new(SecretBytes::new(b"synthetic".to_vec())),
     }))
-    .unwrap()
+}
+
+/// `record` as the JSON of the plaintext the store seals: the one way a record's secret is
+/// written (SEC-001).
+fn as_stored(record: &CredentialRecord) -> Value {
+    serde_json::from_slice(&Credentials::encode(record).unwrap()).unwrap()
 }
 
 /// Stores records of the connections and credentials families in `source`'s store, as an

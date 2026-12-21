@@ -87,6 +87,36 @@ fn a_source_reads_the_whole_file_in_pieces_of_at_most_max_and_then_ends() {
     assert_eq!(block_on(source.read(16)).unwrap(), None);
 }
 
+/// A piece is read into one buffer of the size it can have, never grown: a key file asked for
+/// whole, up to the 64 KiB limit, comes back in a buffer exactly its size, so no allocation that
+/// held part of it was freed on the way (CON-012). A file that grew after it was opened is still
+/// read whole.
+#[test]
+fn a_piece_is_read_into_one_buffer_of_its_size_and_never_grown() {
+    covers!("CON-012");
+    let temp = temp("one-buffer");
+    let path = temp.path().join("key.json");
+    let bytes = sample(2_345);
+    fs::write(&path, &bytes).unwrap();
+    let mut source = PathSource::open(&path).unwrap();
+    let piece = block_on(source.read(64 * 1024 + 1)).unwrap().unwrap();
+    assert_eq!(piece, bytes);
+    assert_eq!(piece.capacity(), bytes.len(), "allocated once, at its size");
+    assert_eq!(block_on(source.read(64 * 1024 + 1)).unwrap(), None);
+
+    // Pieces smaller than what is left are exactly the size asked for.
+    let mut source = PathSource::open(&path).unwrap();
+    let first = block_on(source.read(1_000)).unwrap().unwrap();
+    assert_eq!((first.len(), first.capacity()), (1_000, 1_000));
+
+    // Bytes appended after the file was opened are read after its first size.
+    let mut source = PathSource::open(&path).unwrap();
+    let mut longer = bytes.clone();
+    longer.extend_from_slice(b"appended");
+    fs::write(&path, &longer).unwrap();
+    assert_eq!(read_all(&mut source, 64 * 1024 + 1).concat(), longer);
+}
+
 #[test]
 fn reading_stops_when_the_caller_stops() {
     // A caller with a limit (a key file is refused above 64 KiB) reads one byte past it and

@@ -44,6 +44,48 @@ impl SecretBytes {
         true
     }
 
+    /// Makes room for at least `capacity` bytes. When the buffer must grow, the bytes are copied
+    /// into a new allocation of exactly that room and the old allocation is erased before it is
+    /// freed, so that growing leaves no copy behind; a buffer that already has the room is left
+    /// as it is. This is the one way a secret buffer grows: for a reader whose length is not
+    /// known in advance, such as standard input.
+    pub fn grow_to(&mut self, capacity: usize) {
+        if capacity <= self.0.capacity() {
+            return;
+        }
+        let mut grown = Self::with_capacity(capacity);
+        grown.0.extend_from_slice(&self.0);
+        // The old allocation is now in `grown`, and erased when it is dropped here.
+        std::mem::swap(self, &mut grown);
+    }
+
+    /// Hands the room left, filled with zeros, to `fill`, which writes into its start and returns
+    /// how many bytes it wrote; those bytes are appended. The buffer never grows. On an error
+    /// nothing is appended, and whatever `fill` wrote stays inside this allocation, which is
+    /// erased whole when the buffer is dropped. This lets a reader write a secret straight into
+    /// a buffer that erases itself, with no intermediate buffer of its own.
+    ///
+    /// # Errors
+    ///
+    /// The error `fill` returned.
+    pub fn fill_room<E>(
+        &mut self,
+        fill: impl FnOnce(&mut [u8]) -> Result<usize, E>,
+    ) -> Result<usize, E> {
+        let len = self.0.len();
+        let capacity = self.0.capacity();
+        // Within the capacity: never reallocates.
+        self.0.resize(capacity, 0);
+        let room = capacity.saturating_sub(len);
+        let result = fill(self.0.get_mut(len..).unwrap_or_default());
+        let added = match &result {
+            Ok(written) => (*written).min(room),
+            Err(_) => 0,
+        };
+        self.0.truncate(len.saturating_add(added));
+        result.map(|_| added)
+    }
+
     /// A copy of the bytes in a buffer of their exact size, which erases itself in turn. Every
     /// call is a place where a secret is duplicated on purpose.
     #[must_use]
@@ -189,5 +231,56 @@ mod tests {
         let copy = secret.duplicate();
         assert_eq!(copy.expose(), secret.expose());
         assert_eq!(copy.capacity(), copy.len());
+    }
+
+    /// Growing a secret buffer erases the allocation it leaves, whole, before it is freed; a
+    /// buffer that already has the room does not move.
+    #[test]
+    fn growing_erases_the_allocation_left_behind() {
+        firecraft_testkit::covers!("SEC-005", "CON-012");
+        let mut secret = SecretBytes::with_capacity(8);
+        assert!(secret.extend_within_capacity(b"synthet"));
+        let old_capacity = secret.capacity();
+        let _ = take_last_erased();
+        secret.grow_to(4);
+        assert_eq!(take_last_erased(), None, "room enough: nothing moved");
+        secret.grow_to(32);
+        assert_eq!(
+            take_last_erased(),
+            Some((old_capacity, true)),
+            "the old allocation was erased whole"
+        );
+        assert_eq!(secret.capacity(), 32);
+        assert_eq!(secret.expose(), b"synthet");
+    }
+
+    /// A reader writes straight into the room of a secret buffer: what it reports as written is
+    /// appended, the buffer never grows, and on an error nothing is appended.
+    #[test]
+    fn filling_the_room_appends_what_was_written_and_never_grows() {
+        firecraft_testkit::covers!("SEC-005", "CON-012");
+        let mut secret = SecretBytes::with_capacity(10);
+        let capacity = secret.capacity();
+        let address = secret.expose().as_ptr();
+        let written = secret.fill_room(|room| -> Result<usize, ()> {
+            assert_eq!(room.len(), capacity);
+            assert!(room.iter().all(|byte| *byte == 0));
+            room[..4].copy_from_slice(b"abcd");
+            Ok(4)
+        });
+        assert_eq!(written, Ok(4));
+        assert_eq!(secret.expose(), b"abcd");
+        let failed = secret.fill_room(|room| {
+            room[0] = b'x';
+            Err::<usize, _>("refused")
+        });
+        assert_eq!(failed, Err("refused"));
+        assert_eq!(secret.expose(), b"abcd", "nothing appended on an error");
+        // A reader that claims more than the room gets only the room.
+        let all = secret.fill_room(|room| Ok::<_, ()>(room.len().saturating_add(100)));
+        assert_eq!(all, Ok(capacity.saturating_sub(4)));
+        assert_eq!(secret.len(), capacity);
+        assert_eq!(secret.capacity(), capacity);
+        assert_eq!(secret.expose().as_ptr(), address, "never moved");
     }
 }

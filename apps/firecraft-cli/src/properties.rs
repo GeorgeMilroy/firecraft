@@ -315,8 +315,8 @@ proptest! {
         let body = input.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(&input);
         match decode(&input) {
             Ok(text) => {
-                prop_assert_eq!(Some(text.as_str()), std::str::from_utf8(body).ok());
-                if let Err(error) = firecraft_engine::params::parse_json(&text) {
+                prop_assert_eq!(Some(text), std::str::from_utf8(body).ok());
+                if let Err(error) = firecraft_engine::params::parse_json(text) {
                     prop_assert!(error.fact("line").is_some());
                 }
             }

@@ -120,12 +120,22 @@ const fn standard_value(byte: u8) -> Option<u32> {
 /// encoding only. [`decode_url_safe`] is the crate's other decoder, for a byte string in a
 /// record (LOC-068) and for the payload of a Google sign-in's ID token (CON-131).
 pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
+    let mut out = SecretBytes::with_capacity(0);
+    decode_standard_into(input, &mut out)?;
+    Some(out)
+}
+
+/// Decodes as [`decode_standard`] does, into `out`, which it first gives room for the whole
+/// result. Every decoded byte goes straight into that buffer, which erases itself: when the
+/// input turns out not to be base64 part-way, the part of the key decoded so far is there and
+/// nowhere else, and is erased with the buffer (CON-012).
+fn decode_standard_into(input: &[u8], out: &mut SecretBytes) -> Option<()> {
     let is_space = |byte: &u8| matches!(byte, b'\n' | b'\r' | b' ' | b'\t');
     let symbols = input.iter().filter(|byte| !is_space(byte)).count();
     if symbols.rem_euclid(4) != 0 {
         return None;
     }
-    let mut out = Vec::with_capacity(symbols.saturating_div(4).saturating_mul(3));
+    out.grow_to(symbols.saturating_div(4).saturating_mul(3));
     let mut group: u32 = 0;
     let mut in_group: u32 = 0;
     let mut padding: u32 = 0;
@@ -153,18 +163,38 @@ pub(crate) fn decode_standard(input: &[u8]) -> Option<SecretBytes> {
             if group & unused != 0 {
                 return None;
             }
-            out.extend(bytes.iter().skip(1).take(keep));
+            if !out.extend_within_capacity(bytes.get(1..=keep).unwrap_or_default()) {
+                return None;
+            }
             group = 0;
             in_group = 0;
         }
     }
-    Some(SecretBytes::new(out))
+    Some(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_standard, decode_url_safe, encode_url_safe};
+    use super::{decode_standard, decode_standard_into, decode_url_safe, encode_url_safe};
+    use firecraft_model::SecretBytes;
     use firecraft_testkit::covers;
+
+    /// A PEM body that stops being base64 part-way leaves the part of the key decoded so far in
+    /// the buffer that erases itself, and in no other (CON-012).
+    #[test]
+    fn a_body_refused_part_way_leaves_its_decoded_part_only_in_the_erasing_buffer() {
+        covers!("CON-012", "SEC-005");
+        for input in ["Zm9v\nYmFy\nQQ==Zg==", "Zm9vYmFy!!!!", "Zm9vYmFyQR=="] {
+            let mut out = SecretBytes::with_capacity(16);
+            let capacity = out.capacity();
+            assert!(
+                decode_standard_into(input.as_bytes(), &mut out).is_none(),
+                "{input:?}"
+            );
+            assert!(out.expose().starts_with(b"foobar"), "{input:?}");
+            assert_eq!(out.capacity(), capacity, "never moved");
+        }
+    }
 
     fn url(input: &[u8]) -> String {
         let mut out = Vec::new();

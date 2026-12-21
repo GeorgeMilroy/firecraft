@@ -420,7 +420,7 @@ async fn outcome(
     options: Options,
     watcher: &interrupt::Watcher,
 ) -> Result<Value, u8> {
-    let params = match params::read(source) {
+    let mut params = match params::read(source) {
         Ok(params) => params,
         Err(error) => {
             output::err_error(&error);
@@ -434,6 +434,10 @@ async fn outcome(
         return Err(exit::USAGE);
     }
     let mut invocation = engine.invoke_with(id, &params, options);
+    // The command took its own copy of its parameters when it started: a key or a token in them
+    // is overwritten now, not when the command ends (CON-012, SEC-005).
+    params::erase_strings(&mut params);
+    drop(params);
     // From now on the first Ctrl+C cancels the command, which then ends with `Cancelled`; the
     // second ends the process at once, from the watcher's own thread.
     watcher.watch(invocation.canceller());

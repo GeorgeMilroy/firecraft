@@ -23,9 +23,9 @@ use firecraft_ports::{
     BodyStream, BoxFuture, EgressPolicy, HostSystem, HttpClient, HttpRequest, HttpResponse, Logger,
     ProgramLocation,
 };
-use firecraft_store::Fencing;
 use firecraft_store::keeping::CredentialHome;
 use firecraft_store::layout::RECORDS;
+use firecraft_store::{Family, FamilySpec, Fencing, M1_FAMILIES};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
@@ -384,13 +384,87 @@ impl Rig {
             .collect()
     }
 
+    /// Whether `text` is in what the store holds, read in the clear: every record of every
+    /// family is opened with the store's own keys and searched as the JSON it was sealed from.
+    /// The sealed bytes themselves would not show a token even if one were stored (SEC-010).
     fn store_holds(&self, text: &str) -> bool {
-        self.source.kv.entries(RECORDS).iter().any(|(_, value)| {
-            value
-                .windows(text.len())
-                .any(|part| part == text.as_bytes())
-        })
+        plaintexts(&self.source)
+            .iter()
+            .any(|plain| plain.contains(text))
     }
+}
+
+/// A family of the store read as JSON, whatever its records are.
+struct AsJson<const FAMILY: usize>;
+
+impl<const FAMILY: usize> Family for AsJson<FAMILY> {
+    const SPEC: FamilySpec = M1_FAMILIES[FAMILY];
+    type Record = Value;
+}
+
+/// The plaintext of every record the store in `source` holds, one text per record: the store is
+/// opened a second time over the same records and keys, and each family listed. Every record
+/// must be readable, so that nothing stored escapes the search.
+fn plaintexts(source: &Source) -> Vec<String> {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(11)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        let mut texts = Vec::new();
+        for listing in [
+            store.list::<AsJson<0>>().await.unwrap(),
+            store.list::<AsJson<1>>().await.unwrap(),
+            store.list::<AsJson<2>>().await.unwrap(),
+        ] {
+            assert!(listing.unreadable.is_empty(), "every record is read");
+            texts.extend(
+                listing
+                    .records
+                    .iter()
+                    .map(|listed| listed.record.to_string()),
+            );
+        }
+        // Every record of the table, the store's own `_meta` records apart, was read.
+        let records = source
+            .kv
+            .entries(RECORDS)
+            .iter()
+            .filter(|(key, _)| !key.starts_with(firecraft_store::layout::META_FAMILY.as_bytes()))
+            .count();
+        assert_eq!(texts.len(), records);
+        texts
+    })
+    .expect("the store's fakes answer at once")
+}
+
+/// Writes `text` into a connection record of the store in `source`, sealed as every record is:
+/// what a build that stored a token would leave, to show that the search finds it.
+fn plant(source: &Source, text: &str) {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(12)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let mut store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        store
+            .put::<AsJson<1>>(
+                firecraft_store::RecordKey::Natural(b"planted".to_vec()),
+                json!({ "notes": text }),
+            )
+            .await
+            .unwrap();
+    })
+    .expect("the store's fakes answer at once");
 }
 
 /// The `authorization` value of `token`, put together so that no source line holds one.
@@ -818,6 +892,9 @@ fn nothing_gcloud_wrote_is_kept_and_a_failure_names_the_command() {
         assert!(!text.contains(SECRET_ERROR));
     }
     assert!(!rig.store_holds(SECRET_ERROR));
+    // The search can fail: a token written into a sealed record is found there.
+    plant(&rig.source, "synthetic-secret-token");
+    assert!(rig.store_holds("synthetic-secret-token"));
 }
 
 /// When `gcloud` is not found, the command to run is named, and nothing is started (CON-022,

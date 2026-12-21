@@ -18,8 +18,13 @@
 //!   requirements). A test that cannot be mapped to the sources is reported as such, never
 //!   passed over.
 //! - Requirements verified by review (R) or manual script (M) take the newest evidence record in
-//!   `docs/evidence/<ID>/` (see `evidence.rs`). A record dated after today is an error and never
-//!   decides a requirement, so that a made-up future date cannot hide the real records.
+//!   `docs/evidence/<ID>/` (see `evidence.rs`): the latest date, and within a day the highest
+//!   number (`<date>-<n>.md`). A record dated after today is an error and never decides a
+//!   requirement, so that a made-up future date cannot hide the real records.
+//! - A committed record must keep the content the commit that added it gave it, and must not be
+//!   removed ([`evidence::check_history`], through git). Where the history cannot be read (no
+//!   git, not a repository, a shallow clone) that check does not run, and the trace reports "not
+//!   run" (exit code 3) unless something failed.
 //!
 //! The matrix is written to `target/trace/trace.md` and `target/trace/trace.json`. The check
 //! fails when a requirement due in a completed milestone (`docs/specs/milestones.toml`) lacks a
@@ -506,7 +511,7 @@ pub fn build(input: &Input<'_>) -> Matrix {
             continue;
         }
         let entry = newest.entry(&record.requirement).or_insert(record);
-        if record.date > entry.date {
+        if record.order() > entry.order() {
             *entry = record;
         }
     }
@@ -787,7 +792,7 @@ pub fn totals(matrix: &Matrix) -> BTreeMap<Milestone, [usize; 6]> {
 fn describe(verify: Verify, result: &KindResult, have_results: bool) -> String {
     if !verify.is_test() {
         return match &result.evidence {
-            Some(record) => format!("{verify}: {} ({})", record.verdict, record.date),
+            Some(record) => format!("{verify}: {} ({})", record.verdict, record.path),
             None => format!("{verify}: no record"),
         };
     }
@@ -930,6 +935,7 @@ pub fn to_json(matrix: &Matrix, completed: &[Milestone], have_results: bool) -> 
                         json!({
                             "path": record.path,
                             "date": record.date.to_string(),
+                            "number": record.number,
                             "examined": record.examined,
                             "by": record.by,
                             "result": record.verdict.to_string(),
@@ -1028,16 +1034,19 @@ fn targets() -> Result<Vec<Target>, String> {
     Ok(targets)
 }
 
-fn evidence_records(catalog: &Catalog) -> Result<(Vec<Record>, Vec<Problem>), String> {
+fn evidence_records(
+    catalog: &Catalog,
+    files: &[String],
+) -> Result<(Vec<Record>, Vec<Problem>), String> {
     let mut records = Vec::new();
-    let files = repo::files()?;
-    let mut problems = evidence::misplaced(&files);
+    let mut problems = evidence::misplaced(files);
+    problems.extend(evidence::missing_earlier(files));
     for path in files {
-        if !path.starts_with(evidence::DIR) || evidence::record_path(&path).is_none() {
+        if !path.starts_with(evidence::DIR) || evidence::record_path(path).is_none() {
             continue;
         }
-        let text = repo::read(&path)?;
-        match evidence::parse(&path, &text, &|id| catalog.requirements.contains_key(id)) {
+        let text = repo::read(path)?;
+        match evidence::parse(path, &text, &|id| catalog.requirements.contains_key(id)) {
             Ok(record) => records.push(record),
             Err(problem) => problems.push(problem),
         }
@@ -1161,7 +1170,30 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         &|path| std::fs::read_to_string(path).ok(),
         &|path| repo::relative(path).unwrap_or_else(|| path.to_string_lossy().into_owned()),
     );
-    let (evidence, mut problems) = evidence_records(&catalog)?;
+    let files = repo::files()?;
+    let (evidence, mut problems) = evidence_records(&catalog, &files)?;
+    let history = evidence::check_history(&process::workspace_root()?, &files)?;
+    let history_not_run = match history {
+        evidence::Checked::Ran {
+            records,
+            problems: found,
+        } => {
+            println!(
+                "trace: {records} evidence records compared with the commits that added them \
+                 ({} changed or removed)",
+                found.len()
+            );
+            problems.extend(found);
+            None
+        }
+        evidence::Checked::NotRun(reason) => {
+            println!("trace: evidence records not compared with their history: {reason}");
+            Some(format!(
+                "the evidence records were not compared with the commits that added them: \
+                 {reason}"
+            ))
+        }
+    };
     problems.extend(scan.problems.iter().cloned());
     problems.extend(markers::not_ignored(&scan, &ci_excluded_binary_ids()));
     problems.extend(stale_bounds(PLATFORM_BOUND, &completed));
@@ -1270,8 +1302,13 @@ pub fn report(results: Option<&Results>, read: &[String], today: Date) -> Result
         );
     }
     repo::report("trace", &problems)?;
-    if !matrix.not_judged.is_empty() {
-        return Ok(Ran::NotRun(not_judged_reason(&matrix)));
+    let not_run: Vec<String> = (!matrix.not_judged.is_empty())
+        .then(|| not_judged_reason(&matrix))
+        .into_iter()
+        .chain(history_not_run)
+        .collect();
+    if !not_run.is_empty() {
+        return Ok(Ran::NotRun(not_run.join("; ")));
     }
     println!(
         "trace: passed ({})",
@@ -1331,11 +1368,18 @@ mod tests {
     }
 
     fn record(date: &str, verdict: Verdict) -> Record {
+        numbered(date, 1, verdict)
+    }
+
+    /// Record `number` of its day: 1 is the plain `<date>.md`.
+    fn numbered(date: &str, number: u32, verdict: Verdict) -> Record {
         Record {
             requirement: String::from("QA-002"),
             date: Date::parse(date).unwrap(),
-            path: format!("docs/evidence/QA-002/{date}.md"),
+            number,
+            path: crate::evidence::path_of("QA-002", date, number),
             examined: String::from("abc"),
+            method: String::from("read it"),
             by: String::from("someone"),
             verdict,
         }
@@ -1428,6 +1472,87 @@ mod tests {
             record("2026-12-11", Verdict::PassWithFindings),
         ];
         assert_eq!(messages(&m0, &all_pass, &records), [UNKNOWN]);
+    }
+
+    #[test]
+    fn within_a_day_the_record_with_the_highest_number_is_the_newest() {
+        covers!("QA-038");
+        let m0 = [Milestone::Stage(0)];
+        let all_pass = results(&[
+            ("pkg a", Outcome::Passed),
+            ("pkg b", Outcome::Passed),
+            ("pkg c", Outcome::Passed),
+        ]);
+        let lacks = "docs/specs/012-quality.md:2: QA-002 is due in the completed milestone M0 \
+                     but lacks a passing R evidence record (QA-030, QA-038)";
+        // A later check of the same day decides over the first, in whatever order they come,
+        // and a later day decides over every record of an earlier one.
+        let cases = [
+            (
+                vec![
+                    numbered("2026-12-11", 2, Verdict::Fail),
+                    numbered("2026-12-11", 1, Verdict::Pass),
+                ],
+                false,
+            ),
+            (
+                vec![
+                    numbered("2026-12-11", 1, Verdict::Fail),
+                    numbered("2026-12-11", 10, Verdict::Pass),
+                    numbered("2026-12-11", 9, Verdict::Fail),
+                ],
+                true,
+            ),
+            (
+                vec![
+                    numbered("2026-12-10", 3, Verdict::Fail),
+                    numbered("2026-12-11", 1, Verdict::Pass),
+                ],
+                true,
+            ),
+        ];
+        for (records, passes) in cases {
+            let found = messages(&m0, &all_pass, &records);
+            let expected: Vec<String> = [UNKNOWN]
+                .into_iter()
+                .chain((!passes).then_some(lacks))
+                .map(String::from)
+                .collect();
+            assert_eq!(found, expected, "{records:?}");
+        }
+        // The matrix names the record that counted by its path.
+        let (catalog, _) = catalog(&[doc("docs/specs/012-quality.md", SPEC)]);
+        let records = [
+            numbered("2026-12-11", 1, Verdict::Fail),
+            numbered("2026-12-11", 2, Verdict::Pass),
+        ];
+        let matrix = build(&Input {
+            catalog: &catalog,
+            completed: &m0,
+            markers: &[],
+            results: None,
+            absent: &[],
+            evidence: &records,
+            today: today(),
+            tests: &sources(),
+            binaries: &binaries(),
+            bound: &[],
+        });
+        let text = markdown(&matrix, &m0, false);
+        assert!(
+            text.contains("R: pass (docs/evidence/QA-002/2026-12-11-2.md)"),
+            "{text}"
+        );
+        let json = to_json(&matrix, &m0, false);
+        let evidence = json["requirements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "QA-002")
+            .map(|row| row["verify"]["R"]["evidence"].clone())
+            .unwrap();
+        assert_eq!(evidence["path"], "docs/evidence/QA-002/2026-12-11-2.md");
+        assert_eq!(evidence["number"], 2);
     }
 
     #[test]

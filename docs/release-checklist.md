@@ -24,8 +24,9 @@ files of the draft release, never a build of your own.
 4. For each entry, write down what its **Record** line asks, with the date, the version of
    FireCraft, the system and its version, and who did it.
 5. Keep the result as the release's evidence: one file per requirement at
-   `docs/evidence/<requirement ID>/<date>.md`, in the form of the records already there (what was
-   examined, the method, the result, by whom; QA-038). An entry that fails keeps the release from
+   `docs/evidence/<requirement ID>/<date>.md`, or `<date>-<n>.md` (n from 2) when that day already
+   has one, in the form of the records already there (what was examined, the method, the result,
+   by whom; QA-038). Never change a record once it is committed: a new check is a new file. An entry that fails keeps the release from
    being published until it is fixed or the failure is accepted in writing.
 6. Keep the completed checklist itself with the release (REL-040): a copy of this file with what
    each entry found written under it, attached to the release as

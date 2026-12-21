@@ -125,7 +125,10 @@ Commands:
                 web, B: bench) is not judged: the check does not run (exit code 3) rather than
                 fail. A proof that cannot be made on this platform (PRD-002's E and LOC-017's C
                 proof on Linux until M11) is not applicable: not held against the requirement,
-                and never counted as verified
+                and never counted as verified. Each committed evidence record is compared,
+                through git, with the content the commit that added it gave it; one that differs
+                or was removed fails. Without the whole history (a shallow clone, no git) that
+                comparison does not run (exit code 3)
   trace --run   Run the tests of the ci profile first, then build the trace matrix
   wasm          Lint the web crates for wasm32-unknown-unknown (ARC-012), then build the browser
                 app into apps/firecraft-web/dist with Trunk (release, offline, locked, build

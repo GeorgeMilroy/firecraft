@@ -285,6 +285,11 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
 /// (SEC-005); they are never written anywhere unsealed, never logged, and never shown. Neither
 /// `Debug` nor any serialization shows them: the type implements no serialization at all, and its
 /// `Debug` gives the length only.
+///
+/// On the web they are a handle that names a key the adapter holds for the session only, as a
+/// WebCrypto key that script cannot read (SEC-076): nothing of the key is in them, and after a
+/// reload they sign nothing. A caller treats both forms alike and never assumes that a value
+/// read back from the store can still sign.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SealedSigningKey(Vec<u8>);
 

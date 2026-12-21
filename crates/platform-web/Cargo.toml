@@ -19,6 +19,10 @@ js-sys.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = [
   "Crypto",
+  # The vault (`src/protector.rs`, `src/signer.rs`): `crypto.subtle`, whose methods are called
+  # through `Reflect`, and the key objects it answers with, which IndexedDB keeps as they are.
+  "CryptoKey",
+  "SubtleCrypto",
   # The store on IndexedDB (`src/kv.rs`). The transaction options (durability) and the Web Locks
   # of `src/lock.rs` are reached through `Reflect`: the bindings offer them only as unstable
   # interfaces, which would need a compiler flag for the whole build.

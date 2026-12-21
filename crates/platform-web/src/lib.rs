@@ -23,6 +23,13 @@
 //! response headers ([`headers`]) are plain data and compile everywhere, so desktop tests check
 //! them.
 //!
+//! The vault (ADR-0005, LOC-067, SEC-003, SEC-076), WebAssembly only: `WebKeyProtector`, whose
+//! keys are WebCrypto keys that script cannot read, kept in the object store `keys` of the
+//! store's database; `WebSigner`, which holds a service account key for the session only as such
+//! a key and returns a handle that names it; and `WebOpener`, which opens an `https` address in a
+//! new browsing context. Their names, choices and errors are the plain data of [`vault`]. The
+//! [`storage`] module asks for and reads persistent storage (SEC-077).
+//!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
 //! checked by the compiler for `wasm32` only; running it needs a browser test harness, which a
@@ -38,7 +45,17 @@ pub mod kv;
 #[cfg(target_arch = "wasm32")]
 pub mod lock;
 #[cfg(target_arch = "wasm32")]
+mod opener;
+#[cfg(target_arch = "wasm32")]
 pub mod page;
+#[cfg(target_arch = "wasm32")]
+mod protector;
+#[cfg(target_arch = "wasm32")]
+mod signer;
+pub mod storage;
+#[cfg(target_arch = "wasm32")]
+mod subtle;
+pub mod vault;
 
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
@@ -48,6 +65,12 @@ pub use files::web::{BlobSource, DownloadSink, WebFilePicker};
 pub use kv::IndexedDbStore;
 #[cfg(target_arch = "wasm32")]
 pub use lock::{WebInstanceGuard, WebInstanceLock};
+#[cfg(target_arch = "wasm32")]
+pub use opener::WebOpener;
+#[cfg(target_arch = "wasm32")]
+pub use protector::WebKeyProtector;
+#[cfg(target_arch = "wasm32")]
+pub use signer::WebSigner;
 
 use firecraft_ports::capability::{operations, reasons};
 use firecraft_ports::{CapabilityReport, PlatformKind, PortKind, Support};
@@ -62,13 +85,17 @@ pub const PLATFORM: PlatformKind = PlatformKind::Web;
 /// What the browser adapters can do (ARC-022).
 #[must_use]
 pub fn capabilities() -> CapabilityReport {
-    let not_built = Support::Unsupported(reasons::NOT_BUILT_YET);
     let mut report = CapabilityReport::new();
     for port in PortKind::ALL {
         let support = match port {
             // The log is the ring buffer of `firecraft-ports`, which needs nothing from the
-            // browser (ARC-080).
+            // browser (ARC-080). The vault needs a secure context, IndexedDB and WebCrypto: a
+            // page without one of them is told at run time, by the error of
+            // `vault::missing_basis` (SEC-125), which the matrix's comment names.
             PortKind::HttpClient
+            | PortKind::KeyProtector
+            | PortKind::Signer
+            | PortKind::Opener
             | PortKind::Clock
             | PortKind::Random
             | PortKind::Spawner
@@ -84,7 +111,6 @@ pub fn capabilities() -> CapabilityReport {
             PortKind::HubLocators => {
                 Support::Unsupported(reasons::BROWSER_CANNOT_READ_TEMPORARY_FILES)
             }
-            PortKind::KeyProtector | PortKind::Signer | PortKind::Opener => not_built,
         };
         report = report.with(port, None, support);
     }
@@ -128,6 +154,15 @@ mod tests {
             report.support(PortKind::HttpClient, None),
             Some(Support::Supported)
         );
+        // The vault and the opener are built (SEC-003, SEC-076); a page that lacks what they
+        // need is told at run time (SEC-125), not here.
+        for port in [PortKind::KeyProtector, PortKind::Signer, PortKind::Opener] {
+            assert_eq!(
+                report.support(port, None),
+                Some(Support::Supported),
+                "{port:?}"
+            );
+        }
     }
 
     #[test]

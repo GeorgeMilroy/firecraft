@@ -30,6 +30,17 @@
 //!   awaiting a WebCrypto call is refused or admitted, which differs by engine (KC-089), and the
 //!   durability the adapter's write transactions report (KC-335).
 //!
+//! The browser's vault through its adapters (`mod vault`), for `crates/testkit/tests/web/vault.rs`:
+//!
+//! - `vault_contract`: the key protector's contract, as the desktop one's tests show it;
+//! - `vault_keep` and `vault_reopened`: keys and seals kept, then opened in a later document,
+//!   and every record of the database read to show that only `keys` holds key objects;
+//! - `vault_drops`: `forget`, `retain` and `erase`;
+//! - `signer_import` and `signer_after_reload`: the signer's key object, its JWT and refusals,
+//!   and its handle after a reload;
+//! - `opener_addresses`: the opener, with `window.open` replaced by a recorder;
+//! - `storage_persistence`: what `navigator.storage.persisted()` answers.
+//!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
 //!
@@ -2408,6 +2419,1172 @@ mod passphrase {
             .await,
         );
         Ok(())
+    }
+}
+
+/// The browser's vault through its adapters (`WebKeyProtector`, `WebSigner`, `WebOpener`) and
+/// the persistent-storage call, for `crates/testkit/tests/web/vault.rs`. Each function drives the
+/// adapter itself, not raw WebCrypto; raw IndexedDB and WebCrypto are used only to look at what
+/// the adapters left behind. Every database it makes is named from its prefix and deleted again.
+#[cfg(target_arch = "wasm32")]
+mod vault {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use firecraft_model::{Error, SecretBytes};
+    use firecraft_platform_web::indexeddb::{COPY_KEYS, KEYS, RECORDS, STORE_OBJECT_STORES};
+    use firecraft_platform_web::storage::persisted;
+    use firecraft_platform_web::vault::{INDEX_KEY, PEM_BEGIN, PEM_END, key_name};
+    use firecraft_platform_web::{IndexedDbStore, WebKeyProtector, WebOpener, WebSigner};
+    use firecraft_ports::keys::{AUTHENTICATION_FAILED, NO_SUCH_KEY};
+    use firecraft_ports::{
+        DeviceKeyState, KeyFamily, KeyId, KeyProtector, KvStore, Opener, Precondition,
+        SealedSigningKey, Signer, Table, Url, WriteBatch,
+    };
+    use firecraft_testkit::passphrase as kit;
+    use js_sys::futures::{JsFuture, future_to_promise};
+    use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen::prelude::wasm_bindgen;
+    use wasm_bindgen::{JsCast, JsValue};
+    use web_sys::{IdbDatabase, IdbRequest};
+
+    /// What the probe seals and opens.
+    const TEXT: &[u8] = b"firecraft vault probe";
+    /// The family of the probe's keys.
+    const FAMILY: KeyFamily = KeyFamily::new("probe_vault");
+    /// Another family.
+    const OTHER: KeyFamily = KeyFamily::new("probe_other");
+    /// The address of the key file the signer test serves beside the probe.
+    const SIGNER_KEY_FILE: &str = "/probe/signer-key.pem";
+
+    fn family(family: KeyFamily, generation: u32) -> KeyId {
+        KeyId::Family { family, generation }
+    }
+
+    /// The error as the port carries it: its category and code, never a message (SEC-040).
+    fn describe(error: &Error) -> String {
+        format!("{:?} {}", error.category(), error.code().as_str())
+    }
+
+    /// The promise of a line, `pass: …` or `fail: …`.
+    fn report(work: impl Future<Output = Result<String, String>> + 'static) -> Promise {
+        future_to_promise(async move {
+            let line = match work.await {
+                Ok(line) => format!("pass: {line}"),
+                Err(line) => format!("fail: {line}"),
+            };
+            Ok(JsValue::from_str(&line))
+        })
+    }
+
+    /// The promise of a JSON answer, `json: {…}`, which the test judges member by member.
+    fn answer(work: impl Future<Output = Object> + 'static) -> Promise {
+        future_to_promise(async move {
+            let answer = work.await;
+            let text = js_sys::JSON::stringify(&answer)
+                .ok()
+                .and_then(|text| text.as_string())
+                .unwrap_or_else(|| String::from("{\"failed\":\"the answer is not JSON\"}"));
+            Ok(JsValue::from_str(&format!("json: {text}")))
+        })
+    }
+
+    fn set(object: &Object, field: &str, value: impl Into<JsValue>) {
+        let _ = Reflect::set(object, &JsValue::from_str(field), &value.into());
+    }
+
+    fn name_of(value: &JsValue) -> String {
+        Reflect::get(value, &JsValue::from_str("name"))
+            .ok()
+            .and_then(|name| name.as_string())
+            .unwrap_or_else(|| String::from("a value without a name"))
+    }
+
+    /// Fails with `what` unless `outcome` is an error with `code`.
+    fn expect_code<T>(what: &str, outcome: Result<T, Error>, code: &str) -> Result<(), String> {
+        match outcome {
+            Ok(_) => Err(format!("{what}: succeeded, not {code}")),
+            Err(error) if error.code().as_str() == code => Ok(()),
+            Err(error) => Err(format!("{what}: {}, not {code}", describe(&error))),
+        }
+    }
+
+    async fn remove(name: &str) {
+        // A database left behind is deleted by the next run's own deletion.
+        let _ = IndexedDbStore::delete_named(name).await;
+    }
+
+    async fn fresh(name: &str) -> Result<(), String> {
+        IndexedDbStore::delete_named(name)
+            .await
+            .map_err(|error| format!("{name} could not be deleted: {}", describe(&error)))
+    }
+
+    /// Waits for an IndexedDB request of the probe's own.
+    async fn done(request: &IdbRequest) -> Result<JsValue, String> {
+        let promise = Promise::new(&mut |resolve, reject| {
+            request.set_onsuccess(Some(&resolve));
+            request.set_onerror(Some(&reject));
+        });
+        let outcome = JsFuture::from(promise).await;
+        request.set_onsuccess(None);
+        request.set_onerror(None);
+        if outcome.is_err() {
+            return Err(request
+                .error()
+                .ok()
+                .flatten()
+                .map_or_else(|| String::from("an error without a name"), |e| e.name()));
+        }
+        request.result().map_err(|thrown| name_of(&thrown))
+    }
+
+    /// The database `name` as it is, opened by the probe itself, not by an adapter.
+    async fn raw_open(name: &str) -> Result<IdbDatabase, String> {
+        let factory = web_sys::window()
+            .ok_or("no window")?
+            .indexed_db()
+            .map_err(|thrown| name_of(&thrown))?
+            .ok_or("no IndexedDB")?;
+        let request = factory.open(name).map_err(|thrown| name_of(&thrown))?;
+        done(&request)
+            .await
+            .map_err(|why| format!("open {name}: {why}"))?
+            .dyn_into::<IdbDatabase>()
+            .map_err(|_| format!("open {name}: not a database"))
+    }
+
+    /// Every key and value of the object store `store` of `database`, read in one transaction.
+    async fn everything(database: &IdbDatabase, store: &str) -> Result<(Array, Array), String> {
+        let failed = |thrown: JsValue| format!("read {store}: {}", name_of(&thrown));
+        let transaction = database.transaction_with_str(store).map_err(failed)?;
+        let object_store = transaction.object_store(store).map_err(failed)?;
+        let keys = object_store.get_all_keys().map_err(failed)?;
+        let values = object_store.get_all().map_err(failed)?;
+        let keys: Array = done(&keys).await?.unchecked_into();
+        let values: Array = done(&values).await?.unchecked_into();
+        Ok((keys, values))
+    }
+
+    fn sorted(names: &[String]) -> Vec<String> {
+        let mut names = names.to_vec();
+        names.sort();
+        names
+    }
+
+    /// The names the object store `store` of the database `name` holds, sorted.
+    async fn names_in(name: &str, store: &str) -> Result<Vec<String>, String> {
+        let database = raw_open(name).await?;
+        let found = everything(&database, store).await;
+        database.close();
+        let (keys, _) = found?;
+        let names: Vec<String> = keys
+            .iter()
+            .map(|key| key.as_string().unwrap_or_else(|| format!("{key:?}")))
+            .collect();
+        Ok(sorted(&names))
+    }
+
+    async fn expect_names(
+        name: &str,
+        store: &str,
+        wanted: &[String],
+        when: &str,
+    ) -> Result<(), String> {
+        let found = names_in(name, store).await?;
+        if found == sorted(wanted) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{when}: {store} holds {found:?}, not {:?}",
+                sorted(wanted)
+            ))
+        }
+    }
+
+    fn subtle() -> Result<JsValue, String> {
+        let crypto: JsValue = web_sys::window()
+            .ok_or("no window")?
+            .crypto()
+            .map_err(|thrown| name_of(&thrown))?
+            .into();
+        Reflect::get(&crypto, &JsValue::from_str("subtle")).map_err(|thrown| name_of(&thrown))
+    }
+
+    /// Calls `method` of `crypto.subtle` and waits for its answer, or the name of the refusal.
+    async fn call_subtle(method: &str, arguments: &[JsValue]) -> Result<JsValue, String> {
+        let subtle = subtle()?;
+        let function: Function = Reflect::get(&subtle, &JsValue::from_str(method))
+            .map_err(|thrown| name_of(&thrown))?
+            .dyn_into()
+            .map_err(|_| format!("{method} is not a function"))?;
+        let list: Array = arguments.iter().collect();
+        let promise: Promise = function
+            .apply(&subtle, &list)
+            .map_err(|thrown| name_of(&thrown))?
+            .dyn_into()
+            .map_err(|_| String::from("not a promise"))?;
+        JsFuture::from(promise)
+            .await
+            .map_err(|thrown| name_of(&thrown))
+    }
+
+    /// `accepted`, or the name of what WebCrypto refused the call with.
+    async fn subtle_outcome(method: &str, arguments: &[JsValue]) -> String {
+        match call_subtle(method, arguments).await {
+            Ok(_) => String::from("accepted"),
+            Err(name) => name,
+        }
+    }
+
+    fn params(members: &[(&str, JsValue)]) -> JsValue {
+        let object = Object::new();
+        for (name, value) in members {
+            set(&object, name, value.clone());
+        }
+        object.into()
+    }
+
+    fn usages(items: &[&str]) -> JsValue {
+        items
+            .iter()
+            .map(|item| JsValue::from_str(item))
+            .collect::<Array>()
+            .into()
+    }
+
+    fn member(value: &JsValue, name: &str) -> JsValue {
+        Reflect::get(value, &JsValue::from_str(name)).unwrap_or(JsValue::NULL)
+    }
+
+    /// `exportKey` of `key` in `format` and as `jwk`, each `accepted` or the name of the refusal.
+    async fn exports(key: &JsValue, format: &str) -> [String; 2] {
+        [
+            subtle_outcome("exportKey", &[JsValue::from_str(format), key.clone()]).await,
+            subtle_outcome("exportKey", &[JsValue::from_str("jwk"), key.clone()]).await,
+        ]
+    }
+
+    async fn state(keys: &WebKeyProtector) -> Result<DeviceKeyState, String> {
+        keys.state()
+            .await
+            .map_err(|error| format!("state: {}", describe(&error)))
+    }
+
+    async fn prepare(keys: &WebKeyProtector, key: KeyId) -> Result<(), String> {
+        keys.prepare(key)
+            .await
+            .map_err(|error| format!("prepare {}: {}", key_name(key), describe(&error)))
+    }
+
+    /// The contract the desktop key protector's tests show, on the web adapter: a new database
+    /// has no key; `create` makes the index key and refuses to run again; a seal opens; a
+    /// changed byte of the ciphertext, the tag, the nonce or the associated data, a record
+    /// shorter than a tag, and a key of another generation, of another family or the meta key
+    /// each fail authentication; the keyed hash is stable and differs by family; a key never
+    /// prepared is refused with the port's code and is not made; a key prepared again is kept.
+    #[wasm_bindgen]
+    pub fn vault_contract(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-contract");
+            fresh(&name).await?;
+            let keys = WebKeyProtector::named(&name);
+            let outcome = contract(&name, &keys).await;
+            drop(keys);
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    /// `bytes` with one bit of the byte at `at` changed.
+    fn flip(bytes: &[u8], at: usize) -> Vec<u8> {
+        let mut changed = bytes.to_vec();
+        if let Some(byte) = changed.get_mut(at) {
+            *byte ^= 1;
+        }
+        changed
+    }
+
+    /// One alteration of a sealed record: what was changed, the key, the nonce, the record and
+    /// the associated data it is opened with.
+    type Altered = (&'static str, KeyId, [u8; 12], Vec<u8>, Vec<u8>);
+
+    async fn contract(name: &str, keys: &WebKeyProtector) -> Result<String, String> {
+        let before = state(keys).await?;
+        if before != DeviceKeyState::Absent {
+            return Err(format!("a new database: state {before:?}, not Absent"));
+        }
+        keys.create()
+            .await
+            .map_err(|error| format!("create: {}", describe(&error)))?;
+        let after = state(keys).await?;
+        if after != DeviceKeyState::Ready {
+            return Err(format!("after create: state {after:?}, not Ready"));
+        }
+        expect_code(
+            "create a second time",
+            keys.create().await,
+            "keys.already_exists",
+        )?;
+        for key in [
+            family(FAMILY, 1),
+            family(FAMILY, 2),
+            family(OTHER, 1),
+            KeyId::Meta { generation: 1 },
+        ] {
+            prepare(keys, key).await?;
+        }
+        let nonce = [7_u8; 12];
+        let associated = b"probe associated data".to_vec();
+        let sealed = keys
+            .seal(family(FAMILY, 1), nonce, TEXT, &associated)
+            .await
+            .map_err(|error| format!("seal: {}", describe(&error)))?;
+        if sealed.len() != TEXT.len().saturating_add(16) {
+            return Err(format!(
+                "seal: {} bytes for {} of text",
+                sealed.len(),
+                TEXT.len()
+            ));
+        }
+        let opened = keys
+            .open(family(FAMILY, 1), nonce, &sealed, &associated)
+            .await
+            .map_err(|error| format!("open what was sealed: {}", describe(&error)))?;
+        if opened.expose() != TEXT {
+            return Err(String::from("open what was sealed: other bytes came back"));
+        }
+        let unauthentic = AUTHENTICATION_FAILED.as_str();
+        let mut other_nonce = nonce;
+        other_nonce[0] ^= 1;
+        let last = sealed.len().saturating_sub(1);
+        let short = sealed.get(..15).unwrap_or_default().to_vec();
+        let altered: [Altered; 8] = [
+            (
+                "a changed byte of the ciphertext",
+                family(FAMILY, 1),
+                nonce,
+                flip(&sealed, 0),
+                associated.clone(),
+            ),
+            (
+                "a changed byte of the tag",
+                family(FAMILY, 1),
+                nonce,
+                flip(&sealed, last),
+                associated.clone(),
+            ),
+            (
+                "a changed byte of the nonce",
+                family(FAMILY, 1),
+                other_nonce,
+                sealed.clone(),
+                associated.clone(),
+            ),
+            (
+                "a changed byte of the associated data",
+                family(FAMILY, 1),
+                nonce,
+                sealed.clone(),
+                flip(&associated, 3),
+            ),
+            (
+                "a record shorter than a tag",
+                family(FAMILY, 1),
+                nonce,
+                short,
+                associated.clone(),
+            ),
+            (
+                "the key of another generation",
+                family(FAMILY, 2),
+                nonce,
+                sealed.clone(),
+                associated.clone(),
+            ),
+            (
+                "the key of another family",
+                family(OTHER, 1),
+                nonce,
+                sealed.clone(),
+                associated.clone(),
+            ),
+            (
+                "the meta key",
+                KeyId::Meta { generation: 1 },
+                nonce,
+                sealed.clone(),
+                associated.clone(),
+            ),
+        ];
+        for (what, key, nonce, record, data) in &altered {
+            expect_code(
+                what,
+                keys.open(*key, *nonce, record, data).await,
+                unauthentic,
+            )?;
+        }
+        let first = hash(keys, FAMILY, b"alpha").await?;
+        if first != hash(keys, FAMILY, b"alpha").await? {
+            return Err(String::from("keyed hash: the same input gave two hashes"));
+        }
+        if first == hash(keys, OTHER, b"alpha").await?
+            || first == hash(keys, FAMILY, b"beta").await?
+        {
+            return Err(String::from(
+                "keyed hash: another family or key gave the same hash",
+            ));
+        }
+        let missing = family(FAMILY, 3);
+        let no_such_key = NO_SUCH_KEY.as_str();
+        expect_code(
+            "seal under a key never prepared",
+            keys.seal(missing, nonce, TEXT, &associated).await,
+            no_such_key,
+        )?;
+        expect_code(
+            "open under a key never prepared",
+            keys.open(missing, nonce, &sealed, &associated).await,
+            no_such_key,
+        )?;
+        let kept = names_in(name, KEYS).await?;
+        if kept.contains(&key_name(missing)) {
+            return Err(String::from(
+                "a key never prepared was made by a seal or an open",
+            ));
+        }
+        prepare(keys, family(FAMILY, 1)).await?;
+        let again = keys
+            .open(family(FAMILY, 1), nonce, &sealed, &associated)
+            .await
+            .map_err(|error| format!("open after preparing the key again: {}", describe(&error)))?;
+        if again.expose() != TEXT {
+            return Err(String::from(
+                "open after preparing the key again: other bytes",
+            ));
+        }
+        Ok(format!(
+            "state Absent then Ready; create refused again with keys.already_exists; sealed {} \
+             bytes and opened; {} alterations refused with {unauthentic}; keyed hash stable and \
+             apart by family and key; a key never prepared refused twice with {no_such_key} and \
+             not made; a key prepared again kept; keys {kept:?}",
+            sealed.len(),
+            altered.len()
+        ))
+    }
+
+    async fn hash(
+        keys: &WebKeyProtector,
+        family: KeyFamily,
+        natural: &[u8],
+    ) -> Result<[u8; 32], String> {
+        keys.keyed_hash(family, natural)
+            .await
+            .map_err(|error| format!("keyed hash: {}", describe(&error)))
+    }
+
+    /// The records the probe keeps for after the reload: each the nonce and the seal of [`TEXT`]
+    /// under a key, and the keyed hash behind a label, so that no value is as long as a key.
+    const KEPT: [&str; 3] = ["probe/family", "probe/meta", "probe/hash"];
+    /// The associated data of the kept seals.
+    const ASSOCIATED: &[u8] = b"probe kept record";
+    /// What precedes the keyed hash in its record.
+    const HASH_LABEL: &[u8] = b"hash:";
+
+    fn records() -> Table {
+        Table::new(RECORDS)
+    }
+
+    /// The first half of the reload: the index key, a family key and a meta key, a seal under
+    /// each of the two and a keyed hash, kept in the database's records.
+    #[wasm_bindgen]
+    pub fn vault_keep(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-kept");
+            fresh(&name).await?;
+            let keys = WebKeyProtector::named(&name);
+            keys.create()
+                .await
+                .map_err(|error| format!("create: {}", describe(&error)))?;
+            let mut batch = WriteBatch::new();
+            for (record, key, nonce) in [
+                (KEPT[0], family(FAMILY, 1), [1_u8; 12]),
+                (KEPT[1], KeyId::Meta { generation: 1 }, [2_u8; 12]),
+            ] {
+                prepare(&keys, key).await?;
+                let sealed = keys
+                    .seal(key, nonce, TEXT, ASSOCIATED)
+                    .await
+                    .map_err(|error| format!("seal {record}: {}", describe(&error)))?;
+                let mut value = nonce.to_vec();
+                value.extend_from_slice(&sealed);
+                batch = batch.put(records(), record.as_bytes().to_vec(), value);
+            }
+            let mut value = HASH_LABEL.to_vec();
+            value.extend_from_slice(&hash(&keys, FAMILY, b"alpha").await?);
+            batch = batch.put(records(), KEPT[2].as_bytes().to_vec(), value);
+            let store = IndexedDbStore::open_named(&name)
+                .await
+                .map_err(|error| format!("open the store: {}", describe(&error)))?;
+            store
+                .write(batch)
+                .await
+                .map_err(|error| format!("keep the records: {}", describe(&error)))?;
+            drop(store);
+            drop(keys);
+            let kept = names_in(&name, KEYS).await?;
+            Ok(format!("keys {kept:?}; records {KEPT:?}"))
+        })
+    }
+
+    /// The second half, in a new document: the keys are still there, still open what was
+    /// sealed and give the same keyed hash; every record of every object store of the database
+    /// is read, and only `keys` holds key objects, under the names of LOC-067, each not
+    /// extractable and refusing `exportKey`, and no value anywhere is a key's bytes. Then the
+    /// database is deleted.
+    #[wasm_bindgen]
+    pub fn vault_reopened(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-kept");
+            let outcome = reopened(&name).await;
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    async fn reopened(name: &str) -> Result<String, String> {
+        let keys = WebKeyProtector::named(name);
+        let found = state(&keys).await?;
+        if found != DeviceKeyState::Ready {
+            return Err(format!("after the reload: state {found:?}, not Ready"));
+        }
+        let store = IndexedDbStore::open_named(name)
+            .await
+            .map_err(|error| format!("open the store: {}", describe(&error)))?;
+        let mut kept = Vec::new();
+        for record in KEPT {
+            kept.push(
+                store
+                    .get(records(), record.as_bytes())
+                    .await
+                    .map_err(|error| format!("read {record}: {}", describe(&error)))?
+                    .ok_or_else(|| format!("{record} is gone after the reload"))?,
+            );
+        }
+        drop(store);
+        for ((record, key), value) in KEPT
+            .iter()
+            .zip([family(FAMILY, 1), KeyId::Meta { generation: 1 }])
+            .zip(&kept)
+        {
+            let (nonce, sealed) = value.split_at(12.min(value.len()));
+            let nonce = <[u8; 12]>::try_from(nonce).map_err(|_| format!("{record}: no nonce"))?;
+            let opened = keys
+                .open(key, nonce, sealed, ASSOCIATED)
+                .await
+                .map_err(|error| format!("open {record} after the reload: {}", describe(&error)))?;
+            if opened.expose() != TEXT {
+                return Err(format!("open {record} after the reload: other bytes"));
+            }
+        }
+        let again = hash(&keys, FAMILY, b"alpha").await?;
+        let before = kept
+            .get(2)
+            .and_then(|record| record.get(HASH_LABEL.len()..));
+        if before != Some(again.as_slice()) {
+            return Err(String::from("keyed hash after the reload: another hash"));
+        }
+        drop(keys);
+        let database = raw_open(name).await?;
+        let inventory = judge(&database).await;
+        database.close();
+        Ok(format!(
+            "after the reload the family and meta seals opened and the keyed hash was the same; \
+             {}",
+            inventory?
+        ))
+    }
+
+    /// The bytes of `value` when it is a sequence of bytes: an `ArrayBuffer` or a view of one.
+    fn bytes_of(value: &JsValue) -> Option<Vec<u8>> {
+        if value.is_instance_of::<js_sys::ArrayBuffer>() {
+            return Some(Uint8Array::new(value).to_vec());
+        }
+        if js_sys::ArrayBuffer::is_view(value) {
+            let view = Uint8Array::new(&member(value, "buffer"));
+            let offset = u32::try_from(member(value, "byteOffset").as_f64()? as u64).ok()?;
+            let length = u32::try_from(member(value, "byteLength").as_f64()? as u64).ok()?;
+            return Some(
+                view.subarray(offset, offset.saturating_add(length))
+                    .to_vec(),
+            );
+        }
+        None
+    }
+
+    /// Whether WebCrypto takes `bytes` as the raw bytes of a key: 16, 24 or 32 bytes that
+    /// `importKey` accepts as AES-GCM, or 32 or 64 (a key as long as SHA-256 or as its block)
+    /// that it accepts as HMAC-SHA-256.
+    async fn importable(bytes: &[u8]) -> bool {
+        let data: JsValue = Uint8Array::from(bytes).into();
+        let raw = JsValue::from_str("raw");
+        let aes = params(&[("name", JsValue::from_str("AES-GCM"))]);
+        let hmac = params(&[
+            ("name", JsValue::from_str("HMAC")),
+            ("hash", JsValue::from_str("SHA-256")),
+        ]);
+        let as_aes = matches!(bytes.len(), 16 | 24 | 32)
+            && subtle_outcome(
+                "importKey",
+                &[
+                    raw.clone(),
+                    data.clone(),
+                    aes,
+                    JsValue::FALSE,
+                    usages(&["encrypt"]),
+                ],
+            )
+            .await
+                == "accepted";
+        let as_hmac = matches!(bytes.len(), 32 | 64)
+            && subtle_outcome(
+                "importKey",
+                &[raw, data, hmac, JsValue::FALSE, usages(&["sign"])],
+            )
+            .await
+                == "accepted";
+        as_aes || as_hmac
+    }
+
+    /// Reads every record of every object store of `database` and judges it: the object stores
+    /// are those the store declares; only `keys` holds key objects, exactly the three of the
+    /// first half, each not extractable, of its algorithm, and refusing `exportKey` as `raw` and
+    /// as `jwk`; no value anywhere is a key's bytes ([`importable`]) or a JSON Web Key (an object
+    /// with a `k` member).
+    async fn judge(database: &IdbDatabase) -> Result<String, String> {
+        let list = database.object_store_names();
+        let stores: Vec<String> = (0..list.length()).filter_map(|at| list.get(at)).collect();
+        let declared: Vec<String> = STORE_OBJECT_STORES
+            .iter()
+            .map(|store| (*store).to_owned())
+            .collect();
+        if sorted(&stores) != sorted(&declared) {
+            return Err(format!(
+                "the database declares {:?}, not {:?}",
+                sorted(&stores),
+                sorted(&declared)
+            ));
+        }
+        let wanted = sorted(&[
+            INDEX_KEY.to_owned(),
+            key_name(family(FAMILY, 1)),
+            key_name(KeyId::Meta { generation: 1 }),
+        ]);
+        let mut values = 0_usize;
+        for store in &stores {
+            let (keys, found) = everything(database, store).await?;
+            for (key, value) in keys.iter().zip(found.iter()) {
+                values = values.saturating_add(1);
+                let label = key.as_string().unwrap_or_else(|| format!("{key:?}"));
+                let at = format!("{store}/{label}");
+                let is_key = value.is_instance_of::<web_sys::CryptoKey>();
+                if store == KEYS {
+                    if !is_key {
+                        return Err(format!("{at} is not a key object"));
+                    }
+                    let algorithm = member(&member(&value, "algorithm"), "name")
+                        .as_string()
+                        .unwrap_or_default();
+                    let expected = if label == INDEX_KEY {
+                        "HMAC"
+                    } else {
+                        "AES-GCM"
+                    };
+                    if algorithm != expected {
+                        return Err(format!("{at} is an {algorithm} key, not {expected}"));
+                    }
+                    if member(&value, "extractable") != JsValue::FALSE {
+                        return Err(format!("{at} is extractable"));
+                    }
+                    let refused = exports(&value, "raw").await;
+                    if refused != ["InvalidAccessError", "InvalidAccessError"] {
+                        return Err(format!(
+                            "{at}: exportKey as raw and jwk answered {refused:?}"
+                        ));
+                    }
+                } else if is_key {
+                    return Err(format!("{at} is a key object outside {KEYS}"));
+                }
+                if let Some(bytes) = bytes_of(&value)
+                    && importable(&bytes).await
+                {
+                    return Err(format!(
+                        "{at} is {} bytes that importKey takes as a key",
+                        bytes.len()
+                    ));
+                }
+                let jwk = member(&value, "k");
+                if value.is_object() && !is_key && !jwk.is_undefined() && !jwk.is_null() {
+                    return Err(format!("{at} is a JSON Web Key"));
+                }
+            }
+            if store == KEYS {
+                let names: Vec<String> = keys.iter().filter_map(|key| key.as_string()).collect();
+                if sorted(&names) != wanted {
+                    return Err(format!("{KEYS} holds {:?}, not {wanted:?}", sorted(&names)));
+                }
+            }
+        }
+        Ok(format!(
+            "{values} values read in {} object stores; key objects only in {KEYS}: {wanted:?}, \
+             none extractable, exportKey refused; no value a key's bytes or a JSON Web Key",
+            stores.len()
+        ))
+    }
+
+    /// `forget` and `retain` drop exactly the keys they name, a key dropped is not made again by
+    /// a seal, and `erase` leaves no key in `keys` nor in the copy before a migration.
+    #[wasm_bindgen]
+    pub fn vault_drops(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-drops");
+            fresh(&name).await?;
+            let keys = WebKeyProtector::named(&name);
+            let outcome = drops(&name, &keys).await;
+            drop(keys);
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    /// The names of `kept` and of the index key.
+    fn with_index(kept: &[KeyId]) -> Vec<String> {
+        let mut names: Vec<String> = kept.iter().copied().map(key_name).collect();
+        names.push(INDEX_KEY.to_owned());
+        names
+    }
+
+    async fn drops(name: &str, keys: &WebKeyProtector) -> Result<String, String> {
+        keys.create()
+            .await
+            .map_err(|error| format!("create: {}", describe(&error)))?;
+        let [f1, f2, f3, o1, m1, m2] = [
+            family(FAMILY, 1),
+            family(FAMILY, 2),
+            family(FAMILY, 3),
+            family(OTHER, 1),
+            KeyId::Meta { generation: 1 },
+            KeyId::Meta { generation: 2 },
+        ];
+        for key in [f1, f2, f3, o1, m1, m2] {
+            prepare(keys, key).await?;
+        }
+        keys.retain(Some(FAMILY), vec![1, 3])
+            .await
+            .map_err(|error| format!("retain {}: {}", FAMILY.name(), describe(&error)))?;
+        expect_names(
+            name,
+            KEYS,
+            &with_index(&[f1, f3, o1, m1, m2]),
+            "after retain of generations 1 and 3",
+        )
+        .await?;
+        keys.retain(None, vec![2])
+            .await
+            .map_err(|error| format!("retain the meta keys: {}", describe(&error)))?;
+        expect_names(
+            name,
+            KEYS,
+            &with_index(&[f1, f3, o1, m2]),
+            "after retain of meta generation 2",
+        )
+        .await?;
+        keys.forget(f3)
+            .await
+            .map_err(|error| format!("forget: {}", describe(&error)))?;
+        let left = with_index(&[f1, o1, m2]);
+        expect_names(name, KEYS, &left, "after forget of generation 3").await?;
+        expect_code(
+            "seal under a dropped key",
+            keys.seal(f2, [3_u8; 12], TEXT, b"").await,
+            NO_SUCH_KEY.as_str(),
+        )?;
+        expect_names(name, KEYS, &left, "after a seal under a dropped key").await?;
+        // The copy before a migration copies the key objects too: erase must clear it as well.
+        let store = IndexedDbStore::open_named(name)
+            .await
+            .map_err(|error| format!("open the store: {}", describe(&error)))?;
+        store
+            .make_backup(Some(Precondition {
+                table: records(),
+                key: b"probe-never-written".to_vec(),
+                expected: None,
+            }))
+            .await
+            .map_err(|error| format!("make the copy: {}", describe(&error)))?;
+        drop(store);
+        let copied = names_in(name, COPY_KEYS).await?;
+        if copied != sorted(&left) {
+            return Err(format!(
+                "before erase the copy holds {copied:?}, not {:?}",
+                sorted(&left)
+            ));
+        }
+        keys.erase()
+            .await
+            .map_err(|error| format!("erase: {}", describe(&error)))?;
+        expect_names(name, KEYS, &[], "after erase").await?;
+        expect_names(name, COPY_KEYS, &[], "after erase, in the copy").await?;
+        let after = state(keys).await?;
+        if after != DeviceKeyState::Absent {
+            return Err(format!("after erase: state {after:?}, not Absent"));
+        }
+        Ok(format!(
+            "retain and forget dropped exactly the keys named, leaving {:?}; a dropped key was \
+             not made again; erase left no key in {KEYS} nor in {COPY_KEYS} (which held {}); \
+             state Absent",
+            sorted(&left),
+            copied.len()
+        ))
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn from_hex(text: &str) -> Option<Vec<u8>> {
+        if !text.len().is_multiple_of(2) {
+            return None;
+        }
+        (0..text.len())
+            .step_by(2)
+            .map(|at| {
+                text.get(at..at.saturating_add(2))
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+            })
+            .collect()
+    }
+
+    /// The error code of `outcome`, or `succeeded`.
+    fn code_of<T>(outcome: Result<T, Error>) -> String {
+        match outcome {
+            Ok(_) => String::from("succeeded"),
+            Err(error) => error.code().as_str().to_owned(),
+        }
+    }
+
+    /// The text of the key file the test serves, as a file chosen by the user would be read; the
+    /// browser's copy is overwritten once it is in Rust.
+    async fn key_file() -> Result<SecretBytes, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        let response: web_sys::Response = JsFuture::from(window.fetch_with_str(SIGNER_KEY_FILE))
+            .await
+            .map_err(|thrown| format!("fetch the key file: {}", name_of(&thrown)))?
+            .dyn_into()
+            .map_err(|_| String::from("fetch the key file: not a response"))?;
+        if !response.ok() {
+            return Err(format!("fetch the key file: status {}", response.status()));
+        }
+        let buffer = JsFuture::from(
+            response
+                .array_buffer()
+                .map_err(|thrown| format!("read the key file: {}", name_of(&thrown)))?,
+        )
+        .await
+        .map_err(|thrown| format!("read the key file: {}", name_of(&thrown)))?;
+        let view = Uint8Array::new(&buffer);
+        let mut text = vec![0_u8; usize::try_from(view.length()).unwrap_or_default()];
+        view.copy_to(&mut text);
+        view.fill(0, 0, view.length());
+        Ok(SecretBytes::new(text))
+    }
+
+    /// The signer, in the page that imports: the key file's key imported through `WebSigner`;
+    /// the handle it returned; the key object it holds (not extractable, `sign` alone, refusing
+    /// `exportKey` and `wrapKey`); a JWT it signs, which the test verifies outside the browser;
+    /// and its refusals: text that is no key, a PEM block that is no PKCS #8 key, the desktop's
+    /// form, a handle of no entry, a handle released. The handle is in the answer, for the page
+    /// after the reload.
+    #[wasm_bindgen]
+    pub fn signer_import(_prefix: String) -> Promise {
+        answer(async move {
+            let answer = Object::new();
+            if let Err(step) = import(&answer).await {
+                set(&answer, "failed", step);
+            }
+            answer
+        })
+    }
+
+    /// A non-extractable AES-GCM key for `wrapKey`, to try wrapping the signer's key with.
+    async fn wrapping_key() -> Result<JsValue, String> {
+        let parameters = params(&[
+            ("name", JsValue::from_str("AES-GCM")),
+            ("length", JsValue::from(256_u32)),
+        ]);
+        call_subtle(
+            "generateKey",
+            &[parameters, JsValue::FALSE, usages(&["wrapKey"])],
+        )
+        .await
+        .map_err(|name| format!("generate a key to wrap with: {name}"))
+    }
+
+    async fn import(answer: &Object) -> Result<(), String> {
+        let signer = WebSigner::new();
+        let handle = signer
+            .import(key_file().await?)
+            .await
+            .map_err(|error| format!("import: {}", describe(&error)))?;
+        set(
+            answer,
+            "handle_bytes",
+            u32::try_from(handle.as_bytes().len()).unwrap_or(u32::MAX),
+        );
+        set(answer, "handle", hex(handle.as_bytes()));
+        let held = signer
+            .held_key(&handle)
+            .ok_or("the signer holds no key for its handle")?;
+        set(
+            answer,
+            "is_crypto_key",
+            held.is_instance_of::<web_sys::CryptoKey>(),
+        );
+        set(answer, "extractable", member(&held, "extractable"));
+        set(answer, "usages", member(&held, "usages"));
+        set(
+            answer,
+            "algorithm",
+            member(&member(&held, "algorithm"), "name"),
+        );
+        let refused: Array = exports(&held, "pkcs8")
+            .await
+            .iter()
+            .map(|name| JsValue::from_str(name))
+            .collect();
+        set(answer, "export", refused);
+        let wrapper = wrapping_key().await?;
+        let iv: JsValue = Uint8Array::from(&[0_u8; 12][..]).into();
+        set(
+            answer,
+            "wrap",
+            subtle_outcome(
+                "wrapKey",
+                &[
+                    JsValue::from_str("pkcs8"),
+                    held,
+                    wrapper,
+                    params(&[("name", JsValue::from_str("AES-GCM")), ("iv", iv)]),
+                ],
+            )
+            .await,
+        );
+        let input = kit::signing_input();
+        set(
+            answer,
+            "jwt",
+            match signer.sign(&handle, input.as_bytes()).await {
+                Ok(signature) => kit::jwt(&input, &signature),
+                Err(error) => format!("not signed: {}", describe(&error)),
+            },
+        );
+        let refusals = Object::new();
+        set(
+            &refusals,
+            "not_a_key",
+            code_of(signer.import(SecretBytes::new(b"not a key".to_vec())).await),
+        );
+        let not_pkcs8 = format!("{PEM_BEGIN}\nQUJDRA==\n{PEM_END}\n").into_bytes();
+        set(
+            &refusals,
+            "not_pkcs8",
+            code_of(signer.import(SecretBytes::new(not_pkcs8)).await),
+        );
+        let mut desktop_form = vec![0x01_u8];
+        desktop_form.extend_from_slice(&[0x30; 64]);
+        set(
+            &refusals,
+            "desktop_form",
+            code_of(
+                signer
+                    .sign(&SealedSigningKey::from_bytes(desktop_form), b"x")
+                    .await,
+            ),
+        );
+        let mut other = handle.as_bytes().to_vec();
+        if let Some(last) = other.last_mut() {
+            *last ^= 1;
+        }
+        set(
+            &refusals,
+            "no_entry",
+            code_of(
+                signer
+                    .sign(&SealedSigningKey::from_bytes(other), b"x")
+                    .await,
+            ),
+        );
+        let second = signer
+            .import(key_file().await?)
+            .await
+            .map_err(|error| format!("import again: {}", describe(&error)))?;
+        set(&refusals, "released", signer.release(&second));
+        set(
+            &refusals,
+            "after_release",
+            code_of(signer.sign(&second, b"x").await),
+        );
+        set(answer, "refusals", refusals);
+        // The first handle still signs: releasing one entry touched no other.
+        set(
+            answer,
+            "first_still_signs",
+            signer.sign(&handle, b"x").await.is_ok(),
+        );
+        Ok(())
+    }
+
+    /// The signer in a new document: the handle of the page before the reload, given as hex in
+    /// place of a prefix, names nothing any more.
+    #[wasm_bindgen]
+    pub fn signer_after_reload(handle: String) -> Promise {
+        answer(async move {
+            let answer = Object::new();
+            match from_hex(&handle) {
+                Some(bytes) => {
+                    let signer = WebSigner::new();
+                    let key = SealedSigningKey::from_bytes(bytes);
+                    set(&answer, "sign", code_of(signer.sign(&key, b"x").await));
+                }
+                None => set(
+                    &answer,
+                    "failed",
+                    format!("the handle {handle:?} is not hex"),
+                ),
+            }
+            answer
+        })
+    }
+
+    /// Calls the opener with `window.open` replaced by a function that records its arguments,
+    /// and the page's activation reported as `active`; restores both. Answers the outcome and
+    /// what was recorded.
+    async fn open_with_stub(
+        address: &str,
+        active: bool,
+    ) -> Result<(String, Vec<Vec<String>>), String> {
+        let window: JsValue = web_sys::window().ok_or("no window")?.into();
+        let navigator = member(&window, "navigator");
+        let calls: Rc<RefCell<Vec<Vec<String>>>> = Rc::new(RefCell::new(Vec::new()));
+        let recording = Rc::clone(&calls);
+        let stub = Closure::<dyn FnMut(JsValue, JsValue, JsValue) -> JsValue>::new(
+            move |url: JsValue, target: JsValue, features: JsValue| {
+                recording.borrow_mut().push(
+                    [url, target, features]
+                        .iter()
+                        .map(|value| value.as_string().unwrap_or_else(|| format!("{value:?}")))
+                        .collect(),
+                );
+                JsValue::NULL
+            },
+        );
+        let original = member(&window, "open");
+        let activation = Object::new();
+        set(&activation, "isActive", active);
+        let descriptor = Object::new();
+        set(&descriptor, "value", activation);
+        set(&descriptor, "configurable", true);
+        let user_activation = JsValue::from_str("userActivation");
+        Reflect::define_property(
+            navigator.unchecked_ref::<Object>(),
+            &user_activation,
+            &descriptor,
+        )
+        .map_err(|thrown| format!("stub the activation: {}", name_of(&thrown)))?;
+        Reflect::set(&window, &JsValue::from_str("open"), stub.as_ref())
+            .map_err(|thrown| format!("stub window.open: {}", name_of(&thrown)))?;
+        let outcome = match Url::parse(address) {
+            Ok(url) => code_of(WebOpener::new().open_url(&url).await),
+            Err(_) => String::from("not an address"),
+        };
+        let _ = Reflect::set(&window, &JsValue::from_str("open"), &original);
+        let _ = Reflect::delete_property(navigator.unchecked_ref::<Object>(), &user_activation);
+        drop(stub);
+        let recorded = calls.borrow().clone();
+        Ok((outcome, recorded))
+    }
+
+    /// The opener refuses `http`, `javascript`, `data` and `file` addresses without calling
+    /// `window.open`, opens an `https` address in a new browsing context with `noopener` and
+    /// `noreferrer`, refuses without calling it when the page has no activation, and never
+    /// changes the page's own address. `window.open` is replaced by a recorder: no window opens.
+    #[wasm_bindgen]
+    pub fn opener_addresses(_prefix: String) -> Promise {
+        report(async move {
+            let window = web_sys::window().ok_or("no window")?;
+            let before = window
+                .location()
+                .href()
+                .map_err(|thrown| name_of(&thrown))?;
+            for address in [
+                "http://example.com/",
+                "javascript:void(0)",
+                "data:text/html,probe",
+                "file:///probe.txt",
+            ] {
+                let (outcome, calls) = open_with_stub(address, true).await?;
+                if outcome != "opener.scheme_refused" || !calls.is_empty() {
+                    return Err(format!(
+                        "{address}: {outcome}, window.open called {} times",
+                        calls.len()
+                    ));
+                }
+            }
+            let address = "https://example.com/firecraft?probe=1";
+            let (outcome, calls) = open_with_stub(address, true).await?;
+            let wanted = vec![vec![
+                address.to_owned(),
+                String::from("_blank"),
+                String::from("noopener,noreferrer"),
+            ]];
+            if outcome != "succeeded" || calls != wanted {
+                return Err(format!(
+                    "{address}: {outcome}, window.open called with {calls:?}"
+                ));
+            }
+            let (blocked, calls) = open_with_stub(address, false).await?;
+            if blocked != "opener.popup_blocked" || !calls.is_empty() {
+                return Err(format!(
+                    "{address} without activation: {blocked}, window.open called {} times",
+                    calls.len()
+                ));
+            }
+            let after = window
+                .location()
+                .href()
+                .map_err(|thrown| name_of(&thrown))?;
+            if after != before {
+                return Err(String::from("the page's own address changed"));
+            }
+            Ok(format!(
+                "http, javascript, data and file refused with opener.scheme_refused before \
+                 window.open; {address} opened as {wanted:?}; without activation \
+                 opener.popup_blocked before window.open; the page's address unchanged"
+            ))
+        })
+    }
+
+    /// What the browser answers to `navigator.storage.persisted()`, which asks nothing of the
+    /// user (`persist()` may prompt in Firefox, so the probe never calls it).
+    #[wasm_bindgen]
+    pub fn storage_persistence(_prefix: String) -> Promise {
+        report(async move {
+            persisted()
+                .await
+                .map(|answer| format!("persisted() answered {}", answer.as_str()))
+                .map_err(|error| format!("persisted() failed: {}", describe(&error)))
+        })
     }
 }
 

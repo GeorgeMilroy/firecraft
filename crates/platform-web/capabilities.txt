@@ -8,18 +8,21 @@
 # without them reports the store's lock as supported here and refuses every write at run time
 # with `store.locks_unavailable` (`src/lock.rs`). Files are read through a file input and written
 # as downloads (`src/files.rs`): the save location is the browser's, as the matrix of spec 002
-# says.
+# says. The key protector and the signer need a secure context, IndexedDB and WebCrypto (SEC-125):
+# a page without one of them reports them as supported here and fails at run time with
+# `keys.insecure_context`, `store.unavailable` or `keys.webcrypto_unavailable` (`src/vault.rs`).
+# The signer holds a key for the session only (SEC-076); the opener opens `https` addresses only.
 #
 # port                          browser
 http_client                     supported
-key_protector                   capability.not_built_yet
-signer                          capability.not_built_yet
+key_protector                   supported
+signer                          supported
 kv_store                        supported
 clock                           supported
 random                          supported
 files                           supported
 file_picker                     supported
-opener                          capability.not_built_yet
+opener                          supported
 process                         platform.browser_cannot_run_programs
 local_listener                  platform.browser_cannot_listen
 spawner                         supported

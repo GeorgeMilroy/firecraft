@@ -68,7 +68,7 @@ use crate::indexeddb::{
 };
 
 /// The browser's IndexedDB factory.
-fn factory() -> Result<IdbFactory, Error> {
+pub(crate) fn factory() -> Result<IdbFactory, Error> {
     web_sys::window()
         .ok_or_else(unavailable)?
         .indexed_db()
@@ -77,18 +77,18 @@ fn factory() -> Result<IdbFactory, Error> {
 }
 
 /// The name of the `DOMException` a failed request or transaction holds, if any.
-fn exception_name(exception: Option<DomException>) -> Option<String> {
+pub(crate) fn exception_name(exception: Option<DomException>) -> Option<String> {
     exception.map(|exception| exception.name())
 }
 
 /// The error of a call that threw: its name, when it threw a `DOMException`.
-fn thrown(value: &JsValue, writing: bool) -> Error {
+pub(crate) fn thrown(value: &JsValue, writing: bool) -> Error {
     let name = value.dyn_ref::<DomException>().map(DomException::name);
     error_for(name.as_deref(), writing)
 }
 
 /// Completes with the request's result once it succeeds, or with its error.
-async fn finished(request: &IdbRequest, writing: bool) -> Result<JsValue, Error> {
+pub(crate) async fn finished(request: &IdbRequest, writing: bool) -> Result<JsValue, Error> {
     let promise = Promise::new(&mut |resolve, reject| {
         request.set_onsuccess(Some(&resolve));
         request.set_onerror(Some(&reject));
@@ -105,7 +105,7 @@ async fn finished(request: &IdbRequest, writing: bool) -> Result<JsValue, Error>
 
 /// A promise that resolves when `transaction` commits and rejects when it aborts. Made before
 /// any request is placed, so that no end is missed.
-fn settled(transaction: &IdbTransaction) -> Promise {
+pub(crate) fn settled(transaction: &IdbTransaction) -> Promise {
     Promise::new(&mut |resolve, reject| {
         transaction.set_oncomplete(Some(&resolve));
         transaction.set_onabort(Some(&reject));
@@ -113,7 +113,7 @@ fn settled(transaction: &IdbTransaction) -> Promise {
 }
 
 /// Waits for `ended` (from [`settled`]) and says how `transaction` ended.
-async fn end_of(transaction: &IdbTransaction, ended: Promise) -> Result<(), Error> {
+pub(crate) async fn end_of(transaction: &IdbTransaction, ended: Promise) -> Result<(), Error> {
     let outcome = JsFuture::from(ended).await;
     transaction.set_oncomplete(None);
     transaction.set_onabort(None);
@@ -124,7 +124,7 @@ async fn end_of(transaction: &IdbTransaction, ended: Promise) -> Result<(), Erro
 }
 
 /// A read-only transaction over `store` of `database`.
-fn read_transaction(
+pub(crate) fn read_transaction(
     database: &IdbDatabase,
     store: &str,
 ) -> Result<(IdbTransaction, IdbObjectStore), Error> {
@@ -139,7 +139,10 @@ fn read_transaction(
 
 /// A `readwrite` transaction over `stores` with durability `strict` (KC-335). The option object
 /// is passed through `Reflect` because the bindings offer it only as an unstable interface.
-fn write_transaction(database: &IdbDatabase, stores: &[&str]) -> Result<IdbTransaction, Error> {
+pub(crate) fn write_transaction(
+    database: &IdbDatabase,
+    stores: &[&str],
+) -> Result<IdbTransaction, Error> {
     let names = Array::new();
     for store in stores {
         names.push(&JsValue::from_str(store));
@@ -217,7 +220,7 @@ fn key_bytes(table: Table, key: &JsValue) -> Result<Vec<u8>, Error> {
 }
 
 /// The names of the object stores of `database`.
-fn store_names(database: &IdbDatabase) -> Vec<String> {
+pub(crate) fn store_names(database: &IdbDatabase) -> Vec<String> {
     let names = database.object_store_names();
     (0..names.length())
         .filter_map(|index| names.get(index))
@@ -228,7 +231,7 @@ fn store_names(database: &IdbDatabase) -> Vec<String> {
 /// store, one of version 1 the object stores of the copy ([`stores_to_create`]); what it already
 /// holds is not touched. A database of a higher version is refused by the browser itself
 /// (`VersionError`, LOC-023), unchanged.
-async fn open_database(factory: &IdbFactory, name: &str) -> Result<IdbDatabase, Error> {
+pub(crate) async fn open_database(factory: &IdbFactory, name: &str) -> Result<IdbDatabase, Error> {
     let request: IdbOpenDbRequest = factory
         .open_with_u32(name, SCHEMA_VERSION)
         .map_err(|value| thrown(&value, false))?;

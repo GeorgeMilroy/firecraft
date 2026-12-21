@@ -27,6 +27,11 @@ mod passphrase;
 #[path = "web/copy.rs"]
 mod copy;
 
+// The vault's adapters (key protector, signer, opener) and persistent storage, through the probe
+// (`web/vault.rs`).
+#[path = "web/vault.rs"]
+mod vault;
+
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
     Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, Need, REFUSED, SETTLE, START_TIMEOUT,

@@ -153,3 +153,21 @@ pub const SIMPLE_SCRIPTS: &[(u32, u32)] = &[
     (0xAB30, 0xAB6F),
     (0xFF00, 0xFF20),
 ];
+
+// ----- The tree view (UX-110, UX-208, UX-209) ------------------------------------------------
+
+/// How far each level of the tree is indented, in points.
+pub const TREE_INDENT: f32 = 16.0;
+/// The narrowest the tree's name column may be, by its automatic width or by dragging, in
+/// points (UX-208).
+pub const TREE_NAME_MIN: f32 = 96.0;
+/// The widest the tree's name column's automatic width or a drag makes it, in points.
+pub const TREE_NAME_MAX: f32 = 640.0;
+/// How many nodes of the tree, from the first, set the name column's automatic width.
+pub const TREE_MEASURED_NODES: usize = 1_000;
+/// The default of `behavior.expand_all_requests` (UX-208).
+pub const EXPAND_ALL_REQUESTS: u32 = 20;
+/// The least `behavior.expand_all_requests` may be.
+pub const EXPAND_ALL_REQUESTS_MIN: u32 = 1;
+/// The most `behavior.expand_all_requests` may be.
+pub const EXPAND_ALL_REQUESTS_MAX: u32 = 1_000;

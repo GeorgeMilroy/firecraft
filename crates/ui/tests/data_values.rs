@@ -14,8 +14,12 @@
 
 use std::cmp::Ordering;
 
+use firecraft_model::firestore::query::{
+    Direction, SortColumn, SortKey, compare_documents, compare_ids, compare_values,
+};
 use firecraft_model::firestore::{
-    DatabaseName, DocumentPath, FieldPath, GeoPoint, Kind, Map, Reference, Timestamp, Value,
+    DatabaseName, Document, DocumentPath, FieldPath, GeoPoint, Kind, Map, Reference, Timestamp,
+    Value,
 };
 use firecraft_model::json::Style;
 use firecraft_model::outside::{ELLIPSIS, MARK};
@@ -25,7 +29,6 @@ use firecraft_ui::data_views::DisplaySettings;
 use firecraft_ui::data_views::copy::{self, Copied};
 use firecraft_ui::data_views::glyphs::{DataIcon, KINDS, type_name};
 use firecraft_ui::data_views::layout::{ColumnKey, ColumnLayout, Discovery, nested_names};
-use firecraft_ui::data_views::order::{compare_fields, compare_ids, compare_values};
 use firecraft_ui::data_views::paste::{self, PasteError, PasteTarget};
 use firecraft_ui::data_views::settings::{
     DataFont, DataTextSize, FractionDigits, GeopointFormat, TimestampFormat,
@@ -481,8 +484,30 @@ fn a_local_sort_orders_types_as_the_server_does() {
 #[test]
 fn absent_sorts_before_null_and_numeric_identifiers_by_value() {
     covers!("UX-202");
-    assert_eq!(compare_fields(None, Some(&Value::Null)), Ordering::Less);
-    assert_eq!(compare_fields(None, None), Ordering::Equal);
+    // The table sorts by the model's order: a document that lacks the field comes before one
+    // that holds null, in either direction.
+    let lacking = Document {
+        path: DocumentPath::parse("people/a").unwrap(),
+        fields: Map::default(),
+        create_time: None,
+        update_time: None,
+    };
+    let mut holding = lacking.clone();
+    holding.fields = map(&[("n", Value::Null)]);
+    for direction in [Direction::Ascending, Direction::Descending] {
+        let keys = [SortKey {
+            column: SortColumn::Field(FieldPath::parse("n").unwrap()),
+            direction,
+        }];
+        assert_eq!(
+            compare_documents(&lacking, &holding, &keys, &this()),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_documents(&lacking, &lacking, &keys, &this()),
+            Ordering::Equal
+        );
+    }
     let mut ids = vec!["b", "10", "a", "2", "B", "x1"];
     ids.sort_by(|left, right| compare_ids(left, right));
     assert_eq!(ids, vec!["2", "10", "B", "a", "b", "x1"]);

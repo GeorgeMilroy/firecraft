@@ -11,8 +11,13 @@
 //!   ([`cards`]).
 //! - [`find`]: the one find bar of every view (UX-108).
 //! - [`layout`]: the columns found in the rows and the column layout, a value (UX-101).
-//! - [`order`], [`copy`] and [`paste`]: the pure parts: the order of the local sort (UX-202),
-//!   what a copy writes (UX-105, UX-217), and how a paste is read (UX-206).
+//! - [`copy`] and [`paste`]: the pure parts: what a copy writes (UX-105, UX-217), and how a
+//!   paste is read (UX-206). The order of the local sort is the model's
+//!   (`firecraft_model::firestore::query`, UX-202).
+//!
+//! - [`tree`]: the tree view of the same rows, its children loaded on request, and
+//!   [`previews`], the one-line preview of a collapsed record and its template language
+//!   (UX-110, UX-208 to UX-211, UX-218).
 //!
 //! They work on the value model of `firecraft_model::firestore` and `firecraft_model::
 //! typed_json`; Realtime Database and Storage rows, whose values are a subset, will use them
@@ -23,11 +28,14 @@ pub mod copy;
 pub mod find;
 pub mod glyphs;
 pub mod layout;
-pub mod order;
 pub mod paste;
 pub mod settings;
 pub mod table;
 pub mod value;
+
+// The tree view and the record previews (UX-110, UX-208 to UX-211, UX-218).
+pub mod previews;
+pub mod tree;
 
 use crate::tokens::color::Token;
 use crate::tokens::contrast::{Ink, SURFACES};
@@ -40,6 +48,9 @@ pub use table::{
     TableInput, TableState, table,
 };
 pub use value::{Approximation, ShowContext, Shown, show};
+
+pub use previews::{RecordPreview, SystemField, Template, TemplateError};
+pub use tree::{Lazy, LoadedChildren, NodePath, Step, TreeAction, TreeInput, TreeState, tree};
 
 /// The colors the data views draw (UX-064): on the rows' surfaces (plain, hovered, selected)
 /// and on the header's and the cards' raised surface.

@@ -405,3 +405,109 @@ fn hostile_numbers_in_values_and_display_settings() {
         }
     }
 }
+
+// ----- Hostile data in the tree view (FS-026, SEC-030, UX-210) --------------------------------
+
+/// Hostile identifiers, field names, values inside maps and arrays, and a record preview of
+/// them through a template: every node's name, value and the preview line are drawn inert.
+#[test]
+fn hostile_data_is_drawn_inert_in_the_tree() {
+    covers!("FS-026", "SEC-030");
+    use firecraft_ui::data_views::{
+        LoadedChildren, NodePath, RecordPreview, TreeInput, TreeState, tree,
+    };
+    let texts = hostile_texts();
+    let rows = texts
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let inner = [(text.clone(), Value::String(text.clone()))]
+                .into_iter()
+                .collect();
+            DataRow {
+                id: format!("row{index}{text}"),
+                fields: [
+                    (String::from("value"), Value::String(text.clone())),
+                    (text.clone(), Value::Map(inner)),
+                    (
+                        String::from("list"),
+                        Value::Array(vec![Value::String(text.clone())]),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                metadata: Vec::new(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut state = TreeState::new(None, None);
+    for index in 0..rows.len() {
+        state.expand(NodePath::row(index));
+    }
+    let settings = DisplaySettings::default();
+    let this = DatabaseName::new("demo-project", "(default)").unwrap();
+    let children = LoadedChildren::default();
+    let preview = RecordPreview::Template(String::from("{value} {list[0]} {$id}"));
+    let mut harness =
+        Mount::new(1280.0)
+            .height(600.0)
+            .still()
+            .build((state, rows), move |ui, (state, rows)| {
+                let input = TreeInput {
+                    label: "Hostile",
+                    rows,
+                    more: More::None,
+                    count: None,
+                    editable: true,
+                    lazy: false,
+                    children: &children,
+                    record_kind: "Document",
+                    group_kind: "Collection",
+                    metadata: &[],
+                    system_fields: &[],
+                    record_preview: &preview,
+                    expand_all_requests: 20,
+                    settings: &settings,
+                    this: &this,
+                    system: None,
+                };
+                let _ = tree(ui, "hostile", state, &input);
+            });
+    let check = |harness: &egui_kittest::Harness<'static, (TreeState, Vec<DataRow>)>| {
+        let mut seen = 0;
+        for node in harness.query_all_by_role(Role::TreeItem) {
+            let node = node.accesskit_node();
+            for part in [node.label(), node.value()].into_iter().flatten() {
+                assert!(
+                    !part.chars().any(firecraft_model::must_escape),
+                    "a node names a control or format character: {part:?}"
+                );
+                // Cut near 1,000 characters: a container's inline preview adds its marks.
+                assert!(part.chars().count() <= 1_100, "a node is not cut");
+            }
+            seen += 1;
+        }
+        assert!(seen > 0);
+    };
+    check(&harness);
+    // Down the whole tree, every record's nodes in view in turn; then every record closed, so
+    // that the preview lines are drawn.
+    let shown = harness.state().0.shown();
+    for position in (0..shown).step_by(8) {
+        harness.state_mut().0.focus_node(position);
+        harness.run_ok();
+        check(&harness);
+    }
+    for index in 0..texts.len() {
+        harness.state_mut().0.collapse(&NodePath::row(index).0);
+    }
+    harness.state_mut().0.focus_node(0);
+    harness.run_ok();
+    check(&harness);
+    assert!(
+        harness
+            .query_all_by_role(Role::TreeItem)
+            .any(|node| node.accesskit_node().value().is_some()),
+        "the preview lines are drawn"
+    );
+}

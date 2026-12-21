@@ -19,14 +19,14 @@ use egui::{
     ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use firecraft_i18n::tr;
+use firecraft_model::firestore::query::{compare_ids, compare_values};
 use firecraft_model::firestore::{DatabaseName, FieldPath, FieldPathRule, Kind, Map, Value};
 
 use super::copy::{self, Copied};
 use super::find::{self, FindState};
 use super::glyphs::{DataIcon, KINDS, type_name};
 use super::layout::{ColumnKey, ColumnLayout, Discovery, nested_names, value_at};
-use super::order::{compare_fields, compare_ids, is_numeric_id};
-use super::paste::{self, PasteError, PasteTarget, PastedCell};
+use super::paste::{self, PasteError, PasteTarget, PastedCell, Refusal};
 use super::settings::DisplaySettings;
 use super::value::{self, ShowContext, Shown};
 use super::{
@@ -152,7 +152,8 @@ pub struct PastePlan {
     /// Every cell, with the value it replaces and the new one.
     pub cells: Vec<PastedCell>,
     /// How many pasted cells fell outside the loaded rows and columns or on cells that cannot
-    /// take a value (the identifier, a metadata column, a read-only value), and were left out.
+    /// take a value (the identifier, a metadata column), and were left out. A cell that holds a
+    /// value FireCraft does not edit is never left out: it refuses the whole paste (UX-206).
     pub left_out: usize,
 }
 
@@ -536,17 +537,27 @@ fn sort_rows(state: &mut TableState, input: &TableInput<'_>) {
             return std::cmp::Ordering::Equal;
         };
         for key in &keys {
-            let order = match &key.column {
-                ColumnKey::Id => compare_ids(&left_row.id, &right_row.id),
-                other => compare_fields(
-                    owned_ref(left_row, other, input.metadata).as_deref(),
-                    owned_ref(right_row, other, input.metadata).as_deref(),
-                ),
+            let directed = |order: std::cmp::Ordering| {
+                if key.descending {
+                    order.reverse()
+                } else {
+                    order
+                }
             };
-            let order = if key.descending {
-                order.reverse()
-            } else {
-                order
+            // The model's order of values (KC-489) and of identifiers (UX-202); a row that
+            // lacks the field comes first in either direction, as the model's
+            // `compare_documents` puts it.
+            let order = match &key.column {
+                ColumnKey::Id => directed(compare_ids(&left_row.id, &right_row.id)),
+                other => match (
+                    owned_ref(left_row, other, input.metadata),
+                    owned_ref(right_row, other, input.metadata),
+                ) {
+                    (None, None) => std::cmp::Ordering::Equal,
+                    (None, Some(_)) => std::cmp::Ordering::Less,
+                    (Some(_), None) => std::cmp::Ordering::Greater,
+                    (Some(left), Some(right)) => directed(compare_values(&left, &right)),
+                },
             };
             if order != std::cmp::Ordering::Equal {
                 return order;
@@ -578,6 +589,12 @@ fn sort_rows(state: &mut TableState, input: &TableInput<'_>) {
         ));
     }
     state.sort_notes = notes;
+}
+
+/// Whether an identifier holds only digits, which the sort orders by numeric value: FireCraft's
+/// own order, which the view states (UX-202).
+fn is_numeric_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// A cell's value for the sort, borrowed where it can be.
@@ -2075,6 +2092,14 @@ fn paste(
     text: &str,
     actions: &mut Vec<TableAction>,
 ) {
+    // A paste writes as an edit in place does: only where the service allows it (UX-105).
+    if !input.editable {
+        state.error = Some((
+            tr!("This view's values cannot be edited, so nothing was pasted."),
+            Vec::new(),
+        ));
+        return;
+    }
     let lines = paste::split_tab_separated(text);
     if let Err(error) = paste::check_size(&lines) {
         let PasteError::TooLarge(cells) = error else {
@@ -2111,11 +2136,9 @@ fn paste(
                 left_out = left_out.saturating_add(1);
                 continue;
             };
+            // A value FireCraft does not edit stays a target: the paste lists it as refused
+            // (UX-206, FS-094) rather than leaving it out unsaid.
             let before = value_at(&data.fields, path).cloned();
-            if before.as_ref().is_some_and(Value::is_read_only) {
-                left_out = left_out.saturating_add(1);
-                continue;
-            }
             cells.push((
                 text,
                 PasteTarget {
@@ -2164,23 +2187,36 @@ fn finish_paste(
                         pasted.truncate(at);
                         pasted.push(firecraft_model::outside::ELLIPSIS);
                     }
-                    tr!(
-                        "Row {row}, field {field}: {value} is not of type {kind}",
-                        row = value::inert(&cell.target.row_id).0,
-                        field = value::inert(&cell.target.column.format()).0,
-                        value = pasted,
-                        kind = type_name(cell.kind)
-                    )
+                    match cell.reason {
+                        Refusal::NotOfType => tr!(
+                            "Row {row}, field {field}: {value} is not of type {kind}",
+                            row = value::inert(&cell.target.row_id).0,
+                            field = value::inert(&cell.target.column.format()).0,
+                            value = pasted,
+                            kind = type_name(cell.kind)
+                        ),
+                        Refusal::NotEdited => tr!(
+                            "Row {row}, field {field}: holds a value FireCraft does not edit (a vector, or a map with a reserved name), which takes no pasted value",
+                            row = value::inert(&cell.target.row_id).0,
+                            field = value::inert(&cell.target.column.format()).0
+                        ),
+                    }
                 })
                 .collect();
-            state.error = Some((
+            let heading = if refused.iter().all(|cell| cell.reason == Refusal::NotOfType) {
                 tr!(
                     one: "{count} pasted value does not parse as the type of its cell. Nothing was pasted.",
                     other: "{count} pasted values do not parse as the types of their cells. Nothing was pasted.",
                     count = refused.len()
-                ),
-                listed,
-            ));
+                )
+            } else {
+                tr!(
+                    one: "{count} pasted value cannot be applied: it does not parse as its cell's type, or its cell holds a value FireCraft does not edit. Nothing was pasted.",
+                    other: "{count} pasted values cannot be applied: they do not parse as their cells' types, or their cells hold values FireCraft does not edit. Nothing was pasted.",
+                    count = refused.len()
+                )
+            };
+            state.error = Some((heading, listed));
         }
         Err(PasteError::TooLarge(_)) => {}
     }

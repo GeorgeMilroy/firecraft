@@ -2,7 +2,10 @@
 //! (`table.paste_too_large` above), each parsed with the editor of the type of the value it
 //! replaces (FS-023), a cell the row lacks as the type the user chose once for the paste. When
 //! any cell does not parse, every such cell is listed and nothing is applied
-//! (`table.paste_unparsed`). Showing the difference, confirming and writing are the caller's.
+//! (`table.paste_unparsed`). A cell that holds a value FireCraft does not edit (FS-094: a vector,
+//! or a map with a reserved name) takes no pasted value, whatever the text: it is listed with
+//! the cells that did not parse, with that reason, and nothing is applied. Showing the
+//! difference, confirming and writing are the caller's.
 //!
 //! Each cell is read as the type's editor reads it (FS-085) and also in the form a copy writes
 //! it (JOB-044): a string, timestamp, bytes or reference as a JSON string literal, a double's
@@ -70,7 +73,18 @@ pub struct PastedCell {
     pub after: Value,
 }
 
-/// A cell whose text did not parse as its type.
+/// Why a pasted cell is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    /// Its text does not parse as the type of its cell.
+    NotOfType,
+    /// Its cell holds a value FireCraft does not edit (FS-094), or the text reads as one: such
+    /// a cell takes no pasted value, whatever the text (UX-206).
+    NotEdited,
+}
+
+/// A cell whose text was refused: it did not parse as its type, or its cell takes no pasted
+/// value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unparsed {
     /// Where it was to land.
@@ -79,6 +93,8 @@ pub struct Unparsed {
     pub kind: Kind,
     /// The text that was pasted there.
     pub text: String,
+    /// Why it was refused.
+    pub reason: Refusal,
 }
 
 /// Why a paste is refused.
@@ -184,11 +200,14 @@ pub fn parse_as(kind: Kind, text: &str, this: &DatabaseName) -> Option<Value> {
 }
 
 /// Parses every pasted cell against its target: the type of the value it replaces, or
-/// `absent_kind` where the row lacks the field.
+/// `absent_kind` where the row lacks the field. A cell that holds a value FireCraft does not
+/// edit (FS-094) is refused whatever the text, and so is a text that reads as such a value:
+/// no paste writes one.
 ///
 /// # Errors
 ///
-/// [`PasteError::Unparsed`] listing every cell that does not parse; nothing is applied.
+/// [`PasteError::Unparsed`] listing every cell that does not parse or takes no pasted value;
+/// nothing is applied.
 pub fn parse_cells(
     cells: Vec<(String, PasteTarget)>,
     absent_kind: Kind,
@@ -198,9 +217,29 @@ pub fn parse_cells(
     let mut refused = Vec::new();
     for (text, target) in cells {
         let kind = target.before.as_ref().map_or(absent_kind, Value::kind);
+        if target.before.as_ref().is_some_and(Value::is_read_only) {
+            refused.push(Unparsed {
+                target,
+                kind,
+                text,
+                reason: Refusal::NotEdited,
+            });
+            continue;
+        }
         match parse_as(kind, &text, this) {
+            Some(after) if after.is_read_only() => refused.push(Unparsed {
+                target,
+                kind,
+                text,
+                reason: Refusal::NotEdited,
+            }),
             Some(after) => parsed.push(PastedCell { target, after }),
-            None => refused.push(Unparsed { target, kind, text }),
+            None => refused.push(Unparsed {
+                target,
+                kind,
+                text,
+                reason: Refusal::NotOfType,
+            }),
         }
     }
     if refused.is_empty() {

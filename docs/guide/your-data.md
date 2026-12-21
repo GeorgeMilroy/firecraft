@@ -145,10 +145,14 @@ does not import are listed as skipped.
 FireCraft refuses a file, and changes nothing, when it is larger than a settings file may be,
 nested too deep, not JSON, not a FireCraft settings file, written by a newer version of FireCraft,
 when it gives a setting a value it cannot have, or when a connection in it is not one FireCraft
-could save: two with the same ID, more than 1,000, a value that typed input would refuse, or an
-emulator address on another machine where this version accepts only this one. The message names
-the connection by its place in the file. An import saves everything you chose at once, or
-nothing.
+could save: two with the same ID, more than 1,000, or a value that typed input would refuse. The
+message names the connection by its place in the file. An import saves everything you chose at
+once, or nothing.
+
+A connection that is well formed but that this platform cannot use does not stop the import. In
+the web app, that is a connection to an emulator on another computer, which a web page cannot
+reach. It is listed with the others, with the reason in place of its choices, and it is left out;
+the rest of the file is imported as you chose. The desktop app can import it.
 
 ## In the web app
 

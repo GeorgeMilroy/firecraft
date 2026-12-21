@@ -1474,6 +1474,60 @@ fn a_connection_the_file_cannot_hold_refuses_the_file_and_says_where() {
     }
 }
 
+/// A settings file with two emulator connections, `Here` on this computer and `Elsewhere` on
+/// another computer of the user's network, as the desktop app exports them.
+const TWO_EMULATORS: &str = "{\n  \"firecraft\": \"settings\",\n  \"formatVersion\": 1,\n  \"connections\": [\n    {\"id\": \"6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e14\", \"name\": \"Here\", \"projectId\": \"demo-project\", \"method\": \"emulator\", \"environment\": \"local\", \"quotaProject\": {\"kind\": \"connectionProject\"}, \"emulators\": [{\"service\": \"firestore\", \"address\": \"http://127.0.0.1:8080\"}], \"defaultDatabase\": \"(default)\", \"requestConcurrency\": 8},\n    {\"id\": \"6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e15\", \"name\": \"Elsewhere\", \"projectId\": \"demo-project\", \"method\": \"emulator\", \"environment\": \"local\", \"quotaProject\": {\"kind\": \"connectionProject\"}, \"emulators\": [{\"service\": \"firestore\", \"address\": \"http://192.168.1.20:8080\"}], \"defaultDatabase\": \"(default)\", \"requestConcurrency\": 8}\n  ],\n  \"settings\": {}\n}\n";
+
+/// In the web app, a connection to an emulator on another computer is listed like the others,
+/// with the reason in words where its choices would be, takes no choice, and is left out; the
+/// rest of the file is imported (LOC-040).
+#[test]
+fn on_the_web_a_connection_the_page_cannot_reach_is_shown_as_left_out_with_why() {
+    covers!(UI: "LOC-040");
+    let saved = Saved::new();
+    let mut rig = Rig::with_saved(&saved);
+    rig.platform = PlatformKind::Web;
+    rig.capabilities = web_store_ports(&rig);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    import(&rig, &mut harness, "desktop.json", TWO_EMULATORS);
+    assert!(
+        has(&harness, Role::Dialog, "Import settings from desktop.json?"),
+        "{}",
+        everything(&harness)
+    );
+    assert!(shows(&harness, "Elsewhere"));
+    assert!(shows(
+        &harness,
+        "This connection uses an emulator on another computer, which a web page cannot reach, \
+         so it is left out. The desktop app can import it."
+    ));
+    assert!(has(&harness, Role::RadioGroup, "What to do with Here"));
+    assert!(!has(
+        &harness,
+        Role::RadioGroup,
+        "What to do with Elsewhere"
+    ));
+    // Only the connection that takes a choice waits for one.
+    assert!(!enabled(&harness, "Import 0 changes"));
+    activate(&mut harness, Role::RadioButton, "Add");
+    assert!(
+        enabled(&harness, "Import 1 change"),
+        "{}",
+        everything(&harness)
+    );
+    click(&mut harness, "Import 1 change");
+    settle(&rig, &mut harness);
+    assert!(
+        everything(&harness).contains(
+            "Imported from desktop.json. Connections: 1 connection added, 0 added as copies, 0 \
+             replaced, 1 left out."
+        ),
+        "{}",
+        everything(&harness)
+    );
+}
+
 // ----- snapshots and the accessibility tree ------------------------------------------------
 
 /// A view to snapshot: its name, how to reach it, and the device it is drawn on.

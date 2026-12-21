@@ -29,6 +29,7 @@ use crate::components::choice::{checkbox, radio_group};
 use crate::fonts::{self, Type};
 use crate::tokens::color::Palette;
 use crate::tokens::space;
+use crate::wire;
 
 /// What the user chose for the connections of a file, kept while the dialog is open.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -59,12 +60,15 @@ impl Picks {
         }
     }
 
-    /// How many connections of `review` have no choice yet.
+    /// How many connections of `review` have no choice yet. One this platform cannot use takes
+    /// none: it is left out, and says why.
     pub(crate) fn unchosen(&self, review: &ImportOutput) -> usize {
         review
             .connections
             .iter()
-            .filter(|connection| self.chosen(&connection.id).is_none())
+            .filter(|connection| {
+                connection.unusable.is_none() && self.chosen(&connection.id).is_none()
+            })
             .count()
     }
 
@@ -212,6 +216,27 @@ fn needs_words(method: MethodName) -> String {
              used."
         ),
         MethodName::Emulator => tr!("It needs no credential: emulators take none."),
+    }
+}
+
+/// Why this platform cannot use a connection of the file, from the code of the check it fails
+/// here, in words: it is left out.
+fn unusable_words(code: &str) -> String {
+    if code == wire!("clients.emulator_address_remote_desktop_only") {
+        tr!(
+            "This connection uses an emulator on another computer, which a web page cannot \
+             reach, so it is left out. The desktop app can import it."
+        )
+    } else if code == wire!("egress.emulator_hosts_fixed") {
+        tr!(
+            "This connection uses an emulator on another computer, which this copy of FireCraft \
+             does not reach, so it is left out."
+        )
+    } else {
+        tr!(
+            "This connection cannot be used here (code {code}), so it is left out.",
+            code = code
+        )
     }
 }
 
@@ -387,6 +412,16 @@ fn one(ui: &mut Ui, connection: &ConnectionImport, picks: &mut Picks, palette: &
                 ))
                 .color(DIALOG_DATA.color(palette)),
         );
+    }
+    // A connection this platform cannot use offers no choice: the reason stands where the
+    // choices would be, and it is left out (LOC-040).
+    if let Some(code) = &connection.unusable {
+        ui.label(
+            Type::Small
+                .wrapped(unusable_words(code))
+                .color(DIALOG_TEXT.color(palette)),
+        );
+        return;
     }
     let options: Vec<String> = connection
         .offered

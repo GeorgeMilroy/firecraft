@@ -650,6 +650,8 @@ struct SecondConnectionFails {
     inner: FakeKvStore,
     armed: Arc<AtomicBool>,
     written: Arc<AtomicUsize>,
+    /// How many writes reached the store once armed.
+    batches: Arc<AtomicUsize>,
 }
 
 impl KvStore for SecondConnectionFails {
@@ -668,6 +670,7 @@ impl KvStore for SecondConnectionFails {
 
     fn write(&self, batch: WriteBatch) -> BoxFuture<'_, Result<(), Error>> {
         if self.armed.load(Ordering::SeqCst) {
+            self.batches.fetch_add(1, Ordering::SeqCst);
             let connections = batch
                 .ops()
                 .iter()
@@ -744,6 +747,7 @@ fn an_import_that_cannot_save_its_second_connection_keeps_nothing() {
         inner: source.kv.clone(),
         armed: Arc::new(AtomicBool::new(false)),
         written: Arc::new(AtomicUsize::new(0)),
+        batches: Arc::new(AtomicUsize::new(0)),
     };
     let spawner = FakeSpawner::new();
     let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
@@ -799,4 +803,167 @@ fn an_import_that_cannot_save_its_second_connection_keeps_nothing() {
     assert_eq!(listed["connections"], json!([]));
     let theme = run("settings.get", &json!({ "key": "appearance.theme" })).unwrap();
     assert_eq!(theme["settings"][0]["value"], "system");
+}
+
+// ----- a connection this platform cannot use ---------------------------------------------------
+
+const HERE_ID: &str = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e14";
+const ELSEWHERE_ID: &str = "6f1c2a40-1b2c-4d3e-8f40-5a6b7c8d9e15";
+
+/// A settings file with the dark theme and two emulator connections: one on this computer, one
+/// at `elsewhere`, an address on another computer of the user's network.
+fn two_emulators(elsewhere: &str) -> String {
+    let connection = |id: &str, name: &str, address: &str| {
+        json!({
+            "id": id, "name": name, "projectId": "demo-project", "method": "emulator",
+            "environment": "local", "quotaProject": { "kind": "connectionProject" },
+            "emulators": [{ "service": "firestore", "address": address }],
+            "defaultDatabase": "(default)", "requestConcurrency": 8,
+        })
+    };
+    json!({
+        "firecraft": "settings",
+        "formatVersion": 1,
+        "connections": [
+            connection(HERE_ID, "Here", "http://127.0.0.1:8080"),
+            connection(ELSEWHERE_ID, "Elsewhere", elsewhere),
+        ],
+        "settings": { "appearance.theme": "dark" },
+    })
+    .to_string()
+}
+
+/// The engine as the web app builds it: the browser's platform, whose egress policy takes no
+/// emulator host but this computer's (CON-035), over `kv`, whose writes are counted once armed.
+fn on_the_web(source: &Source, kv: &SecondConnectionFails) -> (Engine, FakeSpawner) {
+    let spawner = FakeSpawner::new();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let engine = Engine::with_network(
+        commands::registry(about()).unwrap(),
+        Ports {
+            spawner: Arc::new(spawner.clone()),
+            clock: Arc::new(clock.clone()),
+            logger: Logger::new(Arc::new(FakeLogSink::new()), Arc::new(clock)),
+        },
+        Some(StorePorts {
+            source: Arc::new(Failing {
+                source: source.clone(),
+                kv: kv.clone(),
+            }),
+            random: Arc::new(FakeRandom::with_seed(7)),
+            clock: Arc::new(FakeClock::default()),
+            fencing: Fencing::Exclusive,
+            credentials: CredentialHome::Vault,
+        }),
+        Some(super::NetworkPorts {
+            http: Arc::new(Google::knowing(&["demo-project"])),
+            signer: Arc::new(firecraft_ports::fakes::FakeSigner::new()),
+            policy: firecraft_ports::EgressPolicy::fixed(),
+            google: None,
+            gcloud: None,
+            emulators: crate::connections::emulators::EmulatorReach::without_locators(
+                firecraft_ports::PlatformKind::Web,
+            ),
+        }),
+        None,
+    );
+    (engine, spawner)
+}
+
+/// On the web, an emulator connection on another computer does not refuse the file (LOC-040): it
+/// is shown with why this platform cannot use it, takes `skip` alone and is left out, while the
+/// usable connection is added and the settings are applied, in one change of the store. A choice
+/// to add, replace or copy it is refused. An address no platform takes still refuses the file.
+#[test]
+fn on_the_web_a_connection_to_another_computer_is_left_out_and_the_rest_imported() {
+    covers!("LOC-045", "SEC-054", "CON-035");
+    let source = new_source();
+    let kv = SecondConnectionFails {
+        inner: source.kv.clone(),
+        armed: Arc::new(AtomicBool::new(false)),
+        written: Arc::new(AtomicUsize::new(0)),
+        batches: Arc::new(AtomicUsize::new(0)),
+    };
+    let (engine, spawner) = on_the_web(&source, &kv);
+    let run = |id: &str, params: &Value| {
+        let mut invocation =
+            engine
+                .by(Caller::Interface)
+                .invoke_with(id, params, Options::default());
+        spawner.run_until_stalled();
+        block_on(invocation.outcome()).expect("the invocation ends")
+    };
+    run("connections.list", &json!({})).unwrap();
+    let contents = two_emulators("http://192.168.1.20:8080");
+    let sections = json!(["settings", "connections"]);
+
+    let preview = run(
+        "settings.import",
+        &json!({ "contents": contents, "sections": sections }),
+    )
+    .unwrap();
+    let shown = preview["connections"].as_array().unwrap();
+    assert_eq!(shown[0]["offered"], json!(["add", "skip"]));
+    assert!(shown[0]["unusable"].is_null());
+    assert_eq!(shown[1]["name"]["shown"], "Elsewhere");
+    assert_eq!(shown[1]["offered"], json!(["skip"]));
+    assert_eq!(
+        shown[1]["unusable"],
+        "clients.emulator_address_remote_desktop_only"
+    );
+
+    for choice in ["add", "replace", "copy"] {
+        let refused = run(
+            "settings.import",
+            &json!({
+                "contents": contents, "sections": sections, "apply": true,
+                "connections": choices(&[(HERE_ID, "add"), (ELSEWHERE_ID, choice)]),
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code(), IMPORT_CHOICE_REFUSED, "{choice}");
+        assert_eq!(refused.fact("item"), Some(2_usize.into()), "{choice}");
+    }
+
+    kv.armed.store(true, Ordering::SeqCst);
+    let applied = run(
+        "settings.import",
+        &json!({
+            "contents": contents, "sections": sections, "apply": true,
+            "connections": choices(&[(HERE_ID, "add")]),
+        }),
+    )
+    .unwrap();
+    assert_eq!(applied["added"], 1, "{applied}");
+    assert_eq!(applied["left_out"], 1, "{applied}");
+    assert_eq!(
+        kv.batches.load(Ordering::SeqCst),
+        1,
+        "one change of the store"
+    );
+    let listed = run("connections.list", &json!({})).unwrap();
+    let ids: Vec<&Value> = listed["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|view| &view["id"])
+        .collect();
+    assert_eq!(ids, [HERE_ID]);
+    let theme = run("settings.get", &json!({ "key": "appearance.theme" })).unwrap();
+    assert_eq!(theme["settings"][0]["value"], "dark");
+
+    // An address that no platform takes still refuses the whole file, located.
+    let refused = run(
+        "settings.import",
+        &json!({ "contents": two_emulators("http://192.168.1.20:99999"), "sections": sections }),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code(), crate::settings::FILE_INVALID_SECTION);
+    assert_eq!(refused.fact("item"), Some(2_usize.into()));
+    assert_eq!(
+        refused
+            .fact("member")
+            .and_then(|member| member.as_text().map(str::to_owned)),
+        Some(String::from("emulators"))
+    );
 }

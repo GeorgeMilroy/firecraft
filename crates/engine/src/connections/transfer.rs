@@ -452,6 +452,23 @@ impl FileConnection {
     }
 }
 
+impl FileConnection {
+    /// Why this platform cannot use the connection, which [`FileConnection::record`] has taken:
+    /// the code of the check its emulators' addresses fail here, read as the user's own on
+    /// `platform` with `accepts_hosts` (CON-035, SEC-054); `None` when it can be used. Such a
+    /// connection does not refuse the file: an import leaves it out (LOC-040).
+    #[must_use]
+    pub fn unusable_here(&self, platform: PlatformKind, accepts_hosts: bool) -> Option<String> {
+        let error = self.hosts(0, platform, accepts_hosts).err()?;
+        Some(
+            error
+                .fact(text!("cause").as_str())
+                .and_then(|cause| cause.as_text().map(str::to_owned))
+                .unwrap_or_else(|| error.code().as_str().to_owned()),
+        )
+    }
+}
+
 /// The refusal of the connection at `item` (from 1) of the file, for its member `member`, as the
 /// file names it.
 fn refusal(item: usize, member: StaticText) -> Error {

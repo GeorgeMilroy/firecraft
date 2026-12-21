@@ -438,7 +438,7 @@ pub struct ConnectionImport {
     /// The name of the saved connection of the same ID, cleaned; `None` when none is saved.
     pub saved_name: Option<Shown>,
     /// The choices it takes: `add` or `skip` for a new one, `skip`, `replace` or `copy` for one
-    /// already saved.
+    /// already saved, and `skip` alone for one this platform cannot use.
     pub offered: Vec<Choice>,
     /// The choice given for it, if any.
     pub chosen: Option<Choice>,
@@ -448,6 +448,11 @@ pub struct ConnectionImport {
     /// credential: the method, the project or the principal changes. The connection then needs
     /// its credential again; the credential itself is not removed.
     pub drops_credential: Option<String>,
+    /// Why this platform cannot use it, as the code of the check it fails here: in the web app
+    /// `clients.emulator_address_remote_desktop_only` for an emulator on another computer
+    /// (CON-035), on desktop `egress.emulator_hosts_fixed` where the policy takes no such host.
+    /// Such a connection takes `skip` alone and needs no choice: it is left out (LOC-040).
+    pub unusable: Option<String>,
 }
 
 /// What an import changes, or would change.
@@ -546,7 +551,9 @@ impl Command for Import {
         Box::pin(async move {
             let file = settings::read_file(&params.contents)?;
             let net = context.local().net();
-            // An emulator's address is read as one the user types here (SEC-054, CON-035).
+            // An emulator's address is read as one the user types here (SEC-054, CON-035): a
+            // connection whose address every platform takes but this one refuses is not a reason
+            // to refuse the file (LOC-040); it is shown with why, and can only be left out.
             let (platform, accepts_hosts) =
                 net.network
                     .as_ref()
@@ -559,8 +566,9 @@ impl Command for Import {
             let mut incoming = Vec::new();
             for (index, connection) in file.connections.iter().flatten().enumerate() {
                 let place = index.saturating_add(1);
-                connection.hosts(place, platform, accepts_hosts)?;
-                incoming.push((connection, connection.record(place)?));
+                let record = connection.record(place)?;
+                let unusable = connection.unusable_here(platform, accepts_hosts);
+                incoming.push((connection, record, unusable));
             }
             let settings_chosen = params.sections.contains(&ImportSection::Settings);
             let connections_chosen = params.sections.contains(&ImportSection::Connections);
@@ -578,7 +586,7 @@ impl Command for Import {
             };
             let mut choices: BTreeMap<&str, &ConnectionChoice> = BTreeMap::new();
             for choice in &params.connections {
-                if !incoming.iter().any(|(file, _)| file.id == choice.id) {
+                if !incoming.iter().any(|(file, ..)| file.id == choice.id) {
                     return Err(Error::new(Category::InvalidInput, IMPORT_CHOICE_UNKNOWN)
                         .with_fact(text!("problem"), text!("not_in_file")));
                 }
@@ -599,10 +607,12 @@ impl Command for Import {
             let mut shown = Vec::with_capacity(incoming.len());
             let mut chosen_list = Vec::new();
             let mut unconfirmed = settings::unconfirmed(&changes, &params.confirmed);
-            for (index, (file_connection, record)) in incoming.iter().enumerate() {
+            for (index, (file_connection, record, unusable)) in incoming.iter().enumerate() {
                 let place = index.saturating_add(1);
                 let saved = book.get(&record.id).cloned();
-                let offered = if saved.is_some() {
+                let offered = if unusable.is_some() {
+                    vec![Choice::Skip]
+                } else if saved.is_some() {
                     vec![Choice::Skip, Choice::Replace, Choice::Copy]
                 } else {
                     vec![Choice::Add, Choice::Skip]
@@ -659,6 +669,7 @@ impl Command for Import {
                     chosen: given.map(|given| given.choice),
                     differences,
                     drops_credential,
+                    unusable: unusable.clone(),
                 });
             }
             let count = |which: Choice| {
@@ -714,7 +725,7 @@ impl Command for Import {
                         let random = context.local().random()?;
                         let mut id = RecordId::new(&*random)?;
                         while book.get(&id).is_some()
-                            || incoming.iter().any(|(_, other)| other.id == id)
+                            || incoming.iter().any(|(_, other, _)| other.id == id)
                             || saving.iter().any(|saving: &Saving| saving.record.id == id)
                         {
                             id = RecordId::new(&*random)?;

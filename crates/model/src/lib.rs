@@ -11,6 +11,7 @@
 pub mod command;
 pub mod error;
 pub mod firestore;
+pub mod http_date;
 pub mod json;
 pub mod literal;
 pub mod log;

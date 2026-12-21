@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use firecraft_model::secret::erase;
@@ -504,22 +504,62 @@ fn refuse_redirect(code: ErrorCode) -> Error {
     Error::new(Category::InvalidInput, code)
 }
 
-/// How many times a request has left for the network, and how many of those sends were answered
-/// and the answer used up before the request was handed back (ARC-052).
+/// A request that was given up before it left was handed to an adapter after all: it is not
+/// sent (ARC-052, ARC-037).
+pub const REQUEST_WITHDRAWN: ErrorCode = error_code!("network.request_withdrawn");
+
+/// How many times a request has left for the network, how many of those sends were answered
+/// and the answer used up before the request was handed back, and whether the request was
+/// withdrawn (ARC-052).
 ///
 /// A request leaves when an adapter's [`admit`] admits it: the moment before a name is looked up
 /// or a connection opened, so that everything after it, connecting included, belongs to the
 /// attempt. Until then the request is only waiting (for its place in the connection's gate, for a
-/// token), and dropping it sends nothing. The token client marks a send answered when it reads a
-/// rejection and sends the request again after a renewal (CON-052), so that the time between the
-/// two is counted as neither send's. Clones share the counts.
+/// token), and dropping it sends nothing. The token client marks a send answered when it has read
+/// a rejection and sends the request again after a renewal (CON-052), so that the time between
+/// the two is counted as neither send's. Clones share the counts.
+///
+/// A caller that gives a request up while no send of it is out (its start deadline passed, the
+/// user cancelled) [withdraws](Departures::withdraw) it. Leaving and being withdrawn exclude each
+/// other: both are one change of the same word, so a withdrawal fails when a send was admitted
+/// first, and [`admit`] refuses a request withdrawn first with [`REQUEST_WITHDRAWN`]. "Nothing was
+/// sent" then holds whichever task the adapter admits on and however late it does.
 #[derive(Clone, Default)]
-pub struct Departures(Arc<DepartureCounts>);
+pub struct Departures(Arc<AtomicU64>);
 
-#[derive(Default)]
-struct DepartureCounts {
-    sent: AtomicU32,
-    answered: AtomicU32,
+/// The word of [`Departures`]: the sends in the low 31 bits, the answered sends in the 31 above
+/// them, and the withdrawal in the top bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Counts {
+    sent: u32,
+    answered: u32,
+    withdrawn: bool,
+}
+
+impl Counts {
+    /// The largest count the word holds; a count stops there.
+    const MAX: u32 = (1 << 31) - 1;
+    const WITHDRAWN: u64 = 1 << 63;
+
+    const fn read(word: u64) -> Self {
+        // Each count is masked to its 31 bits, so the casts lose nothing.
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "masked to 31 bits just before"
+        )]
+        Self {
+            sent: (word & Self::MAX as u64) as u32,
+            answered: ((word >> 31) & Self::MAX as u64) as u32,
+            withdrawn: word & Self::WITHDRAWN != 0,
+        }
+    }
+
+    const fn word(self) -> u64 {
+        let withdrawn = if self.withdrawn { Self::WITHDRAWN } else { 0 };
+        (self.sent as u64 & Self::MAX as u64)
+            | ((self.answered as u64 & Self::MAX as u64) << 31)
+            | withdrawn
+    }
 }
 
 impl Departures {
@@ -529,52 +569,93 @@ impl Departures {
         Self::default()
     }
 
+    fn counts(&self) -> Counts {
+        Counts::read(self.0.load(Ordering::SeqCst))
+    }
+
+    /// Changes the word in one step when `change` gives a new value; false when it gave none.
+    fn update(&self, change: impl Fn(Counts) -> Option<Counts>) -> bool {
+        self.0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
+                change(Counts::read(word)).map(Counts::word)
+            })
+            .is_ok()
+    }
+
     /// How many sends were admitted.
     #[must_use]
     pub fn sent(&self) -> u32 {
-        self.0.sent.load(Ordering::SeqCst)
+        self.counts().sent
     }
 
     /// How many sends were answered and their answers used up by the layer that sends again.
     #[must_use]
     pub fn answered(&self) -> u32 {
-        self.0.answered.load(Ordering::SeqCst)
+        self.counts().answered
     }
 
     /// Whether a send is out: admitted and not yet marked answered.
     #[must_use]
     pub fn in_flight(&self) -> bool {
-        self.sent() > self.answered()
+        let counts = self.counts();
+        counts.sent > counts.answered
+    }
+
+    /// Whether the request was withdrawn: no send of it is admitted any more.
+    #[must_use]
+    pub fn withdrawn(&self) -> bool {
+        self.counts().withdrawn
     }
 
     /// Marks the latest send answered: its answer was read by the layer that sends again.
     pub fn mark_answered(&self) {
-        let sent = self.sent();
         // Never more answers than sends.
-        let _ = self
-            .0
-            .answered
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |answered| {
-                (answered < sent).then(|| answered.saturating_add(1))
-            });
+        let _ = self.update(|counts| {
+            (counts.answered < counts.sent).then(|| Counts {
+                answered: counts.answered.saturating_add(1),
+                ..counts
+            })
+        });
     }
 
-    fn mark_sent(&self) {
-        let _ = self
-            .0
-            .sent
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |sent| {
-                Some(sent.saturating_add(1))
-            });
+    /// Gives the request up: from now on [`admit`] refuses it. True when it was withdrawn, or
+    /// had been; false when a send of it is out, admitted before this call, which then stands:
+    /// the caller treats the request as one that left.
+    #[must_use]
+    pub fn withdraw(&self) -> bool {
+        self.withdrawn()
+            || self.update(|counts| {
+                (counts.sent == counts.answered).then_some(Counts {
+                    withdrawn: true,
+                    ..counts
+                })
+            })
+    }
+
+    /// Counts a send, unless the request was withdrawn.
+    fn mark_sent(&self) -> Result<(), Error> {
+        let admitted = self.update(|counts| {
+            (!counts.withdrawn).then(|| Counts {
+                sent: counts.sent.saturating_add(1).min(Counts::MAX),
+                ..counts
+            })
+        });
+        if admitted {
+            Ok(())
+        } else {
+            Err(Error::new(Category::Cancelled, REQUEST_WITHDRAWN))
+        }
     }
 }
 
 /// Shows the counts, which say nothing about the request.
 impl fmt::Debug for Departures {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let counts = self.counts();
         f.debug_struct("Departures")
-            .field("sent", &self.sent())
-            .field("answered", &self.answered())
+            .field("sent", &counts.sent)
+            .field("answered", &counts.answered)
+            .field("withdrawn", &counts.withdrawn)
             .finish()
     }
 }
@@ -803,19 +884,22 @@ pub trait HttpClient: MaybeSend + MaybeSync {
 /// the host against the class the request carries (ARC-093, SEC-054). It reads only the request,
 /// so it runs before any name is looked up. A request it admits has left: its [`Departures`], if
 /// it has any, count one more send (ARC-052), so an adapter calls it once per send, when it
-/// begins to send, and nothing else calls it before the request is handed to an adapter.
+/// begins to send, and nothing else calls it before the request is handed to an adapter. A
+/// request whose [`Departures`] were withdrawn is refused in the same step, and the adapter sends
+/// nothing.
 ///
 /// # Errors
 ///
 /// The policy's refusal, as an `InvalidInput` error; `egress.class_mismatch` for a host of
-/// another class.
+/// another class; [`REQUEST_WITHDRAWN`], of the category `Cancelled`, for a request given up
+/// before it left.
 pub fn admit(policy: &EgressPolicy, request: &HttpRequest) -> Result<Destination, Error> {
     let destination = policy.check(request.url()).map_err(Error::from)?;
     if destination.class() != request.class() {
         return Err(EgressRefusal::ClassMismatch.into());
     }
     if let Some(departures) = &request.departures {
-        departures.mark_sent();
+        departures.mark_sent()?;
     }
     Ok(destination)
 }
@@ -1523,7 +1607,95 @@ mod tests {
         assert_eq!(RetryCutoff::At(first).instant(MonotonicTime::ORIGIN), first);
         assert_eq!(
             format!("{departures:?}"),
-            "Departures { sent: 2, answered: 1 }"
+            "Departures { sent: 2, answered: 1, withdrawn: false }"
+        );
+    }
+
+    /// A withdrawal that comes first: the request is refused by `admit` in the same step, in the
+    /// category `Cancelled`, and nothing is counted as sent, however late the adapter admits it.
+    #[test]
+    fn a_withdrawn_request_is_refused_and_never_counted_as_sent() {
+        covers!("ARC-052", "ARC-037");
+        use super::{Departures, REQUEST_WITHDRAWN};
+        let departures = Departures::new();
+        let request = to(
+            Method::Post,
+            Url::parse("https://firestore.googleapis.com/v1/x:commit").unwrap(),
+        )
+        .with_departures(departures.clone());
+        let held = request.duplicate();
+        assert!(departures.withdraw(), "nothing had left");
+        assert!(departures.withdrawn());
+        assert!(departures.withdraw(), "withdrawing again changes nothing");
+        let error = admit(&EgressPolicy::fixed(), &held).unwrap_err();
+        assert_eq!(error.category(), Category::Cancelled);
+        assert_eq!(error.code(), REQUEST_WITHDRAWN);
+        assert_eq!(departures.sent(), 0);
+        assert!(!departures.in_flight());
+        // A redirect hop of it is refused too: it shares the mark.
+        let hop = follow(&request, 307, "https://firestore.googleapis.com/v1/y").unwrap();
+        assert!(admit(&EgressPolicy::fixed(), &hop).is_err());
+        assert_eq!(departures.sent(), 0);
+    }
+
+    /// A send admitted first: the withdrawal fails, the send stands and is counted, and the
+    /// caller must treat the request as one that left. Once that send is answered and nothing
+    /// is out (the token client renews), the request can be withdrawn, and its retry is refused.
+    #[test]
+    fn a_withdrawal_fails_once_a_send_is_out() {
+        covers!("ARC-052", "ARC-037");
+        use super::Departures;
+        let departures = Departures::new();
+        let request = to(
+            Method::Post,
+            Url::parse("https://firestore.googleapis.com/v1/x:commit").unwrap(),
+        )
+        .with_departures(departures.clone());
+        admit(&EgressPolicy::fixed(), &request).unwrap();
+        assert!(!departures.withdraw(), "a send is out");
+        assert!(!departures.withdrawn());
+        assert_eq!(departures.sent(), 1);
+        assert!(departures.in_flight());
+        departures.mark_answered();
+        assert!(
+            departures.withdraw(),
+            "the send was answered; the retry has not left"
+        );
+        assert!(admit(&EgressPolicy::fixed(), &request.duplicate()).is_err());
+        assert_eq!((departures.sent(), departures.answered()), (1, 1));
+    }
+
+    /// The counts and the mark share one word: each count stops at its largest value without
+    /// running into the other or into the mark.
+    #[test]
+    fn the_counts_stop_at_their_largest_value() {
+        covers!("ARC-052");
+        use super::{Counts, Departures};
+        let departures = Departures::new();
+        departures.0.store(
+            Counts {
+                sent: Counts::MAX,
+                answered: Counts::MAX - 1,
+                withdrawn: false,
+            }
+            .word(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let request = to(
+            Method::Get,
+            Url::parse("https://firestore.googleapis.com/v1/x").unwrap(),
+        )
+        .with_departures(departures.clone());
+        admit(&EgressPolicy::fixed(), &request).unwrap();
+        assert_eq!(departures.sent(), Counts::MAX);
+        departures.mark_answered();
+        departures.mark_answered();
+        assert_eq!(departures.answered(), Counts::MAX);
+        assert!(!departures.withdrawn());
+        assert!(departures.withdraw());
+        assert_eq!(
+            (departures.sent(), departures.answered()),
+            (Counts::MAX, Counts::MAX)
         );
     }
 }

@@ -33,10 +33,31 @@
 //!   ([`asked`]). No attempt starts later than [`RETRY_WINDOW`] after the first attempt started,
 //!   and a wait that would end beyond that ends the retries at once.
 //! - While it waits, the runner reports a [`RetryWait`] naming the cause and the time left at
-//!   least every [`WAIT_SLICE`], and asks the [`Cancellation`] as often: a cancelled wait ends
-//!   within that slice, and no attempt starts after a cancellation. Dropping the future, which is
-//!   how the engine cancels a command, ends everything at once.
-//! - The final failure carries the facts `attempts` and `waited_ms` ([`Failure::error`]).
+//!   least every [`WAIT_SLICE`]. The final failure carries the facts `attempts` and `waited_ms`
+//!   ([`Failure::error`]).
+//!
+//! # Cancellation
+//!
+//! The runner asks the [`Cancellation`] before each attempt and at least every [`WAIT_SLICE`]
+//! while anything runs, so that no request goes out later than that slice after the user
+//! cancelled (ARC-037). No retry follows a cancellation. What it ends depends on where the
+//! request is:
+//!
+//! - waiting before a retry, or waiting to leave (in the connection's gate, for a token): the
+//!   request is withdrawn ([`Departures::withdraw`]) and dropped, nothing is sent, and the
+//!   failure is [`RETRY_CANCELLED`];
+//! - a read that is out: it is dropped at once, and fails with [`RETRY_CANCELLED`];
+//! - a change that is out: it is **not** dropped, since dropping it would not unsend it. The
+//!   runner waits for that attempt's answer within its [`ATTEMPT_LIMIT`], sends nothing further,
+//!   and reports what the attempt gave: its answer when it succeeded, otherwise its failure,
+//!   whose outcome is unknown whenever it left without a whole answer. A change whose send was
+//!   answered and that waits for a renewal (CON-052) has nothing out: it is withdrawn as above.
+//!
+//! Dropping the runner's future ends everything at once, a change that is out included. A
+//! caller that cancels a change that way, as the engine cancels a command, runs it with
+//! [`Retrier::change_watched`] and asks its [`ChangeWatch`] afterwards: a change whose watch
+//! says it left, and that returned nothing, has an unknown outcome, which the caller settles by
+//! reading (JOB-260).
 //!
 //! # When an attempt starts
 //!
@@ -44,15 +65,20 @@
 //! name is looked up or a connection opened ([`Departures`]). Before that it may wait in the
 //! connection's gate (ARC-044) and for a token (CON-050, CON-052), neither of which knows of
 //! these limits: the runner races the attempt against the instant by which it must start, and
-//! when that comes first it drops the attempt, which leaves the gate's queue and stops waiting
-//! for the token, and sends nothing.
+//! looks at the clock before each poll of a request that has not left, so that a request first
+//! polled late is not sent either. When that instant has passed, it withdraws the request and
+//! drops it: the request leaves the gate's queue, stops waiting for the token, and is refused by
+//! any adapter that would admit it later, so nothing is sent. A withdrawal fails only when a send
+//! was admitted first; the attempt is then one that left.
 //!
 //! # A change
 //!
-//! - Each send of a change is given [`ATTEMPT_LIMIT`] from the moment it leaves, connecting
-//!   included, to the last byte of its answer; then the attempt is abandoned as a `Network`
-//!   failure whose outcome is unknown. The send that follows a token renewal is counted afresh
-//!   from its own start; the time between the rejection and that send is the token client's.
+//! - Each attempt of a change is given [`ATTEMPT_LIMIT`] from the moment it leaves, connecting
+//!   included, to the last byte of its answer, the hops of a redirect included; then it is
+//!   abandoned as a `Network` failure whose outcome is unknown. Only the send that follows one
+//!   the token client marked answered (its retry after a renewal) is counted afresh from its own
+//!   start; the time between the rejection and that send is the token client's. An answer that
+//!   is ready at the very moment the limit passes is taken.
 //! - The retry after a token renewal starts no later than [`RETRY_WINDOW`] after the first
 //!   attempt started: the request carries a [`RetryCutoff`] that the token client honours, and
 //!   when it would start later the request fails with the rejection's `Auth` error, which wrote
@@ -64,11 +90,12 @@
 //! - An attempt that left and ended without a complete answer (abandoned, a transport error, a
 //!   success whose body broke off) may have been applied: the failure says the outcome is
 //!   unknown ([`Failure::outcome_unknown`]), whatever error a later attempt ended with, and the
-//!   caller settles it by reading (JOB-260).
+//!   caller settles it by reading (JOB-260). A later attempt that cannot start in time ends the
+//!   retries with the error of the attempt before it, never with [`START_DEADLINE`], which says
+//!   that nothing was written.
 
 mod asked;
 mod backoff;
-mod http_date;
 pub mod writes;
 
 #[cfg(test)]
@@ -80,8 +107,9 @@ mod tests;
 
 use std::fmt;
 use std::future::{Future, poll_fn};
-use std::pin::pin;
-use std::task::Poll;
+use std::pin::{Pin, pin};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use firecraft_model::{Category, Error, ErrorCode, MonotonicTime, error_code, text};
@@ -118,7 +146,8 @@ pub const START_DEADLINE: ErrorCode = error_code!("network.start_deadline");
 /// its outcome is unknown.
 pub const ATTEMPT_ABANDONED: ErrorCode = error_code!("network.attempt_abandoned");
 
-/// The user cancelled while the request waited to be retried.
+/// The user cancelled the request before it was answered: while it waited to start or to be
+/// retried, or while a read was out.
 pub const RETRY_CANCELLED: ErrorCode = error_code!("clients.retry_cancelled");
 
 /// The setting `network.retry_attempts`: how many attempts a request gets in all, from 1 (no
@@ -201,6 +230,50 @@ where
 {
     fn waiting(&self, wait: &RetryWait) {
         self(wait);
+    }
+}
+
+/// Whether any attempt of a change left, for a caller that may drop the runner's future before
+/// it ends (ARC-037, JOB-260). Clones share it.
+///
+/// A change run with [`Retrier::change_watched`] registers each attempt's request here. When the
+/// future was dropped and gave nothing, [`ChangeWatch::left`] says what the caller may report: no
+/// attempt left, so nothing was written; or one did, and the outcome is unknown and is settled by
+/// reading, as for [`Failure::outcome_unknown`].
+#[derive(Clone, Default)]
+pub struct ChangeWatch(Arc<Mutex<Vec<Departures>>>);
+
+impl ChangeWatch {
+    /// A watch no attempt is registered with yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether any attempt of the change left: an adapter admitted it.
+    #[must_use]
+    pub fn left(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|departures| departures.sent() > 0)
+    }
+
+    fn register(&self, departures: &Departures) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(departures.clone());
+    }
+}
+
+/// Shows whether an attempt left, which says nothing about the request.
+impl fmt::Debug for ChangeWatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ChangeWatch")
+            .field("left", &self.left())
+            .finish()
     }
 }
 
@@ -308,7 +381,14 @@ impl Failure {
 
     /// Whether an attempt of a change left and ended without a complete answer, so that it may
     /// have been applied: the caller settles the outcome by reading (JOB-260), whatever error the
-    /// last attempt ended with. Never true for a read.
+    /// last attempt ended with. Never true for a read, nor for a change none of whose attempts
+    /// left.
+    ///
+    /// An attempt has left once an adapter admitted it, which is before a byte goes out: an
+    /// adapter that admits a request and then fails before sending anything (a header it cannot
+    /// send, a name it cannot look up) also gives an unknown outcome. That reading is
+    /// conservative on purpose: the caller then reads what is there, and a change that was not
+    /// applied is found as such.
     #[must_use]
     pub const fn outcome_unknown(&self) -> bool {
         self.outcome_unknown
@@ -339,10 +419,12 @@ struct Received {
 enum Bounded<T> {
     /// The attempt ended by itself.
     Done(T),
-    /// It had not left when it had to start.
+    /// It had not left when it had to start: it was withdrawn.
     NotStarted,
-    /// A send of a change ran past [`ATTEMPT_LIMIT`].
+    /// An attempt of a change ran past [`ATTEMPT_LIMIT`].
     Abandoned,
+    /// The user cancelled while nothing was out, or while a read was out.
+    Cancelled,
 }
 
 /// What one attempt ended with.
@@ -356,6 +438,10 @@ enum Ended {
         asked: Option<Duration>,
     },
     NotStarted,
+    Cancelled {
+        /// It left before the cancellation.
+        started: bool,
+    },
 }
 
 /// Where a run stands.
@@ -387,6 +473,107 @@ impl Run {
             waited: elapsed.saturating_sub(self.ran),
             outcome_unknown: self.unknown,
         }
+    }
+}
+
+/// The limits one attempt is raced against, and what the race saw of its request.
+struct Race<'d> {
+    departures: &'d Departures,
+    /// The instant by which the request must have left.
+    start_by: Option<MonotonicTime>,
+    is_change: bool,
+    /// Until `start_by`, while the request has not left.
+    start: Option<BoxFuture<'static, ()>>,
+    /// The time the send that is out is given, for a change.
+    limit: Option<BoxFuture<'static, ()>>,
+    /// How many sends were marked answered when `limit` was set.
+    counted: u32,
+    /// Until the next look at the cancellation.
+    look: BoxFuture<'static, ()>,
+    left_at: Option<MonotonicTime>,
+}
+
+impl Race<'_> {
+    /// Notes the moment the request first left, after which it no longer has to start.
+    fn observe(&mut self, clock: &dyn Clock) {
+        if self.left_at.is_none() && self.departures.sent() > 0 {
+            self.left_at = Some(clock.monotonic());
+            self.start = None;
+        }
+    }
+
+    /// Whether the attempt ends here, before its work is polled again: a request that has not
+    /// left and whose start deadline passed, or one the user cancelled, is withdrawn, so that it
+    /// can never leave; a cancelled read that is out is dropped. A change that is out goes on.
+    fn given_up<T>(&mut self, runner: &Retrier<'_>) -> Option<Bounded<T>> {
+        let now = runner.clock.monotonic();
+        if self.left_at.is_none() && self.start_by.is_some_and(|at| now > at) {
+            if self.departures.withdraw() {
+                return Some(Bounded::NotStarted);
+            }
+            // A send was admitted first: the attempt is one that left.
+            self.observe(runner.clock);
+        }
+        if runner.cancellation.cancelled() {
+            if self.departures.withdraw() || !self.is_change {
+                return Some(Bounded::Cancelled);
+            }
+            self.observe(runner.clock);
+        }
+        None
+    }
+
+    /// Polls the sleeps of the limits, after the work was polled and is still running.
+    fn poll_limits<T>(
+        &mut self,
+        runner: &Retrier<'_>,
+        mut work: Pin<&mut impl Future<Output = T>>,
+        context: &mut Context<'_>,
+    ) -> Poll<Bounded<T>> {
+        if let Some(ended) = self.given_up(runner) {
+            return Poll::Ready(ended);
+        }
+        if let Some(sleep) = self.start.as_mut()
+            && sleep.as_mut().poll(context).is_ready()
+        {
+            self.start = None;
+            if self.departures.withdraw() {
+                return Poll::Ready(Bounded::NotStarted);
+            }
+            self.observe(runner.clock);
+        }
+        if self.is_change {
+            if self.departures.in_flight() {
+                // An attempt's time runs from its first send to its last byte, the hops of a
+                // redirect included; only a send after one marked answered starts afresh.
+                let answered = self.departures.answered();
+                if self.limit.is_none() || answered != self.counted {
+                    self.counted = answered;
+                    self.limit = Some(runner.clock.sleep(ATTEMPT_LIMIT));
+                }
+            } else {
+                // Answered, and not yet sent again: the token client's time, not a send's.
+                self.limit = None;
+            }
+        }
+        if let Some(sleep) = self.limit.as_mut()
+            && sleep.as_mut().poll(context).is_ready()
+        {
+            // An answer ready at the very moment the limit passes is taken.
+            if let Poll::Ready(output) = work.as_mut().poll(context) {
+                return Poll::Ready(Bounded::Done(output));
+            }
+            return Poll::Ready(Bounded::Abandoned);
+        }
+        if self.look.as_mut().poll(context).is_ready() {
+            self.look = runner.clock.sleep(WAIT_SLICE);
+            // Not due yet: this poll only asks to be woken.
+            let _ = self.look.as_mut().poll(context);
+            if let Some(ended) = self.given_up(runner) {
+                return Poll::Ready(ended);
+            }
+        }
+        Poll::Pending
     }
 }
 
@@ -422,12 +609,31 @@ impl Retrier<'_> {
         answer_limit: usize,
         change: Change,
     ) -> Result<Answered, Failure> {
+        self.change_watched(request, built, answer_limit, change, &ChangeWatch::new())
+            .await
+    }
+
+    /// As [`Retrier::change`], registering each attempt with `watch`, so that a caller that drops
+    /// this future learns whether any attempt left ([`ChangeWatch::left`]): if one did, the
+    /// outcome of the change is unknown (JOB-260).
+    ///
+    /// # Errors
+    ///
+    /// As [`Retrier::change`].
+    pub async fn change_watched(
+        &self,
+        request: Request,
+        built: HttpRequest,
+        answer_limit: usize,
+        change: Change,
+        watch: &ChangeWatch,
+    ) -> Result<Answered, Failure> {
         self.run(
             request,
             built,
             answer_limit,
             change.idempotence,
-            Some(change),
+            Some((change, watch)),
         )
         .await
     }
@@ -438,8 +644,10 @@ impl Retrier<'_> {
         built: HttpRequest,
         answer_limit: usize,
         idempotence: Idempotence,
-        change: Option<Change>,
+        changing: Option<(Change, &ChangeWatch)>,
     ) -> Result<Answered, Failure> {
+        let change = changing.map(|(change, _)| change);
+        let watch = changing.map(|(_, watch)| watch);
         let mut run = Run {
             began: self.clock.monotonic(),
             first_left: None,
@@ -459,14 +667,7 @@ impl Retrier<'_> {
             let start_by =
                 (run.attempts > 1 || change.is_some()).then(|| run.start_limit(change.as_ref()));
             let ended = self
-                .attempt(
-                    request,
-                    &built,
-                    answer_limit,
-                    change.is_some(),
-                    start_by,
-                    &mut run,
-                )
+                .attempt(request, &built, answer_limit, start_by, watch, &mut run)
                 .await;
             let (error, asked) = match ended {
                 Ended::Answered(mut answered) => {
@@ -486,6 +687,12 @@ impl Retrier<'_> {
                     };
                     return Err(run.failure(cause, now));
                 }
+                Ended::Cancelled { started } => {
+                    if !started {
+                        run.attempts = run.attempts.saturating_sub(1);
+                    }
+                    return Err(run.failure(cancelled(), self.clock.monotonic()));
+                }
                 Ended::Failed {
                     error,
                     unknown,
@@ -495,6 +702,11 @@ impl Retrier<'_> {
                     (error, asked)
                 }
             };
+            // No retry follows a cancellation: a change whose attempt was out when the user
+            // cancelled reports what that attempt gave.
+            if change.is_some() && self.cancellation.cancelled() {
+                return Err(run.failure(error, self.clock.monotonic()));
+            }
             let category = error.error().category();
             let retried = idempotence == Idempotence::Idempotent
                 && matches!(category, Category::Quota | Category::Network)
@@ -517,17 +729,22 @@ impl Retrier<'_> {
     }
 
     /// One attempt: its request, counted and marked, raced against the instant by which it must
-    /// start and, for a change, against the limit of each send.
+    /// start and, for a change, against the limit of each send. A change, and only a change,
+    /// comes with the `watch` its attempts are registered with.
     async fn attempt(
         &self,
         request: Request,
         built: &HttpRequest,
         answer_limit: usize,
-        is_change: bool,
         start_by: Option<MonotonicTime>,
+        watch: Option<&ChangeWatch>,
         run: &mut Run,
     ) -> Ended {
         let departures = Departures::new();
+        let is_change = watch.is_some();
+        if let Some(watch) = watch {
+            watch.register(&departures);
+        }
         let mut sent = built.duplicate().with_departures(departures.clone());
         if is_change {
             sent = sent.with_retry_cutoff(match run.first_left {
@@ -535,12 +752,11 @@ impl Retrier<'_> {
                 None => RetryCutoff::AfterFirstSend(RETRY_WINDOW),
             });
         }
-        let window = is_change.then_some(ATTEMPT_LIMIT);
         let (bounded, left_at) = self
             .bounded(
                 &departures,
                 start_by,
-                window,
+                is_change,
                 self.exchange(sent, answer_limit),
             )
             .await;
@@ -551,6 +767,9 @@ impl Retrier<'_> {
         }
         match bounded {
             Bounded::NotStarted => Ended::NotStarted,
+            Bounded::Cancelled => Ended::Cancelled {
+                started: left_at.is_some(),
+            },
             Bounded::Abandoned => Ended::Failed {
                 error: ClientError::Failed(
                     Error::new(Category::Network, ATTEMPT_ABANDONED).with_fact(
@@ -645,61 +864,44 @@ impl Retrier<'_> {
         }
     }
 
-    /// Races `work` against `start_by`, the instant by which its request must have left, and,
-    /// with a `window`, each send of it against the time it is given. Returns how it ended and
-    /// when the request first left.
+    /// Races `work` against `start_by`, the instant by which its request must have left, against
+    /// the cancellation and, for a change, each attempt against the time it is given. Returns how
+    /// it ended and when the request first left.
     async fn bounded<T>(
         &self,
         departures: &Departures,
         start_by: Option<MonotonicTime>,
-        window: Option<Duration>,
+        is_change: bool,
         work: impl Future<Output = T>,
     ) -> (Bounded<T>, Option<MonotonicTime>) {
         let mut work = pin!(work);
-        let mut start: Option<BoxFuture<'static, ()>> = start_by.map(|at| {
-            self.clock
-                .sleep(at.saturating_duration_since(self.clock.monotonic()))
-        });
-        let mut limit: Option<BoxFuture<'static, ()>> = None;
-        // The send the limit counts, by its number.
-        let mut counted = 0_u32;
-        let mut left_at = None;
+        let mut race = Race {
+            departures,
+            start_by,
+            is_change,
+            start: start_by.map(|at| {
+                self.clock
+                    .sleep(at.saturating_duration_since(self.clock.monotonic()))
+            }),
+            limit: None,
+            counted: 0,
+            look: self.clock.sleep(WAIT_SLICE),
+            left_at: None,
+        };
         let ended = poll_fn(|context| {
-            let polled = work.as_mut().poll(context);
-            let sent = departures.sent();
-            if sent > 0 && left_at.is_none() {
-                // It left during that poll: it started, and no longer has to.
-                left_at = Some(self.clock.monotonic());
-                start = None;
+            // Nothing is polled that may no longer leave.
+            if let Some(ended) = race.given_up(self) {
+                return Poll::Ready(ended);
             }
+            let polled = work.as_mut().poll(context);
+            race.observe(self.clock);
             if let Poll::Ready(output) = polled {
                 return Poll::Ready(Bounded::Done(output));
             }
-            if let Some(window) = window {
-                if departures.in_flight() {
-                    if sent != counted {
-                        counted = sent;
-                        limit = Some(self.clock.sleep(window));
-                    }
-                } else {
-                    // Answered, and not yet sent again: the token client's time, not a send's.
-                    limit = None;
-                }
-            }
-            if let Some(sleep) = start.as_mut()
-                && sleep.as_mut().poll(context).is_ready()
-            {
-                return Poll::Ready(Bounded::NotStarted);
-            }
-            if let Some(sleep) = limit.as_mut()
-                && sleep.as_mut().poll(context).is_ready()
-            {
-                return Poll::Ready(Bounded::Abandoned);
-            }
-            Poll::Pending
+            race.poll_limits(self, work.as_mut(), context)
         })
         .await;
-        (ended, left_at)
+        (ended, race.left_at)
     }
 
     /// Waits until `resumes`, reporting the time left and asking the cancellation at least every

@@ -63,5 +63,6 @@ pub use refusal::{Refusal, RefusalKind};
 pub use remedy::{Principal, Remedy, Role, ServiceName, command, remedy, role_for};
 pub use request::{ProjectId, ProjectNumber, Request};
 pub use retry::{
-    Answered, Change, Failure, Idempotence, Retrier, RetryAttempts, RetryProgress, RetryWait,
+    Answered, Change, ChangeWatch, Failure, Idempotence, Retrier, RetryAttempts, RetryProgress,
+    RetryWait,
 };

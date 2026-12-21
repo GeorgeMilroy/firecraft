@@ -18,9 +18,10 @@ use std::time::Duration;
 
 use firecraft_model::{Category, Error, FactValue, SecretBytes, UtcTime, error_code};
 use firecraft_ports::fakes::{FakeClock, FakeHttpClient, FakeSpawner, ScriptedResponse};
+use firecraft_ports::http::admit;
 use firecraft_ports::{
-    BoxFuture, Clock, Departures, DestinationClass, EgressPolicy, HttpRequest, HttpResponse,
-    Method, RetryCutoff, Url,
+    BodyStream, BoxFuture, Clock, Departures, DestinationClass, EgressPolicy, HttpClient,
+    HttpRequest, HttpResponse, Method, RetryCutoff, Url,
 };
 use firecraft_testkit::covers;
 
@@ -1010,4 +1011,189 @@ fn a_read_waits_for_its_renewal_without_a_cutoff() {
     source.gate.open();
     assert_eq!(drive(&rig.spawner, sending).unwrap().status, 200);
     assert_eq!((departures.sent(), departures.answered()), (2, 1));
+}
+
+/// A body that never ends, or that gives one byte every `every` by the fake clock and never ends
+/// either.
+struct Dribble {
+    clock: FakeClock,
+    every: Option<Duration>,
+}
+
+impl BodyStream for Dribble {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        match self.every {
+            None => Box::pin(std::future::pending()),
+            Some(every) => {
+                let sleep = self.clock.sleep(every);
+                Box::pin(async move {
+                    sleep.await;
+                    Ok(Some(b"x".to_vec()))
+                })
+            }
+        }
+    }
+}
+
+struct NoBody;
+
+impl BodyStream for NoBody {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// An adapter that admits each send as the real ones do and answers the first with a 401 whose
+/// body dribbles, and every later one with a 200.
+struct Rejecting {
+    clock: FakeClock,
+    every: Option<Duration>,
+    sends: AtomicUsize,
+}
+
+impl Rejecting {
+    fn new(clock: &FakeClock, every: Option<Duration>) -> Self {
+        Self {
+            clock: clock.clone(),
+            every,
+            sends: AtomicUsize::new(0),
+        }
+    }
+
+    fn sends(&self) -> usize {
+        self.sends.load(Ordering::SeqCst)
+    }
+}
+
+impl HttpClient for Rejecting {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        let answer = admit(&EgressPolicy::fixed(), &request).map(|_| {
+            if self.sends.fetch_add(1, Ordering::SeqCst) == 0 {
+                HttpResponse {
+                    status: 401,
+                    headers: Vec::new(),
+                    body: Box::new(Dribble {
+                        clock: self.clock.clone(),
+                        every: self.every,
+                    }),
+                }
+            } else {
+                HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Box::new(NoBody),
+                }
+            }
+        });
+        Box::pin(async move { answer })
+    }
+}
+
+fn start_on<'a>(
+    rig: &'a Rig,
+    http: &'a dyn HttpClient,
+    request: HttpRequest,
+) -> Pending<'a, Result<HttpResponse, Error>> {
+    Box::pin(async move {
+        rig.driver
+            .send(
+                http,
+                &"demo",
+                scopes(),
+                QuotaProject::Project("demo-project"),
+                request,
+            )
+            .await
+    })
+}
+
+/// Polls `future`, letting the spawner run, until it is ready or nothing more happens.
+fn settle<T>(rig: &Rig, future: &mut Pending<'_, T>) -> Poll<T> {
+    for _ in 0..16 {
+        if let Poll::Ready(output) = poll(future) {
+            return Poll::Ready(output);
+        }
+        if rig.spawner.run_until_stalled() == 0 {
+            if let Poll::Ready(output) = poll(future) {
+                return Poll::Ready(output);
+            }
+            break;
+        }
+    }
+    Poll::Pending
+}
+
+/// The first rejection of a change is read within the cut-off, whatever its body does: a body
+/// that never ends, or one that trickles a byte every ten seconds, is let go at the cut-off, the
+/// rejection is the answer by its status alone, and the send counts as out until then, so that
+/// the reading is the attempt's time and never time without a limit (ARC-052).
+#[test]
+fn the_body_of_a_rejected_change_is_read_no_later_than_its_cutoff() {
+    covers!("ARC-052", "CON-052");
+    for every in [None, Some(Duration::from_secs(10))] {
+        let rig = rig();
+        let source = renewal_held(&rig);
+        let http = Rejecting::new(&rig.clock, every);
+        let departures = Departures::new();
+        let request = change(
+            &departures,
+            RetryCutoff::AfterFirstSend(Duration::from_secs(60)),
+        );
+        let mut sending = start_on(&rig, &http, request);
+        for _ in 0..5 {
+            assert!(settle(&rig, &mut sending).is_pending(), "{every:?}");
+            assert_eq!(http.sends(), 1);
+            assert!(
+                departures.in_flight(),
+                "the body is still being read: the send is out"
+            );
+            rig.clock.advance(Duration::from_secs(10));
+        }
+        rig.clock.advance(Duration::from_secs(9));
+        assert!(settle(&rig, &mut sending).is_pending(), "{every:?}");
+        rig.clock.advance(Duration::from_secs(1));
+        let Poll::Ready(Ok(answer)) = settle(&rig, &mut sending) else {
+            panic!("the rejection is the answer at the cut-off ({every:?})");
+        };
+        assert_eq!(answer.status, 401);
+        let body = drive(&rig.spawner, answer.read_to_end(1024)).unwrap();
+        assert!(body.is_empty(), "kept by its status alone");
+        assert_eq!((departures.sent(), departures.answered()), (1, 1));
+        // The renewal ends later: nothing more is sent.
+        source.gate.open();
+        rig.spawner.run_until_stalled();
+        assert_eq!(http.sends(), 1);
+        assert_eq!(rig.clock.sleepers(), 0);
+    }
+}
+
+/// A renewal that ended in time does not let the retry go when the request is next polled only
+/// after the cut-off (a busy executor, a device that slept): the clock is read again, and the
+/// rejection is the answer (ARC-052).
+#[test]
+fn the_retry_of_a_change_never_starts_after_its_cutoff_however_late_it_is_polled() {
+    covers!("ARC-052", "CON-052");
+    let rig = rig();
+    let source = renewal_held(&rig);
+    let http = FakeHttpClient::new(EgressPolicy::fixed());
+    http.respond(ScriptedResponse::new(401).with_chunk(REJECTION));
+    http.respond(ScriptedResponse::new(200));
+    let departures = Departures::new();
+    let request = change(
+        &departures,
+        RetryCutoff::AfterFirstSend(Duration::from_secs(60)),
+    );
+    let mut sending = start(&rig, &http, request);
+    assert!(settle(&rig, &mut sending).is_pending());
+    assert_eq!(http.sent().len(), 1);
+    // The renewal ends, and the request is polled again only 65 seconds after its first send.
+    source.gate.open();
+    rig.spawner.run_until_stalled();
+    rig.clock.advance(Duration::from_secs(65));
+    let Poll::Ready(Ok(answer)) = poll(&mut sending) else {
+        panic!("the rejection is the answer");
+    };
+    assert_eq!(answer.status, 401);
+    assert_eq!(http.sent().len(), 1, "the retry was not sent");
+    assert_eq!(departures.sent(), 1);
 }

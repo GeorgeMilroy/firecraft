@@ -116,7 +116,7 @@ pub enum Retry {
     Never,
     /// Retried once, after the access token has been refreshed.
     OnceAfterTokenRefresh,
-    /// Retried with exponential backoff (ARC-052).
+    /// Retried with backoff (ARC-052) when the request is idempotent (ARC-053).
     WithBackoff,
     /// Retried with backoff, but only when the request is idempotent or carries a precondition
     /// that makes a repeat safe (ARC-053).

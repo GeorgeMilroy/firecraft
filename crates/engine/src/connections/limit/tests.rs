@@ -385,6 +385,10 @@ struct Door {
 }
 
 impl Door {
+    fn close(&self) {
+        self.open.store(false, Ordering::SeqCst);
+    }
+
     fn open(&self) {
         self.open.store(true, Ordering::SeqCst);
         for waker in std::mem::take(&mut *self.wakers.lock().unwrap()) {
@@ -581,7 +585,8 @@ fn a_change_waiting_in_the_gate_at_its_start_deadline_is_not_sent() {
     let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change(&on)));
     assert!(run_for(&on, write.as_mut(), 0).is_none());
     assert_eq!(gate.waiting(), 1);
-    let ended = run_for(&on, write.as_mut(), 1).unwrap();
+    // The runner looks at the cancellation every half second: sixty looks to the deadline.
+    let ended = run_for(&on, write.as_mut(), 100).unwrap();
     expect_start_deadline(&on, ended);
     assert_eq!(gate.waiting(), 0, "it left the queue");
     // The request ahead goes on and gives its place back.
@@ -609,7 +614,8 @@ fn a_change_waiting_for_its_token_at_its_start_deadline_is_not_sent() {
         1,
         "it holds its place while it waits for the token"
     );
-    let ended = run_for(&on, write.as_mut(), 1).unwrap();
+    // The runner looks at the cancellation every half second: sixty looks to the deadline.
+    let ended = run_for(&on, write.as_mut(), 100).unwrap();
     expect_start_deadline(&on, ended);
     assert_eq!(gate.in_flight(), 0, "its place is given back");
     on.door.open();
@@ -629,10 +635,294 @@ fn a_read_waiting_for_its_token_is_given_no_deadline() {
     let runner = retrier(&on);
     let mut read = std::pin::pin!(runner.read(DATABASES, request("/v1/x"), 1024));
     assert!(run_for(&on, read.as_mut(), 10).is_none());
-    assert_eq!(on.clock.sleepers(), 0, "nothing on the clock");
+    // Nothing on the clock but the next look at the cancellation.
+    assert_eq!(on.clock.sleepers(), 1);
+    assert!(on.clock.nearest_sleeper() <= Some(firecraft_clients::retry::WAIT_SLICE));
     on.clock.advance(std::time::Duration::from_secs(600));
     on.door.open();
     let answered = run_for(&on, read.as_mut(), 0).unwrap().unwrap();
     assert_eq!(answered.status, 200);
     assert_eq!(on.http.sent().len(), 1);
+}
+
+// ----- ARC-052: the limits of a change, through the real token client -----------------------
+
+/// What the timed service does with one send.
+enum Timed {
+    /// After this long, answers with this status, these headers and an empty body.
+    Answer(std::time::Duration, u16, Vec<(&'static str, &'static str)>),
+    /// After this long, answers with this status and a body that never ends, or that gives one
+    /// byte every so often and never ends either.
+    Dribbling(std::time::Duration, u16, Option<std::time::Duration>),
+    /// Never answers.
+    Hang,
+}
+
+/// A service whose answers take time on the fake clock; it admits each send as the adapters do.
+struct TimedService {
+    clock: firecraft_ports::fakes::FakeClock,
+    steps: Mutex<std::collections::VecDeque<Timed>>,
+    sent: Mutex<Vec<firecraft_model::MonotonicTime>>,
+}
+
+impl TimedService {
+    fn new(on: &Connection, steps: Vec<Timed>) -> Arc<Self> {
+        Arc::new(Self {
+            clock: on.clock.clone(),
+            steps: Mutex::new(steps.into()),
+            sent: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn sent(&self) -> Vec<firecraft_model::MonotonicTime> {
+        self.sent.lock().unwrap().clone()
+    }
+}
+
+struct Dribble {
+    clock: firecraft_ports::fakes::FakeClock,
+    every: Option<std::time::Duration>,
+}
+
+impl BodyStream for Dribble {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        match self.every {
+            None => Box::pin(std::future::pending()),
+            Some(every) => {
+                let sleep = firecraft_ports::Clock::sleep(&self.clock, every);
+                Box::pin(async move {
+                    sleep.await;
+                    Ok(Some(b"x".to_vec()))
+                })
+            }
+        }
+    }
+}
+
+struct Nothing;
+
+impl BodyStream for Nothing {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl HttpClient for TimedService {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        Box::pin(async move {
+            firecraft_ports::http::admit(&firecraft_ports::EgressPolicy::fixed(), &request)?;
+            self.sent
+                .lock()
+                .unwrap()
+                .push(firecraft_ports::Clock::monotonic(&self.clock));
+            let step = self.steps.lock().unwrap().pop_front();
+            let headers = |list: Vec<(&str, &str)>| {
+                list.into_iter()
+                    .map(|(name, value)| firecraft_ports::Header::new(name, value).unwrap())
+                    .collect()
+            };
+            match step {
+                Some(Timed::Answer(after, status, list)) => {
+                    firecraft_ports::Clock::sleep(&self.clock, after).await;
+                    Ok(HttpResponse {
+                        status,
+                        headers: headers(list),
+                        body: Box::new(Nothing),
+                    })
+                }
+                Some(Timed::Dribbling(after, status, every)) => {
+                    firecraft_ports::Clock::sleep(&self.clock, after).await;
+                    Ok(HttpResponse {
+                        status,
+                        headers: Vec::new(),
+                        body: Box::new(Dribble {
+                            clock: self.clock.clone(),
+                            every,
+                        }),
+                    })
+                }
+                Some(Timed::Hang) | None => std::future::pending().await,
+            }
+        })
+    }
+}
+
+/// The connection's client of `on`, over `service` instead of its fake HTTP client.
+fn over(on: &Connection, service: Arc<TimedService>) -> super::super::join::Joined {
+    super::super::join::Joined {
+        driver: on.joined.driver.clone(),
+        http: service as Arc<dyn HttpClient>,
+        connection: on.joined.connection.clone(),
+        access: firecraft_auth::Access::ReadWrite,
+        quota: super::super::join::Quota::Project(String::from("demo-project")),
+        gate: on.joined.gate.clone(),
+        uses: None,
+    }
+}
+
+fn retrier_over<'a>(
+    on: &'a Connection,
+    joined: &'a super::super::join::Joined,
+) -> firecraft_clients::Retrier<'a> {
+    firecraft_clients::Retrier {
+        http: joined,
+        clock: &on.clock,
+        random: &on.random,
+        attempts: firecraft_clients::RetryAttempts::DEFAULT,
+        cancellation: &not_cancelled,
+        progress: &no_progress,
+    }
+}
+
+fn not_idempotent(on: &Connection) -> firecraft_clients::Change {
+    firecraft_clients::Change {
+        idempotence: firecraft_clients::Idempotence::NotIdempotent,
+        ..change(on)
+    }
+}
+
+fn since(on: &Connection, start: firecraft_model::MonotonicTime) -> std::time::Duration {
+    firecraft_ports::Clock::monotonic(&on.clock).saturating_duration_since(start)
+}
+
+/// A rejection whose body never ends, or trickles a byte every ten seconds, does not keep a
+/// change running: the attempt ends by its sixty seconds, and the answer is the rejection, which
+/// wrote nothing, not an attempt abandoned with its outcome unknown.
+#[test]
+fn a_rejection_whose_body_stalls_ends_the_attempt_of_a_change_by_its_sixty_seconds() {
+    covers!("ARC-052", "CON-052");
+    for every in [None, Some(std::time::Duration::from_secs(10))] {
+        let gate = Gate::new(8);
+        let on = connection(&gate);
+        on.door.open();
+        let service = TimedService::new(
+            &on,
+            vec![Timed::Dribbling(
+                std::time::Duration::from_secs(1),
+                401,
+                every,
+            )],
+        );
+        let joined = over(&on, Arc::clone(&service));
+        let runner = retrier_over(&on, &joined);
+        let start = firecraft_ports::Clock::monotonic(&on.clock);
+        let mut write =
+            std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, not_idempotent(&on)));
+        // The first token comes, the change leaves; the renewal after the rejection waits.
+        assert!(run_for(&on, write.as_mut(), 0).is_none());
+        on.door.close();
+        assert_eq!(service.sent().len(), 1);
+        let failure = run_for(&on, write.as_mut(), 1000)
+            .expect("the change ends")
+            .unwrap_err();
+        assert_eq!(since(&on, start), std::time::Duration::from_secs(60));
+        assert_eq!(failure.error().category(), Category::Auth, "{every:?}");
+        assert!(!failure.outcome_unknown(), "the rejection wrote nothing");
+        assert_eq!(service.sent().len(), 1);
+    }
+}
+
+/// A redirect hop is part of its attempt: the sixty seconds of the attempt run from the first
+/// send, not from the hop.
+#[test]
+fn a_redirect_hop_through_the_token_client_does_not_restart_the_sixty_seconds() {
+    covers!("ARC-052");
+    let gate = Gate::new(8);
+    let on = connection(&gate);
+    on.door.open();
+    let service = TimedService::new(
+        &on,
+        vec![
+            Timed::Answer(
+                std::time::Duration::from_secs(50),
+                307,
+                vec![("location", "https://firestore.googleapis.com/v1/y")],
+            ),
+            Timed::Hang,
+        ],
+    );
+    let joined = over(&on, Arc::clone(&service));
+    let runner = retrier_over(&on, &joined);
+    let start = firecraft_ports::Clock::monotonic(&on.clock);
+    let mut write =
+        std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, not_idempotent(&on)));
+    let failure = run_for(&on, write.as_mut(), 1000)
+        .expect("the change ends")
+        .unwrap_err();
+    assert_eq!(service.sent().len(), 2, "the hop was followed");
+    assert_eq!(
+        failure.error().code(),
+        firecraft_clients::retry::ATTEMPT_ABANDONED
+    );
+    assert!(failure.outcome_unknown());
+    assert_eq!(since(&on, start), std::time::Duration::from_secs(60));
+}
+
+/// A change first polled after its deadline, its gate free and its token at hand, is not sent.
+#[test]
+fn a_change_first_polled_after_its_start_deadline_is_not_sent_through_the_gate() {
+    covers!("ARC-052", "ARC-044");
+    let gate = Gate::new(8);
+    let on = connection(&gate);
+    on.door.open();
+    let service = TimedService::new(
+        &on,
+        vec![Timed::Answer(std::time::Duration::ZERO, 200, Vec::new())],
+    );
+    let joined = over(&on, Arc::clone(&service));
+    let runner = retrier_over(&on, &joined);
+    let change = change(&on);
+    on.clock.advance(std::time::Duration::from_secs(31));
+    let mut write = std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, change));
+    let failure = run_for(&on, write.as_mut(), 10).unwrap().unwrap_err();
+    assert_eq!(
+        failure.error().code(),
+        firecraft_clients::retry::START_DEADLINE
+    );
+    assert!(service.sent().is_empty());
+    assert_eq!(gate.in_flight(), 0);
+}
+
+/// The renewal after a rejection ends in time, but the change is polled again only 65 seconds
+/// after it was first sent: the retry is not sent, and the answer is the rejection.
+#[test]
+fn the_retry_after_a_renewal_polled_after_the_cutoff_is_not_sent() {
+    covers!("ARC-052", "CON-052");
+    let gate = Gate::new(8);
+    let on = connection(&gate);
+    on.door.open();
+    let service = TimedService::new(
+        &on,
+        vec![
+            Timed::Answer(std::time::Duration::ZERO, 401, Vec::new()),
+            Timed::Answer(std::time::Duration::ZERO, 200, Vec::new()),
+        ],
+    );
+    let joined = over(&on, Arc::clone(&service));
+    let runner = retrier_over(&on, &joined);
+    let mut write =
+        std::pin::pin!(runner.change(DATABASES, request("/v1/x"), 1024, not_idempotent(&on)));
+    // The first token.
+    assert!(
+        write
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    on.spawner.run_until_stalled();
+    on.door.close();
+    // Sent and rejected; the renewal waits.
+    assert!(run_for(&on, write.as_mut(), 0).is_none());
+    assert_eq!(service.sent().len(), 1);
+    // The renewal ends; the change is next polled 65 seconds after its first send.
+    on.door.open();
+    on.spawner.run_until_stalled();
+    on.clock.advance(std::time::Duration::from_secs(65));
+    let Poll::Ready(ended) = write.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        panic!("the change ends at once");
+    };
+    let failure = ended.unwrap_err();
+    assert_eq!(failure.error().category(), Category::Auth);
+    assert!(!failure.outcome_unknown());
+    assert_eq!(service.sent().len(), 1, "the retry was not sent");
 }

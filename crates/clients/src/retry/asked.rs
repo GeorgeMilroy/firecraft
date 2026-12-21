@@ -8,10 +8,9 @@
 
 use std::time::Duration;
 
-use firecraft_model::UtcTime;
+use firecraft_model::{UtcTime, http_date};
 use firecraft_ports::Header;
 
-use super::http_date;
 use crate::json::Value;
 
 /// The most digits of the seconds of a `retryDelay`: those of the largest `Duration` the
@@ -22,7 +21,8 @@ const MAX_SECONDS_DIGITS: usize = 12;
 const MAX_FRACTION_DIGITS: usize = 9;
 
 /// The longest wait that `headers` and the AIP-193 `error` object of the body ask for, at `now`
-/// by the device's wall clock; `None` when they ask for none.
+/// by the device's wall clock; `None` when they ask for none. Of several `Retry-After` headers,
+/// the longest that can be read is taken: one that cannot be read hides none of the others.
 pub(crate) fn asked_wait(
     headers: &[Header],
     error: Option<&Value>,
@@ -30,8 +30,9 @@ pub(crate) fn asked_wait(
 ) -> Option<Duration> {
     let header = headers
         .iter()
-        .find(|header| header.name() == "retry-after")
-        .and_then(|header| retry_after(header.value(), now));
+        .filter(|header| header.name() == "retry-after")
+        .filter_map(|header| retry_after(header.value(), now))
+        .max();
     let detail = error.and_then(retry_info);
     header.max(detail)
 }
@@ -46,10 +47,8 @@ pub(crate) fn retry_after(value: &[u8], now: UtcTime) -> Option<Duration> {
     if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
         return Some(text.parse().map_or(Duration::MAX, Duration::from_secs));
     }
-    let at = http_date::parse(text, now)?;
-    let millis = at
-        .millis_since_epoch()
-        .saturating_sub(now.millis_since_epoch());
+    let at = http_date::parse(text, now)?.checked_mul(1000)?;
+    let millis = at.saturating_sub(now.millis_since_epoch());
     Some(Duration::from_millis(u64::try_from(millis).unwrap_or(0)))
 }
 
@@ -178,6 +177,36 @@ mod tests {
         let unreadable = r#"{"error":{"details":[
             {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"soon"}]}}"#;
         assert_eq!(asked_wait(&[], Some(&error(unreadable)), now()), None);
+    }
+
+    #[test]
+    fn of_several_retry_after_headers_the_longest_readable_one_is_taken() {
+        covers!("ARC-052");
+        let headers = |values: &[&str]| {
+            values
+                .iter()
+                .map(|value| Header::new("retry-after", *value).unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            asked_wait(&headers(&["3", "20", "7"]), None, now()),
+            Some(Duration::from_secs(20))
+        );
+        // A first value that cannot be read hides nothing.
+        assert_eq!(
+            asked_wait(&headers(&["soon", "12"]), None, now()),
+            Some(Duration::from_secs(12))
+        );
+        // Both forms compete: the date is 45 seconds ahead.
+        assert_eq!(
+            asked_wait(
+                &headers(&["30", "Fri, 25 Dec 2026 12:00:45 GMT"]),
+                None,
+                now()
+            ),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(asked_wait(&headers(&["soon", "-1"]), None, now()), None);
     }
 
     #[test]

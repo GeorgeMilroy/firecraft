@@ -1,7 +1,10 @@
 //! What the runner's tests share: a scripted HTTP client that admits each request as an adapter
-//! does, so that its sends are counted, and records when each was sent; a door a request waits
-//! at before it is handed on, standing for the connection's gate or the token client; and an
-//! executor that moves the fake clock whenever the future has nothing else to do.
+//! does, so that its sends are counted, and records when each was sent, with the steps of the
+//! layers below the runner it may stand for (a wait in the gate, a redirect followed, a rejection
+//! and the token client's renewal, raced against the request's cut-off as that client does); a
+//! door a request waits at before it is handed on, standing for the connection's gate or the
+//! token client; and an executor that moves the fake clock whenever the future has nothing else
+//! to do.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -35,6 +38,45 @@ pub(crate) enum Step {
     HangBody(u16),
     /// Answers with this status and a body that breaks off.
     BreaksOff(u16),
+    /// Fails before the request leaves, as a token that cannot be had: nothing is admitted.
+    FailUnsent,
+    /// Waits this long before the request leaves, as in the connection's gate, then plays the
+    /// step.
+    Gated(Duration, Box<Step>),
+    /// Plays the step this long after the request left.
+    Late(Duration, Box<Step>),
+    /// After this long, answers with a redirect that is followed: the request leaves again, a
+    /// hop of the same attempt, and the next step of the script plays.
+    Hop(Duration),
+    /// After `after`, rejects the request as unauthenticated; the rejection is read and the send
+    /// marked answered, and a renewal of `renewal` follows, raced against the request's cut-off
+    /// as the token client does: when the cut-off comes first, the rejection is the answer;
+    /// otherwise the request is sent again and the next step of the script plays.
+    Rejected {
+        /// From the send to the rejection.
+        after: Duration,
+        /// How long the renewal takes.
+        renewal: Duration,
+    },
+    /// As [`Step::Rejected`], for a token client that renews however long it takes and does not
+    /// cut the retry off: the runner's own count must not take the renewal for the send's time.
+    SlowRenewal {
+        /// From the send to the rejection.
+        after: Duration,
+        /// How long the renewal takes.
+        renewal: Duration,
+    },
+}
+
+/// Which send of a request an admission was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Leg {
+    /// The first send of an attempt.
+    Attempt,
+    /// A redirect hop of it.
+    Hop,
+    /// Its retry after a renewal.
+    Renewed,
 }
 
 /// One request the scripted client was given.
@@ -43,6 +85,10 @@ pub(crate) struct Sent {
     pub(crate) at: MonotonicTime,
     /// The cut-off it carried.
     pub(crate) cutoff: Option<RetryCutoff>,
+    /// Which send it was.
+    pub(crate) leg: Leg,
+    /// Whether a whole answer came back for it: one with its body, or a rejection read.
+    pub(crate) whole: bool,
 }
 
 /// An `HttpClient` that admits every request, as the adapters do, and then follows its script.
@@ -69,6 +115,138 @@ impl Scripted {
     pub(crate) fn cutoffs(&self) -> Vec<Option<RetryCutoff>> {
         lock(&self.sent).iter().map(|sent| sent.cutoff).collect()
     }
+
+    /// When each send left, and which it was.
+    pub(crate) fn legs(&self) -> Vec<(MonotonicTime, Leg)> {
+        lock(&self.sent)
+            .iter()
+            .map(|sent| (sent.at, sent.leg))
+            .collect()
+    }
+
+    /// Whether a send left for which no whole answer came back.
+    pub(crate) fn unanswered(&self) -> bool {
+        lock(&self.sent).iter().any(|sent| !sent.whole)
+    }
+
+    /// The latest send was answered whole.
+    fn answered(&self) {
+        if let Some(sent) = lock(&self.sent).last_mut() {
+            sent.whole = true;
+        }
+    }
+
+    /// When each attempt started: its first send.
+    pub(crate) fn started(&self) -> Vec<MonotonicTime> {
+        lock(&self.sent)
+            .iter()
+            .filter(|sent| sent.leg == Leg::Attempt)
+            .map(|sent| sent.at)
+            .collect()
+    }
+
+    fn next(&self) -> Option<Step> {
+        lock(&self.script).pop_front()
+    }
+
+    /// Admits `request` as an adapter does, and records the send.
+    fn leave(&self, request: &HttpRequest, leg: Leg) -> Result<(), Error> {
+        admit(&EgressPolicy::fixed(), request)?;
+        lock(&self.sent).push(Sent {
+            at: self.clock.monotonic(),
+            cutoff: request.retry_cutoff(),
+            leg,
+            whole: false,
+        });
+        Ok(())
+    }
+
+    /// Plays `step` for `request`, which has left.
+    async fn play(&self, request: &HttpRequest, step: Option<Step>) -> Result<HttpResponse, Error> {
+        let first = self.clock.monotonic();
+        let mut step = step;
+        loop {
+            step = match step {
+                Some(Step::Answer(status, headers, body)) => {
+                    self.answered();
+                    return Ok(HttpResponse {
+                        status,
+                        headers: headers
+                            .into_iter()
+                            .map(|(name, value)| Header::new(name, value).unwrap())
+                            .collect(),
+                        body: Box::new(Chunks(Some(body.into_bytes()))),
+                    });
+                }
+                Some(Step::Fail | Step::FailUnsent) => return Err(broken()),
+                Some(Step::Hang) => std::future::pending().await,
+                Some(Step::HangBody(status)) => {
+                    return Ok(HttpResponse {
+                        status,
+                        headers: Vec::new(),
+                        body: Box::new(Endless),
+                    });
+                }
+                Some(Step::BreaksOff(status)) => {
+                    return Ok(HttpResponse {
+                        status,
+                        headers: Vec::new(),
+                        body: Box::new(Broken),
+                    });
+                }
+                Some(Step::Gated(_, inner) | Step::Late(Duration::ZERO, inner)) => Some(*inner),
+                Some(Step::Late(after, inner)) => {
+                    self.clock.sleep(after).await;
+                    Some(*inner)
+                }
+                Some(Step::Hop(after)) => {
+                    self.clock.sleep(after).await;
+                    self.leave(request, Leg::Hop)?;
+                    self.next()
+                }
+                Some(Step::SlowRenewal { after, renewal }) => {
+                    self.clock.sleep(after).await;
+                    self.answered();
+                    if let Some(departures) = request.departures() {
+                        departures.mark_answered();
+                    }
+                    self.clock.sleep(renewal).await;
+                    self.leave(request, Leg::Renewed)?;
+                    self.next()
+                }
+                Some(Step::Rejected { after, renewal }) => {
+                    self.clock.sleep(after).await;
+                    self.answered();
+                    if let Some(departures) = request.departures() {
+                        departures.mark_answered();
+                    }
+                    let now = self.clock.monotonic();
+                    let cutoff = request.retry_cutoff().map(|cutoff| cutoff.instant(first));
+                    if let Some(at) = cutoff
+                        && now.saturating_add(renewal) >= at
+                    {
+                        self.clock.sleep(at.saturating_duration_since(now)).await;
+                        return Ok(HttpResponse {
+                            status: 401,
+                            headers: Vec::new(),
+                            body: Box::new(Chunks(Some(
+                                br#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#.to_vec(),
+                            ))),
+                        });
+                    }
+                    self.clock.sleep(renewal).await;
+                    self.leave(request, Leg::Renewed)?;
+                    self.next()
+                }
+                None => {
+                    return Err(Error::new(
+                        Category::Internal,
+                        error_code!("test.unscripted"),
+                    ));
+                }
+            };
+        }
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -78,40 +256,27 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl HttpClient for Scripted {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
         Box::pin(async move {
-            admit(&EgressPolicy::fixed(), &request)?;
-            lock(&self.sent).push(Sent {
-                at: self.clock.monotonic(),
-                cutoff: request.retry_cutoff(),
-            });
-            let step = lock(&self.script).pop_front();
-            match step {
-                Some(Step::Answer(status, headers, body)) => Ok(HttpResponse {
-                    status,
-                    headers: headers
-                        .into_iter()
-                        .map(|(name, value)| Header::new(name, value).unwrap())
-                        .collect(),
-                    body: Box::new(Chunks(Some(body.into_bytes()))),
-                }),
-                Some(Step::Fail) => Err(broken()),
-                Some(Step::Hang) => std::future::pending().await,
-                Some(Step::HangBody(status)) => Ok(HttpResponse {
-                    status,
-                    headers: Vec::new(),
-                    body: Box::new(Endless),
-                }),
-                Some(Step::BreaksOff(status)) => Ok(HttpResponse {
-                    status,
-                    headers: Vec::new(),
-                    body: Box::new(Broken),
-                }),
-                None => Err(Error::new(
-                    Category::Internal,
-                    error_code!("test.unscripted"),
-                )),
-            }
+            let mut step = self.next();
+            // The waits before the request leaves.
+            let step = loop {
+                match step {
+                    Some(Step::Gated(wait, inner)) => {
+                        self.clock.sleep(wait).await;
+                        step = Some(*inner);
+                    }
+                    Some(Step::FailUnsent) => return Err(unsent()),
+                    other => break other,
+                }
+            };
+            self.leave(&request, Leg::Attempt)?;
+            self.play(&request, step).await
         })
     }
+}
+
+/// The error of a request that could not leave, as when no token can be had.
+pub(crate) fn unsent() -> Error {
+    Error::new(Category::Network, error_code!("test.no_token"))
 }
 
 /// The error of a broken connection.

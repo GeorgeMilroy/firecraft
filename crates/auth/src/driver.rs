@@ -406,12 +406,14 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
     /// error (CON-052).
     ///
     /// A request that carries a [`RetryCutoff`](firecraft_ports::RetryCutoff), one that changes
-    /// remote data (ARC-052), is retried after its rejection only when the retry can start by the
-    /// cut-off, counted from this method's first send of it: the renewal is raced against it, and
-    /// when the cut-off comes first the rejection itself is returned, so that the caller reads
-    /// the rejected attempt's `Auth` error, which wrote nothing. A rejection marks the request's
-    /// [`Departures`](firecraft_ports::Departures) answered before the renewal, so that the
-    /// renewal's time is counted as no send's.
+    /// remote data (ARC-052), is retried after its rejection only when the retry can start before
+    /// the cut-off, counted from this method's first send of it. The body of its first rejection
+    /// is read within the cut-off (one that does not end by then is kept by its status alone);
+    /// the renewal is raced against the cut-off, and the clock is read again after it; when the
+    /// cut-off has come, the rejection itself is returned, so that the caller reads the rejected
+    /// attempt's `Auth` error, which wrote nothing. A rejection marks the request's
+    /// [`Departures`](firecraft_ports::Departures) answered once its body has been read or let go,
+    /// not before, so that the read is the send's time and the renewal's is no send's.
     ///
     /// # Errors
     ///
@@ -456,8 +458,9 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                 .zip(first_send)
                 .filter(|_| retried)
                 .map(|(cutoff, first)| cutoff.instant(first));
+            // The retry starts before the cut-off or not at all.
             if let Some(limit) = limit
-                && self.inner.clock.monotonic() > limit
+                && self.inner.clock.monotonic() >= limit
             {
                 return kept.ok_or_else(|| Error::new(Category::Internal, NO_PROGRESS));
             }
@@ -478,25 +481,35 @@ impl<C: Clone + Eq + Hash + MaybeSend + MaybeSync + 'static> TokenDriver<C> {
                 // The renewal, raced against the cut-off: when the cut-off comes first, the
                 // retry is not sent and the rejection is the answer, which wrote nothing.
                 Some(limit) => match before(&*self.inner.clock, limit, tokened).await {
+                    // A renewal that ended in time, read by a request polled again only after the
+                    // cut-off (a busy executor, a device that slept), is too late all the same.
+                    Some(_) if self.inner.clock.monotonic() >= limit => {
+                        return kept.ok_or_else(|| Error::new(Category::Internal, NO_PROGRESS));
+                    }
                     Some(tokened) => tokened??,
                     None => return kept.ok_or_else(|| Error::new(Category::Internal, NO_PROGRESS)),
                 },
                 None => tokened.await??,
             };
-            first_send.get_or_insert_with(|| self.inner.clock.monotonic());
+            let sent_at = *first_send.get_or_insert_with(|| self.inner.clock.monotonic());
             let response = send_following(http, &self.inner.policy, authorized).await?;
             if response.status != UNAUTHENTICATED {
                 return Ok(response);
             }
-            // This send was answered; what follows until the retry leaves is the renewal's time,
-            // not the send's (ARC-052).
+            match cutoff {
+                // The first rejection of a change is its answer if the retry cannot start in
+                // time: its body is read, but never past the cut-off, so that the attempt ends by
+                // then whatever the body does (ARC-052).
+                Some(cutoff) if !retried => {
+                    let limit = cutoff.instant(sent_at);
+                    kept = Some(keep(&*self.inner.clock, limit, response).await);
+                }
+                _ => drop(response),
+            }
+            // This send was answered and its answer used up; what follows until the retry leaves
+            // is the renewal's time, not the send's (ARC-052).
             if let Some(departures) = request.departures() {
                 departures.mark_answered();
-            }
-            if cutoff.is_some() && !retried {
-                kept = Some(keep(response).await);
-            } else {
-                drop(response);
             }
             rejected = Some((generation, retried));
         }
@@ -703,14 +716,15 @@ async fn before<T>(
     .await
 }
 
-/// A rejection kept whole, its body read within the limit of an error answer: when it cannot be
-/// read, the status alone says what it is.
-async fn keep(response: HttpResponse) -> HttpResponse {
+/// A rejection kept whole, its body read within the limit of an error answer and before `limit`
+/// by `clock`: when it cannot be read, or has not ended by then, the status alone says what it
+/// is.
+async fn keep(clock: &dyn Clock, limit: MonotonicTime, response: HttpResponse) -> HttpResponse {
     let status = response.status;
     let headers = response.headers.iter().map(Header::duplicate).collect();
-    let body = response
-        .read_to_end(limits::PROBE_ANSWER)
+    let body = before(clock, limit, response.read_to_end(limits::PROBE_ANSWER))
         .await
+        .and_then(Result::ok)
         .unwrap_or_default();
     HttpResponse {
         status,

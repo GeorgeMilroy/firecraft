@@ -1,7 +1,7 @@
 //! The runner with the scripted client, the fake clock and a seeded random source: which
-//! failures are retried, the waits an answer asks for, the limits of time, cancellation during a
-//! wait, the start deadline and the time limit of a change, and the contract of ARC-053 against a
-//! stand-in that loses an answer.
+//! failures are retried, the waits an answer asks for, the limits of time, cancellation wherever
+//! the request is, the start deadline and the time limit of a change, the withdrawal of a request
+//! given up before it left, and the contract of ARC-053 against a stand-in that loses an answer.
 
 #![allow(
     clippy::arithmetic_side_effects,
@@ -17,17 +17,19 @@ use firecraft_model::{Category, Error, FactValue, MonotonicTime};
 use firecraft_ports::fakes::{FakeClock, FakeRandom};
 use firecraft_ports::http::admit;
 use firecraft_ports::{
-    BodyStream, BoxFuture, Clock, EgressPolicy, HttpClient, HttpRequest, HttpResponse, RetryCutoff,
+    BodyStream, BoxFuture, Clock, EgressPolicy, HttpClient, HttpRequest, HttpResponse,
+    REQUEST_WITHDRAWN, RetryCutoff,
 };
 use firecraft_testkit::covers;
 
 use super::support::{
-    BehindDoor, Door, REQUEST, Scripted, Step, broken, millis, request, retrier, run_advancing,
-    run_for,
+    BehindDoor, Door, Leg, REQUEST, Scripted, Step, broken, millis, request, retrier,
+    run_advancing, run_for,
 };
 use super::{
-    ATTEMPT_LIMIT, Change, DocumentId, Failure, Idempotence, RETRY_CANCELLED, RetryWait,
-    START_DEADLINE, WriteOperation, WritePrecondition, WriteShape, commit_idempotence, delay_bound,
+    ATTEMPT_ABANDONED, ATTEMPT_LIMIT, Change, ChangeWatch, DocumentId, Failure, Idempotence,
+    RETRY_CANCELLED, RetryWait, START_DEADLINE, WAIT_SLICE, WriteOperation, WritePrecondition,
+    WriteShape, commit_idempotence, delay_bound,
 };
 
 const LIMIT: usize = 64 * 1024;
@@ -388,7 +390,9 @@ fn a_read_has_no_time_limit_and_no_start_deadline() {
         let mut future = pin!(runner.read(REQUEST, request(), LIMIT));
         let ended = run_for(&clock, future.as_mut(), Duration::from_secs(60), 30);
         assert!(ended.is_none(), "a read still runs after half an hour");
-        assert_eq!(clock.sleepers(), 0, "and no limit waits on the clock");
+        // No limit waits on the clock: only the next look at the cancellation.
+        assert_eq!(clock.sleepers(), 1);
+        assert!(clock.nearest_sleeper() <= Some(WAIT_SLICE));
     }
     // A read that waits to start, for its place or a token, waits as long as it needs.
     let clock = FakeClock::default();
@@ -402,7 +406,8 @@ fn a_read_has_no_time_limit_and_no_start_deadline() {
     let runner = retrier(&behind, &clock, &random, 5, &no_progress, &not_cancelled);
     let mut future = pin!(runner.read(REQUEST, request(), LIMIT));
     assert!(run_for(&clock, future.as_mut(), Duration::from_secs(60), 5).is_none());
-    assert_eq!(clock.sleepers(), 0);
+    assert_eq!(clock.sleepers(), 1);
+    assert!(clock.nearest_sleeper() <= Some(WAIT_SLICE));
     door.open();
     let answered = run_for(&clock, future.as_mut(), Duration::ZERO, 1).unwrap();
     assert_eq!(answered.unwrap().attempts, 1);
@@ -410,7 +415,7 @@ fn a_read_has_no_time_limit_and_no_start_deadline() {
 
 #[test]
 fn a_change_still_waiting_at_its_start_deadline_fails_and_nothing_is_sent() {
-    covers!("ARC-052", "SEC-055");
+    covers!("ARC-052");
     for idempotence in [Idempotence::Idempotent, Idempotence::NotIdempotent] {
         let clock = FakeClock::default();
         let start = clock.monotonic();
@@ -603,4 +608,578 @@ fn the_runner_futures_can_move_between_threads() {
         LIMIT,
         change(Idempotence::Idempotent, &clock),
     ));
+}
+
+// ----- The start deadline, polled late ------------------------------------------------------
+
+/// A change first polled a second after its deadline (its entry took long to write, the device
+/// slept) is not sent, though nothing stands in its way.
+#[test]
+fn a_change_first_polled_after_its_start_deadline_is_not_sent() {
+    covers!("ARC-052");
+    for idempotence in [Idempotence::Idempotent, Idempotence::NotIdempotent] {
+        let clock = FakeClock::default();
+        let start_by = clock.monotonic().saturating_add(Duration::from_secs(30));
+        clock.advance(Duration::from_secs(31));
+        let http = Scripted::new(&clock, vec![ok()]);
+        let random = FakeRandom::with_seed(3);
+        let runner = retrier(&http, &clock, &random, 5, &no_progress, &not_cancelled);
+        let change = Change {
+            idempotence,
+            start_by,
+        };
+        let failure =
+            run_advancing(&clock, runner.change(REQUEST, request(), LIMIT, change)).unwrap_err();
+        assert!(http.sent().is_empty(), "nothing was sent");
+        let error = failure.error();
+        assert_eq!(error.category(), Category::Network);
+        assert_eq!(error.code(), START_DEADLINE);
+        assert_eq!(fact(&error, "waited_ms").as_deref(), Some("0"));
+        assert_eq!(fact(&error, "outcome"), None);
+        assert_eq!(failure.attempts(), 0);
+    }
+}
+
+/// The gate opens, and the deadline passes, before the same late wake-up: the request is not
+/// polled again, so it is not sent.
+#[test]
+fn a_change_whose_gate_opens_on_the_wake_up_that_finds_its_deadline_passed_is_not_sent() {
+    covers!("ARC-052", "ARC-044");
+    let clock = FakeClock::default();
+    let http = Scripted::new(&clock, vec![ok()]);
+    let door = Door::default();
+    let behind = BehindDoor {
+        door: &door,
+        inner: &http,
+    };
+    let random = FakeRandom::with_seed(3);
+    let runner = retrier(&behind, &clock, &random, 5, &no_progress, &not_cancelled);
+    let mut future = pin!(runner.change(
+        REQUEST,
+        request(),
+        LIMIT,
+        change(Idempotence::NotIdempotent, &clock)
+    ));
+    assert!(run_for(&clock, future.as_mut(), Duration::ZERO, 1).is_none());
+    clock.advance(Duration::from_millis(30_100));
+    door.open();
+    let failure = run_for(&clock, future.as_mut(), Duration::ZERO, 1)
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(failure.error().code(), START_DEADLINE);
+    assert!(http.sent().is_empty());
+}
+
+// ----- Retries that cannot start in time ----------------------------------------------------
+
+/// A retry of a read is held to the sixty seconds too: one still waiting in the gate then is not
+/// sent, and the retries end with the error of the attempt before it.
+#[test]
+fn a_retry_of_a_read_still_waiting_sixty_seconds_after_the_first_attempt_is_not_sent() {
+    covers!("ARC-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, http) = read(
+        &clock,
+        vec![
+            unavailable(),
+            Step::Gated(Duration::from_secs(3600), Box::new(ok())),
+        ],
+        5,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(http.sent(), [start], "the retry was not sent");
+    assert_eq!(failure.error().code().as_str(), "google.unavailable");
+    assert_eq!(failure.attempts(), 1);
+    assert_eq!(millis(start, clock.monotonic()), 60_000);
+}
+
+/// A change whose earlier attempt left and whose retry cannot start in time ends with that
+/// attempt's error: never with `network.start_deadline`, which would say that nothing was
+/// written, and with the outcome unknown when that attempt left without a whole answer.
+#[test]
+fn a_retry_of_a_change_that_cannot_start_reports_the_attempt_before_it() {
+    covers!("ARC-052");
+    for (first, code, unknown) in [
+        (Step::Fail, "test.connection_broken", true),
+        (unavailable(), "google.unavailable", false),
+    ] {
+        let clock = FakeClock::default();
+        let (result, http) = write(
+            &clock,
+            vec![
+                first,
+                Step::Gated(Duration::from_secs(3600), Box::new(ok())),
+            ],
+            Idempotence::Idempotent,
+        );
+        let failure = result.unwrap_err();
+        let error = failure.error();
+        assert_eq!(http.sent().len(), 1);
+        assert_ne!(error.code(), START_DEADLINE, "an attempt left");
+        assert_eq!(error.code().as_str(), code);
+        assert_eq!(failure.outcome_unknown(), unknown);
+        assert_eq!(
+            fact(&error, "outcome").as_deref(),
+            unknown.then_some("unknown")
+        );
+    }
+}
+
+/// A change that fails before any attempt leaves (no token could be had) wrote nothing: its
+/// outcome is known, whether it is retried or not.
+#[test]
+fn a_change_that_fails_before_it_leaves_has_a_known_outcome() {
+    covers!("ARC-052");
+    let clock = FakeClock::default();
+    let (result, http) = write(&clock, vec![Step::FailUnsent], Idempotence::NotIdempotent);
+    let failure = result.unwrap_err();
+    assert!(http.sent().is_empty());
+    assert_eq!(failure.error().code().as_str(), "test.no_token");
+    assert!(!failure.outcome_unknown());
+    assert_eq!(fact(&failure.error(), "outcome"), None);
+    // Retried while idempotent, and still known when every attempt failed so.
+    let clock = FakeClock::default();
+    let (result, http) = write(
+        &clock,
+        (0..5).map(|_| Step::FailUnsent).collect(),
+        Idempotence::Idempotent,
+    );
+    let failure = result.unwrap_err();
+    assert!(http.sent().is_empty());
+    assert!(!failure.outcome_unknown());
+    // One that left before stays unknown, whatever came after.
+    let clock = FakeClock::default();
+    let (result, _) = write(
+        &clock,
+        vec![Step::Fail, Step::FailUnsent, Step::FailUnsent],
+        Idempotence::Idempotent,
+    );
+    assert!(result.unwrap_err().outcome_unknown());
+}
+
+// ----- The sixty seconds of an attempt of a change ------------------------------------------
+
+/// A redirect hop is part of its attempt: the sixty seconds run from the first send.
+#[test]
+fn a_redirect_hop_does_not_restart_the_sixty_seconds_of_an_attempt() {
+    covers!("ARC-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, http) = write(
+        &clock,
+        vec![Step::Hop(Duration::from_secs(50)), Step::Hang],
+        Idempotence::NotIdempotent,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code(), ATTEMPT_ABANDONED);
+    assert!(failure.outcome_unknown());
+    assert_eq!(millis(start, clock.monotonic()), 60_000);
+    assert_eq!(
+        http.legs(),
+        [
+            (start, Leg::Attempt),
+            (start.saturating_add(Duration::from_secs(50)), Leg::Hop)
+        ]
+    );
+}
+
+/// The send that follows a renewal is given sixty seconds of its own, from its own start.
+#[test]
+fn the_retry_after_a_renewal_of_a_change_is_given_sixty_seconds_of_its_own() {
+    covers!("ARC-052", "CON-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, http) = write(
+        &clock,
+        vec![
+            Step::Rejected {
+                after: Duration::from_secs(1),
+                renewal: Duration::from_secs(10),
+            },
+            Step::Hang,
+        ],
+        Idempotence::NotIdempotent,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code(), ATTEMPT_ABANDONED);
+    assert!(failure.outcome_unknown());
+    assert_eq!(
+        failure.attempts(),
+        1,
+        "the retry after a renewal is not counted"
+    );
+    let renewed = start.saturating_add(Duration::from_secs(11));
+    assert_eq!(
+        http.legs(),
+        [(start, Leg::Attempt), (renewed, Leg::Renewed)]
+    );
+    assert_eq!(clock.monotonic(), renewed.saturating_add(ATTEMPT_LIMIT));
+}
+
+/// The time between a rejection and the retry after the renewal is the token client's, not the
+/// send's: a renewal that outlasts the first send's sixty seconds does not make the rejected
+/// attempt one abandoned with its outcome unknown.
+#[test]
+fn the_time_a_renewal_takes_is_not_counted_against_the_rejected_send() {
+    covers!("ARC-052", "CON-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, http) = write(
+        &clock,
+        vec![
+            Step::SlowRenewal {
+                after: Duration::from_secs(5),
+                renewal: Duration::from_secs(70),
+            },
+            Step::Late(Duration::from_secs(10), Box::new(ok())),
+        ],
+        Idempotence::NotIdempotent,
+    );
+    let answered = result.unwrap();
+    assert_eq!(answered.attempts, 1);
+    assert_eq!(http.legs().len(), 2);
+    assert_eq!(millis(start, clock.monotonic()), 85_000);
+}
+
+/// A rejection whose renewal cannot end before the cut-off is the answer: the rejected attempt's
+/// `Auth` error, which wrote nothing, and the retry is never sent.
+#[test]
+fn a_change_whose_renewal_outlasts_the_cutoff_ends_with_the_rejection() {
+    covers!("ARC-052", "CON-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let (result, http) = write(
+        &clock,
+        vec![
+            Step::Rejected {
+                after: Duration::from_secs(5),
+                renewal: Duration::from_secs(70),
+            },
+            ok(),
+        ],
+        Idempotence::Idempotent,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().category(), Category::Auth);
+    assert!(!failure.outcome_unknown(), "the rejection wrote nothing");
+    assert_eq!(http.sent(), [start]);
+    assert_eq!(millis(start, clock.monotonic()), 60_000);
+}
+
+// ----- Cancellation ----------------------------------------------------------------------
+
+/// Runs a change of `steps` that the user cancels `after` its start.
+fn write_cancelled(
+    clock: &FakeClock,
+    steps: Vec<Step>,
+    idempotence: Idempotence,
+    after: Duration,
+) -> (Result<super::Answered, Failure>, Scripted) {
+    let http = Scripted::new(clock, steps);
+    let random = FakeRandom::with_seed(3);
+    let at = clock.monotonic().saturating_add(after);
+    let cancelled = || clock.monotonic() >= at;
+    let runner = retrier(&http, clock, &random, 5, &no_progress, &cancelled);
+    let result = run_advancing(
+        clock,
+        runner.change(REQUEST, request(), LIMIT, change(idempotence, clock)),
+    );
+    (result, http)
+}
+
+/// A request still waiting to leave, in the gate or for a token, is withdrawn within a slice of
+/// the cancellation, and nothing is sent, then or later.
+#[test]
+fn cancelling_a_request_that_waits_to_leave_withdraws_it_and_sends_nothing() {
+    covers!("ARC-037", "ARC-052");
+    for is_change in [true, false] {
+        let clock = FakeClock::default();
+        let start = clock.monotonic();
+        let http = Scripted::new(&clock, vec![ok()]);
+        let door = Door::default();
+        let behind = BehindDoor {
+            door: &door,
+            inner: &http,
+        };
+        let random = FakeRandom::with_seed(3);
+        let at = start.saturating_add(Duration::from_millis(5_200));
+        let cancelled = || clock.monotonic() >= at;
+        let runner = retrier(&behind, &clock, &random, 5, &no_progress, &cancelled);
+        let failure = if is_change {
+            run_advancing(
+                &clock,
+                runner.change(
+                    REQUEST,
+                    request(),
+                    LIMIT,
+                    change(Idempotence::Idempotent, &clock),
+                ),
+            )
+        } else {
+            run_advancing(&clock, runner.read(REQUEST, request(), LIMIT))
+        }
+        .unwrap_err();
+        assert_eq!(failure.error().code(), RETRY_CANCELLED);
+        assert_eq!(failure.error().category(), Category::Cancelled);
+        assert_eq!(failure.attempts(), 0);
+        assert!(!failure.outcome_unknown());
+        assert!(
+            millis(at, clock.monotonic()) <= 500,
+            "ended {} ms after the cancellation",
+            millis(at, clock.monotonic())
+        );
+        door.open();
+        assert!(http.sent().is_empty());
+        assert_eq!(clock.sleepers(), 0);
+    }
+}
+
+/// A read that is out is dropped within a slice of the cancellation.
+#[test]
+fn cancelling_a_read_that_is_out_drops_it_at_once() {
+    covers!("ARC-037", "ARC-052");
+    let clock = FakeClock::default();
+    let start = clock.monotonic();
+    let http = Scripted::new(&clock, vec![Step::Hang, ok()]);
+    let random = FakeRandom::with_seed(3);
+    let at = start.saturating_add(Duration::from_secs(7));
+    let cancelled = || clock.monotonic() >= at;
+    let runner = retrier(&http, &clock, &random, 5, &no_progress, &cancelled);
+    let failure = run_advancing(&clock, runner.read(REQUEST, request(), LIMIT)).unwrap_err();
+    assert_eq!(failure.error().code(), RETRY_CANCELLED);
+    assert_eq!(failure.attempts(), 1);
+    assert!(!failure.outcome_unknown());
+    assert!(millis(at, clock.monotonic()) <= 500);
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(clock.sleepers(), 0);
+}
+
+/// A change that is out when the user cancels is not dropped: the runner waits for that
+/// attempt's answer within its sixty seconds, sends nothing further, and reports what the attempt
+/// gave, its outcome unknown whenever it left without a whole answer.
+#[test]
+fn cancelling_a_change_that_is_out_waits_for_its_answer_and_sends_nothing_more() {
+    covers!("ARC-037", "ARC-052");
+    let five = Duration::from_secs(5);
+    // Its answer, a success.
+    let clock = FakeClock::default();
+    let (result, http) = write_cancelled(
+        &clock,
+        vec![Step::Late(Duration::from_secs(20), Box::new(ok())), ok()],
+        Idempotence::Idempotent,
+        five,
+    );
+    assert_eq!(result.unwrap().attempts, 1);
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(millis(MonotonicTime::ORIGIN, clock.monotonic()), 20_000);
+    // A failure after it left: unknown, and not retried though the change is idempotent.
+    let clock = FakeClock::default();
+    let (result, http) = write_cancelled(
+        &clock,
+        vec![
+            Step::Late(Duration::from_secs(20), Box::new(Step::Fail)),
+            ok(),
+        ],
+        Idempotence::Idempotent,
+        five,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code().as_str(), "test.connection_broken");
+    assert!(failure.outcome_unknown());
+    assert_eq!(http.sent().len(), 1);
+    // An error answer: known, and not retried.
+    let clock = FakeClock::default();
+    let (result, http) = write_cancelled(
+        &clock,
+        vec![
+            Step::Late(Duration::from_secs(20), Box::new(unavailable())),
+            ok(),
+        ],
+        Idempotence::Idempotent,
+        five,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code().as_str(), "google.unavailable");
+    assert!(!failure.outcome_unknown());
+    assert_eq!(http.sent().len(), 1);
+    // No answer: abandoned at its sixty seconds, unknown.
+    let clock = FakeClock::default();
+    let (result, http) = write_cancelled(
+        &clock,
+        vec![Step::Hang, ok()],
+        Idempotence::Idempotent,
+        five,
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code(), ATTEMPT_ABANDONED);
+    assert!(failure.outcome_unknown());
+    assert_eq!(http.sent().len(), 1);
+    assert_eq!(
+        clock.monotonic(),
+        MonotonicTime::ORIGIN.saturating_add(ATTEMPT_LIMIT)
+    );
+}
+
+/// A change whose send was rejected and that waits for its renewal has nothing out: it is
+/// withdrawn within a slice of the cancellation, the retry is never sent, and the rejection wrote
+/// nothing.
+#[test]
+fn cancelling_a_change_that_waits_for_its_renewal_withdraws_it() {
+    covers!("ARC-037", "ARC-052", "CON-052");
+    let clock = FakeClock::default();
+    let (result, http) = write_cancelled(
+        &clock,
+        vec![
+            Step::Rejected {
+                after: Duration::from_secs(5),
+                renewal: Duration::from_secs(30),
+            },
+            ok(),
+        ],
+        Idempotence::Idempotent,
+        Duration::from_secs(10),
+    );
+    let failure = result.unwrap_err();
+    assert_eq!(failure.error().code(), RETRY_CANCELLED);
+    assert_eq!(failure.attempts(), 1);
+    assert!(!failure.outcome_unknown());
+    assert!(millis(MonotonicTime::ORIGIN, clock.monotonic()) <= 10_500);
+    assert_eq!(http.legs().len(), 1, "the retry was never sent");
+}
+
+/// A caller that drops the runner's future learns from the watch whether an attempt left: one
+/// that did leaves the change's outcome unknown (JOB-260); one still waiting to leave wrote
+/// nothing.
+#[test]
+fn the_watch_of_a_change_says_whether_an_attempt_left_when_the_future_is_dropped() {
+    covers!("ARC-037");
+    let clock = FakeClock::default();
+    let http = Scripted::new(&clock, vec![Step::Hang]);
+    let door = Door::default();
+    let behind = BehindDoor {
+        door: &door,
+        inner: &http,
+    };
+    let random = FakeRandom::with_seed(3);
+    let runner = retrier(&behind, &clock, &random, 5, &no_progress, &not_cancelled);
+    let watch = ChangeWatch::new();
+    {
+        let mut future = pin!(runner.change_watched(
+            REQUEST,
+            request(),
+            LIMIT,
+            change(Idempotence::NotIdempotent, &clock),
+            &watch,
+        ));
+        assert!(run_for(&clock, future.as_mut(), Duration::from_secs(1), 3).is_none());
+        assert!(!watch.left(), "it waits at the door");
+    }
+    assert!(!watch.left(), "dropped before it left: nothing was written");
+    door.open();
+    assert!(http.sent().is_empty());
+    let clone = watch.clone();
+    {
+        let mut future = pin!(runner.change_watched(
+            REQUEST,
+            request(),
+            LIMIT,
+            change(Idempotence::NotIdempotent, &clock),
+            &watch,
+        ));
+        assert!(run_for(&clock, future.as_mut(), Duration::from_secs(1), 3).is_none());
+    }
+    assert!(clone.left(), "dropped while out: the outcome is unknown");
+    assert_eq!(format!("{watch:?}"), "ChangeWatch { left: true }");
+}
+
+// ----- Withdrawal: given up before it left, never sent afterwards ---------------------------
+
+/// An adapter that admits on a task of its own: it keeps the request it was given and admits it
+/// only when the test says so.
+#[derive(Default)]
+struct Deferred {
+    kept: Mutex<Vec<HttpRequest>>,
+}
+
+impl Deferred {
+    /// Admits the request it keeps, as the adapter's own task would.
+    fn admit_now(&self) -> Result<(), Error> {
+        let kept = self.kept.lock().unwrap();
+        admit(&EgressPolicy::fixed(), &kept[0]).map(|_| ())
+    }
+}
+
+impl HttpClient for Deferred {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        self.kept.lock().unwrap().push(request);
+        Box::pin(std::future::pending())
+    }
+}
+
+/// An adapter that admits only after the runner gave the request up (its start deadline, a
+/// cancellation) is refused, and nothing is sent: the runner's "nothing was sent" holds whatever
+/// task the adapter admits on.
+#[test]
+fn an_adapter_that_admits_after_the_runner_gave_up_sends_nothing() {
+    covers!("ARC-052", "ARC-037");
+    for cancel in [false, true] {
+        let clock = FakeClock::default();
+        let adapter = Deferred::default();
+        let random = FakeRandom::with_seed(3);
+        let at = MonotonicTime::ORIGIN.saturating_add(Duration::from_secs(3));
+        let cancelled = || cancel && clock.monotonic() >= at;
+        let runner = retrier(&adapter, &clock, &random, 5, &no_progress, &cancelled);
+        let failure = run_advancing(
+            &clock,
+            runner.change(
+                REQUEST,
+                request(),
+                LIMIT,
+                change(Idempotence::NotIdempotent, &clock),
+            ),
+        )
+        .unwrap_err();
+        let expected = if cancel {
+            RETRY_CANCELLED
+        } else {
+            START_DEADLINE
+        };
+        assert_eq!(failure.error().code(), expected);
+        let refused = adapter.admit_now().unwrap_err();
+        assert_eq!(refused.code(), REQUEST_WITHDRAWN);
+        assert_eq!(refused.category(), Category::Cancelled);
+        let kept = adapter.kept.lock().unwrap();
+        let departures = kept[0].departures().unwrap();
+        assert_eq!(departures.sent(), 0);
+        assert!(departures.withdrawn());
+    }
+}
+
+/// An adapter that admitted on its own task before the runner looked again, past the deadline:
+/// the withdrawal fails, and the attempt is one that left, given its sixty seconds and an unknown
+/// outcome, never reported as not sent.
+#[test]
+fn a_request_admitted_before_its_withdrawal_is_one_that_left() {
+    covers!("ARC-052");
+    let clock = FakeClock::default();
+    let adapter = Deferred::default();
+    let random = FakeRandom::with_seed(3);
+    let runner = retrier(&adapter, &clock, &random, 5, &no_progress, &not_cancelled);
+    let mut future = pin!(runner.change(
+        REQUEST,
+        request(),
+        LIMIT,
+        change(Idempotence::Idempotent, &clock)
+    ));
+    assert!(run_for(&clock, future.as_mut(), Duration::from_secs(1), 10).is_none());
+    adapter.admit_now().unwrap();
+    // The runner looks again only after the deadline.
+    clock.advance(Duration::from_secs(25));
+    let failure = run_advancing(&clock, future).unwrap_err();
+    let error = failure.error();
+    assert_eq!(error.code(), ATTEMPT_ABANDONED);
+    assert!(failure.outcome_unknown());
+    assert_eq!(failure.attempts(), 1);
+    assert_eq!(millis(MonotonicTime::ORIGIN, clock.monotonic()), 95_000);
 }

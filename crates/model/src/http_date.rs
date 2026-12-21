@@ -1,17 +1,16 @@
-//! Reading an HTTP date (RFC 9110 section 5.6.7), the second form of a `Retry-After` header
-//! (RFC 9110 section 10.2.3), which says until when an answer asks to wait (ARC-052).
-//!
-//! It is the reader of `firecraft-auth` (its `http_date` module, for the `Date` header of
-//! CON-015), held here as well because this crate may not depend on that one; both read the same
-//! three forms in the same way.
+//! Reading an HTTP date (RFC 9110 section 5.6.7): the `Date` header of an answer, which tells
+//! whether the device clock is the cause of a refused assertion (CON-015, KC-270), and the second
+//! form of a `Retry-After` header, which says until when an answer asks to wait (ARC-052).
 //!
 //! A recipient must accept the three forms of an HTTP date: the preferred `IMF-fixdate`
 //! (`Sun, 06 Nov 1994 08:49:37 GMT`), the obsolete RFC 850 form
 //! (`Sunday, 06-Nov-94 08:49:37 GMT`) and the obsolete `asctime` form
 //! (`Sun Nov  6 08:49:37 1994`). The name of the day is not checked against the date, and a
 //! value that is none of the three is not a date: the answer then counts as carrying none.
+//!
+//! The reader is pure: the instant it reads the text against is an argument, never a clock.
 
-use firecraft_model::UtcTime;
+use crate::time::UtcTime;
 
 const MONTHS: [&[u8; 3]; 12] = [
     b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
@@ -27,10 +26,11 @@ const LONG_DAYS: [&[u8]; 7] = [
     b"Sunday",
 ];
 
-/// The instant `value` names, if it is an HTTP date. `now` decides the century of the two-digit
-/// year of the RFC 850 form, as RFC 9110 requires: a year more than 50 years ahead of `now` is
-/// the most recent past year with the same last two digits.
-pub(crate) fn parse(value: &str, now: UtcTime) -> Option<UtcTime> {
+/// The instant `value` names, in seconds since the Unix epoch, if it is an HTTP date. `now`
+/// decides the century of the two-digit year of the RFC 850 form, as RFC 9110 requires: a year
+/// more than 50 years ahead of `now` is the most recent past year with the same last two digits.
+#[must_use]
+pub fn parse(value: &str, now: UtcTime) -> Option<i64> {
     let value = value.trim_matches(|c| c == ' ' || c == '\t').as_bytes();
     imf_fixdate(value)
         .or_else(|| rfc850(value, now))
@@ -38,7 +38,7 @@ pub(crate) fn parse(value: &str, now: UtcTime) -> Option<UtcTime> {
 }
 
 /// `Sun, 06 Nov 1994 08:49:37 GMT`.
-fn imf_fixdate(value: &[u8]) -> Option<UtcTime> {
+fn imf_fixdate(value: &[u8]) -> Option<i64> {
     let (day_name, rest) = value.split_at_checked(3)?;
     if !DAYS.contains(&day_name) {
         return None;
@@ -58,7 +58,7 @@ fn imf_fixdate(value: &[u8]) -> Option<UtcTime> {
 }
 
 /// `Sunday, 06-Nov-94 08:49:37 GMT`.
-fn rfc850(value: &[u8], now: UtcTime) -> Option<UtcTime> {
+fn rfc850(value: &[u8], now: UtcTime) -> Option<i64> {
     let comma = value.iter().position(|byte| *byte == b',')?;
     let (day_name, rest) = value.split_at_checked(comma)?;
     if !LONG_DAYS.contains(&day_name) {
@@ -85,7 +85,7 @@ fn rfc850(value: &[u8], now: UtcTime) -> Option<UtcTime> {
 }
 
 /// `Sun Nov  6 08:49:37 1994`.
-fn asctime(value: &[u8]) -> Option<UtcTime> {
+fn asctime(value: &[u8]) -> Option<i64> {
     let (day_name, rest) = value.split_at_checked(3)?;
     if !DAYS.contains(&day_name) {
         return None;
@@ -187,26 +187,28 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
         .checked_sub(719_468)
 }
 
-fn instant(year: i64, month: u32, day: u32, seconds: u32) -> Option<UtcTime> {
+/// Seconds since the Unix epoch of the date and the second of its day.
+fn instant(year: i64, month: u32, day: u32, seconds: u32) -> Option<i64> {
     if day == 0 || day > days_in_month(year, month) {
         return None;
     }
     let days = days_from_civil(year, month, day)?;
-    let millis = days
-        .checked_mul(86_400)?
-        .checked_add(i64::from(seconds))?
-        .checked_mul(1000)?;
-    Some(UtcTime::from_millis_since_epoch(millis))
+    days.checked_mul(86_400)?.checked_add(i64::from(seconds))
 }
 
 #[cfg(test)]
 mod tests {
     use super::parse;
-    use firecraft_model::UtcTime;
+    use crate::time::UtcTime;
     use firecraft_testkit::covers;
 
     /// 1994-11-06T08:49:37Z, the example of RFC 9110.
-    const EXAMPLE_MS: i64 = 784_111_777_000;
+    const EXAMPLE: i64 = 784_111_777;
+
+    /// The instant of `seconds` since the epoch, to read it as a calendar date.
+    fn at(seconds: i64) -> UtcTime {
+        UtcTime::from_millis_since_epoch(seconds.checked_mul(1000).unwrap())
+    }
 
     fn now() -> UtcTime {
         // 2026-12-25T12:00:00Z.
@@ -215,31 +217,31 @@ mod tests {
 
     #[test]
     fn reads_the_three_forms_of_rfc_9110() {
-        covers!("ARC-052");
-        let example = Some(UtcTime::from_millis_since_epoch(EXAMPLE_MS));
+        covers!("CON-015", "ARC-052");
+        let example = Some(EXAMPLE);
         assert_eq!(parse("Sun, 06 Nov 1994 08:49:37 GMT", now()), example);
         assert_eq!(parse("Sunday, 06-Nov-94 08:49:37 GMT", now()), example);
         assert_eq!(parse("Sun Nov  6 08:49:37 1994", now()), example);
         assert_eq!(parse(" Sun, 06 Nov 1994 08:49:37 GMT\t", now()), example);
         assert_eq!(
             parse("Fri, 25 Dec 2026 12:00:00 GMT", now()),
-            Some(UtcTime::from_millis_since_epoch(1_798_200_000_000))
+            Some(1_798_200_000)
         );
         // A leap day, and the end of a year.
         assert_eq!(
-            parse("Tue, 29 Feb 2028 00:00:00 GMT", now()).map(|t| t.to_string()),
+            parse("Tue, 29 Feb 2028 00:00:00 GMT", now()).map(|t| at(t).to_string()),
             Some("2028-02-29T00:00:00.000Z".to_owned())
         );
         assert_eq!(
-            parse("Thu, 31 Dec 2026 23:59:59 GMT", now()).map(|t| t.to_string()),
+            parse("Thu, 31 Dec 2026 23:59:59 GMT", now()).map(|t| at(t).to_string()),
             Some("2026-12-31T23:59:59.000Z".to_owned())
         );
     }
 
     #[test]
     fn a_two_digit_year_is_never_more_than_fifty_years_ahead() {
-        covers!("ARC-052");
-        let year = |text: &str| parse(text, now()).map(|t| t.to_civil().year);
+        covers!("CON-015", "ARC-052");
+        let year = |text: &str| parse(text, now()).map(|t| at(t).to_civil().year);
         assert_eq!(year("Monday, 01-Jan-76 00:00:00 GMT"), Some(2076));
         assert_eq!(year("Tuesday, 01-Jan-77 00:00:00 GMT"), Some(1977));
         assert_eq!(year("Friday, 01-Jan-27 00:00:00 GMT"), Some(2027));
@@ -247,7 +249,7 @@ mod tests {
 
     #[test]
     fn anything_else_is_not_a_date() {
-        covers!("ARC-052");
+        covers!("CON-015", "ARC-052");
         for text in [
             "",
             "yesterday",

@@ -218,12 +218,16 @@ On macOS:
 
 **Systems:** Windows 11 and macOS 15, with the desktop app of the draft.
 
-1. In Notepad (Windows) or TextEdit (macOS), type `ya29.not-a-real-token`, select it and copy it.
-2. In FireCraft, open **Add connection**, choose the pasted token, click into its field and paste
-   with **Ctrl+V** (Windows) or **Cmd+V** (macOS). The text arrives in the field.
+1. In Notepad (Windows) or TextEdit (macOS), open the key file of a service account made for this
+   check in a project that holds nothing, select all of it and copy it. The offer of step 3 is
+   made for a pasted key or client secret that FireCraft accepted, not for a pasted token, so a
+   made-up text will not do.
+2. In FireCraft, open **Add connection**, choose the service account key, choose to paste it,
+   click into the field and paste with **Ctrl+V** (Windows) or **Cmd+V** (macOS). FireCraft
+   accepts the key and shows its project and account.
 3. When FireCraft offers to clear the clipboard, accept. Paste in Notepad or TextEdit: nothing is
    pasted. FireCraft says that a clipboard history may still hold what was copied.
-4. Cancel the connection. Select some text that FireCraft shows and is not secret (for example a
+4. Cancel the connection, and delete the key in the Google Cloud console. Select some text that FireCraft shows and is not secret (for example a
    connection's name in its settings) and copy it with **Ctrl+C** or **Cmd+C**. Paste it in
    Notepad or TextEdit: it is the same text.
 5. Try to copy from a masked field (one that shows dots): nothing is copied.

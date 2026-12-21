@@ -110,7 +110,7 @@ On a Standard database it never sends a query that breaks a limit Google documen
 FROM  orders  [ ] all collections named "orders"
 WHERE ( status == "paid"  AND  total >= 40 )  OR  tags array-contains-any ["vip","gift"]
 ORDER BY createdAt desc, total asc     LIMIT 50     SELECT status, total
-▶ Run   Σ Count · Sum · Average   { } Edit as JSON   ★ Save
+▶ Run   Σ Count · Sum · Average   { } JSON form   ★ Save
 ```
 
 | ID | Requirement | Milestone | Verify |

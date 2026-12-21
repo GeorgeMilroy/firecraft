@@ -545,6 +545,21 @@ impl Flow {
         if let Some(asked) = screens.emulators.discovery.controls(ui, TEXT, SECONDARY) {
             screens.asked.push(asked);
         }
+        // On the web, the emulators that do not grant the private network on a preflight may
+        // be out of this page's reach while the Firestore emulator is not (CON-030, KC-318).
+        if screens.platform == PlatformKind::Web
+            && let Some(Ran::Found(output)) = screens.emulators.discovery.last()
+            && emulators::hub_and_database_unreached(output)
+        {
+            ui.add_space(space::XS);
+            feedback::banner(
+                ui,
+                Status::Info,
+                &capability::hub_and_database_unreached_notice(),
+                None,
+            );
+            ui.add_space(space::XS);
+        }
         let found = screens.connections.found().to_vec();
         if found.is_empty() {
             if matches!(screens.emulators.discovery.last(), Some(Ran::Found(_))) {

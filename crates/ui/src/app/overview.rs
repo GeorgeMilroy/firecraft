@@ -564,16 +564,16 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
     if let Some(said) = connections::said(&view) {
         // The reason and the next step, in place of the results (UX-361, UX-006).
         let action = credential_action(&view);
-        if feedback::banner(
-            ui,
-            said.status,
-            &tr!(
-                "{state}. {next_step}",
-                state = said.state,
-                next_step = said.next_step
-            ),
-            action.as_deref(),
-        ) {
+        let mut sentence = tr!(
+            "{state}. {next_step}",
+            state = said.state,
+            next_step = said.next_step
+        );
+        // CON-015: the device's time, and Google's where it is known, beside the reason.
+        if let Some(times) = connections::state_clock_times(&view, formatting(screens)) {
+            sentence = tr!("{before} {times}", before = sentence, times = times);
+        }
+        if feedback::banner(ui, said.status, &sentence, action.as_deref()) {
             screens
                 .asked
                 .push((Action::GiveCredential(view.id.clone()), Via::default()));
@@ -597,8 +597,14 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
                 .then_some(view.credential.as_deref())
                 .flatten();
             let at = tested_at(last, formatting(screens));
-            if let Some(service) = results(ui, last, &at, &palette, google.is_some())
-                && let Some(account) = google
+            if let Some(service) = results(
+                ui,
+                last,
+                &at,
+                &palette,
+                google.is_some(),
+                formatting(screens),
+            ) && let Some(account) = google
             {
                 screens.asked.push((
                     Action::GrantAccess(account.to_owned(), granted_service(service)),
@@ -1165,6 +1171,7 @@ fn results(
     at: &str,
     palette: &Palette,
     grants: bool,
+    formatting: dates::Formatting<'_>,
 ) -> Option<ServiceName> {
     ui.label(Type::Small.wrapped(at).color(DETAIL.color(palette)));
     ui.add_space(space::S);
@@ -1197,7 +1204,7 @@ fn results(
     }
     let mut grant = None;
     for service in &last.test.services {
-        if service_row(ui, service, palette, grants) {
+        if service_row(ui, service, palette, grants, formatting) {
             grant = Some(service.service);
         }
         ui.add_space(space::S);
@@ -1218,7 +1225,13 @@ fn service_name(service: ServiceName) -> String {
 /// text, icon and color; and for a refusal or a failure what the answer named and what to do.
 /// In the Compact class the detail goes under the outcome, in its column. Returns whether
 /// **Grant access** was chosen, offered for a Google sign-in (`grants`) not granted the service.
-fn service_row(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: bool) -> bool {
+fn service_row(
+    ui: &mut Ui,
+    service: &ServiceReport,
+    palette: &Palette,
+    grants: bool,
+    formatting: dates::Formatting<'_>,
+) -> bool {
     let (status, outcome) = match service.outcome {
         Outcome::Reachable => (Status::Success, tr!("Reachable")),
         Outcome::ListingWorksDataUnknown => (Status::Info, tr!("Listing works")),
@@ -1251,20 +1264,26 @@ fn service_row(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: 
         if compact {
             ui.vertical(|ui| {
                 let _ = chip(ui, &outcome, Some(status.icon()), Tone::Status(status));
-                granted = details(ui, service, palette, grants);
+                granted = details(ui, service, palette, grants, formatting);
             });
         } else {
             fixed(ui, &mut |ui| {
                 let _ = chip(ui, &outcome, Some(status.icon()), Tone::Status(status));
             });
-            ui.vertical(|ui| granted = details(ui, service, palette, grants));
+            ui.vertical(|ui| granted = details(ui, service, palette, grants, formatting));
         }
     });
     granted
 }
 
 /// What a service's answer named and what to do, and **Grant access** where it is offered.
-fn details(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: bool) -> bool {
+fn details(
+    ui: &mut Ui,
+    service: &ServiceReport,
+    palette: &Palette,
+    grants: bool,
+    formatting: dates::Formatting<'_>,
+) -> bool {
     let detail = |ui: &mut Ui, text: String| {
         ui.label(Type::Small.wrapped(text).color(DETAIL.color(palette)));
     };
@@ -1302,6 +1321,12 @@ fn details(ui: &mut Ui, service: &ServiceReport, palette: &Palette, grants: bool
                  its time zone, then test again."
             ),
         );
+    }
+    // CON-015: both times where Google's answer gave its own, the device's alone otherwise.
+    if let Some(times) =
+        connections::clock_times(service.device_time, service.google_time, formatting)
+    {
+        detail(ui, times);
     }
     if let Some(permission) = &service.permission {
         detail(

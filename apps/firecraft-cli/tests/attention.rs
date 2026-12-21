@@ -175,3 +175,89 @@ fn the_date_of_the_stand_in_is_written_as_google_writes_it() {
         "Tue, 29 Feb 2000 00:00:00 GMT"
     );
 }
+
+/// The milliseconds since the epoch of an RFC 3339 time in UTC as the CLI prints it,
+/// `YYYY-MM-DDTHH:MM:SS.mmmZ` (Howard Hinnant's `days_from_civil`).
+fn millis_of(rfc3339: &str) -> i64 {
+    let number =
+        |range: std::ops::Range<usize>| rfc3339.get(range).unwrap().parse::<i64>().unwrap();
+    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let seconds = number(11..13) * 3600 + number(14..16) * 60 + number(17..19);
+    (days * 86_400 + seconds) * 1000 + number(20..23)
+}
+
+/// CON-015: the CLI prints both times of a clock far from Google's, in the error of a request
+/// that needs a token (as milliseconds since the epoch) and in each service's result of the
+/// connection test (as RFC 3339); Google's is the time its answer's `Date` named.
+#[test]
+fn the_cli_prints_both_times_of_a_clock_far_from_googles() {
+    covers!(E: "CON-015");
+    let google = Google::start();
+    let key = ServiceKey::new("deploy");
+    let (machine, id) = machine_with_key("attention-clock-times", &google, &key);
+    google
+        .oauth
+        .answer_tokens_with(TokenAnswer::InvalidGrant(InvalidGrant::Time));
+    let ahead = SystemTime::now() + Duration::from_secs(3 * 3600);
+    google.oauth.send_date(&http_date(ahead));
+    let failed = machine.fails("projects.list", &json!({ "connection": id }));
+    let device = fact(&failed, "device_time_ms").and_then(Value::as_i64);
+    let server = fact(&failed, "server_time_ms").and_then(Value::as_i64);
+    let (device, server) = (device.unwrap(), server.unwrap());
+    let named = i64::try_from(ahead.duration_since(UNIX_EPOCH).unwrap().as_secs()).unwrap() * 1000;
+    assert_eq!(server, named, "Google's time is its `Date`, to the second");
+    assert!(
+        (server - device - 3 * 3600 * 1000).abs() < 60_000,
+        "{device} {server}"
+    );
+    let tested = machine.ok("connections.test", &json!({ "connection": id }));
+    let services = tested["test"]["services"].as_array().unwrap();
+    assert!(!services.is_empty(), "{tested}");
+    for service in services {
+        assert_eq!(service["code"], "auth.token.clock_wrong", "{service}");
+        let device = millis_of(service["device_time"].as_str().unwrap());
+        assert_eq!(
+            millis_of(service["google_time"].as_str().unwrap()),
+            named,
+            "{service}"
+        );
+        assert!(
+            (named - device - 3 * 3600 * 1000).abs() < 60_000,
+            "{service}"
+        );
+    }
+}
+
+/// CON-015: without a `Date` on Google's answer the CLI prints the device's time in the
+/// connection's state, which needs attention, and no time of Google's.
+#[test]
+fn the_cli_prints_the_devices_time_when_googles_answer_has_none() {
+    covers!(E: "CON-015");
+    let google = Google::start();
+    let key = ServiceKey::new("deploy");
+    let (machine, id) = machine_with_key("attention-clock-or-key", &google, &key);
+    google
+        .oauth
+        .answer_tokens_with(TokenAnswer::InvalidGrant(InvalidGrant::Account));
+    let before = i64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let state = state_after_test(&machine, &id);
+    assert_eq!(state["code"], "auth.token.clock_or_key", "{state}");
+    let device = millis_of(state["device_time"].as_str().unwrap());
+    assert!((device - before).abs() < 60_000, "{state}");
+    assert_eq!(state["google_time"], Value::Null, "{state}");
+    let failed = machine.fails("projects.list", &json!({ "connection": id }));
+    assert!(fact(&failed, "device_time_ms").is_some(), "{failed}");
+    assert!(fact(&failed, "server_time_ms").is_none(), "{failed}");
+}

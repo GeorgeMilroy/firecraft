@@ -494,7 +494,15 @@ fn list(
             let Some(view) = shown.get(index) else {
                 continue;
             };
-            let (response, action) = entry(ui, view, &listed.connections, blocked, palette);
+            let times = connections::state_clock_times(view, super::overview::formatting(screens));
+            let (response, action) = entry(
+                ui,
+                view,
+                &listed.connections,
+                blocked,
+                times.as_deref(),
+                palette,
+            );
             if let Some(action) = action {
                 chosen = Some((index, action, response.clone()));
             }
@@ -555,6 +563,7 @@ fn entry(
     view: &ConnectionView,
     all: &[ConnectionView],
     blocked: Option<&str>,
+    times: Option<&str>,
     palette: &Palette,
 ) -> (Response, Option<Action>) {
     let said = connections::said(view);
@@ -590,12 +599,15 @@ fn entry(
                                 0.0,
                             ),
                             Layout::top_down(Align::Min),
-                            |ui| details(ui, view, said.as_ref(), palette),
+                            |ui| details(ui, view, palette),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                             action = actions_button(ui, view, all, blocked);
                         });
                     });
+                    if let Some(said) = &said {
+                        state(ui, said, times, palette);
+                    }
                 });
         },
     );
@@ -617,15 +629,17 @@ fn entry(
     (response, action)
 }
 
-/// An entry's details: name, lock, tag, project ID, principal, and its state when not ready.
-fn details(
-    ui: &mut Ui,
-    view: &ConnectionView,
-    said: Option<&connections::Said>,
-    palette: &Palette,
-) {
+/// Words in an entry, not selectable: the entry is one button, and a click anywhere on it opens
+/// it, or its menu with a secondary click (UX-364); a selectable label would take the click.
+fn words(ui: &mut Ui, text: impl Into<egui::WidgetText>) {
+    ui.add(egui::Label::new(text).selectable(false));
+}
+
+/// An entry's details: name, lock, tag, project ID and principal.
+fn details(ui: &mut Ui, view: &ConnectionView, palette: &Palette) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(
+        words(
+            ui,
             Type::Body
                 .wrapped(view.name.as_str())
                 .family(fonts::bold())
@@ -637,7 +651,8 @@ fn details(
         super::emulators::marker(ui, view);
         if view.read_only {
             a11y::icon_label(ui, Icon::Lock, tokens::icon::XS, MARK.color(palette));
-            ui.label(
+            words(
+                ui,
                 RichText::new(tr!("Read-only"))
                     .text_style(Type::Caption.style())
                     .color(DETAIL.color(palette)),
@@ -645,7 +660,8 @@ fn details(
         }
     });
     ui.horizontal_wrapped(|ui| {
-        ui.label(
+        words(
+            ui,
             RichText::new(view.project_id.as_str())
                 .text_style(Type::Mono.style())
                 .color(DETAIL.color(palette)),
@@ -658,14 +674,16 @@ fn details(
                 tokens::icon::XS,
                 MARK.color(palette),
             );
-            ui.label(
+            words(
+                ui,
                 RichText::new(tr!("Not in the last project list"))
                     .text_style(Type::Caption.style())
                     .color(DETAIL.color(palette)),
             );
         }
     });
-    ui.label(
+    words(
+        ui,
         Type::Small
             .wrapped(connections::principal(view))
             .color(DETAIL.color(palette)),
@@ -678,7 +696,8 @@ fn details(
             .as_ref()
             .and_then(|gcloud| gcloud.offered_principal.as_ref())
     {
-        ui.label(
+        words(
+            ui,
             Type::Small
                 .wrapped(tr!(
                     "The Google Cloud CLI now names {address}: open the connection to use it as \
@@ -688,15 +707,24 @@ fn details(
                 .color(DETAIL.color(palette)),
         );
     }
-    if let Some(said) = said {
-        ui.horizontal_wrapped(|ui| {
-            a11y::icon_label(
+}
+
+/// An entry's state when it is not ready, under its details and as wide as the card: the icon,
+/// then the words as one block beside it, with the clock's `times` where the refusal names the
+/// clock (CON-015). In a wrapping row the words' later lines would start under the icon, and
+/// beside the details they would leave the menu button's width unused all the way down.
+fn state(ui: &mut Ui, said: &connections::Said, times: Option<&str>, palette: &Palette) {
+    ui.horizontal_top(|ui| {
+        a11y::icon_label(
+            ui,
+            said.status.icon(),
+            tokens::icon::XS,
+            said.status.color(palette),
+        );
+        ui.vertical(|ui| {
+            ui.set_width(ui.available_width());
+            words(
                 ui,
-                said.status.icon(),
-                tokens::icon::XS,
-                said.status.color(palette),
-            );
-            ui.label(
                 Type::Small
                     .wrapped(tr!(
                         "{state}: {next_step}",
@@ -705,8 +733,11 @@ fn details(
                     ))
                     .color(NAME.color(palette)),
             );
+            if let Some(times) = times {
+                words(ui, Type::Small.wrapped(times).color(NAME.color(palette)));
+            }
         });
-    }
+    });
 }
 
 /// The button that opens an entry's menu, always shown, so that nothing is reached by hover

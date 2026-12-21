@@ -722,7 +722,11 @@ fn added_step(ui: &mut Ui, screens: &Screens, output: &AddOutput, project: &str)
             );
             ui.add_space(space::S);
             fact(ui, &tr!("Project"), &connection.project_id);
-            fact(ui, &tr!("Principal"), &words::principal(connection));
+            fact(
+                ui,
+                &tr!("Principal"),
+                &super::super::connections::principal(connection),
+            );
             let _ = environment_tag(ui, words::environment(connection.environment));
         }
         None => {
@@ -750,7 +754,7 @@ fn added_step(ui: &mut Ui, screens: &Screens, output: &AddOutput, project: &str)
         let principal = output
             .connection
             .as_ref()
-            .map_or_else(|| tr!("Unknown"), words::principal);
+            .map_or_else(|| tr!("Unknown"), super::super::connections::principal);
         report::show(ui, &screens.links(), test, &principal, project);
     }
 }

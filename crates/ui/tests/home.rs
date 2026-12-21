@@ -1056,6 +1056,94 @@ fn a_clock_an_hour_from_googles_is_said_on_the_overview_with_the_step_to_set_it(
     );
 }
 
+/// 2026-12-21 14:03:20 UTC, the device's time in the tests of the clock's times.
+const DEVICE_NOW: i64 = 1_797_861_800_000;
+
+/// A key connection whose token Google refused (`invalid_grant`) while the device's clock read
+/// [`DEVICE_NOW`], the answer dated `skew` seconds from it or not dated; after a restart, so that
+/// the test asks Google for a token. The system the interface runs on reports `offset`, and the
+/// user's settings follow it.
+fn refused_at_a_known_time(skew: Option<i64>, offset: Option<i32>) -> (HomeRig, Shell) {
+    let first = HomeRig::new();
+    first.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let home = first.restarted(CredentialHome::Vault, true);
+    home.rig
+        .clock
+        .set_utc(firecraft_model::UtcTime::from_millis_since_epoch(
+            DEVICE_NOW,
+        ));
+    home.network.answer(Answer::RefuseTokens);
+    home.network.dated(skew.map(|skew| home.google_date(skew)));
+    let alpha = home.list().first().unwrap().id.clone();
+    home.test(&alpha);
+    home.rig
+        .time_format
+        .set(offset, Some(ClockHours::TwentyFour));
+    let mut harness = home.mount(WIDE, HIGH);
+    let mut preferences = harness.state().0.preferences();
+    preferences.time_zone = firecraft_engine::settings::TimeZone::System;
+    preferences.clock = firecraft_engine::settings::ClockFormat::System;
+    harness.state_mut().0.set_preferences(preferences);
+    run(&home, &mut harness);
+    (home, harness)
+}
+
+#[test]
+fn a_refusal_that_may_be_the_clock_shows_the_devices_time_on_home_and_the_overview() {
+    covers!(UI: "CON-015", "ARC-072");
+    let (home, mut harness) = refused_at_a_known_time(None, None);
+    let times = "This computer's clock: 2026-12-21 14:03 UTC. Google's time could not be read \
+                 from its answer.";
+    assert!(says(&harness, times), "on Home: {:?}", labels(&harness));
+    open(&home, &mut harness, "Alpha");
+    assert!(
+        says(&harness, times),
+        "on the overview: {:?}",
+        labels(&harness)
+    );
+    assert!(says(&harness, "Needs attention."), "in the banner");
+}
+
+#[test]
+fn a_clock_far_from_googles_shows_both_times_on_the_overview() {
+    covers!(UI: "CON-015", "ARC-072");
+    let (home, mut harness) = refused_at_a_known_time(Some(3_600), None);
+    open(&home, &mut harness, "Alpha");
+    assert!(
+        says(
+            &harness,
+            "This computer's clock: 2026-12-21 14:03 UTC. Google's clock: 2026-12-21 15:03 UTC."
+        ),
+        "{:?}",
+        labels(&harness)
+    );
+}
+
+#[test]
+fn the_clocks_times_follow_the_time_zone_the_system_reports() {
+    covers!(UI: "CON-015", "ARC-072");
+    let (home, mut harness) = refused_at_a_known_time(Some(-3_600), Some(240));
+    open(&home, &mut harness, "Alpha");
+    assert!(
+        says(
+            &harness,
+            "This computer's clock: 2026-12-21 18:03 UTC+04:00. Google's clock: 2026-12-21 17:03 \
+             UTC+04:00."
+        ),
+        "{:?}",
+        labels(&harness)
+    );
+    let (_, harness) = refused_at_a_known_time(None, Some(240));
+    assert!(
+        says(
+            &harness,
+            "This computer's clock: 2026-12-21 18:03 UTC+04:00."
+        ),
+        "on Home: {:?}",
+        labels(&harness)
+    );
+}
+
 #[test]
 fn an_imported_connection_without_its_credential_says_how_to_give_it() {
     covers!(UI: "LOC-041");

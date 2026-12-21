@@ -11,7 +11,7 @@ pub(crate) mod credential;
 pub(crate) mod settings_of;
 
 use egui::Ui;
-use firecraft_engine::connections::view::{ConnectionView, Tag};
+use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
 use firecraft_i18n::tr;
 
 use super::screens::Screens;
@@ -171,28 +171,44 @@ pub(crate) fn menu_items(
     chosen
 }
 
-/// The switcher's list in sections by credential (CON-108): each credential's connections under
-/// its principal, in the order of its first connection; a connection without a credential to
-/// share is a section of its own.
+/// The switcher's list in sections by credential (CON-108), in the order of each section's first
+/// connection: each credential's connections under its principal; every pasted-token connection
+/// under "Pasted tokens", whatever its token (CON-029); every emulator connection under
+/// "Emulators". Any other connection without a credential to share is a section of its own,
+/// under its principal.
 pub(crate) fn by_credential(listed: &[&ConnectionView]) -> Vec<(Option<String>, Vec<usize>)> {
-    let mut sections: Vec<(Option<String>, Option<String>, Vec<usize>)> = Vec::new();
+    /// What puts connections in one section.
+    #[derive(PartialEq, Eq)]
+    enum Shared {
+        Credential(String),
+        PastedTokens,
+        Emulators,
+    }
+    let mut sections: Vec<(Option<Shared>, String, Vec<usize>)> = Vec::new();
     for (index, view) in listed.iter().enumerate() {
-        let found = view.credential.as_ref().and_then(|credential| {
+        let shared = match view.method {
+            MethodName::PastedToken => Some(Shared::PastedTokens),
+            MethodName::Emulator => Some(Shared::Emulators),
+            _ => view.credential.clone().map(Shared::Credential),
+        };
+        let found = shared.as_ref().and_then(|shared| {
             sections
                 .iter_mut()
-                .find(|(key, _, _)| key.as_ref() == Some(credential))
+                .find(|(key, _, _)| key.as_ref() == Some(shared))
         });
-        match found {
-            Some((_, _, members)) => members.push(index),
-            None => sections.push((
-                view.credential.clone(),
-                Some(super::connections::principal(view)),
-                vec![index],
-            )),
+        if let Some((_, _, members)) = found {
+            members.push(index);
+            continue;
         }
+        let heading = match shared {
+            Some(Shared::PastedTokens) => tr!("Pasted tokens"),
+            Some(Shared::Emulators) => tr!("Emulators"),
+            Some(Shared::Credential(_)) | None => super::connections::principal(view),
+        };
+        sections.push((shared, heading, vec![index]));
     }
     sections
         .into_iter()
-        .map(|(_, heading, members)| (heading, members))
+        .map(|(_, heading, members)| (Some(heading), members))
         .collect()
 }

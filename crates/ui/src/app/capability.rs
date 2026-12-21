@@ -309,6 +309,19 @@ pub fn loopback_blocked_notice() -> String {
     )
 }
 
+/// What the web app says when a discovery run reached the Firestore emulator but neither the
+/// Emulator Hub nor the Realtime Database emulator (CON-030): this browser may be the cause,
+/// and the desktop app is not held back by a browser. It states no browser's behaviour, which
+/// the knowledge register does not settle yet (KC-306).
+#[must_use]
+pub fn hub_and_database_unreached_notice() -> String {
+    tr!(
+        "The Firestore emulator answered this page, but the Emulator Hub and the Realtime \
+         Database emulator did not. This browser may not let a web page reach them. If they \
+         run, the desktop app for Windows and macOS can reach them."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Browser, can_reach_loopback, local_network_notice, safer_choice};

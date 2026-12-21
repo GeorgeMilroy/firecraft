@@ -205,6 +205,22 @@ pub(crate) fn summary(output: &DiscoverOutput) -> Vec<String> {
     lines
 }
 
+/// Whether a run reached the Firestore emulator but neither an Emulator Hub nor the Realtime
+/// Database emulator (CON-030). The hub and the Realtime Database emulator do not grant the
+/// private network on a preflight, and the Firestore emulator does (KC-022, KC-318), so on the
+/// web a browser that requires that grant would show exactly this. Which browsers require it is
+/// not known yet (KC-306), and they may as well not run: the web app says what it found and what
+/// may be the cause, nothing more.
+pub(crate) fn hub_and_database_unreached(output: &DiscoverOutput) -> bool {
+    let found = |service: ServiceName| {
+        output
+            .emulators
+            .iter()
+            .any(|emulator| emulator.service == service)
+    };
+    output.hubs == 0 && found(ServiceName::Firestore) && !found(ServiceName::RealtimeDatabase)
+}
+
 /// What to do when discovery found nothing (CON-127).
 pub(crate) fn none_found() -> (String, String) {
     (

@@ -172,8 +172,10 @@ struct Received {
 struct GoogleState {
     /// The projects Google knows; any other is "not found" everywhere.
     known: BTreeSet<String>,
-    /// The token endpoint refuses the key (`invalid_grant`, no `Date`).
+    /// The token endpoint refuses the key (`invalid_grant`, with `date` as its `Date`).
     refuse_tokens: bool,
+    /// The `Date` header of the token endpoint's refusals, if they carry one.
+    date: Option<&'static str>,
     /// The token endpoint fails for a reason other than the credential (503).
     fail_tokens: bool,
     /// Every probe is refused for want of a permission.
@@ -248,7 +250,13 @@ impl Google {
         });
         if host == "oauth2.googleapis.com" {
             if state.refuse_tokens {
-                return response(400, r#"{"error":"invalid_grant"}"#);
+                let mut refusal = response(400, r#"{"error":"invalid_grant"}"#);
+                if let Some(date) = state.date {
+                    refusal
+                        .headers
+                        .push(firecraft_ports::Header::new("date", date).unwrap());
+                }
+                return refusal;
             }
             if state.fail_tokens {
                 return response(503, r#"{"error":"backend_error"}"#);
@@ -1158,6 +1166,69 @@ fn the_test_reports_refusals_and_a_credential_that_stopped_working() {
     assert_eq!(tested["test"]["services"][0]["outcome"], "reachable");
     assert_eq!(rig.list()[0]["state"], json!({"state": "ready"}));
     assert!(rig.engine.take_changes().connections.changed.contains(&id));
+}
+
+/// A refusal the device's clock may have caused carries the device's time, in the connection's
+/// state and in each service's result, so that the interface and the CLI can show it (CON-015).
+/// The answer had no `Date`, so Google's time is not known.
+#[test]
+fn a_refusal_without_googles_time_carries_the_devices_time() {
+    covers!("CON-015");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let rig = rig.restarted(&WITH_VAULT);
+    rig.google.set(|state| state.refuse_tokens = true);
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    // The rig's clock: 2025-12-19 at midnight UTC.
+    let device = "2025-12-19T00:00:00.000Z";
+    for service in tested["test"]["services"].as_array().unwrap() {
+        assert_eq!(service["code"], "auth.token.clock_or_key", "{service}");
+        assert_eq!(service["device_time"], device, "{service}");
+        assert_eq!(service["google_time"], Value::Null, "{service}");
+    }
+    let state = &rig.list()[0]["state"];
+    assert_eq!(state["state"], "needs_attention", "{state}");
+    assert_eq!(state["code"], "auth.token.clock_or_key", "{state}");
+    assert_eq!(state["device_time"], device, "{state}");
+    assert_eq!(state["google_time"], Value::Null, "{state}");
+}
+
+/// A clock three hours from Google's: each service's result carries both times, and the
+/// connection does not need attention, so its state carries neither (CON-015).
+#[test]
+fn a_clock_far_from_googles_carries_both_times() {
+    covers!("CON-015");
+    let rig = rig();
+    let id = id_of(&rig.add_key(&json!({})));
+    let rig = rig.restarted(&WITH_VAULT);
+    rig.google.set(|state| {
+        state.refuse_tokens = true;
+        state.date = Some("Fri, 19 Dec 2025 03:00:00 GMT");
+    });
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    for service in tested["test"]["services"].as_array().unwrap() {
+        assert_eq!(service["code"], "auth.token.clock_wrong", "{service}");
+        assert_eq!(service["device_time"], "2025-12-19T00:00:00.000Z");
+        assert_eq!(service["google_time"], "2025-12-19T03:00:00.000Z");
+    }
+    let state = &rig.list()[0]["state"];
+    assert_eq!(state, &json!({"state": "ready"}));
+    // Another failure carries neither time.
+    rig.google.set(|state| {
+        state.refuse_tokens = false;
+        state.fail_tokens = true;
+    });
+    let failed = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    for service in failed["test"]["services"].as_array().unwrap() {
+        assert_eq!(service["device_time"], Value::Null, "{service}");
+        assert_eq!(service["google_time"], Value::Null, "{service}");
+    }
 }
 
 /// After a renewal that failed for a reason other than the credential, only the user ends the

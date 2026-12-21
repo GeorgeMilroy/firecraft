@@ -13,11 +13,12 @@ use firecraft_engine::connections::view::{
 };
 use firecraft_engine::{Changes, Invocation, Invoker, STORE_UNAVAILABLE, StoreState};
 use firecraft_i18n::tr;
-use firecraft_model::Category;
+use firecraft_model::{Category, UtcTime};
 
 use super::kept::ended;
 use super::view::{self, Load};
 use crate::components::chip::{Environment, Status};
+use crate::dates;
 use crate::wire;
 
 /// The saved connections, and the listing on its way.
@@ -162,17 +163,21 @@ pub(crate) const fn environment(view: &ConnectionView) -> Environment {
     }
 }
 
-/// Who the connection acts as (UX-360): the principal of its credential, cleaned as the engine
-/// gives it (SEC-128), the label typed for a pasted token, or that it is not known.
+/// Who the connection acts as (UX-360, CON-029), as every screen names it: the principal of its
+/// credential, cleaned as the engine gives it (SEC-128); for a pasted token, "Unknown (pasted
+/// token)", or the label the user typed with words that say it is a pasted token and was not
+/// checked. The label never counts as a principal (CON-101): it is only shown.
 pub(crate) fn principal(view: &ConnectionView) -> String {
     if let Some(principal) = &view.principal {
         return principal.shown.clone();
     }
     match (view.method, &view.principal_label) {
         (MethodName::Emulator, _) => tr!("Emulator"),
-        (MethodName::PastedToken, Some(label)) => {
-            tr!("{label}, as you named it", label = label.as_str())
-        }
+        (MethodName::PastedToken, Some(label)) => tr!(
+            "{label} (pasted token, not checked)",
+            label = label.as_str()
+        ),
+        (MethodName::PastedToken, None) => tr!("Unknown (pasted token)"),
         _ => tr!("Account not known"),
     }
 }
@@ -223,6 +228,7 @@ pub(crate) fn said(view: &ConnectionView) -> Option<Said> {
             category,
             code,
             next,
+            ..
         } => Said {
             status: Status::Danger,
             state: tr!("Needs attention"),
@@ -393,6 +399,45 @@ pub(crate) fn key_step(next: &str) -> Option<String> {
     })
 }
 
+/// The times of a refusal the device's clock may have caused (CON-015), in words: this
+/// computer's time when Google answered and, where its answer gave one that could be read,
+/// Google's. Both go through the one date module, so that they follow the user's time zone and
+/// clock (ARC-072). `None` without the device's time, which every such refusal carries.
+pub(crate) fn clock_times(
+    device: Option<UtcTime>,
+    google: Option<UtcTime>,
+    formatting: dates::Formatting<'_>,
+) -> Option<String> {
+    let device = dates::date_time(device?, formatting);
+    Some(match google {
+        Some(google) => tr!(
+            "This computer's clock: {device}. Google's clock: {google}.",
+            device = device,
+            google = dates::date_time(google, formatting)
+        ),
+        None => tr!(
+            "This computer's clock: {device}. Google's time could not be read from its answer.",
+            device = device
+        ),
+    })
+}
+
+/// The times of `view`'s state, in words, when it needs attention for a refusal the device's
+/// clock may have caused (CON-015).
+pub(crate) fn state_clock_times(
+    view: &ConnectionView,
+    formatting: dates::Formatting<'_>,
+) -> Option<String> {
+    match &view.state {
+        ConnectionState::NeedsAttention {
+            device_time,
+            google_time,
+            ..
+        } => clock_times(*device_time, *google_time, formatting),
+        _ => None,
+    }
+}
+
 /// Whether a request can be sent for `view` now: the engine refuses a test of a connection
 /// that has no credential to use or that this build cannot use.
 pub(crate) const fn usable(view: &ConnectionView) -> bool {
@@ -527,6 +572,8 @@ mod tests {
                 category: "auth",
                 code,
                 next,
+                device_time: None,
+                google_time: None,
             },
             project_gone: false,
             last_test: None,
@@ -571,6 +618,83 @@ mod tests {
         assert!(
             step.contains("supply the key again, or a new key of the service account"),
             "{step}"
+        );
+    }
+
+    /// A connection signed in as `method`, with `credential` to share and `label` typed for its
+    /// principal.
+    fn of(
+        name: &str,
+        method: MethodName,
+        credential: Option<&str>,
+        label: Option<&str>,
+    ) -> ConnectionView {
+        ConnectionView {
+            name: name.to_owned(),
+            method,
+            credential: credential.map(str::to_owned),
+            principal_label: label.map(str::to_owned),
+            state: ConnectionState::Ready,
+            ..refused("auth.token.credential_refused", None)
+        }
+    }
+
+    #[test]
+    fn a_pasted_tokens_principal_is_unknown_or_the_label_said_as_not_checked() {
+        firecraft_testkit::covers!("CON-029");
+        let unknown = of("Gamma", MethodName::PastedToken, None, None);
+        assert_eq!(principal(&unknown), "Unknown (pasted token)");
+        let labelled = of("Gamma", MethodName::PastedToken, None, Some("Ops laptop"));
+        assert_eq!(
+            principal(&labelled),
+            "Ops laptop (pasted token, not checked)"
+        );
+        // A label typed for another kind is not shown as its principal (CON-101).
+        let key = of(
+            "Alpha",
+            MethodName::ServiceAccountKey,
+            None,
+            Some("Ops laptop"),
+        );
+        assert_eq!(principal(&key), "Account not known");
+        assert_eq!(
+            principal(&of("Local", MethodName::Emulator, None, None)),
+            "Emulator"
+        );
+    }
+
+    #[test]
+    fn by_credential_puts_pasted_tokens_and_emulators_each_in_one_section() {
+        firecraft_testkit::covers!("CON-108", "CON-029");
+        let views = [
+            of("Gamma", MethodName::PastedToken, Some("pasted-1"), None),
+            of("Alpha", MethodName::ServiceAccountKey, Some("key-1"), None),
+            of("Local", MethodName::Emulator, None, None),
+            of(
+                "Delta",
+                MethodName::PastedToken,
+                Some("pasted-2"),
+                Some("Ops"),
+            ),
+            of("Beta", MethodName::ServiceAccountKey, Some("key-1"), None),
+            // No token given in this run: still with the pasted tokens.
+            of("Epsilon", MethodName::PastedToken, None, None),
+            of("Other local", MethodName::Emulator, None, None),
+            // A key connection whose key is not on this device has none to share.
+            of("Zeta", MethodName::ServiceAccountKey, None, None),
+            of("Eta", MethodName::ServiceAccountKey, None, None),
+        ];
+        let listed: Vec<&ConnectionView> = views.iter().collect();
+        let sections = super::super::editing::by_credential(&listed);
+        assert_eq!(
+            sections,
+            [
+                (Some("Pasted tokens".to_owned()), vec![0, 3, 5]),
+                (Some("Account not known".to_owned()), vec![1, 4]),
+                (Some("Emulators".to_owned()), vec![2, 6]),
+                (Some("Account not known".to_owned()), vec![7]),
+                (Some("Account not known".to_owned()), vec![8]),
+            ]
         );
     }
 }

@@ -419,6 +419,11 @@ All notable changes to FireCraft are recorded here. The format follows
   to, after a caution that names both accounts.
 - Times follow the system's time zone and its 12- or 24-hour clock where the system reports them
   (Windows and the browsers do); Settings says what the system reports.
+- When Google refuses a key and this computer's clock may be the cause, Projects, the overview and
+  `firecraft-cli` show this computer's time and, where Google's answer gave one, Google's time.
+- On the web, when looking for emulators reaches the Firestore emulator but not the Emulator Hub
+  or the Realtime Database emulator, Add connection says that the browser may be the cause and
+  that the desktop app can reach them.
 
 ### Changed
 
@@ -449,6 +454,11 @@ All notable changes to FireCraft are recorded here. The format follows
   the browsers; Linux still shows UTC on a 24-hour clock and says so in Settings.
 - The CLI's help for `--confirm` names the text that each command asking for a confirmation
   expects, not only those of `data.clear` and `data.erase_all`, and says that a refusal names it.
+- A pasted token's account is shown as "Unknown (pasted token)", or as its label marked as a
+  pasted token that was not checked, on every screen. Grouped by credential, the switcher puts all
+  pasted tokens under "Pasted tokens" and all emulators under "Emulators".
+- On Projects, the state of a connection that is not ready is written as one block beside its
+  icon, across the whole entry.
 
 ### Fixed
 

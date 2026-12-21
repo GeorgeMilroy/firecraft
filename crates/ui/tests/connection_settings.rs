@@ -610,6 +610,38 @@ fn the_switcher_can_group_by_credential_under_each_principal() {
 }
 
 #[test]
+fn grouped_by_credential_every_pasted_token_is_under_one_heading() {
+    covers!(UI: "CON-108", "CON-029");
+    let home = HomeRig::new();
+    let gamma = home.add_token("Gamma", false);
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let delta = home.add_token("Delta", false);
+    home.arrange(&[
+        (gamma.as_str(), None),
+        (alpha.as_str(), None),
+        (delta.as_str(), None),
+    ]);
+    let mut harness = home.mount(WIDE, HIGH);
+    // Each pasted token's principal, on Home.
+    assert_eq!(
+        harness.query_all_by_label("Unknown (pasted token)").count(),
+        2
+    );
+    let on_home = harness.query_all_by_label("Pasted tokens").count();
+    click(&mut harness, "Choose a connection");
+    activate(&home, &mut harness, Role::RadioButton, "Credential");
+    assert_eq!(
+        harness.query_all_by_label("Pasted tokens").count(),
+        on_home.checked_add(1).unwrap(),
+        "one heading for both tokens"
+    );
+    assert_eq!(
+        switcher_items(&harness),
+        ["Gamma · Staging", "Delta · Staging", "Alpha · Production"]
+    );
+}
+
+#[test]
 fn the_switchers_grouping_is_kept_in_the_settings_and_read_again_at_the_next_start() {
     covers!(UI: "CON-108");
     use firecraft_engine::commands::settings::{Get, GetParams};

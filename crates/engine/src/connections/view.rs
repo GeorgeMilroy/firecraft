@@ -12,7 +12,7 @@ use firecraft_clients::{
     remedy,
 };
 use firecraft_model::{
-    Category, Error, ErrorCode, OutsideText, StaticText, UtcTime, error_code, text,
+    Category, Error, ErrorCode, FactValue, OutsideText, StaticText, UtcTime, error_code, text,
 };
 use firecraft_store::keeping::CredentialHome;
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
@@ -222,6 +222,18 @@ pub enum ConnectionState {
         /// `set_clock_or_replace_key`, `replace_key_or_account` or `enable_or_replace_key`
         /// (CON-015, CON-053).
         next: Option<&'static str>,
+        /// For a refusal the device's clock may have caused (`auth.token.clock_or_key`,
+        /// `auth.token.clock_wrong`), the device's time when Google answered (CON-015); `None`
+        /// for any other. On the wire, RFC 3339 in UTC.
+        #[serde(serialize_with = "maybe_rfc3339")]
+        #[schemars(with = "Option<String>")]
+        device_time: Option<UtcTime>,
+        /// Google's time, from its answer's `Date` header, where the answer carried one that
+        /// could be read (CON-015, KC-270, KC-299); `None` otherwise. On the wire, RFC 3339 in
+        /// UTC.
+        #[serde(serialize_with = "maybe_rfc3339")]
+        #[schemars(with = "Option<String>")]
+        google_time: Option<UtcTime>,
     },
     /// Its credential must be supplied (`connections.set_credential`).
     CredentialNeeded {
@@ -396,15 +408,34 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
                         reason: CredentialNeed::SessionEnded,
                     }
                 }
-                Some(error) => ConnectionState::NeedsAttention {
-                    category: error.category().as_str(),
-                    code: error.code().as_str(),
-                    next: super::google::next_of(&error),
-                },
+                Some(error) => {
+                    let (device_time, google_time) = clock_times(&error);
+                    ConnectionState::NeedsAttention {
+                        category: error.category().as_str(),
+                        code: error.code().as_str(),
+                        next: super::google::next_of(&error),
+                        device_time,
+                        google_time,
+                    }
+                }
                 None => ConnectionState::Ready,
             }
         }
     }
+}
+
+/// The two times of a refusal the device's clock may have caused (CON-015): the device's when
+/// the answer arrived, and Google's from the answer's `Date` where it could be read. Both are
+/// `None` for any other error, which carries neither fact.
+pub(crate) fn clock_times(error: &Error) -> (Option<UtcTime>, Option<UtcTime>) {
+    let time = |name: &str| match error.fact(name)? {
+        FactValue::Signed(millis) => Some(UtcTime::from_millis_since_epoch(millis)),
+        FactValue::Unsigned(millis) => i64::try_from(millis)
+            .ok()
+            .map(UtcTime::from_millis_since_epoch),
+        FactValue::Static(_) | FactValue::Declared(_) | FactValue::Flag(_) => None,
+    };
+    (time("device_time_ms"), time("server_time_ms"))
 }
 
 /// `held` as the interface shows it.
@@ -546,6 +577,17 @@ pub struct ServiceReport {
     pub project: Option<Shown>,
     /// What to do.
     pub remedy: Option<RemedyReport>,
+    /// For a failure the device's clock may have caused (`auth.token.clock_wrong`,
+    /// `auth.token.clock_or_key`), the device's time when Google answered (CON-015); `None`
+    /// otherwise. On the wire, RFC 3339 in UTC.
+    #[serde(serialize_with = "maybe_rfc3339")]
+    #[schemars(with = "Option<String>")]
+    pub device_time: Option<UtcTime>,
+    /// Google's time, from its answer's `Date` header, where one could be read (CON-015,
+    /// KC-270, KC-299); `None` otherwise. On the wire, RFC 3339 in UTC.
+    #[serde(serialize_with = "maybe_rfc3339")]
+    #[schemars(with = "Option<String>")]
+    pub google_time: Option<UtcTime>,
 }
 
 /// The connection test's report (CON-002).
@@ -636,6 +678,8 @@ pub(crate) fn report(test: &ConnectionTest, target: &ReportFor<'_>) -> TestRepor
                 api: None,
                 project: None,
                 remedy: None,
+                device_time: None,
+                google_time: None,
             };
             match result {
                 ServiceResult::Reachable => {}
@@ -660,6 +704,7 @@ pub(crate) fn report(test: &ConnectionTest, target: &ReportFor<'_>) -> TestRepor
                     report.outcome = Outcome::Failed;
                     report.category = Some(error.category().as_str());
                     report.code = Some(error.code().as_str());
+                    (report.device_time, report.google_time) = clock_times(error);
                 }
                 ServiceResult::Refused(refusal) => {
                     let error = refusal.error();

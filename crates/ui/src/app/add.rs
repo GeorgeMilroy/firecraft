@@ -1282,7 +1282,7 @@ impl Add {
                 &tr!(
                     "Another project with the credential of {name}: {principal}.",
                     name = from.name.as_str(),
-                    principal = words::principal(from)
+                    principal = super::connections::principal(from)
                 ),
             );
         }
@@ -1388,7 +1388,11 @@ impl Add {
                         ),
                     );
                 }
-                fact(ui, &tr!("Principal"), &words::principal(connection));
+                fact(
+                    ui,
+                    &tr!("Principal"),
+                    &super::connections::principal(connection),
+                );
                 self.file_not_needed(ui);
             }
             Some(Outcome::Added(output)) => {
@@ -1402,7 +1406,11 @@ impl Add {
                     );
                     ui.add_space(space::S);
                     fact(ui, &tr!("Project"), &connection.project_id);
-                    fact(ui, &tr!("Principal"), &words::principal(connection));
+                    fact(
+                        ui,
+                        &tr!("Principal"),
+                        &super::connections::principal(connection),
+                    );
                     ui.horizontal_wrapped(|ui| {
                         let _ = environment_tag(ui, words::environment(connection.environment));
                         if connection.read_only {
@@ -1429,9 +1437,10 @@ impl Add {
                 if let Some(test) = &output.test {
                     ui.add_space(space::S);
                     let (principal, project) = match &output.connection {
-                        Some(connection) => {
-                            (words::principal(connection), connection.project_id.clone())
-                        }
+                        Some(connection) => (
+                            super::connections::principal(connection),
+                            connection.project_id.clone(),
+                        ),
                         None => (tr!("Unknown"), self.form.project.trim().to_owned()),
                     };
                     report::show(ui, &links, test, &principal, &project);
@@ -1631,8 +1640,8 @@ impl Add {
             return;
         };
         let name = connection.name.clone();
-        let old =
-            principal_shown(&confirm.check.old).unwrap_or_else(|| words::principal(connection));
+        let old = principal_shown(&confirm.check.old)
+            .unwrap_or_else(|| super::connections::principal(connection));
         let principals = confirm.check.principals;
         let new = confirm
             .check

@@ -498,6 +498,36 @@ fn a_browser_that_cannot_reach_this_computer_from_an_https_page_is_not_asked_to(
 }
 
 #[test]
+fn on_the_web_a_run_that_reaches_firestore_but_not_the_hub_says_the_browser_may_be_the_cause() {
+    covers!(UI: "CON-030");
+    use firecraft_ui::app::capability::hub_and_database_unreached_notice;
+    let notice = hub_and_database_unreached_notice();
+    // No hub answers; the Firestore emulator answers at its default port, the Realtime Database
+    // emulator does not.
+    let emulating = Emulating::on(PlatformKind::Web);
+    emulating.suite.firestore_runs(FIRESTORE);
+    let mut harness = method(&emulating, WIDE);
+    assert!(!says(&harness, &notice), "nothing is said before a run");
+    press(&emulating, &mut harness, "Find emulators");
+    assert!(says(&harness, &notice), "{}", everything(&harness));
+    assert!(says(&harness, "desktop app"));
+    // A hub that answers: the page reached it, and nothing is said.
+    let emulating = Emulating::on(PlatformKind::Web);
+    emulating.suite.hub_lists_firestore();
+    emulating.suite.firestore_runs(FIRESTORE);
+    let mut harness = method(&emulating, WIDE);
+    press(&emulating, &mut harness, "Find emulators");
+    assert!(says(&harness, "This run found 1 running emulator."));
+    assert!(!says(&harness, &notice), "{}", everything(&harness));
+    // The desktop app is not held back by a browser: nothing is said there.
+    let emulating = Emulating::new();
+    emulating.suite.firestore_runs(FIRESTORE);
+    let harness = method(&emulating, WIDE);
+    assert!(says(&harness, "This run found 1 running emulator."));
+    assert!(!says(&harness, &notice), "{}", everything(&harness));
+}
+
+#[test]
 fn the_web_says_it_reaches_emulators_on_this_computer_only_and_why() {
     covers!(UI: "CON-035");
     let emulating = Emulating::on(PlatformKind::Web);

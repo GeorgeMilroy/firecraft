@@ -8,7 +8,7 @@
 
 use firecraft_engine::StoreState;
 use firecraft_engine::commands::connections::Notice;
-use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
+use firecraft_engine::connections::view::Tag;
 use firecraft_i18n::tr;
 use firecraft_model::{Error, FactValue};
 use firecraft_ports::PlatformKind;
@@ -216,21 +216,5 @@ pub(crate) const fn environment(tag: Tag) -> Environment {
         Tag::Staging => Environment::Staging,
         Tag::Development => Environment::Development,
         Tag::Local => Environment::Local,
-    }
-}
-
-/// The principal of `connection` in words: its address cleaned, the label typed for a pasted
-/// token, or that it is not known (CON-029).
-pub(crate) fn principal(connection: &ConnectionView) -> String {
-    if let Some(principal) = &connection.principal {
-        return principal.shown.clone();
-    }
-    match (connection.method, &connection.principal_label) {
-        (MethodName::PastedToken, Some(label)) => tr!(
-            "{label} (pasted token, not checked)",
-            label = label.as_str()
-        ),
-        (MethodName::PastedToken, None) => tr!("Unknown (pasted token)"),
-        _ => tr!("Unknown"),
     }
 }

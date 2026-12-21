@@ -322,6 +322,10 @@ All notable changes to FireCraft are recorded here. The format follows
   your device, that it does not look for new versions by itself, and how to begin, with the
   emulators first as the way to try it without touching a real project. Skip or Escape leaves it
   for Projects; it is not shown again on that device until all data is erased.
+- The desktop app on Windows and macOS uses the system clipboard: a key, a token or an OAuth
+  client file copied in another program can be pasted into Add connection, and what you copy in
+  FireCraft can be pasted elsewhere. The clipboard is read only when you paste and written only
+  when you copy or cut, never from a hidden field, or when you choose to clear it.
 
 ### Fixed
 

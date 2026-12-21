@@ -12,7 +12,8 @@
 //! every top-level file named `LICENSE*`, `LICENCE*`, `COPYING*`, `NOTICE*` or `UNLICENSE`, and the
 //! file its manifest names as `license-file`. A package that ships none gets the standard text of
 //! each license it is taken under from `xtask/licenses/`, which holds a text for exactly the
-//! licenses `deny.toml` allows, with the authors its manifest names; a license without a text there
+//! licenses `deny.toml` allows and those of its per-crate exceptions whose crates ship no license
+//! file, with the authors its manifest names; a license without a text there
 //! fails the bundle, as does a package whose source cannot be found. Identical texts are printed
 //! once, with the packages that use them.
 //!
@@ -1127,9 +1128,33 @@ mod tests {
             .iter()
             .map(|id| id.as_str().unwrap().to_owned())
             .collect();
+        // A license admitted for one crate only, whose text the bundle needs because a shipped
+        // crate under it has no license file of its own (`clipboard-win`).
+        let excepted: BTreeSet<String> = deny["licenses"]["exceptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|exception| exception["allow"].as_array().unwrap().iter())
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
         let texts = standard_texts().unwrap();
         let have: BTreeSet<String> = texts.keys().cloned().collect();
-        assert_eq!(have, allowed, "{TEXTS_DIR} must hold exactly these");
+        let beyond: BTreeSet<String> = have.difference(&allowed).cloned().collect();
+        assert!(
+            allowed.is_subset(&have),
+            "{TEXTS_DIR} lacks {:?}",
+            allowed.difference(&have).collect::<Vec<_>>()
+        );
+        assert!(
+            beyond.is_subset(&excepted),
+            "{TEXTS_DIR} holds a text of a license deny.toml admits nowhere: {beyond:?}"
+        );
+        assert_eq!(
+            beyond,
+            BTreeSet::from(["BSL-1.0".to_owned()]),
+            "{TEXTS_DIR} must hold exactly these beyond the allowed ones"
+        );
+        assert!(texts["BSL-1.0"].contains("Boost Software License - Version 1.0"));
         assert!(texts["MIT"].contains("Permission is hereby granted, free of charge"));
         assert!(texts["Apache-2.0"].contains("TERMS AND CONDITIONS FOR USE"));
         assert!(texts["Apache-2.0 WITH LLVM-exception"].contains("LLVM Exceptions"));

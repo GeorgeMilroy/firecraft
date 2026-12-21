@@ -305,11 +305,13 @@ egui = { version = "0.38.1", default-features = false }
 # The application frame of the desktop and browser apps (ADR-0001), which only those two apps may
 # name (ARC-011): the native window or the page's canvas, the event loop, input, and rendering.
 # Default features are off, which leaves out egui's own fonts (`default_fonts`; the fonts of
-# UX-065 are embedded by `ui`), system font fallback (`system_fonts`), clipboard and link opening
-# (`clipboard`, `links`; they arrive with the features that need them, behind SEC-033 and the
-# `Opener` port), saved window state (`persistence`; settings live in the store, ARC-090) and the
-# browser's spoken description of the focused control (`web_screen_reader`, an optional setting
-# of UX-132 that is not built yet). On:
+# UX-065 are embedded by `ui`), system font fallback (`system_fonts`), link opening (`links`; it
+# arrives with the feature that needs it, behind the `Opener` port), saved window state
+# (`persistence`; settings live in the store, ARC-090) and the browser's spoken description of the
+# focused control (`web_screen_reader`, an optional setting of UX-132 that is not built yet). The
+# system clipboard (`clipboard`, SEC-033) is not on here: the desktop app turns it on for Windows
+# and macOS only, in its own manifest, which says why; it does nothing in the browser, which
+# delivers its own clipboard events. On:
 # - `wgpu`: rendering through wgpu, as ADR-0001 decides, with wgpu's default backends: Direct3D 12
 #   and Vulkan on Windows, Metal on macOS, Vulkan and OpenGL ES on Linux, and WebGPU with the
 #   WebGL2 fallback in the browser;
@@ -320,7 +322,8 @@ egui = { version = "0.38.1", default-features = false }
 # last release 2026-12. Build time: no build script; its window and graphics crates have build
 # scripts and derive macros, and with these features compile no C on Windows, macOS, Linux or the
 # web (`objc-sys` and `wayland-backend` compile C only with features left off; `android-activity`
-# only for Android).
+# only for Android). With `clipboard`, the crates it adds on Windows and macOS have no build
+# script, no procedural macro and no C code.
 eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "accesskit", "x11", "wayland"] }
 
 # Test-only, for the test kit's interface harness (ARC-011, QA-065): drives an egui context

@@ -25,6 +25,16 @@ firecraft-ui.workspace = true
 # thread (`rt-multi-thread`), so that no command ever runs on the interface thread (ARC-040).
 tokio = { workspace = true, features = ["rt", "rt-multi-thread"] }
 
+# The system clipboard on Windows and macOS: what the user copies in another program can be pasted
+# into FireCraft, and what they copy in FireCraft reaches other programs (CON-010, CON-026,
+# CON-129). The toolkit reads it only for the paste shortcut and writes it only for a copy, a cut
+# or `copy_text`, never from a masked field (SEC-033). On Linux, which is a desktop platform only
+# from M11, the toolkit would also read the primary selection on every middle click and write it
+# whenever text is selected, so there the clipboard stays inside the process until that is
+# settled. The browser delivers its own clipboard events, so the web app needs none of this.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+eframe = { workspace = true, features = ["clipboard"] }
+
 [features]
 # Test-only (ARC-091): the store and its device key in the folder that FIRECRAFT_TEST_DATA_DIR
 # names, never in the user's data folder or the system keychain (LOC-017). Only test builds turn

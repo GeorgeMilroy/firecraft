@@ -52,6 +52,15 @@ exceptions = [
   # only, which have a workspace and a lock file of their own and run in the nightly job: it is
   # part of no build of the desktop app, the CLI or the web app, and of no test of the workspace.
   { allow = ["NCSA"], crate = "libfuzzer-sys" },
+  # The Windows clipboard, through which the toolkit pastes and copies text in the desktop app
+  # on Windows, and the error type it reports with. Both are under the Boost Software License
+  # 1.0 only. The license permits use, copying, changes and distribution in source and binary
+  # form; a distributor must keep the copyright notice and the license text with copies of the
+  # source, and need not do so with a program distributed only as machine code. They are part
+  # of the Windows build of the desktop app and of no other build. The project's owner accepted
+  # this exception on 2026-12-21.
+  { allow = ["BSL-1.0"], crate = "clipboard-win" },
+  { allow = ["BSL-1.0"], crate = "error-code" },
 ]
 
 [licenses.private]

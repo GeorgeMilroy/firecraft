@@ -46,3 +46,6 @@ connections.confirm_principal
 connections.discover_emulators
 connections.add_emulator
 connections.google_client.check
+connections.check_emulator_addresses
+connections.check_credential
+connections.credential_users

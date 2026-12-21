@@ -1909,6 +1909,7 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
             connection: id,
             access: super::access(&record),
             quota: Quota::of(&record),
+            gate: super::limit::Gate::new(record.request_concurrency),
         };
         let request = |url: &str| {
             HttpRequest::new(
@@ -2064,3 +2065,5 @@ fn erasing_all_data_forgets_every_connection_and_its_token() {
         );
     }
 }
+
+mod followups;

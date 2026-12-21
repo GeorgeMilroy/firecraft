@@ -478,3 +478,178 @@ async fn a_project_google_does_not_know_is_not_saved() {
     assert_eq!(folder.stored("connections"), 0);
     check_egress(&google.record.entries());
 }
+
+/// Adds a connection with a key made for the test, `read_only` as given, through the typed
+/// call the interface makes; gives its ID.
+async fn add_key(engine: &Engine, key: &KeyPair, name: &str, read_only: bool) -> String {
+    let added = engine
+        .by(Caller::Interface)
+        .call::<AddServiceAccount>(AddServiceAccountParams {
+            key: SecretText::new(key_file(key)),
+            project_id: None,
+            name: Some(name.to_owned()),
+            environment: Some(firecraft_engine::connections::view::Tag::Development),
+            read_only,
+            pasted: false,
+        })
+        .outcome()
+        .await
+        .unwrap();
+    added.connection.unwrap().id
+}
+
+/// The scopes of every assertion the token endpoint received, each as one set.
+fn asserted_scopes(google: &Google) -> Vec<std::collections::BTreeSet<String>> {
+    google
+        .oauth
+        .assertions()
+        .iter()
+        .map(|assertion| {
+            assertion
+                .claim("scope")
+                .unwrap_or_default()
+                .split(' ')
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// A read-only connection asks the real token endpoint's stand-in, with a signed assertion, for
+/// the read-only scopes of the table wherever one exists, and never for a scope that writes
+/// where a read-only one is offered (SEC-008, CON-013).
+#[tokio::test]
+async fn a_read_only_connection_asks_for_read_only_scopes() {
+    covers!(C: "SEC-008", "CON-013");
+    use firecraft_auth::SCOPE_TABLE;
+    let google = google();
+    let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
+    google.oauth.verify_with(key.public_key_raw());
+    let folder = Folder::new();
+    let engine = engine(&folder, &google);
+    let id = add_key(&engine, &key, "Read only", true).await;
+    run(&engine, "connections.test", json!({ "connection": id }))
+        .await
+        .unwrap();
+    run(&engine, "projects.list", json!({ "connection": id }))
+        .await
+        .unwrap();
+    let allowed: std::collections::BTreeSet<&str> = SCOPE_TABLE
+        .iter()
+        .flat_map(|row| row.read_only.scopes().iter().copied())
+        .collect();
+    // A scope that writes, for a row whose read-only scopes let the token read only.
+    let writing: std::collections::BTreeSet<&str> = SCOPE_TABLE
+        .iter()
+        .filter(|row| row.read_only_by_scope)
+        .flat_map(|row| row.read_write.scopes().iter().copied())
+        .filter(|scope| !allowed.contains(scope))
+        .collect();
+    assert!(!writing.is_empty(), "the table offers read-only scopes");
+    let read_only = asserted_scopes(&google);
+    assert!(!read_only.is_empty());
+    for scopes in &read_only {
+        for scope in scopes {
+            assert!(
+                allowed.contains(scope.as_str()),
+                "{scope} on a read-only connection"
+            );
+            assert!(!writing.contains(scope.as_str()), "{scope} writes");
+        }
+    }
+    let asked: std::collections::BTreeSet<&str> =
+        read_only.iter().flatten().map(String::as_str).collect();
+    assert!(
+        SCOPE_TABLE
+            .iter()
+            .filter(|row| row.read_only_by_scope)
+            .any(|row| row
+                .read_only
+                .scopes()
+                .iter()
+                .all(|scope| asked.contains(scope))),
+        "{asked:?}"
+    );
+}
+
+/// Each command does no more than the effect it declares, against the stand-ins through the
+/// desktop adapter: a `read` command sends no request that changes anything (only `GET` to a
+/// project's services, and the token exchange of its credential), and a `local` command sends
+/// nothing at all (ARC-032).
+#[tokio::test]
+async fn each_command_does_no_more_than_its_declared_effect() {
+    covers!(C: "ARC-032");
+    use firecraft_model::Effect;
+    use firecraft_ports::Method;
+    let google = google();
+    let key = KeyPair::generate_for(&PKCS_RSA_SHA256).unwrap();
+    google.oauth.verify_with(key.public_key_raw());
+    let folder = Folder::new();
+    let engine = engine(&folder, &google);
+    let id = add_key(&engine, &key, "Effects", false).await;
+    let effect_of = |command: &str| engine.registry().spec(command).unwrap().meta().effect;
+
+    for (command, params) in [
+        ("connections.test", json!({ "connection": id })),
+        ("projects.list", json!({ "connection": id })),
+    ] {
+        assert_eq!(effect_of(command), Effect::Read, "{command}");
+        let before = google.record.entries().len();
+        run(&engine, command, params).await.unwrap();
+        let sent = google.record.entries();
+        let sent = &sent[before..];
+        assert!(!sent.is_empty(), "{command} reached the project");
+        for entry in sent {
+            if entry.host == TOKEN_HOST {
+                // The exchange of the connection's own credential for a token.
+                assert_eq!(entry.method, Method::Post, "{command}");
+            } else {
+                assert_eq!(
+                    entry.method,
+                    Method::Get,
+                    "{command} sent {:?}",
+                    entry.method
+                );
+            }
+        }
+    }
+
+    for (command, params) in [
+        ("connections.list", json!({})),
+        ("connections.credential_users", json!({ "connection": id })),
+        (
+            "connections.check_emulator_addresses",
+            json!({ "firestore": "127.0.0.1:8080" }),
+        ),
+        ("settings.get", json!({})),
+        ("data.summary", json!({})),
+    ] {
+        assert_eq!(effect_of(command), Effect::Local, "{command}");
+        let before = google.record.entries().len();
+        run(&engine, command, params).await.unwrap();
+        assert_eq!(
+            google.record.entries().len(),
+            before,
+            "{command} sent a request"
+        );
+    }
+    let before = google.record.entries().len();
+    engine
+        .by(Caller::Interface)
+        .call::<firecraft_engine::commands::connections::CheckCredential>(
+            firecraft_engine::commands::connections::CheckCredentialParams {
+                connection: id.clone(),
+                key: Some(SecretText::new(key_file(&key))),
+                token: None,
+            },
+        )
+        .outcome()
+        .await
+        .unwrap();
+    assert_eq!(effect_of("connections.check_credential"), Effect::Local);
+    assert_eq!(
+        google.record.entries().len(),
+        before,
+        "a check sent a request"
+    );
+}

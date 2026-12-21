@@ -379,6 +379,7 @@ fn each_join_adapter_refuses_a_host_of_the_other_class_before_anything_is_sent()
             EmulatorService::Firestore,
             EmulatorAddress::default_for(EmulatorService::Firestore),
         )],
+        gate: None,
     };
     let google = "https://firestore.googleapis.com/v1/projects/demo-project/databases";
     let refused = block_on(emulator.send(request(DestinationClass::RealProject, google)))
@@ -410,6 +411,7 @@ fn each_join_adapter_refuses_a_host_of_the_other_class_before_anything_is_sent()
         connection: firecraft_store::records::RecordId::new(&FakeRandom::with_seed(1)).unwrap(),
         access: firecraft_auth::Access::ReadWrite,
         quota: crate::connections::join::Quota::NotChosen,
+        gate: crate::connections::limit::Gate::new(8),
     };
     let refused = block_on(joined.send(request(
         DestinationClass::Emulator,
@@ -451,6 +453,7 @@ fn a_request_with_a_real_credential_is_refused_before_it_is_sent() {
             EmulatorService::Authentication,
             EmulatorAddress::default_for(EmulatorService::Authentication),
         )],
+        gate: None,
     };
     let refused = block_on(emulator.send(carrying())).unwrap().unwrap_err();
     assert_eq!(code(&refused), "clients.emulator_real_credential");
@@ -949,4 +952,204 @@ fn an_emulator_connection_keeps_its_addresses_across_a_restart() {
     assert_eq!(emulators[1]["address"]["host"], "tls.devbox.test");
     // Reading the saved connections fills the egress policy again (CON-035).
     assert_eq!(restarted.policy_hosts(), ["https://tls.devbox.test:9443"]);
+}
+
+// ----- reading addresses without saving --------------------------------------------------------
+
+/// `connections.check_emulator_addresses` reads each typed address as adding would, and says per
+/// service the scheme, host and port read and whether the connection would be marked not
+/// encrypted, or why the address is refused. Only `localhost` and the loopback addresses are this
+/// machine; any other name is another machine, whatever it might resolve to. It saves nothing,
+/// sends nothing and adds no host to the egress policy (CON-031, CON-035, CON-121, CON-122,
+/// SEC-022).
+#[test]
+fn addresses_are_read_as_adding_reads_them_without_saving_or_sending() {
+    covers!("CON-035", "CON-122", "CON-121", "CON-031", "SEC-022");
+    let rig = rig();
+    let typed = json!({
+        "firestore": "127.0.0.1:8080",
+        "authentication": "localhost:9099",
+        "realtime_database": "devbox.test:9000",
+        "cloud_storage": "https://tls.devbox.test:8443",
+    });
+    let checked = rig
+        .run("connections.check_emulator_addresses", &typed)
+        .unwrap();
+    let read: Vec<(String, String, String, u64, bool)> = checked["addresses"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let address = &entry["address"];
+            assert!(entry["refused"].is_null(), "{entry}");
+            (
+                entry["service"].as_str().unwrap().to_owned(),
+                address["scheme"].as_str().unwrap().to_owned(),
+                address["host"].as_str().unwrap().to_owned(),
+                address["port"].as_u64().unwrap(),
+                address["not_encrypted"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("firestore", "http", "127.0.0.1", 8080, false),
+        ("authentication", "http", "localhost", 9099, false),
+        ("realtime_database", "http", "devbox.test", 9000, true),
+        ("cloud_storage", "https", "tls.devbox.test", 8443, false),
+    ]
+    .map(|(service, scheme, host, port, clear)| {
+        (
+            service.to_owned(),
+            scheme.to_owned(),
+            host.to_owned(),
+            port,
+            clear,
+        )
+    });
+    assert_eq!(read, expected);
+    assert!(checked["project"].is_null());
+    assert_eq!(checked["project_differs"], false);
+    // Nothing saved, nothing sent, no host added.
+    assert!(rig.suite.sent().is_empty());
+    assert!(rig.policy_hosts().is_empty());
+    assert_eq!(rig.list()["connections"], json!([]));
+
+    // A name other than `localhost`, and a loopback-looking address that is not one of the two,
+    // are other machines.
+    let others = rig
+        .run(
+            "connections.check_emulator_addresses",
+            &json!({"firestore": "loopback.test:8080", "authentication": "127.0.0.2:9099"}),
+        )
+        .unwrap();
+    for entry in others["addresses"].as_array().unwrap() {
+        assert_eq!(entry["address"]["not_encrypted"], true, "{entry}");
+    }
+
+    // The engine's reading is the one adding uses: the same services are marked not encrypted.
+    rig.suite
+        .runs(EmulatorService::Firestore, "127.0.0.1:8080")
+        .runs(EmulatorService::Authentication, "localhost:9099")
+        .runs(EmulatorService::RealtimeDatabase, "devbox.test:9000")
+        .runs(EmulatorService::CloudStorage, "tls.devbox.test:8443");
+    let mut add = typed.clone();
+    add["project_id"] = json!("demo-project");
+    let added = rig.add(&add).unwrap();
+    let marked: Vec<String> = read
+        .iter()
+        .filter(|(_, _, _, _, clear)| *clear)
+        .map(|(service, ..)| service.clone())
+        .collect();
+    assert_eq!(added["not_encrypted"], json!(marked));
+}
+
+/// A refused address is named with the refusal adding would give, the column of the first wrong
+/// character included; the others are still read. On the web and where the policy is fixed a
+/// host other than loopback is refused, as adding refuses it (CON-031, CON-035, SEC-070).
+#[test]
+fn a_refused_address_is_named_with_the_refusal_adding_would_give() {
+    covers!("CON-031", "CON-035", "SEC-070", "CON-122");
+    let rig = rig();
+    let checked = rig
+        .run(
+            "connections.check_emulator_addresses",
+            &json!({"firestore": "127.0.0.1:0", "authentication": "127.0.0.1:9099"}),
+        )
+        .unwrap();
+    let refused = &checked["addresses"][0];
+    assert!(refused["address"].is_null());
+    assert_eq!(refused["refused"]["code"], "clients.emulator_address_port");
+    assert_eq!(refused["refused"]["category"], "invalid_input");
+    assert!(refused["refused"]["column"].as_u64().unwrap() >= 1);
+    assert_eq!(checked["addresses"][1]["address"]["port"], 9099);
+    let added = rig
+        .add(&json!({"project_id": "demo-project", "firestore": "127.0.0.1:0"}))
+        .unwrap_err();
+    assert_eq!(code(&added), "clients.emulator_address_port");
+
+    let web = rig_with(
+        &new_source(),
+        &Made {
+            platform: PlatformKind::Web,
+            fillable: false,
+        },
+    );
+    let checked = web
+        .run(
+            "connections.check_emulator_addresses",
+            &json!({"firestore": "devbox.test:8080", "authentication": "https://127.0.0.1:9099"}),
+        )
+        .unwrap();
+    assert_eq!(
+        checked["addresses"][0]["refused"]["code"],
+        "clients.emulator_address_remote_desktop_only"
+    );
+    assert_eq!(
+        checked["addresses"][1]["refused"]["code"],
+        "clients.emulator_address_https_desktop_only"
+    );
+    let fixed = rig_with(
+        &new_source(),
+        &Made {
+            platform: PlatformKind::Desktop,
+            fillable: false,
+        },
+    );
+    let checked = fixed
+        .run(
+            "connections.check_emulator_addresses",
+            &json!({"firestore": "devbox.test:8080"}),
+        )
+        .unwrap();
+    assert_eq!(
+        checked["addresses"][0]["refused"]["code"],
+        "egress.emulator_hosts_fixed"
+    );
+    assert!(fixed.suite.sent().is_empty());
+}
+
+/// The check names the project the found emulators run for, cleaned, and says whether the one
+/// given differs, which adding refuses: the interface can say which project the emulators run
+/// for (CON-120).
+#[test]
+fn the_check_names_the_project_the_emulators_run_for() {
+    covers!("CON-120", "SEC-128");
+    let rig = rig();
+    rig.suite
+        .runs(EmulatorService::Firestore, "127.0.0.1:8080")
+        .answer(
+            "127.0.0.1:4000 /api/config",
+            200,
+            r#"{"projectId":"demo-from-ui","firestore":{"name":"firestore","host":"127.0.0.1","port":8080}}"#,
+        );
+    let typed = json!({"project_id": "demo-project", "firestore": "localhost:8080"});
+    // Before any discovery the check knows no project, and sends nothing to learn one.
+    let before = rig
+        .run("connections.check_emulator_addresses", &typed)
+        .unwrap();
+    assert!(before["project"].is_null());
+    assert!(rig.suite.sent().is_empty());
+    // Adding runs a discovery, finds the project and refuses; the check then names it.
+    let refused = rig.add(&typed).unwrap_err();
+    assert_eq!(code(&refused), "connections.emulator.project_differs");
+    let after = rig
+        .run("connections.check_emulator_addresses", &typed)
+        .unwrap();
+    assert_eq!(after["project"]["shown"], "demo-from-ui");
+    assert_eq!(after["project_differs"], true);
+    let same = rig
+        .run(
+            "connections.check_emulator_addresses",
+            &json!({"project_id": "demo-from-ui", "firestore": "localhost:8080"}),
+        )
+        .unwrap();
+    assert_eq!(same["project_differs"], false);
+    let unnamed = rig
+        .run(
+            "connections.check_emulator_addresses",
+            &json!({"firestore": "localhost:8080"}),
+        )
+        .unwrap();
+    assert_eq!(unnamed["project"]["shown"], "demo-from-ui");
+    assert_eq!(unnamed["project_differs"], false);
 }

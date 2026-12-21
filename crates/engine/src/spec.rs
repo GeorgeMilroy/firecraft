@@ -120,6 +120,24 @@ impl CommandSpec {
         &self.result_schema
     }
 
+    /// The names of the parameters marked as secret (ARC-095): a private key, a token, a secret
+    /// or a passphrase, which the CLI takes from a file or standard input only.
+    #[must_use]
+    pub fn secret_params(&self) -> Vec<&str> {
+        let Some(properties) = self
+            .params_schema
+            .get("properties")
+            .and_then(Value::as_object)
+        else {
+            return Vec::new();
+        };
+        properties
+            .iter()
+            .filter(|(_, schema)| is_marked_secret(schema))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
     /// The description as JSON, as `firecraft-cli commands list --json` prints it (ARC-035):
     /// the words of spec 002, section 6, with the two schemas under `params` and `result`. The
     /// title and summary are the English keys, so that the JSON is the same in every language.
@@ -145,4 +163,18 @@ impl CommandSpec {
         object.insert(String::from("result"), self.result_schema.clone());
         Value::Object(object)
     }
+}
+
+/// Whether a property's schema carries the secret mark, itself or in one of the alternatives an
+/// optional parameter's schema may list.
+fn is_marked_secret(schema: &Value) -> bool {
+    if schema.get(crate::secret::SECRET_MARK) == Some(&Value::Bool(true)) {
+        return true;
+    }
+    ["anyOf", "oneOf"].iter().any(|alternatives| {
+        schema
+            .get(*alternatives)
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.iter().any(is_marked_secret))
+    })
 }

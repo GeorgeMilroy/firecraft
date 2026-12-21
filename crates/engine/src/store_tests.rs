@@ -1113,7 +1113,8 @@ fn each_command_says_what_it_needs_of_the_store() {
             "app.info"
             | "testkit.probes.write"
             | "store.open"
-            | "connections.google_client.check" => StoreNeed::None,
+            | "connections.google_client.check"
+            | "connections.check_emulator_addresses" => StoreNeed::None,
             "data.erase_all" => StoreNeed::Ports,
             _ => StoreNeed::Open,
         };

@@ -85,6 +85,107 @@ fn settings_reset_and_store_open_through_the_cli() {
     assert_eq!(hub, 4400);
 }
 
+/// The commands that read without saving: `connections.check_emulator_addresses` reads typed
+/// addresses as adding would, `connections.check_credential` compares a credential with the one
+/// it would replace, and `connections.credential_users` lists what removing a credential takes
+/// (PRD-020). Each leaves the store as it was and sends nothing.
+#[test]
+fn addresses_a_credential_and_its_users_are_checked_without_saving_through_the_cli() {
+    covers!(E: "PRD-020", "CON-035", "CON-101", "CON-109");
+    let google = Google::start();
+    let key = ServiceKey::new("deploy");
+    google.oauth.verify_with(key.public());
+    let machine = routed_machine("cli-checks", &google);
+
+    // Addresses, before anything is saved: this machine in clear is not marked, another machine
+    // in clear is, and a text that is no address is refused with its code.
+    let checked = machine.ok(
+        "connections.check_emulator_addresses",
+        &json!({
+            "project_id": "demo-project",
+            "firestore": "127.0.0.1:8080",
+            "authentication": "devbox.test:9099",
+            "cloud_storage": "https://tls.devbox.test:9443",
+            "realtime_database": "127.0.0.1:port",
+        }),
+    );
+    let of = |service: &str| {
+        checked["addresses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["service"] == service)
+            .unwrap_or_else(|| panic!("{service} is not answered: {checked}"))
+            .clone()
+    };
+    assert_eq!(of("firestore")["address"]["not_encrypted"], false);
+    assert_eq!(of("firestore")["address"]["port"], 8080);
+    assert_eq!(of("authentication")["address"]["host"], "devbox.test");
+    assert_eq!(of("authentication")["address"]["not_encrypted"], true);
+    assert_eq!(of("cloud_storage")["address"]["scheme"], "https");
+    assert_eq!(of("cloud_storage")["address"]["not_encrypted"], false);
+    let refused = of("realtime_database");
+    assert!(refused["address"].is_null(), "{refused}");
+    assert_eq!(refused["refused"]["category"], "invalid_input", "{refused}");
+    assert_eq!(machine.connections(), Vec::<Value>::new(), "nothing saved");
+    assert_eq!(google.requests(), 0, "nothing sent");
+
+    // A credential that would replace a connection's: a new key of the same account asks
+    // nothing, a key of another account asks for the confirmation, and neither is saved.
+    let id = add_key(&machine, &key, "Demo development");
+    let twin = machine.ok(
+        "connections.duplicate",
+        &json!({ "connection": id, "name": "Demo twin" }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let renewed = ServiceKey {
+        pair: rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap(),
+        account: key.account.clone(),
+    };
+    let other = ServiceKey::new("reader");
+    let sent = google.requests();
+    let same = machine.ok(
+        "connections.check_credential",
+        &json!({ "connection": id, "key": renewed.file() }),
+    );
+    assert_eq!(same["principals"], "same", "{same}");
+    assert_eq!(same["asks_confirmation"], false, "{same}");
+    let differs = machine.ok(
+        "connections.check_credential",
+        &json!({ "connection": id, "key": other.file() }),
+    );
+    assert_eq!(differs["principals"], "both_known_differ", "{differs}");
+    assert_eq!(differs["asks_confirmation"], true, "{differs}");
+    assert!(
+        differs["new"].to_string().contains(other.account.as_str()),
+        "{differs}"
+    );
+    assert_eq!(machine.records("credentials"), 1, "neither key was kept");
+    assert_eq!(google.requests(), sent, "nothing sent");
+    end_to_end::assert_nowhere(&machine.data(), &other.forms());
+    end_to_end::assert_nowhere(&machine.data(), &renewed.forms());
+
+    // What removing the key would take: both connections that use it, and nothing is removed.
+    let users = machine.ok(
+        "connections.credential_users",
+        &json!({ "connection": twin }),
+    );
+    let mut listed: Vec<&str> = users["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|connection| connection.as_str().unwrap())
+        .collect();
+    listed.sort_unstable();
+    let mut expected = [id.as_str(), twin.as_str()];
+    expected.sort_unstable();
+    assert_eq!(listed, expected, "{users}");
+    assert_eq!(users["kind"], "service_account_key", "{users}");
+    assert_eq!(machine.connections().len(), 2, "nothing removed");
+}
+
 /// `connections.add_project` reaches another project with a credential already held,
 /// `connections.set_credential` gives a connection a new key of the same account, and
 /// `connections.arrange` orders and groups them (PRD-020).

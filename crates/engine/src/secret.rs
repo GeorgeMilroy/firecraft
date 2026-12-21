@@ -18,17 +18,43 @@
 //! input or a file rather than an argument, which other programs of the same user can read, and
 //! drops the parsed value as soon as the invocation has started.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use firecraft_model::SecretBytes;
 use firecraft_model::secret::erase;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 
-/// Text that is a secret, as a command's parameter.
-#[derive(Default, Deserialize, JsonSchema)]
+/// The member of a parameter's JSON Schema that marks it as holding a private key, a token, a
+/// secret or a passphrase (ARC-095). The CLI refuses such a parameter on its command line.
+pub const SECRET_MARK: &str = "x-firecraft-secret";
+
+/// Text that is a secret, as a command's parameter. Its JSON Schema is a string marked with
+/// [`SECRET_MARK`], so every parameter of this type is marked wherever it appears (ARC-095).
+#[derive(Default, Deserialize)]
 #[serde(transparent)]
 pub struct SecretText(String);
+
+impl JsonSchema for SecretText {
+    // Written into each parameter's own schema, so that the mark is read from the property
+    // itself and not from a definition elsewhere.
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("SecretText")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        // The member is [`SECRET_MARK`]; a test holds the two together.
+        json_schema!({
+            "type": "string",
+            "x-firecraft-secret": true,
+        })
+    }
+}
 
 impl SecretText {
     /// Takes `text` as a secret: from now on it is erased when dropped.
@@ -93,5 +119,79 @@ mod tests {
         // A value of the wrong type is refused without being quoted.
         let refused = from_value::<SecretText>(&json!(17)).unwrap_err();
         assert!(!refused.to_string().contains("17"), "{refused}");
+    }
+
+    /// Every command's parameter schema marks each field that holds a private key, a token, a
+    /// secret or a passphrase with `"x-firecraft-secret": true` (ARC-095). The list of marked
+    /// fields is held here: a secret-typed field without the mark fails, a field whose name says
+    /// it is a credential and that is not marked fails, and a field newly marked must be added
+    /// here, where it is read.
+    #[test]
+    fn every_secret_parameter_is_marked_in_its_schema() {
+        covers!("ARC-095", "SEC-005");
+        use std::collections::BTreeSet;
+        let schema = serde_json::to_value(schemars::schema_for!(SecretText)).unwrap();
+        assert_eq!(schema[super::SECRET_MARK], json!(true));
+        assert_eq!(schema["type"], "string");
+
+        let registry = crate::commands::registry(crate::store_tests::about()).unwrap();
+        let mut marked = BTreeSet::new();
+        let mut named_like_credentials = BTreeSet::new();
+        for spec in registry.specs() {
+            let id = spec.id().as_str();
+            for name in spec.secret_params() {
+                marked.insert(format!("{id} {name}"));
+            }
+            let properties = spec.params_schema()["properties"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            for name in properties.keys() {
+                let lower = name.to_ascii_lowercase();
+                if [
+                    "key",
+                    "token",
+                    "secret",
+                    "passphrase",
+                    "password",
+                    "private",
+                    "file",
+                ]
+                .iter()
+                .any(|word| lower.contains(word))
+                {
+                    named_like_credentials.insert(format!("{id} {name}"));
+                }
+            }
+        }
+        let expected: BTreeSet<String> = [
+            "connections.add_access_token token",
+            "connections.add_service_account key",
+            "connections.check_credential key",
+            "connections.check_credential token",
+            "connections.google_client.check file",
+            "connections.google_client.check secret",
+            "connections.google_client.set file",
+            "connections.google_client.set secret",
+            "connections.set_credential key",
+            "connections.set_credential token",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        assert_eq!(marked, expected);
+        // Named like a credential and not one: the key of a setting.
+        let not_secret: BTreeSet<String> = ["settings.get key", "settings.set key"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let unmarked: Vec<&String> = named_like_credentials
+            .difference(&marked)
+            .filter(|field| !not_secret.contains(*field))
+            .collect();
+        assert!(
+            unmarked.is_empty(),
+            "named like a credential, not marked: {unmarked:?}"
+        );
     }
 }

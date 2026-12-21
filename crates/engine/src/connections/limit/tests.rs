@@ -1,0 +1,376 @@
+//! The gate of a connection's requests, with a gated stand-in for the service: each request is
+//! answered only when the test opens it, and the stand-in counts how many it holds at once. The
+//! futures are polled by hand, so that the order in which each is polled is the test's choice.
+
+#![allow(
+    clippy::arithmetic_side_effects,
+    reason = "test code: the counts here are small and fixed by the test"
+)]
+
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+
+use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::fakes::block_on;
+use firecraft_ports::{
+    BodyStream, BoxFuture, DestinationClass, HttpClient, HttpRequest, HttpResponse, Method, Url,
+};
+use firecraft_testkit::covers;
+
+use super::Gate;
+
+#[derive(Default)]
+struct StandState {
+    /// The requests the service has begun to answer, in order.
+    started: Vec<usize>,
+    /// The requests the test lets the service answer.
+    open: BTreeSet<usize>,
+    /// The requests the service holds now: begun, and whose body is not finished.
+    held: usize,
+    /// The most it held at once.
+    most: usize,
+}
+
+/// The service, gated by the test.
+#[derive(Clone, Default)]
+struct Stand {
+    state: Arc<Mutex<StandState>>,
+}
+
+impl Stand {
+    fn open(&self, number: usize) {
+        self.state.lock().unwrap().open.insert(number);
+    }
+
+    fn started(&self) -> Vec<usize> {
+        self.state.lock().unwrap().started.clone()
+    }
+
+    fn most(&self) -> usize {
+        self.state.lock().unwrap().most
+    }
+}
+
+/// The answer to request `number`: begun when first polled, ready when the test opens it.
+struct Answer {
+    stand: Stand,
+    number: usize,
+    begun: bool,
+    /// The answer fails instead of giving a body.
+    fails: bool,
+}
+
+impl Future for Answer {
+    type Output = Result<HttpResponse, Error>;
+
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let stand = self.stand.clone();
+        let mut state = stand.state.lock().unwrap();
+        if !self.begun {
+            self.begun = true;
+            state.started.push(self.number);
+            state.held += 1;
+            state.most = state.most.max(state.held);
+        }
+        if !state.open.contains(&self.number) {
+            return Poll::Pending;
+        }
+        if self.fails {
+            state.held -= 1;
+            return Poll::Ready(Err(Error::new(
+                Category::Network,
+                error_code!("network.connect"),
+            )));
+        }
+        drop(state);
+        Poll::Ready(Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: Box::new(Body {
+                stand: self.stand.clone(),
+                chunk: Some(b"{}".to_vec()),
+                done: false,
+            }),
+        }))
+    }
+}
+
+/// A body of one chunk: the service lets go of the request at its end or when it is dropped.
+struct Body {
+    stand: Stand,
+    chunk: Option<Vec<u8>>,
+    done: bool,
+}
+
+impl Body {
+    fn finish(&mut self) {
+        if !self.done {
+            self.done = true;
+            self.stand.state.lock().unwrap().held -= 1;
+        }
+    }
+}
+
+impl BodyStream for Body {
+    fn next_chunk(&mut self) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>> {
+        let chunk = self.chunk.take();
+        if chunk.is_none() {
+            self.finish();
+        }
+        Box::pin(async move { Ok(chunk) })
+    }
+}
+
+impl Drop for Body {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+impl HttpClient for Stand {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
+        let path = request.url().path().to_owned();
+        let fails = path.starts_with("/fail/");
+        let number = path.rsplit('/').next().unwrap().parse().unwrap();
+        Box::pin(Answer {
+            stand: self.clone(),
+            number,
+            begun: false,
+            fails,
+        })
+    }
+}
+
+fn request(path: &str) -> HttpRequest {
+    HttpRequest::new(
+        DestinationClass::RealProject,
+        Method::Get,
+        Url::parse(&format!("https://firestore.googleapis.com{path}")).unwrap(),
+    )
+    .unwrap()
+}
+
+/// A waker that counts how often it was woken.
+#[derive(Default)]
+struct Count(AtomicUsize);
+
+impl Wake for Count {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+type Sending<'a> = Pin<Box<dyn Future<Output = Result<HttpResponse, Error>> + 'a>>;
+
+/// Request `number` of the stand-in, through `gate`.
+fn sending<'a>(gate: &'a Gate, stand: &'a Stand, path: &str) -> Sending<'a> {
+    let request = request(path);
+    Box::pin(gate.send(async move { stand.send(request).await }))
+}
+
+/// Polls `future` once with `waker`.
+fn poll(future: &mut Sending<'_>, waker: &Waker) -> Poll<Result<HttpResponse, Error>> {
+    future.as_mut().poll(&mut Context::from_waker(waker))
+}
+
+fn read_to_end(response: HttpResponse) {
+    block_on(response.read_to_end(1024)).unwrap().unwrap();
+}
+
+/// At most the limit are in flight; the others wait and are let through in the order they began
+/// to wait, whatever the order they are polled in; a place is held until the body is read
+/// (ARC-044).
+#[test]
+fn at_most_the_limit_are_in_flight_and_the_others_go_in_order() {
+    covers!("ARC-044");
+    let gate = Gate::new(2);
+    let stand = Stand::default();
+    let waker = Waker::noop();
+    let mut requests: Vec<Sending<'_>> = (0..5)
+        .map(|number| sending(&gate, &stand, &format!("/r/{number}")))
+        .collect();
+    for request in &mut requests {
+        assert!(poll(request, waker).is_pending());
+    }
+    assert_eq!(stand.started(), [0, 1]);
+    assert_eq!((gate.in_flight(), gate.waiting()), (2, 3));
+
+    // The answer to 0 arrives, but its body is not read yet: its place is still taken.
+    stand.open(0);
+    let Poll::Ready(Ok(first)) = poll(&mut requests[0], waker) else {
+        panic!("request 0 is answered");
+    };
+    for number in (2..5).rev() {
+        assert!(poll(&mut requests[number], waker).is_pending());
+    }
+    assert_eq!(stand.started(), [0, 1]);
+    // Read to its end: the next in line goes, though the last was polled first.
+    read_to_end(first);
+    for number in (2..5).rev() {
+        assert!(poll(&mut requests[number], waker).is_pending());
+    }
+    assert_eq!(stand.started(), [0, 1, 2]);
+    // A body dropped unread gives its place back too.
+    stand.open(1);
+    let Poll::Ready(Ok(second)) = poll(&mut requests[1], waker) else {
+        panic!("request 1 is answered");
+    };
+    drop(second);
+    for number in (3..5).rev() {
+        assert!(poll(&mut requests[number], waker).is_pending());
+    }
+    assert_eq!(stand.started(), [0, 1, 2, 3]);
+    for (number, request) in requests.iter_mut().enumerate().take(4).skip(2) {
+        stand.open(number);
+        let Poll::Ready(Ok(response)) = poll(request, waker) else {
+            panic!("request {number} is answered");
+        };
+        read_to_end(response);
+    }
+
+    stand.open(4);
+    let Poll::Ready(Ok(last)) = poll(&mut requests[4], waker) else {
+        panic!("request 4 is answered");
+    };
+    read_to_end(last);
+    assert_eq!(stand.started(), [0, 1, 2, 3, 4]);
+    assert_eq!(stand.most(), 2);
+    assert_eq!((gate.in_flight(), gate.waiting()), (0, 0));
+}
+
+/// A waiter that is dropped, as a cancelled command's future is, gives its place in the queue
+/// up at once: the one behind it is woken and goes first; a request that fails gives its place
+/// back (ARC-037, ARC-044).
+#[test]
+fn a_cancelled_waiter_does_not_hold_a_place() {
+    covers!("ARC-044", "ARC-037");
+    let gate = Gate::new(1);
+    let stand = Stand::default();
+    let noop = Waker::noop();
+    let mut running = sending(&gate, &stand, "/fail/0");
+    let mut cancelled = sending(&gate, &stand, "/r/1");
+    let mut behind = sending(&gate, &stand, "/r/2");
+    assert!(poll(&mut running, noop).is_pending());
+    assert!(poll(&mut cancelled, noop).is_pending());
+    let woken = Arc::new(Count::default());
+    let behind_waker = Waker::from(Arc::clone(&woken));
+    assert!(poll(&mut behind, &behind_waker).is_pending());
+    assert_eq!(gate.waiting(), 2);
+
+    drop(cancelled);
+    assert_eq!(gate.waiting(), 1);
+    // The place is still taken by the running request: the one behind is not woken yet.
+    assert_eq!(woken.0.load(Ordering::SeqCst), 0);
+    // The running request fails: its place is given back, and the one behind is woken.
+    stand.open(0);
+    assert!(matches!(poll(&mut running, noop), Poll::Ready(Err(_))));
+    assert_eq!(gate.in_flight(), 0);
+    assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+    assert!(poll(&mut behind, noop).is_pending());
+    assert_eq!(
+        stand.started(),
+        [0, 2],
+        "the cancelled request was never sent"
+    );
+    assert_eq!(gate.in_flight(), 1);
+
+    // A waiter dropped while it is first and a place is free wakes the next one.
+    let gate = Gate::new(1);
+    let mut holder = sending(&gate, &stand, "/r/10");
+    let mut first = sending(&gate, &stand, "/r/11");
+    let mut second = sending(&gate, &stand, "/r/12");
+    assert!(poll(&mut holder, noop).is_pending());
+    assert!(poll(&mut first, noop).is_pending());
+    let woken = Arc::new(Count::default());
+    assert!(poll(&mut second, &Waker::from(Arc::clone(&woken))).is_pending());
+    drop(holder);
+    assert_eq!(gate.in_flight(), 0);
+    drop(first);
+    assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+    assert!(poll(&mut second, noop).is_pending());
+    assert_eq!(gate.in_flight(), 1);
+}
+
+/// A change of the limit applies to the requests not yet started: raised, the waiters go at
+/// once; lowered, the requests in flight keep their places and no new one starts until fewer
+/// than the new limit are in flight (ARC-044).
+#[test]
+fn a_changed_limit_applies_to_requests_not_yet_started() {
+    covers!("ARC-044");
+    let gate = Gate::new(1);
+    let stand = Stand::default();
+    let noop = Waker::noop();
+    let mut requests: Vec<Sending<'_>> = (0..4)
+        .map(|number| sending(&gate, &stand, &format!("/r/{number}")))
+        .collect();
+    let woken = Arc::new(Count::default());
+    let counting = Waker::from(Arc::clone(&woken));
+    assert!(poll(&mut requests[0], noop).is_pending());
+    assert!(poll(&mut requests[1], &counting).is_pending());
+    assert!(poll(&mut requests[2], noop).is_pending());
+    assert_eq!(stand.started(), [0]);
+    gate.set_limit(3);
+    assert_eq!(gate.limit(), 3);
+    assert_eq!(
+        woken.0.load(Ordering::SeqCst),
+        1,
+        "the first waiter is woken"
+    );
+    assert!(poll(&mut requests[1], noop).is_pending());
+    assert!(poll(&mut requests[2], noop).is_pending());
+    assert_eq!(stand.started(), [0, 1, 2]);
+    gate.set_limit(1);
+    assert_eq!(gate.in_flight(), 3, "those in flight keep their places");
+    assert!(poll(&mut requests[3], noop).is_pending());
+    for number in 0..2 {
+        stand.open(number);
+        let Poll::Ready(Ok(response)) = poll(&mut requests[number], noop) else {
+            panic!("request {number} is answered");
+        };
+        read_to_end(response);
+        assert!(poll(&mut requests[3], noop).is_pending());
+    }
+    assert_eq!(stand.started(), [0, 1, 2], "two are still one too many");
+    stand.open(2);
+    let Poll::Ready(Ok(response)) = poll(&mut requests[2], noop) else {
+        panic!("request 2 is answered");
+    };
+    read_to_end(response);
+    assert!(poll(&mut requests[3], noop).is_pending());
+    assert_eq!(stand.started(), [0, 1, 2, 3]);
+    // A limit of 0 is read as 1, never as "none at all".
+    assert_eq!(Gate::new(0).limit(), 1);
+}
+
+/// Every request of one connection shares one gate, however many clients are built for it, and
+/// the setting saved by `connections.update` is the limit of its requests not yet started
+/// (ARC-044).
+#[test]
+fn the_requests_of_one_connection_share_one_gate_set_from_its_setting() {
+    covers!("ARC-044");
+    let gates = super::Gates::default();
+    let id =
+        firecraft_store::records::RecordId::parse("33333333-0000-4000-8000-000000000001").unwrap();
+    let other =
+        firecraft_store::records::RecordId::parse("33333333-0000-4000-8000-000000000002").unwrap();
+    let stand = Stand::default();
+    let noop = Waker::noop();
+    let first = gates.of(&id, 1);
+    let second = gates.of(&id, 1);
+    let elsewhere = gates.of(&other, 1);
+    let mut a = sending(&first, &stand, "/r/0");
+    let mut b = sending(&second, &stand, "/r/1");
+    let mut c = sending(&elsewhere, &stand, "/r/2");
+    assert!(poll(&mut a, noop).is_pending());
+    assert!(poll(&mut b, noop).is_pending());
+    assert!(poll(&mut c, noop).is_pending());
+    assert_eq!(stand.started(), [0, 2], "one connection's limit is its own");
+    gates.set_limit(&id, 2);
+    assert_eq!(first.limit(), 2);
+    assert!(poll(&mut b, noop).is_pending());
+    assert_eq!(stand.started(), [0, 2, 1]);
+}

@@ -23,6 +23,7 @@ use crate::commands::connections::{network, open, saved, usable};
 use crate::commands::google::{account_standing, announce_if_changed};
 use crate::connections::google::{NO_SUCH_ACCOUNT, granted_of, sign_in_of};
 use crate::connections::join::{Joined, Quota};
+use crate::connections::limit::Gate;
 use crate::connections::view::{
     NOT_READY, RemedyReport, ReportFor, SETTING_INVALID, Shown, parse_id, record_access,
     remedy_report,
@@ -30,7 +31,7 @@ use crate::connections::view::{
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// Lists the projects that the source of `connection` in `driver` can reach (CON-024), with no
-/// quota project, until there is no page left or [`MAX_PAGES`] pages were read. `cancelled` is
+/// quota project, at most as many requests at once as `gate` lets through (ARC-044), until there is no page left or [`MAX_PAGES`] pages were read. `cancelled` is
 /// asked before each page; once it says yes, no further request is sent (ARC-037).
 ///
 /// The pages are followed here rather than by `firecraft_clients::list_projects`, whose
@@ -41,11 +42,12 @@ use crate::spec::{CommandMeta, StoreNeed};
 ///
 /// As [`list_projects_page`], for the first page that fails; `Cancelled` with code
 /// `clients.cancelled`.
-pub async fn list_with(
+pub(crate) async fn list_with(
     driver: TokenDriver<RecordId>,
     http: Arc<dyn HttpClient>,
     connection: RecordId,
     access: Access,
+    gate: Gate,
     cancelled: impl Fn() -> bool + MaybeSend + MaybeSync,
 ) -> Result<ProjectListing, ClientError> {
     let joined = Joined {
@@ -54,6 +56,7 @@ pub async fn list_with(
         connection,
         access,
         quota: Quota::NotChosen,
+        gate,
     };
     let mut listing = ProjectListing {
         projects: Vec::new(),
@@ -178,6 +181,9 @@ struct Target {
     google_sign_in: bool,
     /// The listing of a `gcloud` adding: the `gcloud` connections are those it marks.
     gcloud: bool,
+    /// The concurrency of a saved connection (ARC-044); `None` for an account or a decision,
+    /// which have the default.
+    concurrency: Option<u8>,
 }
 
 /// `projects.list` (CON-024, CON-110).
@@ -208,6 +214,7 @@ fn gcloud_target(context: &Context, decision: &str) -> Result<Target, Error> {
         },
         google_sign_in: false,
         gcloud: true,
+        concurrency: None,
     })
 }
 
@@ -268,6 +275,7 @@ impl Command for List {
                         principal: held.record.principal.clone(),
                         google_sign_in: held.record.method == Method::GoogleSignIn,
                         gcloud: false,
+                        concurrency: Some(held.record.request_concurrency),
                     }
                 }
                 (None, Some(account), None) => {
@@ -305,6 +313,7 @@ impl Command for List {
                         principal: (!email.is_empty()).then_some(email),
                         google_sign_in: true,
                         gcloud: false,
+                        concurrency: None,
                     }
                 }
                 _ => return Err(Error::new(Category::InvalidInput, SETTING_INVALID)),
@@ -319,11 +328,16 @@ impl Command for List {
                 _ => None,
             };
             let watched = context.clone();
+            let gate = match target.concurrency {
+                Some(limit) => net.gates.of(&id, limit),
+                None => net.gates.of_entry(&id),
+            };
             let listed = list_with(
                 net.driver.clone(),
                 ports.http,
                 id.clone(),
                 target.access,
+                gate,
                 move || watched.is_cancelled(),
             )
             .await;

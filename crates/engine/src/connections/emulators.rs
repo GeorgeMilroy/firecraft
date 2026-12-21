@@ -37,6 +37,7 @@ use firecraft_store::records::{
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::limit::Gate;
 use super::view::{ServiceName, Shown, TestReport};
 use super::{Book, Net};
 
@@ -228,6 +229,9 @@ pub(crate) fn added_hosts(net: &Net, book: &Book, loopback_only: bool) -> AddedH
 pub(crate) struct EmulatorJoined {
     pub(crate) http: Arc<dyn HttpClient>,
     pub(crate) emulators: Vec<(EmulatorService, EmulatorAddress)>,
+    /// The connection's gate (ARC-044); `None` for the re-check of a discovery, which is no
+    /// connection's.
+    pub(crate) gate: Option<Gate>,
 }
 
 impl EmulatorJoined {
@@ -254,7 +258,14 @@ impl EmulatorJoined {
 impl HttpClient for EmulatorJoined {
     fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, Error>> {
         let prepared = self.prepare(request);
-        Box::pin(async move { self.http.send(prepared?).await })
+        Box::pin(async move {
+            let prepared = prepared?;
+            match &self.gate {
+                // Sent only once a place is taken: the adapter's `send` starts nothing before.
+                Some(gate) => gate.send(async { self.http.send(prepared).await }).await,
+                None => self.http.send(prepared).await,
+            }
+        })
     }
 }
 
@@ -663,7 +674,7 @@ pub(crate) async fn run_discovery(net: &Net, run: Run<'_>) -> Result<Discovery, 
             })
             .collect();
     if !missing.is_empty() && !run.cancel.cancelled() {
-        recheck(net, &network.http, &missing).await;
+        recheck(net, &network.http, &missing, None).await;
     }
     Ok(found)
 }
@@ -673,15 +684,18 @@ fn added_contains(added: &AddedHosts, address: &EmulatorAddress) -> bool {
         .is_some_and(|usable| usable == *address)
 }
 
-/// Tests `emulators` and remembers what each was doing.
+/// Tests `emulators` and remembers what each was doing; through `gate`, for a connection's
+/// test.
 async fn recheck(
     net: &Net,
     http: &Arc<dyn HttpClient>,
     emulators: &[(EmulatorService, EmulatorAddress)],
+    gate: Option<Gate>,
 ) -> Vec<(EmulatorService, EmulatorAddress, EmulatorResult)> {
     let transport = EmulatorJoined {
         http: Arc::clone(http),
         emulators: emulators.to_vec(),
+        gate,
     };
     let clock = Arc::clone(&net.clock);
     let limit = move || clock.sleep(TEST_LIMIT);
@@ -705,7 +719,8 @@ async fn recheck(
 pub(crate) async fn test(net: &Net, record: &ConnectionRecord) -> Result<TestReport, Error> {
     let network = network(net)?;
     let emulators = addresses(record);
-    let results = recheck(net, &network.http, &emulators).await;
+    let gate = net.gates.of(&record.id, record.request_concurrency);
+    let results = recheck(net, &network.http, &emulators, Some(gate)).await;
     let emulators = results
         .iter()
         .map(|(service, address, result)| {

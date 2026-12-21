@@ -530,3 +530,89 @@ impl Command for RemoveCredential {
         })
     }
 }
+
+// ----- connections.credential_users ------------------------------------------------------------
+
+/// The kind of credential a removal would destroy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RemovedKind {
+    /// A service account key.
+    ServiceAccountKey,
+    /// A pasted token, with every connection that holds it (CON-109).
+    PastedToken,
+    /// A Google sign-in: **Sign out** (CON-106).
+    GoogleSignIn,
+}
+
+/// What `connections.credential_users` found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CredentialUsersOutput {
+    /// The IDs of the connections `connections.remove_credential` with the same parameters would
+    /// remove, in the order of their IDs: the confirmation lists exactly these (CON-109).
+    pub connections: Vec<String>,
+    /// The kind of the credential that would be destroyed.
+    pub kind: RemovedKind,
+}
+
+/// `connections.credential_users` (CON-109, CON-106): which connections go with a credential,
+/// read with the very rule `connections.remove_credential` follows, so that its confirmation
+/// lists what the engine will remove. A read of its own rather than a fact of the refusal: an
+/// error holds no list, and a read changes nothing and asks no confirmation.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CredentialUsers;
+
+impl Command for CredentialUsers {
+    type Params = RemoveCredentialParams;
+    type Output = CredentialUsersOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.credential_users"),
+        title: key!("List the connections of a credential"),
+        summary: key!(
+            "Lists the connections that would be removed together with a credential, without \
+             removing anything."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        interactive_only: false,
+        store: StoreNeed::Open,
+    };
+
+    fn connection(params: &RemoveCredentialParams) -> Option<&str> {
+        params.connection.as_deref()
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: RemoveCredentialParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<CredentialUsersOutput, Error>> {
+        Box::pin(async move {
+            let mut slot = open(&context).await?;
+            let target = credential_users(&mut slot, &params).await?;
+            drop(slot);
+            let (users, kind) = match target {
+                Target::Kept {
+                    credential: Some(_),
+                    users,
+                    ..
+                } => (users, RemovedKind::ServiceAccountKey),
+                Target::Kept {
+                    credential: None,
+                    users,
+                    ..
+                } => (users, RemovedKind::PastedToken),
+                Target::SignIn { users, .. } => (users, RemovedKind::GoogleSignIn),
+            };
+            Ok(CredentialUsersOutput {
+                connections: users.iter().map(|id| id.as_str().to_owned()).collect(),
+                kind,
+            })
+        })
+    }
+}

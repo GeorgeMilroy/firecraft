@@ -297,8 +297,11 @@ fn the_registry_lists_specs_in_order_with_schemas() {
             "connections.answer_gcloud",
             "connections.answer_sign_in",
             "connections.arrange",
+            "connections.check_credential",
+            "connections.check_emulator_addresses",
             "connections.confirm_gcloud_location",
             "connections.confirm_principal",
+            "connections.credential_users",
             "connections.detect_gcloud",
             "connections.discover_emulators",
             "connections.duplicate",
@@ -351,7 +354,7 @@ fn the_registry_lists_specs_in_order_with_schemas() {
     assert_eq!(json["params"]["additionalProperties"], false);
     assert_eq!(json["result"]["type"], "integer");
     assert!(h.engine.registry().spec("nothing.here").is_none());
-    assert_eq!(h.engine.registry().len(), 41);
+    assert_eq!(h.engine.registry().len(), 44);
     assert!(!h.engine.registry().is_empty());
 }
 
@@ -1940,5 +1943,50 @@ fn work_the_runtime_drops_after_a_cancel_ends_as_cancelled_and_otherwise_as_aban
             };
             assert_eq!(error.code().as_str(), "command.abandoned");
         }
+    }
+}
+
+/// The emulator-only operations that wipe data (KC-021) are not reachable as commands: no
+/// registered command removes or replaces anything remotely, the only commands whose names say
+/// they clear, reset or erase act on the local store alone, and the requests the clients can send
+/// to an emulator are all reads (SEC-060). The clients' own test holds those requests to the
+/// probe table and away from every wiping endpoint (CON-128).
+#[test]
+fn no_command_reaches_an_emulators_wiping_operations() {
+    covers!("SEC-060");
+    let registry = crate::commands::registry(crate::store_tests::about()).unwrap();
+    for spec in registry.specs() {
+        let meta = spec.meta();
+        let id = spec.id().as_str();
+        // The one test-only command that writes is the probe of the safety gate, which sends
+        // nothing (QA-057).
+        if id == "testkit.probes.write" {
+            continue;
+        }
+        assert!(
+            matches!(meta.effect, Effect::Local | Effect::Read),
+            "{id} may change a project"
+        );
+        if ["clear", "reset", "erase", "wipe", "delete", "export"]
+            .iter()
+            .any(|word| id.contains(word))
+        {
+            assert_eq!(meta.effect, Effect::Local, "{id}");
+            assert_eq!(meta.scope, Scope::App, "{id}");
+            assert!(!meta.external, "{id}");
+            assert!(
+                id.starts_with("data.") || id.starts_with("settings."),
+                "{id} names a wiping operation outside the local store"
+            );
+        }
+    }
+    for request in firecraft_clients::EmulatorRequest::ALL {
+        assert_eq!(
+            request.method(),
+            firecraft_ports::Method::Get,
+            "{request:?}"
+        );
+        assert!(!request.path().starts_with("/emulator/"), "{request:?}");
+        assert!(!request.path().starts_with("/internal/"), "{request:?}");
     }
 }

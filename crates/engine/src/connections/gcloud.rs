@@ -23,20 +23,24 @@
 //!   confirm it, and then the account shown, waiting for the user to keep it with a project and
 //!   an environment tag. One waits at a time, in memory only; it ends with its answer, with the
 //!   next adding, with the store, or after [`DECISION_LIFETIME`]. Nothing is saved before the
-//!   account is kept, and the token printed while adding is dropped once its account is known:
-//!   it never reaches a request.
+//!   account is kept. The token printed while adding is not kept by the decision: it goes to
+//!   the decision's own source in the driver, so that the first listing of the account's
+//!   projects uses it instead of starting `gcloud` again (CON-024), and is erased with the
+//!   decision.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use firecraft_auth::ScopeSet;
+use firecraft_auth::cache::{Renewal, RenewalFailure, Renewed};
 use firecraft_auth::gcloud::outcome::GcloudFailure;
 use firecraft_auth::gcloud::run::{ConfirmedLocation, Examined};
-use firecraft_auth::source::{GcloudSource, TokenSource};
-use firecraft_auth::token_info::{Account, Principal, is_service_account};
+use firecraft_auth::source::{GcloudSource, Obtained, TokenSource};
+use firecraft_auth::token_info::{Account, CredentialKind, Principal, is_service_account};
 use firecraft_model::{Category, Error, ErrorCode, MonotonicTime, StaticText, error_code, text};
 use firecraft_ports::system::process::{Fingerprint, HostSystem};
-use firecraft_ports::{Process, shared};
+use firecraft_ports::{BoxFuture, Clock, Process, shared};
 use firecraft_store::records::{ConnectionRecord, GcloudLocationRecord, Method, RecordId};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -364,7 +368,17 @@ impl Net {
     /// through which the account's projects are listed before any of them is a connection
     /// (CON-024). Its source checks each token's account against the one shown, as a
     /// connection's does (CON-021).
-    pub(crate) fn attach_gcloud_decision(&self, pending: &Pending) -> Result<(), Error> {
+    ///
+    /// `first` is the token the confirmation printed, whose account token information has just
+    /// named: the decision's first listing uses it while it has not expired, so that listing the
+    /// projects does not start `gcloud` again. It is held by the decision's source in the driver
+    /// alone, handed to the driver's cache by the first request, and erased when the decision
+    /// ends (SEC-010).
+    pub(crate) fn attach_gcloud_decision(
+        &self,
+        pending: &Pending,
+        first: Option<Renewed>,
+    ) -> Result<(), Error> {
         let Stage::Account { confirmed, account } = &pending.stage else {
             return Err(Error::new(Category::InvalidInput, ANSWER_INVALID));
         };
@@ -373,15 +387,21 @@ impl Net {
             Account::Known(address) => Principal::Known(address.clone()),
             Account::Unknown => Principal::Unknown,
         };
+        let source = GcloudSource::new(
+            Arc::clone(&ports.process),
+            Arc::clone(&self.clock),
+            Arc::clone(&network.http),
+            confirmed.clone(),
+            principal,
+        );
         self.driver.add(
             pending.id.clone(),
-            shared(GcloudSource::new(
-                Arc::clone(&ports.process),
-                Arc::clone(&self.clock),
-                Arc::clone(&network.http),
-                confirmed.clone(),
-                principal,
-            )),
+            shared(Primed {
+                first: Mutex::new(first),
+                account: account.clone(),
+                clock: Arc::clone(&self.clock),
+                source,
+            }),
         );
         Ok(())
     }
@@ -390,6 +410,55 @@ impl Net {
     pub(crate) fn forget_gcloud(&self) {
         if let Some(pending) = self.gcloud.take_any() {
             self.driver.remove(&pending.id);
+        }
+    }
+}
+
+/// The source of a waiting decision's entry in the driver: the token the confirmation printed
+/// first, while it has not expired, then `gcloud` itself for every later token (CON-024,
+/// CON-050). The first token's account is the one the decision shows, which token information
+/// named for it a moment before, so it passes the check a later token passes (CON-021).
+struct Primed {
+    /// The token the confirmation printed, until the first request takes it.
+    first: Mutex<Option<Renewed>>,
+    /// The account the decision shows.
+    account: Account,
+    clock: Arc<dyn Clock>,
+    source: GcloudSource,
+}
+
+impl Primed {
+    /// The first token, once, if it is still good at this moment.
+    fn take_first(&self) -> Option<Renewed> {
+        let first = self
+            .first
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()?;
+        (first.deadline > self.clock.monotonic()).then_some(first)
+    }
+}
+
+impl TokenSource for Primed {
+    fn renewal(&self) -> Renewal {
+        self.source.renewal()
+    }
+
+    fn kind(&self) -> CredentialKind {
+        self.source.kind()
+    }
+
+    fn account(&self) -> Account {
+        match self.source.account() {
+            Account::Unknown => self.account.clone(),
+            learned @ Account::Known(_) => learned,
+        }
+    }
+
+    fn obtain(&self, scopes: ScopeSet) -> BoxFuture<'_, Result<Obtained, RenewalFailure>> {
+        match self.take_first() {
+            Some(first) => Box::pin(async move { Ok(Obtained::token(first)) }),
+            None => self.source.obtain(scopes),
         }
     }
 }

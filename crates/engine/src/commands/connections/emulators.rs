@@ -10,7 +10,9 @@
 
 use firecraft_clients::{EmulatorAddress, EmulatorPorts, EmulatorService, ProjectId};
 use firecraft_i18n::key;
-use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, StaticText, Undo, text};
+use firecraft_model::{
+    Category, Confirm, Effect, Error, FactValue, RunsAs, Scope, StaticText, Undo, text,
+};
 use firecraft_ports::egress::EMULATOR_HOSTS_FIXED;
 use firecraft_ports::{BoxFuture, PlatformKind};
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId};
@@ -21,11 +23,11 @@ use super::{network, open, shown};
 use crate::command::{Command, Context};
 use crate::commands::settings::load as load_settings;
 use crate::connections::emulators::{
-    self, FoundView, NO_EMULATOR, PROJECT_DIFFERS, PROJECT_NEEDED, Run, not_encrypted,
+    self, AddressView, FoundView, NO_EMULATOR, PROJECT_DIFFERS, PROJECT_NEEDED, Run, not_encrypted,
     service_name, stored,
 };
 use crate::connections::view::{
-    ConnectionView, LastTest, SETTING_INVALID, ServiceName, Tag, TestReport,
+    ConnectionView, LastTest, ServiceName, Shown, Tag, TestReport, setting_refused,
 };
 use crate::connections::{Held, Holding, Net};
 use crate::local::Slot;
@@ -246,32 +248,51 @@ const fn fact_name(service: EmulatorService) -> StaticText {
     }
 }
 
+/// The addresses given, by service, in the order of the parameters.
+fn given(params: &AddEmulatorParams) -> [(EmulatorService, &Option<String>); 4] {
+    [
+        (EmulatorService::Firestore, &params.firestore),
+        (EmulatorService::Authentication, &params.authentication),
+        (EmulatorService::RealtimeDatabase, &params.realtime_database),
+        (EmulatorService::CloudStorage, &params.cloud_storage),
+    ]
+}
+
+/// One address as the user typed it, read on `platform` (CON-031, CON-035, CON-121, CON-122):
+/// the one reading both adding and checking use. A host other than loopback is refused where
+/// the egress policy cannot take it.
+fn read_address(
+    service: EmulatorService,
+    text: &str,
+    platform: PlatformKind,
+    accepts_hosts: bool,
+) -> Result<EmulatorAddress, Error> {
+    let address = EmulatorAddress::parse(text, platform)
+        .map_err(|error| error.with_fact(text!("service"), fact_name(service)))?;
+    // A host other than loopback is reached only through the egress policy's added hosts,
+    // which a policy fixed when it was built cannot take (SEC-070).
+    if !address.host().is_loopback() && !accepts_hosts {
+        return Err(Error::new(Category::Unsupported, EMULATOR_HOSTS_FIXED)
+            .with_fact(text!("service"), fact_name(service)));
+    }
+    Ok(address)
+}
+
 /// The addresses given, each read on `platform` (CON-031, CON-035, CON-121, CON-122).
 fn read_addresses(
     params: &AddEmulatorParams,
     platform: PlatformKind,
     accepts_hosts: bool,
 ) -> Result<Vec<(EmulatorService, EmulatorAddress)>, Error> {
-    let given = [
-        (EmulatorService::Firestore, &params.firestore),
-        (EmulatorService::Authentication, &params.authentication),
-        (EmulatorService::RealtimeDatabase, &params.realtime_database),
-        (EmulatorService::CloudStorage, &params.cloud_storage),
-    ];
     let mut read = Vec::new();
-    for (service, text) in given {
+    for (service, text) in given(params) {
         let Some(text) = text else {
             continue;
         };
-        let address = EmulatorAddress::parse(text, platform)
-            .map_err(|error| error.with_fact(text!("service"), fact_name(service)))?;
-        // A host other than loopback is reached only through the egress policy's added hosts,
-        // which a policy fixed when it was built cannot take (SEC-070).
-        if !address.host().is_loopback() && !accepts_hosts {
-            return Err(Error::new(Category::Unsupported, EMULATOR_HOSTS_FIXED)
-                .with_fact(text!("service"), fact_name(service)));
-        }
-        read.push((service, address));
+        read.push((
+            service,
+            read_address(service, text, platform, accepts_hosts)?,
+        ));
     }
     if read.is_empty() {
         return Err(Error::new(Category::InvalidInput, NO_EMULATOR));
@@ -350,7 +371,7 @@ impl Command for AddEmulator {
             let project_id = project_for(&context, &addresses, params.project_id.clone()).await?;
             let name = match params.name {
                 Some(name) if name.trim().is_empty() => {
-                    return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
+                    return Err(setting_refused(text!("name")));
                 }
                 Some(name) => name,
                 None => project_id.clone(),
@@ -428,6 +449,137 @@ impl Command for AddEmulator {
                     .filter(|(_, address)| not_encrypted(address))
                     .map(|(service, _)| service_name(*service))
                     .collect(),
+            })
+        })
+    }
+}
+
+// ----- connections.check_emulator_addresses ----------------------------------------------------
+
+/// One address as `connections.check_emulator_addresses` read it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AddressCheck {
+    /// The service.
+    pub service: ServiceName,
+    /// The scheme, host and port as the engine reads them, with whether the connection would be
+    /// marked not encrypted (CON-035, SEC-022); `None` when the address is refused.
+    pub address: Option<AddressView>,
+    /// Why the address is refused; `None` when it is read.
+    pub refused: Option<AddressRefusal>,
+}
+
+/// Why a typed address is refused: what `connections.add_emulator` would refuse it with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AddressRefusal {
+    /// The error's category.
+    pub category: &'static str,
+    /// The error's code, such as `clients.emulator_address_port`.
+    pub code: &'static str,
+    /// The column of the first character that is wrong, counted in characters from 1, when the
+    /// text could not be read.
+    pub column: Option<u64>,
+}
+
+/// What `connections.check_emulator_addresses` found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CheckEmulatorOutput {
+    /// Each address given, in the order Cloud Firestore, Authentication, Realtime Database,
+    /// Cloud Storage.
+    pub addresses: Vec<AddressCheck>,
+    /// The project the found emulators at these addresses run for, as the Emulator UI or a
+    /// locator file named it to a discovery of this run (CON-120); text from outside, cleaned
+    /// (SEC-128). `None` when no discovery of this run found one: adding then runs a discovery
+    /// of its own, and when it refuses with `connections.emulator.project_differs`, this check
+    /// made again names the project it found.
+    pub project: Option<Shown>,
+    /// Whether `project_id` was given and differs from `project`: adding would save nothing
+    /// (CON-120).
+    pub project_differs: bool,
+}
+
+/// `connections.check_emulator_addresses` (CON-031, CON-035, CON-120 to CON-122): reads the
+/// addresses the user typed exactly as `connections.add_emulator` would, and says per service
+/// what it read and whether the connection would be marked not encrypted, or why the address is
+/// refused. It saves nothing and sends nothing: the project comes from what the discoveries of
+/// this run remember.
+///
+/// A command of its own rather than a parameter of `connections.add_emulator`, which changes
+/// connections and is interactive-only (ARC-039): a read must not need either.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CheckEmulatorAddresses;
+
+impl Command for CheckEmulatorAddresses {
+    type Params = AddEmulatorParams;
+    type Output = CheckEmulatorOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.check_emulator_addresses"),
+        title: key!("Check emulator addresses"),
+        summary: key!(
+            "Reads the emulator addresses typed as adding would, and says which are not \
+             encrypted, without saving or sending anything."
+        ),
+        // It sends nothing: what it reads is the typed text and what this run remembers.
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::App,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        interactive_only: false,
+        store: StoreNeed::None,
+    };
+
+    fn run<'a>(
+        &'a self,
+        params: AddEmulatorParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<CheckEmulatorOutput, Error>> {
+        Box::pin(async move {
+            let net = context.local().net();
+            let network = network(net)?;
+            let platform = network.emulators.platform;
+            let accepts_hosts = network.policy.accepts_emulator_hosts();
+            let mut addresses = Vec::new();
+            let mut read = Vec::new();
+            for (service, text) in given(&params) {
+                let Some(text) = text else {
+                    continue;
+                };
+                let check = match read_address(service, text, platform, accepts_hosts) {
+                    Ok(address) => {
+                        let view = AddressView::of(&address);
+                        read.push((service, address));
+                        AddressCheck {
+                            service: service_name(service),
+                            address: Some(view),
+                            refused: None,
+                        }
+                    }
+                    Err(error) => AddressCheck {
+                        service: service_name(service),
+                        address: None,
+                        refused: Some(AddressRefusal {
+                            category: error.category().as_str(),
+                            code: error.code().as_str(),
+                            column: match error.fact("column") {
+                                Some(FactValue::Unsigned(column)) => Some(column),
+                                _ => None,
+                            },
+                        }),
+                    },
+                };
+                addresses.push(check);
+            }
+            let found = net.emulators.project_of(&read);
+            let project_differs = matches!(
+                (&found, &params.project_id),
+                (Some(found), Some(given)) if found.as_str() != given
+            );
+            Ok(CheckEmulatorOutput {
+                addresses,
+                project: found.map(|project| Shown::of(project.as_str())),
+                project_differs,
             })
         })
     }

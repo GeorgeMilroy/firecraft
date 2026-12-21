@@ -2,8 +2,8 @@
 //! the settings file (ARC-090, LOC-040, LOC-045, LOC-051, SEC-065).
 //!
 //! Only the settings that rows of M0 and M1 name exist: the appearance of UX-060, UX-063,
-//! UX-068 and UX-125, the date and time presentation of ARC-072, and emulator discovery of
-//! CON-117 and CON-118. Each is named by a stable key (`appearance.theme`) for `settings.get`,
+//! UX-068 and UX-125, the date and time presentation of ARC-072, emulator discovery of CON-117
+//! and CON-118, and how the connection switcher groups connections (CON-108). Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
 //! One setting is device-local: `behavior.first_run_completed`, which records that first run
@@ -38,11 +38,13 @@ pub enum Section {
     Appearance,
     /// What the app does by itself.
     Behavior,
+    /// How the interface arranges what it lists.
+    Interface,
 }
 
 impl Section {
     /// Every section that holds a setting.
-    pub const ALL: [Self; 2] = [Self::Appearance, Self::Behavior];
+    pub const ALL: [Self; 3] = [Self::Appearance, Self::Behavior, Self::Interface];
 }
 
 /// Light, Dark, or follow the system (UX-060).
@@ -108,6 +110,17 @@ pub enum ClockFormat {
     TwentyFourHour,
 }
 
+/// How the connection switcher groups the connections (CON-108).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SwitcherGrouping {
+    /// By the groups the user made.
+    #[default]
+    Groups,
+    /// By the credential the connections share.
+    Credential,
+}
+
 /// The interface scale in percent, from 80 to 200 (UX-068).
 pub const SCALE_PERCENT: std::ops::RangeInclusive<u16> = 80..=200;
 
@@ -139,6 +152,9 @@ pub struct Settings {
     pub emulator_ui_port: u16,
     /// `behavior.first_run_completed` (UX-165): first run was left on this device. Device-local.
     pub first_run_completed: bool,
+    /// `interface.switcher_grouping` (CON-108): how the connection switcher groups the
+    /// connections.
+    pub switcher_grouping: SwitcherGrouping,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -157,6 +173,7 @@ impl Default for Settings {
             emulator_hub_port: DEFAULT_HUB_PORT,
             emulator_ui_port: DEFAULT_UI_PORT,
             first_run_completed: false,
+            switcher_grouping: SwitcherGrouping::default(),
             other: BTreeMap::new(),
         }
     }
@@ -195,6 +212,7 @@ pub const TABLE: &[Setting] = &[
     setting("behavior.emulator_hub_port", Section::Behavior),
     setting("behavior.emulator_ui_port", Section::Behavior),
     device_local("behavior.first_run_completed", Section::Behavior),
+    setting("interface.switcher_grouping", Section::Interface),
 ];
 
 const fn setting(key: &'static str, section: Section) -> Setting {
@@ -249,6 +267,7 @@ fn key_text(key: &'static str) -> StaticText {
         "behavior.emulator_hub_port" => text!("behavior.emulator_hub_port"),
         "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
         "behavior.first_run_completed" => text!("behavior.first_run_completed"),
+        "interface.switcher_grouping" => text!("interface.switcher_grouping"),
         _ => text!("unknown"),
     }
 }
@@ -281,6 +300,7 @@ impl Settings {
             "behavior.emulator_hub_port" => Value::from(self.emulator_hub_port),
             "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
             "behavior.first_run_completed" => Value::from(self.first_run_completed),
+            "interface.switcher_grouping" => to_value(&self.switcher_grouping),
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         };
         Ok(value)
@@ -317,6 +337,9 @@ impl Settings {
             }
             "behavior.first_run_completed" => {
                 self.first_run_completed = read("behavior.first_run_completed", value)?;
+            }
+            "interface.switcher_grouping" => {
+                self.switcher_grouping = read("interface.switcher_grouping", value)?;
             }
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         }

@@ -24,8 +24,8 @@ use super::{open, real_project_tag, saved, shown};
 use crate::command::{Command, ConfirmText, Confirmation, Context};
 use crate::connections::Held;
 use crate::connections::view::{
-    ARRANGEMENT_INCOMPLETE, ConnectionView, QuotaProject, SETTING_INVALID, Tag, WRONG_KIND,
-    parse_id,
+    ARRANGEMENT_INCOMPLETE, ConnectionView, QuotaProject, SETTING_INVALID, Shown, Tag, WRONG_KIND,
+    parse_id, setting_refused,
 };
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -260,6 +260,165 @@ impl Command for SetCredential {
     }
 }
 
+// ----- connections.check_credential ------------------------------------------------------------
+
+/// `connections.check_credential`: the parameters of `connections.set_credential`, exactly one of
+/// `key` and `token`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CheckCredentialParams {
+    /// The connection whose credential would be replaced.
+    pub connection: String,
+    /// A service account key file's text.
+    #[serde(default)]
+    pub key: Option<SecretText>,
+    /// An access token.
+    #[serde(default)]
+    pub token: Option<SecretText>,
+}
+
+/// A credential's principal as the comparison of CON-101 reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PrincipalShown {
+    /// The account's address, cleaned (SEC-128); `None` when it is not known: a pasted token, or
+    /// a `gcloud` sign-in whose account was never confirmed (CON-021, CON-029).
+    pub address: Option<Shown>,
+    /// For a pasted token, the label the user typed, cleaned; `None` otherwise.
+    pub label: Option<Shown>,
+}
+
+impl PrincipalShown {
+    fn of(principal: &CredentialPrincipal) -> Self {
+        match principal {
+            CredentialPrincipal::ServiceAccount(address)
+            | CredentialPrincipal::Gcloud(AccountPrincipal::Known(address)) => Self {
+                address: Some(Shown::of(address)),
+                label: None,
+            },
+            CredentialPrincipal::Gcloud(AccountPrincipal::Unknown) => Self {
+                address: None,
+                label: None,
+            },
+            CredentialPrincipal::Pasted { label } => Self {
+                address: None,
+                label: label.as_deref().map(Shown::of),
+            },
+        }
+    }
+}
+
+/// How the two principals compare (CON-101): the fact `principals` of the refusal
+/// `connections.set_credential` gives without its confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Principals {
+    /// The same principal, or the next token of a pasted-token connection: nothing is asked.
+    Same,
+    /// Both are known and differ.
+    BothKnownDiffer,
+    /// The old one is known, the new one is not.
+    NewUnknown,
+    /// The new one is known, the old one is not.
+    OldUnknown,
+    /// Neither is known.
+    NeitherKnown,
+}
+
+/// What `connections.check_credential` found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct CheckCredentialOutput {
+    /// The principal of the connection's credential now.
+    pub old: PrincipalShown,
+    /// The principal of the credential given.
+    pub new: PrincipalShown,
+    /// How they compare.
+    pub principals: Principals,
+    /// Whether `connections.set_credential` with this credential asks for the connection's name
+    /// as its confirmation (CON-101).
+    pub asks_confirmation: bool,
+}
+
+/// `connections.check_credential` (CON-101): reads a credential that would replace a
+/// connection's, and says whose it is beside whose the connection's is now, before anything is
+/// replaced. It saves nothing, sends nothing, and gives the key to no signer: the key file is
+/// read for its address alone, and a token only checked to be one.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CheckCredential;
+
+impl Command for CheckCredential {
+    type Params = CheckCredentialParams;
+    type Output = CheckCredentialOutput;
+
+    const META: CommandMeta = CommandMeta {
+        id: text!("connections.check_credential"),
+        title: key!("Check a new credential"),
+        summary: key!(
+            "Says whose a credential is beside whose the connection's credential is now, without \
+             replacing or saving anything."
+        ),
+        effect: Effect::Local,
+        external: false,
+        scope: Scope::Connection,
+        runs_as: RunsAs::Call,
+        undo: Undo::None,
+        confirm: Confirm::None,
+        interactive_only: false,
+        store: StoreNeed::Open,
+    };
+
+    fn connection(params: &CheckCredentialParams) -> Option<&str> {
+        Some(&params.connection)
+    }
+
+    fn run<'a>(
+        &'a self,
+        params: CheckCredentialParams,
+        context: Context,
+    ) -> BoxFuture<'a, Result<CheckCredentialOutput, Error>> {
+        Box::pin(async move {
+            let id = parse_id(&params.connection)?;
+            let held = {
+                let mut slot = open(&context).await?;
+                saved(&mut slot, &id)?
+            };
+            if held.record.method == Method::Emulator {
+                return Err(wrong_kind());
+            }
+            let new = match (&params.key, &params.token) {
+                (Some(key), None) => {
+                    // Read for its address only: the signer never sees it.
+                    let contents =
+                        read_key_file(&key.duplicate()).map_err(|refusal| refusal.to_error())?;
+                    CredentialPrincipal::ServiceAccount(contents.client_email)
+                }
+                (None, Some(token)) => {
+                    read_pasted_token(token.duplicate()).map_err(|refusal| refusal.to_error())?;
+                    CredentialPrincipal::Pasted { label: None }
+                }
+                _ => return Err(invalid()),
+            };
+            let old = old_principal(&held.record);
+            let asked = replacement_confirmation(&old, &new);
+            Ok(CheckCredentialOutput {
+                old: PrincipalShown::of(&old),
+                new: PrincipalShown::of(&new),
+                principals: principals_of(&asked),
+                asks_confirmation: asked.asks(),
+            })
+        })
+    }
+}
+
+const fn principals_of(asked: &ReplacementConfirmation) -> Principals {
+    match asked {
+        ReplacementConfirmation::NotNeeded => Principals::Same,
+        ReplacementConfirmation::BothNamed { .. } => Principals::BothKnownDiffer,
+        ReplacementConfirmation::OldNamedNewUnknown { .. } => Principals::NewUnknown,
+        ReplacementConfirmation::NewNamedOldUnknown { .. } => Principals::OldUnknown,
+        ReplacementConfirmation::NeitherKnown => Principals::NeitherKnown,
+    }
+}
+
 // ----- connections.update ----------------------------------------------------------------------
 
 /// `connections.update`: the settings to change; the others stay. The project and the hosts are
@@ -315,7 +474,7 @@ const MAX_CONCURRENCY: u8 = 64;
 fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<ConnectionRecord, Error> {
     if let Some(name) = params.name {
         if name.trim().is_empty() {
-            return Err(invalid());
+            return Err(setting_refused(text!("name")));
         }
         record.name = name;
     }
@@ -339,14 +498,14 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
                 UserProject::Project(project_id)
             }
             QuotaProject::None if record.method == Method::GoogleSignIn => UserProject::NoHeader,
-            QuotaProject::None => return Err(invalid()),
+            QuotaProject::None => return Err(setting_refused(text!("quota_project"))),
         };
     }
     if let Some(colour) = params.colour {
         record.colour = match colour {
             0 => None,
             1..=8 => Some(colour),
-            _ => return Err(invalid()),
+            _ => return Err(setting_refused(text!("colour"))),
         };
     }
     if let Some(notes) = params.notes {
@@ -354,13 +513,13 @@ fn updated(mut record: ConnectionRecord, params: UpdateParams) -> Result<Connect
     }
     if let Some(database) = params.default_database {
         if database.is_empty() {
-            return Err(invalid());
+            return Err(setting_refused(text!("default_database")));
         }
         record.default_database = database;
     }
     if let Some(concurrency) = params.request_concurrency {
         if concurrency == 0 || concurrency > MAX_CONCURRENCY {
-            return Err(invalid());
+            return Err(setting_refused(text!("request_concurrency")));
         }
         record.request_concurrency = concurrency;
     }
@@ -414,8 +573,14 @@ impl Command for Update {
             keeper
                 .save_connections(store, vec![(id.clone(), record.clone())])
                 .await?;
-            // The safety policy reads the new mark from now on (SEC-050).
+            // The safety policy reads the new mark from now on (SEC-050), and the requests not
+            // yet started the new limit (ARC-044).
             context.local().net().mark(&record);
+            context
+                .local()
+                .net()
+                .gates
+                .set_limit(&id, record.request_concurrency);
             let previous = shown(&context, &held);
             let now = Held { record, ..held };
             let view = shown(&context, &now);
@@ -488,7 +653,7 @@ impl Command for Duplicate {
             record.id = RecordId::new(&*random)?;
             if let Some(name) = params.name {
                 if name.trim().is_empty() {
-                    return Err(invalid());
+                    return Err(setting_refused(text!("name")));
                 }
                 record.name = name;
             }
@@ -621,10 +786,11 @@ impl Command for Arrange {
                     .as_ref()
                     .is_some_and(|group| group.trim().is_empty())
                 {
-                    return Err(invalid());
+                    return Err(setting_refused(text!("group")));
                 }
                 let mut record = held.record.clone();
-                record.position = u32::try_from(position).map_err(|_| invalid())?;
+                record.position =
+                    u32::try_from(position).map_err(|_| setting_refused(text!("order")))?;
                 record.group.clone_from(&placement.group);
                 if record != held.record {
                     changes.push((id, record));

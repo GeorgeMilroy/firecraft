@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::{open, real_project_tag, run_test, saved, shown, usable};
 use crate::command::{Command, Context};
 use crate::connections::view::{
-    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport,
+    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Shown, Tag, TestReport, setting_refused,
 };
 use crate::connections::{Held, Holding, Net};
 use crate::secret::SecretText;
@@ -100,9 +100,7 @@ pub(crate) struct Settings {
 /// The name of a new connection: the one given, or the project ID (spec 005 section 9).
 pub(crate) fn name_of(name: Option<String>, project_id: &str) -> Result<String, Error> {
     match name {
-        Some(name) if name.trim().is_empty() => {
-            Err(Error::new(Category::InvalidInput, SETTING_INVALID))
-        }
+        Some(name) if name.trim().is_empty() => Err(setting_refused(text!("name"))),
         Some(name) => Ok(name),
         None => Ok(project_id.to_owned()),
     }

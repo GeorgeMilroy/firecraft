@@ -1099,3 +1099,211 @@ fn a_location_record_keeps_every_fact_of_its_fingerprint() {
     // A path another system's rules refuse is not run.
     assert_eq!(super::confirmed_of(HostSystem::Windows, &read), None);
 }
+
+// ----- the text that confirms a location -------------------------------------------------------
+
+/// The location is confirmed by the text every decision shows, cleaned and whole (its
+/// `details`), compared exactly, as signing out by address is (SEC-124, SEC-126, SEC-128). A
+/// location longer than what a list shows is confirmed by its whole text, not by the cut one, and
+/// a look-alike confirms nothing. A location that cleaning would change never reaches a decision:
+/// the rules refuse it before anything looks at it, so no cleaned look-alike can confirm it.
+#[test]
+fn a_location_is_confirmed_by_the_whole_cleaned_text_the_decision_shows() {
+    covers!("SEC-124", "SEC-126", "SEC-128");
+    let rig = rig();
+    let folder = format!("/home/someone/{}/bin", "sdk-".repeat(60));
+    let long = format!("{folder}/gcloud");
+    let mut long_facts = facts(4096);
+    long_facts.real_path = ProgramLocation::new(HostSystem::Linux, &long).unwrap();
+    rig.process.put_file(&long, long_facts);
+    let added = rig
+        .run("connections.add_gcloud", &json!({ "location": long }))
+        .unwrap();
+    let decision = &added["decision"];
+    let details = decision["location"]["details"].as_str().unwrap().to_owned();
+    let shown = decision["location"]["shown"].as_str().unwrap().to_owned();
+    assert_eq!(decision["location"]["cut"], true);
+    assert_eq!(details, long);
+    assert_ne!(shown, long);
+    let params = json!({ "decision": decision["id"] });
+    for look_alike in [
+        shown.clone(),
+        format!("{long} "),
+        long.replace("/bin/", "\u{2215}bin\u{2215}"),
+        long.to_uppercase(),
+    ] {
+        let refused = rig
+            .confirmed("connections.confirm_gcloud_location", &params, &look_alike)
+            .unwrap_err();
+        assert_eq!(refused.code(), CONFIRMATION_REQUIRED, "{look_alike:?}");
+        assert_eq!(fact(&refused, "confirm_with"), Some("gcloud_location"));
+    }
+    assert!(rig.process.runs().is_empty(), "nothing ran on a look-alike");
+
+    rig.process.script(VERSION_ARGS, Some(0), VERSION, b"");
+    prints(&rig.process, "synthetic-long-path-token");
+    let confirmed = rig
+        .confirmed("connections.confirm_gcloud_location", &params, &details)
+        .unwrap();
+    assert_eq!(confirmed["outcome"], "account_shown");
+
+    // A location with a character cleaning would replace: refused by the rules, before it is
+    // looked at, whichever text is given to confirm it.
+    let disguised = "/home/someone/google-cloud-sdk\u{200b}/bin/gcloud";
+    let looked_at = rig.process.looked_at().len();
+    let runs = rig.process.runs().len();
+    let refused = rig
+        .run("connections.add_gcloud", &json!({ "location": disguised }))
+        .unwrap_err();
+    assert_eq!(refused.category(), Category::InvalidInput);
+    assert_ne!(refused.code(), CONFIRMATION_REQUIRED);
+    let cleaned = firecraft_model::OutsideText::clean(disguised);
+    for given in [disguised, cleaned.details()] {
+        let refused = rig
+            .confirmed(
+                "connections.confirm_gcloud_location",
+                &json!({ "location": disguised }),
+                given,
+            )
+            .unwrap_err();
+        assert_eq!(refused.category(), Category::InvalidInput);
+        assert_ne!(refused.code(), CONFIRMATION_REQUIRED, "{given:?}");
+    }
+    assert_eq!(rig.process.looked_at().len(), looked_at);
+    assert_eq!(rig.process.runs().len(), runs);
+}
+
+// ----- the decision's first token --------------------------------------------------------------
+
+/// Listing the projects of a decision whose account is shown uses the token the confirmation
+/// printed: `gcloud` runs once for the confirmation and not again for the listing, nor for a
+/// second listing while that token is good (CON-024, CON-050, SEC-010).
+#[test]
+fn listing_a_decisions_projects_uses_the_token_the_confirmation_printed() {
+    covers!("CON-024", "CON-050", "SEC-010");
+    let rig = rig();
+    let decision = rig.run("connections.add_gcloud", &json!({})).unwrap()["decision"]["id"].clone();
+    rig.process.script(VERSION_ARGS, Some(0), VERSION, b"");
+    prints(&rig.process, "synthetic-first-token");
+    let shown = rig
+        .confirmed(
+            "connections.confirm_gcloud_location",
+            &json!({ "decision": decision }),
+            GCLOUD,
+        )
+        .unwrap();
+    assert_eq!(shown["outcome"], "account_shown");
+    let printed = |rig: &Rig| {
+        rig.runs()
+            .iter()
+            .filter(|args| **args == PRINT_TOKEN_ARGS)
+            .count()
+    };
+    assert_eq!(printed(&rig), 1);
+    // Were the program to run again, it would print another token.
+    prints(&rig.process, "synthetic-second-token");
+    for _ in 0..2 {
+        let listed = rig
+            .run("projects.list", &json!({ "decision": decision }))
+            .unwrap();
+        assert_eq!(listed["projects"][0]["project_id"]["shown"], "demo-project");
+    }
+    assert_eq!(printed(&rig), 1, "the listing did not start gcloud again");
+    let listings: Vec<Received> = rig
+        .google
+        .received()
+        .into_iter()
+        .filter(|received| received.path == "/v1beta1/projects")
+        .collect();
+    assert_eq!(listings.len(), 2);
+    for listing in &listings {
+        assert_eq!(
+            listing.authorization.as_deref(),
+            Some(bearer("synthetic-first-token").as_str())
+        );
+        // A listing before any project is chosen names none (CON-024).
+        assert!(listing.user_project.is_none());
+    }
+    // Declining ends the decision, and its token with it.
+    rig.run(
+        "connections.answer_gcloud",
+        &json!({ "decision": decision, "answer": "decline" }),
+    )
+    .unwrap();
+    assert!(
+        rig.run("projects.list", &json!({ "decision": decision }))
+            .is_err()
+    );
+}
+
+/// The first token is used once and only while it is good; after its deadline the decision's
+/// source runs `gcloud` as a connection's does (CON-050).
+#[test]
+fn a_decisions_first_token_is_not_used_after_its_deadline() {
+    covers!("CON-050", "CON-024");
+    use firecraft_auth::ScopeSet;
+    use firecraft_auth::cache::Renewed;
+    use firecraft_auth::source::{GcloudSource, Obtained, TokenSource};
+    use firecraft_auth::token::AccessToken;
+    use firecraft_auth::token_info::{Account, Principal};
+    use firecraft_model::SecretBytes;
+    let process = machine();
+    let clock = FakeClock::new(UtcTime::from_millis_since_epoch(1_766_102_400_000));
+    let google = Google::new(Info::Of(USER));
+    let record = firecraft_store::records::GcloudLocationRecord {
+        id: firecraft_store::records::RecordId::parse("33333333-0000-4000-8000-000000000001")
+            .unwrap(),
+        location: GCLOUD.to_owned(),
+        real_path: GCLOUD.to_owned(),
+        owner: Some(1000),
+        mode: 0o755,
+        size: 4096,
+        modified: Some(String::from("1766102400000000123")),
+    };
+    let confirmed = super::confirmed_of(HostSystem::Linux, &record).unwrap();
+    let token =
+        |text: &str| AccessToken::from_secret(SecretBytes::new(text.as_bytes().to_vec())).unwrap();
+    let primed = |deadline_in: Duration| super::Primed {
+        first: Mutex::new(Some(Renewed {
+            token: token("synthetic-first-token"),
+            deadline: firecraft_ports::Clock::monotonic(&clock).saturating_add(deadline_in),
+        })),
+        account: Account::Known(USER.to_owned()),
+        clock: Arc::new(clock.clone()),
+        source: GcloudSource::new(
+            Arc::new(process.clone()),
+            Arc::new(clock.clone()),
+            Arc::new(google.clone()),
+            confirmed.clone(),
+            Principal::Known(USER.to_owned()),
+        ),
+    };
+    let obtained =
+        |source: &super::Primed| match block_on(source.obtain(ScopeSet::NONE)).expect("no wait") {
+            Ok(Obtained::Token(renewed)) => Some(renewed.token.expose().to_vec()),
+            Ok(Obtained::KeepFirst(_)) | Err(_) => None,
+        };
+    // Good: used, once, with nothing run; the next token comes from `gcloud`.
+    let good = primed(Duration::from_secs(60));
+    assert_eq!(good.account(), Account::Known(USER.to_owned()));
+    assert_eq!(
+        obtained(&good).as_deref(),
+        Some(&b"synthetic-first-token"[..])
+    );
+    assert!(process.runs().is_empty());
+    prints(&process, "synthetic-later-token");
+    assert_eq!(
+        obtained(&good).as_deref(),
+        Some(&b"synthetic-later-token"[..])
+    );
+    assert_eq!(process.runs().len(), 1);
+    // Past its deadline: dropped, and `gcloud` runs.
+    let late = primed(Duration::from_secs(60));
+    clock.advance(Duration::from_secs(61));
+    prints(&process, "synthetic-renewed-token");
+    assert_eq!(
+        obtained(&late).as_deref(),
+        Some(&b"synthetic-renewed-token"[..])
+    );
+    assert_eq!(process.runs().len(), 2);
+}

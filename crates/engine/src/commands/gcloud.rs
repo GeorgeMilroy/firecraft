@@ -37,6 +37,7 @@ use firecraft_auth::token_info::Account;
 use firecraft_clients::ProjectId;
 use firecraft_i18n::key;
 use firecraft_model::{Category, Confirm, Effect, Error, RunsAs, Scope, Undo, text};
+use firecraft_ports::system::process::LocationRefusal;
 use firecraft_ports::{BoxFuture, ProgramLocation};
 use firecraft_store::records::{CredentialRecord, Method, RecordId};
 use schemars::JsonSchema;
@@ -461,6 +462,21 @@ async fn location_to_confirm(
     }
 }
 
+/// The text that confirms `location` (SEC-124, SEC-126): the location as every decision and
+/// listing shows it, cleaned (SEC-128) and whole, the `details` of its [`Shown`], compared
+/// exactly, as signing out by address is. The interface sends back the text it was shown.
+///
+/// A location that cleaning changes is never confirmable: the rules of SEC-126 refuse a path that
+/// holds any character cleaning replaces before it is examined, so no decision holds one; and
+/// should one ever reach here, it is refused rather than confirmed by its cleaned look-alike.
+fn confirmation_text(location: &str) -> Result<String, Error> {
+    let shown = Shown::of(location);
+    if shown.details != location {
+        return Err(LocationRefusal::DisguisingCharacter.to_error());
+    }
+    Ok(shown.details)
+}
+
 impl Command for ConfirmGcloudLocation {
     type Params = ConfirmLocationParams;
     type Output = ConfirmLocationOutput;
@@ -493,7 +509,7 @@ impl Command for ConfirmGcloudLocation {
             Ok(Some(Confirmation {
                 text: ConfirmText::Typed {
                     kind: text!("gcloud_location"),
-                    text: location,
+                    text: confirmation_text(&location)?,
                 },
                 facts: vec![(text!("runs_program"), true.into())],
             }))
@@ -538,10 +554,12 @@ impl Command for ConfirmGcloudLocation {
             let printed = print_token(&*ports.process, &*clock, &confirmed)
                 .await
                 .map_err(print_error)?;
-            // One call; the token goes in the `Authorization` header only (SEC-024), and is
-            // dropped, and erased, as soon as its account is known (SEC-010).
+            // One call; the token goes in the `Authorization` header only (SEC-024). It is
+            // then handed to the decision's source in the driver, so that the first listing of
+            // the account's projects uses it instead of running `gcloud` again (CON-024); it is
+            // erased with the decision (SEC-010).
             let info = ask_token_info(&*network.http, &printed.token).await;
-            drop(printed);
+            let first = printed.renewed(info.expiry, clock.monotonic());
             let pending = Pending {
                 id,
                 again: None,
@@ -551,7 +569,7 @@ impl Command for ConfirmGcloudLocation {
                 },
                 until: clock.monotonic().saturating_add(DECISION_LIFETIME),
             };
-            net.attach_gcloud_decision(&pending)?;
+            net.attach_gcloud_decision(&pending, Some(first))?;
             if let Some(keep) = params.keep
                 && let Stage::Account { account, .. } = &pending.stage
                 && keep.account.is(account)

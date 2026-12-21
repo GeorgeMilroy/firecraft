@@ -12,7 +12,7 @@
 //! | --- | --- |
 //! | 0 | Success. |
 //! | 1 | The command failed, or the engine refused it: an unknown command ID, parameters that do not fit the command, or the command's own failure. The error is printed to standard error as JSON. |
-//! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8. A JSON error is printed for all but the first; a sentence for the first. |
+//! | 2 | Usage error: the command line is not valid, or the parameters cannot be read: the `--params` text is not JSON, the `--params-file` (or standard input, for `-`) cannot be read, is longer than 16 MiB or is not UTF-8, or the `--params` text holds a parameter marked as secret (ARC-095), which is given with `--params-file` instead. A JSON error is printed for all but the first; a sentence for the first. |
 //! | 70 | Internal error: the program crashed. One JSON error with code `app.crashed` and the facts `version`, `platform` and `location` is printed; never the crash's own message. |
 //! | 74 | Output error: standard output or standard error could not be written: a full disk, a handle that refuses writes, or a stream the CLI was started without (see `output`). A closed pipe, as with `firecraft-cli commands list \| head -1`, is not an error. |
 //! | 130 | Interrupted with Ctrl+C. While a command runs, the first Ctrl+C cancels it and the CLI ends when it has stopped; before a command runs (while the parameters are being read, say), and on a second Ctrl+C, the CLI ends at once. The cancellation error is printed as JSON in each case. |
@@ -267,6 +267,12 @@ async fn run_command(
             return exit::USAGE;
         }
     };
+    // A private key, a token or a secret never on the command line (ARC-095).
+    let spec = engine.engine().registry().spec(id);
+    if let Err(error) = params::refuse_secrets_on_command_line(source, spec, &params) {
+        output::err_error(&error);
+        return exit::USAGE;
+    }
     let mut invocation = engine.invoke_with(id, &params, options);
     // From now on the first Ctrl+C cancels the command, which then ends with `Cancelled`; the
     // second ends the process at once, from the watcher's own thread.

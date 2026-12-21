@@ -11,7 +11,9 @@ use firecraft_clients::{
     ConnectionTest, Principal, ProjectId, ReceivedText, Remedy, Service, ServiceResult, command,
     remedy,
 };
-use firecraft_model::{ErrorCode, OutsideText, UtcTime, error_code};
+use firecraft_model::{
+    Category, Error, ErrorCode, OutsideText, StaticText, UtcTime, error_code, text,
+};
 use firecraft_store::keeping::CredentialHome;
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
 use schemars::JsonSchema;
@@ -29,8 +31,17 @@ pub const NETWORK_UNAVAILABLE: ErrorCode = error_code!("connections.network_unav
 /// SEC-051).
 pub const LOCAL_IS_FOR_EMULATORS: ErrorCode = error_code!("connections.local_is_for_emulators");
 /// A setting is out of its range: a colour other than 1 to 8 (CON-112), a request concurrency
-/// of 0, an empty name.
+/// of 0, an empty name. When one setting is refused, the fact `setting` names it by its
+/// parameter (`name`, `colour`, `quota_project`, `default_database`, `request_concurrency`,
+/// `group`, `order`), a fixed identifier; a refused combination of parameters has no such fact.
 pub const SETTING_INVALID: ErrorCode = error_code!("connections.setting_invalid");
+
+/// The refusal of the one setting `setting`, named by its parameter: a fixed identifier, never
+/// the value given, so that the interface can say which of several changed settings was refused.
+#[must_use]
+pub fn setting_refused(setting: StaticText) -> Error {
+    Error::new(Category::InvalidInput, SETTING_INVALID).with_fact(text!("setting"), setting)
+}
 /// The command does not apply to this kind of connection or credential.
 pub const WRONG_KIND: ErrorCode = error_code!("connections.wrong_kind");
 /// `connections.arrange` must name every connection exactly once.

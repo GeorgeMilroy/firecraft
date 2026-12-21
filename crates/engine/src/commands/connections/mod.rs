@@ -18,16 +18,17 @@ pub use add::{
     AddServiceAccount, AddServiceAccountParams, NotSaved, Notice,
 };
 pub use edit::{
-    Arrange, ArrangeOutput, ArrangeParams, Duplicate, DuplicateParams, Placement, SetCredential,
-    SetCredentialParams, Update, UpdateOutput, UpdateParams,
+    Arrange, ArrangeOutput, ArrangeParams, CheckCredential, CheckCredentialOutput,
+    CheckCredentialParams, Duplicate, DuplicateParams, Placement, PrincipalShown, Principals,
+    SetCredential, SetCredentialParams, Update, UpdateOutput, UpdateParams,
 };
 pub use emulators::{
-    AddEmulator, AddEmulatorOutput, AddEmulatorParams, DiscoverEmulators, DiscoverOutput,
-    DiscoverParams,
+    AddEmulator, AddEmulatorOutput, AddEmulatorParams, AddressCheck, AddressRefusal,
+    CheckEmulatorAddresses, CheckEmulatorOutput, DiscoverEmulators, DiscoverOutput, DiscoverParams,
 };
 pub use remove::{
-    Remove, RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams, RemoveOutput,
-    RemoveParams,
+    CredentialUsers, CredentialUsersOutput, Remove, RemoveCredential, RemoveCredentialOutput,
+    RemoveCredentialParams, RemoveOutput, RemoveParams, RemovedKind,
 };
 pub use test::{Test, TestOutput, TestParams};
 
@@ -125,6 +126,7 @@ pub(crate) async fn run_test(
         connection: record.id.clone(),
         access: access(record),
         quota: quota.clone(),
+        gate: net.gates.of(&record.id, record.request_concurrency),
     };
     let test = test_connection(&joined, &project, kind).await;
     let quota_project = match &quota {

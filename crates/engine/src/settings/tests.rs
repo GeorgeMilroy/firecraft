@@ -33,6 +33,7 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
         let section = match setting.section {
             Section::Appearance => "appearance.",
             Section::Behavior => "behavior.",
+            Section::Interface => "interface.",
         };
         assert!(setting.key.starts_with(section), "{}", setting.key);
         let value = defaults.get(setting.key).unwrap();
@@ -433,4 +434,86 @@ mod properties {
             }
         }
     }
+}
+
+/// How the connection switcher groups connections is a setting like the others: `groups` by
+/// default, `credential` the other choice, anything else refused with the setting named, reset
+/// with its section, and exported and imported (CON-108, LOC-045, LOC-046).
+#[test]
+fn the_switchers_grouping_is_a_setting_exported_and_imported() {
+    covers!("LOC-045", "LOC-046", "CON-108");
+    let defaults = Settings::default();
+    assert_eq!(
+        defaults.get("interface.switcher_grouping").unwrap(),
+        json!("groups")
+    );
+    let row = TABLE
+        .iter()
+        .find(|setting| setting.key == "interface.switcher_grouping")
+        .unwrap();
+    assert_eq!(row.section, Section::Interface);
+    assert!(!row.device_local);
+    let mut settings = Settings::default();
+    settings
+        .set("interface.switcher_grouping", &json!("credential"))
+        .unwrap();
+    assert_eq!(
+        settings.switcher_grouping,
+        super::SwitcherGrouping::Credential
+    );
+    let refused = settings
+        .set("interface.switcher_grouping", &json!("project"))
+        .unwrap_err();
+    assert_eq!(refused.code(), INVALID_VALUE);
+    assert_eq!(
+        refused.fact("setting").and_then(|fact| fact.as_text()),
+        Some("interface.switcher_grouping")
+    );
+    // Stored, exported and read back.
+    assert_eq!(Settings::from_values(&settings.to_values()), settings);
+    let text = export(&settings);
+    let file: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        file["settings"]["interface.switcher_grouping"],
+        "credential"
+    );
+    let read = read_file(&text).unwrap();
+    let planned = plan(&Settings::default(), &read.settings.unwrap(), TABLE).unwrap();
+    assert_eq!(
+        planned.after.switcher_grouping,
+        super::SwitcherGrouping::Credential
+    );
+    // A reset of its section brings the default back and leaves the others.
+    settings.set("appearance.theme", &json!("dark")).unwrap();
+    settings.reset(Some(Section::Interface));
+    assert_eq!(settings.switcher_grouping, super::SwitcherGrouping::Groups);
+    assert_eq!(settings.theme, Theme::Dark);
+}
+
+/// No proxy is used until the user turns one on (SEC-028): this build has no setting that turns
+/// one on, and a proxy named in an imported settings file, or stored by another version, takes no
+/// effect here: it is not among the settings this build applies, and an import leaves it out.
+/// The adapter's own contract test shows that a proxy named by the environment takes no effect
+/// either (`firecraft-platform-native`, `proxy_variables_take_no_effect`).
+#[test]
+fn no_setting_turns_a_proxy_on() {
+    covers!("SEC-028");
+    assert!(
+        TABLE
+            .iter()
+            .all(|setting| !setting.key.to_ascii_lowercase().contains("proxy")),
+        "a proxy setting arrives with SEC-123"
+    );
+    let named = map(json!({
+        "network.proxy": "http://127.0.0.1:3128",
+        "network.proxy_enabled": true,
+    }));
+    let planned = plan(&Settings::default(), &named, TABLE).unwrap();
+    assert!(planned.changes.is_empty());
+    assert_eq!(planned.unknown, 2);
+    assert_eq!(planned.after, Settings::default());
+    // Stored by a newer version, it is kept as it was and never read as a setting of this build.
+    let stored = Settings::from_values(&named);
+    assert_eq!(stored.unknown(), 2);
+    assert!(stored.get("network.proxy").is_err());
 }

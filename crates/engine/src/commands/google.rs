@@ -37,7 +37,7 @@ use crate::connections::google::{
     Pending, ServiceGrant, ServiceName, account_view, address_of, attention_of, client_of,
     client_record_of, client_view, granted_of, secret_copy, services_of, sign_in_of,
 };
-use crate::connections::view::{SETTING_INVALID, Shown, parse_id, whole_minutes};
+use crate::connections::view::{SETTING_INVALID, Shown, parse_id, setting_refused, whole_minutes};
 use crate::connections::{Net, NetworkPorts};
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -188,7 +188,7 @@ fn read_client(
     secret: Option<SecretText>,
 ) -> Result<OAuthClient, Error> {
     if name.as_deref().is_some_and(|name| name.trim().is_empty()) {
-        return Err(Error::new(Category::InvalidInput, SETTING_INVALID));
+        return Err(setting_refused(text!("name")));
     }
     let name = name.unwrap_or_default();
     match (file, client_id, secret) {

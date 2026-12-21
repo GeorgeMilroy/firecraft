@@ -82,6 +82,9 @@ pub fn registry(about: About) -> Result<Registry, Error> {
     registry.register(gcloud::ConfirmGcloudLocation)?;
     registry.register(gcloud::AnswerGcloud)?;
     registry.register(gcloud::ConfirmPrincipal)?;
+    registry.register(connections::CheckEmulatorAddresses)?;
+    registry.register(connections::CheckCredential)?;
+    registry.register(connections::CredentialUsers)?;
     // Only test builds register the probe of the safety policy (QA-057).
     #[cfg(any(test, feature = "testkit"))]
     registry.register(probe::WriteProbe::default())?;

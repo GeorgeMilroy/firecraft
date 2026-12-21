@@ -24,6 +24,7 @@ pub mod emulators;
 pub mod gcloud;
 pub mod google;
 pub(crate) mod join;
+pub(crate) mod limit;
 pub mod view;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -207,6 +208,8 @@ pub(crate) struct Net {
     pasted: AtomicU64,
     /// The emulators found and seen in this run (CON-123).
     pub(crate) emulators: emulators::Emulators,
+    /// How many requests of each connection may be in flight at once (ARC-044).
+    pub(crate) gates: limit::Gates,
     /// Why there are no network ports, when there are none: [`NO_NETWORK`], or
     /// [`NETWORK_SETUP_FAILED`].
     pub(crate) without_network: StaticText,
@@ -239,6 +242,7 @@ impl Net {
             gcloud: gcloud::Gcloud::default(),
             pasted: AtomicU64::new(1),
             emulators: emulators::Emulators::default(),
+            gates: limit::Gates::default(),
             without_network: NO_NETWORK,
         }
     }
@@ -336,6 +340,7 @@ impl Net {
     /// policy no longer knows it, so that a write to it is refused as unknown.
     pub(crate) fn detach(&self, id: &RecordId) {
         self.driver.remove(id);
+        self.gates.forget(id);
         self.gcloud.forget(id);
         self.marks.set(id.as_str(), None);
     }

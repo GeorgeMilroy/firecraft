@@ -335,6 +335,19 @@ All notable changes to FireCraft are recorded here. The format follows
 - `cargo xtask cross-pr` reports the other open pull requests that touch the same crates, files
   or registries, and `cargo xtask coverage` reports line and branch coverage against the floors
   of the quality specification.
+- Checks that change nothing, for the screens and the command line:
+  `connections.check_emulator_addresses` reads typed emulator addresses as adding would and says
+  which would not be encrypted, and which project the emulators run for;
+  `connections.check_credential` names the account of a new key or token beside the connection's
+  own before anything is replaced; `connections.credential_users` lists the connections that go
+  with a credential before its removal is confirmed.
+- The setting `interface.switcher_grouping`: the connection switcher groups by your groups or by
+  credential, exported and imported with the other settings.
+- At most a connection's **Request concurrency** of its requests are in flight at once; the
+  others wait their turn in order, and a change of the setting applies to the requests not yet
+  started.
+- Listing the projects of a Google Cloud CLI account while adding it uses the token printed when
+  its location was confirmed, so the CLI is not run a second time.
 
 ### Fixed
 
@@ -347,6 +360,12 @@ All notable changes to FireCraft are recorded here. The format follows
 
 ### Security
 
+- `firecraft-cli run` refuses a private key, a token or a client secret given in `--params` on
+  the command line, where other programs can read it; give it with `--params-file` or on
+  standard input. Each such parameter is marked in its command's schema.
+- The location of the Google Cloud CLI is confirmed with its path exactly as FireCraft shows it,
+  whole even when a list cuts it; a path with a hidden or direction-changing character is refused
+  before it is looked at, so nothing that only looks like it can confirm it.
 - Signing out a Google account named by its address is confirmed with the address as every
   listing shows it, cleaned of control and bidirectional characters, and with nothing else: the
   address as Google sent it, or one that only looks like it, confirms nothing.

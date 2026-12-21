@@ -296,6 +296,7 @@ mod tests {
 
     #[test]
     fn the_safer_choice_names_the_desktop_app_and_a_copy_hosted_by_the_user() {
+        firecraft_testkit::covers!("SEC-074");
         let said = safer_choice();
         for words in [
             "production credentials",

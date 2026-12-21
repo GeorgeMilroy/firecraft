@@ -463,6 +463,7 @@ mod tests {
 
     #[test]
     fn a_query_matches_its_characters_in_order_whatever_the_case() {
+        firecraft_testkit::covers!("UX-025");
         assert!(fuzzy("stgs", "Open Settings").is_some());
         assert!(fuzzy("OPSET", "Open Settings").is_some());
         assert!(fuzzy("open settings", "Open Settings").is_some());
@@ -475,6 +476,7 @@ mod tests {
 
     #[test]
     fn closer_and_earlier_matches_rank_higher() {
+        firecraft_testkit::covers!("UX-025");
         let together = fuzzy("set", "Settings").unwrap();
         let apart = fuzzy("set", "Show every tab").unwrap();
         assert!(together > apart, "{together} {apart}");
@@ -485,6 +487,7 @@ mod tests {
 
     #[test]
     fn recently_used_entries_come_first_then_the_best_matches() {
+        firecraft_testkit::covers!("UX-025");
         let entries = vec![
             entry("Theme", Action::ShowSetting(Setting::Theme)),
             entry("Go to Home", Action::GoHome),

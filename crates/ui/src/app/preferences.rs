@@ -46,7 +46,7 @@ impl MotionChoice {
     }
 }
 
-/// Every setting the interface shows, as the user chose it.
+/// Every setting the interface shows, as the user chose it, and whether first run was left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Preferences {
     pub theme: ThemeChoice,
@@ -65,6 +65,9 @@ pub struct Preferences {
     pub emulator_hub_port: u16,
     /// The Emulator UI port discovery asks (CON-118).
     pub emulator_ui_port: u16,
+    /// First run was left on this device (UX-165). No row of Settings shows it: leaving first
+    /// run sets it, and erasing all data clears it with every other setting.
+    pub first_run_completed: bool,
 }
 
 impl Default for Preferences {
@@ -80,6 +83,7 @@ impl Default for Preferences {
             find_emulators_at_start: engine.find_emulators_at_start,
             emulator_hub_port: engine.emulator_hub_port,
             emulator_ui_port: engine.emulator_ui_port,
+            first_run_completed: engine.first_run_completed,
         }
     }
 }
@@ -124,6 +128,7 @@ impl Preferences {
         engine.find_emulators_at_start = self.find_emulators_at_start;
         engine.emulator_hub_port = self.emulator_hub_port;
         engine.emulator_ui_port = self.emulator_ui_port;
+        engine.first_run_completed = self.first_run_completed;
         engine
     }
 
@@ -151,6 +156,7 @@ impl Preferences {
             find_emulators_at_start: engine.find_emulators_at_start,
             emulator_hub_port: engine.emulator_hub_port,
             emulator_ui_port: engine.emulator_ui_port,
+            first_run_completed: engine.first_run_completed,
         }
     }
 }

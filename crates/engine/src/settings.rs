@@ -6,6 +6,12 @@
 //! CON-117 and CON-118. Each is named by a stable key (`appearance.theme`) for `settings.get`,
 //! `settings.set` and the settings file.
 //!
+//! One setting is device-local: `behavior.first_run_completed`, which records that first run
+//! (UX-165) was left on this device. It says something about this device, not a choice to carry
+//! to another one, so it is neither exported nor imported, and resetting the settings leaves it
+//! (LOC-051 resets what the user chose). Erasing all data removes it with the rest, which brings
+//! first run back (SEC-092).
+//!
 //! A setting this build does not know, written to the store by a newer version, is kept as it
 //! was: it is stored, exported again and never lost by this build (LOC-045). One found in an
 //! imported file is left out and counted: this build cannot show whether its value makes
@@ -131,6 +137,8 @@ pub struct Settings {
     pub emulator_hub_port: u16,
     /// `behavior.emulator_ui_port` (CON-118).
     pub emulator_ui_port: u16,
+    /// `behavior.first_run_completed` (UX-165): first run was left on this device. Device-local.
+    pub first_run_completed: bool,
     /// Settings this build does not know, as a newer version stored them, by key. An import
     /// never adds one.
     other: BTreeMap<String, Value>,
@@ -148,6 +156,7 @@ impl Default for Settings {
             find_emulators_at_start: true,
             emulator_hub_port: DEFAULT_HUB_PORT,
             emulator_ui_port: DEFAULT_UI_PORT,
+            first_run_completed: false,
             other: BTreeMap::new(),
         }
     }
@@ -166,6 +175,9 @@ pub struct Setting {
     pub section: Section,
     /// Set when a change can weaken a protection (SEC-065); none of the settings of M1 can.
     pub weakens: Option<Weakens>,
+    /// A fact about this device rather than a choice: never written to a settings file, never
+    /// taken from one, and left as it is by a reset.
+    pub device_local: bool,
 }
 
 /// Every setting, in the order of the screen. A setting that weakens a protection when changed
@@ -182,6 +194,7 @@ pub const TABLE: &[Setting] = &[
     setting("behavior.find_emulators_at_start", Section::Behavior),
     setting("behavior.emulator_hub_port", Section::Behavior),
     setting("behavior.emulator_ui_port", Section::Behavior),
+    device_local("behavior.first_run_completed", Section::Behavior),
 ];
 
 const fn setting(key: &'static str, section: Section) -> Setting {
@@ -189,6 +202,14 @@ const fn setting(key: &'static str, section: Section) -> Setting {
         key,
         section,
         weakens: None,
+        device_local: false,
+    }
+}
+
+const fn device_local(key: &'static str, section: Section) -> Setting {
+    Setting {
+        device_local: true,
+        ..setting(key, section)
     }
 }
 
@@ -227,6 +248,7 @@ fn key_text(key: &'static str) -> StaticText {
         "behavior.find_emulators_at_start" => text!("behavior.find_emulators_at_start"),
         "behavior.emulator_hub_port" => text!("behavior.emulator_hub_port"),
         "behavior.emulator_ui_port" => text!("behavior.emulator_ui_port"),
+        "behavior.first_run_completed" => text!("behavior.first_run_completed"),
         _ => text!("unknown"),
     }
 }
@@ -258,6 +280,7 @@ impl Settings {
             "behavior.find_emulators_at_start" => Value::from(self.find_emulators_at_start),
             "behavior.emulator_hub_port" => Value::from(self.emulator_hub_port),
             "behavior.emulator_ui_port" => Value::from(self.emulator_ui_port),
+            "behavior.first_run_completed" => Value::from(self.first_run_completed),
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         };
         Ok(value)
@@ -292,17 +315,21 @@ impl Settings {
             "behavior.emulator_ui_port" => {
                 self.emulator_ui_port = port("behavior.emulator_ui_port", value)?;
             }
+            "behavior.first_run_completed" => {
+                self.first_run_completed = read("behavior.first_run_completed", value)?;
+            }
             _ => return Err(Error::new(Category::InvalidInput, UNKNOWN_SETTING)),
         }
         Ok(())
     }
 
     /// Sets every setting of `section`, or every setting when `None`, to its default (LOC-051).
-    /// Settings this build does not know are kept.
+    /// Settings this build does not know are kept, and so are the device-local ones.
     pub fn reset(&mut self, section: Option<Section>) {
         let defaults = Self::default();
         for setting in TABLE {
-            if section.is_none_or(|section| section == setting.section)
+            if !setting.device_local
+                && section.is_none_or(|section| section == setting.section)
                 && let Ok(value) = defaults.get(setting.key)
             {
                 // A default always fits its own setting.
@@ -416,14 +443,19 @@ pub const FILE_MANIFEST: ErrorCode = error_code!("settings.file.manifest");
 pub const FILE_INVALID_SECTION: ErrorCode = error_code!("settings.file.invalid_section");
 
 /// The settings file of `settings`: the header and the `settings` section. Nothing that is
-/// never exported is in it: no credential, token or key, and no device-local value such as the
-/// confirmed location of `gcloud` (LOC-045), none of which is a setting.
+/// never exported is in it: no credential, token or key, no device-local value such as the
+/// confirmed location of `gcloud` (LOC-045), none of which is a setting, and no device-local
+/// setting.
 #[must_use]
 pub fn export(settings: &Settings) -> String {
     let mut file = Map::new();
     file.insert(String::from("firecraft"), Value::from(FILE_KIND));
     file.insert(String::from("formatVersion"), Value::from(FORMAT_VERSION));
-    let values: Map<String, Value> = settings.to_values().into_iter().collect();
+    let values: Map<String, Value> = settings
+        .to_values()
+        .into_iter()
+        .filter(|(key, _)| find(key).is_none_or(|setting| !setting.device_local))
+        .collect();
     file.insert(String::from("settings"), Value::Object(values));
     // Pretty, so that a person can read the file; a map of strings and values always writes.
     serde_json::to_string_pretty(&Value::Object(file)).unwrap_or_default()
@@ -566,8 +598,9 @@ pub struct Plan {
 /// What importing `incoming` over `current` would do, with `table` saying which changes weaken
 /// a protection: imported settings replace the current values; settings the file does not name
 /// keep theirs (LOC-045). A setting `table` does not know is counted and left out: it never
-/// reaches the store unconfirmed (SEC-065). The settings `current` keeps without knowing them
-/// stay as they are.
+/// reaches the store unconfirmed (SEC-065). A device-local setting is left out without being
+/// counted: no export writes it, and another device's value says nothing about this one. The
+/// settings `current` keeps without knowing them stay as they are.
 ///
 /// # Errors
 ///
@@ -582,6 +615,7 @@ pub fn plan(
     let mut unknown = 0_usize;
     for (key, value) in incoming {
         match table.iter().find(|setting| setting.key == key.as_str()) {
+            Some(setting) if setting.device_local => {}
             Some(setting) => after.set(setting.key, value)?,
             None => unknown = unknown.saturating_add(1),
         }

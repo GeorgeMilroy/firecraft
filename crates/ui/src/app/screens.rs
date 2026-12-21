@@ -74,6 +74,8 @@ pub(crate) struct Screens {
     pub editing: super::editing::Editing,
     /// Emulator discovery, and the emulator connection last shown (CON-030, CON-034).
     pub emulators: super::emulators::Emulators,
+    /// What first run keeps between frames (UX-165).
+    pub first_run: super::first_run::FirstRun,
     /// The active connection's ID (UX-361): the switcher, the rail and the status bar show it.
     pub active: Option<String>,
     /// The overview's connection test.
@@ -189,9 +191,9 @@ impl Screens {
         asked.open_data
     }
 
-    /// Home, the list of projects (UX-360).
+    /// Home, the list of projects (UX-360), or first run in its place (UX-165).
     pub fn start(&mut self, ui: &mut Ui) {
-        super::home::show(ui, self);
+        super::first_run::start(ui, self);
     }
 
     /// The overview of the active connection (UX-361).

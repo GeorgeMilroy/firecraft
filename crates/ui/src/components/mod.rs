@@ -66,6 +66,8 @@ pub const INKS: &[&[Ink]] = &[
     crate::app::settings::INKS,
     crate::app::data::INKS,
     crate::app::about::INKS,
+    crate::app::privacy::INKS,
+    crate::app::first_run::INKS,
     crate::app::add::INKS,
     crate::app::capability::INKS,
     crate::app::editing::colour::INKS,

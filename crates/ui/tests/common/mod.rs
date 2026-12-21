@@ -170,6 +170,9 @@ pub struct Rig {
     pub saved: Option<Saved>,
     /// The file picker; without it, the platform has none.
     pub files: Option<FakeFilePicker>,
+    /// Whether the app shows first run when its store calls for it (UX-165). Off unless a test
+    /// asks for it: the tests of other screens begin where first run was left.
+    pub first_run: bool,
     context: Arc<OnceLock<egui::Context>>,
 }
 
@@ -191,6 +194,7 @@ impl Rig {
             libraries: None,
             saved: None,
             files: None,
+            first_run: false,
             context: Arc::new(OnceLock::new()),
         }
     }
@@ -310,6 +314,11 @@ impl Rig {
         app: App,
         mut after: impl FnMut(&mut egui::Ui, &App) + 'static,
     ) -> Shell {
+        let app = if self.first_run {
+            app
+        } else {
+            app.past_first_run()
+        };
         // The harness applies the appearance the app will apply itself, so that the two never
         // disagree after the harness has set up its context.
         let mount = Mount::new(width)

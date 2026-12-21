@@ -158,6 +158,11 @@ enum Action {
 }
 
 impl Home {
+    /// The **Add project** button, once Home has drawn it.
+    pub(crate) const fn add_button(&self) -> Option<Id> {
+        self.add_button
+    }
+
     /// Takes in the actions that have ended.
     pub(crate) fn follow(&mut self) {
         if let Some(asking) = &mut self.remove.asking
@@ -214,7 +219,7 @@ fn failure(error: &Error) -> String {
 }
 
 /// Why nothing can be added or changed now, or `None` when the store keeps changes.
-fn unchangeable(state: &StoreState, platform: PlatformKind) -> Option<String> {
+pub(crate) fn unchangeable(state: &StoreState, platform: PlatformKind) -> Option<String> {
     match state {
         StoreState::Ready { .. } => None,
         StoreState::Absent => Some(match platform {

@@ -315,6 +315,13 @@ All notable changes to FireCraft are recorded here. The format follows
   to, kept with a project chosen from the account's projects or typed, and a tag, or declined.
   When the CLI is missing, not signed in or prints no token, the command to run in your own
   terminal is shown to copy, never what the program wrote.
+- The privacy statement in the app: Settings, Privacy says in short what leaves your device and
+  opens the whole statement in place, with the table of hosts laid out for reading at any width.
+  Tests hold the app's statement to the hosts the app can reach and to `PRIVACY.md`.
+- First run: the first time FireCraft starts with nothing saved, it says in short what leaves
+  your device, that it does not look for new versions by itself, and how to begin, with the
+  emulators first as the way to try it without touching a real project. Skip or Escape leaves it
+  for Projects; it is not shown again on that device until all data is erased.
 
 ### Fixed
 

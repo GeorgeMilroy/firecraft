@@ -78,8 +78,8 @@ impl Section {
             Self::Behavior => String::new(),
             Self::Safety => tr!("There are no safety settings in this version yet."),
             Self::Privacy => tr!(
-                "There are no privacy settings in this version yet. FireCraft sends nothing \
-                 anywhere by itself."
+                "There are no privacy settings in this version yet. The privacy statement below \
+                 says what leaves your device, to which host, and when."
             ),
             Self::Data => tr!(
                 "What FireCraft saved on this device, how to clear it, erase all of it, and \
@@ -422,6 +422,8 @@ pub fn show(ui: &mut Ui, screens: &mut Screens) {
                     about::show(ui, screens);
                 } else if section == Section::Data {
                     data::show(ui, screens);
+                } else if section == Section::Privacy {
+                    super::privacy::show(ui, &section.summary());
                 } else if settings.is_empty() {
                     ui.label(
                         Type::Body

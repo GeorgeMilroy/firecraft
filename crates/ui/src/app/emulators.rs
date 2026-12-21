@@ -504,7 +504,7 @@ pub(crate) fn section(ui: &mut Ui, screens: &mut Screens) {
         && let Some(emulator) = found.get(index)
         && screens.adding.is_none()
     {
-        screens.adding = Some(Add::new(Start::Emulator(prefill(&found, emulator))));
+        screens.adding = Some(Add::new(Start::Emulator(Some(prefill(&found, emulator)))));
     }
 }
 

@@ -62,6 +62,59 @@ fn every_setting_is_named_by_a_stable_key_with_a_default() {
     );
 }
 
+/// Whether first run was left is a fact about this device (UX-165): off by default, never
+/// written to a settings file nor taken from one, and kept by a reset.
+#[test]
+fn first_run_completed_is_device_local() {
+    covers!("LOC-045", "LOC-046", "UX-165");
+    let defaults = Settings::default();
+    assert_eq!(
+        defaults.get("behavior.first_run_completed").unwrap(),
+        json!(false)
+    );
+    let row = TABLE
+        .iter()
+        .find(|setting| setting.key == "behavior.first_run_completed")
+        .unwrap();
+    assert!(row.device_local);
+    assert_eq!(
+        TABLE.iter().filter(|setting| setting.device_local).count(),
+        1,
+        "only first run is device-local"
+    );
+    let mut settings = Settings::default();
+    settings
+        .set("behavior.first_run_completed", &json!(true))
+        .unwrap();
+    // Kept in the store with the other settings.
+    assert_eq!(
+        Settings::from_values(&settings.to_values()),
+        settings,
+        "it lasts across runs"
+    );
+    // Not in an exported file.
+    let text = export(&settings);
+    assert!(!text.contains("first_run"), "{text}");
+    // Not taken from a file that holds it, and not counted as unknown either.
+    let planned = plan(
+        &Settings::default(),
+        &map(json!({"behavior.first_run_completed": true})),
+        TABLE,
+    )
+    .unwrap();
+    assert!(!planned.after.first_run_completed);
+    assert!(planned.changes.is_empty());
+    assert_eq!(planned.unknown, 0);
+    // A reset of its section or of everything leaves it.
+    settings.reset(Some(Section::Behavior));
+    settings.reset(None);
+    assert!(settings.first_run_completed);
+    let error = settings
+        .set("behavior.first_run_completed", &json!("yes"))
+        .unwrap_err();
+    assert_eq!(error.code(), INVALID_VALUE);
+}
+
 /// A value that does not fit its setting is refused with the setting named, and nothing
 /// changes.
 #[test]

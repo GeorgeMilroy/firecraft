@@ -482,6 +482,36 @@ fn settings_are_read_changed_and_reset_and_last_across_runs() {
     assert_eq!(rig.setting("appearance.theme"), json!("system"));
 }
 
+/// That first run was left lasts across runs, stays out of an export, and goes with an
+/// erasure, which brings first run back (UX-165, SEC-092).
+#[test]
+fn first_run_completed_lasts_until_all_data_is_erased() {
+    covers!("SEC-092", "LOC-046", "UX-165");
+    let rig = rig();
+    assert_eq!(rig.setting("behavior.first_run_completed"), json!(false));
+    rig.run(
+        "settings.set",
+        &json!({"key": "behavior.first_run_completed", "value": true}),
+    )
+    .unwrap();
+    let source = rig.source.clone();
+    drop(rig);
+    let rig = rig_on(&source);
+    assert_eq!(rig.setting("behavior.first_run_completed"), json!(true));
+    let exported = rig.run("settings.export", &json!({})).unwrap();
+    assert!(
+        !exported["contents"]
+            .as_str()
+            .unwrap()
+            .contains("first_run_completed")
+    );
+    rig.run("settings.reset", &json!({})).unwrap();
+    assert_eq!(rig.setting("behavior.first_run_completed"), json!(true));
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(rig.setting("behavior.first_run_completed"), json!(false));
+}
+
 /// A settings record that cannot be read is reported, not used and not replaced (LOC-015).
 #[test]
 fn an_unreadable_settings_record_is_reported_and_kept() {

@@ -34,6 +34,7 @@ pub(crate) mod connections;
 pub(crate) mod data;
 pub(crate) mod editing;
 pub(crate) mod emulators;
+pub(crate) mod first_run;
 pub(crate) mod google;
 pub(crate) mod home;
 pub(crate) mod kept;
@@ -41,6 +42,7 @@ pub mod layout;
 pub(crate) mod overview;
 pub mod persist;
 pub mod preferences;
+pub mod privacy;
 pub(crate) mod screens;
 pub(crate) mod settings;
 pub(crate) mod shell;
@@ -226,6 +228,7 @@ impl App {
                 home: home::Home::default(),
                 editing: editing::Editing::default(),
                 emulators: emulators::Emulators::default(),
+                first_run: first_run::FirstRun::default(),
                 active: None,
                 overview: overview::Overview::default(),
                 opened: false,
@@ -253,6 +256,16 @@ impl App {
     pub fn start(&mut self, ctx: &egui::Context) {
         crate::install(ctx);
         self.apply(ctx, self.screens.preferences.appearance(System::default()));
+    }
+
+    /// The app as it is once first run (UX-165) was left in this session: it opens on Home,
+    /// whatever the store holds. For a host that starts the app for a purpose of its own, such
+    /// as a test of another screen; nothing is saved, and erasing all data brings first run
+    /// back.
+    #[must_use]
+    pub fn past_first_run(mut self) -> Self {
+        self.screens.first_run = first_run::FirstRun::left();
+        self
     }
 
     /// The platform this app runs on.
@@ -374,6 +387,7 @@ impl App {
         }
         if core::mem::take(&mut self.screens.erased) {
             // All data was erased: the app is where a first run starts, without a restart.
+            self.screens.first_run = first_run::FirstRun::default();
             self.shell.go(Destination::Start);
         }
         if core::mem::take(&mut self.screens.data_asked) {

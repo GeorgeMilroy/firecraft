@@ -794,7 +794,7 @@ fn erasing_needs_the_word_erase_and_ends_where_a_first_run_starts() {
     // The first-run state, without a restart.
     assert_eq!(harness.state().0.destination(), Destination::Start);
     assert_eq!(harness.state().0.preferences(), Preferences::default());
-    assert!(shows(&harness, "No projects yet"));
+    assert!(shows(&harness, "Welcome to FireCraft"));
     assert!(matches!(
         state(&harness),
         StoreState::Ready { created: true }

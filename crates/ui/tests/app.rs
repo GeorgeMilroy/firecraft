@@ -74,6 +74,8 @@ impl Rig {
             opener: None,
             storage: None,
         })
+        // These tests are about the frame, not about first run.
+        .past_first_run()
     }
 
     /// Mounts the app as a host does: one `frame` call per frame, with `system`.

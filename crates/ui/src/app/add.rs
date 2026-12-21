@@ -115,8 +115,9 @@ pub(crate) enum Start {
     /// Google sign-in (CON-080): a new account, an account again, one more service, or a
     /// client supplied again.
     Google(Begin),
-    /// The emulators method, prefilled with emulators discovery found (CON-030).
-    Emulator(Prefill),
+    /// The emulators method: prefilled with emulators discovery found (CON-030), or as the
+    /// method chooser opens it.
+    Emulator(Option<Prefill>),
 }
 
 /// How a frame of Add connection ended.
@@ -415,7 +416,7 @@ impl Add {
                 self.flow = Flow::Google(Box::new(google::Flow::new(begin, screens)));
             }
             Start::Emulator(prefill) => {
-                self.flow = Flow::Emulator(Box::new(emulator::Flow::new(Some(prefill))));
+                self.flow = Flow::Emulator(Box::new(emulator::Flow::new(prefill)));
             }
         }
     }

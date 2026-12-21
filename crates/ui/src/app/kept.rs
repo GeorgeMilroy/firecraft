@@ -76,6 +76,13 @@ impl EngineStore {
         matches!(self.state, StoreState::Ready { .. })
     }
 
+    /// Whether the settings shown are the ones the engine keeps, or the session's while the
+    /// store is not open: `false` only while the saved settings are still being read, when the
+    /// defaults shown may not be the user's.
+    pub(crate) const fn settled(&self) -> bool {
+        self.kept.is_some() || !readable(&self.state)
+    }
+
     /// Whether the stored settings could not be read, so that the defaults are shown.
     pub(crate) const fn unreadable(&self) -> bool {
         self.unreadable

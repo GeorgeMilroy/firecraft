@@ -316,6 +316,11 @@ impl Accounts {
         }
     }
 
+    /// Whether the accounts have been read, so that an empty list means there is none.
+    pub(crate) const fn read(&self) -> bool {
+        matches!(self.load, Some(Load::Ready(_)))
+    }
+
     /// The account `id`, once read.
     pub(crate) fn account(&self, id: &str) -> Option<&AccountView> {
         self.listed().iter().find(|account| account.id == id)

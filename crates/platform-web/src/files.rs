@@ -50,6 +50,9 @@ pub const PICKER_FAILED: ErrorCode = error_code!("files.picker_failed");
 pub const READ_FAILED: ErrorCode = error_code!("files.read_failed");
 /// The browser could not start the download.
 pub const DOWNLOAD_FAILED: ErrorCode = error_code!("files.download_failed");
+/// A drop in the browser carries the file's bytes, never a path: the interface reads them
+/// itself, and a path handed to the picker is refused.
+pub const DROP_HAS_NO_PATH: ErrorCode = error_code!("files.drop_has_no_path");
 
 /// The name a download gets when nothing of the suggested name is left.
 pub const FALLBACK_NAME: &str = "download";
@@ -121,8 +124,8 @@ pub mod web {
     use web_sys::{Blob, BlobPropertyBag, File, HtmlAnchorElement, HtmlInputElement, Url};
 
     use super::{
-        ACTIVATION_NEEDED, DOWNLOAD_FAILED, PICKER_FAILED, READ_FAILED, accept_attribute,
-        download_name,
+        ACTIVATION_NEEDED, DOWNLOAD_FAILED, DROP_HAS_NO_PATH, PICKER_FAILED, READ_FAILED,
+        accept_attribute, download_name,
     };
 
     /// How long after the download's click its object URL is revoked, in milliseconds. The
@@ -246,6 +249,15 @@ pub mod web {
         ) -> BoxFuture<'_, Result<Option<Box<dyn FileSink>>, Error>> {
             let sink = DownloadSink::new(&suggested_name);
             Box::pin(async move { Ok(Some(Box::new(sink) as Box<dyn FileSink>)) })
+        }
+
+        /// Refused: a drop in the browser hands over the file's bytes, which the interface
+        /// reads, and no path.
+        fn open_dropped(
+            &self,
+            _path: std::path::PathBuf,
+        ) -> BoxFuture<'_, Result<Box<dyn FileSource>, Error>> {
+            Box::pin(async move { Err(error(Category::Unsupported, DROP_HAS_NO_PATH)) })
         }
     }
 

@@ -401,6 +401,15 @@ impl FilePicker for NativeFilePicker {
             }
         })
     }
+
+    /// The file the window system handed over for a drop, opened as [`PathSource::open`]
+    /// opens a chosen one: once, read-only, a plain file only, keeping the open file and its
+    /// name but not the path.
+    fn open_dropped(&self, path: PathBuf) -> BoxFuture<'_, Result<Box<dyn FileSource>, Error>> {
+        let opened = PathSource::open(&path).map(|source| Box::new(source) as Box<dyn FileSource>);
+        drop(path);
+        Box::pin(async move { opened })
+    }
 }
 
 #[cfg(test)]

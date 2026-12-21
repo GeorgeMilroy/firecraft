@@ -278,6 +278,8 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 files: Some(Arc::new(firecraft_platform_native::NativeFilePicker::new(
                     labels,
                 ))),
+                // Addresses open in the system browser (CON-100, SEC-032).
+                opener: Some(Arc::new(firecraft_platform_native::NativeOpener::new())),
             });
             app.start(&cc.egui_ctx);
             Ok(Box::new(Desktop {

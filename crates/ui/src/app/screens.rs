@@ -1,37 +1,30 @@
-//! What the regions hold in M0: the start screen in the workspace, Settings with About, and the
-//! empty navigator and inspector, which say what will appear in them. Nothing here stands in for
-//! a feature that does not exist yet: a control that cannot work says so.
+//! What the regions hold: Home or the active connection's overview in the workspace, Settings
+//! with About, and the empty navigator and inspector, which say what will appear in them.
+//! Nothing here stands in for a feature that does not exist yet: a control that cannot work says
+//! so.
 
 use std::sync::Arc;
 
-use egui::{RichText, Ui};
+use egui::Ui;
 use firecraft_engine::commands::AppInfoOutput;
 use firecraft_engine::commands::store::{Open, OpenOutput, OpenParams};
+use firecraft_engine::connections::view::ConnectionView;
 use firecraft_engine::{Changes, Engine, Invocation, StoreState};
 use firecraft_i18n::tr;
-use firecraft_ports::{CapabilityReport, FilePicker, PlatformKind, Spawner};
+use firecraft_ports::{CapabilityReport, FilePicker, Opener, PlatformKind, Spawner};
 
 use super::about::Libraries;
+use super::add::{Add, Links};
+use super::connections::Connections;
 use super::data::Data;
+use super::home::Home;
 use super::kept::EngineStore;
+use super::overview::Overview;
 use super::preferences::{PreferenceStore as _, Preferences};
 use super::settings::Setting;
 use super::stored;
 use super::view::{self, Load};
-use crate::components::chip::Status;
-use crate::components::feedback;
-use crate::fonts::Type;
 use crate::icons::Icon;
-use crate::tokens::color::{Palette, Token};
-use crate::tokens::contrast::Ink;
-use crate::tokens::space;
-
-/// The colors the start screen draws itself, on the workspace's background (UX-064).
-pub const INKS: &[Ink] = &[NAME, VERSION];
-/// The product's name.
-const NAME: Ink = Ink::text(Token::Text, &[Token::Canvas]);
-/// The version under it.
-const VERSION: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 
 /// Everything the screens show and change, apart from the shell's own state.
 pub(crate) struct Screens {
@@ -51,6 +44,8 @@ pub(crate) struct Screens {
     pub spawner: Arc<dyn Spawner>,
     /// Where the user chooses files, where the platform has a picker.
     pub files: Option<Arc<dyn FilePicker>>,
+    /// Opens a web address in the system browser, where the platform can (CON-100).
+    pub opener: Option<Arc<dyn Opener>>,
     /// Settings → Data.
     pub data: Data,
     /// What the user typed in a number setting that is not applied yet.
@@ -63,6 +58,22 @@ pub(crate) struct Screens {
     pub reopening: Option<Invocation<OpenOutput>>,
     /// The user asked, from the notice above the workspace, to see Settings → Data.
     pub data_asked: bool,
+    /// Add connection, while it is open (CON-001).
+    pub adding: Option<Add>,
+    /// The connection Add connection saved in this frame; Home opens it (UX-361).
+    pub saved: Option<String>,
+    /// The saved connections (UX-360).
+    pub connections: Connections,
+    /// What Home keeps between frames.
+    pub home: Home,
+    /// The active connection's ID (UX-361): the switcher, the rail and the status bar show it.
+    pub active: Option<String>,
+    /// The overview's connection test.
+    pub overview: Overview,
+    /// A connection was opened in this frame: the workspace shows its overview.
+    pub opened: bool,
+    /// The text of the switcher's search.
+    pub switcher_search: String,
     /// The Rust libraries compiled into the app, for About.
     pub libraries: Libraries,
     /// The text of the settings search.
@@ -71,11 +82,17 @@ pub(crate) struct Screens {
     pub about_requested: bool,
     /// About was opened from the app menu in this frame, which retries what failed in it.
     pub about_opened: bool,
-    /// The user pressed "Add connection", which this version cannot do yet.
-    pub asked_to_add: bool,
 }
 
 impl Screens {
+    /// What showing and opening a web address needs.
+    pub fn links(&self) -> Links {
+        Links {
+            opener: self.opener.clone(),
+            spawner: Arc::clone(&self.spawner),
+        }
+    }
+
     /// Changes the settings and keeps them.
     pub fn set_preferences(&mut self, preferences: Preferences) {
         if self.preferences != preferences {
@@ -94,6 +111,38 @@ impl Screens {
             self.erased = true;
             self.drafts.clear();
         }
+        self.connections
+            .follow(&self.engine, state, changes, &previous);
+        self.home.follow();
+        self.overview.follow(&self.connections);
+        // The active connection goes when it is removed, and when a listing no longer has it.
+        let gone = self.active.as_ref().is_some_and(|id| {
+            changes.connections.went.contains(id)
+                || (matches!(self.connections.load(), Some(Load::Ready(_)))
+                    && self.connections.get(id).is_none())
+        });
+        if gone || changes.erased {
+            self.active = None;
+        }
+        // A connection that Add connection saved opens at once (UX-361).
+        if let Some(saved) = self.saved.take() {
+            self.open(&saved);
+        }
+    }
+
+    /// Makes `id` the active connection and shows its overview (UX-361). Opening sends no
+    /// request.
+    pub fn open(&mut self, id: &str) {
+        self.active = Some(id.to_owned());
+        self.opened = true;
+    }
+
+    /// The active connection, as last listed.
+    #[must_use]
+    pub fn active_view(&self) -> Option<&ConnectionView> {
+        self.active
+            .as_deref()
+            .and_then(|id| self.connections.get(id))
     }
 
     /// Opens the store again after it could not be opened (LOC-016): the one place **Try
@@ -112,7 +161,7 @@ impl Screens {
     /// Settings → Data.
     pub fn notices(&mut self, ui: &mut Ui, on_settings: bool) -> bool {
         if let Some(page) = self.data.revoke.clone()
-            && super::data::revoke_notice(ui, &page)
+            && super::data::revoke_notice(ui, &self.links(), &page)
         {
             self.data.revoke = None;
         }
@@ -124,50 +173,14 @@ impl Screens {
         asked.open_data
     }
 
-    /// The start screen: the product, its version, and the empty state that leads to adding a
-    /// connection (UX-160).
+    /// Home, the list of projects (UX-360).
     pub fn start(&mut self, ui: &mut Ui) {
-        let palette = *Palette::of(ui.visuals().dark_mode);
-        ui.vertical_centered(|ui| {
-            ui.add_space(space::L);
-            ui.label(
-                RichText::new(super::product_name())
-                    .text_style(Type::Display.style())
-                    .color(NAME.color(&palette)),
-            );
-            if let Some(info) = self.info.ready() {
-                ui.label(
-                    RichText::new(tr!("Version {version}", version = info.version))
-                        .text_style(Type::Small.style())
-                        .color(VERSION.color(&palette)),
-                );
-            }
-        });
-        ui.add_space(space::L);
-        if self.platform == PlatformKind::Web {
-            feedback::banner(ui, Status::Info, &super::page::accessibility_notice(), None);
-            ui.add_space(space::L);
-        }
-        if view::empty(
-            ui,
-            Icon::Database,
-            &tr!("No connections yet"),
-            &tr!(
-                "Connect to a Firebase project or to the emulators on this machine to browse \
-                 and edit its data."
-            ),
-            &tr!("Add connection"),
-        ) {
-            self.asked_to_add = true;
-        }
-        if self.asked_to_add {
-            feedback::banner(
-                ui,
-                Status::Info,
-                &tr!("Adding a connection is not available in this preview yet."),
-                None,
-            );
-        }
+        super::home::show(ui, self);
+    }
+
+    /// The overview of the active connection (UX-361).
+    pub fn overview(&mut self, ui: &mut Ui) {
+        super::overview::show(ui, self);
     }
 
     /// The navigator: the resources of the selected service, once there is a connection.
@@ -193,14 +206,20 @@ impl Screens {
         );
     }
 
-    /// What the status bar says: with no connection, only that, and while the store has been
-    /// opening for a moment, that it is.
+    /// What the status bar says: the active connection with its tag and lock (UX-361), or
+    /// that there is none, and while the store has been opening for a moment, that it is.
     #[must_use]
     pub fn status(&self) -> String {
+        let connection = self
+            .active_view()
+            .map_or_else(|| tr!("No connection"), super::connections::short_name);
         if self.opening_shown {
-            tr!("No connection · Opening your saved data")
+            tr!(
+                "{connection} · Opening your saved data",
+                connection = connection
+            )
         } else {
-            tr!("No connection")
+            connection
         }
     }
 

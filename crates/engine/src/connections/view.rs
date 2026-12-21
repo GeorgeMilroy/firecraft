@@ -11,7 +11,7 @@ use firecraft_clients::{
     ConnectionTest, Principal, ProjectId, ReceivedText, Remedy, Service, ServiceResult, command,
     remedy,
 };
-use firecraft_model::{ErrorCode, OutsideText, error_code};
+use firecraft_model::{ErrorCode, OutsideText, UtcTime, error_code};
 use firecraft_store::keeping::CredentialHome;
 use firecraft_store::records::{ConnectionRecord, Environment, Method, RecordId, UserProject};
 use schemars::JsonSchema;
@@ -260,6 +260,26 @@ pub struct ConnectionView {
     /// The last project listing of its credential no longer named its project (CON-110): the
     /// connection is marked, never removed.
     pub project_gone: bool,
+    /// The last connection test in this run, `None` until one ends (UX-361). It is kept in
+    /// memory only, and forgotten when the credential is replaced or the connection goes.
+    pub last_test: Option<LastTest>,
+}
+
+/// The last connection test of a connection in this run (UX-361), as its overview shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct LastTest {
+    /// When the test ended, by the engine's clock. On the wire it is the time in UTC as
+    /// RFC 3339 gives it: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+    #[serde(serialize_with = "rfc3339")]
+    #[schemars(with = "String")]
+    pub at: UtcTime,
+    /// What it found.
+    pub test: TestReport,
+}
+
+/// `at` as RFC 3339, in UTC.
+fn rfc3339<S: serde::Serializer>(at: &UtcTime, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(at)
 }
 
 /// The kind of credential of the record, as signing in and the probes know it.
@@ -350,6 +370,7 @@ pub(crate) fn view(held: &Held, net: &Net, home: CredentialHome) -> ConnectionVi
         request_concurrency: record.request_concurrency,
         state: state(held, net, home),
         project_gone: held.project_gone,
+        last_test: held.last_test.clone(),
     }
 }
 

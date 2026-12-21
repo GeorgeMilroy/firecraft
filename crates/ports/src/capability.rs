@@ -392,6 +392,13 @@ impl FilePicker for Unsupported {
     ) -> BoxFuture<'_, Result<Option<Box<dyn FileSink>>, Error>> {
         self.fail()
     }
+
+    fn open_dropped(
+        &self,
+        _: std::path::PathBuf,
+    ) -> BoxFuture<'_, Result<Box<dyn FileSource>, Error>> {
+        self.fail()
+    }
 }
 
 impl Opener for Unsupported {

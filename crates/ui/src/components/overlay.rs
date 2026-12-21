@@ -61,6 +61,14 @@ impl Overlay {
         self.focus_pending = true;
     }
 
+    /// Opens the overlay for a flow whose opener is known by its ID, or not at all: the focus
+    /// goes back to `opener` when it closes, and stays where it is without one.
+    pub fn open_for(&mut self, opener: Option<Id>) {
+        self.open = true;
+        self.opener = opener;
+        self.focus_pending = true;
+    }
+
     /// Closes the overlay and gives the focus back to what opened it. Closing one that is not
     /// open does nothing.
     pub fn close(&mut self, ctx: &Context) {

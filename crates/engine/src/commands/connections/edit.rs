@@ -216,9 +216,12 @@ impl Command for SetCredential {
                     .save(store, &id, record.clone(), credential_for_save)
                     .await?;
             }
+            // The next token of a pasted-token connection is not a replacement (CON-101): its
+            // last test stays. Any other credential is a new one, not yet tested (UX-361).
+            let next_token = pasted.is_some() && held.record.method == Method::PastedToken;
             // A new source starts with an empty cache: no token of the old credential is used
             // again (CON-101).
-            let holding = if pasted.is_some() && held.record.method == Method::PastedToken {
+            let holding = if next_token {
                 held.holding
             } else {
                 net.attach(&record, credential.as_ref().map(|(_, record)| record))
@@ -234,6 +237,7 @@ impl Command for SetCredential {
                 record,
                 holding,
                 project_gone: held.project_gone,
+                last_test: if next_token { held.last_test } else { None },
             };
             let view = shown(&context, &held);
             book.entries.insert(id.clone(), held);
@@ -494,6 +498,7 @@ impl Command for Duplicate {
                     record: record.clone(),
                     holding,
                     project_gone: false,
+                    last_test: None,
                 };
                 let view = shown(&context, &held);
                 book.entries.insert(record.id.clone(), held);

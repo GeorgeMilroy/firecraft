@@ -169,6 +169,47 @@ macro_rules! wire {
 }
 pub(crate) use wire;
 
+/// Whether `text` is a web address FireCraft may hold as a constant: `https://`, then a host
+/// and path of printable ASCII without spaces, quotes or angle brackets.
+pub(crate) const fn is_fixed_address(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let scheme = b"https://";
+    let mut index = 0;
+    while index < scheme.len() {
+        match (first(bytes, index), first(scheme, index)) {
+            (Some(byte), Some(wanted)) if byte == wanted => {}
+            _ => return false,
+        }
+        index = index.saturating_add(1);
+    }
+    let mut rest = 0_usize;
+    while let Some(byte) = first(bytes, index) {
+        if !byte.is_ascii_graphic() || matches!(byte, b'"' | b'<' | b'>' | b'\\') {
+            return false;
+        }
+        rest = rest.saturating_add(1);
+        index = index.saturating_add(1);
+    }
+    rest > 0
+}
+
+/// A web address FireCraft holds as a constant and may open in the system browser (SEC-032):
+/// only `https://` addresses compile. It is data, never translated; the source scan allows it
+/// like `wire!`.
+macro_rules! web_page {
+    ($text:literal) => {{
+        const LINK: &str = {
+            ::core::assert!(
+                $crate::is_fixed_address($text),
+                "web_page!: a fixed web address starts with https:// and holds no space or quote"
+            );
+            $text
+        };
+        LINK
+    }};
+}
+pub(crate) use web_page;
+
 /// Prepares an egui context for FireCraft: embeds the fonts (UX-065) and registers the focus
 /// ring (UX-121). Call it once, before the first frame. The appearance is applied separately,
 /// by [`appearance::Appearance::apply`].

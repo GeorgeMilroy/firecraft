@@ -1,6 +1,7 @@
 //! Files and pickers in memory.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use firecraft_model::{Category, Error, error_code};
@@ -134,6 +135,9 @@ struct PickerState {
     saves: VecDeque<Option<FakeFileSink>>,
     open_requests: Vec<(Vec<FileFilter>, bool)>,
     save_requests: Vec<String>,
+    /// Files that a drop on the window may name, by path: each is served once.
+    dropped: BTreeMap<PathBuf, FakeFileSource>,
+    dropped_requests: Vec<PathBuf>,
 }
 
 /// A [`FilePicker`] that answers with the choices the test queued. With nothing queued, it acts
@@ -149,6 +153,8 @@ impl FakeFilePicker {
     pub const PICK_OPEN: &'static str = "pick_open";
     /// The operation name of `pick_save`.
     pub const PICK_SAVE: &'static str = "pick_save";
+    /// The operation name of `open_dropped`.
+    pub const OPEN_DROPPED: &'static str = "open_dropped";
 
     /// A picker with nothing queued.
     #[must_use]
@@ -182,6 +188,18 @@ impl FakeFilePicker {
     #[must_use]
     pub fn open_requests(&self) -> Vec<(Vec<FileFilter>, bool)> {
         lock(&self.state).open_requests.clone()
+    }
+
+    /// A file at `path` that a drop on the window may hand over: the next
+    /// [`FilePicker::open_dropped`] of that path serves it, once.
+    pub fn place_dropped(&self, path: impl Into<PathBuf>, file: FakeFileSource) {
+        lock(&self.state).dropped.insert(path.into(), file);
+    }
+
+    /// The path of every dropped file asked for, in order.
+    #[must_use]
+    pub fn dropped_requests(&self) -> Vec<PathBuf> {
+        lock(&self.state).dropped_requests.clone()
     }
 }
 
@@ -238,6 +256,27 @@ impl FilePicker for FakeFilePicker {
         };
         Box::pin(async move { result })
     }
+
+    /// Serves the file placed at `path`, once; a path where none was placed is not found, as
+    /// a file removed between the drop and the read would be.
+    fn open_dropped(&self, path: PathBuf) -> BoxFuture<'_, Result<Box<dyn FileSource>, Error>> {
+        let result = match self.faults.take(Self::OPEN_DROPPED) {
+            Some(error) => Err(error),
+            None => {
+                let mut state = lock(&self.state);
+                let file = state.dropped.remove(&path);
+                state.dropped_requests.push(path);
+                file.map(|file| Box::new(file) as Box<dyn FileSource>)
+                    .ok_or_else(|| {
+                        Error::new(
+                            Category::NotFound,
+                            error_code!("fake.picker.no_dropped_file"),
+                        )
+                    })
+            }
+        };
+        Box::pin(async move { result })
+    }
 }
 
 #[cfg(test)]
@@ -275,6 +314,51 @@ mod tests {
             .unwrap();
         drop(dropped);
         assert_eq!(contents.get(), None);
+    }
+
+    #[test]
+    fn a_dropped_file_is_served_once_from_its_path_and_read_as_a_stream() {
+        covers!("ARC-020", "CON-010", "SEC-006");
+        let picker = FakeFilePicker::new();
+        picker.place_dropped(
+            "/drop/key.json",
+            FakeFileSource::new("key.json", b"abcde".to_vec()),
+        );
+        let mut file = block_on(picker.open_dropped("/drop/key.json".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.name(), "key.json");
+        assert_eq!(
+            block_on(file.read(3)).unwrap().unwrap(),
+            Some(b"abc".to_vec())
+        );
+        assert_eq!(
+            block_on(file.read(3)).unwrap().unwrap(),
+            Some(b"de".to_vec())
+        );
+        assert_eq!(block_on(file.read(3)).unwrap().unwrap(), None);
+        // Served once: the same path again, or one where nothing was placed, is not found.
+        for path in ["/drop/key.json", "/drop/other.json"] {
+            let refused = block_on(picker.open_dropped(path.into()))
+                .unwrap()
+                .err()
+                .unwrap();
+            assert_eq!(refused.category(), firecraft_model::Category::NotFound);
+        }
+        assert_eq!(picker.dropped_requests().len(), 3);
+        // A fault queued for the operation is returned as the port's error.
+        picker.faults().fail_next(
+            FakeFilePicker::OPEN_DROPPED,
+            firecraft_model::Error::new(
+                firecraft_model::Category::Permission,
+                firecraft_model::error_code!("test.denied"),
+            ),
+        );
+        let failed = block_on(picker.open_dropped("/drop/key.json".into()))
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(failed.category(), firecraft_model::Category::Permission);
     }
 
     #[test]

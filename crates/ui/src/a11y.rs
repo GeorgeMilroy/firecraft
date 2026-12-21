@@ -17,6 +17,17 @@ pub fn node(response: &Response, change: impl FnOnce(&mut accesskit::Node)) {
     response.ctx.accesskit_node_builder(response.id, change);
 }
 
+/// `rect` as bounds in the accessibility tree.
+#[must_use]
+pub fn bounds(rect: egui::Rect) -> accesskit::Rect {
+    accesskit::Rect {
+        x0: rect.min.x.into(),
+        y0: rect.min.y.into(),
+        x1: rect.max.x.into(),
+        y1: rect.max.y.into(),
+    }
+}
+
 /// Sets the accessible description of a widget: its hint, its validation message, or why it is
 /// disabled.
 pub fn describe(response: &Response, description: &str) {

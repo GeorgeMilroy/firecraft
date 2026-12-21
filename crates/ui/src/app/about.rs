@@ -579,7 +579,7 @@ fn library_list(ui: &mut Ui, libraries: &Libraries) {
         ui.ctx().accesskit_node_builder(child.unique_id(), |node| {
             node.set_position_in_set(position);
             node.set_size_of_set(count);
-            node.set_bounds(bounds(row));
+            node.set_bounds(crate::a11y::bounds(row));
         });
         if index == current {
             active = Some(child.unique_id());
@@ -588,19 +588,9 @@ fn library_list(ui: &mut Ui, libraries: &Libraries) {
     ui.ctx().accesskit_node_builder(focus_id, |node| {
         node.set_role(Role::List);
         node.set_label(tr!("Rust libraries"));
-        node.set_bounds(bounds(rect));
+        node.set_bounds(crate::a11y::bounds(rect));
         if let Some(active) = active {
             node.set_active_descendant(active.accesskit_id());
         }
     });
-}
-
-/// `rect` as bounds in the accessibility tree.
-fn bounds(rect: Rect) -> egui::accesskit::Rect {
-    egui::accesskit::Rect {
-        x0: rect.min.x.into(),
-        y0: rect.min.y.into(),
-        x1: rect.max.x.into(),
-        y1: rect.max.y.into(),
-    }
 }

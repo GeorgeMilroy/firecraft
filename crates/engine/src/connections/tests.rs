@@ -1528,3 +1528,106 @@ fn the_join_adapter_asks_for_the_scopes_of_the_row_with_the_connections_access()
         assert_eq!(google.received().len(), before, "nothing sent");
     }
 }
+
+// ----- the last test of each connection --------------------------------------------------------
+
+/// The time the rig's clock reads, as the last test gives it.
+const RIG_TIME: &str = "2025-12-19T00:00:00.000Z";
+
+/// The test at the end of an add and `connections.test` are each kept as the connection's last
+/// test, with the engine's time, and every listing gives it; a connection added without a test
+/// has none (CON-002, UX-361).
+#[test]
+fn the_last_test_is_kept_from_the_add_and_from_each_test() {
+    covers!("CON-002");
+    let rig = rig();
+    let added = rig.add_key(&json!({ "name": "Tested" }));
+    let id = id_of(&added);
+    let last = &added["connection"]["last_test"];
+    assert_eq!(last["at"], RIG_TIME);
+    assert_eq!(last["test"], added["test"], "the add's own test");
+    assert_eq!(rig.list()[0]["last_test"], *last);
+
+    let untested = rig.add_token(&json!({ "name": "Untested", "test": false }));
+    assert_eq!(untested["connection"]["last_test"], Value::Null);
+
+    // A test replaces the last one: here every service is now refused.
+    rig.google.set(|state| state.deny_probes = true);
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    let last = &tested["connection"]["last_test"];
+    assert_eq!(last["at"], RIG_TIME);
+    assert_eq!(last["test"], tested["test"]);
+    assert_eq!(last["test"]["services"][0]["outcome"], "refused");
+    let listed = rig.list();
+    let kept = listed
+        .iter()
+        .find(|view| view["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(kept["last_test"], *last);
+}
+
+/// A new credential forgets the last test, since it was not of that credential; the next token
+/// of a pasted-token connection is no replacement and keeps it (CON-101, UX-361).
+#[test]
+fn a_replaced_credential_forgets_the_last_test_and_the_next_token_keeps_it() {
+    covers!("CON-101");
+    let rig = rig();
+    let key = id_of(&rig.add_key(&json!({ "name": "Main" })));
+    let replaced = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": key, "key": key_file(ACCOUNT, 23) }),
+        )
+        .unwrap();
+    assert_eq!(replaced["connection"]["last_test"], Value::Null);
+    assert_eq!(rig.list()[0]["last_test"], Value::Null);
+
+    let pasted = id_of(&rig.add_token(&json!({ "name": "Pasted" })));
+    let next = rig
+        .run(
+            "connections.set_credential",
+            &json!({ "connection": pasted, "token": "synthetic-next-token" }),
+        )
+        .unwrap();
+    assert_eq!(next["connection"]["last_test"]["at"], RIG_TIME);
+    // A key in place of the pasted token is a replacement.
+    let keyed = rig
+        .confirmed(
+            "connections.set_credential",
+            &json!({ "connection": pasted, "key": key_file(ACCOUNT, 11) }),
+            "Pasted",
+        )
+        .unwrap();
+    assert_eq!(keyed["connection"]["last_test"], Value::Null);
+}
+
+/// The last test lives in memory alone: it goes with its connection, and a restart begins with
+/// none (CON-054, UX-361).
+#[test]
+fn the_last_test_goes_with_its_connection_and_with_the_run() {
+    covers!("CON-054");
+    let rig = rig();
+    let first = id_of(&rig.add_key(&json!({ "name": "First" })));
+    let second = id_of(&rig.add_key(&json!({ "name": "Second" })));
+    rig.confirmed(
+        "connections.remove",
+        &json!({ "connection": first }),
+        "First",
+    )
+    .unwrap();
+    let listed = rig.list();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], second.as_str());
+    assert_eq!(listed[0]["last_test"]["at"], RIG_TIME);
+
+    let rig = rig.restarted(&WITH_VAULT);
+    assert_eq!(rig.list()[0]["last_test"], Value::Null);
+    // Nothing of a test is stored: the record is the same before and after one.
+    let before = rig.stored("connections");
+    rig.run("connections.test", &json!({ "connection": second }))
+        .unwrap();
+    assert_eq!(rig.stored("connections"), before);
+    assert_eq!(rig.list()[0]["last_test"]["at"], RIG_TIME);
+}

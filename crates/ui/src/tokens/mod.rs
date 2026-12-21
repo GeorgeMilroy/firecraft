@@ -244,6 +244,10 @@ pub mod elevation {
 /// (UX-130 sets at least ten seconds; the toast component itself never times out).
 pub const TOAST_DURATION: Duration = Duration::from_secs(6);
 
+/// A list of connections offers search once it holds more than this many entries: Home and
+/// the connection switcher (UX-003, UX-364).
+pub const SEARCH_ABOVE: usize = 8;
+
 /// How many skeleton rows a loading placeholder shows.
 pub const SKELETON_ROWS: usize = 3;
 

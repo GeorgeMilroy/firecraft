@@ -11,7 +11,7 @@
 
 mod common;
 
-use common::{Rig, Shell, activate, activate_label, click, has, shows};
+use common::{Rig, Saved, Shell, activate, activate_label, click, has, settle, shows};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -737,18 +737,15 @@ fn when_the_engine_fails_about_shows_the_error_and_says_it_is_partial() {
 #[test]
 fn the_start_screen_is_an_empty_state_that_leads_to_adding_a_connection() {
     covers!(UI: "UX-160");
-    let mut harness = Rig::new().mount(1280.0);
-    assert!(shows(&harness, "No connections yet"));
+    let rig = Rig::with_saved(&Saved::new());
+    let mut harness = rig.mount(1280.0);
+    settle(&rig, &mut harness);
+    assert!(shows(&harness, "No projects yet"));
     assert!(shows(&harness, "Nothing to browse yet"));
-    assert!(!shows(
-        &harness,
-        "Adding a connection is not available in this preview yet."
-    ));
-    click(&mut harness, "Add connection");
-    assert!(shows(
-        &harness,
-        "Adding a connection is not available in this preview yet."
-    ));
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    click(&mut harness, "Add project");
+    harness.run_ok();
+    assert!(has(&harness, Role::Dialog, "Add connection"));
 }
 
 #[test]

@@ -1,6 +1,8 @@
 //! The `FileSource`, `FileSink` and `FilePicker` ports: files the user chose, read and written as
 //! streams so that their size never decides the memory used (ARC-066).
 
+use std::path::PathBuf;
+
 use firecraft_model::Error;
 
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
@@ -60,4 +62,12 @@ pub trait FilePicker: MaybeSend + MaybeSync {
         suggested_name: String,
         filters: Vec<FileFilter>,
     ) -> BoxFuture<'_, Result<Option<Box<dyn FileSink>>, Error>>;
+
+    /// Opens, to read, the file at `path` that the system handed over when the user dropped it
+    /// on the window (CON-010, UX-362). It is held to the rules of a file chosen in the picker:
+    /// only this file is read, as a stream, and nothing that lets it be read again is kept once
+    /// the source is dropped, not even the path (SEC-006). A platform whose drops carry the
+    /// file's bytes rather than a path (the browser) refuses it; the interface reads those
+    /// bytes itself.
+    fn open_dropped(&self, path: PathBuf) -> BoxFuture<'_, Result<Box<dyn FileSource>, Error>>;
 }

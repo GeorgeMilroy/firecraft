@@ -59,6 +59,8 @@ pub fn start() {
                         engine: Engine::new(registry, ports, Some(notify)),
                         spawner: Arc::new(BrowserSpawner),
                         files: Some(Arc::new(firecraft_platform_web::WebFilePicker)),
+                        // The browser has no opener adapter: addresses are shown to copy.
+                        opener: None,
                     });
                     app.start(&cc.egui_ctx);
                     Ok(Box::new(Browser {

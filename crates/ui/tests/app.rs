@@ -70,6 +70,7 @@ impl Rig {
             engine: Engine::new(registry, ports, Some(notify)),
             spawner: Arc::new(self.spawner.clone()),
             files: None,
+            opener: None,
         })
     }
 
@@ -167,11 +168,7 @@ fn the_web_start_screen_says_that_assistive_technology_cannot_read_it() {
         web.query_all_by_label(&notice).next().is_some(),
         "the web start screen lacks the notice"
     );
-    assert!(
-        web.query_all_by_label("No connections yet")
-            .next()
-            .is_some()
-    );
+    assert!(web.query_all_by_label("No projects yet").next().is_some());
 
     let rig = Rig::new();
     let desktop = rig.mount(PlatformKind::Desktop, System::default());
@@ -213,7 +210,7 @@ fn a_frame_before_start_prepares_the_context_instead_of_failing() {
     harness.run_ok();
     assert!(
         harness
-            .query_all_by_label("No connections yet")
+            .query_all_by_label("No projects yet")
             .next()
             .is_some(),
         "the app does not draw after preparing the context"

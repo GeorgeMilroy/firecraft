@@ -23,7 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{open, real_project_tag, run_test, saved, shown, usable};
 use crate::command::{Command, Context};
-use crate::connections::view::{ConnectionView, NOT_READY, SETTING_INVALID, Tag, TestReport};
+use crate::connections::view::{
+    ConnectionView, LastTest, NOT_READY, SETTING_INVALID, Tag, TestReport,
+};
 use crate::connections::{Held, Holding, Net};
 use crate::secret::SecretText;
 use crate::spec::{CommandMeta, StoreNeed};
@@ -111,6 +113,8 @@ async fn test_and_save(
         } else {
             None
         };
+        // The overview shows this test as the connection's last one (UX-361).
+        let ended = net.clock.now_utc();
         let not_saved = match (&settings.environment, &test) {
             (None, _) => Some(NotSaved::EnvironmentNeeded),
             (Some(_), Some(test)) if test.project_unknown => Some(NotSaved::ProjectUnknown),
@@ -140,6 +144,7 @@ async fn test_and_save(
             record,
             holding,
             project_gone: false,
+            last_test: test.clone().map(|test| LastTest { at: ended, test }),
         };
         let view = shown(context, &held);
         book.entries.insert(id.clone(), held);

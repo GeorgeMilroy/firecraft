@@ -1,0 +1,936 @@
+//! Interface tests of **Add connection** (CON-001 to CON-003, CON-010 to CON-014, CON-026 to
+//! CON-029, CON-100 to CON-103, SEC-013, SEC-033, SEC-050, SEC-076, UX-362) over an engine on the
+//! ports' fakes that reaches a Google played by a fake. Every flow ends where the engine says it
+//! does: a connection `connections.list` returns, or nothing saved.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "a failed unwrap or assertion is how a test reports"
+)]
+
+mod common;
+
+use common::adding::{
+    ACCOUNT, Adding, ENABLE_PAGE, OTHER_ACCOUNT, OTHER_PROJECT, PASTED, PERMISSION, PROJECT, Probe,
+    dropped, key_file, key_file_with_number_as_address, key_file_without, oauth_client_file,
+    open_add, pem_of,
+};
+use common::{Shell, activate, has};
+use egui::accesskit::Role;
+use egui::text_edit::TextEditState;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
+use firecraft_ports::PlatformKind;
+use firecraft_ports::fakes::FakeFileSource;
+use firecraft_testkit::covers;
+use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
+use firecraft_ui::app::{AddStart, secret_fields};
+use firecraft_ui::appearance::ThemeChoice;
+
+/// Tall enough that the whole dialog is on screen.
+const HEIGHT: f32 = 2000.0;
+
+/// Every name, value and description in the accessibility tree, one per line.
+fn everything(harness: &Shell) -> String {
+    let mut text = String::new();
+    for node in harness.root().children_recursive() {
+        let node = node.accesskit_node();
+        for part in [node.label(), node.value(), node.description()]
+            .into_iter()
+            .flatten()
+        {
+            text.push_str(&part);
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// Whether some text in the tree contains `fragment`.
+fn says(harness: &Shell, fragment: &str) -> bool {
+    everything(harness).contains(fragment)
+}
+
+/// The one visible node with `role` and `label`; a disabled control has a hidden twin that holds
+/// its reason.
+fn visible<'h>(harness: &'h Shell, role: Role, label: &str) -> egui_kittest::Node<'h> {
+    let label = label.to_owned();
+    let mut nodes: Vec<_> = harness
+        .query_all_by(move |node| {
+            node.role() == role
+                && !node.is_hidden()
+                && node.label().as_deref() == Some(label.as_str())
+        })
+        .collect();
+    assert!(!nodes.is_empty(), "no visible {role:?} of that label");
+    nodes.remove(0)
+}
+
+/// Whether the button `label` is there and can be pressed.
+fn enabled(harness: &Shell, label: &str) -> bool {
+    !visible(harness, Role::Button, label)
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// Presses the (first) button `label` through the accessibility tree and lets everything
+/// settle.
+fn press(adding: &Adding, harness: &mut Shell, label: &str) {
+    visible(harness, Role::Button, label).click_accesskit();
+    harness.run_ok();
+    adding.settle(harness);
+}
+
+/// Presses the (first) button `label` and returns what the frame that handled the press copied.
+fn press_and_copy(adding: &Adding, harness: &mut Shell, label: &str) -> Vec<String> {
+    visible(harness, Role::Button, label).click_accesskit();
+    harness.step();
+    let copied = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    harness.run_ok();
+    adding.settle(harness);
+    copied
+}
+
+/// Pastes `text` into the masked field `label`.
+fn paste(adding: &Adding, harness: &mut Shell, label: &str, text: &str) {
+    // Found by its name whatever its role, so that a field that is not masked is found too.
+    let label = label.to_owned();
+    harness
+        .query_all_by(move |node| {
+            matches!(
+                node.role(),
+                Role::PasswordInput | Role::TextInput | Role::MultilineTextInput
+            ) && node.label().as_deref() == Some(label.as_str())
+        })
+        .next()
+        .expect("no field of that name")
+        .focus();
+    harness.run_ok();
+    harness.event(egui::Event::Paste(text.to_owned()));
+    harness.run_ok();
+    adding.settle(harness);
+}
+
+/// Types `text` into the field `label`.
+fn type_into(harness: &mut Shell, label: &str, text: &str) {
+    let field = harness.get_by_role_and_label(Role::TextInput, label);
+    field.focus();
+    field.type_text(text);
+    harness.run_ok();
+}
+
+/// Chooses the environment tag `tag`.
+fn choose_tag(harness: &mut Shell, tag: &str) {
+    activate(harness, Role::RadioButton, tag);
+}
+
+/// The app mounted, with Add connection open at its chooser.
+fn opened(adding: &Adding, width: f32) -> Shell {
+    let mut harness = adding.mount(width, HEIGHT);
+    open_add(&mut harness);
+    harness
+}
+
+/// Opens the key step and chooses `file` in the picker.
+fn choose_key(adding: &Adding, harness: &mut Shell, name: &str, file: &str) {
+    press(adding, harness, "Use a service account key");
+    adding
+        .picker
+        .choose_files(vec![FakeFileSource::new(name, file.as_bytes().to_vec())]);
+    press(adding, harness, "Choose a key file");
+}
+
+/// Adds a connection with a key of `account`, tagged Development, and closes Add connection.
+fn add_with_key(adding: &Adding, harness: &mut Shell, account: &str, seed: u8) -> ConnectionView {
+    open_add(harness);
+    choose_key(adding, harness, "key.json", &key_file(account, seed));
+    choose_tag(harness, "Development");
+    press(adding, harness, "Add and test");
+    press(adding, harness, "Done");
+    adding.connections().pop().unwrap()
+}
+
+/// Adds a connection with the pasted token and closes Add connection.
+fn add_with_token(adding: &Adding, harness: &mut Shell) -> ConnectionView {
+    open_add(harness);
+    press(adding, harness, "Use a pasted access token");
+    paste(adding, harness, "Access token", PASTED);
+    type_into(harness, "Project ID", PROJECT);
+    choose_tag(harness, "Staging");
+    press(adding, harness, "Add and test");
+    press(adding, harness, "Done");
+    adding.connections().pop().unwrap()
+}
+
+// ----- the chooser -----------------------------------------------------------------------------
+
+#[test]
+fn the_chooser_on_the_desktop_offers_a_key_and_a_token_and_says_the_rest_are_not_in_this_build() {
+    covers!(UI: "CON-001", "UX-360");
+    let adding = Adding::new();
+    let harness = opened(&adding, 1280.0);
+    for (button, works) in [
+        ("Use a service account key", true),
+        ("Use a pasted access token", true),
+        ("Sign in with a Google account", false),
+        ("Use the Google Cloud CLI sign-in", false),
+        ("Connect to the emulators", false),
+    ] {
+        assert_eq!(enabled(&harness, button), works, "{button}");
+    }
+    let not_here = everything(&harness)
+        .matches("This build of FireCraft does not have this method yet.")
+        .count();
+    assert!(not_here >= 3, "{not_here}");
+}
+
+#[test]
+fn the_chooser_on_the_web_says_what_arrives_later_and_what_a_browser_cannot_do() {
+    covers!(UI: "CON-001", "UX-362");
+    let adding = Adding::on(PlatformKind::Web);
+    let harness = opened(&adding, 1280.0);
+    assert!(says(
+        &harness,
+        "This method arrives in the web version in a later release."
+    ));
+    assert!(says(&harness, "Not available here:"));
+    assert!(!says(
+        &harness,
+        "This build of FireCraft does not have this method yet."
+    ));
+    assert!(!enabled(&harness, "Use the Google Cloud CLI sign-in"));
+    // The web app of today keeps nothing yet: the store is not open there, so nothing can be
+    // added and the store's reason is said.
+}
+
+// ----- a service account key -------------------------------------------------------------------
+
+#[test]
+fn a_key_chosen_in_the_picker_is_checked_added_tested_and_listed() {
+    covers!(UI: "CON-010", "CON-002", "CON-003", "SEC-013", "UX-361");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a service account key");
+    assert!(says(&harness, "long-lived") || says(&harness, "long lived"));
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "key.json",
+        key_file(ACCOUNT, 3).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(says(
+        &harness,
+        "The key was accepted. Nothing is saved until you add the connection."
+    ));
+    // Checked, not saved.
+    assert!(adding.connections().is_empty());
+    // The picker was asked for key files only.
+    let asked = adding.picker.open_requests();
+    assert_eq!(asked.len(), 1);
+    assert!(!asked[0].1, "one file at a time");
+
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved: demo-project."));
+    assert!(says(&harness, ACCOUNT));
+    assert!(says(&harness, "Reachable") || says(&harness, "Listing works"));
+    press(&adding, &mut harness, "Done");
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+
+    let saved = adding.connections();
+    assert_eq!(saved.len(), 1);
+    let connection = &saved[0];
+    assert_eq!(connection.project_id, PROJECT);
+    assert_eq!(connection.environment, Tag::Development);
+    assert_eq!(connection.method, MethodName::ServiceAccountKey);
+    assert_eq!(connection.principal.as_ref().unwrap().shown, ACCOUNT);
+    // The saved connection opens at once (UX-361).
+    assert_eq!(
+        harness.state().0.active_connection(),
+        Some(connection.id.as_str())
+    );
+}
+
+#[test]
+fn a_key_dropped_on_the_window_is_opened_from_its_path_through_the_picker() {
+    covers!(UI: "CON-010", "UX-362", "SEC-061");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a service account key");
+    adding.picker.place_dropped(
+        "/dropped/key.json",
+        FakeFileSource::new("key.json", key_file(ACCOUNT, 4).into_bytes()),
+    );
+    harness
+        .input_mut()
+        .dropped_files
+        .push(dropped("/dropped/key.json"));
+    harness.run_ok();
+    adding.settle(&mut harness);
+    assert_eq!(
+        adding.picker.dropped_requests(),
+        vec![std::path::PathBuf::from("/dropped/key.json")]
+    );
+    assert!(says(&harness, "The key was accepted."));
+    choose_tag(&mut harness, "Production");
+    press(&adding, &mut harness, "Add and test");
+    press(&adding, &mut harness, "Done");
+    let saved = adding.connections();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].environment, Tag::Production);
+}
+
+#[test]
+fn a_key_dropped_before_add_connection_opens_it_at_the_key_step() {
+    covers!(UI: "UX-362", "CON-010");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    adding.picker.place_dropped(
+        "/dropped/key.json",
+        FakeFileSource::new("key.json", key_file(ACCOUNT, 4).into_bytes()),
+    );
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Dropped(dropped("/dropped/key.json")));
+    harness.run_ok();
+    adding.settle(&mut harness);
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert!(says(&harness, "The key was accepted."));
+    choose_tag(&mut harness, "Staging");
+    press(&adding, &mut harness, "Add and test");
+    press(&adding, &mut harness, "Done");
+    assert_eq!(adding.connections().len(), 1);
+}
+
+#[test]
+fn a_pasted_key_leaves_nothing_in_the_field_its_undo_history_or_the_tree() {
+    covers!(UI: "CON-010", "CON-012", "SEC-033");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a service account key");
+    let key = key_file(ACCOUNT, 5);
+    // A piece of the key's private part, as a screen reader would find it if it leaked.
+    let pem = pem_of(5);
+    let piece = pem.lines().nth(3).unwrap().to_owned();
+    paste(&adding, &mut harness, "Key file text", &key);
+    // While it is in the field, it is masked: the tree holds none of it.
+    assert!(!says(&harness, &piece), "the key is in the tree");
+    assert!(!says(&harness, "client_email"));
+    press(&adding, &mut harness, "Use the pasted key");
+    assert!(says(&harness, "The key was accepted."));
+
+    // The field is emptied with its undo history (CON-012).
+    let [key_field, _] = secret_fields();
+    if let Some(state) = TextEditState::load(&harness.ctx, key_field) {
+        let memory = format!("{:?}", state.undoer());
+        assert!(!memory.contains(&piece), "the undo history keeps the key");
+        assert!(!memory.contains("client_email"));
+    }
+    assert!(!says(&harness, &piece));
+
+    // The key was pasted, so it may still be in the clipboard (SEC-033).
+    assert!(has(&harness, Role::Button, "Clear the clipboard"));
+    let copied = press_and_copy(&adding, &mut harness, "Clear the clipboard");
+    assert!(says(&harness, "The clipboard was emptied."));
+    assert_eq!(copied, vec![String::new()]);
+
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    press(&adding, &mut harness, "Done");
+    assert_eq!(adding.connections().len(), 1);
+    assert!(TextEditState::load(&harness.ctx, key_field).is_none());
+}
+
+#[test]
+fn each_refusal_of_a_key_names_the_field_or_the_place_and_never_the_file_text() {
+    covers!(UI: "CON-010", "SEC-128");
+    let cases = [
+        (
+            key_file_without("client_email"),
+            "its field “client_email” is missing",
+        ),
+        (
+            ["{", "\"type\": \"x\"", "}"].join(""),
+            "is not “service_account”",
+        ),
+        (String::from("{ not json"), "it is not JSON"),
+        (key_file_with_number_as_address(), "“client_email”"),
+    ];
+    for (file, expected) in cases {
+        let adding = Adding::new();
+        let mut harness = opened(&adding, 1280.0);
+        choose_key(&adding, &mut harness, "mine.json", &file);
+        let text = everything(&harness);
+        assert!(text.contains(expected), "{expected}: {text}");
+        assert!(text.contains("The file was not used"), "{text}");
+        assert!(
+            !text.contains("demo-project.iam"),
+            "the file's text is shown"
+        );
+        assert!(!text.contains("not json"), "the file's text is shown");
+        assert!(adding.connections().is_empty());
+    }
+}
+
+#[test]
+fn a_refusal_with_a_place_says_its_line_and_column() {
+    covers!(UI: "CON-010");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "mine.json", "{\n  \"type\": ,\n}");
+    assert!(says(&harness, "The problem is at line 2, column"));
+}
+
+#[test]
+fn no_tag_is_chosen_at_first_and_add_waits_for_one_and_local_is_not_offered() {
+    covers!(UI: "CON-003", "SEC-050");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    for tag in ["Production", "Staging", "Development"] {
+        let node = harness.get_by_role_and_label(Role::RadioButton, tag);
+        assert_eq!(
+            node.accesskit_node().data().toggled(),
+            Some(egui::accesskit::Toggled::False),
+            "{tag} is chosen"
+        );
+    }
+    assert!(!has(&harness, Role::RadioButton, "Local"));
+    assert!(!enabled(&harness, "Add and test"));
+    assert!(says(&harness, "Choose an environment tag first."));
+    choose_tag(&mut harness, "Staging");
+    assert!(enabled(&harness, "Add and test"));
+    activate(
+        &mut harness,
+        Role::CheckBox,
+        "Read-only: refuse every change to this project's data",
+    );
+    press(&adding, &mut harness, "Add and test");
+    let saved = adding.connections();
+    assert!(saved[0].read_only);
+}
+
+#[test]
+fn the_project_typed_in_place_of_the_keys_is_the_one_saved() {
+    covers!(UI: "CON-014");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    type_into(&mut harness, "Project ID", OTHER_PROJECT);
+    type_into(&mut harness, "Name", "Other one");
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    let saved = adding.connections();
+    assert_eq!(saved[0].project_id, OTHER_PROJECT);
+    assert_eq!(saved[0].name, "Other one");
+}
+
+// ----- a pasted token --------------------------------------------------------------------------
+
+#[test]
+fn a_pasted_token_is_added_with_the_notices_the_engine_names() {
+    covers!(UI: "CON-026", "CON-027", "CON-029", "SEC-051");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a pasted access token");
+    assert!(!enabled(&harness, "Add and test"));
+    assert!(says(&harness, "Paste the token first."));
+    paste(&adding, &mut harness, "Access token", PASTED);
+    assert!(!says(&harness, PASTED), "the token is in the tree");
+    type_into(&mut harness, "Project ID", PROJECT);
+    type_into(&mut harness, "Principal label (optional)", "Ops laptop");
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved: demo-project."));
+    assert!(says(&harness, "Ops laptop (pasted token, not checked)"));
+    let text = everything(&harness);
+    assert!(text.contains("memory"), "{text}");
+    assert!(!text.contains(PASTED));
+    let [_, token_field] = secret_fields();
+    if let Some(state) = TextEditState::load(&harness.ctx, token_field) {
+        assert!(!format!("{:?}", state.undoer()).contains(PASTED));
+    }
+    press(&adding, &mut harness, "Done");
+    let saved = adding.connections();
+    assert_eq!(saved[0].method, MethodName::PastedToken);
+    assert_eq!(saved[0].principal_label.as_deref(), Some("Ops laptop"));
+}
+
+// ----- the test and its result -----------------------------------------------------------------
+
+#[test]
+fn a_refused_service_shows_the_permission_the_role_the_steps_and_the_command_to_copy() {
+    covers!(UI: "CON-002", "CON-103", "SEC-128");
+    let adding = Adding::new();
+    adding
+        .google
+        .probe("firestore.googleapis.com", Probe::Denied);
+    adding
+        .google
+        .probe("firebasestorage.googleapis.com", Probe::Disabled);
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    let text = everything(&harness);
+    assert!(text.contains("Refused"), "{text}");
+    assert!(text.contains(PERMISSION), "{text}");
+    assert!(text.contains("The smallest predefined role"), "{text}");
+    assert!(text.contains("is not enabled for this project"), "{text}");
+    assert!(text.contains(ENABLE_PAGE), "{text}");
+    assert!(has(&harness, Role::Button, "Copy the command"));
+    let copied = press_and_copy(&adding, &mut harness, "Copy the command");
+    assert!(
+        copied.iter().any(|text| text.starts_with("gcloud ")),
+        "{copied:?}"
+    );
+    // A refused service does not keep the connection from being saved.
+    assert_eq!(adding.connections().len(), 1);
+}
+
+#[test]
+fn a_project_google_does_not_know_saves_nothing_and_another_project_can_be_tried() {
+    covers!(UI: "CON-102");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a pasted access token");
+    paste(&adding, &mut harness, "Access token", PASTED);
+    type_into(&mut harness, "Project ID", "nobody-knows");
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(
+        &harness,
+        "Google does not know the project nobody-knows"
+    ));
+    assert!(says(&harness, "nothing was saved"));
+    assert!(adding.connections().is_empty());
+    assert!(!has(&harness, Role::Button, "Done"));
+
+    let field = harness.get_by_role_and_label(Role::TextInput, "Project ID");
+    field.focus();
+    harness.run_ok();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    harness.run_ok();
+    harness.event(egui::Event::Text(PROJECT.to_owned()));
+    harness.run_ok();
+    press(&adding, &mut harness, "Try again");
+    assert!(says(&harness, "Connection saved: demo-project."));
+    assert_eq!(adding.connections()[0].project_id, PROJECT);
+}
+
+#[test]
+fn cancelling_while_the_test_runs_saves_nothing() {
+    covers!(UI: "CON-002");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    choose_tag(&mut harness, "Development");
+    adding.google.gate.hold();
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Testing the connection to each service"));
+    assert!(has(&harness, Role::Button, "Cancel the test"));
+    press(&adding, &mut harness, "Cancel the test");
+    adding.google.gate.release();
+    adding.settle(&mut harness);
+    assert!(says(&harness, "The test was cancelled. Nothing was saved."));
+    assert!(adding.connections().is_empty());
+    // The key is still kept: the test can be run again.
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved"));
+}
+
+// ----- another project, another credential -----------------------------------------------------
+
+#[test]
+fn another_project_with_the_credential_of_a_connection() {
+    covers!(UI: "CON-014");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Project(first.clone()));
+    harness.run_ok();
+    assert!(says(&harness, "Another project with the credential of"));
+    assert!(!enabled(&harness, "Add and test"));
+    type_into(&mut harness, "Project ID", OTHER_PROJECT);
+    choose_tag(&mut harness, "Staging");
+    press(&adding, &mut harness, "Add and test");
+    assert!(says(&harness, "Connection saved: demo-other."));
+    press(&adding, &mut harness, "Done");
+    let saved = adding.connections();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().all(|view| view.credential == first.credential));
+}
+
+#[test]
+fn a_new_key_for_the_same_service_account_replaces_the_credential_without_asking() {
+    covers!(UI: "CON-101");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first.clone()));
+    harness.run_ok();
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "rotated.json",
+        key_file(ACCOUNT, 9).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    assert!(!has(
+        &harness,
+        Role::Dialog,
+        "Replace the credential of demo-project?"
+    ));
+    assert!(says(&harness, "uses the new credential"));
+    press(&adding, &mut harness, "Done");
+    assert_eq!(adding.connections().len(), 1);
+}
+
+#[test]
+fn a_key_of_another_service_account_asks_first_with_cancel_focused() {
+    covers!(UI: "CON-101");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    let replace = |harness: &mut Shell| {
+        harness
+            .state_mut()
+            .0
+            .add_connection(AddStart::Credential(first.clone()));
+        harness.run_ok();
+        adding.picker.choose_files(vec![FakeFileSource::new(
+            "other.json",
+            key_file(OTHER_ACCOUNT, 7).into_bytes(),
+        )]);
+        press(&adding, harness, "Choose a key file");
+    };
+
+    replace(&mut harness);
+    let title = "Replace the credential of demo-project?";
+    assert!(has(&harness, Role::Dialog, title));
+    assert!(says(&harness, ACCOUNT), "the principal now is named");
+    let cancel = harness
+        .query_all_by_role_and_label(Role::Button, "Cancel")
+        .find(|node| node.is_focused());
+    assert!(cancel.is_some(), "Cancel has the first focus");
+    // Cancelled: nothing changes.
+    harness.key_press(egui::Key::Enter);
+    harness.run_ok();
+    adding.settle(&mut harness);
+    assert!(!has(&harness, Role::Dialog, title));
+    assert!(says(&harness, "The credential was not replaced."));
+    assert_eq!(
+        adding.connections()[0].principal.as_ref().unwrap().shown,
+        ACCOUNT
+    );
+    activate(&mut harness, Role::Button, "Cancel");
+    adding.settle(&mut harness);
+
+    // Confirmed: the engine gets the confirmation it named.
+    replace(&mut harness);
+    press(&adding, &mut harness, "Replace the credential");
+    assert!(says(&harness, "uses the new credential"));
+    assert_eq!(
+        adding.connections()[0].principal.as_ref().unwrap().shown,
+        OTHER_ACCOUNT
+    );
+}
+
+#[test]
+fn the_next_token_of_a_pasted_token_connection_whose_principal_is_not_known_asks_nothing() {
+    covers!(UI: "CON-101", "CON-028");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_token(&adding, &mut harness);
+    assert!(first.principal.is_none());
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    assert!(says(&harness, "needs the next access token"));
+    assert!(!enabled(&harness, "Use this token"));
+    paste(
+        &adding,
+        &mut harness,
+        "Access token",
+        "synthetic-next-token",
+    );
+    press(&adding, &mut harness, "Use this token");
+    assert!(says(&harness, "uses the new credential"));
+    assert!(!says(&harness, "Replace the credential"));
+    assert!(says(&harness, "Unknown (pasted token)"));
+}
+
+// ----- states ----------------------------------------------------------------------------------
+
+#[test]
+fn while_the_store_is_not_ready_nothing_that_would_be_refused_is_offered() {
+    covers!(UI: "CON-001", "LOC-016");
+    let adding = Adding::new();
+    adding.saved.gate.hold();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    harness.state_mut().0.add_connection(AddStart::Methods);
+    harness.run_ok();
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert!(!enabled(&harness, "Use a service account key"));
+    assert!(!enabled(&harness, "Use a pasted access token"));
+    adding.saved.gate.release();
+    adding.settle(&mut harness);
+    assert!(enabled(&harness, "Use a service account key"));
+}
+
+#[test]
+fn on_the_web_save_on_this_device_is_shown_disabled_with_its_reason() {
+    covers!(UI: "SEC-076");
+    let adding = Adding::on(PlatformKind::Web);
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    let node = visible(&harness, Role::CheckBox, "Save on this device");
+    assert!(node.accesskit_node().is_disabled());
+    assert!(says(&harness, "needs a passphrase"));
+}
+
+#[test]
+fn escape_closes_empties_every_secret_field_and_gives_the_focus_back() {
+    covers!(UI: "UX-120", "CON-012");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    harness
+        .get_by_role_and_label(Role::Button, "Add project")
+        .focus();
+    harness.run_ok();
+    harness.key_press(egui::Key::Enter);
+    harness.run_ok();
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    press(&adding, &mut harness, "Use a service account key");
+    paste(
+        &adding,
+        &mut harness,
+        "Key file text",
+        &key_file(ACCOUNT, 3),
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_ok();
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    let [key_field, token_field] = secret_fields();
+    assert!(TextEditState::load(&harness.ctx, key_field).is_none());
+    assert!(TextEditState::load(&harness.ctx, token_field).is_none());
+    assert!(
+        harness
+            .get_by_role_and_label(Role::Button, "Add project")
+            .is_focused()
+    );
+    assert!(harness.state().0.active_connection().is_none());
+}
+
+#[test]
+fn cancel_closes_and_saves_nothing() {
+    covers!(UI: "CON-001");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    choose_key(&adding, &mut harness, "key.json", &key_file(ACCOUNT, 3));
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Cancel");
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    assert!(adding.connections().is_empty());
+}
+
+// ----- dropped files ---------------------------------------------------------------------------
+
+#[test]
+fn a_dropped_oauth_client_file_is_recognised_and_another_file_is_refused_unquoted() {
+    covers!(UI: "CON-129", "UX-362", "CON-010");
+    for platform in [PlatformKind::Desktop, PlatformKind::Web] {
+        let adding = Adding::on(platform);
+        let mut harness = adding.mount(1280.0, HEIGHT);
+        adding.picker.place_dropped(
+            "/dropped/client.json",
+            FakeFileSource::new("client.json", oauth_client_file().into_bytes()),
+        );
+        harness
+            .state_mut()
+            .0
+            .add_connection(AddStart::Dropped(dropped("/dropped/client.json")));
+        harness.run_ok();
+        adding.settle(&mut harness);
+        let text = everything(&harness);
+        if platform == PlatformKind::Desktop {
+            assert!(
+                text.contains("client.json is an OAuth client file"),
+                "{text}"
+            );
+            assert!(text.contains("not in this build"), "{text}");
+        }
+        assert!(!text.contains("googleusercontent"), "the file is quoted");
+    }
+
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a service account key");
+    adding.picker.place_dropped(
+        "/dropped/notes.txt",
+        FakeFileSource::new("notes.txt", b"shopping: milk, eggs".to_vec()),
+    );
+    harness
+        .input_mut()
+        .dropped_files
+        .push(dropped("/dropped/notes.txt"));
+    harness.run_ok();
+    adding.settle(&mut harness);
+    let text = everything(&harness);
+    assert!(text.contains("it is not JSON"), "{text}");
+    assert!(!text.contains("shopping"), "the file is quoted");
+    assert!(adding.connections().is_empty());
+}
+
+// ----- the console page ------------------------------------------------------------------------
+
+#[test]
+fn the_service_accounts_page_is_opened_through_the_opener_at_its_fixed_address_only() {
+    covers!(UI: "CON-100", "SEC-032");
+    let adding = Adding::new();
+    let mut harness = opened(&adding, 1280.0);
+    press(&adding, &mut harness, "Use a service account key");
+    let address = "https://console.cloud.google.com/iam-admin/serviceaccounts";
+    assert!(says(&harness, address), "the address is shown in full");
+    press(&adding, &mut harness, "Open in your browser");
+    let opened: Vec<String> = adding
+        .opener
+        .opened()
+        .iter()
+        .map(|url| url.as_str().to_owned())
+        .collect();
+    assert_eq!(opened, vec![address.to_owned()]);
+
+    // The rest of the flow opens nothing on its own.
+    adding
+        .google
+        .probe("firebasestorage.googleapis.com", Probe::Disabled);
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "key.json",
+        key_file(ACCOUNT, 3).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    choose_tag(&mut harness, "Development");
+    press(&adding, &mut harness, "Add and test");
+    assert_eq!(adding.opener.opened().len(), 1);
+}
+
+// ----- snapshots -------------------------------------------------------------------------------
+
+type Step = fn(&Adding, &mut Shell);
+
+fn steps() -> Vec<(&'static str, Step)> {
+    vec![
+        ("methods", |_, _| {}),
+        ("key", |adding, harness| {
+            press(adding, harness, "Use a service account key");
+        }),
+        ("key-accepted", |adding, harness| {
+            press(adding, harness, "Use a service account key");
+            paste(adding, harness, "Key file text", &key_file(ACCOUNT, 3));
+            press(adding, harness, "Use the pasted key");
+        }),
+        ("key-refused", |adding, harness| {
+            choose_key(
+                adding,
+                harness,
+                "mine.json",
+                &key_file_without("client_email"),
+            );
+        }),
+        ("token", |adding, harness| {
+            press(adding, harness, "Use a pasted access token");
+        }),
+        ("running", |adding, harness| {
+            choose_key(adding, harness, "key.json", &key_file(ACCOUNT, 3));
+            choose_tag(harness, "Development");
+            adding.google.gate.hold();
+            press(adding, harness, "Add and test");
+        }),
+        ("result", |adding, harness| {
+            adding
+                .google
+                .probe("firestore.googleapis.com", Probe::Denied);
+            adding
+                .google
+                .probe("firebasestorage.googleapis.com", Probe::Disabled);
+            choose_key(adding, harness, "key.json", &key_file(ACCOUNT, 3));
+            choose_tag(harness, "Development");
+            press(adding, harness, "Add and test");
+        }),
+        ("project-unknown", |adding, harness| {
+            press(adding, harness, "Use a pasted access token");
+            paste(adding, harness, "Access token", PASTED);
+            type_into(harness, "Project ID", "nobody-knows");
+            choose_tag(harness, "Development");
+            press(adding, harness, "Add and test");
+        }),
+        ("replace", |adding, harness| {
+            press(adding, harness, "Cancel");
+            let first = add_with_key(adding, harness, ACCOUNT, 3);
+            harness
+                .state_mut()
+                .0
+                .add_connection(AddStart::Credential(first));
+            harness.run_ok();
+            adding.picker.choose_files(vec![FakeFileSource::new(
+                "other.json",
+                key_file(OTHER_ACCOUNT, 7).into_bytes(),
+            )]);
+            press(adding, harness, "Choose a key file");
+        }),
+    ]
+}
+
+#[test]
+fn each_step_in_both_themes_at_the_narrowest_and_a_wide_width() {
+    covers!(UI: "CON-001", "CON-002", "CON-010", "CON-026", "CON-101", "CON-102", "UX-120");
+    let mut failures = Vec::new();
+    for (subject, step) in steps() {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            for width in [360.0, 1280.0] {
+                let mut adding = Adding::new();
+                adding.rig.preferences.theme = theme;
+                let mut harness = adding.mount(width, 900.0);
+                let mut preferences = harness.state().0.preferences();
+                preferences.theme = theme;
+                harness.state_mut().0.set_preferences(preferences);
+                adding.settle(&mut harness);
+                open_add(&mut harness);
+                step(&adding, &mut harness);
+                harness.remove_cursor();
+                harness.run_ok();
+                let problems = firecraft_testkit::ui::tree::problems(&harness);
+                assert!(problems.is_empty(), "{subject} {width}: {problems:#?}");
+                let name =
+                    snapshot_name(&format!("add-{subject}"), &Mount::new(width).theme(theme));
+                if let Err(error) = snapshot(&harness, &name) {
+                    failures.push(format!("{name}: {error}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "snapshots differ:\n{}",
+        failures.join("\n")
+    );
+}

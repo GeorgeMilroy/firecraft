@@ -8,6 +8,9 @@
     reason = "test helpers: each test file uses some of them, and a failed unwrap is the report"
 )]
 
+pub mod adding;
+pub mod home;
+
 use std::sync::{Arc, Mutex, OnceLock};
 
 use egui::accesskit::Role;
@@ -243,6 +246,7 @@ impl Rig {
             engine: Engine::with_store(registry, ports.clone(), store, Some(notify)),
             spawner: ports.spawner,
             files,
+            opener: None,
         });
         if self.saved.is_none() {
             app.set_preferences(self.preferences);

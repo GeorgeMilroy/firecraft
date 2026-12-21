@@ -134,9 +134,11 @@ fn consume_exact(ctx: &egui::Context, shortcut: &KeyboardShortcut) -> bool {
 /// Where the workspace is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Destination {
-    /// The start screen.
+    /// Home, the list of projects, where the app starts (UX-360).
     #[default]
     Start,
+    /// The overview of the active connection (UX-361).
+    Overview,
     /// Settings, About among its sections (UX-164).
     Settings,
 }
@@ -590,11 +592,11 @@ impl Shell {
         // it is beside it, after when it is the bottom bar.
         self.top_bar(ui, top, screens);
         if class != LayoutClass::Compact {
-            self.rail(ui, rail);
+            self.rail(ui, rail, screens);
         }
         self.middle(ui, middle, layout_width, screens);
         if class == LayoutClass::Compact {
-            self.rail(ui, rail);
+            self.rail(ui, rail, screens);
         }
         status_bar(ui, status, screens);
         let rail_edge = if class == LayoutClass::Compact {
@@ -850,11 +852,26 @@ impl Shell {
             toggle = Some((Which::Navigator, Some(navigator.id)));
             by_keyboard = not_pointer(&navigator);
         }
-        ui.label(
-            RichText::new(super::product_name())
-                .text_style(Type::Heading.style())
-                .color(PRODUCT.color(&palette)),
-        );
+        // In Compact the switcher takes the product name's place, so that both fit the bar.
+        if self.class != LayoutClass::Compact || screens.connections.listed().is_empty() {
+            ui.label(
+                RichText::new(super::product_name())
+                    .text_style(Type::Heading.style())
+                    .color(PRODUCT.color(&palette)),
+            );
+        }
+        // The switcher takes the room left before the right-hand group, and no more.
+        let room =
+            (inner.right() - ui.cursor().left() - self.top_right - ui.spacing().item_spacing.x)
+                .max(0.0);
+        let chosen = ui
+            .allocate_ui(egui::Vec2::new(room, ui.available_height()), |ui| {
+                super::switcher::show(ui, screens)
+            })
+            .inner;
+        if let Some(chosen) = chosen {
+            screens.open(&chosen);
+        }
         // The right-hand group, at the end of the bar, drawn after the rest so that the focus
         // moves from left to right.
         let space_left = inner.right() - ui.cursor().left() - self.top_right;
@@ -889,7 +906,7 @@ impl Shell {
         }
     }
 
-    fn rail(&mut self, ui: &mut Ui, rect: Rect) {
+    fn rail(&mut self, ui: &mut Ui, rect: Rect, screens: &Screens) {
         let compact = self.class == LayoutClass::Compact;
         let layout = if compact {
             Layout::left_to_right(Align::Center)
@@ -901,10 +918,28 @@ impl Shell {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.add_space(space::S);
         let mut go = None;
-        for (destination, icon, name) in [
-            (Destination::Start, Icon::House, tr!("Home")),
-            (Destination::Settings, Icon::Settings, tr!("Settings")),
-        ] {
+        // The active connection between Home and Settings, by its tag's icon, its name, tag and
+        // lock (UX-361).
+        let active = screens.active_view().map(|view| {
+            (
+                Destination::Overview,
+                super::connections::environment(view).icon(),
+                tr!(
+                    "Overview of {connection}",
+                    connection = super::connections::short_name(view)
+                ),
+            )
+        });
+        for (destination, icon, name) in [Some((Destination::Start, Icon::House, tr!("Home")))]
+            .into_iter()
+            .chain([active])
+            .chain([Some((
+                Destination::Settings,
+                Icon::Settings,
+                tr!("Settings"),
+            ))])
+            .flatten()
+        {
             if IconButton::new(icon, name)
                 .selected(self.destination == destination)
                 .show(ui)
@@ -982,6 +1017,7 @@ fn workspace(ui: &mut Ui, rect: Rect, destination: Destination, screens: &mut Sc
                 }
                 match destination {
                     Destination::Start => screens.start(ui),
+                    Destination::Overview => screens.overview(ui),
                     Destination::Settings => screens.settings(ui),
                 }
             });

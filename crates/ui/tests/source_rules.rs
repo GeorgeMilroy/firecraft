@@ -11,8 +11,10 @@
 //! - the arguments of the macros in [`SKIPPED_MACROS`]: `tr!` (the translation call itself),
 //!   `key!` (a translation key, translated where it is shown), `ident!` (identifiers never
 //!   shown), `wire!` (names of the engine's and the ports' interface, such as an error code or
-//!   the name of a fact, which the interface compares and never shows), `data!` (sample data
-//!   shown as data), `include_bytes!` and `include_str!` (file paths), and the bodies of
+//!   the name of a fact, which the interface compares and never shows), `error_code!` (the code
+//!   of an error the interface makes, shown only as a code), `web_page!` (a web address
+//!   FireCraft holds as a constant, which only an `https://` address passes), `data!` (sample
+//!   data shown as data), `include_bytes!` and `include_str!` (file paths), and the bodies of
 //!   `macro_rules!` definitions.
 //!
 //! The two exempt macros are held to their purpose. `ident!` accepts lower-case kebab-case only
@@ -57,11 +59,13 @@ use firecraft_i18n::checker::{find_calls, syn};
 use firecraft_testkit::covers;
 
 /// Macros whose arguments are not scanned.
-const SKIPPED_MACROS: [&str; 7] = [
+const SKIPPED_MACROS: [&str; 9] = [
     "tr",
     "key",
     "ident",
     "wire",
+    "error_code",
+    "web_page",
     "data",
     "include_bytes",
     "include_str",

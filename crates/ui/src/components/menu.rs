@@ -59,14 +59,17 @@ pub fn menu_button<R>(
                 .into(),
         );
     }
-    atoms.push(RichText::new(label).into());
+    // The label, not the icon, is what gets shorter when the room is short.
+    atoms.push(egui::AtomExt::atom_shrink(RichText::new(label), true));
     atoms.push(
         Icon::ChevronDown
             .text(tokens::icon::XS, CHEVRON.color(&palette))
             .into(),
     );
+    // A label longer than the room it is given is cut short; its accessible name stays whole.
     let button = egui::Button::new(egui::Atoms::from(atoms))
-        .min_size(Vec2::new(look.min_target(), look.control_height()));
+        .min_size(Vec2::new(look.min_target(), look.control_height()))
+        .truncate();
     let (response, inner) = MenuButton::from_button(button).ui(ui, add_contents);
     // The chevron glyph is decoration: the menu's name is its label.
     let name = label.to_owned();
@@ -147,7 +150,11 @@ impl MenuItem {
             // The icon's place is kept, so this label lines up with those that have one.
             None => Atom::paint(Vec2::splat(size), |_, _| {}),
         });
-        atoms.push(RichText::new(label.as_str()).color(color).into());
+        // The label is what wraps: egui would otherwise pick the first text, the icon's glyph.
+        atoms.push(egui::AtomExt::atom_shrink(
+            RichText::new(label.as_str()).color(color),
+            true,
+        ));
         let shown = shortcut.map(|shortcut| ui.ctx().format_shortcut(&shortcut));
         // A long label wraps rather than widening the menu past a narrow window; the item
         // takes the menu's whole width, so its shortcut sits at the right edge.

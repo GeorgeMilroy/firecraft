@@ -112,6 +112,9 @@ pub(crate) struct Held {
     pub(crate) holding: Holding,
     /// The last project listing of its credential no longer named its project (CON-110).
     pub(crate) project_gone: bool,
+    /// The last connection test in this run (UX-361): kept in memory only, and forgotten with
+    /// the connection or when its credential is replaced.
+    pub(crate) last_test: Option<view::LastTest>,
 }
 
 /// The saved connections, as read from the store.
@@ -315,6 +318,7 @@ pub(crate) async fn load(store: &Store, keeper: &Keeper, net: &Net) -> Result<Bo
                 record,
                 holding,
                 project_gone: false,
+                last_test: None,
             },
         );
     }

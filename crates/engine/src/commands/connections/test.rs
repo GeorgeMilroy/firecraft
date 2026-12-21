@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{open, run_test, saved, shown, usable};
 use crate::command::{Command, Context};
-use crate::connections::view::{ConnectionView, NOT_READY, TestReport, parse_id};
+use crate::connections::view::{ConnectionView, LastTest, NOT_READY, TestReport, parse_id};
 use crate::spec::{CommandMeta, StoreNeed};
 
 /// `connections.test`: `{"connection": "<ID>"}`.
@@ -30,7 +30,8 @@ pub struct TestOutput {
 
 /// `connections.test`: sends the probe of each service and reports each (CON-002). The pause
 /// after a failed renewal and "needs attention" end first, so that the test renews at once
-/// (CON-051). The answers are not kept.
+/// (CON-051). The answers are not kept; the report is, in memory, as the connection's last test
+/// (UX-361).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Test;
 
@@ -71,14 +72,33 @@ impl Command for Test {
             if !usable(held.holding) {
                 return Err(Error::new(Category::InvalidInput, NOT_READY));
             }
-            let test = run_test(context.local().net(), &held.record, true).await?;
+            let net = context.local().net();
+            let test = run_test(net, &held.record, true).await?;
+            let ended = net.clock.now_utc();
+            // Kept as the connection's last test (UX-361), unless the connection went or its
+            // credential was replaced while the probes ran: this test is not of that one.
+            let connection = {
+                let mut slot = open(&context).await?;
+                let (_, _, book) = slot.connections()?;
+                match book.entries.get_mut(&id) {
+                    Some(now)
+                        if now.record.credential == held.record.credential
+                            && now.record.method == held.record.method =>
+                    {
+                        now.last_test = Some(LastTest {
+                            at: ended,
+                            test: test.clone(),
+                        });
+                        shown(&context, now)
+                    }
+                    Some(now) => shown(&context, now),
+                    None => shown(&context, &held),
+                }
+            };
             context.local().changed(|changes| {
                 changes.connections.changed.insert(id.as_str().to_owned());
             });
-            Ok(TestOutput {
-                test,
-                connection: shown(&context, &held),
-            })
+            Ok(TestOutput { test, connection })
         })
     }
 }

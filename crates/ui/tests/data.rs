@@ -434,6 +434,16 @@ fn a_store_that_failed_to_open_names_the_error_and_its_code_and_can_be_tried_aga
     assert!(!has(&harness, Role::Button, "Try again"));
 }
 
+/// Where **Add project** is: while it cannot be used, a stand-in with its name keeps it in the
+/// keyboard order, in the same place.
+fn add_place(harness: &Shell) -> egui::Rect {
+    harness
+        .query_all_by_role_and_label(Role::Button, "Add project")
+        .next()
+        .unwrap()
+        .rect()
+}
+
 #[test]
 fn while_the_store_opens_only_the_status_bar_says_so_after_a_moment_and_nothing_moves() {
     covers!(UI: "UX-160", "ARC-040");
@@ -446,30 +456,18 @@ fn while_the_store_opens_only_the_status_bar_says_so_after_a_moment_and_nothing_
     assert_eq!(state(&harness), StoreState::Opening);
     // At once, nothing is said.
     assert!(shows(&harness, "No connection"));
-    let place = harness
-        .get_by_role_and_label(Role::Button, "Add connection")
-        .rect();
+    let place = add_place(&harness);
     // After a moment, the status bar says so, quietly: no banner, no dialog.
     harness.run_ok();
     assert!(shows(&harness, "No connection · Opening your saved data"));
     assert!(harness.query_all_by_role(Role::Dialog).next().is_none());
     assert!(!has(&harness, Role::Button, "Try again"));
-    assert_eq!(
-        harness
-            .get_by_role_and_label(Role::Button, "Add connection")
-            .rect(),
-        place
-    );
+    assert_eq!(add_place(&harness), place);
     saved.gate.release();
     settle(&rig, &mut harness);
     assert!(matches!(state(&harness), StoreState::Ready { .. }));
     assert!(shows(&harness, "No connection"));
-    assert_eq!(
-        harness
-            .get_by_role_and_label(Role::Button, "Add connection")
-            .rect(),
-        place
-    );
+    assert_eq!(add_place(&harness), place);
 }
 
 #[test]
@@ -613,7 +611,7 @@ fn erasing_needs_the_word_erase_and_ends_where_a_first_run_starts() {
     // The first-run state, without a restart.
     assert_eq!(harness.state().0.destination(), Destination::Start);
     assert_eq!(harness.state().0.preferences(), Preferences::default());
-    assert!(shows(&harness, "No connections yet"));
+    assert!(shows(&harness, "No projects yet"));
     assert!(matches!(
         state(&harness),
         StoreState::Ready { created: true }

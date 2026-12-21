@@ -1,0 +1,863 @@
+//! Home, opening a connection, its overview and the switcher, over an engine on fakes whose
+//! connections the engine itself saved through its commands.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a test reports a failed unwrap as its failure"
+)]
+
+mod common;
+
+use common::home::{ACCOUNT, Answer, HomeRig, PROJECT, drop_files, entries, entry_label, open_add};
+use common::{Saved, Shell, click, has, settle, shows};
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use firecraft_engine::commands::data::{Clear, ClearParams, DataFamily};
+use firecraft_engine::connections::view::{ConnectionState, CredentialNeed, Tag};
+use firecraft_engine::{CredentialHome, StoreState};
+use firecraft_testkit::covers;
+use firecraft_testkit::ui::keyboard::{press, press_with};
+use firecraft_testkit::ui::{Mount, snapshot, snapshot_name};
+use firecraft_ui::app::Destination;
+use firecraft_ui::appearance::ThemeChoice;
+
+const WIDE: f32 = 1280.0;
+const NARROW: f32 = 360.0;
+const HIGH: f32 = 900.0;
+
+fn run(home: &HomeRig, harness: &mut Shell) {
+    settle(&home.rig, harness);
+}
+
+/// Every label in the tree, for the message of a failed assertion.
+fn labels(harness: &Shell) -> Vec<String> {
+    harness
+        .root()
+        .children_recursive()
+        .filter_map(|node| node.accesskit_node().label())
+        .collect()
+}
+
+/// Whether any label contains `text`.
+fn says(harness: &Shell, text: &str) -> bool {
+    harness.query_all_by_label_contains(text).next().is_some()
+}
+
+/// The label of the button that has the keyboard focus.
+fn focused_label(harness: &Shell) -> Option<String> {
+    harness
+        .root()
+        .children_recursive()
+        .find(|node| node.is_focused())
+        .and_then(|node| node.accesskit_node().label())
+}
+
+/// Activates the menu item `label` of the menu that is open.
+fn choose(home: &HomeRig, harness: &mut Shell, label: &str) {
+    harness
+        .get_by_role_and_label(Role::MenuItem, label)
+        .click_accesskit();
+    run(home, harness);
+}
+
+/// Opens the entry `name` by a click.
+fn open(home: &HomeRig, harness: &mut Shell, name: &str) {
+    let label = entry_label(harness, name);
+    harness.get_by_role_and_label(Role::Button, &label).click();
+    run(home, harness);
+}
+
+/// Three connections: two keys in a group and a token outside it, in an order of the user's.
+fn three(home: &HomeRig) -> (String, String, String) {
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let beta = home.add_key("Beta", ACCOUNT, 5, Tag::Development);
+    let gamma = home.add_token("Gamma", true);
+    home.arrange(&[
+        (gamma.as_str(), None),
+        (beta.as_str(), Some("Team")),
+        (alpha.as_str(), Some("Team")),
+    ]);
+    (alpha, beta, gamma)
+}
+
+/// The three connections after a restart, each in another state: Alpha is ready, Beta's key is
+/// refused when it is tested, and Gamma's pasted token went with the previous run.
+fn varied() -> HomeRig {
+    let home = HomeRig::new();
+    let (_, beta, _) = three(&home);
+    let later = home.restarted(CredentialHome::Vault, true);
+    later.network.answer(Answer::RefuseTokens);
+    later.test(&beta);
+    later.network.answer(Answer::Reachable);
+    later
+}
+
+#[test]
+fn home_lists_the_saved_connections_in_the_users_groups_and_order() {
+    covers!(UI: "UX-360", "UX-120");
+    let home = HomeRig::new();
+    three(&home);
+    let harness = home.mount(WIDE, HIGH);
+    assert_eq!(harness.state().0.destination(), Destination::Start);
+    assert_eq!(entries(&harness), ["Gamma", "Beta", "Alpha"]);
+    assert!(shows(&harness, "Team"));
+    // Each entry: name, project, tag, lock and principal, and its accessible name says so.
+    assert!(has(
+        &harness,
+        Role::Button,
+        &format!("Alpha, project {PROJECT}, Production")
+    ));
+    assert!(has(
+        &harness,
+        Role::Button,
+        &format!("Gamma, project {PROJECT}, Staging, read-only")
+    ));
+    assert!(shows(&harness, ACCOUNT));
+    assert!(shows(&harness, "Read-only"));
+    assert!(shows(&harness, PROJECT));
+    // The one primary action.
+    assert!(has(&harness, Role::Button, "Add project"));
+}
+
+#[test]
+fn showing_home_sends_no_request() {
+    covers!(UI: "UX-360");
+    let home = HomeRig::new();
+    three(&home);
+    let before = home.network.sent();
+    let mut harness = home.mount(WIDE, HIGH);
+    for _ in 0..4 {
+        harness.run_ok();
+        run(&home, &mut harness);
+    }
+    assert_eq!(home.network.sent(), before, "showing Home sent a request");
+    assert!(before.is_empty());
+}
+
+#[test]
+fn each_entry_says_its_state_and_the_next_step() {
+    covers!(UI: "UX-360", "UX-006");
+    let home = varied();
+    let id = |name: &str| {
+        home.list()
+            .into_iter()
+            .find(|view| view.name == name)
+            .unwrap()
+            .id
+    };
+    let (alpha, beta, gamma) = (id("Alpha"), id("Beta"), id("Gamma"));
+    assert!(matches!(
+        home.view(&beta).state,
+        ConnectionState::NeedsAttention { .. }
+    ));
+    assert!(matches!(home.view(&alpha).state, ConnectionState::Ready));
+    assert!(matches!(
+        home.view(&gamma).state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::PasteToken
+        }
+    ));
+    let harness = home.mount(WIDE, HIGH);
+    assert!(has(
+        &harness,
+        Role::Button,
+        &format!("Beta, project {PROJECT}, Development, Needs attention")
+    ));
+    assert!(has(
+        &harness,
+        Role::Button,
+        &format!("Gamma, project {PROJECT}, Staging, read-only, Credential needed")
+    ));
+    assert!(says(
+        &harness,
+        "Needs attention: Its credential stopped working"
+    ));
+    assert!(says(
+        &harness,
+        "Credential needed: A pasted token is kept only while FireCraft runs. Paste the token \
+         again, from its menu."
+    ));
+    // A ready entry says nothing more.
+    assert_eq!(
+        entry_label(&harness, "Alpha"),
+        format!("Alpha, project {PROJECT}, Production")
+    );
+}
+
+#[test]
+fn a_missing_credential_and_no_network_are_said_on_the_entry() {
+    covers!(UI: "UX-360", "UX-006");
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.call::<Clear>(
+        ClearParams {
+            family: DataFamily::Credentials,
+        },
+        Some("credentials"),
+    )
+    .unwrap();
+    let harness = home.mount(WIDE, HIGH);
+    assert!(says(
+        &harness,
+        "Credential needed: Its credential is not on this device. Give it with Replace \
+         credential, from its menu."
+    ));
+    drop(harness);
+
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let offline = home.restarted(CredentialHome::Vault, false);
+    let harness = offline.mount(WIDE, HIGH);
+    assert!(says(
+        &harness,
+        "Unavailable: This copy of FireCraft cannot reach the network, so it cannot use it."
+    ));
+}
+
+#[test]
+fn search_appears_above_eight_entries_and_matches_name_project_tag_and_account() {
+    covers!(UI: "UX-364", "SEC-128");
+    let home = HomeRig::new();
+    for index in 0..8 {
+        home.add_token(&format!("Token {index}"), false);
+    }
+    let mut harness = home.mount(WIDE, HIGH);
+    assert!(!has(&harness, Role::SearchInput, "Search projects"));
+    assert!(harness.query_by_label("Search projects").is_none());
+    drop(harness);
+
+    home.add_key("Orders", ACCOUNT, 3, Tag::Production);
+    let home = home.restarted(CredentialHome::Vault, true);
+    harness = home.mount(WIDE, HIGH);
+    assert_eq!(entries(&harness).len(), 9);
+    let field = harness.get_by_label("Search projects");
+    field.focus();
+    harness.run_ok();
+    field_type(&home, &mut harness, "orders");
+    assert_eq!(entries(&harness), ["Orders"]);
+    // The tag, as shown.
+    field_type(&home, &mut harness, "production");
+    assert_eq!(entries(&harness), ["Orders"]);
+    // The account, as shown.
+    field_type(&home, &mut harness, "fc-test@");
+    assert_eq!(entries(&harness), ["Orders"]);
+    // The project ID matches every entry.
+    field_type(&home, &mut harness, PROJECT);
+    assert_eq!(entries(&harness).len(), 9);
+    field_type(&home, &mut harness, "nothing like it");
+    assert!(entries(&harness).is_empty());
+    assert!(shows(&harness, "No project matches"));
+}
+
+/// Replaces the text of the focused search field with `text`.
+fn field_type(home: &HomeRig, harness: &mut Shell, text: &str) {
+    let field = harness.get_by_label("Search projects");
+    field.focus();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.key_press(Key::Backspace);
+    harness.get_by_label("Search projects").type_text(text);
+    run(home, harness);
+}
+
+#[test]
+fn the_arrow_keys_move_between_entries_and_enter_opens_one() {
+    covers!(UI: "UX-364", "UX-361");
+    let home = HomeRig::new();
+    three(&home);
+    let mut harness = home.mount(WIDE, HIGH);
+    let gamma = entry_label(&harness, "Gamma");
+    harness.get_by_role_and_label(Role::Button, &gamma).focus();
+    harness.run_ok();
+    press(&mut harness, Key::ArrowDown);
+    assert_eq!(focused_label(&harness), Some(entry_label(&harness, "Beta")));
+    press(&mut harness, Key::End);
+    assert_eq!(
+        focused_label(&harness),
+        Some(entry_label(&harness, "Alpha"))
+    );
+    press(&mut harness, Key::ArrowUp);
+    assert_eq!(focused_label(&harness), Some(entry_label(&harness, "Beta")));
+    press(&mut harness, Key::Home);
+    assert_eq!(focused_label(&harness), Some(gamma));
+    press(&mut harness, Key::ArrowDown);
+    press(&mut harness, Key::Enter);
+    run(&home, &mut harness);
+    assert_eq!(harness.state().0.destination(), Destination::Overview);
+    assert!(
+        shows(&harness, "Beta · Development"),
+        "{:#?}",
+        labels(&harness)
+    );
+}
+
+#[test]
+fn an_entrys_menu_opens_from_its_button_from_the_keyboard_and_as_a_context_menu() {
+    covers!(UI: "UX-364");
+    let home = varied();
+    let mut harness = home.mount(WIDE, HIGH);
+    let items = |harness: &Shell| -> Vec<String> {
+        harness
+            .query_all_by_role(Role::MenuItem)
+            .filter_map(|node| node.accesskit_node().label())
+            .collect()
+    };
+    // Its button, always shown.
+    click(&mut harness, "Actions for Alpha");
+    assert_eq!(
+        items(&harness),
+        [
+            "Open",
+            "Test connection",
+            "Add another project",
+            "Replace credential",
+            "Duplicate",
+            "Remove"
+        ]
+    );
+    press(&mut harness, Key::Escape);
+    assert!(harness.query_by_role(Role::Menu).is_none());
+    // The keyboard: Shift+F10 on the focused entry.
+    let gamma = entry_label(&harness, "Gamma");
+    harness.get_by_role_and_label(Role::Button, &gamma).focus();
+    harness.run_ok();
+    press_with(&mut harness, Modifiers::SHIFT, Key::F10);
+    assert!(items(&harness).contains(&String::from("Paste token")));
+    // A token cannot be tested until it is pasted again.
+    assert!(
+        harness
+            .query_all_by_role_and_label(Role::MenuItem, "Test connection")
+            .all(|node| node.accesskit_node().is_disabled())
+    );
+    press(&mut harness, Key::Escape);
+    // A secondary click.
+    let beta = entry_label(&harness, "Beta");
+    harness
+        .get_by_role_and_label(Role::Button, &beta)
+        .click_secondary();
+    harness.run_ok();
+    assert!(items(&harness).contains(&String::from("Duplicate")));
+    choose(&home, &mut harness, "Open");
+    assert_eq!(harness.state().0.destination(), Destination::Overview);
+}
+
+#[test]
+fn the_menu_starts_add_connection_with_the_connection() {
+    covers!(UI: "UX-364", "UX-362");
+    let home = HomeRig::new();
+    three(&home);
+    let mut harness = home.mount(WIDE, HIGH);
+    click(&mut harness, "Actions for Alpha");
+    choose(&home, &mut harness, "Replace credential");
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    // It starts where a credential is supplied, not at the method chooser.
+    assert!(!has(&harness, Role::Button, "Use a pasted access token"));
+    click(&mut harness, "Cancel");
+    click(&mut harness, "Actions for Beta");
+    choose(&home, &mut harness, "Add another project");
+    assert!(says(
+        &harness,
+        "Another project with the credential of Beta"
+    ));
+}
+
+#[test]
+fn duplicating_is_one_action_and_the_copy_shares_the_credential() {
+    covers!(UI: "CON-062");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    click(&mut harness, "Actions for Alpha");
+    choose(&home, &mut harness, "Duplicate");
+    run(&home, &mut harness);
+    assert!(shows(
+        &harness,
+        "Alpha was duplicated: the copy shares its credential."
+    ));
+    assert_eq!(entries(&harness), ["Alpha", "Alpha"]);
+    let listed = home.list();
+    assert_eq!(listed.len(), 2);
+    assert!(
+        listed
+            .iter()
+            .all(|view| view.credential == home.view(&alpha).credential)
+    );
+}
+
+/// Opens the remove confirmation of the entry `name` through its context menu.
+fn ask_to_remove(home: &HomeRig, harness: &mut Shell, name: &str) {
+    let label = entry_label(harness, name);
+    harness
+        .get_by_role_and_label(Role::Button, &label)
+        .click_secondary();
+    harness.run_ok();
+    choose(home, harness, "Remove");
+    run(home, harness);
+}
+
+#[test]
+fn removing_states_the_connection_and_its_credential_and_cancel_has_the_focus() {
+    covers!(UI: "CON-109", "SEC-124");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.duplicate(&alpha, "Alpha twin", true);
+    let mut harness = home.mount(WIDE, HIGH);
+    ask_to_remove(&home, &mut harness, "Alpha twin");
+    assert!(has(&harness, Role::Dialog, "Remove Alpha twin?"));
+    assert!(shows(
+        &harness,
+        "This removes the connection Alpha twin from this device, with its settings."
+    ));
+    assert!(shows(
+        &harness,
+        "Its credential is kept, because 1 other connection uses it."
+    ));
+    assert!(shows(&harness, "This cannot be undone."));
+    assert_eq!(focused_label(&harness).as_deref(), Some("Cancel"));
+    // Cancel changes nothing.
+    press(&mut harness, Key::Enter);
+    run(&home, &mut harness);
+    assert!(!has(&harness, Role::Dialog, "Remove Alpha twin?"));
+    assert_eq!(home.list().len(), 2);
+
+    ask_to_remove(&home, &mut harness, "Alpha twin");
+    click(&mut harness, "Remove connection");
+    run(&home, &mut harness);
+    assert!(shows(&harness, "Alpha twin was removed."));
+    assert_eq!(entries(&harness), ["Alpha"]);
+    // The shared key stays with Alpha.
+    let left = home.view(&alpha);
+    assert!(matches!(left.state, ConnectionState::Ready));
+
+    // The last connection that uses the key takes it with it.
+    ask_to_remove(&home, &mut harness, "Alpha");
+    assert!(shows(
+        &harness,
+        "Its service account key is destroyed with it: no other connection uses it."
+    ));
+    click(&mut harness, "Remove connection");
+    run(&home, &mut harness);
+    assert!(home.list().is_empty());
+    assert!(shows(&harness, "No projects yet"));
+}
+
+#[test]
+fn removing_a_pasted_token_says_it_is_discarded() {
+    covers!(UI: "CON-109");
+    let home = HomeRig::new();
+    home.add_token("Gamma", false);
+    let mut harness = home.mount(WIDE, HIGH);
+    ask_to_remove(&home, &mut harness, "Gamma");
+    assert!(shows(&harness, "Its pasted token is discarded with it."));
+}
+
+#[test]
+fn opening_makes_the_connection_active_and_sends_no_request() {
+    covers!(UI: "UX-361", "UX-006");
+    let home = HomeRig::new();
+    three(&home);
+    let mut harness = home.mount(WIDE, HIGH);
+    open(&home, &mut harness, "Alpha");
+    assert_eq!(harness.state().0.destination(), Destination::Overview);
+    assert!(home.network.sent().is_empty(), "opening sent a request");
+    // The rail, the status bar and the switcher show it.
+    assert!(has(
+        &harness,
+        Role::Button,
+        "Overview of Alpha · Production"
+    ));
+    assert!(shows(&harness, "Alpha · Production"));
+    // The overview: name, project, tag, principal, and no result yet.
+    assert!(shows(&harness, "Alpha"));
+    assert!(shows(&harness, PROJECT));
+    assert!(shows(&harness, ACCOUNT));
+    assert!(says(&harness, "Not tested in this session."));
+    // Home goes back; the connection stays active.
+    click(&mut harness, "Home");
+    assert_eq!(harness.state().0.destination(), Destination::Start);
+    assert!(has(
+        &harness,
+        Role::Button,
+        "Overview of Alpha · Production"
+    ));
+}
+
+#[test]
+fn test_again_shows_each_service_with_the_time_and_can_be_cancelled() {
+    covers!(UI: "UX-361");
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    open(&home, &mut harness, "Alpha");
+    home.network.gate.hold();
+    click(&mut harness, "Test again");
+    run(&home, &mut harness);
+    assert!(says(&harness, "Testing the connection"));
+    click(&mut harness, "Cancel the test");
+    run(&home, &mut harness);
+    assert!(says(&harness, "The connection test did not finish."));
+    home.network.gate.release();
+    run(&home, &mut harness);
+
+    click(&mut harness, "Test again");
+    run(&home, &mut harness);
+    assert!(!home.network.sent().is_empty());
+    assert!(says(&harness, "Last tested "), "{:#?}", labels(&harness));
+    assert!(says(&harness, " UTC"));
+    for service in [
+        "Cloud Firestore",
+        "Authentication",
+        "Cloud Storage",
+        "Realtime Database",
+    ] {
+        assert!(
+            shows(&harness, service),
+            "{service}: {:#?}",
+            labels(&harness)
+        );
+    }
+    assert!(says(&harness, "Reachable"));
+    // The result stays with the connection, as the engine keeps it.
+    assert!(home.list()[0].last_test.is_some());
+}
+
+#[test]
+fn a_refused_service_says_what_was_refused() {
+    covers!(UI: "UX-361");
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    open(&home, &mut harness, "Alpha");
+    home.network.answer(Answer::Refused);
+    click(&mut harness, "Test again");
+    run(&home, &mut harness);
+    assert!(says(&harness, "Refused"), "{:#?}", labels(&harness));
+    assert!(says(&harness, "What to do:"), "{:#?}", labels(&harness));
+}
+
+#[test]
+fn a_test_that_reaches_nothing_says_that_nothing_answered() {
+    covers!(UI: "UX-361", "UX-006");
+    let home = HomeRig::new();
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    let mut harness = home.mount(WIDE, HIGH);
+    open(&home, &mut harness, "Alpha");
+    home.network.answer(Answer::Unreachable);
+    click(&mut harness, "Test again");
+    run(&home, &mut harness);
+    assert!(
+        says(
+            &harness,
+            "Nothing answered: no service could be reached over the network."
+        ),
+        "{:#?}",
+        labels(&harness)
+    );
+}
+
+#[test]
+fn a_connection_that_is_not_ready_opens_with_its_reason_in_place_of_results() {
+    covers!(UI: "UX-361", "UX-006");
+    let home = varied();
+    let mut harness = home.mount(WIDE, HIGH);
+
+    open(&home, &mut harness, "Gamma");
+    assert!(says(
+        &harness,
+        "Credential needed. A pasted token is kept only while FireCraft runs."
+    ));
+    assert!(has(&harness, Role::Button, "Paste token"));
+    assert!(!has(&harness, Role::Button, "Test again"));
+    click(&mut harness, "Paste token");
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    assert!(has(&harness, Role::Button, "Use this token"));
+    click(&mut harness, "Cancel");
+
+    click(&mut harness, "Home");
+    open(&home, &mut harness, "Beta");
+    assert!(says(
+        &harness,
+        "Needs attention. Its credential stopped working"
+    ));
+    // It needs attention but it can be tested again; the reason stands in place of the results.
+    assert!(has(&harness, Role::Button, "Test again"));
+    assert!(!says(&harness, "Last tested "));
+    assert!(has(&harness, Role::Button, "Replace credential"));
+
+    let offline = home.restarted(CredentialHome::Vault, false);
+    let mut harness = offline.mount(WIDE, HIGH);
+    open(&offline, &mut harness, "Beta");
+    assert!(says(
+        &harness,
+        "Unavailable. This copy of FireCraft cannot reach the network"
+    ));
+    assert!(offline.network.sent().len() == home.network.sent().len());
+}
+
+#[test]
+fn the_switcher_lists_the_connections_in_order_and_opens_one() {
+    covers!(UI: "UX-003", "UX-361");
+    let home = HomeRig::new();
+    three(&home);
+    let mut harness = home.mount(WIDE, HIGH);
+    click(&mut harness, "Choose a connection");
+    let items: Vec<String> = harness
+        .query_all_by_role(Role::MenuItem)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    assert_eq!(
+        items,
+        [
+            "Gamma · Staging · read-only",
+            "Beta · Development",
+            "Alpha · Production"
+        ]
+    );
+    assert!(shows(&harness, "Team"));
+    assert!(harness.query_by_label("Search connections").is_none());
+    choose(&home, &mut harness, "Beta · Development");
+    assert_eq!(harness.state().0.destination(), Destination::Overview);
+    assert!(has(&harness, Role::Button, "Beta · Development"));
+    assert!(home.network.sent().is_empty());
+}
+
+#[test]
+fn the_switcher_searches_above_eight_connections() {
+    covers!(UI: "UX-003");
+    let home = HomeRig::new();
+    for index in 0..8 {
+        home.add_token(&format!("Token {index}"), false);
+    }
+    // Eight are listed without a search.
+    let mut harness = home.mount(WIDE, HIGH);
+    click(&mut harness, "Choose a connection");
+    assert!(harness.query_by_label("Search connections").is_none());
+    drop(harness);
+
+    home.add_key("Orders", ACCOUNT, 3, Tag::Production);
+    let home = home.restarted(CredentialHome::Vault, true);
+    let mut harness = home.mount(WIDE, HIGH);
+    click(&mut harness, "Choose a connection");
+    let field = harness.get_by_label("Search connections");
+    field.focus();
+    harness.run_ok();
+    harness
+        .get_by_label("Search connections")
+        .type_text("orders");
+    run(&home, &mut harness);
+    let items: Vec<String> = harness
+        .query_all_by_role(Role::MenuItem)
+        .filter_map(|node| node.accesskit_node().label())
+        .collect();
+    assert_eq!(items, ["Orders · Production"]);
+}
+
+#[test]
+fn a_list_where_every_session_credential_ended_has_a_state_of_its_own() {
+    covers!(UI: "CON-127");
+    let home = HomeRig::over(
+        &Saved::new(),
+        &common::home::Network::default(),
+        CredentialHome::Session,
+        true,
+    );
+    home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.add_key("Beta", ACCOUNT, 5, Tag::Development);
+    // The tab is reloaded: the credentials kept for the session are gone.
+    let reloaded = home.restarted(CredentialHome::Session, true);
+    assert!(reloaded.list().iter().all(|view| matches!(
+        view.state,
+        ConnectionState::CredentialNeeded {
+            reason: CredentialNeed::SessionEnded
+        }
+    )));
+    let mut harness = reloaded.mount(WIDE, HIGH);
+    assert!(says(
+        &harness,
+        "Every connection needs its credential again."
+    ));
+    click(&mut harness, "Choose a connection");
+    assert!(says(
+        &harness,
+        "Every connection needs its credential again."
+    ));
+}
+
+#[test]
+fn a_switcher_of_connections_that_all_need_attention_says_so() {
+    covers!(UI: "CON-127");
+    let home = HomeRig::new();
+    let alpha = home.add_key("Alpha", ACCOUNT, 3, Tag::Production);
+    home.network.answer(Answer::RefuseTokens);
+    home.test(&alpha);
+    let mut harness = home.mount(WIDE, HIGH);
+    assert!(says(&harness, "No connection can be used as it is."));
+    click(&mut harness, "Choose a connection");
+    assert!(
+        harness
+            .query_all_by_role(Role::Menu)
+            .any(|_| says(&harness, "No connection can be used as it is."))
+    );
+}
+
+#[test]
+fn add_project_and_the_empty_state_open_add_connection() {
+    covers!(UI: "UX-362", "UX-160");
+    let home = HomeRig::new();
+    let mut harness = home.mount(WIDE, HIGH);
+    assert!(shows(&harness, "No projects yet"));
+    open_add(&mut harness);
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    click(&mut harness, "Cancel");
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    // The focus comes back to the action that opened it.
+    assert_eq!(focused_label(&harness).as_deref(), Some("Add project"));
+}
+
+#[test]
+fn a_dropped_json_file_starts_adding_and_any_other_file_is_refused() {
+    covers!(UI: "UX-362");
+    let home = HomeRig::new();
+    let mut harness = home.mount(WIDE, HIGH);
+    drop_files(&mut harness, &["key.JSON"]);
+    run(&home, &mut harness);
+    assert!(has(&harness, Role::Dialog, "Add connection"));
+    click(&mut harness, "Cancel");
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+
+    drop_files(&mut harness, &["notes.txt"]);
+    run(&home, &mut harness);
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    assert!(shows(
+        &harness,
+        "notes.txt was not opened: only a JSON file, such as a service account key, starts \
+         adding a project."
+    ));
+    drop_files(&mut harness, &["a.json", "b.json"]);
+    run(&home, &mut harness);
+    assert!(!has(&harness, Role::Dialog, "Add connection"));
+    assert!(shows(
+        &harness,
+        "The files were not opened: drop one file at a time."
+    ));
+}
+
+#[test]
+fn home_shows_the_stores_state_and_never_an_empty_list_while_it_is_not_open() {
+    covers!(UI: "UX-360", "UX-160");
+    // No store: nothing to list, and nothing can be added.
+    let rig = common::Rig::new();
+    let harness = rig.mount(WIDE);
+    assert!(says(
+        &harness,
+        "This copy of FireCraft keeps no saved data, so it has no saved project to list."
+    ));
+    assert!(
+        harness
+            .query_all_by_role_and_label(Role::Button, "Add project")
+            .next()
+            .unwrap()
+            .accesskit_node()
+            .is_disabled()
+    );
+    // A store that cannot be read: its state, not an empty list.
+    let saved = Saved::new();
+    *saved.open_fails.lock().unwrap() = Some(firecraft_model::Error::new(
+        firecraft_model::Category::Permission,
+        firecraft_model::error_code!("fake.folder.denied"),
+    ));
+    let rig = common::Rig::with_saved(&saved);
+    let mut harness = rig.mount(WIDE);
+    settle(&rig, &mut harness);
+    assert!(!matches!(
+        harness.state().0.engine().store_state(),
+        StoreState::Ready { .. }
+    ));
+    assert!(shows(&harness, "Your projects cannot be listed"));
+    assert!(!shows(&harness, "No projects yet"));
+}
+
+#[test]
+fn home_is_one_column_in_compact_and_its_actions_need_no_hover() {
+    covers!(UI: "UX-364");
+    let home = HomeRig::new();
+    three(&home);
+    let mut harness = home.mount(NARROW, HIGH);
+    let alpha = harness
+        .get_by_role_and_label(Role::Button, &entry_label(&harness, "Alpha"))
+        .rect();
+    let beta = harness
+        .get_by_role_and_label(Role::Button, &entry_label(&harness, "Beta"))
+        .rect();
+    assert!(beta.max.y <= alpha.min.y, "the entries are not one column");
+    assert!((alpha.min.x - beta.min.x).abs() < 1.0);
+    // The menu button is there without a pointer over the entry.
+    harness.remove_cursor();
+    harness.run_ok();
+    click(&mut harness, "Actions for Alpha");
+    assert!(harness.query_by_role(Role::Menu).is_some());
+}
+
+/// A view to snapshot: its name and what brings it on screen.
+type View = (&'static str, fn(&HomeRig, &mut Shell));
+
+fn views() -> Vec<View> {
+    vec![
+        ("home-empty", |_, _| {}),
+        ("home-list", |_, _| {}),
+        ("home-remove", |home, harness| {
+            ask_to_remove(home, harness, "Gamma");
+        }),
+        ("overview-untested", |home, harness| {
+            open(home, harness, "Alpha");
+        }),
+        ("overview-tested", |home, harness| {
+            open(home, harness, "Alpha");
+            click(harness, "Test again");
+            run(home, harness);
+        }),
+        ("overview-not-ready", |home, harness| {
+            open(home, harness, "Gamma");
+        }),
+        ("switcher-open", |_, harness| {
+            click(harness, "Choose a connection");
+        }),
+    ]
+}
+
+#[test]
+fn home_the_overview_and_the_switcher_in_both_themes_at_the_narrowest_and_a_wide_width() {
+    covers!(UI: "UX-360", "UX-361", "UX-003", "UX-120");
+    let mut failures = Vec::new();
+    for (subject, setup) in views() {
+        for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+            for width in [NARROW, WIDE] {
+                let home = if subject == "home-empty" {
+                    HomeRig::new()
+                } else {
+                    varied()
+                };
+                let mut harness = home.mount(width, HIGH);
+                let mut preferences = harness.state().0.preferences();
+                preferences.theme = theme;
+                harness.state_mut().0.set_preferences(preferences);
+                run(&home, &mut harness);
+                setup(&home, &mut harness);
+                harness.remove_cursor();
+                harness.run_ok();
+                let problems = firecraft_testkit::ui::tree::problems(&harness);
+                assert!(problems.is_empty(), "{subject} {width}: {problems:#?}");
+                let name = snapshot_name(subject, &Mount::new(width).theme(theme));
+                if let Err(error) = snapshot(&harness, &name) {
+                    failures.push(format!("{name}: {error}"));
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "snapshots differ:\n{}",
+        failures.join("\n")
+    );
+}

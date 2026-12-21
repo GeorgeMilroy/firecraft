@@ -320,6 +320,44 @@ fn the_picker_gives_the_dialog_only_filters_with_extensions_under_their_labels()
     assert_eq!(filters, [(String::from("<files.json>"), vec!["json"])]);
 }
 
+#[test]
+fn a_dropped_file_is_opened_from_its_path_and_read_like_a_chosen_one() {
+    covers!("CON-010", "SEC-006", "SEC-061");
+    use firecraft_ports::FilePicker as _;
+    let temp = temp("dropped");
+    let path = temp.path().join("dropped-secret-name.json");
+    let bytes = sample(5_000);
+    fs::write(&path, &bytes).unwrap();
+    let picker = NativeFilePicker::new(Arc::new(|key: &'static str| key.to_owned()));
+    let mut source = block_on(picker.open_dropped(path.clone())).unwrap();
+    assert_eq!(source.name(), "dropped-secret-name.json");
+    assert_eq!(source.size(), Some(5_000));
+    // Pieces of at most what was asked, and together the whole file.
+    let mut read = Vec::new();
+    while let Some(piece) = block_on(source.read(2_048)).unwrap() {
+        assert!(piece.len() <= 2_048);
+        read.extend(piece);
+    }
+    assert_eq!(read, bytes);
+    drop(source);
+    // Once dropped, nothing holds the file: it can be removed at once, and it was not changed.
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    fs::remove_file(&path).unwrap();
+
+    // The same refusals as a chosen file, without the path.
+    let gone = block_on(picker.open_dropped(path)).err().unwrap();
+    assert_eq!(gone.code(), NOT_FOUND);
+    let folder = temp.path().join("a-dropped-folder");
+    fs::create_dir_all(&folder).unwrap();
+    let refused = block_on(picker.open_dropped(folder)).err().unwrap();
+    assert_eq!(refused.code(), NOT_A_FILE);
+    for error in [gone, refused] {
+        let shown = format!("{error:?} {error}");
+        assert!(!shown.contains("secret-name"), "{shown}");
+        assert!(!shown.contains("a-dropped-folder"), "{shown}");
+    }
+}
+
 proptest! {
     #![proptest_config(config(48))]
 

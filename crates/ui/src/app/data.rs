@@ -26,6 +26,7 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::{FileFilter, FilePicker, PlatformKind, Spawner};
 
+use super::add::Links;
 use super::kept::{ended, setting_of};
 use super::preferences::Preferences;
 use super::screens::Screens;
@@ -738,6 +739,8 @@ const SETTINGS_FILES: firecraft_i18n::Key = firecraft_i18n::key!("FireCraft sett
 pub fn filter_label(key: &str) -> String {
     if key == SETTINGS_FILES.english() {
         firecraft_i18n::translate(SETTINGS_FILES)
+    } else if key == super::add::KEY_FILES.english() {
+        firecraft_i18n::translate(super::add::KEY_FILES)
     } else {
         key.to_owned()
     }
@@ -936,30 +939,15 @@ fn dialog_text(ui: &mut Ui, text: &str) {
     ui.add_space(space::S);
 }
 
-/// The page where the user revokes FireCraft's access at Google, as text that can be selected
-/// and copied, with a button that copies it.
-fn revoke_page(ui: &mut Ui, page: &str, ink: Ink) {
-    let palette = *Palette::of(ui.visuals().dark_mode);
-    ui.horizontal_wrapped(|ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(page)
-                    .text_style(Type::Mono.style())
-                    .color(ink.color(&palette)),
-            )
-            .selectable(true),
-        );
-        if Button::quiet(tr!("Copy the address"))
-            .icon(Icon::Copy)
-            .show(ui)
-            .clicked()
-        {
-            ui.ctx().copy_text(page.to_owned());
-        }
-    });
+/// The page where the user revokes FireCraft's access at Google, shown as every address the
+/// interface shows (CON-100's function): in full, to select and copy, and opened in the system
+/// browser where the platform can.
+fn revoke_page(ui: &mut Ui, links: &Links, page: &str, ink: Ink) {
+    super::add::address(ui, links, page, ink);
 }
 
 fn clear_dialog(ctx: &Context, screens: &mut Screens) {
+    let links = screens.links();
     let clear = &mut screens.data.clear;
     let Some(family) = clear.family else {
         return;
@@ -977,7 +965,7 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
                 if let Some(sentence) = statement.sign_ins_sentence() {
                     dialog_text(ui, &sentence);
                     if let Some(page) = &statement.revoke_at {
-                        revoke_page(ui, page, DIALOG_DATA);
+                        revoke_page(ui, &links, page, DIALOG_DATA);
                     }
                 }
             }
@@ -1014,6 +1002,7 @@ fn clear_dialog(ctx: &Context, screens: &mut Screens) {
 }
 
 fn erase_dialog(ctx: &Context, screens: &mut Screens) {
+    let links = screens.links();
     let erase = &mut screens.data.erase;
     let statement = erase.statement.clone();
     // Decided on what was typed up to this frame, before the field takes this frame's keys.
@@ -1049,7 +1038,7 @@ fn erase_dialog(ctx: &Context, screens: &mut Screens) {
                 if let Some(sentence) = statement.sign_ins_sentence() {
                     dialog_text(ui, &sentence);
                     if let Some(page) = &statement.revoke_at {
-                        revoke_page(ui, page, DIALOG_DATA);
+                        revoke_page(ui, &links, page, DIALOG_DATA);
                     }
                 }
                 let _ = TextField::new(
@@ -1307,7 +1296,7 @@ fn import_body(
 
 /// The notice after an erasure that deleted Google sign-ins without revoking them (SEC-092):
 /// where to revoke them, as text to copy. Returns whether the user dismissed it.
-pub(crate) fn revoke_notice(ui: &mut Ui, page: &str) -> bool {
+pub(crate) fn revoke_notice(ui: &mut Ui, links: &Links, page: &str) -> bool {
     let _ = feedback::banner(
         ui,
         Status::Warning,
@@ -1318,7 +1307,7 @@ pub(crate) fn revoke_notice(ui: &mut Ui, page: &str) -> bool {
         ),
         None,
     );
-    revoke_page(ui, page, DATA_ON_CANVAS);
+    revoke_page(ui, links, page, DATA_ON_CANVAS);
     let dismissed = ui
         .horizontal_wrapped(|ui| Button::quiet(tr!("Dismiss")).show(ui).clicked())
         .inner;

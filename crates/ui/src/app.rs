@@ -28,18 +28,24 @@
 //! platform lacks (PRD-003).
 
 pub(crate) mod about;
+pub(crate) mod add;
 pub mod capability;
+pub(crate) mod connections;
 pub(crate) mod data;
+pub(crate) mod home;
 pub(crate) mod kept;
 pub mod layout;
+pub(crate) mod overview;
 pub mod preferences;
 pub(crate) mod screens;
 pub(crate) mod settings;
 pub(crate) mod shell;
 pub(crate) mod stored;
+pub(crate) mod switcher;
 pub mod view;
 
 pub use about::{Libraries, Library, build_name, trademark_notice};
+pub use add::secret_fields;
 pub use data::{filter_label, google_permissions_page};
 pub use layout::LayoutClass;
 pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
@@ -51,12 +57,13 @@ use firecraft_engine::commands::{AppInfo, AppInfoOutput, AppInfoParams};
 use firecraft_engine::{Engine, Event, Invocation};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
-use firecraft_ports::{CapabilityReport, FilePicker, PlatformKind, Spawner};
+use firecraft_ports::{CapabilityReport, FilePicker, Opener, PlatformKind, Spawner};
 use std::sync::Arc;
 
 use crate::appearance::{Appearance, Motion, Pointer};
 use crate::ident;
 use crate::tokens::breakpoint;
+use add::End;
 use screens::Screens;
 use shell::Shell;
 use view::Load;
@@ -102,6 +109,9 @@ pub struct Host {
     /// The platform's file picker, or `None` where there is none: exporting and importing
     /// settings say so then.
     pub files: Option<Arc<dyn FilePicker>>,
+    /// What opens a web address in the system browser, or `None` where the platform has
+    /// nothing to open one with: the address is then shown to copy, with no button (CON-100).
+    pub opener: Option<Arc<dyn Opener>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -111,6 +121,7 @@ impl std::fmt::Debug for Host {
             .field(&self.capabilities)
             .field(&self.engine)
             .field(&self.files.is_some())
+            .field(&self.opener.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -165,6 +176,7 @@ impl App {
             engine,
             spawner,
             files,
+            opener,
         } = host;
         let following = Following {
             app_info: Some(engine.call::<AppInfo>(AppInfoParams {})),
@@ -187,17 +199,25 @@ impl App {
                 engine,
                 spawner,
                 files,
+                opener,
                 data: data::Data::default(),
                 drafts: Vec::new(),
                 erased: false,
                 opening_shown: false,
                 reopening: None,
                 data_asked: false,
+                adding: None,
+                saved: None,
+                connections: connections::Connections::default(),
+                home: home::Home::default(),
+                active: None,
+                overview: overview::Overview::default(),
+                opened: false,
+                switcher_search: String::new(),
                 libraries: Libraries::embedded(),
                 search: String::new(),
                 about_requested: false,
                 about_opened: false,
-                asked_to_add: false,
             },
         }
     }
@@ -325,12 +345,28 @@ impl App {
             });
         let _ = ui.advance_cursor_after_rect(ui.max_rect());
         data::dialogs(&ctx, &mut self.screens);
+        home::dialogs(&ctx, &mut self.screens);
+        // Add connection (CON-001), over whatever the workspace shows.
+        if let Some(mut add) = self.screens.adding.take() {
+            match add.show(&ctx, &mut self.screens) {
+                End::Open => self.screens.adding = Some(add),
+                End::Cancelled => {}
+                End::Saved { connection } => self.screens.saved = Some(connection),
+            }
+        }
         if core::mem::take(&mut self.screens.erased) {
             // All data was erased: the app is where a first run starts, without a restart.
             self.shell.go(Destination::Start);
         }
         if core::mem::take(&mut self.screens.data_asked) {
             self.shell.go(Destination::Settings);
+        }
+        if core::mem::take(&mut self.screens.opened) {
+            self.shell.go(Destination::Overview);
+        }
+        // The overview of a connection that went gives way to Home.
+        if self.shell.destination == Destination::Overview && self.screens.active.is_none() {
+            self.shell.go(Destination::Start);
         }
         // Last, once every screen has had its chance to claim the keys (UX-007).
         shell::handle_window_keys(&ctx, self.screens.platform);
@@ -486,6 +522,44 @@ impl std::fmt::Debug for App {
             .field(&self.screens.platform)
             .field(&self.applied)
             .finish_non_exhaustive()
+    }
+}
+
+/// How [`App::add_connection`] opens **Add connection**: what a host or a test passes where no
+/// screen of this version leads yet.
+pub enum AddStart {
+    /// The method chooser (CON-001).
+    Methods,
+    /// With a file dropped on the window (UX-362).
+    Dropped(egui::DroppedFileHandle),
+    /// Another project with the credential of this connection (CON-014).
+    Project(firecraft_engine::connections::view::ConnectionView),
+    /// A new credential for this connection (CON-101), or the next token of a pasted-token
+    /// connection (CON-028).
+    Credential(firecraft_engine::connections::view::ConnectionView),
+}
+
+impl App {
+    /// Opens **Add connection** from `start`, unless it is open already. It is drawn from the
+    /// next frame on.
+    pub fn add_connection(&mut self, start: AddStart) {
+        if self.screens.adding.is_some() {
+            return;
+        }
+        let start = match start {
+            AddStart::Methods => add::Start::Methods,
+            AddStart::Dropped(file) => add::Start::Dropped(file),
+            AddStart::Project(connection) => add::Start::Project(Box::new(connection)),
+            AddStart::Credential(connection) => add::Start::Credential(Box::new(connection)),
+        };
+        self.screens.adding = Some(add::Add::new(start));
+    }
+
+    /// The active connection's ID, if one is open (UX-361). A connection that **Add connection**
+    /// saved becomes it at once.
+    #[must_use]
+    pub fn active_connection(&self) -> Option<&str> {
+        self.screens.active.as_deref()
     }
 }
 

@@ -215,6 +215,22 @@ All notable changes to FireCraft are recorded here. The format follows
   when Google does not know its project. A pasted token is kept in memory only and asked for
   again after a restart. Removing a connection or a credential runs only when `--confirm` repeats
   the connection's name, and a key goes with the last connection that uses it.
+- Home lists your saved projects in your groups and order, each with its tag, lock, account and,
+  when it cannot be used as it is, why and what to do. **Add project** is its one primary action,
+  and dropping a key file on the window starts it. Each project has a menu, from its button, the
+  keyboard or a right click, to open, test, duplicate or remove it; removing says what happens to
+  its credential, and Cancel is focused. Showing Home sends nothing to any project.
+- Opening a project makes it the active connection, shown in the switcher, the rail and the status
+  bar, with an overview of its project, account and the last connection test of this session.
+  Opening sends nothing; **Test again** tests each service and can be cancelled.
+- Add connection in the app: choose a method (a service account key or a pasted access token
+  now; the others are listed with why they are not available yet), bring the key by choosing
+  it, dropping it on the window or pasting it, choose the environment tag (none is chosen for
+  you), and see the test of each service with what to do about a refusal. A project Google does
+  not know saves nothing and can be retyped. A connection can also get another project of its
+  credential, or a new key or token; a key of another service account is replaced only after
+  you confirm. A pasted key is hidden, erased from its field once used, and the app offers to
+  clear the clipboard. Google's service accounts page opens in your browser on the desktop.
 - Google sign-in in the engine, for the desktop app and the CLI: save OAuth clients from their
   file or typed, each with a name; sign an account in through the browser, then keep it or
   decline it; list the signed-in accounts and their projects, which are not stored, and add

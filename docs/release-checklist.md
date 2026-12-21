@@ -385,6 +385,21 @@ says so if it did not, KC-366), and which project a refused request named, if on
 Record the result, and update KC-184 in the knowledge register from Inferred to Observed, or say
 what the console did instead.
 
+### The known problems are current (REL-013)
+
+**Systems:** none; read `packaging/known-problems.md` and the draft's notes.
+
+1. Read the list against the open issues, the latest `main` and `nightly` runs and the knowledge
+   register's Open entries. Remove what is fixed; add what a user would meet.
+2. In the draft release's notes, the section **Known problems** says the same.
+
+Record the list as published, or `None known.`
+
+### If the release turns out to be harmful (QA-112)
+
+Follow [Withdrawing a harmful release](guide/withdrawing-a-release.md). A published release is
+never deleted.
+
 ### The deployed site's headers and its canonical origin (REL-032, REL-034)
 
 **Systems:** the deployed site, from any computer with `curl`.

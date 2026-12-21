@@ -404,6 +404,14 @@ All notable changes to FireCraft are recorded here. The format follows
   settings the program defines.
 - The desktop on Windows and the browser can tell the program the system's offset from UTC and
   whether it shows a 12- or 24-hour clock.
+- The release notes list the known problems of the release, and say what the desktop app keeps in
+  the system keychain and what macOS may ask after an update. The known problems are kept in
+  `packaging/known-problems.md`, and the notes cannot be written without them.
+- A procedure for withdrawing a harmful release (`docs/guide/withdrawing-a-release.md`): who
+  decides, how the release page is marked, how the web app goes back to the last good release,
+  and when an advisory is published. A published release is never deleted.
+- The `main` workflow writes the release notes on every commit, and reports how long the checks
+  took against the 20-minute target.
 
 ### Changed
 

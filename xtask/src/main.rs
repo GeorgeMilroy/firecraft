@@ -29,6 +29,7 @@ mod ci;
 mod coverage;
 mod cross_pr;
 mod date;
+mod durations;
 mod e2e;
 mod evidence;
 mod icon;
@@ -220,10 +221,15 @@ Commands:
                                  outside a CI runner only with --on-this-machine, as its
                                  keys go to whatever program is frontmost
                 Programs are built for release with build paths remapped, as `build paths` does
-  release-notes <X.Y.Z|vX.Y.Z|unreleased>
-                Print the release notes: the changelog section of that version, what the
-                unsigned builds make the operating systems say (REL-014), and how to check a
-                download against SHA256SUMS
+  release-notes <X.Y.Z|vX.Y.Z|unreleased|rehearsal>
+                Print the release notes: the changelog section of that version, the known
+                problems of packaging/known-problems.md (REL-013), what the unsigned builds
+                make the operating systems say (REL-014), what the desktop app keeps in the
+                keychain (REL-015), and how to check a download against SHA256SUMS;
+                `rehearsal` writes the notes a release made now would carry
+  durations <jobs.json> <job>...
+                Report how long the named jobs of a workflow run took, from GitHub's list of
+                the run's jobs, against the 20-minute target of QA-092, as a notice
   help          Show this message";
 
 fn main() -> ExitCode {
@@ -271,6 +277,7 @@ fn main() -> ExitCode {
         ["workflows", "--print-digests"] => workflows::print_digests().map(|()| Ran::Passed),
         ["package", rest @ ..] => package::run(rest),
         ["release-notes", rest @ ..] => package::release_notes(rest).map(|()| Ran::Passed),
+        ["durations", rest @ ..] => durations::run(rest).map(|()| Ran::Passed),
         ["icon"] => icon::run(false).map(|()| Ran::Passed),
         ["icon", "--write"] => icon::run(true).map(|()| Ran::Passed),
         ["title"] => title::run().map(|()| Ran::Passed),

@@ -170,6 +170,13 @@ pub const GRANTS: &[Grant] = &[
         scope: "pull-requests",
         level: "read",
     },
+    // The report of how long the checks took reads the run's own list of jobs (QA-092).
+    Grant {
+        file: "main.yml",
+        job: "durations",
+        scope: "actions",
+        level: "read",
+    },
     // The tag verification reads the protection rules of the `release` environment (REL-041).
     Grant {
         file: "release.yml",
@@ -419,6 +426,10 @@ pub const CHECKS_ENV: &[&str] = &[
     "CARGO_INCREMENTAL",
     "RUST_BACKTRACE",
     "XTASK_SECRETS_SINCE",
+    // Line tables only in the test and debug builds of the gate, to shorten its builds on Windows
+    // (QA-092); the release builds keep their own profile.
+    "CARGO_PROFILE_DEV_DEBUG",
+    "CARGO_PROFILE_TEST_DEBUG",
     // Read by the web smoke tests: start the browser with a window, on a display.
     "FIRECRAFT_WEB_HEADED",
 ];
@@ -478,6 +489,19 @@ pub const JOBS: &[(&str, &str, &[&str])] = &[
     ("main.yml", "codeql", STEP_JOB),
     ("main.yml", "package", CALL_JOB),
     ("main.yml", "coverage", WEB_JOB),
+    (
+        "main.yml",
+        "durations",
+        &[
+            "name",
+            "needs",
+            "if",
+            "runs-on",
+            "timeout-minutes",
+            "permissions",
+            "steps",
+        ],
+    ),
     (
         "main.yml",
         "digests",
@@ -701,11 +725,22 @@ pub const STEP_ORDER: &[(&str, &str, &[&str])] = &[
             "Download the macOS artifacts",
             "Check the artifacts against the digests of the jobs that built them",
             "Write SHA256SUMS",
+            "Write the release notes a release made now would carry",
             "Download the web artifacts for the plain comparison",
             "Download the Windows artifacts for the plain comparison",
             "Download the macOS artifacts for the plain comparison",
             "Put SHA256SUMS beside them",
             "Check every file against the digests of the packaging jobs and SHA256SUMS",
+        ],
+    ),
+    (
+        "main.yml",
+        "durations",
+        &[
+            "Check out",
+            TOOLCHAIN,
+            "Read the jobs of this run",
+            "Report the duration of each job against the target",
         ],
     ),
     (
@@ -884,6 +919,8 @@ pub const CONDITIONS: &[(&str, &str, Condition, &str)] = &[
     ("checks.yml", "web-safari", Condition::Upload, "always()"),
     // A skipped required check would count as passed (QA-090).
     ("pr.yml", "required", Condition::Job, "always()"),
+    // A failed check's duration counts too (QA-092).
+    ("main.yml", "durations", Condition::Job, "always()"),
     // A merge-queue run has no pull request title.
     (
         "pr.yml",
@@ -1000,6 +1037,7 @@ pub const ENV: &[(&str, &[&str])] = &[
             "PACKAGE_WEB_SHA256",
             "PACKAGE_WINDOWS_SHA256",
             "PACKAGE_MACOS_SHA256",
+            "GH_TOKEN",
         ],
     ),
     (
@@ -1253,6 +1291,12 @@ pub const WITH: &[Values] = &[
     Values {
         file: "main.yml",
         job: "coverage",
+        step: "Check out",
+        values: NO_CREDENTIALS,
+    },
+    Values {
+        file: "main.yml",
+        job: "durations",
         step: "Check out",
         values: NO_CREDENTIALS,
     },
@@ -1543,6 +1587,8 @@ pub const ENV_VALUES: &[Values] = &[
             ("CARGO_INCREMENTAL", "0"),
             ("RUST_BACKTRACE", "1"),
             ("XTASK_SECRETS_SINCE", "${{ inputs.secrets-since }}"),
+            ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+            ("CARGO_PROFILE_TEST_DEBUG", "line-tables-only"),
         ],
     },
     Values {
@@ -1608,6 +1654,12 @@ pub const ENV_VALUES: &[Values] = &[
         job: "digests",
         step: "Check every file against the digests of the packaging jobs and SHA256SUMS",
         values: PACKAGE_DIGESTS,
+    },
+    Values {
+        file: "main.yml",
+        job: "durations",
+        step: "Read the jobs of this run",
+        values: GH_TOKEN,
     },
     // nightly.yml.
     Values {
@@ -1797,6 +1849,11 @@ pub const JOB_VALUES: &[JobValues] = &[
     JobValues {
         needs: &["package"],
         ..step_job("main.yml", "digests", "ubuntu-24.04", "15")
+    },
+    JobValues {
+        needs: &["checks", "codeql"],
+        permissions: &[("contents", "read"), ("actions", "read")],
+        ..step_job("main.yml", "durations", "ubuntu-24.04", "15")
     },
     // nightly.yml.
     step_job("nightly.yml", "advisories", "ubuntu-24.04", "15"),
@@ -2416,7 +2473,32 @@ fi"#,
         file: "release.yml",
         job: "publish",
         step: "Create the draft release",
-        pin: Pin::Sha256("70053f88d1a4d340f0afea1ae82fef2389fbbe22e2c342f646a6fbae86137bd7"),
+        pin: Pin::Sha256("35923cd1dcfb8f7b3abdb0ed7e712337957fe10673e37e824f56c07ed17c6d99"),
+    },
+    // The duration of the checks (QA-092).
+    Script {
+        file: "main.yml",
+        job: "durations",
+        step: "Install the toolchain named in rust-toolchain.toml",
+        pin: Pin::Text(r"rustup toolchain install"),
+    },
+    Script {
+        file: "main.yml",
+        job: "durations",
+        step: "Read the jobs of this run",
+        pin: Pin::Text(
+            r#"set -euo pipefail
+mkdir -p target/durations
+gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > target/durations/jobs.json"#,
+        ),
+    },
+    Script {
+        file: "main.yml",
+        job: "durations",
+        step: "Report the duration of each job against the target",
+        pin: Pin::Text(
+            r#"cargo xtask durations target/durations/jobs.json checks "codeql (rust)""#,
+        ),
     },
     // The coverage of QA-069.
     Script {
@@ -2450,6 +2532,18 @@ fi"#,
         job: "digests",
         step: "Write SHA256SUMS",
         pin: Pin::Text(r"cargo xtask package sums"),
+    },
+    // The release notes, as `attest` writes them, from what a release made now would publish
+    // (REL-013).
+    Script {
+        file: "main.yml",
+        job: "digests",
+        step: "Write the release notes a release made now would carry",
+        pin: Pin::Text(
+            r#"set -euo pipefail
+mkdir -p target/package/notes
+cargo xtask release-notes rehearsal > target/package/notes/release-notes.md"#,
+        ),
     },
     Script {
         file: "main.yml",

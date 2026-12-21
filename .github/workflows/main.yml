@@ -69,7 +69,8 @@ jobs:
     # how an output arrives, such as CR LF line ends from the Windows runner, fails the commit
     # that caused it: `cargo xtask package verify digests` and SHA256SUMS as the job `attest` of
     # release.yml runs them, then the plain comparison of the job `publish`, whose notice says
-    # which line ends each output arrived with. It keeps nothing and writes nowhere.
+    # which line ends each output arrived with. It also writes the release notes as `attest` does
+    # (REL-013). It keeps nothing and writes nowhere.
     name: package (the release's digest checks, rehearsed)
     needs: package
     runs-on: ubuntu-24.04
@@ -117,6 +118,19 @@ jobs:
       - name: Write SHA256SUMS
         shell: bash
         run: cargo xtask package sums
+
+      - name: Write the release notes a release made now would carry
+        # As the job `attest` of release.yml writes them (REL-013), from the Unreleased section of
+        # the changelog, or right after a release from the section of the workspace version, with
+        # the known problems of packaging/known-problems.md and the keychain item named from the
+        # desktop vault's sources: a missing section, a known-problems file without its text or a
+        # release build that no longer keeps its key in the keychain fails the commit that caused
+        # it, not the day of a release. The notes are kept nowhere.
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/package/notes
+          cargo xtask release-notes rehearsal > target/package/notes/release-notes.md
 
       # Then again where `publish` puts them, with SHA256SUMS beside them.
       - name: Download the web artifacts for the plain comparison
@@ -194,6 +208,46 @@ jobs:
           # What the draft release is given: the names compared here and SHA256SUMS, by name,
           # never a pattern.
           printf '%s\n' "$recorded" SHA256SUMS > "$RUNNER_TEMP/release-files"
+
+  durations:
+    # QA-092: how long this run's checks took, against the target of 20 minutes at the median, as
+    # a public notice that can be read without signing in. The `checks` and `codeql` jobs are those
+    # the required check of `pr` waits for that also run here; `title` and `cross-pr` take about a
+    # minute and run only on pull requests. The job reads the run's own list of jobs through
+    # GitHub's REST API with a token that can only read Actions data, and judges nothing: it fails
+    # only when the list cannot be read or names none of those jobs. It runs even when a check
+    # failed, since a failure's duration counts too.
+    name: duration of the checks
+    needs: [checks, codeql]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the toolchain named in rust-toolchain.toml
+        shell: bash
+        run: rustup toolchain install
+
+      - name: Read the jobs of this run
+        # GitHub's REST API, "List jobs for a workflow run attempt", for this run and attempt.
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p target/durations
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > target/durations/jobs.json
+
+      - name: Report the duration of each job against the target
+        shell: bash
+        run: cargo xtask durations target/durations/jobs.json checks "codeql (rust)"
 
   coverage:
     # QA-069, ADR-0015: line and branch coverage of the tests of nextest's `ci` profile, measured

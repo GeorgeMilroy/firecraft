@@ -52,6 +52,12 @@ jobs:
       RUST_BACKTRACE: "1"
       # Read by `cargo xtask secrets`; never written into a script.
       XTASK_SECRETS_SINCE: ${{ inputs.secrets-since }}
+      # QA-092: the test and debug builds carry line tables only, not full debug information.
+      # Every test runs the same, and a panic or a backtrace still names its file and line; what
+      # is saved is the time to write and link the debug information, which on Windows is a large
+      # part of each test binary's link. The release builds are not affected.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - name: Check out with full history
         # The registries and secrets checks compare with the merge base with origin/main, which a

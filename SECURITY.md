@@ -26,7 +26,7 @@ key was exposed while you investigated, revoke it in the Google Cloud console fi
 | Acknowledgement | within 3 working days |
 | First assessment and severity | within 7 working days |
 | Fix or mitigation for high and critical issues | as soon as possible, target 30 days |
-| Public advisory | published with the fixed release, crediting you if you wish |
+| Public advisory | published with the fixed release, crediting you if you wish; when a release is withdrawn because of a vulnerability, an advisory is published as soon as the release is marked withdrawn, before any fix, and updated when the fixed release ships ([withdrawing a release](docs/guide/withdrawing-a-release.md)) |
 
 ## Supported versions
 

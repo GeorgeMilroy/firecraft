@@ -3055,3 +3055,52 @@ fn the_rehearsal_on_main_runs_the_release_s_own_comparisons() {
     assert!(!create.contains("release/*"));
     assert!(create.contains("done < \"$RUNNER_TEMP/release-files\""));
 }
+
+/// The script of the step `name` of the job `job` in the workflow `text`.
+fn script_of(text: &str, job: &str, name: &str) -> String {
+    let root = crate::yaml::parse(text).unwrap();
+    let job = super::jobs(&root)
+        .iter()
+        .find(|(id, _)| id.text == job)
+        .map(|(_, job)| job.clone())
+        .unwrap();
+    super::steps(&job)
+        .iter()
+        .find(|step| step.get("name").and_then(Node::text) == Some(name))
+        .and_then(|step| step.get("run").and_then(Node::text))
+        .unwrap_or_else(|| panic!("no script {name}"))
+        .to_owned()
+}
+
+#[test]
+fn the_rehearsal_on_main_writes_the_release_notes_as_the_release_does() {
+    // A broken notes step (a missing changelog section or known-problems text, REL-013) shows on
+    // the commit of `main` that caused it: the rehearsal runs the release's own command, with
+    // `rehearsal` in place of the tag.
+    covers!("REL-014");
+    let release = script_of(REAL_RELEASE, "attest", "Write the release notes");
+    let rehearsed = script_of(
+        REAL_MAIN,
+        "digests",
+        "Write the release notes a release made now would carry",
+    );
+    assert_eq!(rehearsed, release.replace("\"$TAG\"", "rehearsal"));
+    assert!(rehearsed.contains("cargo xtask release-notes rehearsal >"));
+}
+
+#[test]
+fn the_release_workflow_never_says_to_delete_a_published_release() {
+    // REL-053: a published release keeps its files on its page, so a re-run that finds a release
+    // of the tag says to delete only a draft, and to release a new version otherwise.
+    covers!("REL-041");
+    let create = script_of(REAL_RELEASE, "publish", "Create the draft release");
+    assert!(!create.contains("as a draft or published. Delete it"));
+    assert!(create.contains("If it is a draft that was never published, delete the draft"));
+    assert!(create.contains("A published release is never deleted or replaced"));
+    assert!(create.contains("release a new version instead"));
+    for deleting in ["gh release delete", "delete-asset", "--cleanup-tag"] {
+        for text in [REAL_RELEASE, REAL_MAIN, REAL_PR, REAL_NIGHTLY, REAL_PACKAGE] {
+            assert!(!text.contains(deleting), "a workflow runs {deleting}");
+        }
+    }
+}

@@ -19,6 +19,12 @@
 # draft GitHub release with all of it. The owner publishes the draft by hand. No job is given more
 # than it needs: only `publish` can write, and it runs no code of the repository.
 #
+# Nothing here deletes or replaces a release or one of its files, and nothing may: a published
+# release keeps its artifacts and SHA256SUMS on its page for good, so that a user can return to an
+# earlier version (REL-053). A harmful release is withdrawn by marking its page, never by deleting
+# it (QA-112; docs/guide/withdrawing-a-release.md). Only a draft that was never published may be
+# deleted, by hand, before this workflow runs again for the same tag.
+#
 # What is published is what `package` built and checked (SEC-084): each packaging job records the
 # SHA-256 of every file it uploads as an output of the job, which no other job can write. `attest`
 # and `publish` download each artifact by its exact name and compare every file with those outputs
@@ -394,7 +400,7 @@ jobs:
           # that can push, as this job's can (GitHub's REST API, "List releases").
           existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')"
           if printf '%s\n' "$existing" | grep -Fxq -- "$TAG"; then
-            echo "::error::A release of $TAG already exists, as a draft or published. Delete it before running this job again, or release a new version."
+            echo "::error::A release of $TAG already exists. If it is a draft that was never published, delete the draft and run this job again. A published release is never deleted or replaced, so that its files stay downloadable (REL-053): release a new version instead, and withdraw the harmful one as docs/guide/withdrawing-a-release.md says (QA-112)."
             exit 1
           fi
           version="${TAG#v}"

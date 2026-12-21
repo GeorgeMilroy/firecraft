@@ -463,6 +463,7 @@ impl HomeRig {
             spawner: Arc::new(self.rig.spawner.clone()),
             files: None,
             opener: None,
+            storage: None,
         });
         let mut harness = self.rig.mount_app(width, height, app);
         settle(&self.rig, &mut harness);

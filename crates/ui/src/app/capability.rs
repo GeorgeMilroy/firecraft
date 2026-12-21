@@ -71,6 +71,17 @@ pub fn reason_text(code: ErrorCode) -> String {
         tr!("the browser follows a redirect before a web page can see its target")
     } else if code == reasons::BROWSER_CANNOT_READ_TEMPORARY_FILES {
         tr!("a web page cannot read your computer's temporary files")
+    } else if code == reasons::PAGE_NOT_SECURE {
+        tr!(
+            "this page was not opened over a secure connection, so the browser withholds what \
+             keeps data safe"
+        )
+    } else if code == reasons::BROWSER_WITHOUT_INDEXEDDB {
+        tr!("this browser does not let the page keep a database")
+    } else if code == reasons::BROWSER_WITHOUT_WEBCRYPTO {
+        tr!("this browser does not offer the page its protected keys")
+    } else if code == reasons::BROWSER_WITHOUT_WEB_LOCKS {
+        tr!("this browser cannot tell the page whether another tab is using your saved data")
     } else {
         tr!(
             "this platform does not offer it (reason: {code})",
@@ -93,6 +104,29 @@ pub fn why_not(
         Some(Support::Unsupported(code)) => Some(reason_text(code)),
         None => Some(tr!("this platform does not say that it offers it")),
     }
+}
+
+/// The ports without which the store cannot be opened: the database, its keys and the lock.
+const STORE_PORTS: [PortKind; 3] = [
+    PortKind::KvStore,
+    PortKind::KeyProtector,
+    PortKind::InstanceLock,
+];
+
+/// What the web app says when it runs in session-only mode (SEC-125): why it saves nothing, in
+/// words, from the reason the report gives for the first port the store needs that is absent,
+/// and the offer of the desktop app. `None` when the report gives every such port.
+#[must_use]
+pub fn session_only_notice(report: &CapabilityReport) -> Option<String> {
+    let reason = STORE_PORTS
+        .iter()
+        .find_map(|port| why_not(report, *port, None))?;
+    Some(tr!(
+        "FireCraft saves nothing in this browser: {reason}. What you change lasts until the \
+         tab closes. The desktop app for Windows and macOS keeps your projects and settings \
+         on your computer.",
+        reason = reason
+    ))
 }
 
 /// The sentence that says `feature` is not available, and why.

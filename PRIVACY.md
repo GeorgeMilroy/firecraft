@@ -26,8 +26,9 @@ Nothing passes through a server of FireCraft's.
 | This machine (`127.0.0.1`, `::1`, `localhost`) | Requests to find running Firebase emulators, which carry nothing of yours; and the requests of an emulator connection, which carry the emulators' own fixed admin token and never a credential of yours | In the desktop app once at start, to find running emulators, unless you turn **Find emulators at start** off; and when you look for, add, test or use an emulator |
 | An emulator host you added (desktop app only) | The same requests as to an emulator on this machine, over plain HTTP unless you gave an `https` address. The app marks such a connection as not encrypted | Only after you add that host yourself |
 
-Every request names the app as `FireCraft/<version>` and carries no identifier of your device or
-of your installation. A connection's requests to the Firebase and Cloud services, made with a
+Every request of the desktop app names the app as `FireCraft/<version>`; in the web app your
+browser names itself instead. No request carries an identifier of your device or of your
+installation. A connection's requests to the Firebase and Cloud services, made with a
 user's credential (a Google sign-in, a pasted token, or a `gcloud` sign-in of a person's
 account), also name a quota project in the `x-goog-user-project` header: the Google Cloud
 project that Google counts the request against, which is the connection's own project unless
@@ -64,14 +65,15 @@ choose them. FireCraft itself never requests these hosts.
   and your network can see those names, as it can for any app.
 - The desktop app uses no proxy in this version, even one that your system or environment
   names.
-- In the web app your browser makes these choices. Once the web app sends requests, your
-  browser will add its own user agent and the address of the site to each, and ask the host's
-  permission first, as browsers do for every site.
+- In the web app your browser makes these choices. To each request the web app sends, your
+  browser adds its own user agent and the address of the site, and it asks the host's
+  permission first, as browsers do for every site. The web app sends no cookie and no referrer
+  with a request.
 
 ## What stays on your device
 
-Your credentials, connections and settings are kept on your device in a store that is
-encrypted. In the desktop app the key that protects it is held by your operating-system account
+In the desktop app your credentials, connections and settings are kept on your device in a
+store that is encrypted. The key that protects it is held by your operating-system account
 (Windows Credential Manager, the macOS keychain). On Linux this version keeps no credentials,
 connections or settings, because it has no key store there yet.
 
@@ -83,11 +85,22 @@ host, path template, status, duration and sizes, every other line holds only fix
 numbers, and no line holds a token, a key, an identifier of yours or data read from a project.
 A crash leaves a note in the same logs and sends nothing.
 
-The web app in this version saves nothing and sends no request: what you enter is gone when you
-close or reload the tab.
+The web app keeps your connections and settings in your browser's storage for its site
+(IndexedDB), encrypted with keys that the browser holds and that the page's script cannot read
+out. It never saves a service account key or a token: those stay in the page's memory, are gone
+when you close or reload the tab, and the app then asks for the credential again. It offers no
+Google sign-in, runs no `gcloud` and writes no log file in this version.
+
+When you first save something in the web app, it asks your browser to keep that data, and
+**Settings → Data** shows the answer. Without it, the browser may clear the data when it runs
+short of space, and Safari deletes a site's data after seven days of use in which you did not
+open the site. In a browser that offers no secure connection, IndexedDB, WebCrypto or Web Locks
+to the page, the web app saves nothing, says what is missing, and what you enter is gone when
+you close or reload the tab.
 
 **Settings → Data → Erase all data** removes the store, its key, the copy of the store kept
-before an upgrade, and the logs with any crash notes. It does not revoke a Google sign-in at
+before an upgrade, and the logs with any crash notes; in the web app it removes the site's
+database with its keys and lets go of the credentials held in the page. It does not revoke a Google sign-in at
 Google; the confirmation names the page of your Google Account where you do that. On Linux,
 where nothing is kept to erase yet, remove the logs by deleting their folder. The app also makes
 a store folder there that holds nothing of yours, `~/.local/share/firecraft/store` (or under

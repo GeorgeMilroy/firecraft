@@ -154,6 +154,8 @@ pub struct Rig {
     pub spawner: FakeSpawner,
     pub platform: PlatformKind,
     pub capabilities: CapabilityReport,
+    /// The browser's persistent storage the host gives, `None` as on desktop.
+    pub storage: Option<Arc<dyn firecraft_ui::app::PersistentStorage>>,
     pub commit: &'static str,
     /// Whether the engine knows `app.info`; without it the call fails.
     pub with_commands: bool,
@@ -176,6 +178,7 @@ impl Rig {
             spawner: FakeSpawner::new(),
             platform: PlatformKind::Desktop,
             capabilities: desktop_like(),
+            storage: None,
             commit: COMMIT,
             with_commands: true,
             preferences: Preferences::default(),
@@ -248,6 +251,7 @@ impl Rig {
             spawner: ports.spawner,
             files,
             opener: None,
+            storage: self.storage.clone(),
         });
         if self.saved.is_none() {
             app.set_preferences(self.preferences);

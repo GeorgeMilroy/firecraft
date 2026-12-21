@@ -1521,6 +1521,7 @@ dependencies = [
  "firecraft-testkit",
  "firecraft-ui",
  "js-sys",
+ "serde_json",
  "wasm-bindgen",
  "web-sys",
 ]

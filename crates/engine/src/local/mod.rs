@@ -478,7 +478,12 @@ impl Local {
             ports.fencing,
         )
         .await?;
-        let keeper = Keeper::new(&store, ports.credentials)?;
+        let mut keeper = Keeper::new(&store, ports.credentials)?;
+        // The signer lets go of a session's key when the session drops its credential: on the
+        // web the key is held apart from the credential, which is only a handle (SEC-076).
+        if let Some(network) = &self.net.network {
+            keeper = keeper.releasing_through(Arc::clone(&network.signer));
+        }
         let state = match store.write_refusal() {
             Some(reason) => StoreState::ReadOnly { reason },
             None => StoreState::Ready { created },

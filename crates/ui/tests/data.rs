@@ -60,6 +60,36 @@ fn device_with_settings() -> Saved {
 }
 
 /// The store's state, as the engine of the mounted app reports it.
+/// The rig's report with the ports the web store needs all supported.
+fn web_store_ports(rig: &Rig) -> firecraft_ports::CapabilityReport {
+    use firecraft_ports::{PortKind, Support};
+    [
+        PortKind::KvStore,
+        PortKind::KeyProtector,
+        PortKind::InstanceLock,
+    ]
+    .into_iter()
+    .fold(rig.capabilities.clone(), |report, port| {
+        report.with(port, None, Support::Supported)
+    })
+}
+
+/// Every label, value and description in the tree, one per line.
+fn everything(harness: &Shell) -> String {
+    let mut text = String::new();
+    for node in harness.root().children_recursive() {
+        let node = node.accesskit_node();
+        for part in [node.label(), node.value(), node.description()]
+            .into_iter()
+            .flatten()
+        {
+            text.push_str(&part);
+            text.push('\n');
+        }
+    }
+    text
+}
+
 fn state(harness: &Shell) -> StoreState {
     harness.state().0.engine().store_state()
 }
@@ -480,6 +510,8 @@ fn on_the_web_settings_say_once_that_nothing_is_kept_after_the_tab_closes() {
     covers!(UI: "UX-164", "ARC-090");
     let mut rig = Rig::new();
     rig.platform = PlatformKind::Web;
+    // A report that names no reason for the store's absence.
+    rig.capabilities = web_store_ports(&rig);
     let mut harness = mount(&rig, 1280.0);
     assert_eq!(state(&harness), StoreState::Absent);
     // No banner above the workspace.
@@ -487,11 +519,156 @@ fn on_the_web_settings_say_once_that_nothing_is_kept_after_the_tab_closes() {
     open_data(&rig, &mut harness);
     assert!(shows(
         &harness,
-        "This web version keeps nothing on this device: your settings last until the tab closes."
+        "FireCraft keeps nothing in this browser: your settings last until the tab closes."
     ));
     // Finding emulators at start is a desktop setting (CON-117).
     assert!(!shows(&harness, "Find emulators at start"));
     assert!(shows(&harness, "Emulator Hub port"));
+}
+
+#[test]
+fn a_page_that_cannot_keep_data_says_why_on_home_and_in_data_and_offers_the_desktop_app() {
+    // Session-only mode (SEC-125): the page lacks what keeping data needs, so the app opens no
+    // store; Home and Settings → Data say why in words, never by the reason's code, and offer
+    // the desktop app.
+    covers!(UI: "SEC-125", "ARC-022");
+    use firecraft_ports::capability::reasons;
+    use firecraft_ports::{PortKind, Support};
+    for (port, reason, words) in [
+        (
+            PortKind::KvStore,
+            reasons::PAGE_NOT_SECURE,
+            "not opened over a secure connection",
+        ),
+        (
+            PortKind::KeyProtector,
+            reasons::BROWSER_WITHOUT_WEBCRYPTO,
+            "does not offer the page its protected keys",
+        ),
+        (
+            PortKind::InstanceLock,
+            reasons::BROWSER_WITHOUT_WEB_LOCKS,
+            "whether another tab is using your saved data",
+        ),
+    ] {
+        let mut rig = Rig::new();
+        rig.platform = PlatformKind::Web;
+        rig.capabilities = web_store_ports(&rig).with(port, None, Support::Unsupported(reason));
+        let mut harness = mount(&rig, 1280.0);
+        assert_eq!(state(&harness), StoreState::Absent);
+        for place in ["Home", "Settings → Data"] {
+            let text = everything(&harness);
+            assert!(
+                text.contains("FireCraft saves nothing in this browser"),
+                "{place}"
+            );
+            assert!(text.contains(words), "{place} {port:?}");
+            assert!(
+                text.contains(
+                    "What you change lasts until the tab closes. The desktop app for Windows \
+                     and macOS keeps your projects and settings on your computer."
+                ),
+                "{place}"
+            );
+            assert!(!text.contains(reason.as_str()), "{place}");
+            if place == "Home" {
+                open_data(&rig, &mut harness);
+            }
+        }
+    }
+}
+
+/// A browser's persistent storage that answers `answer`, and counts how often it was asked.
+struct Storage {
+    answer: firecraft_ui::app::Persistence,
+    seven_days: bool,
+    asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl firecraft_ui::app::PersistentStorage for Storage {
+    fn request(
+        &self,
+    ) -> firecraft_ports::BoxFuture<'static, Result<firecraft_ui::app::Persistence, Error>> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let answer = self.answer;
+        Box::pin(async move { Ok(answer) })
+    }
+    fn state(
+        &self,
+    ) -> firecraft_ports::BoxFuture<'static, Result<firecraft_ui::app::Persistence, Error>> {
+        Box::pin(async { Ok(firecraft_ui::app::Persistence::NotGranted) })
+    }
+    fn deletes_after_seven_days(&self) -> bool {
+        self.seven_days
+    }
+}
+
+#[test]
+fn on_the_web_the_first_save_asks_the_browser_to_keep_the_data_and_shows_its_answer() {
+    // SEC-077: the browser is asked once, when the user first saves something, and its answer
+    // is shown; Settings → Data shows the state, the warning and, in Safari, the seven days.
+    covers!(UI: "SEC-077", "LOC-034");
+    use firecraft_ui::app::Persistence;
+    for (answer, seven_days, said) in [
+        (
+            Persistence::Granted,
+            false,
+            "The browser agreed to keep FireCraft's data when it runs short of space.",
+        ),
+        (
+            Persistence::NotGranted,
+            true,
+            "The browser did not agree to keep FireCraft's data",
+        ),
+    ] {
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut rig = Rig::with_saved(&Saved::new());
+        rig.platform = PlatformKind::Web;
+        rig.capabilities = web_store_ports(&rig);
+        rig.storage = Some(std::sync::Arc::new(Storage {
+            answer,
+            seven_days,
+            asked: std::sync::Arc::clone(&asked),
+        }));
+        let mut harness = mount(&rig, 1280.0);
+        assert!(matches!(state(&harness), StoreState::Ready { .. }));
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "not before a save"
+        );
+        click(&mut harness, "Settings");
+        activate(&mut harness, Role::RadioButton, "Dark");
+        settle(&rig, &mut harness);
+        activate(&mut harness, Role::RadioButton, "Compact");
+        settle(&rig, &mut harness);
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "asked once"
+        );
+        open_data(&rig, &mut harness);
+        settle(&rig, &mut harness);
+        let text = everything(&harness);
+        let warning = "The browser may clear what FireCraft saved here.";
+        assert_eq!(
+            text.contains(warning),
+            answer != Persistence::Granted,
+            "{text}"
+        );
+        assert_eq!(
+            text.contains("Safari deletes a site's saved data"),
+            seven_days
+        );
+        click(&mut harness, "Home");
+        settle(&rig, &mut harness);
+        assert!(everything(&harness).contains(said), "{answer:?}");
+    }
+    // On desktop there is no browser to ask, and Data says nothing of it.
+    let rig = Rig::with_saved(&Saved::new());
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    assert!(!everything(&harness).contains("Keeping data in this browser"));
 }
 
 // ----- Settings → Data ---------------------------------------------------------------------

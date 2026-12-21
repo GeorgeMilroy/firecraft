@@ -245,7 +245,7 @@ pub const UNKNOWN_SEALED_KEY: ErrorCode = error_code!("signer.unknown_sealed_key
 /// A handle of this signer whose key the page does not hold: the page was loaded again since
 /// the key was imported, or the key was released. The credential must be supplied again
 /// (SEC-076, CON-127).
-pub const KEY_NOT_HELD: ErrorCode = error_code!("signer.key_not_held");
+pub const KEY_NOT_HELD: ErrorCode = firecraft_ports::KEY_NOT_HELD;
 /// A signature WebCrypto did not make. The same code as the desktop's.
 pub const SIGNING_FAILED: ErrorCode = error_code!("signer.signing_failed");
 

@@ -5,11 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use firecraft_model::{Category, Error, SecretBytes, error_code};
 
-use super::{Faults, fnv1a, lock};
+use super::{FakeKvStore, Faults, fnv1a, lock};
 use crate::keys::{
     DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, NONCE_LEN, SealedSigningKey,
-    Signer, TAG_LEN, authentication_failed, keychain_unavailable, keyed_hash_input, no_such_key,
+    Signer, TAG_LEN, authentication_failed, key_not_held, keychain_unavailable, keyed_hash_input,
+    no_such_key,
 };
+use crate::kv::{Precondition, precondition_failed};
 use crate::maybe_send::{BoxFuture, MaybeSend};
 
 const SIGNER_MAGIC: &[u8; 8] = b"FAKESIGN";
@@ -78,6 +80,9 @@ struct State {
 pub struct FakeKeyProtector {
     state: Arc<Mutex<State>>,
     faults: Faults,
+    /// The store whose records fence `forget` and `retain`, as the web's keys share the store's
+    /// database ([`FakeKeyProtector::fenced_by`]).
+    fence: Option<FakeKvStore>,
 }
 
 impl Default for FakeKeyProtector {
@@ -98,6 +103,7 @@ impl Default for FakeKeyProtector {
                 seals: Vec::new(),
             })),
             faults: Faults::default(),
+            fence: None,
         }
     }
 }
@@ -118,6 +124,25 @@ impl FakeKeyProtector {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The same device, whose keys are kept beside the records of `kv`, as the web's are in the
+    /// store's own database: a `forget` or `retain` whose condition does not hold in `kv` fails
+    /// with [`precondition_failed`] and drops nothing, as the web's adapter checks it in the
+    /// transaction of its deletions (ARC-045). Without it a condition is not checked, as on
+    /// desktop, where nothing is ever dropped from a keychain.
+    #[must_use]
+    pub fn fenced_by(mut self, kv: FakeKvStore) -> Self {
+        self.fence = Some(kv);
+        self
+    }
+
+    /// Fails unless `require` holds in the store this protector is fenced by.
+    fn admits(&self, require: Option<&Precondition>) -> Result<(), Error> {
+        match (&self.fence, require) {
+            (Some(kv), Some(require)) if !kv.holds(require) => Err(precondition_failed()),
+            _ => Ok(()),
+        }
     }
 
     /// A device whose key is `device_key`, a number standing for its bytes: two protectors with
@@ -353,7 +378,14 @@ impl KeyProtector for FakeKeyProtector {
         ready(result)
     }
 
-    fn forget(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+    fn forget(
+        &self,
+        key: KeyId,
+        require: Option<Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        if let Err(error) = self.admits(require.as_ref()) {
+            return ready(Err(error));
+        }
         let mut state = lock(&self.state);
         state.prepared.remove(&key);
         state.instances.remove(&key);
@@ -364,7 +396,11 @@ impl KeyProtector for FakeKeyProtector {
         &self,
         family: Option<KeyFamily>,
         live: Vec<u32>,
+        require: Option<Precondition>,
     ) -> BoxFuture<'_, Result<(), Error>> {
+        if let Err(error) = self.admits(require.as_ref()) {
+            return ready(Err(error));
+        }
         let mut state = lock(&self.state);
         state.prepared.retain(|key| {
             let in_scope = match (family, key) {
@@ -475,9 +511,28 @@ impl KeyProtector for FakeKeyProtector {
 
 /// A [`Signer`] whose "signature" is a checksum of the key and the message. Deterministic, and
 /// useless as a signature.
+///
+/// It holds what it imported as the web's signer does: [`Signer::release`] lets go of a key, and
+/// [`FakeSigner::forget_all`] lets go of every key, as a reload of the page does; a later `sign`
+/// with such a key fails with the port's [`KEY_NOT_HELD`](crate::KEY_NOT_HELD). Importing the
+/// same key again holds it again. Clones share what they hold.
 #[derive(Clone, Debug, Default)]
 pub struct FakeSigner {
     faults: Faults,
+    held: Arc<Mutex<Holding>>,
+}
+
+/// What a [`FakeSigner`] no longer holds.
+#[derive(Debug, Default)]
+struct Holding {
+    /// The sealed forms released one by one.
+    released: BTreeSet<Vec<u8>>,
+    /// How many times a key was released, for the tests' counts.
+    releases: usize,
+    /// Every key imported before this point is forgotten.
+    forgot_all: bool,
+    /// The keys imported after the last [`FakeSigner::forget_all`].
+    imported_since: BTreeSet<Vec<u8>>,
 }
 
 impl FakeSigner {
@@ -497,6 +552,27 @@ impl FakeSigner {
     pub const fn faults(&self) -> &Faults {
         &self.faults
     }
+
+    /// Lets go of every key imported so far, as a reload of the page does on the web.
+    pub fn forget_all(&self) {
+        let mut held = lock(&self.held);
+        held.forgot_all = true;
+        held.imported_since.clear();
+    }
+
+    /// How many times [`Signer::release`] let go of a key it held.
+    #[must_use]
+    pub fn releases(&self) -> usize {
+        lock(&self.held).releases
+    }
+
+    /// Whether `key` would sign now.
+    #[must_use]
+    pub fn holds(&self, key: &SealedSigningKey) -> bool {
+        let held = lock(&self.held);
+        let bytes = key.as_bytes();
+        !held.released.contains(bytes) && (!held.forgot_all || held.imported_since.contains(bytes))
+    }
 }
 
 impl Signer for FakeSigner {
@@ -513,6 +589,9 @@ impl Signer for FakeSigner {
             None => {
                 let mut sealed = SIGNER_MAGIC.to_vec();
                 sealed.extend_from_slice(&fnv1a(&[private_key_pem.expose()]).to_le_bytes());
+                let mut held = lock(&self.held);
+                held.released.remove(&sealed);
+                held.imported_since.insert(sealed.clone());
                 Ok(SealedSigningKey::from_bytes(sealed))
             }
         };
@@ -530,9 +609,18 @@ impl Signer for FakeSigner {
                 Category::InvalidInput,
                 error_code!("fake.signer.unknown_key"),
             )),
+            None if !self.holds(key) => Err(key_not_held()),
             None => Ok(fnv1a(&[key.as_bytes(), message]).to_le_bytes().to_vec()),
         };
         Box::pin(async move { result })
+    }
+
+    fn release(&self, key: &SealedSigningKey) {
+        if self.holds(key) {
+            let mut held = lock(&self.held);
+            held.released.insert(key.as_bytes().to_vec());
+            held.releases = held.releases.saturating_add(1);
+        }
     }
 }
 
@@ -629,12 +717,14 @@ mod tests {
         block_on(keys.prepare(A2)).unwrap().unwrap();
         block_on(keys.prepare(M1)).unwrap().unwrap();
         let sealed = seal(&keys, A1, N1, b"");
-        block_on(keys.retain(Some(A), vec![2])).unwrap().unwrap();
+        block_on(keys.retain(Some(A), vec![2], None))
+            .unwrap()
+            .unwrap();
         assert_eq!(keys.prepared(), [A2, M1]);
         assert!(open_code(&keys, A1, N1, &sealed, b"").is_err());
-        block_on(keys.retain(None, vec![2])).unwrap().unwrap();
+        block_on(keys.retain(None, vec![2], None)).unwrap().unwrap();
         assert_eq!(keys.prepared(), [A2]);
-        block_on(keys.forget(A2)).unwrap().unwrap();
+        block_on(keys.forget(A2, None)).unwrap().unwrap();
         assert!(keys.prepared().is_empty());
         // Derived keys need no preparing.
         let derived = FakeKeyProtector::with_device_key(1).deriving();
@@ -739,7 +829,7 @@ mod tests {
             Ok(b"secret".to_vec())
         );
         // Forgotten and prepared again, it is a new key, as a generated WebCrypto key is.
-        block_on(keys.forget(A1)).unwrap().unwrap();
+        block_on(keys.forget(A1, None)).unwrap().unwrap();
         block_on(keys.prepare(A1)).unwrap().unwrap();
         assert_eq!(
             open_code(&keys, A1, N1, &sealed, b""),
@@ -747,7 +837,9 @@ mod tests {
         );
         block_on(keys.prepare(A2)).unwrap().unwrap();
         let second = seal(&keys, A2, N1, b"");
-        block_on(keys.retain(Some(A), vec![1])).unwrap().unwrap();
+        block_on(keys.retain(Some(A), vec![1], None))
+            .unwrap()
+            .unwrap();
         block_on(keys.prepare(A2)).unwrap().unwrap();
         assert!(open_code(&keys, A2, N1, &second, b"").is_err());
         // The same nonce under two different keys of one name is not a reuse.
@@ -758,7 +850,7 @@ mod tests {
         let plain = FakeKeyProtector::with_device_key(1);
         block_on(plain.prepare(A1)).unwrap().unwrap();
         let first = seal(&plain, A1, N1, b"");
-        block_on(plain.forget(A1)).unwrap().unwrap();
+        block_on(plain.forget(A1, None)).unwrap().unwrap();
         block_on(plain.prepare(A1)).unwrap().unwrap();
         assert_eq!(seal(&plain, A1, N2, b"").len(), first.len());
         assert_eq!(
@@ -811,5 +903,33 @@ mod tests {
                 .unwrap()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn signer_forgets_what_it_released_and_everything_at_a_reload() {
+        // As the web's signer: a released key, or every key after a reload, signs nothing and
+        // fails with the port's own code; importing the key again holds it again.
+        covers!("ARC-020", "SEC-076");
+        let signer = FakeSigner::new();
+        let one = block_on(signer.import(SecretBytes::new(b"one".to_vec())))
+            .unwrap()
+            .unwrap();
+        let two = block_on(signer.import(SecretBytes::new(b"two".to_vec())))
+            .unwrap()
+            .unwrap();
+        signer.release(&one);
+        signer.release(&one);
+        assert_eq!(signer.releases(), 1);
+        let refused = block_on(signer.sign(&one, b"msg")).unwrap().unwrap_err();
+        assert_eq!(refused.code(), crate::KEY_NOT_HELD);
+        assert!(block_on(signer.sign(&two, b"msg")).unwrap().is_ok());
+        signer.forget_all();
+        let refused = block_on(signer.sign(&two, b"msg")).unwrap().unwrap_err();
+        assert_eq!(refused.code(), crate::KEY_NOT_HELD);
+        let again = block_on(signer.import(SecretBytes::new(b"two".to_vec())))
+            .unwrap()
+            .unwrap();
+        assert!(block_on(signer.sign(&again, b"msg")).unwrap().is_ok());
+        assert!(block_on(signer.sign(&one, b"msg")).unwrap().is_err());
     }
 }

@@ -161,7 +161,7 @@ impl ServiceAccountSource {
     async fn request(&self, scopes: ScopeSet) -> Result<Obtained, RenewalFailure> {
         let assertion = sign_assertion(&*self.signer, &*self.clock, &self.key, scopes)
             .await
-            .map_err(RenewalFailure::Other)?;
+            .map_err(signing_failure)?;
         let request = assertion.token_request().map_err(RenewalFailure::Other)?;
         // The request holds its own copy of the assertion; this one is erased now.
         drop(assertion);
@@ -188,6 +188,17 @@ impl ServiceAccountSource {
             }
             Err(failure) => Err(RenewalFailure::Other(failure.to_error())),
         }
+    }
+}
+
+/// How a failure to sign the assertion is classified. A key the signer no longer holds (the web
+/// app was loaded again, or the key was released) will not sign however often it is tried: the
+/// connection needs its credential again (SEC-076, CON-127). Anything else may be tried again.
+fn signing_failure(error: Error) -> RenewalFailure {
+    if error.code() == firecraft_ports::KEY_NOT_HELD {
+        RenewalFailure::NeedsAttention(error)
+    } else {
+        RenewalFailure::Other(error)
     }
 }
 

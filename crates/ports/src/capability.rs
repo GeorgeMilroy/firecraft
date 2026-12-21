@@ -156,15 +156,33 @@ pub mod reasons {
     /// writes its hub locator files (KC-019).
     pub const BROWSER_CANNOT_READ_TEMPORARY_FILES: ErrorCode =
         error_code!("platform.browser_cannot_read_temporary_files");
+    /// The page is not a secure context, so the browser offers it neither WebCrypto nor Web
+    /// Locks (SEC-125, KC-300, KC-344).
+    pub const PAGE_NOT_SECURE: ErrorCode = error_code!("platform.page_not_secure");
+    /// The browser offers the page no IndexedDB, where the store and its keys are kept
+    /// (SEC-125, LOC-067).
+    pub const BROWSER_WITHOUT_INDEXEDDB: ErrorCode =
+        error_code!("platform.browser_without_indexeddb");
+    /// The browser offers the page no WebCrypto, which keeps every key (SEC-125, SEC-003).
+    pub const BROWSER_WITHOUT_WEBCRYPTO: ErrorCode =
+        error_code!("platform.browser_without_webcrypto");
+    /// The browser offers the page no Web Locks, without which no tab can show that it alone
+    /// writes to the store (SEC-125, ARC-045, KC-342).
+    pub const BROWSER_WITHOUT_WEB_LOCKS: ErrorCode =
+        error_code!("platform.browser_without_web_locks");
 
     /// Every reason above. An adapter reports no other, and the interface puts each into words;
     /// the tests of both hold them to this list.
-    pub const ALL: [ErrorCode; 5] = [
+    pub const ALL: [ErrorCode; 9] = [
         NOT_BUILT_YET,
         BROWSER_CANNOT_RUN_PROGRAMS,
         BROWSER_CANNOT_LISTEN,
         REDIRECT_HIDDEN_BY_BROWSER,
         BROWSER_CANNOT_READ_TEMPORARY_FILES,
+        PAGE_NOT_SECURE,
+        BROWSER_WITHOUT_INDEXEDDB,
+        BROWSER_WITHOUT_WEBCRYPTO,
+        BROWSER_WITHOUT_WEB_LOCKS,
     ];
 }
 
@@ -307,11 +325,16 @@ impl KeyProtector for Unsupported {
         self.fail()
     }
 
-    fn forget(&self, _: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+    fn forget(&self, _: KeyId, _: Option<Precondition>) -> BoxFuture<'_, Result<(), Error>> {
         self.fail()
     }
 
-    fn retain(&self, _: Option<KeyFamily>, _: Vec<u32>) -> BoxFuture<'_, Result<(), Error>> {
+    fn retain(
+        &self,
+        _: Option<KeyFamily>,
+        _: Vec<u32>,
+        _: Option<Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         self.fail()
     }
 

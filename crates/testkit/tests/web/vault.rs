@@ -29,7 +29,7 @@ const SIGNER_KEY_FILE: &str = "probe/signer-key.pem";
 const ANSWER: &str = "json: ";
 
 /// The app's build served with the probe and `extra` beside it, and a browser on the app's page.
-fn session_with(extra: Vec<(String, Vec<u8>)>) -> Result<Session, String> {
+pub(super) fn session_with(extra: Vec<(String, Vec<u8>)>) -> Result<Session, String> {
     let mut files = probe_files()?;
     files.extend(extra);
     let setup = Setup {
@@ -43,7 +43,7 @@ fn session_with(extra: Vec<(String, Vec<u8>)>) -> Result<Session, String> {
 
 /// Runs `function` of the probe on its page with `argument` (its prefix, or the value it takes in
 /// its place), in a new document, and returns its line, or a line that says why there was none.
-fn line_of(session: &mut Session, function: &str, argument: &str) -> String {
+pub(super) fn line_of(session: &mut Session, function: &str, argument: &str) -> String {
     let url = format!(
         "{}probe/index.html?run={function}&prefix={argument}",
         session.server.url()
@@ -62,7 +62,7 @@ fn line_of(session: &mut Session, function: &str, argument: &str) -> String {
 
 /// Records `line` of `function` for the notice, its verdict first, and fails with it unless it
 /// passed.
-fn record(session: &Session, function: &str, line: &str) -> Result<(), String> {
+pub(super) fn record(session: &Session, function: &str, line: &str) -> Result<(), String> {
     let (verdict, rest) = line.split_once(": ").unwrap_or(("fail", line));
     observe(&format!("{verdict} {:?} {function}: {rest}", session.kind))
         .map_err(|problem| format!("the line was not recorded: {problem}"))?;
@@ -271,7 +271,9 @@ fn the_opener_hands_only_https_addresses_to_a_new_browsing_context() {
 fn the_browser_says_whether_it_keeps_the_origins_data() {
     // Recorded, not judged: what `navigator.storage.persisted()` answers in each browser
     // (KC-338, KC-341). The test fails only when the call fails. `persist()` is never called
-    // here: Firefox answers it with a prompt (KC-339).
+    // here: Firefox answers it with a prompt (KC-339). The line also says whether the browser is
+    // told apart as one that deletes a site's data after seven days (Safari, and every browser
+    // on iOS): Chromium, Edge and Firefox must not be.
     covers!(W: "SEC-077", "LOC-034");
     passes("storage_persistence").unwrap_or_else(|problem| panic!("{problem}"));
 }

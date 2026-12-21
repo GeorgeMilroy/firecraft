@@ -433,8 +433,8 @@ fn an_absent_item_is_reported_absent_and_nothing_is_created_by_reading() {
     assert!(keychain.item().bytes.is_none());
     // Preparing, forgetting and retaining do nothing on desktop, where every key is derived.
     wait(keys.prepare(G1)).unwrap();
-    wait(keys.forget(G1)).unwrap();
-    wait(keys.retain(Some(FAMILY), Vec::new())).unwrap();
+    wait(keys.forget(G1, None)).unwrap();
+    wait(keys.retain(Some(FAMILY), Vec::new(), None)).unwrap();
     assert_eq!(keychain.item().writes, 0);
 }
 
@@ -697,4 +697,24 @@ fn no_error_of_the_vault_carries_a_byte_of_a_key_or_a_plaintext() {
     assert!(!shown.contains("171"), "{shown}"); // 0xab as a number
     assert!(!shown.to_lowercase().contains("ab, ab"), "{shown}");
     assert_eq!(error.facts().len(), 1);
+}
+
+#[test]
+fn the_desktop_protector_keeps_the_rule_of_fenced_deletions_by_deleting_nothing() {
+    // The port's rule for `forget` and `retain` under a condition (ARC-045): a key whose
+    // deletion is refused stays usable. Every desktop key is derived from the device-bound key,
+    // so nothing is ever deleted and no condition needs to be read.
+    covers!("ARC-045", "LOC-019");
+    let keychain = FakeKeychain::default();
+    let keys = protector(&keychain);
+    wait(keys.create()).unwrap();
+    let kv = firecraft_ports::fakes::FakeKvStore::new();
+    let outcome = wait(firecraft_testkit::keys::deletions_hold_to_their_condition(
+        &keys,
+        &kv,
+        firecraft_ports::Table::new("key_fence"),
+        false,
+    ));
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(keychain.item().deletes, 0);
 }

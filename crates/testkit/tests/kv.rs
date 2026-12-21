@@ -188,3 +188,34 @@ fn the_suite_fails_an_adapter_that_breaks_the_port() {
         }
     }
 }
+
+// ----- the key protector's deletions under a condition ------------------------------------------
+
+#[test]
+fn the_fake_key_protector_deletes_keys_only_under_a_condition_that_holds() {
+    // The rule every key protector keeps (ARC-045): the fake, fenced by the store beside it as
+    // the web's keys are, passes; the same fake with no store to read the condition in deletes
+    // under any condition, and the check says so.
+    covers!("ARC-045", "ARC-020");
+    use firecraft_ports::KeyProtector as _;
+    use firecraft_ports::fakes::FakeKeyProtector;
+    use firecraft_testkit::keys::deletions_hold_to_their_condition;
+    const FENCE: Table = Table::new("key_fence");
+    let kv = FakeKvStore::new();
+    let keys = FakeKeyProtector::new().fenced_by(kv.clone());
+    block_on(keys.create()).unwrap();
+    let passed = block_on(deletions_hold_to_their_condition(&keys, &kv, FENCE, true));
+    assert!(passed.is_ok(), "{passed:?}");
+
+    let kv = FakeKvStore::new();
+    let unfenced = FakeKeyProtector::new();
+    block_on(unfenced.create()).unwrap();
+    let failed = block_on(deletions_hold_to_their_condition(
+        &unfenced, &kv, FENCE, true,
+    ))
+    .unwrap_err();
+    assert!(
+        failed.starts_with("forget under a condition that does not hold"),
+        "{failed}"
+    );
+}

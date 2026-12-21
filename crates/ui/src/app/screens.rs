@@ -46,6 +46,8 @@ pub(crate) struct Screens {
     pub files: Option<Arc<dyn FilePicker>>,
     /// Opens a web address in the system browser, where the platform can (CON-100).
     pub opener: Option<Arc<dyn Opener>>,
+    /// The browser's persistent storage (SEC-077).
+    pub persist: super::persist::Persist,
     /// Settings → Data.
     pub data: Data,
     /// What the user typed in a number setting that is not applied yet.
@@ -112,6 +114,11 @@ impl Screens {
         if self.data.follow(state, changes, &previous) {
             self.erased = true;
             self.drafts.clear();
+        }
+        // The first save in this page asks the browser to keep the data (SEC-077).
+        let saved = changes.settings || !changes.connections.appeared.is_empty();
+        if saved && !changes.erased && matches!(state, StoreState::Ready { .. }) {
+            self.persist.saved(&self.spawner);
         }
         self.connections
             .follow(&self.engine, state, changes, &previous);

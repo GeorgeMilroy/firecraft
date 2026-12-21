@@ -359,7 +359,7 @@ fn a_missing_key_is_never_made_again_while_its_records_exist() {
         generation: 1,
     };
     // The browser lost the key while its records exist.
-    run(rig.keys.forget(key)).unwrap();
+    run(rig.keys.forget(key, None)).unwrap();
     let before = rig.entries();
     assert!(run(store.put::<Notes>(note_key(2), note(2))).is_err());
     assert!(run(store.put::<Notes>(note_key(1), note(3))).is_err());

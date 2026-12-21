@@ -7,6 +7,7 @@
 
 use firecraft_model::{Category, Error, ErrorCode, SecretBytes, error_code, text};
 
+use crate::kv::Precondition;
 use crate::maybe_send::{BoxFuture, MaybeSend, MaybeSync};
 
 /// The length of a nonce in bytes: 96 bits (LOC-012, LOC-060).
@@ -42,6 +43,19 @@ pub const NO_SUCH_KEY: ErrorCode = error_code!("keys.no_such_key");
 #[must_use]
 pub const fn no_such_key() -> Error {
     Error::new(Category::NotFound, NO_SUCH_KEY)
+}
+
+/// The code of the error [`Signer::sign`] returns for a sealed form whose key the adapter no
+/// longer holds: on the web the page was loaded again since the key was imported, or the key was
+/// released ([`Signer::release`]), so the credential must be supplied again (SEC-076, CON-127).
+/// An adapter **must** use this code for that case and no other, so that the engine can ask for
+/// the credential again rather than report a failure.
+pub const KEY_NOT_HELD: ErrorCode = error_code!("signer.key_not_held");
+
+/// The error of [`KEY_NOT_HELD`].
+#[must_use]
+pub const fn key_not_held() -> Error {
+    Error::new(Category::NotFound, KEY_NOT_HELD)
 }
 
 /// The code of the error an adapter returns when the keychain cannot be used now: it refused
@@ -237,14 +251,30 @@ pub trait KeyProtector: MaybeSend + MaybeSync {
 
     /// Drops the key of `key` once no record sealed under it remains (LOC-067). On desktop it does
     /// nothing.
-    fn forget(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>>;
+    ///
+    /// `require` fences the deletion as [`KvStore::make_backup`](crate::KvStore::make_backup)'s
+    /// condition fences the copy (ARC-045): it names a record of the store whose keys these are,
+    /// and is checked as a batch's [`Precondition`] is, in the same transaction as the deletion;
+    /// when it does not hold, the call fails with
+    /// [`PRECONDITION_FAILED`](crate::kv::PRECONDITION_FAILED) and deletes nothing. So a tab that
+    /// lost the store between its own commit and this call cannot delete a key the tab that
+    /// holds the store needs. `None` is for a store whose instance lock is exclusive for the life
+    /// of the process. An adapter that never deletes a key (desktop, whose keys are derived)
+    /// needs no check: it deletes nothing whether the condition holds or not.
+    fn forget(&self, key: KeyId, require: Option<Precondition>)
+    -> BoxFuture<'_, Result<(), Error>>;
 
     /// Drops every key of `family` (the meta key when `None`) whose generation is not in `live`,
     /// for the clean-up at start of LOC-067: a key prepared by a process that ended before its
     /// first record was stored. Keys of families not named are never touched. On desktop it does
-    /// nothing.
-    fn retain(&self, family: Option<KeyFamily>, live: Vec<u32>)
-    -> BoxFuture<'_, Result<(), Error>>;
+    /// nothing. `require` fences the deletions as it does [`KeyProtector::forget`]'s: when it
+    /// does not hold, nothing is deleted.
+    fn retain(
+        &self,
+        family: Option<KeyFamily>,
+        live: Vec<u32>,
+        require: Option<Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>>;
 
     /// Encrypts `plaintext` with AES-256-GCM under `key` with `nonce`, bound to
     /// `associated_data`, and returns the ciphertext followed by the 16-byte tag: exactly
@@ -343,9 +373,20 @@ pub trait Signer: MaybeSend + MaybeSync {
         private_key_pem: SecretBytes,
     ) -> BoxFuture<'_, Result<SealedSigningKey, Error>>;
 
-    /// Signs `message` with the key in `key`.
+    /// Signs `message` with the key in `key`. A key the adapter no longer holds fails with
+    /// [`KEY_NOT_HELD`].
     fn sign(&self, key: &SealedSigningKey, message: &[u8])
     -> BoxFuture<'_, Result<Vec<u8>, Error>>;
+
+    /// Lets go of the key `key` names, once no credential uses it any more: the connection that
+    /// held it was removed, its credential replaced, or all data erased (CON-054, SEC-092). A
+    /// later [`Signer::sign`] with it fails with [`KEY_NOT_HELD`]. An adapter whose sealed form
+    /// is the key itself (desktop) holds nothing to let go of, since dropping the sealed form
+    /// erases it: that is what the default does. An adapter that holds the key apart from its
+    /// sealed form (the web, SEC-076) **must** drop it here.
+    fn release(&self, key: &SealedSigningKey) {
+        let _ = key;
+    }
 }
 
 #[cfg(test)]

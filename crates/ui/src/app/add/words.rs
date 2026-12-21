@@ -169,8 +169,8 @@ pub(crate) fn store_reason(state: &StoreState, platform: PlatformKind) -> Option
         StoreState::Ready { .. } => None,
         StoreState::Absent => Some(match platform {
             PlatformKind::Web => tr!(
-                "This web version keeps nothing on this device yet, so a connection cannot be \
-                 added here yet."
+                "FireCraft keeps nothing in this browser, so a connection cannot be added here; \
+                 Home says why."
             ),
             PlatformKind::Desktop => tr!(
                 "This copy of FireCraft keeps nothing on this device, so a connection cannot be \

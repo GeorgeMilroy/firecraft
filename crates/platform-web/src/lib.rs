@@ -30,11 +30,17 @@
 //! new browsing context. Their names, choices and errors are the plain data of [`vault`]. The
 //! [`storage`] module asks for and reads persistent storage (SEC-077).
 //!
+//! What the page offers of what keeping data needs (a secure context, IndexedDB, WebCrypto, Web
+//! Locks) is read once at start by [`basis`]: [`capabilities_here`] is the report of
+//! [`capabilities`] as the page bears it out, and [`session_only`] decides from it whether the
+//! app opens its store at all (SEC-125).
+//!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
 //! checked by the compiler for `wasm32` only; running it needs a browser test harness, which a
 //! later work package brings.
 
+pub mod basis;
 #[cfg(target_arch = "wasm32")]
 mod browser;
 pub mod files;
@@ -57,6 +63,9 @@ pub mod storage;
 mod subtle;
 pub mod vault;
 
+#[cfg(target_arch = "wasm32")]
+pub use basis::capabilities_here;
+pub use basis::{Basis, capabilities_with, session_only};
 #[cfg(target_arch = "wasm32")]
 pub use browser::{BrowserClock, BrowserRandom, BrowserSpawner, WebHttpClient};
 #[cfg(target_arch = "wasm32")]
@@ -89,9 +98,9 @@ pub fn capabilities() -> CapabilityReport {
     for port in PortKind::ALL {
         let support = match port {
             // The log is the ring buffer of `firecraft-ports`, which needs nothing from the
-            // browser (ARC-080). The vault needs a secure context, IndexedDB and WebCrypto: a
-            // page without one of them is told at run time, by the error of
-            // `vault::missing_basis` (SEC-125), which the matrix's comment names.
+            // browser (ARC-080). The vault needs a secure context, IndexedDB and WebCrypto, the
+            // lock Web Locks: this is the report of a page that offers them all, and
+            // `basis::capabilities_with` gives the report of a page that lacks one (SEC-125).
             PortKind::HttpClient
             | PortKind::KeyProtector
             | PortKind::Signer

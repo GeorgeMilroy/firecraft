@@ -6,7 +6,7 @@ use std::time::Duration;
 use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::keys::{NONCE_LEN, no_such_key};
 use firecraft_ports::{
-    BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, Random,
+    BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, Precondition, Random,
 };
 use zeroize::Zeroizing;
 
@@ -227,7 +227,15 @@ impl<K: Keychain> KeyProtector for DesktopKeyProtector<K> {
         Box::pin(async { Ok(()) })
     }
 
-    fn forget(&self, _key: KeyId) -> BoxFuture<'_, Result<(), Error>> {
+    // Every key is derived from the device-bound key: nothing is ever deleted here, so there is
+    // nothing a condition could keep a second instance from deleting, and the condition is not
+    // read. The desktop's instance lock is exclusive for the life of the process (ARC-045), so
+    // the store passes none anyway.
+    fn forget(
+        &self,
+        _key: KeyId,
+        _require: Option<Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }
 
@@ -235,6 +243,7 @@ impl<K: Keychain> KeyProtector for DesktopKeyProtector<K> {
         &self,
         _family: Option<KeyFamily>,
         _live: Vec<u32>,
+        _require: Option<Precondition>,
     ) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async { Ok(()) })
     }

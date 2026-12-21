@@ -142,9 +142,7 @@ pub(crate) fn session_sentence(state: &StoreState, platform: PlatformKind) -> Op
     let reason = match state {
         StoreState::Closed | StoreState::Opening | StoreState::Ready { .. } => return None,
         StoreState::Absent => match platform {
-            PlatformKind::Web => {
-                tr!("this web version does not keep anything after the tab closes yet")
-            }
+            PlatformKind::Web => tr!("FireCraft keeps nothing in this browser"),
             PlatformKind::Desktop => tr!("this copy of FireCraft keeps no saved data"),
         },
         StoreState::KeyUnreadable { .. } => tr!("your saved data cannot be read"),

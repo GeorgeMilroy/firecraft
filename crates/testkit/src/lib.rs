@@ -45,6 +45,11 @@ pub mod passphrase;
 #[cfg(feature = "kv")]
 pub mod kv;
 
+/// The rule of the `KeyProtector` port that fences its deletions by a record of the store, behind
+/// the `kv` feature with the store's suite.
+#[cfg(feature = "kv")]
+pub mod keys;
+
 /// The conformance checks of the `Clock` port's `sleep`, behind the `clock` feature.
 #[cfg(feature = "clock")]
 pub mod clock;

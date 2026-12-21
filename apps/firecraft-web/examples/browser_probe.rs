@@ -39,7 +39,18 @@
 //! - `signer_import` and `signer_after_reload`: the signer's key object, its JWT and refusals,
 //!   and its handle after a reload;
 //! - `opener_addresses`: the opener, with `window.open` replaced by a recorder;
-//! - `storage_persistence`: what `navigator.storage.persisted()` answers.
+//! - `storage_persistence`: what `navigator.storage.persisted()` answers, and whether the
+//!   browser is one in which Settings → Data says that Safari deletes saved data after seven
+//!   days (SEC-077).
+//!
+//! The app's store as the app opens it (`mod app`), through the engine and the adapters of
+//! `src/store.rs`, for `crates/testkit/tests/web/app_store.rs`:
+//!
+//! - `app_store_keep` and `app_store_reopened`: a setting written, then read in a later document;
+//! - `app_second_tab`: a second engine finds the store held and cannot change it, and the key
+//!   protector deletes no key under an epoch that no longer holds;
+//! - `app_erase`: **Erase all data** leaves no database, closes the store, and the next opening
+//!   makes a new one, without a reload.
 //!
 //! The passphrase half of the browser key prototype of LOC-059 (`mod passphrase`), whose answers
 //! are JSON that `crates/testkit/tests/web/passphrase.rs` judges, member by member:
@@ -2433,7 +2444,7 @@ mod vault {
 
     use firecraft_model::{Error, SecretBytes};
     use firecraft_platform_web::indexeddb::{COPY_KEYS, KEYS, RECORDS, STORE_OBJECT_STORES};
-    use firecraft_platform_web::storage::persisted;
+    use firecraft_platform_web::storage::{deletes_after_seven_days, persisted, user_agent};
     use firecraft_platform_web::vault::{INDEX_KEY, PEM_BEGIN, PEM_END, key_name};
     use firecraft_platform_web::{IndexedDbStore, WebKeyProtector, WebOpener, WebSigner};
     use firecraft_ports::keys::{AUTHENTICATION_FAILED, NO_SUCH_KEY};
@@ -3180,7 +3191,7 @@ mod vault {
         for key in [f1, f2, f3, o1, m1, m2] {
             prepare(keys, key).await?;
         }
-        keys.retain(Some(FAMILY), vec![1, 3])
+        keys.retain(Some(FAMILY), vec![1, 3], None)
             .await
             .map_err(|error| format!("retain {}: {}", FAMILY.name(), describe(&error)))?;
         expect_names(
@@ -3190,7 +3201,7 @@ mod vault {
             "after retain of generations 1 and 3",
         )
         .await?;
-        keys.retain(None, vec![2])
+        keys.retain(None, vec![2], None)
             .await
             .map_err(|error| format!("retain the meta keys: {}", describe(&error)))?;
         expect_names(
@@ -3200,7 +3211,7 @@ mod vault {
             "after retain of meta generation 2",
         )
         .await?;
-        keys.forget(f3)
+        keys.forget(f3, None)
             .await
             .map_err(|error| format!("forget: {}", describe(&error)))?;
         let left = with_index(&[f1, o1, m2]);
@@ -3580,10 +3591,302 @@ mod vault {
     #[wasm_bindgen]
     pub fn storage_persistence(_prefix: String) -> Promise {
         report(async move {
+            let seven_days = if deletes_after_seven_days(&user_agent()) {
+                "the seven-day sentence is said"
+            } else {
+                "the seven-day sentence is not said"
+            };
             persisted()
                 .await
-                .map(|answer| format!("persisted() answered {}", answer.as_str()))
+                .map(|answer| format!("persisted() answered {}; {seven_days}", answer.as_str()))
                 .map_err(|error| format!("persisted() failed: {}", describe(&error)))
+        })
+    }
+}
+
+/// The app's own store and network adapters, as `src/store.rs` makes them, for `mod app`.
+#[cfg(target_arch = "wasm32")]
+#[path = "../src/store.rs"]
+#[expect(
+    dead_code,
+    reason = "the probe drives the store and the network; the persistent storage of the \
+              interface is the app's alone"
+)]
+mod store;
+
+#[cfg(target_arch = "wasm32")]
+mod app {
+    use std::sync::Arc;
+
+    use firecraft_engine::{
+        About, BuildInfo, Caller, Engine, Options, Ports, StoreState, commands,
+    };
+    use firecraft_model::Error;
+    use firecraft_platform_web::indexeddb::{DATABASE, RECORDS};
+    use firecraft_platform_web::{
+        BrowserClock, BrowserSpawner, IndexedDbStore, PLATFORM, WebKeyProtector, capabilities_here,
+    };
+    use firecraft_ports::{KeyProtector, Logger, RingBufferSink, Table};
+    use js_sys::Promise;
+    use js_sys::futures::{JsFuture, future_to_promise};
+    use serde_json::{Value, json};
+    use wasm_bindgen::prelude::wasm_bindgen;
+    use wasm_bindgen::{JsCast, JsValue};
+
+    /// The setting the probes write and read back.
+    const THEME: &str = "appearance.theme";
+
+    fn describe(error: &Error) -> String {
+        format!("{:?} {}", error.category(), error.code().as_str())
+    }
+
+    /// The promise of a probe's report line.
+    fn report(work: impl Future<Output = Result<String, String>> + 'static) -> Promise {
+        future_to_promise(async move {
+            let line = match work.await {
+                Ok(line) => format!("pass: {line}"),
+                Err(line) => format!("fail: {line}"),
+            };
+            Ok(JsValue::from_str(&line))
+        })
+    }
+
+    /// An engine as the app's start makes it: the page's capability report, the store's ports of
+    /// `src/store.rs` and the network's. Nothing is opened yet.
+    fn engine() -> Result<Engine, String> {
+        let clock = Arc::new(BrowserClock);
+        let logger = Logger::new(Arc::new(RingBufferSink::default()), clock.clone());
+        let registry = commands::registry(About {
+            build: BuildInfo::this_build(),
+            platform: PLATFORM,
+            capabilities: capabilities_here(),
+        })
+        .map_err(|error| format!("the registry: {}", describe(&error)))?;
+        let network = crate::store::network(&logger);
+        let ports = Ports {
+            spawner: Arc::new(BrowserSpawner),
+            clock,
+            logger,
+        };
+        Ok(Engine::with_network(
+            registry,
+            ports,
+            Some(crate::store::ports()),
+            Some(network),
+            None,
+        ))
+    }
+
+    /// Runs the command `id` as the interface does, with the confirmation `confirm` when given.
+    async fn run(
+        engine: &Engine,
+        id: &str,
+        params: &Value,
+        confirm: Option<&str>,
+    ) -> Result<Value, Error> {
+        let options = match confirm {
+            Some(word) => Options::default().confirmed(word),
+            None => Options::default(),
+        };
+        engine
+            .by(Caller::Interface)
+            .invoke_with(id, params, options)
+            .outcome()
+            .await
+    }
+
+    async fn set_theme(engine: &Engine, value: &str) -> Result<(), Error> {
+        run(
+            engine,
+            "settings.set",
+            &json!({"key": THEME, "value": value}),
+            None,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn theme(engine: &Engine) -> Result<Value, String> {
+        run(engine, "settings.get", &json!({"key": THEME}), None)
+            .await
+            .map(|shown| {
+                shown
+                    .pointer("/settings/0/value")
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .map_err(|error| format!("settings.get: {}", describe(&error)))
+    }
+
+    /// Opens the engine's store and fails unless it ends `Ready` with `created` as given.
+    async fn ready(engine: &Engine, created: bool, when: &str) -> Result<(), String> {
+        match engine.open_store().await {
+            StoreState::Ready { created: found } if found == created => Ok(()),
+            other => Err(format!(
+                "{when}: the store is {other:?}, not Ready {{ created: {created} }}"
+            )),
+        }
+    }
+
+    /// Whether the database `name` exists, where the browser says (`indexedDB.databases()`).
+    async fn database_exists(name: &str) -> Result<bool, String> {
+        let window = web_sys::window().ok_or("no window")?;
+        let factory = window.indexed_db().ok().flatten().ok_or("no IndexedDB")?;
+        let databases = js_sys::Reflect::get(&factory, &"databases".into())
+            .ok()
+            .and_then(|function| function.dyn_into::<js_sys::Function>().ok())
+            .ok_or("indexedDB.databases() is not offered")?;
+        let listed = databases
+            .call0(&factory)
+            .ok()
+            .and_then(|promise| promise.dyn_into::<Promise>().ok())
+            .ok_or("indexedDB.databases() gave no promise")?;
+        let found: js_sys::Array = JsFuture::from(listed)
+            .await
+            .ok()
+            .and_then(|value| value.dyn_into().ok())
+            .ok_or("indexedDB.databases() failed")?;
+        Ok(found.iter().any(|entry| {
+            js_sys::Reflect::get(&entry, &"name".into())
+                .ok()
+                .and_then(|value| value.as_string())
+                .is_some_and(|found| found == name)
+        }))
+    }
+
+    /// The first half of the reload: the app's store, new, with a setting written to it.
+    #[wasm_bindgen]
+    pub fn app_store_keep(_prefix: String) -> Promise {
+        report(async move {
+            IndexedDbStore::delete_named(DATABASE)
+                .await
+                .map_err(|error| format!("a store left before: {}", describe(&error)))?;
+            let engine = engine()?;
+            ready(&engine, true, "the first start").await?;
+            set_theme(&engine, "dark")
+                .await
+                .map_err(|error| format!("settings.set: {}", describe(&error)))?;
+            Ok(String::from(
+                "a new store was made and the theme set to dark",
+            ))
+        })
+    }
+
+    /// The second half, in a new document: the store opens as it was left, with the setting.
+    #[wasm_bindgen]
+    pub fn app_store_reopened(_prefix: String) -> Promise {
+        report(async move {
+            let engine = engine()?;
+            ready(&engine, false, "after the reload").await?;
+            let found = theme(&engine).await?;
+            if found == json!("dark") {
+                Ok(String::from(
+                    "the store opened as it was left; the theme is still dark",
+                ))
+            } else {
+                Err(format!(
+                    "after the reload the theme is {found}, not \"dark\""
+                ))
+            }
+        })
+    }
+
+    /// Two engines on the page, as two tabs: the second finds the store held and its change is
+    /// refused; then the key protector's deletions are held to their condition on the store's
+    /// records (ARC-045), so that a tab that lost the store deletes no key.
+    #[wasm_bindgen]
+    pub fn app_second_tab(prefix: String) -> Promise {
+        report(async move {
+            IndexedDbStore::delete_named(DATABASE)
+                .await
+                .map_err(|error| format!("a store left before: {}", describe(&error)))?;
+            let first = engine()?;
+            ready(&first, true, "the first tab").await?;
+            let second = engine()?;
+            let state = second.open_store().await;
+            if state != StoreState::HeldElsewhere {
+                return Err(format!(
+                    "the second tab's store is {state:?}, not HeldElsewhere"
+                ));
+            }
+            let refused = match set_theme(&second, "dark").await {
+                Ok(()) => return Err(String::from("the second tab changed a setting")),
+                Err(error) => describe(&error),
+            };
+            if theme(&first).await? == json!("dark") {
+                return Err(String::from("the second tab's change reached the store"));
+            }
+            drop(second);
+            drop(first);
+            let _ = IndexedDbStore::delete_named(DATABASE).await;
+
+            let name = format!("{prefix}-key-fence");
+            let _ = IndexedDbStore::delete_named(&name).await;
+            let outcome = async {
+                let keys = WebKeyProtector::named(&name);
+                keys.create()
+                    .await
+                    .map_err(|error| format!("create: {}", describe(&error)))?;
+                let kv = IndexedDbStore::open_named(&name)
+                    .await
+                    .map_err(|error| format!("open: {}", describe(&error)))?;
+                firecraft_testkit::keys::deletions_hold_to_their_condition(
+                    &keys,
+                    &kv,
+                    Table::new(RECORDS),
+                    true,
+                )
+                .await
+            }
+            .await;
+            let _ = IndexedDbStore::delete_named(&name).await;
+            let fenced = outcome?;
+            Ok(format!(
+                "the second tab found the store held and its change was refused with {refused}; \
+                 {fenced}"
+            ))
+        })
+    }
+
+    /// **Erase all data**: afterwards the browser lists no database of the app, the store is
+    /// closed, the settings are the defaults, and the next start makes a new store, without a
+    /// reload (SEC-092).
+    #[wasm_bindgen]
+    pub fn app_erase(_prefix: String) -> Promise {
+        report(async move {
+            IndexedDbStore::delete_named(DATABASE)
+                .await
+                .map_err(|error| format!("a store left before: {}", describe(&error)))?;
+            let engine = engine()?;
+            ready(&engine, true, "the first start").await?;
+            set_theme(&engine, "dark")
+                .await
+                .map_err(|error| format!("settings.set: {}", describe(&error)))?;
+            run(&engine, "data.erase_all", &json!({}), Some("erase"))
+                .await
+                .map_err(|error| format!("data.erase_all: {}", describe(&error)))?;
+            if database_exists(DATABASE).await? {
+                return Err(format!(
+                    "after the erasure the browser still lists {DATABASE}"
+                ));
+            }
+            let state = engine.store_state();
+            if state != StoreState::Closed {
+                return Err(format!(
+                    "after the erasure the store is {state:?}, not Closed"
+                ));
+            }
+            ready(&engine, true, "after the erasure").await?;
+            let found = theme(&engine).await?;
+            if found == json!("dark") {
+                return Err(String::from("after the erasure the theme is still dark"));
+            }
+            drop(engine);
+            let _ = IndexedDbStore::delete_named(DATABASE).await;
+            Ok(format!(
+                "the browser lists no {DATABASE} database, the store was closed, and opening it \
+                 again made a new one whose theme is {found}"
+            ))
         })
     }
 }

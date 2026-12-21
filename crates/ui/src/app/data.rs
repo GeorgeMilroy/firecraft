@@ -513,10 +513,13 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         detail(
             ui,
             match screens.platform {
-                PlatformKind::Web => tr!(
-                    "This web version keeps nothing on this device: your settings last until \
-                     the tab closes."
-                ),
+                PlatformKind::Web => super::capability::session_only_notice(&screens.capabilities)
+                    .unwrap_or_else(|| {
+                        tr!(
+                            "FireCraft keeps nothing in this browser: your settings last until \
+                             the tab closes."
+                        )
+                    }),
                 PlatformKind::Desktop => tr!(
                     "This copy of FireCraft keeps nothing on this device: your settings last \
                      until it closes."
@@ -554,6 +557,17 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
 
     if state.is_open() {
         summary(ui, screens, &palette);
+    }
+
+    // Whether the browser keeps what is saved here, with the warning of SEC-077; nothing on
+    // desktop, whose host gives no persistent storage.
+    if screens.persist.offered() {
+        screens.persist.read_again(&screens.spawner);
+        ui.add_space(space::M);
+        section_heading(ui, &palette, tr!("Keeping data in this browser"));
+        for sentence in screens.persist.sentences() {
+            detail(ui, sentence);
+        }
     }
 
     ui.add_space(space::M);

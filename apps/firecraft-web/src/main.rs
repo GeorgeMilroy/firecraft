@@ -29,10 +29,18 @@
 //!    (`xtask/src/web/dist.rs`). The page shows one of the two messages, never both: the app's
 //!    hides the loader's, and the loader shows its own only while the app has set no mark.
 //!
+//! Before the runner starts, the app reads what the page offers of what keeping data needs (a
+//! secure context, IndexedDB, WebCrypto, Web Locks). With all of it, the engine gets the store
+//! in IndexedDB (`store.rs`) and opens it on a task; without any of it, the app runs in
+//! session-only mode: it opens no store, saves nothing, and says why (SEC-125). Either way the
+//! engine reaches the network through `fetch`, and addresses open in a new tab (`WebOpener`).
+//!
 //! The theme follows the browser's `prefers-color-scheme` live (the toolkit passes it to egui).
 //! Reduced motion and a coarse pointer come from the browser's media queries, read on every
 //! frame (UX-125, UX-044).
 
+#[cfg(target_arch = "wasm32")]
+mod store;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

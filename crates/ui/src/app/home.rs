@@ -225,9 +225,7 @@ fn unchangeable(state: &StoreState, platform: PlatformKind) -> Option<String> {
         StoreState::Ready { .. } => None,
         StoreState::Absent => Some(match platform {
             PlatformKind::Web => {
-                tr!(
-                    "This web version keeps nothing on this device yet, so it cannot save a project."
-                )
+                tr!("FireCraft keeps nothing in this browser, so it cannot save a project.")
             }
             PlatformKind::Desktop => {
                 tr!("This copy of FireCraft keeps no saved data, so it cannot save a project.")
@@ -284,6 +282,18 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
     }
     ui.add_space(space::M);
     if screens.platform == PlatformKind::Web {
+        // A page that lacks what keeping data needs saves nothing, and says so first (SEC-125).
+        if state == StoreState::Absent
+            && let Some(notice) = super::capability::session_only_notice(&screens.capabilities)
+        {
+            feedback::banner(ui, Status::Warning, &notice, None);
+            ui.add_space(space::S);
+        }
+        // What the browser answered when asked to keep the data, at the first save (SEC-077).
+        if let Some(answer) = screens.persist.answer() {
+            feedback::banner(ui, Status::Info, &answer, None);
+            ui.add_space(space::S);
+        }
         feedback::banner(ui, Status::Info, &super::page::accessibility_notice(), None);
         ui.add_space(space::M);
     }
@@ -316,8 +326,8 @@ fn not_open(ui: &mut Ui, screens: &Screens, state: &StoreState) {
             &tr!("No projects yet"),
             &match screens.platform {
                 PlatformKind::Web => tr!(
-                    "This web version keeps nothing on this device yet, so it has no saved \
-                     project to list."
+                    "FireCraft keeps nothing in this browser, so it has no saved project to \
+                     list."
                 ),
                 PlatformKind::Desktop => tr!(
                     "This copy of FireCraft keeps no saved data, so it has no saved project to \

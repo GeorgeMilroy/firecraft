@@ -51,7 +51,7 @@ const NOTES_G1: KeyId = KeyId::Family {
 fn a_missing_meta_key_opens_as_not_found_and_changes_nothing() {
     covers!("LOC-016", "LOC-062");
     let rig = filled();
-    run(rig.keys.forget(KeyId::Meta { generation: 1 })).unwrap();
+    run(rig.keys.forget(KeyId::Meta { generation: 1 }, None)).unwrap();
     let before = rig.entries();
     let prepared = rig.keys.prepared();
     let error = rig.open().unwrap_err();
@@ -69,7 +69,7 @@ fn a_missing_meta_key_opens_as_not_found_and_changes_nothing() {
 fn a_missing_family_key_reads_as_not_found_and_changes_nothing() {
     covers!("LOC-016", "LOC-062");
     let rig = filled();
-    run(rig.keys.forget(NOTES_G1)).unwrap();
+    run(rig.keys.forget(NOTES_G1, None)).unwrap();
     // The store's own records still open; only the family's records need the missing key.
     let mut store = rig.open().unwrap();
     let before = rig.entries();

@@ -157,4 +157,8 @@ impl Signer for WebSigner {
     ) -> BoxFuture<'_, Result<Vec<u8>, Error>> {
         Box::pin(self.sign_now(key.as_bytes().to_vec(), message.to_vec()))
     }
+
+    fn release(&self, key: &SealedSigningKey) {
+        let _ = Self::release(self, key);
+    }
 }

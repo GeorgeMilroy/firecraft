@@ -354,6 +354,14 @@ pub(crate) fn state(held: &Held, net: &Net, home: CredentialHome) -> ConnectionS
         Holding::Emulator => ConnectionState::Ready,
         Holding::Pasted { token: Some(_) } | Holding::Source => {
             match net.needs_attention(&held.record.id, access(&held.record)) {
+                // The signer no longer holds the key (the web app was loaded again, or the key
+                // was released): the credential is supplied again, as after a session ended
+                // (SEC-076, CON-127).
+                Some(error) if error.code() == firecraft_ports::KEY_NOT_HELD => {
+                    ConnectionState::CredentialNeeded {
+                        reason: CredentialNeed::SessionEnded,
+                    }
+                }
                 Some(error) => ConnectionState::NeedsAttention {
                     category: error.category().as_str(),
                     code: error.code().as_str(),

@@ -37,6 +37,7 @@ pub(crate) mod home;
 pub(crate) mod kept;
 pub mod layout;
 pub(crate) mod overview;
+pub mod persist;
 pub mod preferences;
 pub(crate) mod screens;
 pub(crate) mod settings;
@@ -49,6 +50,7 @@ pub use about::{Libraries, Library, build_name, trademark_notice};
 pub use add::{client_secret_fields, secret_fields};
 pub use data::{filter_label, google_permissions_page};
 pub use layout::LayoutClass;
+pub use persist::{Persistence, PersistentStorage};
 pub use preferences::{MotionChoice, PreferenceStore, Preferences, SessionStore};
 pub use settings::{Section, Setting};
 pub use shell::{Destination, Region, Side, Which, shortcuts};
@@ -113,6 +115,9 @@ pub struct Host {
     /// What opens a web address in the system browser, or `None` where the platform has
     /// nothing to open one with: the address is then shown to copy, with no button (CON-100).
     pub opener: Option<Arc<dyn Opener>>,
+    /// The browser's persistent storage, asked at the first save and shown in Settings → Data
+    /// (SEC-077); `None` on desktop, which shows nothing of it.
+    pub storage: Option<Arc<dyn PersistentStorage>>,
 }
 
 impl std::fmt::Debug for Host {
@@ -123,6 +128,7 @@ impl std::fmt::Debug for Host {
             .field(&self.engine)
             .field(&self.files.is_some())
             .field(&self.opener.is_some())
+            .field(&self.storage.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -179,6 +185,7 @@ impl App {
             spawner,
             files,
             opener,
+            storage,
         } = host;
         let engine = engine.by(Caller::Interface);
         let following = Following {
@@ -203,6 +210,7 @@ impl App {
                 spawner,
                 files,
                 opener,
+                persist: persist::Persist::new(storage),
                 data: data::Data::default(),
                 drafts: Vec::new(),
                 erased: false,

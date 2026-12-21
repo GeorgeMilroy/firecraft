@@ -1083,15 +1083,20 @@ impl KeyProtector for NotedKeys {
     fn prepare(&self, key: firecraft_ports::KeyId) -> BoxFuture<'_, Result<(), Error>> {
         self.0.prepare(key)
     }
-    fn forget(&self, key: firecraft_ports::KeyId) -> BoxFuture<'_, Result<(), Error>> {
-        self.0.forget(key)
+    fn forget(
+        &self,
+        key: firecraft_ports::KeyId,
+        require: Option<firecraft_ports::Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        self.0.forget(key, require)
     }
     fn retain(
         &self,
         family: Option<firecraft_ports::KeyFamily>,
         live: Vec<u32>,
+        require: Option<firecraft_ports::Precondition>,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        self.0.retain(family, live)
+        self.0.retain(family, live, require)
     }
     fn seal(
         &self,

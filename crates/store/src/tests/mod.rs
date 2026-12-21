@@ -9,6 +9,7 @@
 mod clearing;
 mod copy_fence;
 mod counts;
+mod key_fence;
 mod key_states;
 mod migration;
 mod opening;
@@ -152,21 +153,24 @@ impl Rig {
     /// A device with no key and no store, whose keys exist only once prepared, as on the web,
     /// and where a key forgotten and prepared again is a new key, as a generated WebCrypto key
     /// is (LOC-062, LOC-067).
+    /// Its keys are kept beside the store's records, as the web's are, so that dropping a key
+    /// under a condition checks it in the store (ARC-045).
     pub fn new() -> Self {
-        Self {
-            kv: FakeKvStore::new(),
-            keys: FakeKeyProtector::new().generating(),
-            random: FakeRandom::with_seed(1),
-            clock: FakeClock::default(),
-        }
+        Self::over(FakeKvStore::new())
     }
 
     /// The same device, with a store that refuses to make or remove the pre-migration copy
     /// without a condition, as the browser's adapter does (ARC-045, LOC-022).
     pub fn fenced() -> Self {
+        Self::over(FakeKvStore::fenced())
+    }
+
+    fn over(kv: FakeKvStore) -> Self {
         Self {
-            kv: FakeKvStore::fenced(),
-            ..Self::new()
+            keys: FakeKeyProtector::new().generating().fenced_by(kv.clone()),
+            kv,
+            random: FakeRandom::with_seed(1),
+            clock: FakeClock::default(),
         }
     }
 
@@ -182,7 +186,9 @@ impl Rig {
     /// The same store, on a device whose key is `device_key` and derives every key.
     pub fn on_device(&self, device_key: u64) -> Self {
         Self {
-            keys: FakeKeyProtector::with_device_key(device_key).deriving(),
+            keys: FakeKeyProtector::with_device_key(device_key)
+                .deriving()
+                .fenced_by(self.kv.clone()),
             ..self.clone()
         }
     }

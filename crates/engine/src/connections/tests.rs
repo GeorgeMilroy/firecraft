@@ -351,6 +351,10 @@ fn base64url(text: &str) -> Vec<u8> {
 
 struct Rig {
     spawner: FakeSpawner,
+    /// The signer of this run: a restart starts with one that holds nothing.
+    signer: FakeSigner,
+    /// The engine's clock.
+    clock: FakeClock,
     source: Source,
     google: Google,
     engine: Engine,
@@ -379,7 +383,7 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
     let ports = Ports {
         spawner: Arc::new(spawner.clone()),
         clock: Arc::new(clock.clone()),
-        logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock)),
+        logger: Logger::new(Arc::new(logs.clone()), Arc::new(clock.clone())),
     };
     let store = StorePorts {
         source: Arc::new(source.clone()),
@@ -388,9 +392,10 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
         fencing: Fencing::Exclusive,
         credentials: made.home,
     };
+    let signer = FakeSigner::new();
     let network = made.network.then(|| NetworkPorts {
         http: Arc::new(google.clone()),
-        signer: Arc::new(FakeSigner::new()),
+        signer: Arc::new(signer.clone()),
         policy: EgressPolicy::fixed(),
         google: None,
         gcloud: None,
@@ -411,6 +416,8 @@ fn rig_with(source: &Source, google: &Google, made: &Made) -> Rig {
             Engine::with_network(registry, ports, Some(store), network, Some(notify))
         },
         spawner,
+        signer,
+        clock: clock.clone(),
         source: source.clone(),
         google: google.clone(),
         logs,
@@ -1013,6 +1020,72 @@ fn in_session_mode_the_credential_ends_with_the_run() {
         rig.list()[0]["state"],
         json!({"state": "credential_needed", "reason": "session_ended"})
     );
+}
+
+/// On the web the signer holds a key apart from the credential, which is only a handle: once it
+/// no longer holds the key, the connection asks for its credential again, as after a reload,
+/// and not as a failure; supplying the key makes it ready again, and removing the connection
+/// lets the signer go of the key (SEC-076, CON-127, CON-054).
+#[test]
+fn a_key_the_signer_no_longer_holds_asks_for_the_credential_again() {
+    covers!("SEC-076", "CON-127", "CON-054");
+    let session = Made {
+        home: CredentialHome::Session,
+        network: true,
+        network_failed: false,
+    };
+    let rig = rig_with(&new_source(), &Google::knowing(&["demo-project"]), &session);
+    let id = id_of(&rig.add_key(&json!({ "name": "Main" })));
+    assert_eq!(rig.list()[0]["state"], json!({"state": "ready"}));
+
+    // The token the addition obtained has expired, so the test signs an assertion first.
+    rig.signer.forget_all();
+    rig.clock.advance(std::time::Duration::from_secs(2 * 3600));
+    let tested = rig
+        .run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(tested["test"]["services"][0]["outcome"], "failed");
+    assert_eq!(
+        rig.list()[0]["state"],
+        json!({"state": "credential_needed", "reason": "session_ended"})
+    );
+
+    // Another key of the same account: the fake's sealed form is a checksum of the key, so the
+    // same key would share it with the one the replacement lets go of.
+    rig.run(
+        "connections.set_credential",
+        &json!({ "connection": id, "key": key_file(ACCOUNT, 23) }),
+    )
+    .unwrap();
+    rig.run("connections.test", &json!({ "connection": id }))
+        .unwrap();
+    assert_eq!(rig.list()[0]["state"], json!({"state": "ready"}));
+    let releases = rig.signer.releases();
+
+    rig.confirmed("connections.remove", &json!({ "connection": id }), "Main")
+        .unwrap();
+    assert_eq!(rig.signer.releases(), releases + 1, "the key is let go of");
+}
+
+/// **Erase all data** ends the session's credentials with the store: the signer lets go of
+/// every key it held for them, and their tokens go, so that nothing of them is left in the page
+/// (SEC-092, SEC-076).
+#[test]
+fn erasing_all_data_lets_the_signer_go_of_the_sessions_keys() {
+    covers!("SEC-092", "SEC-076");
+    let session = Made {
+        home: CredentialHome::Session,
+        network: true,
+        network_failed: false,
+    };
+    let rig = rig_with(&new_source(), &Google::knowing(&["demo-project"]), &session);
+    rig.add_key(&json!({ "name": "Main" }));
+    rig.add_key(&json!({ "name": "Other", "key": key_file(OTHER_ACCOUNT, 31) }));
+    assert_eq!(rig.signer.releases(), 0);
+    rig.confirmed("data.erase_all", &json!({}), "erase")
+        .unwrap();
+    assert_eq!(rig.signer.releases(), 2);
+    assert!(rig.list().is_empty());
 }
 
 // ----- the connection test ---------------------------------------------------------------------

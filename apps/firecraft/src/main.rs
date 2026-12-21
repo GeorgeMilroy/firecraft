@@ -298,6 +298,8 @@ fn run(sink: Arc<dyn LogSink + Send + Sync>, file: Option<Arc<RotatingFileSink>>
                 ))),
                 // Addresses open in the system browser (CON-100, SEC-032).
                 opener: Some(Arc::new(firecraft_platform_native::NativeOpener::new())),
+                // The desktop keeps its data in its own folder: no browser to ask (SEC-077).
+                storage: None,
             });
             app.start(&cc.egui_ctx);
             Ok(Box::new(Desktop {

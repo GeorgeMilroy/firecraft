@@ -334,13 +334,13 @@ fn place(store: &IdbObjectStore, changes: &[Prepared]) -> Result<(), JsValue> {
 
 /// A condition, as a precondition of the port: the key in the object store `records` and the
 /// bytes it must hold, made into a JavaScript key before any transaction opens.
-struct Condition {
+pub(crate) struct Condition {
     key: JsValue,
     expected: Option<Vec<u8>>,
 }
 
 impl Condition {
-    fn of(precondition: &Precondition) -> Self {
+    pub(crate) fn of(precondition: &Precondition) -> Self {
         Self {
             key: js_key(&key_of(precondition.table, &precondition.key)),
             expected: precondition.expected.clone(),
@@ -355,7 +355,7 @@ impl Condition {
 
 /// What a transaction whose requests wait for a condition found, and the handler the browser
 /// calls, kept until the transaction has ended.
-struct Checked {
+pub(crate) struct Checked {
     refused: Rc<Cell<bool>>,
     failure: Rc<RefCell<Option<Error>>>,
     _handler: Closure<dyn FnMut(JsValue)>,
@@ -363,7 +363,7 @@ struct Checked {
 
 impl Checked {
     /// The outcome of the transaction, given how it ended.
-    fn outcome(self, ended: Result<(), Error>) -> Result<(), Error> {
+    pub(crate) fn outcome(self, ended: Result<(), Error>) -> Result<(), Error> {
         if self.refused.get() {
             return Err(precondition_failed());
         }
@@ -378,7 +378,7 @@ impl Checked {
 /// success handler, which the browser calls while the transaction is active, either has `work`
 /// place its requests, when the key holds the bytes expected, or aborts the transaction. No Rust
 /// future runs in between (KC-089).
-fn when_holds(
+pub(crate) fn when_holds(
     transaction: &IdbTransaction,
     condition: &Condition,
     work: impl FnOnce(&IdbTransaction) -> Result<(), JsValue> + 'static,
@@ -432,7 +432,7 @@ fn when_holds(
 
 /// One strict `readwrite` transaction over `stores` of `database` (which must hold `records`)
 /// whose requests `work` places only while `condition` holds.
-async fn write_when(
+pub(crate) async fn write_when(
     database: &IdbDatabase,
     stores: &[&str],
     condition: &Condition,

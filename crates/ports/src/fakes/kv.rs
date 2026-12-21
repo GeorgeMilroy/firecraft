@@ -118,6 +118,13 @@ impl FakeKvStore {
         &self.faults
     }
 
+    /// Whether `precondition` holds in the store now, compared as a batch's is: for a stand-in
+    /// that is fenced by a record of this store, as the key protector's deletions are (ARC-045).
+    #[must_use]
+    pub fn holds(&self, precondition: &Precondition) -> bool {
+        check(&lock(&self.state).tables, Some(precondition)).is_ok()
+    }
+
     /// The number of entries in `table`.
     #[must_use]
     pub fn len(&self, table: Table) -> usize {

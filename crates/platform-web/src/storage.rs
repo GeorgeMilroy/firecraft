@@ -50,8 +50,21 @@ pub const fn persistence_failed() -> Error {
     Error::new(Category::Internal, PERSISTENCE_FAILED)
 }
 
+/// Whether the browser that sent `user_agent` is Safari, or another browser on Apple's WebKit
+/// engine that does as Safari does: it deletes a site's saved data after seven days of use
+/// without an interaction with the site (KC-340), which SEC-077 asks the app to say. Every
+/// browser on iOS and iPadOS runs on WebKit (its name for Chrome there is `CriOS`, for Firefox
+/// `FxiOS`), so only the desktop engines that name themselves are told apart.
+#[must_use]
+pub fn deletes_after_seven_days(user_agent: &str) -> bool {
+    user_agent.contains("AppleWebKit")
+        && !["Chrome/", "Chromium/", "Edg/", "OPR/", "Firefox/"]
+            .iter()
+            .any(|engine| user_agent.contains(engine))
+}
+
 #[cfg(target_arch = "wasm32")]
-pub use web::{persisted, request_persistence};
+pub use web::{persisted, request_persistence, user_agent};
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -111,5 +124,68 @@ mod web {
     /// `storage.persistence_failed` when the browser refused the call.
     pub async fn persisted() -> Result<Persistence, Error> {
         ask("persisted").await
+    }
+
+    /// The browser's `navigator.userAgent`, or an empty text when it has none.
+    #[must_use]
+    pub fn user_agent() -> String {
+        web_sys::window()
+            .and_then(|window| window.navigator().user_agent().ok())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use firecraft_testkit::covers;
+
+    use super::deletes_after_seven_days;
+
+    const MAC: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)";
+    const PHONE: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_2 like Mac OS X)";
+    const WINDOWS: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+
+    #[test]
+    fn only_a_browser_on_apples_engine_is_said_to_delete_after_seven_days() {
+        covers!("SEC-077");
+        // Safari, and the browsers of iOS and iPadOS, which all run on WebKit whatever their name.
+        for told in [
+            format!("{MAC} AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15"),
+            format!(
+                "{PHONE} AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Mobile/15E148 \
+                 Safari/604.1"
+            ),
+            format!(
+                "{PHONE} AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.6778.73 \
+                 Mobile/15E148 Safari/604.1"
+            ),
+            format!(
+                "{PHONE} AppleWebKit/605.1.15 (KHTML, like Gecko) FxiOS/133.0 Mobile/15E148 \
+                 Safari/605.1.15"
+            ),
+        ] {
+            assert!(deletes_after_seven_days(&told), "{told}");
+        }
+        // The desktop engines that name themselves beside `AppleWebKit`, Firefox, and nothing.
+        for not_told in [
+            format!(
+                "{WINDOWS} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            format!(
+                "{WINDOWS} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 \
+                 Edg/131.0.0.0"
+            ),
+            format!(
+                "{MAC} AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 \
+                 OPR/116.0.0.0"
+            ),
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) \
+             Chromium/131.0.0.0 Safari/537.36"
+                .to_owned(),
+            format!("{WINDOWS} Gecko/20100101 Firefox/133.0"),
+            String::new(),
+        ] {
+            assert!(!deletes_after_seven_days(&not_told), "{not_told}");
+        }
     }
 }

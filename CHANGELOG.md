@@ -275,6 +275,16 @@ All notable changes to FireCraft are recorded here. The format follows
   waiting decision says how many minutes it waits, a key read before a tag is chosen names its
   project and service account, and the change notice names the accounts that were kept, signed
   in again, signed out, or that need attention or are well again.
+- The web app keeps its store in the browser: settings and connections are saved in the page's
+  IndexedDB under keys that script cannot read, a second tab cannot change them, and service
+  account keys are held for the session only, so after a reload a connection asks for its
+  credential again. Connections reach their projects and local emulators under the fixed egress
+  policy. At the first save the browser is asked to keep the data, and Settings → Data shows its
+  answer, with a warning when it may clear the data (and, in Safari, after seven days unused).
+  **Erase all data** removes the database, the keys and the session's credentials and returns to
+  first run without a reload. A browser that cannot keep data safely (no secure connection,
+  IndexedDB, WebCrypto or Web Locks) runs with nothing saved, says what is missing, and points to
+  the desktop app.
 
 ### Fixed
 

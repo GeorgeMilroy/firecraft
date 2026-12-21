@@ -5,9 +5,11 @@ use std::sync::Arc;
 use eframe::egui;
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
 use firecraft_platform_web::page::{self, Framing, Preferences};
-use firecraft_platform_web::{BrowserClock, BrowserSpawner, PLATFORM, capabilities};
-use firecraft_ports::{Logger, RingBufferSink, Spawner as _, install_crash_hook};
-use firecraft_ui::app::{App, Host, System, page as texts};
+use firecraft_platform_web::{
+    BrowserClock, BrowserSpawner, PLATFORM, WebOpener, capabilities_here, session_only,
+};
+use firecraft_ports::{Logger, Opener, RingBufferSink, Spawner as _, install_crash_hook, shared};
+use firecraft_ui::app::{App, Host, PersistentStorage, System, page as texts};
 use firecraft_ui::appearance::{Motion, Pointer};
 
 pub fn start() {
@@ -35,6 +37,12 @@ pub fn start() {
     };
 
     let logger = Logger::new(sink, clock.clone());
+    // What the page offers of what keeping data needs, read once before anything is opened: a
+    // page that lacks any of it starts in session-only mode, with no store, and the interface
+    // names what is missing from this report (SEC-125).
+    let report = capabilities_here();
+    let store = session_only(&report).is_none().then(crate::store::ports);
+    let network = crate::store::network(&logger);
     let started = BrowserSpawner.spawn(Box::pin(async move {
         let result = runner
             .start(
@@ -46,21 +54,40 @@ pub fn start() {
                     let registry = commands::registry(About {
                         build: BuildInfo::this_build(),
                         platform: PLATFORM,
-                        capabilities: capabilities(),
+                        capabilities: report.clone(),
                     })?;
                     let ports = Ports {
                         spawner: Arc::new(BrowserSpawner),
                         clock,
                         logger,
                     };
+                    let opens_store = store.is_some();
+                    let engine =
+                        Engine::with_network(registry, ports, store, Some(network), Some(notify));
+                    if opens_store {
+                        // Opened on a task, as on desktop: the interface reads the state it ends
+                        // in from the engine. The web never looks for emulators at start
+                        // (CON-117).
+                        let open = engine.open_store();
+                        let _ = BrowserSpawner.spawn(Box::pin(async move {
+                            let _ = open.await;
+                        }));
+                    }
+                    // An address opens in a new tab only from the user's own click; when the
+                    // browser blocks it, the address stays shown to copy (CON-100, SEC-011).
+                    let opener: Arc<dyn Opener> = shared(WebOpener::new());
                     let mut app = App::new(Host {
                         platform: PLATFORM,
-                        capabilities: capabilities(),
-                        engine: Engine::new(registry, ports, Some(notify)),
+                        capabilities: report,
+                        engine,
                         spawner: Arc::new(BrowserSpawner),
                         files: Some(Arc::new(firecraft_platform_web::WebFilePicker)),
-                        // The browser has no opener adapter: addresses are shown to copy.
-                        opener: None,
+                        opener: Some(opener),
+                        // Asked to keep the data at the first save, and shown in Settings → Data
+                        // (SEC-077); a page that keeps nothing has nothing to ask about.
+                        storage: opens_store.then(|| {
+                            shared(crate::store::BrowserStorage) as Arc<dyn PersistentStorage>
+                        }),
                     });
                     app.start(&cc.egui_ctx);
                     Ok(Box::new(Browser {

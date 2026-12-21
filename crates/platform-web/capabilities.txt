@@ -4,14 +4,15 @@
 #
 # One line per port of `PortKind::ALL`, in that order, then one line per operation reported apart
 # from its port (`port/operation`): the port, then its support in the browser. `supported`, or the
-# reason code of an unsupported port. Web Locks exist only in a secure context (KC-344): a page
-# without them reports the store's lock as supported here and refuses every write at run time
-# with `store.locks_unavailable` (`src/lock.rs`). Files are read through a file input and written
-# as downloads (`src/files.rs`): the save location is the browser's, as the matrix of spec 002
-# says. The key protector and the signer need a secure context, IndexedDB and WebCrypto (SEC-125):
-# a page without one of them reports them as supported here and fails at run time with
-# `keys.insecure_context`, `store.unavailable` or `keys.webcrypto_unavailable` (`src/vault.rs`).
-# The signer holds a key for the session only (SEC-076); the opener opens `https` addresses only.
+# reason code of an unsupported port. This is the report of a page that offers a secure context,
+# IndexedDB, WebCrypto and Web Locks. On a page that lacks one, the report read at start
+# (`capabilities_here`, `src/basis.rs`) gives the store, the key protector, the signer and the
+# lock what they rest on as unsupported, with `platform.page_not_secure`,
+# `platform.browser_without_indexeddb`, `platform.browser_without_webcrypto` or
+# `platform.browser_without_web_locks`, and the app starts in session-only mode (SEC-125). Files
+# are read through a file input and written as downloads (`src/files.rs`): the save location is
+# the browser's, as the matrix of spec 002 says. The signer holds a key for the session only
+# (SEC-076); the opener opens `https` addresses only.
 #
 # port                          browser
 http_client                     supported

@@ -14,7 +14,10 @@
 //! transaction again. A key is generated before the `readwrite` transaction that stores it opens,
 //! so that transaction holds only its own request. `retain` reads the names and places its
 //! deletions from the read's own success handler, in one transaction, with no Rust future in
-//! between. Every write asks for durability `strict` and completes only once the transaction has
+//! between. A `forget` or `retain` given a condition reads the store's record it names first, in
+//! the same transaction, and places its deletions only from that read's success handler when the
+//! record holds the bytes expected; otherwise it aborts the transaction and deletes nothing
+//! (ARC-045), so a tab that lost the store cannot delete a key the tab holding it needs. Every write asks for durability `strict` and completes only once the transaction has
 //! committed (LOC-067, LOC-030).
 //!
 //! **A key that is missing** is never made again by a seal, an open or a keyed hash: they fail
@@ -37,16 +40,18 @@ use firecraft_model::{Error, SecretBytes};
 use firecraft_ports::keys::{
     NONCE_LEN, TAG_LEN, authentication_failed, keyed_hash_input, no_such_key,
 };
-use firecraft_ports::{BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable};
+use firecraft_ports::{
+    BoxFuture, DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, Precondition,
+};
 use js_sys::{Array, Promise, Uint8Array};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{IdbDatabase, IdbTransaction};
 
-use crate::indexeddb::{COPY_KEYS, DATABASE, KEYS, engine_failed};
+use crate::indexeddb::{COPY_KEYS, DATABASE, KEYS, RECORDS, engine_failed};
 use crate::kv::{
-    exception_name, factory, finished, open_database, read_transaction, settled, thrown,
-    write_transaction,
+    Condition, exception_name, factory, finished, open_database, read_transaction, settled, thrown,
+    when_holds, write_transaction, write_when,
 };
 use crate::subtle::{
     aes_key, basis, call, clear, gcm, hmac_key, is_key_of, run, settle, strings, take_bytes,
@@ -55,6 +60,9 @@ use crate::vault::{
     Added, INDEX_KEY, added, algorithm_of, already_exists, crypto_failed, damaged,
     dropped_by_retain, key_name, not_kept, open_refused,
 };
+
+/// A request's success handler, kept alive until its transaction has ended.
+type Handler = Rc<RefCell<Option<Closure<dyn FnMut(JsValue)>>>>;
 
 /// A connection to the database, and whether it was closed for another tab.
 struct Link {
@@ -296,70 +304,81 @@ impl WebKeyProtector {
         }
     }
 
-    async fn drop_key(&self, key: KeyId) -> Result<(), Error> {
+    async fn drop_key(&self, key: KeyId, require: Option<Precondition>) -> Result<(), Error> {
         let name = JsValue::from_str(&key_name(key));
-        self.write(&[KEYS], |transaction| {
-            transaction.object_store(KEYS)?.delete(&name)?;
-            Ok(())
-        })
+        let Some(require) = require else {
+            return self
+                .write(&[KEYS], move |transaction| {
+                    transaction.object_store(KEYS)?.delete(&name)?;
+                    Ok(())
+                })
+                .await;
+        };
+        let link = self.database().await?;
+        write_when(
+            &link.database,
+            &[RECORDS, KEYS],
+            &Condition::of(&require),
+            move |transaction| {
+                transaction.object_store(KEYS)?.delete(&name)?;
+                Ok(())
+            },
+        )
         .await
     }
 
     /// Reads every name of `keys` and, from the read's own success handler, deletes those
-    /// [`dropped_by_retain`] names, in one transaction.
-    async fn keep_live(&self, family: Option<KeyFamily>, live: Vec<u32>) -> Result<(), Error> {
+    /// [`dropped_by_retain`] names, in one transaction; with a condition, only once the record it
+    /// names was read in the same transaction and holds the bytes expected.
+    async fn keep_live(
+        &self,
+        family: Option<KeyFamily>,
+        live: Vec<u32>,
+        require: Option<Precondition>,
+    ) -> Result<(), Error> {
         let link = self.database().await?;
-        let transaction = write_transaction(&link.database, &[KEYS])?;
+        let stores: &[&str] = if require.is_some() {
+            &[RECORDS, KEYS]
+        } else {
+            &[KEYS]
+        };
+        let transaction = write_transaction(&link.database, stores)?;
         let done = settled(&transaction);
         let failure: Rc<Cell<bool>> = Rc::new(Cell::new(false));
-        let request = transaction
-            .object_store(KEYS)
-            .and_then(|store| store.get_all_keys());
-        let request = match request {
-            Ok(request) => request,
-            Err(value) => {
-                let _ = transaction.abort();
-                let _ = ended(&transaction, done).await;
-                return Err(thrown(&value, true));
+        // The read's handler, kept alive until the transaction has ended.
+        let handler: Handler = Rc::new(RefCell::new(None));
+        let place = {
+            let failure = Rc::clone(&failure);
+            let handler = Rc::clone(&handler);
+            move |transaction: &IdbTransaction| {
+                place_retain(transaction, family, live, &failure, &handler)
             }
         };
-        let reading = request.clone();
-        let acting = transaction.clone();
-        let failing = Rc::clone(&failure);
-        let mut once = Some(live);
-        let handler = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
-            let Some(live) = once.take() else {
-                return;
-            };
-            let Some(names) = reading
-                .result()
-                .ok()
-                .and_then(|value| value.dyn_into::<Array>().ok())
-            else {
-                failing.set(true);
-                let _ = acting.abort();
-                return;
-            };
-            // A key that is not a string is no name this adapter wrote, and is not touched.
-            let names: Vec<String> = names.iter().filter_map(|name| name.as_string()).collect();
-            let placed = acting.object_store(KEYS).and_then(|store| {
-                for name in dropped_by_retain(&names, family, &live) {
-                    store.delete(&JsValue::from_str(&name))?;
-                }
-                Ok(())
-            });
-            if placed.is_err() {
-                failing.set(true);
-                let _ = acting.abort();
+        let checked = match &require {
+            None => place(&transaction)
+                .map(|()| None)
+                .map_err(|value| thrown(&value, true)),
+            Some(require) => when_holds(&transaction, &Condition::of(require), place).map(Some),
+        };
+        let checked = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                let _ = transaction.abort();
+                let _ = ended(&transaction, done).await;
+                return Err(error);
             }
-        });
-        request.set_onsuccess(Some(handler.as_ref().unchecked_ref()));
-        let outcome = ended(&transaction, done).await;
+        };
+        let outcome = ended(&transaction, done)
+            .await
+            .map_err(|name| crate::indexeddb::error_for(name.as_deref(), true));
         drop(handler);
         if failure.get() {
             return Err(engine_failed());
         }
-        outcome.map_err(|name| crate::indexeddb::error_for(name.as_deref(), true))
+        match checked {
+            Some(checked) => checked.outcome(outcome),
+            None => outcome,
+        }
     }
 
     async fn encrypt(
@@ -457,16 +476,21 @@ impl KeyProtector for WebKeyProtector {
         Box::pin(self.make(key))
     }
 
-    fn forget(&self, key: KeyId) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(self.drop_key(key))
+    fn forget(
+        &self,
+        key: KeyId,
+        require: Option<Precondition>,
+    ) -> BoxFuture<'_, Result<(), Error>> {
+        Box::pin(self.drop_key(key, require))
     }
 
     fn retain(
         &self,
         family: Option<KeyFamily>,
         live: Vec<u32>,
+        require: Option<Precondition>,
     ) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(self.keep_live(family, live))
+        Box::pin(self.keep_live(family, live, require))
     }
 
     fn seal(
@@ -496,4 +520,50 @@ impl KeyProtector for WebKeyProtector {
     ) -> BoxFuture<'_, Result<[u8; 32], Error>> {
         Box::pin(self.hash(family, natural_key.to_vec()))
     }
+}
+
+/// Places the read of every name of `keys` in `transaction`, whose success handler, kept in
+/// `handler`, deletes the names [`dropped_by_retain`] gives, or aborts the transaction and sets
+/// `failure` when the names cannot be read or a deletion cannot be placed.
+fn place_retain(
+    transaction: &IdbTransaction,
+    family: Option<KeyFamily>,
+    live: Vec<u32>,
+    failure: &Rc<Cell<bool>>,
+    handler: &Handler,
+) -> Result<(), JsValue> {
+    let request = transaction.object_store(KEYS)?.get_all_keys()?;
+    let reading = request.clone();
+    let acting = transaction.clone();
+    let failing = Rc::clone(failure);
+    let mut once = Some(live);
+    let read = Closure::<dyn FnMut(JsValue)>::new(move |_event: JsValue| {
+        let Some(live) = once.take() else {
+            return;
+        };
+        let Some(names) = reading
+            .result()
+            .ok()
+            .and_then(|value| value.dyn_into::<Array>().ok())
+        else {
+            failing.set(true);
+            let _ = acting.abort();
+            return;
+        };
+        // A key that is not a string is no name this adapter wrote, and is not touched.
+        let names: Vec<String> = names.iter().filter_map(|name| name.as_string()).collect();
+        let placed = acting.object_store(KEYS).and_then(|store| {
+            for name in dropped_by_retain(&names, family, &live) {
+                store.delete(&JsValue::from_str(&name))?;
+            }
+            Ok(())
+        });
+        if placed.is_err() {
+            failing.set(true);
+            let _ = acting.abort();
+        }
+    });
+    request.set_onsuccess(Some(read.as_ref().unchecked_ref()));
+    handler.replace(Some(read));
+    Ok(())
 }

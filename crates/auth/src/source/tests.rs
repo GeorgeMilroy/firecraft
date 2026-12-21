@@ -486,3 +486,27 @@ fn a_signed_out_gcloud_needs_attention_and_nothing_is_asked() {
     assert_eq!(error.code().as_str(), "auth.gcloud.not_signed_in");
     assert!(http.sent().is_empty());
 }
+
+#[test]
+fn a_key_the_signer_no_longer_holds_needs_the_credential_again_and_other_failures_are_retried() {
+    // On the web a reload, or the release of a removed connection's key, leaves the signer
+    // without the key: signing again cannot succeed, so the connection needs attention, and the
+    // engine asks for the credential again (SEC-076, CON-127). Any other signing failure may be
+    // tried again (CON-051).
+    covers!("SEC-076", "CON-053");
+    let rig = rig();
+    rig.signer
+        .fail_next_sign(firecraft_ports::keys::key_not_held());
+    match failure(&rig) {
+        RenewalFailure::NeedsAttention(error) => {
+            assert_eq!(error.code(), firecraft_ports::KEY_NOT_HELD);
+        }
+        other @ RenewalFailure::Other(_) => panic!("{other:?}"),
+    }
+    rig.signer.fail_next_sign(Error::new(
+        Category::Internal,
+        error_code!("test.signer.failed"),
+    ));
+    assert!(matches!(failure(&rig), RenewalFailure::Other(_)));
+    assert!(rig.http.sent().is_empty());
+}

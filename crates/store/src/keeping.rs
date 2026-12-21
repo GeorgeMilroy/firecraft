@@ -18,9 +18,10 @@
 //! which stays until the user removes it.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use firecraft_model::{Category, Error, error_code};
+use firecraft_ports::Signer;
 
 use crate::family::{CONNECTIONS, CREDENTIALS, FamilySpec, M1_FAMILIES, SETTINGS};
 use crate::records::{ConnectionRecord, Connections, CredentialRecord, Credentials, RecordId};
@@ -148,6 +149,9 @@ pub struct Keeper {
     home: CredentialHome,
     /// The credentials of the session ([`CredentialHome::Session`]); always empty for the vault.
     session: Mutex<HashMap<RecordId, CredentialRecord>>,
+    /// The signer whose keys the session's service account keys name, told to let go of each
+    /// one the session drops ([`Keeper::releasing_through`]).
+    signer: Option<Arc<dyn Signer>>,
 }
 
 impl std::fmt::Debug for Keeper {
@@ -175,7 +179,34 @@ impl Keeper {
         Ok(Self {
             home,
             session: Mutex::new(HashMap::new()),
+            signer: None,
         })
+    }
+
+    /// The same keeper, which tells `signer` to let go of the key of every service account key
+    /// the session drops: when its last connection is removed, when it is replaced, and when the
+    /// keeper itself goes, as at **Erase all data** (CON-054, SEC-076, SEC-092). On the web the
+    /// signer holds such a key apart from the credential, which is only a handle (SEC-003); on
+    /// desktop releasing does nothing, and the vault keeps no credential in the session anyway.
+    #[must_use]
+    pub fn releasing_through(mut self, signer: Arc<dyn Signer>) -> Self {
+        self.signer = Some(signer);
+        self
+    }
+
+    /// Drops the session's credential `id`, letting the signer go of its key.
+    fn drop_from_session(&self, id: &RecordId) {
+        let dropped = self.session().remove(id);
+        if let Some(record) = dropped {
+            self.release(&record);
+        }
+    }
+
+    /// Tells the signer to let go of the key `record` holds, if it is a service account key.
+    fn release(&self, record: &CredentialRecord) {
+        if let (Some(signer), CredentialRecord::ServiceAccountKey(key)) = (&self.signer, record) {
+            signer.release(&key.signing_key());
+        }
     }
 
     /// Where credentials are kept.
@@ -249,12 +280,14 @@ impl Keeper {
             }
             CredentialHome::Session => {
                 store.write::<Connections>(put_connection).await?;
-                let mut session = self.session();
                 if let Some(old) = &replaced {
-                    session.remove(old);
+                    self.drop_from_session(old);
                 }
                 if let Some((credential_id, record)) = credential {
-                    session.insert(credential_id, record);
+                    let previous = self.session().insert(credential_id, record);
+                    if let Some(previous) = previous {
+                        self.release(&previous);
+                    }
                 }
                 Ok(saved)
             }
@@ -598,7 +631,7 @@ impl Keeper {
             }
             CredentialHome::Session => {
                 store.write::<Connections>(deletes).await?;
-                self.session().remove(id);
+                self.drop_from_session(id);
             }
         }
         Ok(users)
@@ -647,10 +680,25 @@ impl Keeper {
             }
             CredentialHome::Session => {
                 store.write::<Connections>(delete_connection).await?;
-                self.session().remove(&credential_id);
+                self.drop_from_session(&credential_id);
             }
         }
         Ok(Removal::WithCredential)
+    }
+}
+
+/// The session's credentials end with the keeper: the store was closed or erased, and a new
+/// keeper starts with none (SEC-076). The signer lets go of their keys with them.
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        let session = std::mem::take(
+            self.session
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for record in session.values() {
+            self.release(record);
+        }
     }
 }
 

@@ -850,10 +850,19 @@ impl Store {
             }
             self.ports
                 .keys
-                .retain(Some(spec.key_family()), live.into_iter().collect())
-                .await?;
+                .retain(
+                    Some(spec.key_family()),
+                    live.into_iter().collect(),
+                    self.copy_fence(),
+                )
+                .await
+                .map_err(|error| self.fenced_copy_error(error))?;
         }
-        self.ports.keys.retain(None, vec![self.meta]).await
+        self.ports
+            .keys
+            .retain(None, vec![self.meta], self.copy_fence())
+            .await
+            .map_err(|error| self.fenced_copy_error(error))
     }
 
     /// Removes the pre-migration copy once the store opened with nothing left to migrate
@@ -880,7 +889,8 @@ impl Store {
         }
     }
 
-    /// The condition that fences making and removing the pre-migration copy (LOC-022): on
+    /// The condition that fences making and removing the pre-migration copy (LOC-022), and the
+    /// key protector's deletion of keys (`forget`, `retain`, LOC-067): on
     /// [`Fencing::Epoch`], that the epoch record still holds what this instance holds, checked
     /// in the same transaction as every step that writes the copy (ARC-045); none where the
     /// instance lock is exclusive.
@@ -1860,8 +1870,9 @@ impl Store {
         self.delete_prefix(&old_prefix).await?;
         self.ports
             .keys
-            .forget(family_key(spec, current.generation))
+            .forget(family_key(spec, current.generation), self.copy_fence())
             .await
+            .map_err(|error| self.fenced_copy_error(error))
     }
 
     /// Replaces the meta key (LOC-061): in one batch, every own record is written again under
@@ -1949,8 +1960,9 @@ impl Store {
         }
         self.ports
             .keys
-            .forget(KeyId::Meta { generation: old })
+            .forget(KeyId::Meta { generation: old }, self.copy_fence())
             .await
+            .map_err(|error| self.fenced_copy_error(error))
     }
 }
 

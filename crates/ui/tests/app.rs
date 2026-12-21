@@ -71,6 +71,7 @@ impl Rig {
             spawner: Arc::new(self.spawner.clone()),
             files: None,
             opener: None,
+            storage: None,
         })
     }
 

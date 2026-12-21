@@ -32,6 +32,10 @@ mod copy;
 #[path = "web/vault.rs"]
 mod vault;
 
+// The app's store as the app opens it, through the engine (`web/app_store.rs`).
+#[path = "web/app_store.rs"]
+mod app_store;
+
 use firecraft_testkit::covers;
 use firecraft_testkit::web::{
     Browser, FAILED, Feature, Graphics, Kind, NOT_STARTED, Need, REFUSED, SETTLE, START_TIMEOUT,

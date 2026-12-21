@@ -858,3 +858,67 @@ fn a_connection_is_saved_only_under_its_own_id() {
     assert_eq!(refused.code(), ID_MISMATCH);
     assert_eq!(connection_keys(&rig), 0);
 }
+
+/// A service account key whose sealed form `signer` imported from `text`.
+fn held_key(signer: &firecraft_ports::fakes::FakeSigner, text: &[u8]) -> CredentialRecord {
+    use firecraft_ports::Signer as _;
+    let sealed = run(signer.import(firecraft_model::SecretBytes::new(text.to_vec()))).unwrap();
+    let CredentialRecord::ServiceAccountKey(mut record) = service_account_key() else {
+        panic!("the fixture is a service account key");
+    };
+    record.sealed_key = crate::records::Secret::new(firecraft_model::SecretBytes::new(
+        sealed.as_bytes().to_vec(),
+    ));
+    CredentialRecord::ServiceAccountKey(record)
+}
+
+/// Whether `signer` still holds the key of `record`.
+fn holds(signer: &firecraft_ports::fakes::FakeSigner, record: &CredentialRecord) -> bool {
+    let CredentialRecord::ServiceAccountKey(key) = record else {
+        panic!("a service account key");
+    };
+    signer.holds(&key.signing_key())
+}
+
+/// In the session the signer holds each key apart from its handle (the web, SEC-003): it lets
+/// go of the key when the session drops the credential, by a replacement, a removal, or the end
+/// of the keeper, and of no other (CON-054, SEC-076, SEC-092).
+#[test]
+fn in_the_session_the_signer_lets_go_of_every_key_the_session_drops() {
+    covers!("SEC-076", "CON-054", "SEC-092");
+    let rig = Rig::new();
+    let signer = firecraft_ports::fakes::FakeSigner::new();
+    let (mut store, keeper) = open(&rig, CredentialHome::Session);
+    let keeper = keeper.releasing_through(std::sync::Arc::new(signer.clone()));
+    let first = held_key(&signer, b"first");
+    let second = held_key(&signer, b"second");
+    let third = held_key(&signer, b"third");
+    for (credential, record) in [(2, &first), (3, &second)] {
+        run(keeper.save(
+            &mut store,
+            &id(1),
+            connection_of(&id(1), Some(id(credential))),
+            Some((id(credential), record.duplicate())),
+        ))
+        .unwrap();
+    }
+    assert!(!holds(&signer, &first), "the replaced key is let go of");
+    assert!(holds(&signer, &second));
+    run(keeper.save(
+        &mut store,
+        &id(4),
+        connection_of(&id(4), Some(id(5))),
+        Some((id(5), third.duplicate())),
+    ))
+    .unwrap();
+    assert_eq!(
+        run(keeper.remove(&mut store, &id(1))).unwrap(),
+        Removal::WithCredential
+    );
+    assert!(!holds(&signer, &second), "the removed key is let go of");
+    assert!(holds(&signer, &third), "a key still in use is kept");
+    assert_eq!(signer.releases(), 2);
+    drop(keeper);
+    assert!(!holds(&signer, &third), "the session's keys end with it");
+    assert_eq!(signer.releases(), 3);
+}

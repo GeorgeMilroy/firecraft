@@ -2,8 +2,8 @@
 //! caller that the invoking code names (`engine.by(caller)`), and refuses an interactive-only
 //! command to every caller but the interface and the CLI; that refusal is worth only as much as
 //! the names are true. So `Caller::Interface` may be written only by the interface crate, by the
-//! two apps that hand the engine to it, and by tests: anywhere else, code that is not the
-//! interface would be claiming to be it.
+//! two apps that hand the engine to it, and by tests (the browser tests' probe page among them):
+//! anywhere else, code that is not the interface would be claiming to be it.
 //!
 //! Every tracked `.rs` file is read as Rust tokens, so comments, doc comments and string
 //! literals never count, and macro bodies do. Outside [`ALLOWED`] and outside tests, the check
@@ -47,6 +47,11 @@ pub const ALLOWED: &[(&str, &str)] = &[
     (
         "apps/firecraft-web/src/",
         "the web app's wiring, which hands the engine to the interface",
+    ),
+    (
+        "apps/firecraft-web/examples/browser_probe.rs",
+        "the page the browser tests drive: test code built as an example, which runs commands \
+         as the interface does and is in no release build",
     ),
 ];
 

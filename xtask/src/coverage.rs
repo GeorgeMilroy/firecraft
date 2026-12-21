@@ -71,8 +71,9 @@ pub struct Area {
 }
 
 /// The areas of QA-069. The layers are those of spec 002; the codecs are the modules that turn
-/// outside bytes into values and back (base64, JSON, PKCS #8, the store's records); the
-/// encryption envelope is the store's layout of a sealed record and the vault's sealing.
+/// outside bytes into values and back (base64, JSON, Typed JSON, PKCS #8, the store's
+/// records); the encryption envelope is the store's layout of a sealed record and the vault's
+/// sealing.
 pub const AREAS: &[Area] = &[
     Area {
         name: "L0",
@@ -118,8 +119,10 @@ pub const AREAS: &[Area] = &[
             "crates/auth/src/base64.rs",
             "crates/auth/src/json.rs",
             "crates/auth/src/pkcs8.rs",
-            "crates/clients/src/json.rs",
-            "crates/clients/src/json/",
+            "crates/model/src/json.rs",
+            "crates/model/src/json/",
+            "crates/model/src/typed_json.rs",
+            "crates/model/src/typed_json/",
             "crates/store/src/records.rs",
         ],
     },

@@ -253,6 +253,8 @@ impl App {
                 asked: Vec::new(),
                 suggestions: suggest::Suggestions::default(),
                 clock,
+                browser: None,
+                not_canonical: None,
             },
         }
     }
@@ -278,6 +280,24 @@ impl App {
     #[must_use]
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
         self.screens.origin = Some(origin.into());
+        self
+    }
+
+    /// The app told which `browser` it runs in, and whether its page is `secure` (served over
+    /// HTTPS), so that the emulators method knows whether it can reach this computer (CON-030).
+    /// The browser host gives it; without it, the page is taken to be able to.
+    #[must_use]
+    pub fn with_browser(mut self, browser: capability::Browser, secure: bool) -> Self {
+        self.screens.browser = Some((browser, secure));
+        self
+    }
+
+    /// The app told that its page keeps nothing because its address is not the site's canonical
+    /// one, or that address could not be read (REL-034): where the web app says why it saves
+    /// nothing, it says this. The browser host gives it.
+    #[must_use]
+    pub fn with_not_canonical(mut self, why: capability::NotCanonical) -> Self {
+        self.screens.not_canonical = Some(why);
         self
     }
 

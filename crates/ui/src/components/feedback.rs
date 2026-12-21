@@ -426,7 +426,7 @@ fn recent_errors_id() -> egui::Id {
 
 /// Notes that the error of `source` was shown, for the diagnostics bundle (ARC-082): its
 /// category and code only, the most recent first, each once however many frames show it.
-fn note_shown(
+pub(crate) fn note_shown(
     ctx: &egui::Context,
     source: (firecraft_model::Category, firecraft_model::ErrorCode),
 ) {

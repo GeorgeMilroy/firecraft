@@ -108,6 +108,42 @@ pub fn report(error: &Error, what: &str) -> ErrorReport {
     }
 }
 
+/// The report of an engine `error` that a screen says in a sentence of its own, `sentence`,
+/// where a short banner fits better than the error panel: the sentence is the message, and the
+/// error's category and code are its source, as for [`report`].
+#[must_use]
+pub fn stated(error: &Error, sentence: String) -> ErrorReport {
+    report(error, &sentence)
+}
+
+/// Draws `report` as a short banner of `status` with its message alone, and notes its source
+/// for the diagnostics, as the error panel does (ARC-050, ARC-082).
+pub fn banner(ui: &mut Ui, status: Status, report: &ErrorReport) {
+    if let Some(source) = report.source {
+        feedback::note_shown(ui.ctx(), source);
+    }
+    let _ = feedback::banner(ui, status, &report.message, None);
+}
+
+/// Notes that the engine `error` is shown on this screen, in words the screen gives elsewhere,
+/// for the diagnostics (ARC-050, ARC-082): for a state that a screen states each frame, such as
+/// the store's, rather than a report it keeps.
+pub fn note(ctx: &egui::Context, error: &Error) {
+    feedback::note_shown(ctx, (error.category(), error.code()));
+}
+
+/// The report of something a screen refused by itself, with no engine error: nothing to count.
+#[must_use]
+pub fn said(sentence: String) -> ErrorReport {
+    ErrorReport {
+        category: String::new(),
+        message: sentence,
+        next_step: String::new(),
+        detail: String::new(),
+        source: None,
+    }
+}
+
 /// The error report for a request that was cancelled before it finished.
 #[must_use]
 pub fn cancelled(what: &str) -> ErrorReport {

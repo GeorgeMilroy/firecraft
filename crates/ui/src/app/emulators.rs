@@ -18,9 +18,11 @@ use firecraft_engine::{Invocation, Invoker};
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
+use super::action::Action;
 use super::add::{Add, Prefill, Start};
 use super::kept::ended;
 use super::screens::Screens;
+use super::shell::Via;
 use super::view;
 use crate::components::chip::{Status, Tone, chip};
 use crate::components::feedback::{self, ErrorReport};
@@ -101,32 +103,39 @@ impl Discovery {
         self.last.as_ref()
     }
 
+    /// Stops the run that goes on, if one does.
+    pub(crate) fn stop(&self) {
+        if let Some(running) = &self.running {
+            running.cancel();
+        }
+    }
+
     /// **Find emulators** (or, while a run goes on, that it does and **Stop looking**), and what
     /// the last run found and skipped, in words. `text` and `detail` are the inks of the surface.
-    pub(crate) fn controls(&mut self, ui: &mut Ui, engine: &Invoker, text: Ink, detail: Ink) {
+    /// Returns the action asked for, which the shell performs (ARC-034).
+    pub(crate) fn controls(&self, ui: &mut Ui, text: Ink, detail: Ink) -> Option<(Action, Via)> {
         let palette = *Palette::of(ui.visuals().dark_mode);
-        if let Some(running) = &self.running {
-            ui.horizontal_wrapped(|ui| {
-                let _ = spinner(ui, &tr!("Looking for emulators on this computer"));
-                if Button::new(tr!("Stop looking")).show(ui).clicked() {
-                    running.cancel();
-                }
-            });
-            return;
+        if self.running.is_some() {
+            return ui
+                .horizontal_wrapped(|ui| {
+                    let _ = spinner(ui, &tr!("Looking for emulators on this computer"));
+                    let stop = Action::StopFindingEmulators;
+                    let button = Button::new(stop.title()).show(ui);
+                    button.clicked().then(|| (stop, Via::opened_by(&button)))
+                })
+                .inner;
         }
         let label = if self.last.is_some() {
             tr!("Find emulators again")
         } else {
-            tr!("Find emulators")
+            Action::FindEmulators.title()
         };
-        if Button::new(label)
+        let button = Button::new(label)
             .icon(crate::icons::Icon::RefreshCw)
-            .show(ui)
+            .show(ui);
+        let asked = button
             .clicked()
-        {
-            self.start(engine);
-            ui.ctx().request_repaint();
-        }
+            .then(|| (Action::FindEmulators, Via::opened_by(&button)));
         match &self.last {
             None => {}
             Some(Ran::Cancelled) => say(
@@ -143,6 +152,7 @@ impl Discovery {
                 }
             }
         }
+        asked
     }
 }
 
@@ -478,11 +488,9 @@ pub(crate) fn section(ui: &mut Ui, screens: &mut Screens) {
         DETAIL.color(&palette),
     );
     ui.add_space(space::XS);
-    let engine = screens.engine.clone();
-    screens
-        .emulators
-        .discovery
-        .controls(ui, &engine, TEXT, DETAIL);
+    if let Some(asked) = screens.emulators.discovery.controls(ui, TEXT, DETAIL) {
+        screens.asked.push(asked);
+    }
     let ran_empty = matches!(screens.emulators.discovery.last(), Some(Ran::Found(_)));
     if found.is_empty() {
         if ran_empty {

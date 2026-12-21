@@ -186,6 +186,10 @@ pub(crate) fn banner(ui: &mut Ui, state: &StoreState, point_to_data: bool) -> As
     let Some(notice) = notice(state) else {
         return Asked::default();
     };
+    // A store that failed to open is an error shown: the diagnostics count it (ARC-050).
+    if let StoreState::Failed { error } = state {
+        view::note(ui.ctx(), error);
+    }
     let retry_label = tr!("Try again");
     let retry = feedback::banner(
         ui,

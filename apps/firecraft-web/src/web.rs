@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use eframe::egui;
 use firecraft_engine::{About, BuildInfo, Engine, Notify, Ports, commands};
+use firecraft_platform_web::agent;
 use firecraft_platform_web::canonical::{self, Canonical};
 use firecraft_platform_web::page::{self, Framing, Preferences};
 use firecraft_platform_web::{
     BrowserClock, BrowserSpawner, PLATFORM, WebOpener, capabilities_here, session_only,
 };
 use firecraft_ports::{Logger, Opener, RingBufferSink, Spawner as _, install_crash_hook, shared};
+use firecraft_ui::app::capability::{Browser as BrowserKind, NotCanonical};
 use firecraft_ui::app::{App, Host, PersistentStorage, System, page as texts};
 use firecraft_ui::appearance::{Motion, Pointer};
 
@@ -49,21 +51,30 @@ pub fn start() {
         // At an origin that is not the deployment's canonical one the page reads and saves no
         // local data, and sends the user to the canonical origin; it decides before anything is
         // opened (REL-034). Without the deployment's file, this origin is canonical.
-        let keeps_data = match canonical::check().await {
-            (Canonical::Here, _) => true,
+        // The interface says which of the two reasons kept it from saving (REL-034).
+        let not_canonical = match canonical::check().await {
+            (Canonical::Here, _) => None,
             (Canonical::Elsewhere(origin), path) => {
                 page::mark_not_canonical("elsewhere");
                 if page::go_to(&canonical::target(&origin, &path)).is_ok() {
                     return;
                 }
-                false
+                Some(NotCanonical::Elsewhere)
             }
             (Canonical::Unreadable, _) => {
                 page::mark_not_canonical("unreadable");
-                false
+                Some(NotCanonical::Unreadable)
             }
         };
+        let keeps_data = not_canonical.is_none();
         let store = (keeps_data && session_only(&report).is_none()).then(crate::store::ports);
+        // Whether this browser lets an HTTPS page reach this computer's emulators (CON-030):
+        // read from what the browser says of itself, and decided by the interface.
+        let (kind, secure) = agent::here();
+        let browser = match kind {
+            agent::Kind::Safari => BrowserKind::Safari,
+            agent::Kind::AsksOrAllows => BrowserKind::AsksOrAllows,
+        };
         let result = runner
             .start(
                 canvas,
@@ -114,6 +125,10 @@ pub fn start() {
                     // What About and the diagnostics bundle say of this page (SEC-073, ARC-082).
                     if let Some(origin) = page::origin() {
                         app = app.with_origin(origin);
+                    }
+                    app = app.with_browser(browser, secure);
+                    if let Some(why) = not_canonical {
+                        app = app.with_not_canonical(why);
                     }
                     if let Some(state) = &cc.wgpu_render_state {
                         let backend = state.adapter.get_info().backend;

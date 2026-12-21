@@ -13,7 +13,7 @@
 //! engine's typed record and back, so that the interface names no setting key itself: each key
 //! is the engine's.
 
-use firecraft_engine::settings::{self, ClockFormat, Settings, TimeZone};
+use firecraft_engine::settings::{self, ClockFormat, Settings, SwitcherGrouping, TimeZone};
 
 use crate::appearance::{Appearance, Density, Motion, ThemeChoice};
 use crate::tokens;
@@ -68,6 +68,8 @@ pub struct Preferences {
     /// First run was left on this device (UX-165). No row of Settings shows it: leaving first
     /// run sets it, and erasing all data clears it with every other setting.
     pub first_run_completed: bool,
+    /// How the connection switcher groups the connections (CON-108): its own control sets it.
+    pub switcher_grouping: SwitcherGrouping,
 }
 
 impl Default for Preferences {
@@ -84,6 +86,7 @@ impl Default for Preferences {
             emulator_hub_port: engine.emulator_hub_port,
             emulator_ui_port: engine.emulator_ui_port,
             first_run_completed: engine.first_run_completed,
+            switcher_grouping: engine.switcher_grouping,
         }
     }
 }
@@ -129,6 +132,7 @@ impl Preferences {
         engine.emulator_hub_port = self.emulator_hub_port;
         engine.emulator_ui_port = self.emulator_ui_port;
         engine.first_run_completed = self.first_run_completed;
+        engine.switcher_grouping = self.switcher_grouping;
         engine
     }
 
@@ -157,6 +161,7 @@ impl Preferences {
             emulator_hub_port: engine.emulator_hub_port,
             emulator_ui_port: engine.emulator_ui_port,
             first_run_completed: engine.first_run_completed,
+            switcher_grouping: engine.switcher_grouping,
         }
     }
 }

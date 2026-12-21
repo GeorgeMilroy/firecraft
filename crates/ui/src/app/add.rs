@@ -11,9 +11,10 @@
 //! nothing was sent and nothing was saved because no tag was chosen (`not_saved:
 //! environment_needed`).
 //! That check answers, cleaned, the project and the service account the key names
-//! (`AddOutput.key`), which are shown before a tag is chosen. A key that would replace a
-//! connection's credential is checked the same way when the engine asks for a confirmation, so
-//! that the dialog names the new service account beside the old one (CON-101).
+//! (`AddOutput.key`), which are shown before a tag is chosen. A credential that would replace a
+//! connection's is read first by `connections.check_credential`, which saves nothing: the
+//! confirmation is asked only when the engine says replacing would ask for it, and names the
+//! account the connection uses now beside the new one (CON-101).
 //!
 //! The secrets the interface holds: the masked fields' text, and once a key or token was taken
 //! from them or read from a file, one buffer that erases itself ([`SecretBytes`]), kept until
@@ -41,10 +42,11 @@ use std::cell::RefCell;
 
 use egui::{Id, RichText, Ui};
 use firecraft_engine::commands::connections::add::KeyNames;
+use firecraft_engine::commands::connections::edit::{PrincipalShown, Principals};
 use firecraft_engine::commands::connections::{
     AddAccessToken, AddAccessTokenParams, AddOutput, AddProject, AddProjectParams,
-    AddServiceAccount, AddServiceAccountParams, NotSaved, Notice, SetCredential,
-    SetCredentialParams,
+    AddServiceAccount, AddServiceAccountParams, CheckCredential, CheckCredentialOutput,
+    CheckCredentialParams, NotSaved, Notice, SetCredential, SetCredentialParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName, Tag};
 use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options, StoreState};
@@ -243,13 +245,10 @@ enum Clipboard {
 
 /// The confirmation CON-101 asks for when the principals differ or one is not known.
 struct Confirm {
-    /// The engine's fact `principals`: which case it is.
-    principals: String,
+    /// What `connections.check_credential` read: whose the credential is now, whose the new
+    /// one is, and how they compare.
+    check: CheckCredentialOutput,
     overlay: Overlay,
-    /// The new key read without saving, for the service account it names (`AddOutput.key`).
-    naming: Option<Invocation<AddOutput>>,
-    /// The project and service account the new key names, once read.
-    new_key: Option<KeyNames>,
 }
 
 /// Add connection, from its first frame to its last.
@@ -278,6 +277,9 @@ pub(crate) struct Add {
     problem: Option<String>,
     clipboard: Clipboard,
     confirm: Option<Confirm>,
+    /// The new credential being read by `connections.check_credential` before it replaces the
+    /// old one, and whether the confirmation is asked whatever the reading says (CON-101).
+    credential_check: Option<(Invocation<CheckCredentialOutput>, bool)>,
     /// The warning about long-lived keys was shown before the key was given (SEC-013).
     warned: bool,
     /// The key file a suggestion named (CON-126): shown with its path, and read only when the
@@ -315,6 +317,7 @@ impl Add {
             problem: None,
             clipboard: Clipboard::None,
             confirm: None,
+            credential_check: None,
             warned: false,
             suggested_key: None,
             focus_done: false,
@@ -421,11 +424,11 @@ impl Add {
         self.kept = None;
         if let Some(confirm) = &mut self.confirm {
             confirm.overlay.close(ctx);
-            if let Some(naming) = confirm.naming.take() {
-                naming.cancel();
-            }
         }
         self.confirm = None;
+        if let Some((checking, _)) = self.credential_check.take() {
+            checking.cancel();
+        }
         self.overlay.close(ctx);
     }
 
@@ -634,14 +637,26 @@ impl Add {
                 }
             }
         }
-        if let Some(confirm) = &mut self.confirm
-            && let Some(naming) = &mut confirm.naming
-            && let Some(result) = ended(naming)
+        if let Some((checking, ask_anyway)) = &mut self.credential_check
+            && let Some(result) = ended(checking)
         {
-            confirm.naming = None;
-            // A key the engine cannot read leaves the dialog as it is: the principal stays
-            // "not known", which the engine's own case already says.
-            confirm.new_key = result.ok().and_then(|output| output.key);
+            let ask_anyway = *ask_anyway;
+            self.credential_check = None;
+            match result {
+                // The confirmation only where replacing would ask for it (CON-101).
+                Ok(check) if check.asks_confirmation || ask_anyway => {
+                    let mut overlay = Overlay::default();
+                    overlay.open_for(None);
+                    self.confirm = Some(Confirm { check, overlay });
+                    self.stage = Stage::Supply;
+                }
+                Ok(_) => self.send_credential(screens, None),
+                Err(error) => {
+                    self.kept = None;
+                    self.stage = Stage::Supply;
+                    self.problem = Some(self.failed(&error));
+                }
+            }
         }
         self.follow_pending(screens);
     }
@@ -691,40 +706,9 @@ impl Add {
                         self.focus_done = true;
                         self.stage = Stage::Result;
                     }
+                    // The credential changed since it was read: read again, and ask.
                     Err(error) if error.code() == CONFIRMATION_REQUIRED => {
-                        let principals = error
-                            .fact(wire!("principals"))
-                            .and_then(|value| value.as_text())
-                            .unwrap_or_default()
-                            .to_owned();
-                        let mut overlay = Overlay::default();
-                        overlay.open_for(None);
-                        // The new key is read once more, without a tag, so that the dialog
-                        // names its service account: nothing is saved or sent (CON-101).
-                        let naming = match (&self.flow, &self.kept) {
-                            (Flow::Credential(connection), Some(key))
-                                if connection.method != MethodName::PastedToken =>
-                            {
-                                Some(screens.engine.call::<AddServiceAccount>(
-                                    AddServiceAccountParams {
-                                        key: secret::parameter(key),
-                                        project_id: None,
-                                        name: None,
-                                        environment: None,
-                                        read_only: false,
-                                        pasted: false,
-                                    },
-                                ))
-                            }
-                            _ => None,
-                        };
-                        self.confirm = Some(Confirm {
-                            principals,
-                            overlay,
-                            naming,
-                            new_key: None,
-                        });
-                        self.stage = Stage::Supply;
+                        self.check_credential(screens, true);
                     }
                     Err(error) => {
                         self.kept = None;
@@ -801,15 +785,9 @@ impl Add {
         self.problem = None;
         self.clipboard = Clipboard::None;
         match &self.flow {
-            Flow::Credential(connection) => {
-                let params = SetCredentialParams {
-                    connection: connection.id.clone(),
-                    key: Some(secret::parameter(&key)),
-                    token: None,
-                };
+            Flow::Credential(_) => {
                 self.kept = Some(key);
-                self.pending = Some(Pending::Set(screens.engine.call::<SetCredential>(params)));
-                self.stage = Stage::Running;
+                self.check_credential(screens, false);
             }
             _ => {
                 self.flow = Flow::Key;
@@ -893,6 +871,31 @@ impl Add {
 
     /// Sends the kept credential to the connection being given one, confirmed with `confirm`
     /// when the engine asked for it (CON-101).
+    /// Has the engine read the kept credential beside the connection's own before anything is
+    /// replaced (CON-101); `ask_anyway` asks for the confirmation whatever the reading says.
+    fn check_credential(&mut self, screens: &Screens, ask_anyway: bool) {
+        let Flow::Credential(connection) = &self.flow else {
+            return;
+        };
+        let Some(kept) = &self.kept else {
+            return;
+        };
+        let secret = secret::parameter(kept);
+        let (key, token) = if connection.method == MethodName::PastedToken {
+            (None, Some(secret))
+        } else {
+            (Some(secret), None)
+        };
+        let params = CheckCredentialParams {
+            connection: connection.id.clone(),
+            key,
+            token,
+        };
+        self.problem = None;
+        self.credential_check = Some((screens.engine.call::<CheckCredential>(params), ask_anyway));
+        self.stage = Stage::Running;
+    }
+
     fn send_credential(&mut self, screens: &Screens, confirm: Option<String>) {
         let Flow::Credential(connection) = &self.flow else {
             return;
@@ -968,6 +971,10 @@ impl Add {
         if let Some(chosen) = super::suggest::show(ui, &screens.suggestions, store.as_ref()) {
             self.choose_suggestion(chosen);
             return;
+        }
+        // On the web, before any method that keeps a credential, where it is safer (SEC-074).
+        if super::capability::safer_choice_notice(ui, screens.platform) {
+            ui.add_space(space::S);
         }
         for method in Method::ALL {
             let availability =
@@ -1500,9 +1507,15 @@ impl Add {
             (Flow::Choose, _) | (Flow::Key, Stage::Supply) => {}
             (_, Stage::Running) => {
                 if Button::new(tr!("Cancel the test")).show(ui).clicked()
-                    && let Some(pending) = self.pending.take()
+                    && (self.pending.is_some() || self.credential_check.is_some())
                 {
-                    pending.cancel();
+                    if let Some(pending) = self.pending.take() {
+                        pending.cancel();
+                    }
+                    if let Some((checking, _)) = self.credential_check.take() {
+                        checking.cancel();
+                        self.kept = None;
+                    }
                     self.stage = match self.flow {
                         Flow::Credential(_) => Stage::Supply,
                         _ => Stage::Details,
@@ -1524,7 +1537,7 @@ impl Add {
                     if supply.clicked() {
                         let ctx = ui.ctx().clone();
                         self.kept = Some(self.token.take(&ctx));
-                        self.send_credential(screens, None);
+                        self.check_credential(screens, false);
                     }
                 }
             }
@@ -1572,31 +1585,36 @@ impl Add {
             return;
         };
         let name = connection.name.clone();
-        let old = words::principal(connection);
-        let principals = confirm.principals.clone();
-        let new_key = confirm.new_key.clone();
-        let reading = confirm.naming.is_some();
+        let old =
+            principal_shown(&confirm.check.old).unwrap_or_else(|| words::principal(connection));
+        let principals = confirm.check.principals;
+        let new = confirm
+            .check
+            .new
+            .address
+            .as_ref()
+            .map(|address| address.shown.clone());
         let answer = overlay::decision(
             ctx,
             Id::unique(ident!("add-connection-confirm")),
             &tr!("Replace the credential of {name}?", name = name.as_str()),
             &mut confirm.overlay,
             |ui| {
-                let text = if principals == wire!("old_unknown") {
+                let text = if principals == Principals::OldUnknown {
                     tr!(
                         "The principal {name} uses now is not known ({old}). The new key \
                          belongs to a service account. Replace the credential anyway?",
                         name = name.as_str(),
                         old = old.as_str()
                     )
-                } else if principals == wire!("new_unknown") {
+                } else if principals == Principals::NewUnknown {
                     tr!(
                         "{name} uses {old} now. The principal of the new credential is not \
                          known. Replace the credential anyway?",
                         name = name.as_str(),
                         old = old.as_str()
                     )
-                } else if principals == wire!("neither_known") {
+                } else if principals == Principals::NeitherKnown {
                     tr!(
                         "Neither the principal {name} uses now nor that of the new credential is \
                          known. Replace the credential anyway?",
@@ -1614,10 +1632,8 @@ impl Add {
                 // Both service accounts side by side, as CON-101 asks: the new one as the
                 // engine read it from the key, cleaned.
                 fact(ui, &tr!("Now"), &old);
-                if let Some(names) = &new_key {
-                    fact(ui, &tr!("New key"), &names.principal.shown);
-                } else if reading {
-                    let _ = feedback::spinner(ui, &tr!("Reading the new key"));
+                if let Some(new) = &new {
+                    fact(ui, &tr!("New key"), new);
                 }
             },
             |ui, first| {
@@ -1633,22 +1649,26 @@ impl Add {
         let (replace, cancelled) = answer.unwrap_or((false, false));
         if replace {
             confirm.overlay.close(ctx);
-            if let Some(naming) = confirm.naming.take() {
-                naming.cancel();
-            }
             self.confirm = None;
             // The engine asked for the connection's name as the confirmation.
             self.send_credential(screens, Some(name));
         } else if cancelled || closed {
             confirm.overlay.close(ctx);
-            if let Some(naming) = confirm.naming.take() {
-                naming.cancel();
-            }
             self.confirm = None;
             self.kept = None;
             self.problem = Some(tr!("The credential was not replaced."));
         }
     }
+}
+
+/// A principal as `connections.check_credential` read it: its address, or for a pasted token the
+/// label the user typed; `None` when neither is known.
+fn principal_shown(principal: &PrincipalShown) -> Option<String> {
+    principal
+        .address
+        .as_ref()
+        .or(principal.label.as_ref())
+        .map(|shown| shown.shown.clone())
 }
 
 /// What the actions row decided.

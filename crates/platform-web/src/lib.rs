@@ -36,13 +36,15 @@
 //! app opens its store at all (SEC-125).
 //!
 //! Whether the page's origin is the deployment's canonical one (REL-034) is read at start by
-//! [`canonical`], whose decision is plain data.
+//! [`canonical`], whose decision is plain data. Which browser the page runs in, as far as reaching
+//! this computer from an HTTPS page goes (CON-030), is read by [`agent`], also plain data.
 //!
 //! What can be tested without a browser lives in `firecraft-ports` (the egress policy, the request
 //! and header rules, redirect decisions) and is tested there. The code in `browser` itself is
 //! checked by the compiler for `wasm32` only; running it needs a browser test harness, which a
 //! later work package brings.
 
+pub mod agent;
 pub mod basis;
 #[cfg(target_arch = "wasm32")]
 mod browser;

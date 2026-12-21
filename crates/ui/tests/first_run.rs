@@ -258,6 +258,28 @@ fn first_run_leads_to_add_connection_with_the_emulators_first() {
 }
 
 #[test]
+fn on_the_web_first_run_says_once_above_the_ways_to_begin_where_production_credentials_are_safer() {
+    covers!(UI: "SEC-074");
+    let sentence = firecraft_ui::app::capability::safer_choice();
+    let mut rig = Rig::new();
+    rig.platform = PlatformKind::Web;
+    rig.first_run = true;
+    let harness = mount(&rig, WIDE);
+    assert!(shows(&harness, WELCOME));
+    // Its first place is after the welcome: Home's copy of it, above everything, is not shown.
+    assert!(
+        position(&harness, &sentence) > position(&harness, WELCOME),
+        "{:#?}",
+        labels(&harness)
+    );
+    assert!(position(&harness, &sentence) < position(&harness, "Try it with the emulators"));
+    // Not on desktop.
+    let harness = mount(&rig_over(&Saved::new()), WIDE);
+    assert!(shows(&harness, WELCOME));
+    assert!(!labels(&harness).contains(&sentence));
+}
+
+#[test]
 fn the_notices_stay_above_first_run() {
     covers!(UI: "UX-165", "UX-160", "UX-132");
     // The web version in a page that keeps no data: what it cannot do comes before first run.

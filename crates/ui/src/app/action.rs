@@ -6,13 +6,16 @@
 //! "interface-only" with the reason (ARC-030, ARC-035). That table is an exhaustive `match`, so a
 //! variant added here without a row in it does not compile.
 //!
-//! The shell's own actions, the workspace tabs, the palette and the settings that this module's
-//! siblings add go through it. Some older screens still run their commands directly from their
-//! buttons; they move here as they are next changed.
+//! The shell's own actions, the workspace tabs, the palette, the settings, Home's **Add
+//! project**, the overview's test and settings and emulator discovery go through it. A step
+//! inside one dialog or one flow (typing, choosing a file, a choice that only moves the flow on,
+//! the dialog's own Cancel or Save) stays with the dialog: it acts on nothing outside it.
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 use firecraft_i18n::tr;
 use firecraft_ports::PlatformKind;
+
+use firecraft_engine::commands::data::DataFamily;
 
 use super::settings::{Section, Setting};
 use super::shell::shortcuts;
@@ -60,6 +63,25 @@ pub enum Action {
     MinimizeWindow,
     /// Closes the window: the desktop app on macOS (UX-007).
     CloseWindow,
+    /// Tests a saved connection again (UX-361, CON-002).
+    TestConnection(String),
+    /// Stops the test of a connection that runs.
+    CancelTest(String),
+    /// Opens the settings of a saved connection (CON-060).
+    ConnectionSettings(String),
+    /// Looks for running emulators (CON-030), adding nothing.
+    FindEmulators,
+    /// Stops looking for emulators.
+    StopFindingEmulators,
+    /// Asks to clear one family of saved data (LOC-002); clearing waits for the confirmation
+    /// this opens.
+    ClearData(DataFamily),
+    /// Asks to erase all data (LOC-050); erasing waits for the confirmation this opens.
+    EraseAllData,
+    /// Exports the settings to a file the user chooses (LOC-045).
+    ExportSettings,
+    /// Imports settings from a file the user chooses, after its review (LOC-045).
+    ImportSettings,
 }
 
 /// The palette's shortcut: `Mod+K` on every platform (spec 006, section 10).
@@ -92,6 +114,15 @@ impl Action {
             Self::ShowDiagnostics,
             Self::MinimizeWindow,
             Self::CloseWindow,
+            Self::TestConnection(sample()),
+            Self::CancelTest(sample()),
+            Self::ConnectionSettings(sample()),
+            Self::FindEmulators,
+            Self::StopFindingEmulators,
+            Self::ClearData(DataFamily::Settings),
+            Self::EraseAllData,
+            Self::ExportSettings,
+            Self::ImportSettings,
         ]
     }
 
@@ -123,6 +154,15 @@ impl Action {
             Self::ShowDiagnostics => tr!("Copy diagnostics"),
             Self::MinimizeWindow => tr!("Minimize window"),
             Self::CloseWindow => tr!("Close window"),
+            Self::TestConnection(_) => tr!("Test again"),
+            Self::CancelTest(_) => tr!("Cancel the test"),
+            Self::ConnectionSettings(_) => tr!("Connection settings"),
+            Self::FindEmulators => tr!("Find emulators"),
+            Self::StopFindingEmulators => tr!("Stop looking"),
+            Self::ClearData(family) => super::data::clear_action(*family),
+            Self::EraseAllData => tr!("Erase all data"),
+            Self::ExportSettings => tr!("Export settings"),
+            Self::ImportSettings => tr!("Import settings"),
         }
     }
 

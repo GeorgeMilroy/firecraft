@@ -22,20 +22,11 @@ use crate::icons::Icon;
 use crate::tokens::space;
 
 /// What a change ended in, shown above Home's list and on the overview until the next one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Outcome {
     Done(String),
-    Failed(String),
-}
-
-/// How the switcher groups its list (CON-108).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Grouping {
-    /// The user's own groups (CON-061).
-    #[default]
-    Groups,
-    /// By credential, with each credential's principal as its heading.
-    Credential,
+    /// What failed, as the one place that reports errors made it (ARC-050).
+    Failed(crate::components::feedback::ErrorReport),
 }
 
 /// What changing connections keeps between frames.
@@ -44,9 +35,6 @@ pub(crate) struct Editing {
     pub settings: settings_of::Flow,
     pub credential: credential::Flow,
     pub arrange: arrange::Arranging,
-    /// How the switcher groups its list. Kept for the run: the engine's settings have no key
-    /// for it yet.
-    pub grouping: Grouping,
     outcome: Option<Outcome>,
 }
 
@@ -65,7 +53,7 @@ pub(crate) fn dialogs(ctx: &egui::Context, screens: &mut Screens) {
     let editing = &mut screens.editing;
     let ended = [
         editing.settings.follow(ctx),
-        editing.credential.follow(),
+        editing.credential.follow(screens.connections.listed()),
         editing.arrange.follow(),
     ];
     for outcome in ended.into_iter().flatten() {
@@ -92,11 +80,12 @@ pub(crate) fn outcome(ui: &mut Ui, screens: &Screens) {
     let Some(outcome) = &screens.editing.outcome else {
         return;
     };
-    let (status, text) = match outcome {
-        Outcome::Done(text) => (Status::Success, text.as_str()),
-        Outcome::Failed(text) => (Status::Danger, text.as_str()),
-    };
-    feedback::banner(ui, status, text, None);
+    match outcome {
+        Outcome::Done(text) => {
+            let _ = feedback::banner(ui, Status::Success, text, None);
+        }
+        Outcome::Failed(report) => super::view::banner(ui, Status::Danger, report),
+    }
     ui.add_space(space::S);
 }
 

@@ -51,6 +51,18 @@ fn parity(action: &Action) -> Parity {
             InterfaceOnly("shows text made from what the interface already holds, to copy")
         }
         Action::MinimizeWindow | Action::CloseWindow => InterfaceOnly("acts on the window"),
+        Action::TestConnection(_) => Command("connections.test"),
+        Action::CancelTest(_) | Action::StopFindingEmulators => {
+            InterfaceOnly("cancels a command the interface started; the CLI stops one by ending it")
+        }
+        Action::ConnectionSettings(_) => {
+            InterfaceOnly("opens a dialog; saving there is the command connections.update")
+        }
+        Action::FindEmulators => Command("connections.discover_emulators"),
+        Action::ClearData(_) => Command("data.clear"),
+        Action::EraseAllData => Command("data.erase_all"),
+        Action::ExportSettings => Command("settings.export"),
+        Action::ImportSettings => Command("settings.import"),
     }
 }
 

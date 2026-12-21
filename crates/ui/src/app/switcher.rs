@@ -11,7 +11,7 @@ use firecraft_engine::connections::view::ConnectionView;
 use firecraft_i18n::tr;
 
 use super::connections;
-use super::editing::{self, Grouping, colour};
+use super::editing::{self, colour};
 use super::screens::Screens;
 use crate::a11y;
 use crate::appearance::Look;
@@ -23,6 +23,7 @@ use crate::icons::Icon;
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::{self, space};
+use firecraft_engine::settings::SwitcherGrouping;
 
 /// The colors the switcher draws on its menu (UX-064).
 pub const INKS: &[Ink] = &[GROUP, NOTE, NAME, DETAIL, LOCK];
@@ -129,7 +130,8 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
         .min(ui.ctx().content_rect().width() - space::XL)
         .max(tokens::shape::MENU_WIDTH.min(ui.ctx().content_rect().width()));
     let search = &mut screens.switcher_search;
-    let grouping = &mut screens.editing.grouping;
+    // Read from and kept in the setting `interface.switcher_grouping` (CON-108).
+    let mut grouping = screens.preferences.switcher_grouping;
     let mut chosen = None;
     let _ = menu_button(ui, &label, Some(icon), |ui| {
         // A long name wraps in the menu's width, so that the menu fits the narrowest window.
@@ -149,7 +151,7 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
             ui.separator();
         }
         // The user's groups, or one group per credential (CON-108).
-        let mut by = usize::from(*grouping == Grouping::Credential);
+        let mut by = usize::from(grouping == SwitcherGrouping::Credential);
         let _ = segmented(
             ui,
             &tr!("Group by"),
@@ -157,10 +159,10 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
             &[tr!("Your groups"), tr!("Credential")],
             None,
         );
-        *grouping = if by == 1 {
-            Grouping::Credential
+        grouping = if by == 1 {
+            SwitcherGrouping::Credential
         } else {
-            Grouping::Groups
+            SwitcherGrouping::Groups
         };
         ui.add_space(space::XS);
         if listed.len() > tokens::SEARCH_ABOVE {
@@ -180,9 +182,9 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
                     .color(NOTE.color(&palette)),
             );
         }
-        let sections = match *grouping {
-            Grouping::Groups => connections::sections(&shown),
-            Grouping::Credential => editing::by_credential(&shown),
+        let sections = match grouping {
+            SwitcherGrouping::Groups => connections::sections(&shown),
+            SwitcherGrouping::Credential => editing::by_credential(&shown),
         };
         for (group, members) in sections {
             if let Some(group) = &group {
@@ -204,5 +206,10 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) -> Option<String> {
             }
         }
     });
+    if grouping != screens.preferences.switcher_grouping {
+        let mut preferences = screens.preferences;
+        preferences.switcher_grouping = grouping;
+        screens.set_preferences(preferences);
+    }
     chosen
 }

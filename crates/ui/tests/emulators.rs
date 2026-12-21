@@ -215,6 +215,17 @@ fn the_project_the_emulators_run_for_is_used_and_another_typed_is_refused_by_nam
     let mut harness = method(&emulating, WIDE);
     only_firestore(&emulating, &mut harness);
     retype(&mut harness, "Project ID", OTHER_PROJECT);
+    emulating.settle(&mut harness);
+    // The engine's reading of what is typed names the project before anything is sent.
+    assert!(
+        says(
+            &harness,
+            "These emulators run for the project demo-project, not demo-other: adding saves \
+             nothing."
+        ),
+        "{}",
+        everything(&harness)
+    );
     press(&emulating, &mut harness, "Add and test");
     assert!(
         says(
@@ -349,7 +360,7 @@ fn another_host_is_added_only_after_its_warning_and_keeps_a_not_encrypted_marker
     press(&emulating, &mut harness, "Add and test");
     assert!(says(
         &harness,
-        "Not encrypted: requests to emulators.example.test:8080"
+        "Not encrypted: requests to http://emulators.example.test:8080"
     ));
     assert!(
         emulating.connections().is_empty(),
@@ -396,6 +407,94 @@ fn an_https_address_is_shown_with_its_scheme_and_needs_no_warning() {
     );
     assert!(says(&harness, "https://emulators.example.test:8443"));
     assert!(!says(&harness, "Not encrypted"));
+}
+
+#[test]
+fn each_address_is_read_by_the_engine_as_it_is_typed_and_the_form_says_what_it_read() {
+    covers!(UI: "CON-035", "CON-122", "SEC-022");
+    let emulating = Emulating::new();
+    let mut harness = method(&emulating, WIDE);
+    only_firestore(&emulating, &mut harness);
+    // Loopback over plain HTTP is not warned of.
+    assert!(!says(&harness, "Not encrypted"));
+    // Another host over plain HTTP is, as soon as it is typed, before anything is added.
+    retype(&mut harness, "Cloud Firestore address", OTHER_HOST);
+    emulating.settle(&mut harness);
+    assert!(
+        says(
+            &harness,
+            "Not encrypted: requests to http://emulators.example.test:8080"
+        ),
+        "{}",
+        everything(&harness)
+    );
+    assert!(emulating.connections().is_empty());
+    // Behind TLS it is not.
+    retype(
+        &mut harness,
+        "Cloud Firestore address",
+        "https://emulators.example.test:8443",
+    );
+    emulating.settle(&mut harness);
+    assert!(!says(&harness, "Not encrypted"));
+    // An address the engine cannot read is refused by name, with where the problem is.
+    retype(&mut harness, "Cloud Firestore address", "127.0.0.1:99999");
+    emulating.settle(&mut harness);
+    assert!(
+        says(&harness, "The address of Cloud Firestore cannot be used"),
+        "{}",
+        everything(&harness)
+    );
+    assert!(emulating.connections().is_empty());
+    assert!(
+        emulating
+            .suite
+            .sent()
+            .iter()
+            .all(|place| !place.starts_with("emulators.")),
+        "reading an address sends nothing to it"
+    );
+}
+
+#[test]
+fn on_the_web_the_page_says_what_the_browser_may_ask_and_looks_only_when_asked() {
+    covers!(UI: "CON-030");
+    let notice = firecraft_ui::app::capability::local_network_notice();
+    let emulating = Emulating::on(PlatformKind::Web);
+    let mut harness = method(&emulating, WIDE);
+    assert!(says(&harness, &notice), "{}", everything(&harness));
+    assert!(
+        emulating.suite.sent().is_empty(),
+        "nothing is sent before the user asks"
+    );
+    assert!(has(&harness, Role::Button, "Find emulators"));
+    press(&emulating, &mut harness, "Find emulators");
+    assert!(!emulating.suite.sent().is_empty());
+    assert!(!says(&harness, &notice));
+}
+
+#[test]
+fn a_browser_that_cannot_reach_this_computer_from_an_https_page_is_not_asked_to() {
+    covers!(UI: "CON-030");
+    use firecraft_ui::app::capability::{Browser, loopback_blocked_notice};
+    let emulating = Emulating::on(PlatformKind::Web);
+    let mut harness =
+        emulating.mount_with(WIDE, HEIGHT, |app| app.with_browser(Browser::Safari, true));
+    press(&emulating, &mut harness, "Add project");
+    press(&emulating, &mut harness, "Connect to the emulators");
+    assert!(says(&harness, &loopback_blocked_notice()));
+    assert!(!has(&harness, Role::Button, "Find emulators"));
+    assert!(emulating.suite.sent().is_empty());
+    // The same browser over plain HTTP, and the others over HTTPS, are offered Find.
+    for (browser, secure) in [(Browser::Safari, false), (Browser::AsksOrAllows, true)] {
+        let emulating = Emulating::on(PlatformKind::Web);
+        let mut harness =
+            emulating.mount_with(WIDE, HEIGHT, |app| app.with_browser(browser, secure));
+        press(&emulating, &mut harness, "Add project");
+        press(&emulating, &mut harness, "Connect to the emulators");
+        assert!(!says(&harness, &loopback_blocked_notice()), "{browser:?}");
+        assert!(has(&harness, Role::Button, "Find emulators"), "{browser:?}");
+    }
 }
 
 #[test]

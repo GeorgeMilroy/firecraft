@@ -210,10 +210,13 @@ impl Arranging {
         self.running = None;
         Some(match result {
             Ok(_) => Outcome::Done(done),
-            Err(error) => Outcome::Failed(tr!(
-                "The order was not changed: {problem}, code {code}.",
-                problem = view::category_name(error.category()).to_lowercase(),
-                code = error.code().as_str()
+            Err(error) => Outcome::Failed(view::stated(
+                &error,
+                tr!(
+                    "The order was not changed: {problem}, code {code}.",
+                    problem = view::category_name(error.category()).to_lowercase(),
+                    code = error.code().as_str()
+                ),
             )),
         })
     }

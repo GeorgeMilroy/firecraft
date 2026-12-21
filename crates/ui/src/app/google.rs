@@ -37,6 +37,7 @@ use crate::a11y;
 use crate::appearance::Look;
 use crate::components::chip::{Environment, Status, Tone, chip, environment_tag};
 use crate::components::choice::radio_group;
+use crate::components::feedback::ErrorReport;
 use crate::components::menu::{MenuItem, return_focus_on_close};
 use crate::components::overlay::{self, Overlay};
 use crate::components::{Button, IconButton, TextField, feedback};
@@ -66,7 +67,7 @@ const CANVAS_DATA: Ink = Ink::text(Token::TextSecondary, &[Token::Canvas]);
 enum Listing {
     Running(Invocation<ListOutput>),
     Listed(Box<ListOutput>),
-    Failed(String),
+    Failed(ErrorReport),
     Cancelled,
 }
 
@@ -80,7 +81,7 @@ struct Adding {
     /// The index of the chosen tag; none at first (CON-003).
     tag: usize,
     running: Option<Invocation<AddOutput>>,
-    problem: Option<String>,
+    problem: Option<ErrorReport>,
 }
 
 /// Signing an account out (CON-106, CON-109, SEC-124).
@@ -110,6 +111,8 @@ struct Statement {
 #[derive(Clone, Debug)]
 enum Outcome {
     Said(Status, String),
+    /// What failed, as the one place that reports errors made it (ARC-050).
+    Failed(ErrorReport),
     /// The revocation could not be confirmed: the page where the access is removed by hand.
     Unconfirmed {
         address: String,
@@ -207,9 +210,12 @@ impl Accounts {
                 *listing = match result {
                     Ok(output) => Listing::Listed(Box::new(output)),
                     Err(error) if error.category() == Category::Cancelled => Listing::Cancelled,
-                    Err(error) => Listing::Failed(tr!(
-                        "The projects could not be listed: {failure}.",
-                        failure = failure(&error)
+                    Err(error) => Listing::Failed(view::stated(
+                        &error,
+                        tr!(
+                            "The projects could not be listed: {failure}.",
+                            failure = failure(&error)
+                        ),
                     )),
                 };
             }
@@ -260,14 +266,14 @@ impl Accounts {
                         page: output.manual_page.unwrap_or_default().to_owned(),
                     },
                 },
-                Err(error) => Outcome::Said(
-                    Status::Danger,
+                Err(error) => Outcome::Failed(view::stated(
+                    &error,
                     tr!(
                         "{address} was not signed out: {failure}.",
                         address = address,
                         failure = failure(&error)
                     ),
-                ),
+                )),
             });
         }
         if let Some(running) = &mut self.adding.running
@@ -288,20 +294,23 @@ impl Accounts {
                         self.adding.target = None;
                         self.added = Some(connection.id.clone());
                     } else if output.not_saved == Some(NotSaved::ProjectUnknown) {
-                        self.adding.problem = Some(tr!(
+                        self.adding.problem = Some(view::said(tr!(
                             "Google does not know this project for this account, so nothing was \
                              saved. Check the project ID, or type another one."
-                        ));
+                        )));
                     } else {
-                        self.adding.problem = Some(tr!(
+                        self.adding.problem = Some(view::said(tr!(
                             "The project was not added; the test did not let it be saved."
-                        ));
+                        )));
                     }
                 }
                 Err(error) => {
-                    self.adding.problem = Some(tr!(
-                        "The project was not added: {failure}.",
-                        failure = failure(&error)
+                    self.adding.problem = Some(view::stated(
+                        &error,
+                        tr!(
+                            "The project was not added: {failure}.",
+                            failure = failure(&error)
+                        ),
                     ));
                 }
             }
@@ -635,6 +644,10 @@ pub(crate) fn outcome(ui: &mut Ui, screens: &mut Screens) {
             feedback::banner(ui, status, &text, None);
             ui.add_space(space::S);
         }
+        Some(Outcome::Failed(report)) => {
+            view::banner(ui, Status::Danger, &report);
+            ui.add_space(space::S);
+        }
         Some(Outcome::Unconfirmed { address, page }) => {
             feedback::banner(
                 ui,
@@ -898,8 +911,8 @@ fn listing(
             Listing::Cancelled => {
                 say(ui, &tr!("The listing was cancelled."), palette);
             }
-            Listing::Failed(text) => {
-                feedback::banner(ui, Status::Danger, text, None);
+            Listing::Failed(report) => {
+                view::banner(ui, Status::Danger, report);
                 type_offer(ui, &mut chosen);
             }
             Listing::Listed(output) if output.scope_not_granted => {
@@ -1182,7 +1195,7 @@ fn add_dialog(ctx: &egui::Context, screens: &mut Screens) {
         |ui| {
             let palette = *Palette::of(ui.visuals().dark_mode);
             if let Some(problem) = &problem {
-                feedback::banner(ui, Status::Danger, problem, None);
+                view::banner(ui, Status::Danger, problem);
                 ui.add_space(space::S);
             }
             match &project {

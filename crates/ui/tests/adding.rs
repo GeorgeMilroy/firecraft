@@ -1108,6 +1108,39 @@ fn replacing_with_a_key_of_another_service_account_names_both_accounts() {
 }
 
 #[test]
+fn a_new_key_of_the_same_service_account_is_read_first_and_replaces_without_asking() {
+    covers!(UI: "CON-101");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    let first = add_with_key(&adding, &mut harness, ACCOUNT, 3);
+    harness
+        .state_mut()
+        .0
+        .add_connection(AddStart::Credential(first));
+    harness.run_ok();
+    adding.picker.choose_files(vec![FakeFileSource::new(
+        "rotated.json",
+        key_file(ACCOUNT, 5).into_bytes(),
+    )]);
+    press(&adding, &mut harness, "Choose a key file");
+    // The engine read the new key and said replacing asks nothing: no confirmation is shown.
+    assert!(!has(
+        &harness,
+        Role::Dialog,
+        "Replace the credential of demo-project?"
+    ));
+    assert_eq!(
+        adding.connections()[0].principal.as_ref().unwrap().shown,
+        ACCOUNT
+    );
+    assert!(
+        has(&harness, Role::Button, "Done"),
+        "{}",
+        everything(&harness)
+    );
+}
+
+#[test]
 fn once_a_key_is_kept_the_file_is_said_to_be_no_longer_needed() {
     covers!(UI: "SEC-006");
     let adding = Adding::new();

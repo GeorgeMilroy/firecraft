@@ -441,6 +441,40 @@ fn the_web_home_says_that_the_desktop_app_or_a_hosted_copy_is_safer_for_producti
     assert!(!shows(&harness, &sentence));
 }
 
+#[test]
+fn on_the_web_add_connection_says_where_production_credentials_are_safer_before_the_methods() {
+    covers!(UI: "SEC-074");
+    let sentence = firecraft_ui::app::capability::safer_choice();
+    let web = common::adding::Adding::on(PlatformKind::Web);
+    let mut harness = web.mount(WIDE, TALL);
+    common::adding::open_add(&mut harness);
+    // Read inside the dialog only: Home behind it says the same sentence.
+    let mut text = String::new();
+    for node in harness
+        .get_by_role_and_label(Role::Dialog, "Add connection")
+        .children_recursive()
+    {
+        let node = node.accesskit_node();
+        for part in [node.label(), node.value(), node.description()]
+            .into_iter()
+            .flatten()
+        {
+            text.push_str(&part);
+            text.push('\n');
+        }
+    }
+    let notice = text.find(&sentence).expect("the notice in Add connection");
+    let first_method = text
+        .find("Use a service account key")
+        .expect("the key method");
+    assert!(notice < first_method, "{text}");
+    // Not on desktop.
+    let desktop = common::adding::Adding::on(PlatformKind::Desktop);
+    let mut harness = desktop.mount(WIDE, TALL);
+    common::adding::open_add(&mut harness);
+    assert!(!everything(&harness).contains(&sentence));
+}
+
 // ----- pictures --------------------------------------------------------------------------------
 
 /// A view to snapshot: its name, the platform and how to reach it.

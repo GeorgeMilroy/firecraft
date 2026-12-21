@@ -81,7 +81,7 @@ enum Leave {
 
 /// Whether first run shows now: on Home's place, with nothing saved that the app can see, while
 /// it was not left.
-fn due(screens: &Screens) -> bool {
+pub(crate) fn due(screens: &Screens) -> bool {
     if screens.first_run.left
         || screens.preferences.first_run_completed
         || !screens.store.settled()
@@ -216,6 +216,10 @@ fn show(ui: &mut Ui, screens: &mut Screens) -> Option<Leave> {
     });
     ui.add_space(space::M);
 
+    // On the web, before the ways to begin, where production credentials are safer (SEC-074).
+    if super::capability::safer_choice_notice(ui, screens.platform) {
+        ui.add_space(space::M);
+    }
     card(ui, Some(&tr!("Try it with the emulators")), |ui| {
         ui.set_width(ui.available_width());
         ui.label(

@@ -1,20 +1,21 @@
 //! Removing a credential with every connection that uses it (CON-109, SEC-007, SEC-124), from a
 //! connection's menu and from its settings.
 //!
-//! The engine is asked first: its refusal for want of a confirmation says how many connections
-//! go and that the credential is destroyed, and the confirmation lists them by name, as Home
-//! lists them. Cancel has the first focus, and the confirmation sent is the one the engine asked
-//! for: the connection's name, which the user does not type. A Google sign-in is removed by
+//! The engine is asked first (`connections.credential_users`, which removes nothing): it answers
+//! the connections that go with the credential, the same ones removing it removes, and the
+//! confirmation lists exactly those, by name and tag. Cancel has the first focus, and the
+//! confirmation sent is the one the engine asks for: the connection's name, which the user does
+//! not type. A Google sign-in is removed by
 //! signing the account out, which Home already offers; it is not built twice.
 
 use egui::{Id, Response, RichText, Ui};
 use firecraft_engine::commands::connections::{
-    RemoveCredential, RemoveCredentialOutput, RemoveCredentialParams,
+    CredentialUsers, CredentialUsersOutput, RemoveCredential, RemoveCredentialOutput,
+    RemoveCredentialParams,
 };
 use firecraft_engine::connections::view::{ConnectionView, MethodName};
-use firecraft_engine::{CONFIRMATION_REQUIRED, Invocation, Options};
+use firecraft_engine::{Invocation, Options};
 use firecraft_i18n::tr;
-use firecraft_model::{Category, Error, FactValue};
 
 use super::super::connections;
 use super::super::kept::ended;
@@ -26,10 +27,10 @@ use crate::components::overlay::{self, Overlay};
 use crate::components::{Button, feedback};
 use crate::fonts::{self, Type};
 use crate::icons::Icon;
+use crate::ident;
 use crate::tokens::color::{Palette, Token};
 use crate::tokens::contrast::Ink;
 use crate::tokens::space;
-use crate::{ident, wire};
 
 /// The colors the confirmation draws (UX-064).
 pub const INKS: &[Ink] = &[TEXT, DATA];
@@ -83,23 +84,45 @@ impl Removal {
     }
 }
 
-/// What the engine said removing the credential would do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What the engine said removing the credential would do: the connections that go with it, as
+/// Home lists them, in Home's order. A connection the engine names that Home has not listed yet
+/// is named by its ID.
+#[derive(Clone, Debug)]
 struct Statement {
-    /// How many connections go with it.
-    count: u64,
+    users: Vec<User>,
+}
+
+/// One connection that goes with the credential.
+#[derive(Clone, Debug)]
+enum User {
+    Listed(Box<ConnectionView>),
+    Unlisted(String),
+}
+
+impl User {
+    fn name(&self) -> String {
+        match self {
+            Self::Listed(view) => view.name.clone(),
+            Self::Unlisted(id) => id.clone(),
+        }
+    }
 }
 
 impl Statement {
-    fn of(error: &Error) -> Option<Self> {
-        if error.code() != CONFIRMATION_REQUIRED {
-            return None;
-        }
-        let count = match error.fact(wire!("connections")) {
-            Some(FactValue::Unsigned(count)) => count,
-            _ => return None,
-        };
-        Some(Self { count })
+    fn of(output: &CredentialUsersOutput, listed: &[ConnectionView]) -> Self {
+        let mut users: Vec<User> = listed
+            .iter()
+            .filter(|view| output.connections.contains(&view.id))
+            .map(|view| User::Listed(Box::new(view.clone())))
+            .collect();
+        users.extend(
+            output
+                .connections
+                .iter()
+                .filter(|id| !listed.iter().any(|view| view.id == **id))
+                .map(|id| User::Unlisted(id.clone())),
+        );
+        Self { users }
     }
 }
 
@@ -109,29 +132,22 @@ pub(crate) struct Flow {
     overlay: Overlay,
     /// The connection it was asked from, and the kind of its credential.
     target: Option<(ConnectionView, Removal)>,
-    /// The connections Home listed with the same credential, in Home's order.
-    users: Vec<ConnectionView>,
     statement: Option<Load<Statement>>,
-    asking: Option<Invocation<RemoveCredentialOutput>>,
+    asking: Option<Invocation<CredentialUsersOutput>>,
     running: Option<(Vec<String>, Invocation<RemoveCredentialOutput>)>,
 }
 
 impl Flow {
-    /// Takes in what the engine answered.
-    pub(crate) fn follow(&mut self) -> Option<Outcome> {
+    /// Takes in what the engine answered; `listed` are the connections as Home lists them.
+    pub(crate) fn follow(&mut self, listed: &[ConnectionView]) -> Option<Outcome> {
         if let Some(asking) = &mut self.asking
             && let Some(result) = ended(asking)
         {
             self.asking = None;
             let what = tr!("What removing the credential would do could not be read.");
             self.statement = Some(match result {
-                Err(error) => Statement::of(&error)
-                    .map_or_else(|| Load::Failed(view::report(&error, &what)), Load::Ready),
-                // The engine removes only with the confirmation; it never ran here.
-                Ok(_) => Load::Failed(view::report(
-                    &Error::new(Category::Internal, CONFIRMATION_REQUIRED),
-                    &what,
-                )),
+                Ok(output) => Load::Ready(Statement::of(&output, listed)),
+                Err(error) => Load::Failed(view::report(&error, &what)),
             });
         }
         let (names, running) = self.running.as_mut()?;
@@ -145,10 +161,13 @@ impl Flow {
                 count = output.removed.len(),
                 names = names,
             )),
-            Err(error) => Outcome::Failed(tr!(
-                "The credential was not removed: {problem}, code {code}.",
-                problem = view::category_name(error.category()).to_lowercase(),
-                code = error.code().as_str()
+            Err(error) => Outcome::Failed(view::stated(
+                &error,
+                tr!(
+                    "The credential was not removed: {problem}, code {code}.",
+                    problem = view::category_name(error.category()).to_lowercase(),
+                    code = error.code().as_str()
+                ),
             )),
         })
     }
@@ -171,24 +190,13 @@ pub(crate) fn start(
         }
         return;
     }
-    let users: Vec<ConnectionView> = screens
-        .connections
-        .listed()
-        .iter()
-        .filter(|other| {
-            other.id == view.id
-                || (view.credential.is_some() && other.credential == view.credential)
-        })
-        .cloned()
-        .collect();
     let flow = &mut screens.editing.credential;
     flow.target = Some((view.clone(), removal));
-    flow.users = users;
     flow.statement = Some(Load::Loading);
     flow.asking = Some(
         screens
             .engine
-            .call::<RemoveCredential>(RemoveCredentialParams {
+            .call::<CredentialUsers>(RemoveCredentialParams {
                 connection: Some(view.id.clone()),
                 account: None,
             }),
@@ -207,8 +215,16 @@ fn text(ui: &mut Ui, sentence: &str) {
 }
 
 /// One connection that goes: its name, project and tag.
-fn user(ui: &mut Ui, view: &ConnectionView) {
+fn user(ui: &mut Ui, user: &User) {
     let palette = *Palette::of(ui.visuals().dark_mode);
+    let User::Listed(view) = user else {
+        ui.label(
+            RichText::new(user.name())
+                .text_style(Type::Mono.style())
+                .color(DATA.color(&palette)),
+        );
+        return;
+    };
     ui.horizontal_wrapped(|ui| {
         ui.label(
             Type::Body
@@ -232,7 +248,6 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
         return;
     };
     let statement = flow.statement.clone();
-    let users = flow.users.clone();
     let title = match removal {
         Removal::Token => tr!("Remove the token of {name}?", name = target.name.as_str()),
         _ => tr!("Remove the key of {name}?", name = target.name.as_str()),
@@ -260,10 +275,6 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
                     ),
                 ),
             }
-            for view in &users {
-                user(ui, view);
-            }
-            ui.add_space(space::S);
             match &statement {
                 None | Some(Load::Loading) => {
                     view::loading(ui, &tr!("Reading what removing it would do"));
@@ -272,12 +283,17 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
                     let _ = feedback::error_panel(ui, report);
                 }
                 Some(Load::Ready(statement)) => {
+                    // Exactly the connections the engine removes with it.
+                    for one in &statement.users {
+                        user(ui, one);
+                    }
+                    ui.add_space(space::S);
                     text(
                         ui,
                         &tr!(
                             one: "{count} connection is removed, and the credential is destroyed. This cannot be undone.",
                             other: "{count} connections are removed, and the credential is destroyed. This cannot be undone.",
-                            count = statement.count,
+                            count = statement.users.len(),
                         ),
                     );
                 }
@@ -313,7 +329,10 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
             },
             options,
         );
-        let names = users.iter().map(|view| view.name.clone()).collect();
+        let names = match &statement {
+            Some(Load::Ready(statement)) => statement.users.iter().map(User::name).collect(),
+            _ => Vec::new(),
+        };
         let flow = &mut screens.editing.credential;
         flow.running = Some((names, running));
     }

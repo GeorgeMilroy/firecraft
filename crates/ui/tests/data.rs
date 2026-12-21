@@ -578,6 +578,44 @@ fn a_page_that_cannot_keep_data_says_why_on_home_and_in_data_and_offers_the_desk
     }
 }
 
+#[test]
+fn at_an_address_that_is_not_the_sites_main_one_home_and_data_say_why_nothing_is_kept() {
+    // The page keeps nothing at an origin that is not the deployment's canonical one, or when
+    // it could not read which one is (REL-034); the browser host says which, and the interface
+    // says it where it says why nothing is saved, in place of a reason the report does not give.
+    covers!(UI: "REL-034");
+    covers!(UI: "SEC-125");
+    use firecraft_ui::app::capability::NotCanonical;
+    for (why, words) in [
+        (
+            NotCanonical::Elsewhere,
+            "this address is not the site's main address, and FireCraft is taking you there",
+        ),
+        (
+            NotCanonical::Unreadable,
+            "it could not read which address is the site's main one",
+        ),
+    ] {
+        let mut rig = Rig::new();
+        rig.platform = PlatformKind::Web;
+        rig.capabilities = web_store_ports(&rig);
+        let mut harness = rig.mount_with(1280.0, 2400.0, |app| app.with_not_canonical(why));
+        settle(&rig, &mut harness);
+        assert_eq!(state(&harness), StoreState::Absent);
+        for place in ["Home", "Settings → Data"] {
+            let text = everything(&harness);
+            assert!(text.contains("FireCraft saves nothing here"), "{place}");
+            assert!(text.contains(words), "{place} {why:?}: {text}");
+            if why == NotCanonical::Unreadable {
+                assert!(text.contains("Reloading the page tries again."), "{place}");
+            }
+            if place == "Home" {
+                open_data(&rig, &mut harness);
+            }
+        }
+    }
+}
+
 /// A browser's persistent storage that answers `answer`, and counts how often it was asked.
 struct Storage {
     answer: firecraft_ui::app::Persistence,
@@ -987,6 +1025,38 @@ fn an_imported_files_name_is_shown_cleaned_and_cut() {
             .iter()
             .all(|label| !label.contains('\u{202E}'))
     );
+}
+
+#[test]
+fn a_refusal_said_in_data_reaches_the_diagnostics_by_its_code() {
+    // Data says a refused import in a sentence of its own; it goes through the one place that
+    // reports errors, so the diagnostics count it by its code (ARC-050, ARC-082).
+    covers!(UI: "ARC-050");
+    let saved = Saved::new();
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    import(&rig, &mut harness, "broken.json", "{\n  \"firecraft\": ");
+    assert!(
+        everything(&harness).contains("broken.json was not imported: it is not JSON."),
+        "{}",
+        everything(&harness)
+    );
+    harness
+        .get_by_role_and_label(Role::Group, "About")
+        .scroll_to_me();
+    harness.run_ok();
+    click(&mut harness, "Copy diagnostics");
+    settle(&rig, &mut harness);
+    let shown = harness
+        .query_all_by_role(Role::MultilineTextInput)
+        .find(|node| node.accesskit_node().label().as_deref() == Some("Diagnostics"))
+        .expect("the bundle is shown")
+        .accesskit_node()
+        .value()
+        .unwrap_or_default();
+    assert!(shown.contains("settings.file.not_json"), "{shown}");
+    assert!(!shown.contains("broken.json"), "{shown}");
 }
 
 #[test]

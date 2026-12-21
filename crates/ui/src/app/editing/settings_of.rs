@@ -3,7 +3,8 @@
 //!
 //! The project and the hosts are shown and cannot be changed (SEC-054). Only what the user
 //! changed is sent. A value the interface can judge is judged on Save, next to its field; a value
-//! the engine refuses is said with the field it belongs to. The engine asks no confirmation of a
+//! the engine refuses is said with the field it belongs to, which the engine names (the fact
+//! `setting`), and that field takes the focus (CON-112). The engine asks no confirmation of a
 //! change of tag or of read-only, so none is asked here; the dialog says in words what such a
 //! change does before it is saved (SEC-050, SEC-051).
 
@@ -57,6 +58,22 @@ pub(crate) enum Field {
 }
 
 impl Field {
+    /// The field of the engine's key `key`, as the fact `setting` of a refusal names it.
+    fn of_key(key: &str) -> Option<Self> {
+        [
+            (wire!("name"), Self::Name),
+            (wire!("colour"), Self::Colour),
+            (wire!("default_database"), Self::Database),
+            (wire!("quota_project"), Self::Quota),
+            (wire!("request_concurrency"), Self::Concurrency),
+            (wire!("notes"), Self::Notes),
+            (wire!("environment"), Self::Environment),
+            (wire!("read_only"), Self::ReadOnly),
+        ]
+        .into_iter()
+        .find_map(|(known, field)| (known == key).then_some(field))
+    }
+
     /// The setting's label, as the dialog shows it.
     fn label(self) -> String {
         match self {
@@ -241,6 +258,8 @@ pub(crate) struct Refusal {
     /// The setting, when one is known.
     field: Option<Field>,
     sentence: String,
+    /// The engine's error, when the engine refused: what the diagnostics count (ARC-050).
+    error: Option<Error>,
 }
 
 impl Refusal {
@@ -248,21 +267,34 @@ impl Refusal {
         Self {
             field: Some(field),
             sentence: tr!("{field}: {reason}", field = field.label(), reason = reason),
+            error: None,
         }
     }
 
     /// The engine's refusal of `fields`, the settings that were sent.
     fn of(error: &Error, fields: &[Field]) -> Self {
+        Self {
+            error: Some(error.clone()),
+            ..Self::said(error, fields)
+        }
+    }
+
+    fn said(error: &Error, fields: &[Field]) -> Self {
         let code = error.code();
         let field = if code == WRONG_KIND || code == LOCAL_IS_FOR_EMULATORS {
             Some(Field::Environment)
         } else if code.as_str() == wire!("clients.project_id_invalid") {
             Some(Field::Quota)
         } else if code == SETTING_INVALID {
-            match fields {
+            // The engine names the setting it refused; an older answer may not.
+            let named = error
+                .fact(wire!("setting"))
+                .and_then(|value| value.as_text())
+                .and_then(Field::of_key);
+            named.or(match fields {
                 [one] => Some(*one),
                 _ => None,
-            }
+            })
         } else {
             None
         };
@@ -281,6 +313,7 @@ impl Refusal {
             ),
             None if code == SETTING_INVALID => Self {
                 field: None,
+                error: None,
                 sentence: tr!(
                     "One of the changed settings was refused, so nothing was saved: {fields}. \
                      Change one at a time to see which.",
@@ -293,6 +326,7 @@ impl Refusal {
             },
             None => Self {
                 field: None,
+                error: None,
                 sentence: tr!(
                     "The settings were not saved: {problem}, code {code}.",
                     problem = view::category_name(error.category()).to_lowercase(),
@@ -317,18 +351,24 @@ pub(crate) struct Flow {
     form: Option<Form>,
     saving: Option<(String, Vec<Field>, Invocation<UpdateOutput>)>,
     refusal: Option<Refusal>,
+    /// The field the engine refused, which takes the focus at the next frame (CON-112).
+    focus: Option<Field>,
 }
 
 impl Flow {
     /// Opens the settings of `view`; `opener` gets the focus back when the dialog closes.
     pub(crate) fn open(&mut self, view: &ConnectionView, opener: Option<&Response>) {
+        self.open_for(view, opener.map(|opener| opener.id));
+    }
+
+    /// Opens the settings of `view`; the control of the ID `opener` gets the focus back when the
+    /// dialog closes.
+    pub(crate) fn open_for(&mut self, view: &ConnectionView, opener: Option<egui::Id>) {
         self.target = Some(view.clone());
         self.form = Some(Form::of(view));
         self.refusal = None;
-        match opener {
-            Some(opener) => self.overlay.open(opener),
-            None => self.overlay.open_for(None),
-        }
+        self.focus = None;
+        self.overlay.open_for(opener);
     }
 
     /// Takes in a save that ended: closes the dialog once saved, or says the refusal.
@@ -351,13 +391,17 @@ impl Flow {
             Err(error) => {
                 let refusal = Refusal::of(&error, &fields);
                 if self.overlay.is_open() {
+                    self.focus = refusal.field;
                     self.refusal = Some(refusal);
                     None
                 } else {
-                    Some(Outcome::Failed(tr!(
-                        "The settings of {name} were not saved. {reason}",
-                        name = name,
-                        reason = refusal.sentence
+                    Some(Outcome::Failed(view::stated(
+                        &error,
+                        tr!(
+                            "The settings of {name} were not saved. {reason}",
+                            name = name,
+                            reason = refusal.sentence
+                        ),
                     )))
                 }
             }
@@ -483,13 +527,24 @@ fn body(
     form: &mut Form,
     refusal: Option<&Refusal>,
     busy: bool,
+    focus: &mut Option<Field>,
 ) -> bool {
     let busy_reason = busy.then(|| tr!("Wait until the settings are saved."));
     let disabled = busy_reason.as_deref();
     if let Some(refusal) = refusal {
+        if let Some(error) = &refusal.error {
+            view::note(ui.ctx(), error);
+        }
         feedback::banner(ui, Status::Danger, &refusal.sentence, None);
         ui.add_space(space::S);
     }
+    // The field the engine refused takes the focus once, as it is drawn (CON-112).
+    let mut focus_on = |field: Field, response: &Response| {
+        if *focus == Some(field) {
+            response.request_focus();
+            *focus = None;
+        }
+    };
     fixed(ui, &tr!("Project"), &view.project_id);
     fixed(ui, &tr!("Hosts"), &hosts(view));
     sentence(
@@ -506,7 +561,8 @@ fn body(
     if let Some(reason) = disabled {
         name = name.disabled(reason);
     }
-    let _ = name.show(ui);
+    let shown = name.show(ui);
+    focus_on(Field::Name, &shown);
     ui.add_space(space::S);
 
     if view.method == MethodName::Emulator {
@@ -580,7 +636,8 @@ fn body(
     if let Some(reason) = disabled {
         database = database.disabled(reason);
     }
-    let _ = database.show(ui);
+    let shown = database.show(ui);
+    focus_on(Field::Database, &shown);
     ui.add_space(space::S);
 
     if takes_quota(view) {
@@ -618,7 +675,8 @@ fn body(
             if let Some(reason) = disabled {
                 project = project.disabled(reason);
             }
-            let _ = project.show(ui);
+            let shown = project.show(ui);
+            focus_on(Field::Quota, &shown);
         } else if let Some(text) = refusal.and_then(|refusal| refusal.on(Field::Quota)) {
             sentence(ui, &text);
         }
@@ -631,7 +689,8 @@ fn body(
     if let Some(reason) = disabled {
         concurrency = concurrency.disabled(reason);
     }
-    let _ = concurrency.show(ui);
+    let shown = concurrency.show(ui);
+    focus_on(Field::Concurrency, &shown);
     ui.add_space(space::S);
 
     let mut notes = TextArea::new(Field::Notes.label(), &mut form.notes)
@@ -640,7 +699,8 @@ fn body(
     if let Some(reason) = disabled {
         notes = notes.disabled(reason);
     }
-    let _ = notes.show(ui);
+    let shown = notes.show(ui);
+    focus_on(Field::Notes, &shown);
 
     // Removing the credential with every connection that uses it (CON-109).
     let Some(removal) = credential::Removal::of(view) else {
@@ -664,13 +724,14 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
     };
     let busy = flow.saving.is_some();
     let refusal = flow.refusal.clone();
+    let mut focus = flow.focus;
     let mut remove = false;
     let answer = overlay::dialog(
         ctx,
         Id::unique(ident!("connection-settings")),
         &tr!("Settings of {name}", name = target.name.as_str()),
         &mut flow.overlay,
-        |ui| remove = body(ui, &target, &mut form, refusal.as_ref(), busy),
+        |ui| remove = body(ui, &target, &mut form, refusal.as_ref(), busy, &mut focus),
         |ui| {
             let cancel = Button::new(tr!("Cancel")).show(ui);
             let save = Button::primary(tr!("Save")).busy(busy).show(ui);
@@ -678,6 +739,7 @@ pub(crate) fn dialog(ctx: &egui::Context, screens: &mut Screens) {
         },
     );
     flow.form = Some(form.clone());
+    flow.focus = focus;
     if remove {
         // The settings close; the confirmation of the removal takes their place.
         flow.overlay.close(ctx);

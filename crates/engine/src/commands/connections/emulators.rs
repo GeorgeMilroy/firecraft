@@ -23,8 +23,8 @@ use super::{network, open, shown};
 use crate::command::{Command, Context};
 use crate::commands::settings::load as load_settings;
 use crate::connections::emulators::{
-    self, AddressView, FoundView, NO_EMULATOR, PROJECT_DIFFERS, PROJECT_NEEDED, Run, not_encrypted,
-    service_name, stored,
+    self, AddressView, FoundView, NO_EMULATOR, PROJECT_NEEDED, Run, not_encrypted, service_name,
+    stored,
 };
 use crate::connections::view::{
     ConnectionView, LastTest, ServiceName, Shown, Tag, TestReport, setting_refused,
@@ -226,16 +226,29 @@ pub struct AddEmulatorParams {
     pub cloud_storage: Option<String>,
 }
 
-/// What `connections.add_emulator` returns.
+/// What `connections.add_emulator` returns: the connection saved and its test, or why nothing
+/// was saved.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct AddEmulatorOutput {
-    /// The connection saved, tagged Local.
-    pub connection: ConnectionView,
-    /// What the test found per emulator (CON-002): a stopped emulator is saved too.
-    pub test: TestReport,
+    /// The connection saved, tagged Local; `None` when nothing was saved (`not_saved`).
+    pub connection: Option<ConnectionView>,
+    /// What the test found per emulator (CON-002): a stopped emulator is saved too. `None` when
+    /// nothing was saved.
+    pub test: Option<TestReport>,
     /// The services whose traffic goes unencrypted to another machine: the interface shows the
     /// warning of CON-035 and SEC-022 and keeps the "not encrypted" marker.
     pub not_encrypted: Vec<ServiceName>,
+    /// Why nothing was saved, when nothing was: the answer the user acts on, not a failure.
+    pub not_saved: Option<EmulatorNotSaved>,
+}
+
+/// Why `connections.add_emulator` saved nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct EmulatorNotSaved {
+    /// The project the emulators at these addresses run for, as the Emulator UI or a locator
+    /// file names it, which differs from the project ID given (CON-120, CON-122): text from
+    /// outside, cleaned (SEC-128). Leaving the project ID out uses it.
+    pub project: Shown,
 }
 
 /// The name of a service, as the fact `service` of a refused address.
@@ -300,13 +313,22 @@ fn read_addresses(
     Ok(read)
 }
 
+/// The project of the emulators at `addresses`, as [`project_for`] finds it.
+enum ProjectFor {
+    /// The project to save the connection with.
+    Use(String),
+    /// The project the emulators run for, which differs from the one given: nothing is saved.
+    Differs(String),
+}
+
 /// The project of the emulators at `addresses` (CON-120): the one the Emulator UI or a locator
-/// file names, found by an earlier discovery or by one run now; otherwise `given`.
+/// file names, found by an earlier discovery or by one run now; otherwise `given`. A `given` one
+/// that differs from the one named is answered, not refused: it is the user's to settle.
 async fn project_for(
     context: &Context,
     addresses: &[(EmulatorService, EmulatorAddress)],
     given: Option<String>,
-) -> Result<String, Error> {
+) -> Result<ProjectFor, Error> {
     let net = context.local().net();
     let mut named = net.emulators.project_of(addresses);
     if named.is_none() {
@@ -319,12 +341,12 @@ async fn project_for(
     }
     match (named, given) {
         (Some(named), Some(given)) if named.as_str() != given => {
-            Err(Error::new(Category::InvalidInput, PROJECT_DIFFERS))
+            Ok(ProjectFor::Differs(named.as_str().to_owned()))
         }
-        (Some(named), _) => Ok(named.as_str().to_owned()),
+        (Some(named), _) => Ok(ProjectFor::Use(named.as_str().to_owned())),
         (None, Some(given)) => {
             ProjectId::parse(&given)?;
-            Ok(given)
+            Ok(ProjectFor::Use(given))
         }
         (None, None) => Err(Error::new(Category::InvalidInput, PROJECT_NEEDED)),
     }
@@ -368,7 +390,22 @@ impl Command for AddEmulator {
                 network.emulators.platform,
                 network.policy.accepts_emulator_hosts(),
             )?;
-            let project_id = project_for(&context, &addresses, params.project_id.clone()).await?;
+            let project_id =
+                match project_for(&context, &addresses, params.project_id.clone()).await? {
+                    ProjectFor::Use(project_id) => project_id,
+                    // Nothing is saved, and the project found is named, so that the user can
+                    // leave the project ID out or start the emulators for theirs (CON-120).
+                    ProjectFor::Differs(found) => {
+                        return Ok(AddEmulatorOutput {
+                            connection: None,
+                            test: None,
+                            not_encrypted: Vec::new(),
+                            not_saved: Some(EmulatorNotSaved {
+                                project: Shown::of(&found),
+                            }),
+                        });
+                    }
+                };
             let name = match params.name {
                 Some(name) if name.trim().is_empty() => {
                     return Err(setting_refused(text!("name")));
@@ -446,13 +483,14 @@ impl Command for AddEmulator {
                 changes.connections.emulators = true;
             });
             Ok(AddEmulatorOutput {
-                connection,
-                test,
+                connection: Some(connection),
+                test: Some(test),
                 not_encrypted: addresses
                     .iter()
                     .filter(|(_, address)| not_encrypted(address))
                     .map(|(service, _)| service_name(*service))
                     .collect(),
+                not_saved: None,
             })
         })
     }
@@ -493,8 +531,8 @@ pub struct CheckEmulatorOutput {
     /// The project the found emulators at these addresses run for, as the Emulator UI or a
     /// locator file named it to a discovery of this run (CON-120); text from outside, cleaned
     /// (SEC-128). `None` when no discovery of this run found one: adding then runs a discovery
-    /// of its own, and when it refuses with `connections.emulator.project_differs`, this check
-    /// made again names the project it found.
+    /// of its own, and when the project it finds differs, saves nothing and names it
+    /// (`not_saved`).
     pub project: Option<Shown>,
     /// Whether `project_id` was given and differs from `project`: adding would save nothing
     /// (CON-120).

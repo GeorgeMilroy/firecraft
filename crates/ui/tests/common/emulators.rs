@@ -214,6 +214,11 @@ impl Emulating {
 
     /// Mounts the app `width` by `height` screen points and lets the store open.
     pub fn mount(&self, width: f32, height: f32) -> Shell {
+        self.mount_with(width, height, |app| app)
+    }
+
+    /// Mounts the app as [`Emulating::mount`] does, built further by `build`.
+    pub fn mount_with(&self, width: f32, height: f32, build: impl FnOnce(App) -> App) -> Shell {
         let app = App::new(Host {
             platform: self.rig.platform,
             capabilities: self.rig.capabilities.clone(),
@@ -224,7 +229,7 @@ impl Emulating {
             storage: None,
             clock: Arc::new(self.rig.clock.clone()),
         });
-        let mut harness = self.rig.mount_app(width, height, app);
+        let mut harness = self.rig.mount_app(width, height, build(app));
         settle(&self.rig, &mut harness);
         harness
     }

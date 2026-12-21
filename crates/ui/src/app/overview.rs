@@ -23,10 +23,12 @@ use firecraft_engine::connections::view::{
 use firecraft_i18n::tr;
 use firecraft_model::Category;
 
+use super::action::Action;
 use super::add::{Add, Begin, Start};
 use super::connections::{self, Connections};
 use super::kept::ended;
 use super::screens::Screens;
+use super::shell::Via;
 use super::view;
 use crate::a11y;
 use crate::components::Button;
@@ -77,6 +79,15 @@ pub(crate) struct Overview {
 }
 
 impl Overview {
+    /// Stops the test of `id`, if it runs.
+    pub(crate) fn cancel_test(&self, id: &str) {
+        if let Some((testing, running)) = &self.testing
+            && testing == id
+        {
+            running.cancel();
+        }
+    }
+
     /// Runs the connection test of `id` (UX-361), unless one is running for it already.
     pub(crate) fn test(&mut self, engine: &firecraft_engine::Invoker, id: &str) {
         if self
@@ -231,7 +242,10 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             .icon(Icon::Settings)
             .show(ui);
         if settings.clicked() {
-            screens.editing.settings.open(&view, Some(&settings));
+            screens.asked.push((
+                Action::ConnectionSettings(view.id.clone()),
+                Via::opened_by(&settings),
+            ));
         }
     });
     ui.add_space(space::S);
@@ -405,10 +419,10 @@ fn test_controls(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView) {
     if screens.overview.running(&view.id) {
         ui.horizontal_wrapped(|ui| {
             let _ = feedback::spinner(ui, &tr!("Testing the connection"));
-            if Button::new(tr!("Cancel the test")).show(ui).clicked()
-                && let Some((_, running)) = &screens.overview.testing
-            {
-                running.cancel();
+            let cancel = Action::CancelTest(view.id.clone());
+            let button = Button::new(cancel.title()).show(ui);
+            if button.clicked() {
+                screens.asked.push((cancel, Via::opened_by(&button)));
             }
         });
         return;
@@ -416,15 +430,13 @@ fn test_controls(ui: &mut Ui, screens: &mut Screens, view: &ConnectionView) {
     let reason = (!connections::usable(view))
         .then(|| tr!("It cannot be tested until it has a credential it can use."));
     ui.horizontal_wrapped(|ui| {
-        if Button::new(tr!("Test again"))
+        let test = Action::TestConnection(view.id.clone());
+        let button = Button::new(test.title())
             .icon(Icon::RefreshCw)
             .disabled_if(reason)
-            .show(ui)
-            .clicked()
-        {
-            let engine = screens.engine.clone();
-            screens.overview.test(&engine, &view.id);
-            ui.ctx().request_repaint();
+            .show(ui);
+        if button.clicked() {
+            screens.asked.push((test, Via::opened_by(&button)));
         }
     });
 }

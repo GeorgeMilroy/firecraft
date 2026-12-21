@@ -29,10 +29,12 @@ use super::add::{Add, Start};
 use super::connections::{self, Listed};
 use super::kept::ended;
 use super::screens::Screens;
+use super::shell::Via;
 use super::view::{self, Load};
 use crate::a11y;
 use crate::appearance::Look;
 use crate::components::chip::{Status, environment_tag};
+use crate::components::feedback::ErrorReport;
 use crate::components::menu::{MenuItem, context_menu, return_focus_on_close};
 use crate::components::overlay::{self, Overlay};
 use crate::components::{Button, IconButton, TextField, feedback};
@@ -64,7 +66,8 @@ const DIALOG_DATA: Ink = Ink::text(Token::TextSecondary, &[Token::Raised]);
 #[derive(Clone, Debug)]
 enum Outcome {
     Done(String),
-    Failed(String),
+    /// What failed, as the one place that reports errors made it (ARC-050).
+    Failed(ErrorReport),
 }
 
 /// What the engine said removing a connection would do (CON-054, SEC-007).
@@ -210,11 +213,14 @@ impl Home {
 }
 
 /// What a failed action says.
-fn failure(error: &Error) -> String {
-    tr!(
-        "This did not work: {problem}, code {code}.",
-        problem = view::category_name(error.category()).to_lowercase(),
-        code = error.code().as_str()
+fn failure(error: &Error) -> ErrorReport {
+    view::stated(
+        error,
+        tr!(
+            "This did not work: {problem}, code {code}.",
+            problem = view::category_name(error.category()).to_lowercase(),
+            code = error.code().as_str()
+        ),
     )
 }
 
@@ -267,8 +273,10 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
                 .disabled_if(blocked.clone())
                 .show(ui);
             screens.home.add_button = Some(add.id);
-            if add.clicked() && screens.adding.is_none() {
-                screens.adding = Some(Add::new(Start::Methods));
+            if add.clicked() {
+                screens
+                    .asked
+                    .push((super::action::Action::AddConnection, Via::opened_by(&add)));
             }
         });
     });
@@ -276,7 +284,8 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
     if screens.platform == PlatformKind::Web {
         // A page that lacks what keeping data needs saves nothing, and says so first (SEC-125).
         if state == StoreState::Absent
-            && let Some(notice) = super::capability::session_only_notice(&screens.capabilities)
+            && let Some(notice) =
+                super::capability::session_only_notice(&screens.capabilities, screens.not_canonical)
         {
             feedback::banner(ui, Status::Warning, &notice, None);
             ui.add_space(space::S);
@@ -290,11 +299,12 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         ui.add_space(space::M);
     }
     if let Some(outcome) = &screens.home.outcome {
-        let (status, text) = match outcome {
-            Outcome::Done(text) => (Status::Success, text.clone()),
-            Outcome::Failed(text) => (Status::Danger, text.clone()),
-        };
-        feedback::banner(ui, status, &text, None);
+        match outcome {
+            Outcome::Done(text) => {
+                let _ = feedback::banner(ui, Status::Success, text, None);
+            }
+            Outcome::Failed(report) => view::banner(ui, Status::Danger, report),
+        }
         ui.add_space(space::S);
     }
 
@@ -371,21 +381,21 @@ fn take_dropped_files(ui: &Ui, screens: &mut Screens, blocked: Option<&str>) {
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case(wire!("json")));
     screens.home.outcome = if files.next().is_some() {
-        Some(Outcome::Failed(tr!(
+        Some(Outcome::Failed(view::said(tr!(
             "The files were not opened: drop one file at a time."
-        )))
+        ))))
     } else if !json {
-        Some(Outcome::Failed(tr!(
+        Some(Outcome::Failed(view::said(tr!(
             "{name} was not opened: only a JSON file, such as a service account key, starts \
              adding a project.",
             name = name
-        )))
+        ))))
     } else if let Some(reason) = blocked {
-        Some(Outcome::Failed(tr!(
+        Some(Outcome::Failed(view::said(tr!(
             "{name} was not opened: {reason}",
             name = name,
             reason = reason
-        )))
+        ))))
     } else {
         screens.adding = Some(Add::new(Start::Dropped(file)));
         None

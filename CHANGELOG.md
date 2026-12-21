@@ -410,6 +410,22 @@ All notable changes to FireCraft are recorded here. The format follows
 - The colour of a connection is chosen from options that each keep their swatch beside their
   name, set further apart, wrapping as whole options in a narrow window; the gallery shows the
   eight connection colours in both themes.
+- Adding emulators reads each address as you type it, exactly as adding reads it: the form says
+  which address cannot be used and why, which would travel unencrypted, and which project the
+  emulators run for. A project ID that differs from theirs saves nothing and names their project;
+  `connections.add_emulator` answers it, rather than failing.
+- Replacing a credential reads the new one first and asks for a confirmation only when it belongs
+  to another account or one of the two is not known, naming both. Removing a key or a token lists
+  exactly the connections that go with it, as the engine counts them.
+- A refused connection setting is the one the engine names, and it takes the focus. How the
+  connection switcher groups its list is kept with the other settings.
+- In the web app, first run and Add connection say where production credentials are safer, before
+  any way of adding one. The emulators method says that the browser may ask to reach this
+  computer before it looks, looks only when asked, and in Safari on an HTTPS page says that the
+  browser cannot reach emulators here. When the page keeps nothing because its address is not
+  the site's main one, or that address could not be read, Projects and Settings, Data say so.
+- Errors said on Projects, in Settings, Data, in the Google account screens and in a connection's
+  settings are counted by category and code in the diagnostics, as error panels were.
 
 ### Fixed
 

@@ -869,7 +869,7 @@ fn a_cancelled_discovery_sends_nothing_more() {
 
 #[test]
 fn the_project_comes_from_the_emulator_ui_then_from_the_caller() {
-    covers!("CON-120", "CON-030");
+    covers!("CON-120", "CON-122", "CON-030");
     let with_ui = rig();
     with_ui.suite
         .runs(EmulatorService::Firestore, "127.0.0.1:8080")
@@ -882,11 +882,19 @@ fn the_project_comes_from_the_emulator_ui_then_from_the_caller() {
         .add(&json!({"firestore": "127.0.0.1:8080"}))
         .unwrap();
     assert_eq!(added["connection"]["project_id"], "demo-from-ui");
-    // A project that differs from the one the UI names is refused, and nothing is saved.
-    let refused = with_ui
+    // A project that differs from the one the UI names saves nothing, and the answer names
+    // the project found, cleaned, for the user to settle: an answer, not a failure.
+    let before = with_ui.list()["connections"].as_array().unwrap().len();
+    let differs = with_ui
         .add(&json!({"project_id": "demo-project", "firestore": "127.0.0.1:8080"}))
-        .unwrap_err();
-    assert_eq!(code(&refused), "connections.emulator.project_differs");
+        .unwrap();
+    assert!(differs["connection"].is_null(), "{differs}");
+    assert!(differs["test"].is_null(), "{differs}");
+    assert_eq!(differs["not_saved"]["project"]["shown"], "demo-from-ui");
+    assert_eq!(
+        with_ui.list()["connections"].as_array().unwrap().len(),
+        before
+    );
     // Where nothing names one, the caller's is used, and without it the user is asked.
     let other = rig();
     other
@@ -1130,9 +1138,9 @@ fn the_check_names_the_project_the_emulators_run_for() {
         .unwrap();
     assert!(before["project"].is_null());
     assert!(rig.suite.sent().is_empty());
-    // Adding runs a discovery, finds the project and refuses; the check then names it.
-    let refused = rig.add(&typed).unwrap_err();
-    assert_eq!(code(&refused), "connections.emulator.project_differs");
+    // Adding runs a discovery, finds the project and saves nothing; the check then names it.
+    let differs = rig.add(&typed).unwrap();
+    assert_eq!(differs["not_saved"]["project"]["shown"], "demo-from-ui");
     let after = rig
         .run("connections.check_emulator_addresses", &typed)
         .unwrap();

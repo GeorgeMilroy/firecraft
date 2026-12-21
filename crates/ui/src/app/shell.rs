@@ -483,6 +483,27 @@ impl Shell {
                 screens.about_opened = true;
             }
             Action::MinimizeWindow | Action::CloseWindow => window_action(ctx, &action),
+            Action::TestConnection(id) => {
+                let engine = screens.engine.clone();
+                screens.overview.test(&engine, &id);
+                ctx.request_repaint();
+            }
+            Action::CancelTest(id) => screens.overview.cancel_test(&id),
+            Action::ConnectionSettings(id) => {
+                if let Some(view) = screens.connections.get(&id).cloned() {
+                    screens.editing.settings.open_for(&view, via.opener);
+                }
+            }
+            Action::FindEmulators => {
+                let engine = screens.engine.clone();
+                screens.emulators.discovery.start(&engine);
+                ctx.request_repaint();
+            }
+            Action::StopFindingEmulators => screens.emulators.discovery.stop(),
+            Action::ClearData(family) => super::data::ask_clear(screens, family, via.opener),
+            Action::EraseAllData => super::data::ask_erase(screens, via.opener),
+            Action::ExportSettings => super::data::start_export(screens, ctx),
+            Action::ImportSettings => super::data::ask_import(screens, ctx, via.opener),
         }
     }
 
@@ -1173,8 +1194,10 @@ fn workspace(
                 if screens.notices(ui, destination == Destination::Settings) {
                     screens.data_asked = true;
                 }
-                // On the web, Home says where production credentials are safer (SEC-074).
+                // On the web, Home says where production credentials are safer (SEC-074);
+                // first run, in Home's place, says it above the ways to begin.
                 if destination == Destination::Start
+                    && !super::first_run::due(screens)
                     && super::capability::safer_choice_notice(ui, screens.platform)
                 {
                     ui.add_space(space::S);

@@ -340,6 +340,34 @@ fn a_refusal_names_its_field_and_the_settings_stay_open() {
 }
 
 #[test]
+fn a_refused_setting_is_the_one_the_engine_names_and_it_takes_the_focus() {
+    covers!(UI: "CON-112");
+    let home = HomeRig::new();
+    let _ = home.add_token("Gamma", false);
+    let mut harness = home.mount(WIDE, HIGH);
+    open_settings(&home, &mut harness, "Gamma");
+    // Two settings changed, one of them refused: the engine names which.
+    set_field(&mut harness, "Name", "Gamma two");
+    set_field(&mut harness, "Request concurrency", "65");
+    click(&mut harness, "Save");
+    run(&home, &mut harness);
+    assert!(
+        shows(
+            &harness,
+            "Request concurrency: FireCraft does not take this value, so nothing was saved."
+        ),
+        "{:#?}",
+        labels(&harness)
+    );
+    assert!(!says(&harness, "Change one at a time"));
+    assert_eq!(
+        focused_label(&harness).as_deref(),
+        Some("Request concurrency")
+    );
+    assert!(has(&harness, Role::Dialog, "Settings of Gamma"));
+}
+
+#[test]
 fn while_saving_the_settings_wait_and_say_so() {
     covers!(UI: "UX-160");
     let home = HomeRig::new();
@@ -577,6 +605,36 @@ fn the_switcher_can_group_by_credential_under_each_principal() {
     // The choice stays for the next opening.
     press(&mut harness, Key::Escape);
     run(&home, &mut harness);
+    click(&mut harness, "Choose a connection");
+    assert!(is_on(&harness, Role::RadioButton, "Credential"));
+}
+
+#[test]
+fn the_switchers_grouping_is_kept_in_the_settings_and_read_again_at_the_next_start() {
+    covers!(UI: "CON-108");
+    use firecraft_engine::commands::settings::{Get, GetParams};
+    let grouping = |home: &HomeRig| {
+        home.call::<Get>(GetParams::default(), None)
+            .unwrap()
+            .settings
+            .into_iter()
+            .find(|setting| setting.key == "interface.switcher_grouping")
+            .map(|setting| setting.value)
+            .unwrap()
+    };
+    let home = HomeRig::new();
+    let _ = three(&home);
+    assert_eq!(grouping(&home), "groups");
+    let mut harness = home.mount(WIDE, HIGH);
+    click(&mut harness, "Choose a connection");
+    activate(&home, &mut harness, Role::RadioButton, "Credential");
+    run(&home, &mut harness);
+    assert_eq!(grouping(&home), "credential");
+    drop(harness);
+    // Another start reads it from the settings.
+    let later = home.restarted(CredentialHome::Vault, true);
+    assert_eq!(grouping(&later), "credential");
+    let mut harness = later.mount(WIDE, HIGH);
     click(&mut harness, "Choose a connection");
     assert!(is_on(&harness, Role::RadioButton, "Credential"));
 }

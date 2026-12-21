@@ -116,8 +116,17 @@ const STORE_PORTS: [PortKind; 3] = [
 /// What the web app says when it runs in session-only mode (SEC-125): why it saves nothing, in
 /// words, from the reason the report gives for the first port the store needs that is absent,
 /// and the offer of the desktop app. `None` when the report gives every such port.
+///
+/// Where the page keeps nothing because of its address (REL-034), `not_canonical` says why, and
+/// that is what is said: the report then lacks nothing.
 #[must_use]
-pub fn session_only_notice(report: &CapabilityReport) -> Option<String> {
+pub fn session_only_notice(
+    report: &CapabilityReport,
+    not_canonical: Option<NotCanonical>,
+) -> Option<String> {
+    if let Some(why) = not_canonical {
+        return Some(not_canonical_notice(why));
+    }
     let reason = STORE_PORTS
         .iter()
         .find_map(|port| why_not(report, *port, None))?;
@@ -127,6 +136,33 @@ pub fn session_only_notice(report: &CapabilityReport) -> Option<String> {
          on your computer.",
         reason = reason
     ))
+}
+
+/// Why the web app keeps nothing at the address it was opened at (REL-034), as the browser host
+/// found when it started.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotCanonical {
+    /// The site names another address as its main one: the page takes the user there.
+    Elsewhere,
+    /// The site's file that names its main address could not be read.
+    Unreadable,
+}
+
+/// What the web app says, where it says why it saves nothing, when the reason is its address
+/// (REL-034).
+#[must_use]
+pub fn not_canonical_notice(why: NotCanonical) -> String {
+    match why {
+        NotCanonical::Elsewhere => tr!(
+            "FireCraft saves nothing here: this address is not the site's main address, and \
+             FireCraft is taking you there."
+        ),
+        NotCanonical::Unreadable => tr!(
+            "FireCraft saves nothing here: it could not read which address is the site's main \
+             one, and data saved at another address would not be found at the main one. \
+             Reloading the page tries again."
+        ),
+    }
 }
 
 /// The sentence that says `feature` is not available, and why.

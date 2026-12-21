@@ -190,6 +190,11 @@ impl Clouding {
         self.process.remove_file(GCLOUD);
     }
 
+    /// The user's `gcloud` is also at `path`, which only the user can change.
+    pub fn gcloud_at(&self, path: &str) {
+        self.process.put_file(path, facts(false));
+    }
+
     /// A group can write to the folder of `gcloud`.
     pub fn group_can_write(&self) {
         self.process.put_file(GCLOUD, facts(true));

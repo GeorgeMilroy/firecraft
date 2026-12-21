@@ -88,9 +88,6 @@ pub const NOT_ITS_EMULATOR: ErrorCode = error_code!("connections.emulator.not_it
 pub const NO_EMULATOR: ErrorCode = error_code!("connections.emulator.none_given");
 /// No project ID was found for the emulators and none was given (CON-120): ask the user.
 pub const PROJECT_NEEDED: ErrorCode = error_code!("connections.emulator.project_needed");
-/// The project ID given is not the one the Emulator UI or a locator file names for these
-/// emulators (CON-120).
-pub const PROJECT_DIFFERS: ErrorCode = error_code!("connections.emulator.project_differs");
 
 // ----- the record and the clients' types -------------------------------------------------------
 

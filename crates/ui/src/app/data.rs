@@ -12,7 +12,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use egui::{Context, Id, Response, RichText, Ui};
+use egui::{Context, Id, RichText, Ui};
 use firecraft_engine::commands::data::{
     Clear, ClearOutput, ClearParams, DataFamily, EraseAll, EraseOutput, EraseParams, FamilySummary,
     GOOGLE_PERMISSIONS_PAGE, Summary, SummaryOutput, SummaryParams,
@@ -26,15 +26,17 @@ use firecraft_i18n::tr;
 use firecraft_model::{Category, Error, FactValue};
 use firecraft_ports::{FileFilter, FilePicker, PlatformKind, Spawner};
 
+use super::action::Action;
 use super::add::Links;
 use super::kept::{ended, setting_of};
 use super::preferences::Preferences;
 use super::screens::Screens;
+use super::shell::Via;
 use super::stored;
 use super::view::{self, Load};
 use crate::components::chip::{Status, Tone, chip};
 use crate::components::choice::checkbox;
-use crate::components::feedback;
+use crate::components::feedback::{self, ErrorReport};
 use crate::components::overlay::{self, Overlay};
 use crate::components::{Button, TextField};
 use crate::fonts::{self, Type};
@@ -138,7 +140,8 @@ impl Statement {
 #[derive(Clone, Debug)]
 enum Outcome {
     Done(String),
-    Failed(String),
+    /// What failed, as the one place that reports errors made it (ARC-050).
+    Failed(ErrorReport),
 }
 
 /// Clearing one record family.
@@ -173,7 +176,7 @@ struct Chosen {
 /// Importing a settings file: chosen, previewed, reviewed, applied.
 #[derive(Default)]
 struct ImportFlow {
-    opener: Option<Response>,
+    opener: Option<egui::Id>,
     choosing: Option<Mailbox<Result<Option<Chosen>, Error>>>,
     chosen: Option<Chosen>,
     previewing: Option<Invocation<ImportOutput>>,
@@ -293,8 +296,8 @@ impl Data {
                 Ok(output) => {
                     self.import.review = Some(output);
                     self.import.turned_on.clear();
-                    if let Some(opener) = &self.import.opener {
-                        self.import.overlay.open(opener);
+                    if let Some(opener) = self.import.opener {
+                        self.import.overlay.open_for(Some(opener));
                     }
                 }
                 Err(error) => {
@@ -358,17 +361,25 @@ fn statement<T>(result: Result<T, Error>) -> Load<Statement> {
 }
 
 /// What a failed action says.
-fn failure(error: &Error) -> String {
-    tr!(
-        "This did not work: {problem}, code {code}.",
-        problem = view::category_name(error.category()).to_lowercase(),
-        code = error.code().as_str()
+fn failure(error: &Error) -> ErrorReport {
+    view::stated(
+        error,
+        tr!(
+            "This did not work: {problem}, code {code}.",
+            problem = view::category_name(error.category()).to_lowercase(),
+            code = error.code().as_str()
+        ),
     )
 }
 
 /// Why a settings file was not imported, said of the file `name`, with where the problem is
 /// when the engine says (LOC-045, SEC-061).
-fn file_refusal(error: &Error, name: &str) -> String {
+fn file_refusal(error: &Error, name: &str) -> ErrorReport {
+    view::stated(error, file_refusal_sentence(error, name))
+}
+
+/// The sentence of [`file_refusal`].
+fn file_refusal_sentence(error: &Error, name: &str) -> String {
     let number = |fact: &str| match error.fact(fact) {
         Some(FactValue::Unsigned(value)) => value.to_string(),
         Some(other) => other.to_string(),
@@ -480,7 +491,7 @@ fn clear_title(family: DataFamily) -> String {
     }
 }
 
-fn clear_action(family: DataFamily) -> String {
+pub(crate) fn clear_action(family: DataFamily) -> String {
     match family {
         DataFamily::Settings => tr!("Clear settings"),
         DataFamily::Connections => tr!("Clear connections"),
@@ -513,13 +524,16 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         detail(
             ui,
             match screens.platform {
-                PlatformKind::Web => super::capability::session_only_notice(&screens.capabilities)
-                    .unwrap_or_else(|| {
-                        tr!(
-                            "FireCraft keeps nothing in this browser: your settings last until \
+                PlatformKind::Web => super::capability::session_only_notice(
+                    &screens.capabilities,
+                    screens.not_canonical,
+                )
+                .unwrap_or_else(|| {
+                    tr!(
+                        "FireCraft keeps nothing in this browser: your settings last until \
                              the tab closes."
-                        )
-                    }),
+                    )
+                }),
                 PlatformKind::Desktop => tr!(
                     "This copy of FireCraft keeps nothing on this device: your settings last \
                      until it closes."
@@ -537,11 +551,12 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
         detail(ui, tr!("Your saved data is being opened."));
     }
     if let Some(outcome) = &screens.data.outcome {
-        let (status, text) = match outcome {
-            Outcome::Done(text) => (Status::Success, text.clone()),
-            Outcome::Failed(text) => (Status::Danger, text.clone()),
-        };
-        feedback::banner(ui, status, &text, None);
+        match outcome {
+            Outcome::Done(text) => {
+                let _ = feedback::banner(ui, Status::Success, text, None);
+            }
+            Outcome::Failed(report) => view::banner(ui, Status::Danger, report),
+        }
         ui.add_space(space::S);
     }
     if screens.store.unreadable() {
@@ -604,11 +619,9 @@ pub(crate) fn show(ui: &mut Ui, screens: &mut Screens) {
             .disabled_if(reason)
             .show(ui);
         if button.clicked() {
-            let erase = &mut screens.data.erase;
-            erase.typed.clear();
-            erase.statement = Some(Load::Loading);
-            erase.asking = Some(screens.engine.call::<EraseAll>(EraseParams {}));
-            erase.overlay.open(&button);
+            screens
+                .asked
+                .push((Action::EraseAllData, Via::opened_by(&button)));
         }
     });
 }
@@ -724,11 +737,9 @@ fn family_row(
             .disabled_if(reason)
             .show(ui);
         if button.clicked() {
-            let clear = &mut screens.data.clear;
-            clear.family = Some(family);
-            clear.statement = Some(Load::Loading);
-            clear.asking = Some(screens.engine.call::<Clear>(ClearParams { family }));
-            clear.overlay.open(&button);
+            screens
+                .asked
+                .push((Action::ClearData(family), Via::opened_by(&button)));
         }
     });
 }
@@ -795,15 +806,17 @@ fn transfer(ui: &mut Ui, screens: &mut Screens, state: &StoreState) {
             .disabled_if(export_reason)
             .show(ui);
         if export.clicked() {
-            start_export(screens, ui.ctx());
+            screens
+                .asked
+                .push((Action::ExportSettings, Via::opened_by(&export)));
         }
         let import = Button::new(tr!("Import settings"))
             .disabled_if(import_reason)
             .show(ui);
         if import.clicked() {
-            screens.data.outcome = None;
-            screens.data.import.opener = Some(import);
-            start_import(screens, ui.ctx());
+            screens
+                .asked
+                .push((Action::ImportSettings, Via::opened_by(&import)));
         }
     });
     // A file chosen and read: the engine previews it before anything is applied.
@@ -818,10 +831,10 @@ fn transfer(ui: &mut Ui, screens: &mut Screens, state: &StoreState) {
                 name,
                 contents: None,
             })) => {
-                screens.data.outcome = Some(Outcome::Failed(tr!(
+                screens.data.outcome = Some(Outcome::Failed(view::said(tr!(
                     "{name} was not imported: it is not text.",
                     name = name
-                )));
+                ))));
             }
             Ok(Some(chosen)) => {
                 screens.data.import.settings_section = true;
@@ -847,7 +860,33 @@ fn spawn(
     spawner.spawn(task)
 }
 
-fn start_export(screens: &mut Screens, ctx: &Context) {
+/// Asks the engine what erasing all data would remove, and opens the confirmation; `opener`
+/// gets the focus back when it closes (LOC-050).
+pub(crate) fn ask_erase(screens: &mut Screens, opener: Option<egui::Id>) {
+    let erase = &mut screens.data.erase;
+    erase.typed.clear();
+    erase.statement = Some(Load::Loading);
+    erase.asking = Some(screens.engine.call::<EraseAll>(EraseParams {}));
+    erase.overlay.open_for(opener);
+}
+
+/// Asks the engine what clearing `family` would remove, and opens the confirmation (LOC-002).
+pub(crate) fn ask_clear(screens: &mut Screens, family: DataFamily, opener: Option<egui::Id>) {
+    let clear = &mut screens.data.clear;
+    clear.family = Some(family);
+    clear.statement = Some(Load::Loading);
+    clear.asking = Some(screens.engine.call::<Clear>(ClearParams { family }));
+    clear.overlay.open_for(opener);
+}
+
+/// Chooses a settings file to import; its review opens with the focus coming back to `opener`.
+pub(crate) fn ask_import(screens: &mut Screens, ctx: &Context, opener: Option<egui::Id>) {
+    screens.data.outcome = None;
+    screens.data.import.opener = opener;
+    start_import(screens, ctx);
+}
+
+pub(crate) fn start_export(screens: &mut Screens, ctx: &Context) {
     let Some(picker) = screens.files.clone() else {
         return;
     };

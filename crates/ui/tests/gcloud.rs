@@ -232,6 +232,39 @@ fn another_location_can_be_typed() {
     );
 }
 
+#[test]
+fn a_long_location_is_shown_whole_and_confirmed_by_its_whole_path() {
+    covers!(UI: "SEC-126");
+    let folders: Vec<String> = (0..24).map(|at| format!("folder-{at:02}")).collect();
+    let long = format!("/home/someone/{}/gcloud", folders.join("/"));
+    assert!(long.chars().count() > 200, "longer than a cut value");
+    let clouding = Clouding::new();
+    clouding.gcloud_at(&long);
+    let mut harness = method(&clouding);
+    type_into(&mut harness, "Another location", &long);
+    press(&clouding, &mut harness, "Use this location");
+    // The whole path, never a cut one, is shown where it is confirmed: as text, not only in the
+    // field it was typed into.
+    let wanted = long.clone();
+    assert!(
+        harness
+            .query_all_by(move |node| {
+                node.role() != Role::TextInput
+                    && [node.label(), node.value()]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| text.contains(wanted.as_str()))
+            })
+            .next()
+            .is_some(),
+        "{}",
+        everything(&harness)
+    );
+    // Confirming sends the whole path, which the engine compares exactly.
+    to_account(&clouding, &mut harness);
+    assert!(says(&harness, USER), "{}", everything(&harness));
+}
+
 // ----- snapshots -------------------------------------------------------------------------------
 
 type Screen = fn(&Clouding, &mut Shell);

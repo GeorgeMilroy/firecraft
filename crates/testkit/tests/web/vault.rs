@@ -168,6 +168,19 @@ fn forget_retain_and_erase_drop_exactly_the_keys_they_name() {
 
 #[test]
 #[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
+fn a_key_that_script_can_read_is_refused_as_a_damaged_key() {
+    // SEC-003 rests on every key being made with `extractable: false`. An AES-GCM key under a
+    // family key's name and an HMAC key under the index key's name, both extractable, put where
+    // the adapter keeps its keys: the state is `Unavailable(Failed)`, a seal, an open and a
+    // keyed hash fail with `keys.damaged` (category Internal), `create` writes nothing, and both
+    // keys stay. The same bytes imported as keys script cannot read then open, and so do keys
+    // the adapter makes itself.
+    covers!(W: "SEC-003");
+    passes("vault_extractable").unwrap_or_else(|problem| panic!("{problem}"));
+}
+
+#[test]
+#[ignore = "needs the finished web build, the probe and an installed WebDriver; run it with `cargo xtask wasm smoke`"]
 fn the_signer_holds_a_key_for_signing_only_and_for_the_session_only() {
     // A key generated here, outside the browser, is served as a key file's PEM text and
     // imported through the signer. Required: a handle of 17 bytes; a key object that is not

@@ -119,6 +119,21 @@ pub const fn algorithm_of(key: Option<KeyId>) -> &'static str {
     }
 }
 
+/// Whether a value kept under a key's name may be used as the key whose algorithm is `wanted`:
+/// it must be a WebCrypto key object (`is_key`), of that algorithm, whose `extractable` is
+/// `false`. The adapter makes every key so (SEC-003); a key that script could read was put there
+/// by something else, or by a defect, and is refused as a damaged key is, never used and never
+/// replaced (LOC-062). An `extractable` that is missing or not a boolean is not `false`.
+#[must_use]
+pub fn usable_key(
+    is_key: bool,
+    algorithm: Option<&str>,
+    extractable: Option<bool>,
+    wanted: &str,
+) -> bool {
+    is_key && algorithm == Some(wanted) && extractable == Some(false)
+}
+
 /// The page is not a secure context, where the browser offers neither WebCrypto's `subtle` nor
 /// Web Locks (SEC-125, KC-300, KC-344).
 pub const INSECURE_CONTEXT: ErrorCode = error_code!("keys.insecure_context");
@@ -127,8 +142,8 @@ pub const WEBCRYPTO_UNAVAILABLE: ErrorCode = error_code!("keys.webcrypto_unavail
 /// The index key already exists: `create` writes nothing (LOC-062). The same code as the
 /// desktop's.
 pub const KEY_ALREADY_EXISTS: ErrorCode = error_code!("keys.already_exists");
-/// A value kept under a key's name is not a WebCrypto key of the algorithm that name needs. It is
-/// never used and never replaced (LOC-062).
+/// A value kept under a key's name is not a WebCrypto key of the algorithm that name needs, or is
+/// one that script could read ([`usable_key`]). It is never used and never replaced (LOC-062).
 pub const KEY_DAMAGED: ErrorCode = error_code!("keys.damaged");
 /// The browser reported a new key stored and did not give the same key back (LOC-062).
 pub const KEY_NOT_KEPT: ErrorCode = error_code!("keys.not_kept");
@@ -429,6 +444,7 @@ mod tests {
         Added, HANDLE_ID_BYTES, HANDLE_VERSION, INDEX_KEY, KeyName, MAX_RSA_BITS, MIN_RSA_BITS,
         PEM_BEGIN, PEM_END, accepted_modulus, added, algorithm_of, dropped_by_retain, handle_bytes,
         handle_id, key_name, missing_basis, open_refused, openable, parse_key_name, pkcs8_from_pem,
+        usable_key,
     };
     use firecraft_model::Category;
     use firecraft_ports::keys::AUTHENTICATION_FAILED;
@@ -494,6 +510,30 @@ mod tests {
         assert_eq!(algorithm_of(Some(family(CONNECTIONS, 1))), "AES-GCM");
         assert_eq!(algorithm_of(Some(KeyId::Meta { generation: 1 })), "AES-GCM");
         assert_eq!(algorithm_of(None), "HMAC");
+    }
+
+    #[test]
+    fn only_a_key_object_of_its_algorithm_that_script_cannot_read_is_used() {
+        // SEC-003: the adapter makes every key with `extractable: false`. A key found under a
+        // key's name that script could read, of the right class and algorithm or not, is refused
+        // as a damaged key is.
+        covers!("SEC-003", "LOC-062");
+        for wanted in ["AES-GCM", "HMAC"] {
+            assert!(usable_key(true, Some(wanted), Some(false), wanted));
+            assert!(
+                !usable_key(true, Some(wanted), Some(true), wanted),
+                "{wanted}"
+            );
+            assert!(!usable_key(true, Some(wanted), None, wanted), "{wanted}");
+            assert!(
+                !usable_key(false, Some(wanted), Some(false), wanted),
+                "{wanted}"
+            );
+            assert!(!usable_key(true, None, Some(false), wanted), "{wanted}");
+        }
+        assert!(!usable_key(true, Some("HMAC"), Some(false), "AES-GCM"));
+        assert!(!usable_key(true, Some("AES-GCM"), Some(false), "HMAC"));
+        assert!(!usable_key(true, Some("aes-gcm"), Some(false), "AES-GCM"));
     }
 
     #[test]

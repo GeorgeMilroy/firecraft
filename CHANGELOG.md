@@ -674,3 +674,5 @@ All notable changes to FireCraft are recorded here. The format follows
   `GOOGLE_APPLICATION_CREDENTIALS`, or a folder of the Application Default Credentials, given as
   `\\server\share\…` or one of its device or verbatim forms counts as no file, so no server is
   contacted. A drive letter mapped to a share cannot be told apart and is still looked at.
+- The web app uses a key it finds in its browser storage only when script cannot read it: a key
+  stored as extractable is refused as a damaged one, never used and never replaced.

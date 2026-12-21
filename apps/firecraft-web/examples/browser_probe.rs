@@ -38,6 +38,8 @@
 //! - `vault_keep` and `vault_reopened`: keys and seals kept, then opened in a later document,
 //!   and every record of the database read to show that only `keys` holds key objects;
 //! - `vault_drops`: `forget`, `retain` and `erase`;
+//! - `vault_extractable`: keys that script could read, put where the adapter keeps its own, are
+//!   refused as damaged keys are (SEC-003);
 //! - `signer_import` and `signer_after_reload`: the signer's key object, its JWT and refusals,
 //!   and its handle after a reload;
 //! - `opener_addresses`: the opener, with `window.open` replaced by a recorder;
@@ -2556,8 +2558,8 @@ mod vault {
     use firecraft_platform_web::{IndexedDbStore, WebKeyProtector, WebOpener, WebSigner};
     use firecraft_ports::keys::{AUTHENTICATION_FAILED, NO_SUCH_KEY};
     use firecraft_ports::{
-        DeviceKeyState, KeyFamily, KeyId, KeyProtector, KvStore, Opener, Precondition,
-        SealedSigningKey, Signer, Table, Url, WriteBatch,
+        DeviceKeyState, KeyFamily, KeyId, KeyProtector, KeyUnavailable, KvStore, Opener,
+        Precondition, SealedSigningKey, Signer, Table, Url, WriteBatch,
     };
     use firecraft_testkit::passphrase as kit;
     use js_sys::futures::{JsFuture, future_to_promise};
@@ -3778,9 +3780,10 @@ mod vault {
         }
     }
 
-    /// `bytes` imported as a key that script cannot read: HMAC-SHA-256 for the index key,
-    /// AES-GCM otherwise, with the usages the adapter gives the keys it makes.
-    async fn import_raw(bytes: &[u8], hmac: bool) -> Result<JsValue, String> {
+    /// `bytes` imported as a key that script cannot read, or can when `extractable`:
+    /// HMAC-SHA-256 for the index key, AES-GCM otherwise, with the usages the adapter gives the
+    /// keys it makes.
+    async fn import_raw(bytes: &[u8], hmac: bool, extractable: bool) -> Result<JsValue, String> {
         let data: JsValue = Uint8Array::from(bytes).into();
         let (algorithm, uses) = if hmac {
             (
@@ -3802,7 +3805,7 @@ mod vault {
                 JsValue::from_str("raw"),
                 data,
                 algorithm,
-                JsValue::FALSE,
+                JsValue::from_bool(extractable),
                 uses,
             ],
         )
@@ -3821,6 +3824,161 @@ mod vault {
             .and_then(|store| store.put_with_key(key, &JsValue::from_str(name)))
             .map_err(failed)?;
         done(&request).await.map(drop)
+    }
+
+    /// Deletes the keys `names` from the object store `keys` of `database`, as something other
+    /// than the adapter would.
+    async fn delete_keys(database: &IdbDatabase, names: &[String]) -> Result<(), String> {
+        let failed = |thrown: JsValue| format!("delete keys: {}", name_of(&thrown));
+        let transaction = database
+            .transaction_with_str_and_mode(KEYS, web_sys::IdbTransactionMode::Readwrite)
+            .map_err(failed)?;
+        let store = transaction.object_store(KEYS).map_err(failed)?;
+        for name in names {
+            let request = store.delete(&JsValue::from_str(name)).map_err(failed)?;
+            done(&request).await?;
+        }
+        Ok(())
+    }
+
+    /// SEC-003: an AES-GCM key under a family key's name and an HMAC key under the index key's
+    /// name, both of which script can read, put where the adapter keeps its own keys, are
+    /// refused as a damaged key is (`keys.damaged`), and stay where they are; the same bytes
+    /// imported as keys that script cannot read then open, and so do keys the adapter makes
+    /// itself once those are gone.
+    #[wasm_bindgen]
+    pub fn vault_extractable(prefix: String) -> Promise {
+        report(async move {
+            let name = format!("{prefix}-extractable");
+            let outcome = extractable_refused(&name).await;
+            remove(&name).await;
+            outcome
+        })
+    }
+
+    /// The bytes of the AES-GCM key and of the HMAC key the probe puts in place of the
+    /// adapter's own.
+    const FOREIGN_AES: [u8; 32] = [0x5a; 32];
+    const FOREIGN_HMAC: [u8; 32] = [0xa5; 32];
+
+    /// Puts the probe's two keys under the names of `key` and of the index key, imported with
+    /// `extractable` as given, after checking that the browser made them so.
+    async fn put_pair(name: &str, key: KeyId, extractable: bool) -> Result<(), String> {
+        let database = raw_open(name).await?;
+        let kept = async {
+            for (label, bytes, hmac) in [
+                (key_name(key), FOREIGN_AES, false),
+                (INDEX_KEY.to_owned(), FOREIGN_HMAC, true),
+            ] {
+                let made = import_raw(&bytes, hmac, extractable)
+                    .await
+                    .map_err(|why| format!("import {label}: {why}"))?;
+                if member(&made, "extractable") != JsValue::from_bool(extractable) {
+                    return Err(format!(
+                        "{label}: the browser did not answer extractable {extractable}"
+                    ));
+                }
+                put_key(&database, &label, &made).await?;
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        database.close();
+        kept
+    }
+
+    /// Fails with `what` unless `outcome` is the damaged key's error, its category included.
+    fn expect_damaged<T>(what: &str, outcome: Result<T, Error>) -> Result<(), String> {
+        let wanted = "Internal keys.damaged";
+        match outcome {
+            Ok(_) => Err(format!("{what}: succeeded, not {wanted}")),
+            Err(error) if describe(&error) == wanted => Ok(()),
+            Err(error) => Err(format!("{what}: {}, not {wanted}", describe(&error))),
+        }
+    }
+
+    /// The protector is ready, and `key` seals, opens what it sealed, and the index key hashes.
+    async fn opens(keys: &WebKeyProtector, key: KeyId, what: &str) -> Result<(), String> {
+        let found = state(keys).await?;
+        if found != DeviceKeyState::Ready {
+            return Err(format!("{what}: state {found:?}, not Ready"));
+        }
+        let nonce = [4_u8; 12];
+        let sealed = keys
+            .seal(key, nonce, TEXT, b"")
+            .await
+            .map_err(|error| format!("{what}: seal: {}", describe(&error)))?;
+        let opened = keys
+            .open(key, nonce, &sealed, b"")
+            .await
+            .map_err(|error| format!("{what}: open: {}", describe(&error)))?;
+        if opened.expose() != TEXT {
+            return Err(format!("{what}: open gave other bytes"));
+        }
+        keys.keyed_hash(FAMILY, b"alpha")
+            .await
+            .map_err(|error| format!("{what}: keyed hash: {}", describe(&error)))?;
+        Ok(())
+    }
+
+    async fn extractable_refused(name: &str) -> Result<String, String> {
+        let key = family(FAMILY, 1);
+        let names = vec![key_name(key), INDEX_KEY.to_owned()];
+        fresh(name).await?;
+        drop(
+            IndexedDbStore::open_named(name)
+                .await
+                .map_err(|error| format!("open {name}: {}", describe(&error)))?,
+        );
+        put_pair(name, key, true).await?;
+        let keys = WebKeyProtector::named(name);
+        let found = state(&keys).await?;
+        if found != DeviceKeyState::Unavailable(KeyUnavailable::Failed) {
+            return Err(format!(
+                "with keys script can read: state {found:?}, not Unavailable(Failed)"
+            ));
+        }
+        let nonce = [4_u8; 12];
+        expect_damaged(
+            "seal under an extractable family key",
+            keys.seal(key, nonce, TEXT, b"").await,
+        )?;
+        expect_damaged(
+            "open under an extractable family key",
+            keys.open(key, nonce, &[0_u8; 40], b"").await,
+        )?;
+        expect_damaged(
+            "keyed hash under an extractable index key",
+            keys.keyed_hash(FAMILY, b"alpha").await,
+        )?;
+        // Never replaced: `create` beside it writes nothing, as beside any index key.
+        expect_code(
+            "create beside an extractable index key",
+            keys.create().await,
+            "keys.already_exists",
+        )?;
+        drop(keys);
+        expect_names(name, KEYS, &names, "after the refusals").await?;
+
+        put_pair(name, key, false).await?;
+        let keys = WebKeyProtector::named(name);
+        opens(&keys, key, "the same bytes, not extractable").await?;
+        drop(keys);
+
+        let database = raw_open(name).await?;
+        let deleted = delete_keys(&database, &names).await;
+        database.close();
+        deleted?;
+        let keys = WebKeyProtector::named(name);
+        keys.create()
+            .await
+            .map_err(|error| format!("create: {}", describe(&error)))?;
+        prepare(&keys, key).await?;
+        opens(&keys, key, "the adapter's own keys").await?;
+        drop(keys);
+        Ok(format!(
+            "extractable AES-GCM and HMAC keys under {names:?}: state Unavailable(Failed); seal,              open and keyed hash refused with Internal keys.damaged; create refused with              keys.already_exists; both kept; the same bytes not extractable: Ready, sealed,              opened, hashed; the adapter's own keys: Ready, sealed, opened, hashed"
+        ))
     }
 
     /// The first 16 hexadecimal digits of `bytes`, for a line that says what differed.
@@ -3903,7 +4061,7 @@ mod vault {
                 (key_name(family_key), "/adapter/family_key", false),
                 (key_name(meta_key), "/adapter/meta_key", false),
             ] {
-                let key = import_raw(&unhex(&text(path)?)?, hmac)
+                let key = import_raw(&unhex(&text(path)?)?, hmac, false)
                     .await
                     .map_err(|why| format!("import {label}: {why}"))?;
                 if member(&key, "extractable") != JsValue::FALSE {

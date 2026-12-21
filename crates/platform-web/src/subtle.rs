@@ -10,7 +10,7 @@ use js_sys::futures::JsFuture;
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::vault::{KEY_BITS, crypto_failed, missing_basis};
+use crate::vault::{KEY_BITS, crypto_failed, missing_basis, usable_key};
 
 /// The name of what a rejected promise or a throw carried, when it is a `DOMException` or
 /// another error with a name. Its message is never kept (SEC-040).
@@ -143,14 +143,22 @@ pub(crate) fn gcm(nonce: &Uint8Array, associated_data: &Uint8Array) -> JsValue {
     ])
 }
 
-/// Whether `value` is a WebCrypto key of the algorithm `algorithm`.
+/// Whether `value` is a WebCrypto key of the algorithm `algorithm` that script cannot read
+/// ([`usable_key`]): a key found with `extractable: true` is not one the adapter made (SEC-003).
 pub(crate) fn is_key_of(value: &JsValue, algorithm: &str) -> bool {
-    value.is_instance_of::<web_sys::CryptoKey>()
-        && Reflect::get(value, &JsValue::from_str("algorithm"))
-            .ok()
-            .and_then(|found| Reflect::get(&found, &JsValue::from_str("name")).ok())
-            .and_then(|name| name.as_string())
-            .is_some_and(|name| name == algorithm)
+    let found = Reflect::get(value, &JsValue::from_str("algorithm"))
+        .ok()
+        .and_then(|found| Reflect::get(&found, &JsValue::from_str("name")).ok())
+        .and_then(|name| name.as_string());
+    let extractable = Reflect::get(value, &JsValue::from_str("extractable"))
+        .ok()
+        .and_then(|extractable| extractable.as_bool());
+    usable_key(
+        value.is_instance_of::<web_sys::CryptoKey>(),
+        found.as_deref(),
+        extractable,
+        algorithm,
+    )
 }
 
 /// The bytes of an `ArrayBuffer` WebCrypto answered with, copied into a buffer made at its

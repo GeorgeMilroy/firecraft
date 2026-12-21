@@ -7,7 +7,10 @@
 //! LOC-067 ([`key_name`], [`INDEX_KEY`]): the AES-256-GCM key of each family generation and meta
 //! generation, made by [`KeyProtector::prepare`], and the HMAC-SHA-256 index key, made by
 //! [`KeyProtector::create`]. The index key is the web's device key: [`KeyProtector::state`]
-//! reports whether it exists. No byte of a key is ever in this module's hands.
+//! reports whether it exists. No byte of a key is ever in this module's hands. A value read under
+//! a key's name is used only when it is a key object of that name's algorithm whose
+//! `extractable` is `false`; anything else, a key that script could read included, is the
+//! damaged key of [`crate::vault::KEY_DAMAGED`], never used and never replaced.
 //!
 //! **Transactions (KC-089).** A key is read in a read-only transaction that holds that one
 //! request; the WebCrypto call comes after the read has completed, and nothing is placed in that
@@ -243,7 +246,8 @@ impl WebKeyProtector {
         Ok(match self.read(INDEX_KEY).await {
             Ok(None) => DeviceKeyState::Absent,
             Ok(Some(value)) if is_key_of(&value, algorithm_of(None)) => DeviceKeyState::Ready,
-            // Something that is not the index key is never used and never replaced.
+            // Something that is not the index key, or an index key script could read, is never
+            // used and never replaced.
             Ok(Some(_)) | Err(_) => DeviceKeyState::Unavailable(KeyUnavailable::Failed),
         })
     }

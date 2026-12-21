@@ -44,6 +44,9 @@ mod process;
 mod registries;
 mod repo;
 mod rules;
+// QA-033: a check that runs as a unit test only, over the specifications and the sources.
+#[cfg(test)]
+mod scenarios;
 mod secrets;
 mod sources;
 mod specs;

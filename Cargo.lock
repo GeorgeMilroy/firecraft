@@ -1372,6 +1372,7 @@ dependencies = [
 name = "firecraft-cli"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "clap",
  "firecraft-engine",
  "firecraft-i18n",
@@ -1380,6 +1381,7 @@ dependencies = [
  "firecraft-ports",
  "firecraft-store",
  "firecraft-testkit",
+ "rcgen",
  "serde_json",
  "tokio",
 ]

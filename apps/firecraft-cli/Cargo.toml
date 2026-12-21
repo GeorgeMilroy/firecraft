@@ -44,6 +44,11 @@ firecraft-testkit = { workspace = true, features = ["property", "kv", "standins"
 firecraft-store.workspace = true
 # The generated pseudo-language, to show that the CLI's words go through the translation layer.
 firecraft-i18n = { workspace = true, features = ["pseudo"] }
+# The service account keys of the end-to-end tests, made in each test (`rcgen`, which the kit's
+# own tests use for the same) and written in their PEM form (`base64`), which is also how the
+# tests look for a key in base64 under the store directory. Both are already in the workspace.
+rcgen.workspace = true
+base64.workspace = true
 
 # The end-to-end tests of the store run only on a build whose store is the test's own folder.
 [[test]]
@@ -63,6 +68,38 @@ required-features = ["testkit"]
 # The emulator commands end to end, against emulators played by stand-ins on loopback.
 [[test]]
 name = "emulators"
+required-features = ["testkit"]
+
+# The acceptance scenarios of spec 005 section 11 that the CLI can play (QA-033).
+[[test]]
+name = "scenarios"
+required-features = ["testkit"]
+
+# Connections, credentials and their removal, end to end (CON-054, CON-109, SEC-007, PRD-012).
+[[test]]
+name = "credentials"
+required-features = ["testkit"]
+
+# The safety policy and the failure paths, end to end (SEC-050, QA-032, SEC-028).
+[[test]]
+name = "safety"
+required-features = ["testkit"]
+
+# The store on disk: what is saved where, migration and the one writing instance (PRD-007,
+# SEC-001, LOC-021, LOC-022, LOC-031).
+[[test]]
+name = "store"
+required-features = ["testkit"]
+
+# Every command of the registry through the CLI (PRD-020, QA-051), and discovery at start and
+# the default-port probes (CON-117, CON-119).
+[[test]]
+name = "commands"
+required-features = ["testkit"]
+
+# Every command of the registry has an end-to-end test through the CLI (QA-051, PRD-020).
+[[test]]
+name = "coverage"
 required-features = ["testkit"]
 
 [lints]

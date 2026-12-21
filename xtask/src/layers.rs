@@ -308,12 +308,16 @@ const TOKIO_NET_FEATURES: &[&str] = &["net", "full"];
 /// environment would otherwise set off in a user's hands; and the test routing of QA-057, in
 /// `ports` and in the desktop adapter, which would let a variable of the environment send a
 /// Google host's requests to another address; and the test service names of the desktop vault's
-/// keychain item (LOC-017), with which a build would not find the user's item.
+/// keychain item (LOC-017), with which a build would not find the user's item, in the adapter
+/// and in the two native programs, which also get the hidden argument of the keychain contract
+/// test with it.
 pub const TEST_ONLY_FEATURES: &[(&str, &str)] = &[
     ("firecraft-ports", "fakes"),
     ("firecraft-ports", "testkit"),
     ("firecraft-platform-native", "testkit"),
     ("firecraft-platform-native", "keychain-test"),
+    ("firecraft", "keychain-test"),
+    ("firecraft-cli", "keychain-test"),
     ("firecraft-i18n", "checker"),
     ("firecraft-i18n", "pseudo"),
     ("firecraft-i18n", "test-catalogs"),
@@ -2451,15 +2455,21 @@ mod tests {
         assert!(release_violations("firecraft", "firecraft v0.0.1\n").is_err());
     }
 
-    /// The stand-in browser and the hurried clock of a test build's program (QA-057), with the
-    /// variables that drive them: the names a release build must not hold.
-    const STAND_INS: &[&str] = &[
-        "test_browser",
-        "TestBrowser",
-        "FIRECRAFT_TEST_SIGN_IN",
-        "test_clock",
-        "HurriedClock",
-        "FIRECRAFT_TEST_WAIT_LIMIT_MS",
+    /// The names a release build must not hold, each with the test-only feature an item that
+    /// names it must be declared for: the stand-in browser and the hurried clock of a test
+    /// build's program (QA-057), with the variables that drive them; the CLI's trigger file of
+    /// an interrupt (QA-032); and the hidden argument with which the keychain contract test
+    /// drives the two programs (LOC-017).
+    const STAND_INS: &[(&str, &str)] = &[
+        ("test_browser", "testkit"),
+        ("TestBrowser", "testkit"),
+        ("FIRECRAFT_TEST_SIGN_IN", "testkit"),
+        ("test_clock", "testkit"),
+        ("HurriedClock", "testkit"),
+        ("FIRECRAFT_TEST_WAIT_LIMIT_MS", "testkit"),
+        ("FIRECRAFT_TEST_INTERRUPT_FILE", "testkit"),
+        ("--keychain-test-item", "keychain-test"),
+        ("test_item", "keychain-test"),
     ];
 
     /// The modules that hold them, each declared only for the adapter's test-only feature.
@@ -2495,16 +2505,17 @@ mod tests {
             .collect()
     }
 
-    /// The attribute that keeps an item out of every build without the `testkit` feature.
-    fn gated(attribute: &str) -> bool {
+    /// The attribute that keeps an item out of every build without the feature `feature`.
+    fn gated(attribute: &str, feature: &str) -> bool {
         let attribute = attribute.trim();
+        let named = format!("feature = \"{feature}\"");
         attribute.starts_with("#[cfg(")
-            && attribute.contains("feature = \"testkit\"")
-            && !attribute.contains("not(feature = \"testkit\")")
+            && attribute.contains(&named)
+            && !attribute.contains(&format!("not({named})"))
     }
 
     /// Each line of `sources` (repository path, text) that names a stand-in and is not inside a
-    /// module or a function declared only for the `testkit` feature, as `path:line`. The
+    /// module or a function declared only for the stand-in's feature, as `path:line`. The
     /// stand-in modules' own files, which the adapter's `lib.rs` declares that way, are not read
     /// here: [`undeclared_modules`] holds them to it.
     fn ungated_mentions(sources: &[(String, String)], roots: &[String]) -> Vec<String> {
@@ -2521,7 +2532,12 @@ mod tests {
                 if line.trim_start().starts_with("//") || line.trim_start().starts_with("#[") {
                     continue;
                 }
-                if !STAND_INS.iter().any(|name| line.contains(name)) {
+                let features: Vec<&str> = STAND_INS
+                    .iter()
+                    .filter(|(name, _)| line.contains(name))
+                    .map(|(_, feature)| *feature)
+                    .collect();
+                if features.is_empty() {
                     continue;
                 }
                 // The item the line belongs to: the nearest line above, or the line itself, that
@@ -2542,7 +2558,10 @@ mod tests {
                         .copied()
                         .collect()
                 });
-                if !attributes.iter().any(|attribute| gated(attribute)) {
+                let declared = features
+                    .iter()
+                    .all(|feature| attributes.iter().any(|attribute| gated(attribute, feature)));
+                if !declared {
                     found.push(format!("{path}:{}", index.saturating_add(1)));
                 }
             }
@@ -2565,7 +2584,7 @@ mod tests {
                         .iter()
                         .rev()
                         .take_while(|above| above.starts_with("#[") || above.starts_with("///"))
-                        .any(|attribute| gated(attribute))
+                        .any(|attribute| gated(attribute, "testkit"))
                 })
             })
             .collect()
@@ -2649,6 +2668,11 @@ mod tests {
                          Arc::new(test_browser::TestBrowser::from_environment())\n}\n";
         let negated = "#[cfg(not(feature = \"testkit\"))]\nconst NAME: &str = \
                        \"FIRECRAFT_TEST_SIGN_IN\";\n";
+        // A name of the keychain contract test must be declared for its own feature.
+        let keychain_gated = "#[cfg(feature = \"keychain-test\")]\nfn hidden() -> Option<u8> {\n    \
+                              vault::test_item::run(&args)\n}\n";
+        let keychain_wrong = "#[cfg(feature = \"testkit\")]\nfn hidden() -> Option<u8> {\n    \
+                              vault::test_item::run(&args)\n}\n";
         let sources = vec![
             (
                 String::from("apps/firecraft-cli/src/a.rs"),
@@ -2667,6 +2691,14 @@ mod tests {
                 String::from("apps/firecraft-cli/tests/d.rs"),
                 String::from(plain_use),
             ),
+            (
+                String::from("apps/firecraft/src/e.rs"),
+                String::from(keychain_gated),
+            ),
+            (
+                String::from("apps/firecraft/src/f.rs"),
+                String::from(keychain_wrong),
+            ),
         ];
         let roots = [
             String::from("apps/firecraft-cli/src/"),
@@ -2674,7 +2706,11 @@ mod tests {
         ];
         assert_eq!(
             ungated_mentions(&sources, &roots),
-            ["apps/firecraft-cli/src/b.rs:2", "apps/firecraft/src/c.rs:2"]
+            [
+                "apps/firecraft-cli/src/b.rs:2",
+                "apps/firecraft/src/c.rs:2",
+                "apps/firecraft/src/f.rs:3"
+            ]
         );
         let gated_lib = "#[cfg(all(feature = \"testkit\", not(target_arch = \"wasm32\")))]\n\
                          pub mod test_browser;\n\

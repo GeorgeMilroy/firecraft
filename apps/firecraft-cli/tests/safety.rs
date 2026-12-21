@@ -21,7 +21,7 @@ mod end_to_end;
 use std::sync::Arc;
 
 use end_to_end::{Google, Machine, ServiceKey, fact, routed_machine};
-use firecraft_platform_native::{RedbStore, SystemClock};
+use firecraft_platform_native::{NativeHttpClient, RedbStore, SystemClock};
 use firecraft_ports::routing::RoutingTable;
 use firecraft_ports::{KeyRange, KvStore, Logger, RingBufferSink, WriteBatch};
 use firecraft_store::layout::RECORDS;
@@ -250,6 +250,47 @@ fn a_connection_that_ends_in_the_middle_of_an_answer_reports_the_network() {
     assert_eq!(machine.connections(), before);
 }
 
+/// Offline because a name does not resolve: the project listing's host is routed as a name
+/// that does not resolve, which the test build of the desktop adapter answers as a failed lookup
+/// of its resolver does, without asking the real one. The CLI fails with the category `network`
+/// and the code `network.connect`, ends with the exit code of the other failures, nothing reached
+/// a stand-in for the listing, and the saved connection is as it was (QA-032).
+#[test]
+fn a_name_that_does_not_resolve_reports_the_network() {
+    covers!(E: "QA-032");
+    let google = Google::start();
+    let (mut machine, id) = machine_with_a_connection(&google, "cli-unresolved");
+    let before = machine.connections();
+    let asked = google.apis.received().len();
+    let unresolved = google
+        .oauth
+        .routing()
+        .unwrap()
+        .with_route(
+            Probe::ProjectList.host(),
+            NativeHttpClient::UNRESOLVED_ROUTE,
+        )
+        .unwrap();
+    machine.route(&unresolved);
+    // `fails` holds the exit code to 1, as for the silent host and the answer cut off.
+    let listed = machine.fails("projects.list", &json!({ "connection": id }));
+    assert_eq!(listed["category"], "network", "{listed}");
+    assert_eq!(listed["code"], "network.connect", "{listed}");
+    assert_eq!(
+        google.apis.received().len(),
+        asked,
+        "nothing reached the APIs"
+    );
+    // The request was recorded under the host the CLI named, then failed before anything left.
+    let listing = Probe::ProjectList.host();
+    assert!(
+        machine.egress().iter().any(|entry| entry.host == listing),
+        "{:?}",
+        machine.egress()
+    );
+    assert_eq!(machine.connections(), before);
+}
+
 fn logger() -> Logger {
     Logger::new(
         Arc::new(RingBufferSink::default()),
@@ -367,60 +408,88 @@ fn machine_with_a_connection(google: &Google, name: &str) -> (Machine, String) {
     (machine, id)
 }
 
-/// Cancellation, as each system can prove it (QA-032, ARC-037).
+/// The variable of a test build of the CLI that names its trigger file: each appearance of the
+/// file is one interrupt, taken exactly as Ctrl+C.
+const INTERRUPT_FILE_VARIABLE: &str = "FIRECRAFT_TEST_INTERRUPT_FILE";
+
+/// Cancellation through the binary, on every system (QA-032, ARC-037): an interrupt while a
+/// connection test waits for the token endpoint ends the CLI with 130 and the category
+/// `cancelled`, and the connection keeps its earlier test.
 ///
-/// - macOS and Linux: an interrupt (SIGINT, what Ctrl+C sends) to the child this test started,
-///   while a connection test waits for the token endpoint, ends the CLI with 130 and the
-///   category `cancelled`, and the connection keeps its earlier test. The CI's Unix runners make
-///   this proof.
-/// - Windows: no safe code can send a console Ctrl+C to another process (it takes
-///   `GenerateConsoleCtrlEvent`, through `unsafe`), and the CLI has no other trigger, so the test
-///   proves only that the command runs to its end with the handler in place. The trace allows no
-///   test compiled on one system alone, so the test runs everywhere and its name says what each
-///   system proves. QA-032's other failure paths are proven on Windows by the tests below.
+/// - macOS and Linux: the interrupt is a real SIGINT (what Ctrl+C sends), sent with `kill` to the
+///   child this test started. The test cannot know when the CLI has installed its handler, so it
+///   waits a little before the signal, and longer on each attempt that found the CLI still
+///   starting (which the signal then ends the default way).
+/// - Windows: no safe code can send a console Ctrl+C to one other process without reaching the
+///   test runner too, so the interrupt is the test build's trigger file, which the CLI's handler
+///   takes exactly as Ctrl+C. It is made once the token request has reached the stand-in, so
+///   the command is known to be waiting.
+///
+/// The trace allows no test compiled on one system alone, so one test holds both branches.
 #[test]
-fn an_interrupt_cancels_on_unix_and_on_windows_the_command_runs_with_the_handler() {
+fn an_interrupt_cancels_a_waiting_command_on_every_system() {
     covers!(E: "QA-032");
     let google = Google::start();
-    let (machine, id) = machine_with_a_connection(&google, "cli-cancel");
+    let (mut machine, id) = machine_with_a_connection(&google, "cli-cancel");
     let before = machine.connections()[0]["last_test"].clone();
-    if cfg!(windows) {
-        // What Windows proves: the command runs to its end with the handler in place. It
-        // proves no cancellation.
-        let tested = machine.ok("connections.test", &json!({ "connection": id }));
-        assert_eq!(tested["connection"]["state"]["state"], "ready");
-        return;
-    }
     google
         .oauth
         .answer_tokens_with(firecraft_testkit::standins::oauth::TokenAnswer::Slow(
             std::time::Duration::from_secs(60),
         ));
+    let trigger = machine.root().join("interrupt");
+    machine.set(INTERRUPT_FILE_VARIABLE, &trigger.to_string_lossy());
     let params = machine.root().join("cancel.json");
     std::fs::write(&params, json!({ "connection": id }).to_string()).unwrap();
     let params = params.to_string_lossy().into_owned();
-    let mut outcome = None;
-    for wait in [500_u64, 1_500, 4_000] {
-        let child = machine.command(&["run", "connections.test", "--params-file", &params]);
-        // The child this test started, by the id its handle gives.
-        let child_id = child.id().to_string();
-        std::thread::sleep(std::time::Duration::from_millis(wait));
-        let killed = std::process::Command::new("kill")
-            .args(["-INT", &child_id])
-            .status()
+    let args = ["run", "connections.test", "--params-file", &params];
+    let output = if cfg!(windows) {
+        let asked = google.oauth.received().len();
+        let mut child = machine.command(&args);
+        let deadline = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(30))
             .unwrap();
-        assert!(killed.success());
-        let output = child.wait_with_output().unwrap();
-        if output.status.code().is_some() {
-            outcome = Some(output);
-            break;
+        // The command waits once its token request has reached the stand-in.
+        while google.oauth.received().len() == asked {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the CLI ended before it asked for a token"
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the CLI never asked for a token"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-    }
-    let output = outcome.expect("the CLI never caught the interrupt");
+        std::fs::write(&trigger, b"").unwrap();
+        child.wait_with_output().unwrap()
+    } else {
+        let mut outcome = None;
+        for wait in [500_u64, 1_500, 4_000] {
+            let child = machine.command(&args);
+            // The child this test started, by the id its handle gives.
+            let child_id = child.id().to_string();
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let killed = std::process::Command::new("kill")
+                .args(["-INT", &child_id])
+                .status()
+                .unwrap();
+            assert!(killed.success());
+            let output = child.wait_with_output().unwrap();
+            if output.status.code().is_some() {
+                outcome = Some(output);
+                break;
+            }
+        }
+        outcome.expect("the CLI never caught the interrupt")
+    };
     assert_eq!(output.status.code(), Some(130), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
     let error: Value = serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"].clone();
     assert_eq!(error["category"], "cancelled", "{error}");
     assert_eq!(error["code"], "command.cancelled", "{error}");
+    // Nothing half-written: the trigger was taken, and the connection keeps its earlier test.
+    assert!(!trigger.exists());
     assert_eq!(machine.connections()[0]["last_test"], before);
 }
 

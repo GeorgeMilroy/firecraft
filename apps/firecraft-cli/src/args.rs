@@ -36,8 +36,9 @@ pub enum Request {
         id: String,
         /// Where its parameters come from.
         params: ParamsSource,
-        /// The confirmation a command that deletes saved data requires (SEC-124): the name of
-        /// the record family for `data.clear`, the word `erase` for `data.erase_all`.
+        /// The confirmation a command asks for (SEC-124), such as the connection's name, the
+        /// record family's name for `data.clear` or the word `erase` for `data.erase_all`; the
+        /// help of `--confirm` names the text of each command.
         confirm: Option<String>,
         /// The answer to the decision a Google sign-in leaves, given in the same run (CON-132):
         /// one of [`ANSWERS`].
@@ -305,8 +306,17 @@ fn command() -> Command {
                         .long("confirm")
                         .value_name(tr!("TEXT"))
                         .help(tr!(
-                            "Confirms a command that deletes saved data: the name of the kind \
-                             of data for data.clear, the word erase for data.erase_all"
+                            "Confirms a command that asks for it, with the text it expects: the \
+                             connection's name for connections.remove, for \
+                             connections.remove_credential given a connection and for \
+                             connections.set_credential when it asks; for \
+                             connections.remove_credential given an account, the account's \
+                             address as shown, or the credential's ID when Google gave no \
+                             address; the record family's name for data.clear; the word erase \
+                             for data.erase_all; the location's full path for \
+                             connections.confirm_gcloud_location; the client's name for \
+                             connections.google_client.remove. A refusal says which text it \
+                             expects"
                         )),
                 )
                 .arg(
@@ -461,6 +471,46 @@ mod tests {
                 assert!(!translated.contains(word), "{word} in {translated}");
             }
         }
+    }
+
+    /// The help of `--confirm` names every command of the registry that requires a
+    /// confirmation, so that a new one fails here until the help says what text it expects, and
+    /// says that a refusal names it (SEC-124). The list is the registry's own.
+    #[test]
+    fn the_help_of_confirm_names_every_command_that_requires_a_confirmation() {
+        covers!("SEC-124");
+        let registry = firecraft_engine::commands::registry(firecraft_engine::About {
+            build: firecraft_engine::BuildInfo::this_build(),
+            platform: firecraft_platform_native::PLATFORM,
+            capabilities: firecraft_platform_native::capabilities(),
+        })
+        .unwrap();
+        let help = match parse(args(&["run", "--help"])) {
+            Err(NotARequest::Help(text)) => text,
+            other => panic!("{other:?}"),
+        };
+        // The help may wrap its lines; a command ID holds no space, so it is never split.
+        let words: Vec<&str> = help
+            .split_whitespace()
+            .map(|word| word.trim_end_matches([',', ';', '.']))
+            .collect();
+        let required: Vec<&str> = registry
+            .specs()
+            .filter(|spec| spec.meta().confirm == firecraft_model::Confirm::Required)
+            .map(|spec| spec.id().as_str())
+            .collect();
+        assert!(required.contains(&"data.erase_all"), "{required:?}");
+        for id in &required {
+            assert!(
+                words.contains(id),
+                "the help of --confirm does not name {id}: {help}"
+            );
+        }
+        let flat = words.join(" ");
+        assert!(
+            flat.contains("A refusal says which text it expects"),
+            "{help}"
+        );
     }
 
     #[test]

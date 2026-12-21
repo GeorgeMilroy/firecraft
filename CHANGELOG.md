@@ -445,6 +445,10 @@ All notable changes to FireCraft are recorded here. The format follows
   answered.
 - Add connection says that Security Rules do not apply on every way in, not only on the page
   that offers the methods.
+- On macOS, times follow the system's time zone and its 12- or 24-hour clock, as on Windows and in
+  the browsers; Linux still shows UTC on a 24-hour clock and says so in Settings.
+- The CLI's help for `--confirm` names the text that each command asking for a confirmation
+  expects, not only those of `data.clear` and `data.erase_all`, and says that a refusal names it.
 
 ### Fixed
 

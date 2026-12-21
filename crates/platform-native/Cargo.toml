@@ -83,6 +83,19 @@ process-wrap = { workspace = true, features = ["creation-flags"] }
 # crate also builds on its own as it is built in the app.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { workspace = true, features = ["std", "NSAccessibility", "NSWorkspace"] }
+# The system's offset from UTC and its clock (`src/local_time.rs`, ARC-072): `NSTimeZone` and
+# `NSDate` for the offset at an instant, `NSDateFormatter` (with `NSFormatter`, its superclass),
+# `NSLocale` and `NSString` for the clock of the user's region. Each call is a safe function of
+# this version. Already in the build through the window library: no new crate.
+objc2-foundation = { workspace = true, features = [
+  "std",
+  "NSDate",
+  "NSDateFormatter",
+  "NSFormatter",
+  "NSLocale",
+  "NSString",
+  "NSTimeZone",
+] }
 # The keychain on macOS: the file-based keychain of the user's login (KC-330, KC-331).
 apple-native-keyring-store.workspace = true
 

@@ -1446,6 +1446,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "process-wrap",
  "rcgen",
  "redb",

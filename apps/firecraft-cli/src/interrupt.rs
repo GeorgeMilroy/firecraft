@@ -10,6 +10,13 @@
 //! wait: [`start`] returns only once the handler is in place. Otherwise Ctrl+C while the
 //! parameters are read from a terminal (`--params-file -`) would have its default effect, which
 //! on Windows ends the process with a code of the system's own rather than 130.
+//!
+//! A test build (the test-only `testkit` feature) also takes an interrupt from outside without a
+//! console: when the variable `FIRECRAFT_TEST_INTERRUPT_FILE` names a file, each time that file
+//! appears the CLI deletes it and acts exactly as on Ctrl+C. On Windows no safe code can send a
+//! console Ctrl+C to one other process without reaching the console's whole group, the test runner
+//! included, so this is how the end-to-end tests cancel a running CLI there. A release build has
+//! neither the variable nor the code that reads it (ARC-091, proven by `cargo xtask layers`).
 
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -103,6 +110,123 @@ impl Interrupts for SystemInterrupts {
     }
 }
 
+/// The interrupts the watcher waits for: the system's, and in a test build also those of the
+/// test's trigger file.
+struct Watched {
+    system: SystemInterrupts,
+    #[cfg(feature = "testkit")]
+    trigger: Option<test_trigger::FileInterrupts>,
+}
+
+impl Watched {
+    fn new(system: SystemInterrupts) -> Self {
+        Self {
+            system,
+            #[cfg(feature = "testkit")]
+            trigger: test_trigger::FileInterrupts::from_environment(),
+        }
+    }
+}
+
+impl Interrupts for Watched {
+    async fn next(&mut self) -> bool {
+        #[cfg(feature = "testkit")]
+        if let Some(trigger) = &mut self.trigger {
+            use std::task::Poll;
+            let mut system = std::pin::pin!(self.system.next());
+            let mut trigger = std::pin::pin!(trigger.next());
+            return std::future::poll_fn(|context| {
+                match (
+                    system.as_mut().poll(context),
+                    trigger.as_mut().poll(context),
+                ) {
+                    (Poll::Ready(got), _) | (_, Poll::Ready(got)) => Poll::Ready(got),
+                    _ => Poll::Pending,
+                }
+            })
+            .await;
+        }
+        self.system.next().await
+    }
+}
+
+/// The test build's trigger: a file whose every appearance is one interrupt. Only with the
+/// test-only `testkit` feature (ARC-091).
+#[cfg(feature = "testkit")]
+mod test_trigger {
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::task::{Poll, Waker};
+    use std::time::Duration;
+
+    /// The variable that names the trigger file.
+    const VARIABLE: &str = "FIRECRAFT_TEST_INTERRUPT_FILE";
+    /// How often the file is looked for.
+    const POLL: Duration = Duration::from_millis(20);
+
+    /// How many times the file appeared, and who waits for the next.
+    #[derive(Default)]
+    struct Seen {
+        appeared: u64,
+        waiting: Option<Waker>,
+    }
+
+    fn lock(seen: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
+        seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The appearances of the trigger file, as interrupts.
+    pub struct FileInterrupts {
+        seen: Arc<Mutex<Seen>>,
+        taken: u64,
+    }
+
+    impl FileInterrupts {
+        /// Watches the file [`VARIABLE`] names, on a thread of its own; `None` when the variable
+        /// is not set or the thread cannot start. The thread is detached: it ends with the
+        /// process.
+        pub fn from_environment() -> Option<Self> {
+            let path = PathBuf::from(std::env::var_os(VARIABLE)?);
+            let seen = Arc::new(Mutex::new(Seen::default()));
+            let shared = Arc::clone(&seen);
+            std::thread::Builder::new()
+                .name(String::from("firecraft-test-interrupt"))
+                .spawn(move || {
+                    loop {
+                        // Deleting it is what counts: an appearance is taken once, and a file
+                        // the test is still writing cannot be deleted on Windows, so it is
+                        // taken on a later look.
+                        if std::fs::remove_file(&path).is_ok() {
+                            let mut seen = lock(&shared);
+                            seen.appeared = seen.appeared.saturating_add(1);
+                            if let Some(waiting) = seen.waiting.take() {
+                                waiting.wake();
+                            }
+                        }
+                        std::thread::sleep(POLL);
+                    }
+                })
+                .ok()?;
+            Some(Self { seen, taken: 0 })
+        }
+
+        /// Waits for the next appearance of the file.
+        pub async fn next(&mut self) -> bool {
+            std::future::poll_fn(|context| {
+                let mut seen = lock(&self.seen);
+                if seen.appeared > self.taken {
+                    self.taken = self.taken.saturating_add(1);
+                    Poll::Ready(true)
+                } else {
+                    seen.waiting = Some(context.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await
+        }
+    }
+}
+
 /// The running watcher: give it the command's [`Canceller`] once there is one.
 #[derive(Clone, Default)]
 pub struct Watcher {
@@ -156,7 +280,7 @@ pub fn start() -> Watcher {
                 return;
             };
             runtime.block_on(async {
-                let listening = SystemInterrupts::listen();
+                let listening = SystemInterrupts::listen().map(Watched::new);
                 // The handler is in place (or will not be): the CLI may go on.
                 let _ = ready.send(());
                 if let Ok(mut interrupts) = listening {

@@ -12,13 +12,21 @@
 //! fresh runners, or when they are asked for by name with `cargo xtask keychain`. A plain local
 //! `cargo xtask ci` reports the row as "not run", as it does the emulators without Java.
 //!
+//! Before the tests, the row builds the two shipped programs, `firecraft` and `firecraft-cli`,
+//! with their test-only feature `keychain-test` ([`BUILD_ARGS`]): one contract test writes an
+//! item with one program and reads it with the other, through a hidden argument that only such a
+//! build has (LOC-017, KC-327, KC-093). Neither program is run here, and no release build has
+//! the feature.
+//!
 //! They run with nextest's `keychain` profile and `--no-capture`, so that the lines in which each
 //! system's answers are printed (the register entries KC-358, KC-327, KC-093 and, on Windows,
 //! KC-398) are in the job's output. A job's output can be read only by someone signed in, so in
 //! a workflow the row also leaves a public notice: how many tests ran and passed, the KC-358
-//! line and, on Windows, the KC-398 lines, from which the register entries can be settled. The
-//! KC-358 line says only the system and how long a read took; the KC-398 lines say only words of
-//! a closed set (`firecraft_testkit::drives`), never a path.
+//! line, the KC-327 lines (which program read the item another wrote, and on Windows the
+//! persistence read back) and, on Windows, the KC-398 lines, from which the register entries can
+//! be settled. The KC-358 and KC-327 lines say only the system, the programs, what they could do,
+//! how long a read took and the persistence's name; the KC-398 lines say only words of a closed
+//! set (`firecraft_testkit::drives`), never a path.
 
 use crate::ci::Ran;
 use crate::e2e::{check_ran, read_optional};
@@ -44,18 +52,32 @@ pub const ARGS: &[&str] = &[
     "--no-capture",
 ];
 
+/// The build the row makes before the tests, after `cargo`: the two shipped programs with their
+/// test-only feature, which gives them the hidden argument of the contract test that uses both,
+/// into the target folder the tests run from.
+pub const BUILD_ARGS: &[&str] = &[
+    "build",
+    "--locked",
+    "--package",
+    "firecraft",
+    "--package",
+    "firecraft-cli",
+    "--features",
+    "keychain-test",
+];
+
 /// Why the row does not run in a plain local `cargo xtask ci`.
 pub const NOT_ASKED: &str = "the contract tests of this row change this machine (its keychain, \
                              and on Windows its drive letters), so they run only under --strict \
                              (continuous integration) or as `cargo xtask keychain`";
 
-/// The register entries whose lines the notice repeats on `os`: KC-358 everywhere, and on
-/// Windows KC-398, which only the drive-letter test prints.
+/// The register entries whose lines the notice repeats on `os`: KC-358 and KC-327 everywhere,
+/// and on Windows KC-398, which only the drive-letter test prints.
 fn noticed_entries(os: &str) -> &'static [&'static str] {
     if os == "windows" {
-        &["KC-358", "KC-398"]
+        &["KC-358", "KC-327", "KC-398"]
     } else {
-        &["KC-358"]
+        &["KC-358", "KC-327"]
     }
 }
 
@@ -80,6 +102,10 @@ fn nextest_installed() -> bool {
 }
 
 fn run_tests() -> (Result<(), String>, Vec<String>) {
+    // Without the programs, the test that uses both fails and says how to build them.
+    if let Err(error) = process::cargo(BUILD_ARGS) {
+        return (Err(error), Vec::new());
+    }
     process::cargo_with_records(ARGS)
 }
 
@@ -183,7 +209,7 @@ fn row(
 mod tests {
     use std::cell::{Cell, RefCell};
 
-    use super::{ARGS, NOT_ASKED, PROFILE, notice_text, notice_title, row};
+    use super::{ARGS, BUILD_ARGS, NOT_ASKED, PROFILE, notice_text, notice_title, row};
     use crate::ci::Ran;
     use firecraft_testkit::covers;
 
@@ -261,6 +287,15 @@ mod tests {
             "{joined}"
         );
         assert!(crate::trace::GATE_PROFILES.contains(&PROFILE));
+        // The two shipped programs, built with their test-only feature for the test that uses
+        // both; built only, never run by the row itself.
+        assert_eq!(
+            BUILD_ARGS.join(" "),
+            "build --locked --package firecraft --package firecraft-cli --features keychain-test"
+        );
+        for program in ["firecraft", "firecraft-cli"] {
+            assert!(crate::layers::TEST_ONLY_FEATURES.contains(&(program, "keychain-test")));
+        }
         assert!(
             crate::trace::CI_EXCLUDED_BINARIES.contains(&("firecraft-platform-native", "keychain"))
         );
@@ -269,19 +304,21 @@ mod tests {
     const KC_358: &str = "KC-358 (macos): the process that wrote the item read it back in 12 ms; a \
                           prompt would have held the call until the 30-second limit";
 
+    const KC_327: &str = "KC-327 / KC-093 (macos): the CLI read the item the desktop app wrote \
+                          (5 ms)";
+
     #[test]
-    fn the_row_leaves_a_notice_of_the_count_and_the_kc_358_line_only() {
+    fn the_row_leaves_a_notice_of_the_count_and_the_register_lines_only() {
         // A job's output needs a sign-in; the notice is public, so it holds the counts and the
-        // register line, and nothing else the tests printed.
+        // register lines, and nothing else the tests printed.
         covers!("QA-093", "LOC-017");
         let xml = r#"<testsuites tests="4"><testsuite name="firecraft-platform-native::keychain">
             <testcase name="a"/><testcase name="b"/>
             <testcase name="c"><failure message="no"/></testcase>
             <testcase name="d"><skipped/></testcase></testsuite></testsuites>"#;
         let records = vec![
-            String::from(
-                "KC-327 / KC-093 (macos): a second process of the same binary read the item (5 ms)",
-            ),
+            String::from(KC_327),
+            String::from("cleanup by the desktop app: the test item was deleted"),
             String::from(KC_358),
         ];
         let notices = RefCell::new(Vec::new());
@@ -301,22 +338,57 @@ mod tests {
         );
         assert_eq!(
             notice_text("macos", Some(xml), &records),
-            format!("3 contract test(s) ran, 2 passed\n{KC_358}")
+            format!("3 contract test(s) ran, 2 passed\n{KC_358}\n{KC_327}")
         );
         assert_eq!(notice_title("macos"), "keychain: what macos answered");
-        // Without the line or the report, the notice says so.
+        // Without the lines or the report, the notice says so.
         assert_eq!(
             notice_text("macos", None, &[]),
             "no keychain report was written\nno KC-358 line was printed: the test that prints it \
-             did not get that far"
+             did not get that far\nno KC-327 line was printed: the test that prints it did not \
+             get that far"
         );
         assert!(
             notice_text("macos", Some("<testsuites"), &[])
                 .starts_with("the keychain report could not")
         );
         // Only a line that begins with the entry's ID: one that merely names it is left out.
-        let quoted = [String::from("cleanup: KC-358 x"), String::from("KC-3580 x")];
+        let quoted = [
+            String::from("cleanup: KC-358 x"),
+            String::from("KC-3580 x"),
+            String::from("note: KC-327 x"),
+        ];
         assert!(!notice_text("macos", None, &quoted).contains(" x"));
+    }
+
+    const KC_327_PERSISTENCE: &str = "KC-327 (windows): the item's persistence attribute, read \
+                                      back from Credential Manager: Local";
+
+    #[test]
+    fn on_windows_the_notice_shows_the_persistence_read_back() {
+        // The persistence the contract test reads back is in the public notice, next to the
+        // line of the two programs, not only the fact that the test passed (LOC-017).
+        covers!("QA-093", "LOC-017");
+        let two = "KC-327 / KC-093 (windows): the CLI read the item the desktop app wrote (9 ms)";
+        let records = vec![
+            String::from(KC_358),
+            String::from(KC_327_PERSISTENCE),
+            String::from(
+                "windows: persistence attribute Some(\"Local\"), found through the login \
+                          keychain None",
+            ),
+            String::from(two),
+            String::from(KC_398_SUBST),
+        ];
+        let text = notice_text("windows", None, &records);
+        assert_eq!(
+            text,
+            format!(
+                "no keychain report was written\n{KC_358}\n{KC_327_PERSISTENCE}\n{two}\n\
+                 {KC_398_SUBST}"
+            )
+        );
+        assert!(!text.contains("Some("), "{text}");
     }
 
     const KC_398_SUBST: &str = "KC-398 subst: other letter; inspect: real path on the target drive";
@@ -330,27 +402,36 @@ mod tests {
         covers!("QA-093");
         let records = vec![
             String::from(KC_358),
+            String::from(KC_327_PERSISTENCE),
             String::from("cleanup: the test item was deleted"),
             String::from(KC_398_SUBST),
             String::from(KC_398_MAPPED),
         ];
         assert_eq!(
             notice_text("windows", None, &records),
-            format!("no keychain report was written\n{KC_358}\n{KC_398_SUBST}\n{KC_398_MAPPED}")
+            format!(
+                "no keychain report was written\n{KC_358}\n{KC_327_PERSISTENCE}\n{KC_398_SUBST}\n\
+                 {KC_398_MAPPED}"
+            )
         );
         // Without them, the notice says so, as it does for KC-358.
         assert_eq!(
-            notice_text("windows", None, &[String::from(KC_358)]),
+            notice_text(
+                "windows",
+                None,
+                &[String::from(KC_358), String::from(KC_327_PERSISTENCE)]
+            ),
             format!(
-                "no keychain report was written\n{KC_358}\nno KC-398 line was printed: the test \
-                 that prints it did not get that far"
+                "no keychain report was written\n{KC_358}\n{KC_327_PERSISTENCE}\nno KC-398 line \
+                 was printed: the test that prints it did not get that far"
             )
         );
         assert_eq!(
             notice_text("windows", None, &[]),
             "no keychain report was written\nno KC-358 line was printed: the test that prints it \
-             did not get that far\nno KC-398 line was printed: the test that prints it did not \
-             get that far"
+             did not get that far\nno KC-327 line was printed: the test that prints it did not \
+             get that far\nno KC-398 line was printed: the test that prints it did not get that \
+             far"
         );
         // On the other systems the test is not compiled, and its entry is not named.
         assert!(!notice_text("macos", None, &records).contains("KC-398"));

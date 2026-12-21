@@ -545,55 +545,86 @@ fn an_output_that_cannot_be_written_ends_with_its_own_exit_code() {
     assert_eq!(files_under(home.path()), [PathBuf::from("read-only.txt")]);
 }
 
-/// An interrupt (SIGINT, what Ctrl+C sends) while the CLI waits for its parameters on standard
-/// input ends it with 130, not with the signal's own effect: the handler is installed before
-/// the first read.
+/// An interrupt while the CLI waits for its parameters on standard input ends it with 130, not
+/// with the interrupt's own effect: the handler is installed before the first read.
 ///
-/// The test sends a real SIGINT with `kill`, to the child it started. It cannot know when the
-/// CLI has reached the read, so it waits a little before the signal, and longer on each attempt
-/// that found the CLI still starting (which the signal then ends the default way). The CI's
-/// Unix runners make this proof. On Windows no safe code can send a console Ctrl+C to another
-/// process (that takes `GenerateConsoleCtrlEvent`, through `unsafe`), so there the test proves
-/// only that reading the parameters from standard input works with the handler in place; the
-/// trace allows no test compiled on one system alone, so the name says what each proves.
+/// - macOS and Linux: the test sends a real SIGINT (what Ctrl+C sends) with `kill`, to the child
+///   it started. It cannot know when the CLI has reached the read, so it waits a little before
+///   the signal, and longer on each attempt that found the CLI still starting (which the signal
+///   then ends the default way).
+/// - Windows: no safe code can send a console Ctrl+C to one other process without reaching the
+///   test runner too, so the interrupt is the trigger file of the CLI's test build (the `testkit`
+///   feature, which the workspace's tests turn on), which the handler takes exactly as Ctrl+C.
+///   The CLI looks for the file only once its handler is installed, so the file can be made at
+///   once.
+///
+/// The trace allows no test compiled on one system alone, so one test holds both branches.
 #[test]
-fn an_interrupt_while_reading_parameters_ends_with_130_on_unix_and_reading_works_on_windows() {
+fn an_interrupt_while_reading_parameters_ends_with_130_on_every_system() {
     covers!(E: "ARC-035");
     let home = temp_dir();
+    let triggers = temp_dir();
+    let trigger = triggers.path().join("interrupt");
     let args = ["run", "app.info", "--params-file", "-"];
-    if cfg!(windows) {
-        let output = cli_with_input(home.path(), &args, b"{}");
-        assert!(output.status.success(), "{output:?}");
-        return;
-    }
-    let mut outcome = None;
-    for wait in [200_u64, 800, 3_000, 8_000] {
-        let mut child = command(home.path(), &args)
+    let start = || {
+        command(home.path(), &args)
+            .env("FIRECRAFT_TEST_INTERRUPT_FILE", &trigger)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .unwrap();
+            .unwrap()
+    };
+    let output = if cfg!(windows) {
+        if !cfg!(feature = "testkit") {
+            panic!(
+                "on Windows the interrupt is the test build's trigger: run with --features testkit"
+            );
+        }
+        let mut child = start();
         // Standard input stays open and empty: the CLI waits on it.
         let input = child.stdin.take();
-        std::thread::sleep(std::time::Duration::from_millis(wait));
-        let killed = Command::new("kill")
-            .args(["-INT", &child.id().to_string()])
-            .status()
+        std::fs::write(&trigger, b"").unwrap();
+        // A CLI that does not take the interrupt would wait for its input for ever.
+        let deadline = std::time::Instant::now()
+            .checked_add(std::time::Duration::from_secs(30))
             .unwrap();
-        assert!(killed.success());
+        while child.try_wait().unwrap().is_none() {
+            if std::time::Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!("the CLI did not take the interrupt within 30 seconds");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let output = child.wait_with_output().unwrap();
         drop(input);
-        if output.status.code().is_some() {
-            outcome = Some(output);
-            break;
+        output
+    } else {
+        let mut outcome = None;
+        for wait in [200_u64, 800, 3_000, 8_000] {
+            let mut child = start();
+            // Standard input stays open and empty: the CLI waits on it.
+            let input = child.stdin.take();
+            std::thread::sleep(std::time::Duration::from_millis(wait));
+            let killed = Command::new("kill")
+                .args(["-INT", &child.id().to_string()])
+                .status()
+                .unwrap();
+            assert!(killed.success());
+            let output = child.wait_with_output().unwrap();
+            drop(input);
+            if output.status.code().is_some() {
+                outcome = Some(output);
+                break;
+            }
         }
-    }
-    let output = outcome.expect("the CLI never caught the interrupt");
+        outcome.expect("the CLI never caught the interrupt")
+    };
     assert_eq!(output.status.code(), Some(130), "{output:?}");
     assert!(output.stdout.is_empty());
     let error = stderr_error(&output);
     assert_eq!(error["category"], "cancelled");
     assert_eq!(error["code"], "command.cancelled");
+    assert!(!trigger.exists(), "the interrupt was not taken");
     assert_eq!(files_under(home.path()), Vec::<PathBuf>::new());
 }

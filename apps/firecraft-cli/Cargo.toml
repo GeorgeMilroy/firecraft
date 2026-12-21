@@ -34,6 +34,11 @@ crash-test = []
 # write command of QA-057. Only the test build turns it on (`--all-features`); no release build
 # does, which `cargo xtask layers` proves.
 testkit = ["firecraft-engine/testkit", "firecraft-platform-native/testkit"]
+# Test-only (ARC-091): the keychain item under a test service name (LOC-017), and the hidden
+# argument `--keychain-test-item` with which the keychain contract test writes, reads and deletes a
+# test item through this program and the desktop app. Only the keychain row of `cargo xtask ci`
+# builds the program with it; no release build does, which `cargo xtask layers` proves.
+keychain-test = ["firecraft-platform-native/keychain-test"]
 
 [dev-dependencies]
 # `property`: the property tests of ARC-004, through the kit (see `crates/testkit/src/property.rs`);

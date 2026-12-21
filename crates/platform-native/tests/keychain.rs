@@ -12,6 +12,11 @@
 //! Lines that begin with `KC-` report what the system answered where the knowledge register
 //! holds an entry that is Inferred or Open (KC-358, KC-327, KC-093), so that the first runs
 //! settle them.
+//!
+//! One test uses the two shipped programs, `firecraft` and `firecraft-cli`, built with their
+//! test-only feature `keychain-test` into the same target folder as this binary (the keychain
+//! row of `cargo xtask ci` builds them before it runs these tests): it writes an item with one
+//! and reads it with the other, through their hidden argument `--keychain-test-item`.
 
 #![allow(
     clippy::unwrap_used,
@@ -26,7 +31,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use firecraft_platform_native::OsRandom;
-use firecraft_platform_native::vault::{DesktopKeyProtector, Fault, Keychain, SystemKeychain};
+use firecraft_platform_native::vault::{
+    DesktopKeyProtector, Fault, KEYCHAIN_TIME_LIMIT, Keychain, SystemKeychain, test_item,
+};
 use firecraft_ports::keys::NO_SUCH_KEY;
 use firecraft_ports::{DeviceKeyState, KeyFamily, KeyId, KeyProtector, Random};
 use firecraft_testkit::covers;
@@ -218,11 +225,195 @@ fn the_item_stays_on_this_device() {
         "{}: persistence attribute {persistence:?}, found through the login keychain {login:?}",
         system()
     );
+    // The value read back, in a line of the register's form, so that the row's public notice
+    // shows it and not only that the test passed.
+    if cfg!(target_os = "windows") {
+        println!(
+            "KC-327 ({}): the item's persistence attribute, read back from Credential Manager: \
+             {}",
+            system(),
+            persistence.as_deref().unwrap_or("none")
+        );
+    }
     if cfg!(target_os = "windows") {
         assert_eq!(persistence.as_deref(), Some("Local"));
     }
     if cfg!(target_os = "macos") {
         assert_eq!(login, Some(true));
+    }
+}
+
+/// One of the two shipped programs, built with `keychain-test` beside this binary's folder.
+#[derive(Clone, Copy)]
+struct Program {
+    /// The file name without the system's suffix.
+    name: &'static str,
+    /// What the lines call it.
+    called: &'static str,
+}
+
+const APP: Program = Program {
+    name: "firecraft",
+    called: "desktop app",
+};
+
+const CLI: Program = Program {
+    name: "firecraft-cli",
+    called: "CLI",
+};
+
+/// How long a program may take for one call. Past it, it is ended and the call counts as one
+/// that did not end: on macOS, a system that asks for permission waits for an answer nobody on
+/// a runner gives.
+fn program_limit() -> Duration {
+    KEYCHAIN_TIME_LIMIT + Duration::from_secs(15)
+}
+
+impl Program {
+    /// The program's file: `target/<profile>/<name>`, beside the `deps` folder of this binary.
+    fn path(self) -> std::path::PathBuf {
+        let here = std::env::current_exe().unwrap();
+        let folder = here.parent().and_then(std::path::Path::parent).unwrap();
+        let path = folder.join(format!("{}{}", self.name, std::env::consts::EXE_SUFFIX));
+        assert!(
+            path.is_file(),
+            "{} is missing: build it with `cargo build --locked -p firecraft -p firecraft-cli \
+             --features keychain-test`, as the keychain row of cargo xtask ci does",
+            path.display()
+        );
+        path
+    }
+
+    /// Runs the hidden command with `words` and returns its exit code, or `None` when it did not
+    /// end within [`program_limit`] and was ended; and how long it took.
+    fn item(self, words: &[&str]) -> (Option<i32>, Duration) {
+        let started = Instant::now();
+        let mut child = std::process::Command::new(self.path())
+            .arg(test_item::ARGUMENT)
+            .args(words)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return (status.code(), started.elapsed());
+            }
+            if started.elapsed() > program_limit() {
+                // The child this test started, by its own handle.
+                let _ = child.kill();
+                let _ = child.wait();
+                return (None, started.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// What an exit code of the hidden command means, for the lines and the failure messages.
+fn meaning(code: Option<i32>) -> String {
+    let code = code.and_then(|code| u8::try_from(code).ok());
+    match code {
+        Some(test_item::DONE) => String::from("done"),
+        Some(test_item::ABSENT) => String::from("the keychain has no such item"),
+        Some(test_item::OTHER_BYTES) => String::from("the item holds other bytes"),
+        Some(test_item::DENIED) => String::from(
+            "the system refused access: it asked for permission, or refused without asking",
+        ),
+        Some(test_item::FAILED) => String::from("the keychain failed"),
+        Some(test_item::USAGE) => String::from(
+            "the program refused the argument: was it built with the keychain-test feature?",
+        ),
+        Some(other) => format!("exit code {other}"),
+        None => format!(
+            "the call did not end within {} s and was ended: the system is most likely asking \
+             for permission, which nobody answers here",
+            program_limit().as_secs()
+        ),
+    }
+}
+
+/// Deletes the test's item with the program that wrote it, when dropped, also when the test
+/// fails. The writer is on the item's access list, so on macOS it deletes without a prompt.
+struct ProgramCleanup {
+    writer: Program,
+    suffix: String,
+}
+
+impl Drop for ProgramCleanup {
+    fn drop(&mut self) {
+        let (code, _) = self.writer.item(&[&self.suffix, "delete"]);
+        println!(
+            "cleanup by the {}: {}",
+            self.writer.called,
+            match code.and_then(|code| u8::try_from(code).ok()) {
+                Some(test_item::DONE) => String::from("the test item was deleted"),
+                Some(test_item::ABSENT) => String::from("no test item was left"),
+                _ => format!("the test item could not be deleted: {}", meaning(code)),
+            }
+        );
+    }
+}
+
+/// The desktop app and the CLI use one item (LOC-017, KC-327, KC-093): an item written by one
+/// of the two shipped programs is read by the other, in both directions, each with an item of
+/// its own that its writer deletes at the end whatever happened. A read that does not end within
+/// the limit is ended, and the failure says that the system asked or that the read did not end,
+/// so that a run on macOS settles that part of KC-093 either way.
+#[test]
+#[ignore = "touches the operating system's keychain: run by the keychain row of cargo xtask ci"]
+fn the_desktop_app_and_the_cli_use_one_item() {
+    covers!(C: "LOC-017");
+    let mut secret = [0_u8; 32];
+    OsRandom.fill(&mut secret).unwrap();
+    let secret = hex(&secret);
+    for (writer, reader) in [(APP, CLI), (CLI, APP)] {
+        let suffix = suffix();
+        let _cleanup = ProgramCleanup {
+            writer,
+            suffix: suffix.clone(),
+        };
+        let (wrote, _) = writer.item(&[&suffix, "write", &secret]);
+        assert_eq!(
+            wrote,
+            Some(i32::from(test_item::DONE)),
+            "the {} could not write the item: {}",
+            writer.called,
+            meaning(wrote)
+        );
+        // The writer reads its own item back first, so that a failure of the reader below is
+        // the reader's.
+        let (own, _) = writer.item(&[&suffix, "read", &secret]);
+        assert_eq!(
+            own,
+            Some(i32::from(test_item::DONE)),
+            "the {} could not read back what it wrote: {}",
+            writer.called,
+            meaning(own)
+        );
+        let (read, took) = reader.item(&[&suffix, "read", &secret]);
+        let read_it = read == Some(i32::from(test_item::DONE));
+        println!(
+            "KC-327 / KC-093 ({}): the {} {} the item the {} wrote ({} ms){}",
+            system(),
+            reader.called,
+            if read_it { "read" } else { "could not read" },
+            writer.called,
+            took.as_millis(),
+            if read_it {
+                String::new()
+            } else {
+                format!(": {}", meaning(read))
+            }
+        );
+        assert!(
+            read_it,
+            "the {} could not read the item the {} wrote: {}",
+            reader.called,
+            writer.called,
+            meaning(read)
+        );
     }
 }
 

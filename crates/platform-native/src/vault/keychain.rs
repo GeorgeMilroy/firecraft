@@ -195,6 +195,156 @@ impl Keychain for SystemKeychain {
     }
 }
 
+/// The hidden command of a program built with the test-only feature `keychain-test`, with which
+/// the keychain contract test writes the item with one of the two shipped programs and reads it
+/// with the other (LOC-017, KC-327, KC-093). A release build has neither the argument nor this
+/// code (ARC-091, proven by `cargo xtask layers`).
+///
+/// The command line is `--keychain-test-item <suffix> write <hex>`, `<suffix> read <hex>` or
+/// `<suffix> delete`: the item is the test item of [`SystemKeychain::for_test`] with that suffix,
+/// so it can never be the item of an installed FireCraft; `write` writes the bytes given in
+/// hexadecimal, `read` answers whether the item holds exactly those bytes, and `delete` deletes
+/// it. The answer is the exit code alone: a program prints nothing (the desktop app has no
+/// console on Windows), and the item's bytes never leave the program that read them.
+#[cfg(feature = "keychain-test")]
+pub mod test_item {
+    use std::ffi::OsString;
+
+    use super::{Fault, Keychain as _, SystemKeychain};
+    use firecraft_ports::KeyUnavailable;
+
+    /// The hidden argument, the first after the program's name.
+    pub const ARGUMENT: &str = "--keychain-test-item";
+
+    /// Written, read with the bytes given, or deleted.
+    pub const DONE: u8 = 0;
+    /// The command line after the argument is not one of the three forms.
+    pub const USAGE: u8 = 2;
+    /// The keychain reports that the item does not exist.
+    pub const ABSENT: u8 = 3;
+    /// The item exists but holds other bytes.
+    pub const OTHER_BYTES: u8 = 4;
+    /// The keychain refused this program access to the item (on macOS a permission the system
+    /// would ask the user for, or refused).
+    pub const DENIED: u8 = 5;
+    /// The keychain failed otherwise.
+    pub const FAILED: u8 = 6;
+
+    /// Runs the command of `args`, the program's arguments after its name, when the first is
+    /// [`ARGUMENT`], and returns the exit code; `None` otherwise, and the program goes on as
+    /// usual.
+    #[must_use]
+    pub fn run(args: &[OsString]) -> Option<u8> {
+        let (first, rest) = args.split_first()?;
+        if first != ARGUMENT {
+            return None;
+        }
+        let words: Option<Vec<&str>> = rest.iter().map(|arg| arg.to_str()).collect();
+        // The whole command line is checked before the keychain is named.
+        Some(match words.as_deref() {
+            Some([suffix, "write", hex]) => match bytes(hex) {
+                Some(secret) => with_item(suffix, |item| code(item.write(&secret))),
+                None => USAGE,
+            },
+            Some([suffix, "read", hex]) => match bytes(hex) {
+                Some(expected) => with_item(suffix, |item| match item.read() {
+                    Ok(found) if found.as_slice() == expected.as_slice() => DONE,
+                    Ok(_) => OTHER_BYTES,
+                    Err(fault) => code(Err(fault)),
+                }),
+                None => USAGE,
+            },
+            Some([suffix, "delete"]) => with_item(suffix, |item| code(item.delete())),
+            _ => USAGE,
+        })
+    }
+
+    /// `act` on the test item of `suffix`, or the exit code of why there is none: a suffix that
+    /// is not one is refused before the keychain is named.
+    fn with_item(suffix: &str, act: impl FnOnce(&SystemKeychain) -> u8) -> u8 {
+        match SystemKeychain::for_test(suffix) {
+            Ok(item) => act(&item),
+            Err(error) if error.category() == firecraft_model::Category::InvalidInput => USAGE,
+            Err(_) => FAILED,
+        }
+    }
+
+    fn code(result: Result<(), Fault>) -> u8 {
+        match result {
+            Ok(()) => DONE,
+            Err(Fault::Absent) => ABSENT,
+            Err(Fault::Unavailable(KeyUnavailable::Denied)) => DENIED,
+            Err(Fault::Unavailable(_)) => FAILED,
+        }
+    }
+
+    /// The bytes of `hex`: 1 to 64 of them, two lower-case hexadecimal digits each.
+    fn bytes(hex: &str) -> Option<Vec<u8>> {
+        let digits = hex.as_bytes();
+        if digits.is_empty() || digits.len() > 128 || !digits.len().is_multiple_of(2) {
+            return None;
+        }
+        digits
+            .chunks(2)
+            .map(|pair| match pair {
+                [high, low] => nibble(*high)?.checked_mul(16)?.checked_add(nibble(*low)?),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn nibble(digit: u8) -> Option<u8> {
+        match digit {
+            b'0'..=b'9' => digit.checked_sub(b'0'),
+            b'a'..=b'f' => digit.checked_sub(b'a')?.checked_add(10),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::ffi::OsString;
+
+        use firecraft_testkit::covers;
+
+        use super::{ARGUMENT, USAGE, bytes, run};
+
+        fn line(words: &[&str]) -> Vec<OsString> {
+            words.iter().map(OsString::from).collect()
+        }
+
+        /// Only the hidden argument starts the command, and a malformed one is refused before
+        /// the keychain is named, so these cases touch no keychain.
+        #[test]
+        fn only_the_hidden_argument_starts_the_command_and_a_malformed_one_touches_nothing() {
+            covers!("LOC-017");
+            assert_eq!(run(&[]), None);
+            assert_eq!(run(&line(&["--self-test"])), None);
+            assert_eq!(run(&line(&["x", ARGUMENT])), None);
+            for malformed in [
+                &[ARGUMENT][..],
+                &[ARGUMENT, "abc"],
+                &[ARGUMENT, "abc", "list"],
+                &[ARGUMENT, "abc", "write"],
+                &[ARGUMENT, "abc", "read", "0g"],
+                &[ARGUMENT, "abc", "write", "abc"],
+                &[ARGUMENT, "abc", "delete", "00"],
+                // Only a suffix under the test prefix: never the app's own item.
+                &[ARGUMENT, "", "delete"],
+                &[ARGUMENT, "ABC", "delete"],
+                &[ARGUMENT, "../x", "delete"],
+            ] {
+                assert_eq!(run(&line(malformed)), Some(USAGE), "{malformed:?}");
+            }
+            assert_eq!(bytes("00ff7a"), Some(vec![0, 255, 122]));
+            assert_eq!(bytes("00FF"), None);
+            assert_eq!(bytes(""), None);
+            assert_eq!(bytes(&"ab".repeat(64)).map(|bytes| bytes.len()), Some(64));
+            assert_eq!(bytes(&"ab".repeat(65)), None);
+        }
+    }
+}
+
 /// The store-specific modifiers of every entry, as (name, value).
 type Modifiers = &'static [(&'static str, &'static str)];
 

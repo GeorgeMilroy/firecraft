@@ -40,6 +40,11 @@ eframe = { workspace = true, features = ["clipboard"] }
 # names, never in the user's data folder or the system keychain (LOC-017). Only test builds turn
 # it on (`--all-features`); no release build does, which `cargo xtask layers` proves.
 testkit = ["firecraft-platform-native/testkit"]
+# Test-only (ARC-091): the keychain item under a test service name (LOC-017), and the hidden
+# argument `--keychain-test-item` with which the keychain contract test writes, reads and deletes a
+# test item through this program and the CLI. Only the keychain row of `cargo xtask ci` builds the
+# program with it; no release build does, which `cargo xtask layers` proves.
+keychain-test = ["firecraft-platform-native/keychain-test"]
 
 [dev-dependencies]
 firecraft-testkit.workspace = true

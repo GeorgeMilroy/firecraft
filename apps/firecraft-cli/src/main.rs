@@ -79,6 +79,10 @@ mod exit {
 }
 
 fn main() -> ExitCode {
+    #[cfg(feature = "keychain-test")]
+    if let Some(code) = hidden_keychain_command() {
+        return ExitCode::from(code);
+    }
     // First, before anything opens a file and could take the number of a closed stream.
     output::init();
     let sink = Arc::new(RingBufferSink::default());
@@ -98,6 +102,16 @@ fn main() -> ExitCode {
     } else {
         ExitCode::from(code)
     }
+}
+
+/// The hidden command of a build with the test-only `keychain-test` feature, before anything
+/// else: it prints nothing and touches only the test item named on the command line (LOC-017,
+/// see `firecraft_platform_native::vault::test_item`). `None` when the command line does not ask
+/// for it. A release build has neither the argument nor this function (ARC-091).
+#[cfg(feature = "keychain-test")]
+fn hidden_keychain_command() -> Option<u8> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    firecraft_platform_native::vault::test_item::run(&args)
 }
 
 fn run_main(sink: Arc<RingBufferSink>) -> u8 {

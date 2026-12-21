@@ -22,6 +22,9 @@ use firecraft_model::{Category, Error, ErrorCode, error_code};
 use firecraft_ports::KeyUnavailable;
 use firecraft_ports::keys::keychain_unavailable;
 
+/// The hidden command of a build with `keychain-test` (LOC-017): see [`keychain::test_item`].
+#[cfg(feature = "keychain-test")]
+pub use keychain::test_item;
 pub use keychain::{
     ACCOUNT, Fault, Keychain, SELF_TEST_ACCOUNT, SERVICE, SystemKeychain, TEST_SERVICE_PREFIX,
 };

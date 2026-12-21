@@ -264,7 +264,7 @@ sequenceDiagram
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| ARC-040 | The interface thread MUST NOT block on I/O, locks held across I/O, or computation longer than 4 ms. Such work runs in engine tasks and reports back through events (ARC-036). An instrumented test asserts the frame time of the shell under a slow command. | M0 | U, R, UI |
+| ARC-040 | The interface thread MUST NOT block on I/O, locks held across I/O, or computation longer than 4 ms. Such work runs in engine tasks and reports back through events (ARC-036). An instrumented test asserts the frame time of the shell under a slow command, and that of a long list while the window is resized (the list of libraries in Settings, About), against the same resize without the list. | M0 | U, R, UI |
 | ARC-041 | Engine code MUST be written once for both targets. Futures are `Send` on desktop and need not be on the web; this difference is expressed once, by the marker traits and the boxed-future alias in one module of `ports`, not by duplicated code. | M0 | U |
 | ARC-042 | On the web, where there is one thread, CPU-bound work (parsing, encoding, diffing) MUST yield through the `Spawner` port at least every 8 ms. Deriving a key from a passphrase is exempt: it runs only when the user submits the passphrase and shows a progress state while it runs. | M3 | B, W |
 | ARC-043 | The interface MUST repaint only in response to input, an engine event or an animation in progress. It MUST NOT repaint continuously while idle: a test counts the repaints over a period with no input and expects none. | M0 | U, UI |

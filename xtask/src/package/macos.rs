@@ -595,12 +595,7 @@ pub fn verify(names: &Names) -> Result<Ran, String> {
         .arg("--version")
         .current_dir(&work)
         .run()?;
-    let expected_line = format!("{CLI_APP} {}", names.version);
-    if output.stdout.lines().next().map(str::trim) != Some(expected_line.as_str()) {
-        return Err(format!(
-            "verify dmg: `{CLI_APP} --version` does not start with `{expected_line}`"
-        ));
-    }
+    super::check_cli_version("verify dmg: CLI version", &output.stdout, &names.version)?;
     drop(mounted);
     Ok(super::path_search_outcome(
         image_searched && volume_searched,

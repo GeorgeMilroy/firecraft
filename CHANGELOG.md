@@ -552,6 +552,9 @@ All notable changes to FireCraft are recorded here. The format follows
   feature, and names which. `cargo xtask rules` refuses a lock file with another version of the
   derive macros whose generated code was reviewed for the log facility, named in the workspace
   manifest, and a serde or schemars attribute key in the product that was not reviewed.
+- `firecraft-cli --version` says in a line of its own when the test kit's endpoint redirection is
+  compiled in, and packaging refuses a CLI whose answer holds more than the four lines of a
+  release build.
 - The check of the workflows holds the order of every job's steps, so that a step which checks
   cannot be moved behind the step it guards, and the reader of release archives bounds its memory
   by the sizes the entries declare.

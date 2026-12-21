@@ -194,13 +194,7 @@ fn run_apps(step: &str, dir: &Path, names: &Names) -> Result<(), String> {
         .arg("--version")
         .current_dir(dir)
         .run()?;
-    let expected = format!("{CLI_APP} {}", names.version);
-    if output.stdout.lines().next().map(str::trim) != Some(expected.as_str()) {
-        return Err(format!(
-            "{version}: `{CLI_APP} --version` does not start with `{expected}`"
-        ));
-    }
-    Ok(())
+    super::check_cli_version(&version, &output.stdout, &names.version)
 }
 
 /// Fails unless each program in `files` imports only DLLs that every supported Windows has, so

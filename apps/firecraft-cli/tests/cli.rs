@@ -202,6 +202,17 @@ fn version_prints_the_facts_of_app_info() {
         "{text}"
     );
     assert!(text.contains("desktop"), "{text}");
+    // A build with the test kit's routing says so in a fifth line, which the check of a packaged
+    // CLI refuses (ARC-091). The routing can also come in through a dependency alone, so a fifth
+    // line is required only when this package's own feature is on, and allowed otherwise.
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.len() == 4 || lines.len() == 5, "{text}");
+    if cfg!(feature = "testkit") {
+        assert_eq!(lines.len(), 5, "{text}");
+    }
+    if let Some(fifth) = lines.get(4) {
+        assert!(fifth.starts_with("Test routing"), "{text}");
+    }
 }
 
 #[test]

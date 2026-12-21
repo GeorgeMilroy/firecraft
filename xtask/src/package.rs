@@ -437,6 +437,35 @@ pub fn self_test_scope() -> &'static str {
     }
 }
 
+/// The lines `firecraft-cli --version` prints from a release build: the program with its
+/// version, the commit, the build date and the platform.
+pub const CLI_VERSION_LINES: usize = 4;
+
+/// Fails unless `stdout`, what a packaged CLI printed for `--version`, starts with the program's
+/// name and `version` and holds no more than its [`CLI_VERSION_LINES`] lines. A build with the
+/// test kit's routing compiled in prints one more line to say so, and such a build is never
+/// packaged (ARC-091). The lines are counted, so the check does not depend on the language the
+/// CLI answered in.
+pub fn check_cli_version(step: &str, stdout: &str, version: &str) -> Result<(), String> {
+    let expected = format!("{CLI_APP} {version}");
+    let mut lines = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    if lines.next() != Some(expected.as_str()) {
+        return Err(format!(
+            "{step}: `{CLI_APP} --version` does not start with `{expected}`"
+        ));
+    }
+    if let Some(extra) = lines.nth(CLI_VERSION_LINES - 1) {
+        return Err(format!(
+            "{step}: `{CLI_APP} --version` prints more than its {CLI_VERSION_LINES} lines, as a \
+             build with test routing compiled in does (ARC-091): `{extra}`"
+        ));
+    }
+    Ok(())
+}
+
 /// The message of a failed tool: the step, the command, its status, then the last lines of its
 /// error output and of its standard output.
 pub fn failure(step: &str, command: &str, status: &str, stdout: &str, stderr: &str) -> String {
@@ -572,12 +601,46 @@ pub fn artifacts(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Names, SELF_TEST_SYSTEM, failure, path_search_outcome, redact, self_test_variables, tail,
-        version_of,
+        Names, SELF_TEST_SYSTEM, check_cli_version, failure, path_search_outcome, redact,
+        self_test_variables, tail, version_of,
     };
     use crate::ci::Ran;
     use firecraft_testkit::covers;
     use serde_json::json;
+
+    /// ARC-091: a packaged CLI whose `--version` holds a fifth line, which a build with test
+    /// routing compiled in prints, is refused, in whatever language that line is; the four lines
+    /// of a release build pass, and so does a first line that is alone.
+    #[test]
+    fn a_cli_that_reports_test_routing_is_not_packaged() {
+        covers!("ARC-091");
+        let release = "firecraft-cli 1.2.3\nCommit: abc\nBuilt: 2026-12-21\nPlatform: desktop\n";
+        assert_eq!(check_cli_version("verify", release, "1.2.3"), Ok(()));
+        assert_eq!(
+            check_cli_version("verify", "firecraft-cli 1.2.3\r\n", "1.2.3"),
+            Ok(())
+        );
+        for extra in [
+            "Test routing: compiled in (not a release build)",
+            "Testrouting: ja",
+        ] {
+            let error =
+                check_cli_version("verify", &format!("{release}{extra}\n"), "1.2.3").unwrap_err();
+            assert!(error.starts_with("verify: "), "{error}");
+            assert!(error.contains("ARC-091"), "{error}");
+            assert!(error.contains(extra), "{error}");
+        }
+        // A blank line is not a line of the answer.
+        assert_eq!(
+            check_cli_version("verify", &format!("{release}\n\n"), "1.2.3"),
+            Ok(())
+        );
+        let other = check_cli_version("verify", release, "1.2.4").unwrap_err();
+        assert!(
+            other.contains("does not start with `firecraft-cli 1.2.4`"),
+            "{other}"
+        );
+    }
 
     /// QA-054: the self-test of an artifact checks the store and the keychain only on a runner
     /// of continuous integration; on a developer's machine the variable is never given, so the

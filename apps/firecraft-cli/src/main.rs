@@ -458,6 +458,12 @@ async fn outcome(
     invocation.outcome().await.map_err(|error| failure(&error))
 }
 
+/// Whether this build carries the test kit's routing: through its own feature, the adapter's or
+/// the ports' (ARC-091). A release build has none of the three.
+const TEST_ROUTING: bool = cfg!(feature = "testkit")
+    || firecraft_platform_native::TEST_ROUTING
+    || firecraft_ports::TEST_ROUTING;
+
 async fn version(engine: &Invoker) -> u8 {
     match engine
         .call::<commands::AppInfo>(commands::AppInfoParams {})
@@ -472,6 +478,11 @@ async fn version(engine: &Invoker) -> u8 {
                 date = info.build_date,
                 platform = info.platform
             ));
+            // A build with test routing says so in a line of its own, and the check of a
+            // packaged CLI refuses an answer that holds one (ARC-091; `cargo xtask package`).
+            if TEST_ROUTING {
+                output::out(&tr!("Test routing: compiled in (not a release build)"));
+            }
             0
         }
         Err(error) => {

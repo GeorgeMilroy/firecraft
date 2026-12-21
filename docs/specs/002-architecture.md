@@ -402,7 +402,7 @@ rest of it follows in M2 (ARC-094).
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
 | ARC-090 | All user settings MUST live in the local store ([spec 004](004-local-data.md)) and be editable in the interface. No setting may require editing a file. Before the store exists (M0), settings last for the session. | M1 | UI |
-| ARC-091 | Features under development MUST be controlled by compile-time feature flags that are off in release builds, never by hidden runtime switches. The test kit's endpoint redirection and egress record (QA-057) are such a feature: release builds MUST NOT include it, and the self-test of packaged artifacts (QA-054) fails if it is present. | M0 | R, U |
+| ARC-091 | Features under development MUST be controlled by compile-time feature flags that are off in release builds, never by hidden runtime switches. The test kit's endpoint redirection and egress record (QA-057) are such a feature: release builds MUST NOT include it, and the self-test of packaged artifacts (QA-054) fails if it is present. The CLI, which has no self-test, MUST say so in a fifth line of its `--version` answer when it is present, and the check of a packaged CLI MUST fail on an answer that holds more than the four lines of a release build. | M0 | R, U |
 | ARC-092 | Every default that affects safety, cost or privacy MUST be listed in one table in the user guide, with how to change it. | M13 | R |
 
 ## 14. Open questions

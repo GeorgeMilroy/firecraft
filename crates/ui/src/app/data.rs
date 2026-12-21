@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use egui::{Context, Id, RichText, Ui};
 use firecraft_engine::commands::data::{
     Clear, ClearOutput, ClearParams, DataFamily, EraseAll, EraseOutput, EraseParams, FamilySummary,
-    GOOGLE_PERMISSIONS_PAGE, Summary, SummaryOutput, SummaryParams,
+    GOOGLE_PERMISSIONS_PAGE, MigrationStopped, Summary, SummaryOutput, SummaryParams,
 };
 use firecraft_engine::commands::settings::{
     Export, ExportParams, IMPORT_CHOICE_REFUSED, IMPORT_CHOICE_UNKNOWN, Import, ImportOutput,
@@ -847,6 +847,9 @@ fn family_row(
             None,
         );
     }
+    if let Some(stopped) = &summary.stopped {
+        let _ = view::partial(ui, &stopped_sentence(stopped), None);
+    }
     let reason = if !writable {
         Some(tr!(
             "Your saved data cannot be changed now; the notice above says why."
@@ -868,6 +871,38 @@ fn family_row(
                 .push((Action::ClearData(family), Via::opened_by(&button)));
         }
     });
+}
+
+/// Why a family is not used while its migration to this version has stopped (LOC-021), in words
+/// for each kind of reason; nothing of a record is in it.
+fn stopped_sentence(stopped: &MigrationStopped) -> String {
+    if let Some(family) = stopped.waits_for {
+        return tr!(
+            "This kind of data is not used until it is brought up to this version, which waits \
+             for {family}: they come first, and any of their records that cannot be read must be \
+             removed.",
+            family = family_name(family)
+        );
+    }
+    match stopped.code {
+        code if code == wire!("store.family.migration_stopped") => tr!(
+            "This kind of data is not used until it is brought up to this version, which stopped \
+             at a record that cannot be read. Once that record is removed, it goes on at the next \
+             start."
+        ),
+        code if code == wire!("store.key.unavailable") || code == wire!("store.key.not_found") => {
+            tr!(
+                "This kind of data is not used until it is brought up to this version, which \
+                 stopped because the key that opens it could not be used. It is tried again at \
+                 the next start."
+            )
+        }
+        code => tr!(
+            "This kind of data is not used until it is brought up to this version, which stopped \
+             (error {code}). It is tried again at the next start.",
+            code = code
+        ),
+    }
 }
 
 /// The file name the save picker suggests.

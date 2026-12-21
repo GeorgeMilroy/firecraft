@@ -738,6 +738,68 @@ fn the_data_section_lists_each_kind_of_saved_data() {
     assert!(!enabled(&harness, "Clear connections"), "nothing to clear");
 }
 
+/// An M1 store as its build wrote it: connections and credentials at version 1, of format 1.
+const M1_STORE: &str = include_str!("../../store/tests/fixtures/connections-credentials-v1.json");
+
+/// A device holding [`M1_STORE`] with one of its connections damaged, so that its migration to
+/// this version stops (LOC-021).
+fn device_whose_migration_stops() -> Saved {
+    let mut saved = Saved::new();
+    saved.keys = FakeKeyProtector::with_device_key(1).deriving();
+    let hex = |text: &str| -> Vec<u8> {
+        text.as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    };
+    // The fixture is a list of pairs of hexadecimal strings, key then value.
+    let strings: Vec<&str> = M1_STORE.split('"').skip(1).step_by(2).collect();
+    for pair in strings.chunks(2) {
+        let (key, value) = (pair.first().unwrap(), pair.get(1).unwrap());
+        saved.kv.tamper(RECORDS, hex(key), hex(value));
+    }
+    let (key, mut value) = saved
+        .kv
+        .entries(RECORDS)
+        .into_iter()
+        .find(|(key, _)| key.starts_with(b"connections/g1/"))
+        .unwrap();
+    // One bit of the sealed bytes changed: the record no longer authenticates.
+    let byte = value.get_mut(20).unwrap();
+    *byte ^= 1;
+    saved.kv.tamper(RECORDS, key, value);
+    saved
+}
+
+#[test]
+fn a_kind_of_data_whose_migration_stopped_says_why_beside_it() {
+    // The partial state of a family whose migration stopped, with the reason LOC-021 has shown.
+    covers!(UI: "LOC-021", "UX-160");
+    let saved = device_whose_migration_stops();
+    let rig = Rig::with_saved(&saved);
+    let mut harness = mount(&rig, 1280.0);
+    open_data(&rig, &mut harness);
+    let text = everything(&harness);
+    assert!(
+        text.contains(
+            "This kind of data is not used until it is brought up to this version, which \
+             stopped at a record that cannot be read. Once that record is removed, it goes on at \
+             the next start."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "This kind of data is not used until it is brought up to this version, which waits \
+             for Connections: they come first, and any of their records that cannot be read \
+             must be removed."
+        ),
+        "{text}"
+    );
+    // Nothing of a record is shown.
+    assert!(!text.contains("demo-project"));
+}
+
 #[test]
 fn a_device_with_nothing_saved_shows_the_empty_state() {
     covers!(UI: "UX-160");

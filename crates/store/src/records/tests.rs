@@ -7,8 +7,8 @@ use firecraft_testkit::covers;
 
 use super::{
     ConnectionRecord, Connections, CredentialRecord, Credentials, EmulatorHost, EmulatorService,
-    Environment, GoogleSignInRecord, Method, OAuthClientRecord, RecordId, Secret,
-    ServiceAccountKeyRecord, UserProject,
+    Environment, GoogleSignInRecord, Method, OAuthClientRecord, ProxyCredentialRecord, RecordId,
+    Secret, ServiceAccountKeyRecord, UserProject,
 };
 use crate::family::Family;
 
@@ -341,4 +341,24 @@ fn a_secret_serializes_only_into_the_plaintext_the_store_seals() {
         modified: None,
     };
     assert!(serde_json::to_value(CredentialRecord::GcloudLocation(location)).is_ok());
+}
+
+/// Version 1 of the credentials never held a manual proxy's user name and password: such a
+/// record found at version 1 is damaged, not read (LOC-070, LOC-068, LOC-015).
+#[test]
+fn a_manual_proxy_record_is_valid_at_version_2_only() {
+    covers!("LOC-070", "LOC-068", "LOC-015");
+    let proxy = CredentialRecord::ManualProxy(ProxyCredentialRecord {
+        id: id(5),
+        host: String::from("proxy.example.com"),
+        port: 3128,
+        user_name: String::from("someone"),
+        password: Secret::new(SecretBytes::new(b"password-made-in-the-test".to_vec())),
+    });
+    let plaintext = Credentials::encode(&proxy).unwrap();
+    assert!(matches!(
+        Credentials::decode(2, &plaintext),
+        Some(CredentialRecord::ManualProxy(_))
+    ));
+    assert!(Credentials::decode(1, &plaintext).is_none());
 }

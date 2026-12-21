@@ -15,7 +15,7 @@
         "description": "A connection as the settings file holds it (LOC-045, LOC-071). Member names are in camel case, like\nthe file's header. A member this type does not declare refuses the file: there is no member\nfor a credential or anything else a device keeps for itself.",
         "properties": {
           "addedResources": {
-            "description": "The resources the user added by hand (CON-042, CON-104). From version 2.",
+            "description": "The resources the user added by hand (CON-042, CON-104), none twice. From version 2.",
             "items": {
               "additionalProperties": false,
               "description": "A resource of a connection by its kind and name: one the user added by hand (CON-042,\nCON-104) or one marked read-only (SEC-110).",
@@ -42,6 +42,7 @@
                 },
                 "name": {
                   "description": "The database ID, the instance's name or the bucket's name.",
+                  "minLength": 1,
                   "type": "string"
                 }
               },
@@ -51,7 +52,8 @@
               ],
               "type": "object"
             },
-            "type": "array"
+            "type": "array",
+            "uniqueItems": true
           },
           "automaticCounts": {
             "description": "The automatic counts of FS-202, off unless the user turned them on. From version 2.",
@@ -216,7 +218,8 @@
             "type": "string"
           },
           "projectNumber": {
-            "description": "The project number, once it has been read (CON-040); absent until then. From version 2.",
+            "description": "The project number, once it has been read (CON-040); absent until then: 1 to 20 digits\nwithout a leading zero. From version 2.",
+            "pattern": "^[1-9][0-9]{0,19}$",
             "type": [
               "string",
               "null"
@@ -280,7 +283,7 @@
             "type": "boolean"
           },
           "readOnlyResources": {
-            "description": "The resources marked read-only (SEC-110). From version 2.",
+            "description": "The resources marked read-only (SEC-110), none twice. From version 2.",
             "items": {
               "additionalProperties": false,
               "description": "A resource of a connection by its kind and name: one the user added by hand (CON-042,\nCON-104) or one marked read-only (SEC-110).",
@@ -307,6 +310,7 @@
                 },
                 "name": {
                   "description": "The database ID, the instance's name or the bucket's name.",
+                  "minLength": 1,
                   "type": "string"
                 }
               },
@@ -316,7 +320,8 @@
               ],
               "type": "object"
             },
-            "type": "array"
+            "type": "array",
+            "uniqueItems": true
           },
           "requestConcurrency": {
             "description": "How many requests may run at once, 1 to 64 (ARC-044).",
@@ -368,6 +373,7 @@
                 },
                 "name": {
                   "description": "The instance's host or the bucket's name.",
+                  "minLength": 1,
                   "type": "string"
                 }
               },

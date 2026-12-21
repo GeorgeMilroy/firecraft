@@ -23,7 +23,7 @@ use crate::records::{
     Environment, GcloudLocationRecord, GoogleSignInRecord, Method, OAuthClientRecord, RecordId,
     Secret, ServiceAccountKeyRecord, UserProject,
 };
-use crate::store::{Change, FamilyStatus, Fencing, Found, RecordKey, Store};
+use crate::store::{Change, FamilyStatus, Fencing, Found, RecordKey, Stopped, Store};
 
 /// A store an M1 build wrote: six connections of every method, two of them sharing a service
 /// account key, a key no connection names, a `gcloud` location, a Google sign-in with its client,
@@ -81,7 +81,12 @@ fn entries_json(rig: &Rig) -> String {
 
 /// A store of `fixture`'s entries on device 1, which wrote it.
 fn planted(fixture: &str) -> Rig {
-    let rig = Rig::new().on_device(1);
+    planted_in(Rig::new(), fixture)
+}
+
+/// [`planted`], in the store of `rig`.
+fn planted_in(rig: Rig, fixture: &str) -> Rig {
+    let rig = rig.on_device(1);
     let entries: Vec<(String, String)> = serde_json::from_str(fixture).unwrap();
     for (key, value) in entries {
         rig.kv.tamper(RECORDS, hex(&key), hex(&value));
@@ -244,7 +249,6 @@ fn as_format_1(rig: &Rig, store: &Store) {
 #[test]
 #[ignore = "prints the fixtures of the released families as M1 wrote them; run by hand only"]
 fn print_the_m1_fixtures() {
-    covers!("LOC-021", "LOC-070");
     let (both, settings_only) = write_m1_fixtures();
     println!("CONNECTIONS-CREDENTIALS\n{}", entries_json(&both));
     println!("SETTINGS-ONLY\n{}", entries_json(&settings_only));
@@ -442,9 +446,48 @@ fn batches() -> (usize, usize) {
     (rig.kv.committed() - start, connections)
 }
 
+/// Checks, after a start that follows a run cut short, that the copy made before the run holds
+/// the store as the M1 build left it, of format 1 with connections and credentials at version 1,
+/// for as long as the run has not finished; then finishes the run and checks that the copy is
+/// still that one, and that it goes once the migrated store has been opened with nothing left
+/// to migrate (LOC-021, LOC-022).
+fn assert_the_m1_copy_is_kept_until_the_run_is_settled(
+    rig: &Rig,
+    original: &[(Vec<u8>, Vec<u8>)],
+    cut: usize,
+) {
+    let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    let unsettled = ["connections", "credentials"].iter().any(|id| {
+        store.next(id).is_some() || matches!(store.status(id), FamilyStatus::NeedsMigration { .. })
+    });
+    if unsettled {
+        assert_eq!(
+            rig.kv.backup_entries(RECORDS).as_deref(),
+            Some(original),
+            "cut after {cut}: the copy is the M1 store"
+        );
+    } else {
+        // The run had finished: this start found nothing to migrate.
+        assert_eq!(rig.kv.backup_entries(RECORDS), None, "cut after {cut}");
+    }
+    run(migrations::migrate(&mut store)).unwrap();
+    assert_migrated(&store);
+    assert_eq!(store.format(), 2);
+    if unsettled {
+        assert_eq!(
+            rig.kv.backup_entries(RECORDS).as_deref(),
+            Some(original),
+            "cut after {cut}: the run that finished kept the first copy"
+        );
+    }
+    drop(store);
+    rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), None, "cut after {cut}");
+}
+
 #[test]
 fn an_interruption_after_any_batch_leaves_a_store_that_finishes_migrating() {
-    covers!("LOC-070", "LOC-021", "LOC-022", "LOC-072", "ARC-024");
+    covers!("LOC-070", "LOC-021", "LOC-022", "LOC-072");
     let (all, _) = batches();
     assert!(
         all >= 8,
@@ -472,27 +515,72 @@ fn an_interruption_after_any_batch_leaves_a_store_that_finishes_migrating() {
                 "cut after {cut}"
             );
         }
-        let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
-        // The copy is there while a migration has not finished, and goes once both families
-        // are switched and the store has opened (LOC-022).
-        let unsettled = ["connections", "credentials"].iter().any(|id| {
-            store.next(id).is_some()
-                || matches!(store.status(id), FamilyStatus::NeedsMigration { .. })
-        });
-        assert_eq!(
-            rig.kv.backup_entries(RECORDS).is_some(),
-            unsettled,
-            "cut after {cut}"
-        );
-        run(migrations::migrate(&mut store)).unwrap();
-        assert_migrated(&store);
-        assert_eq!(store.format(), 2);
+        assert_the_m1_copy_is_kept_until_the_run_is_settled(&rig, &original, cut);
     }
 }
 
-/// The order is explicit: the credentials take their IDs from the connections, at version 2. A
-/// store left between the two families' migrations migrates the credentials at the next start,
-/// and a build that migrates the credentials alone first is refused until the connections are.
+/// The same, when the run is stopped by an error instead of a crash: the program goes on, as the
+/// app does after a migration that stopped, and writes through the same store before it ends;
+/// the next start still finds the copy of the M1 store (LOC-021, LOC-022).
+#[test]
+fn an_error_after_any_batch_keeps_the_copy_made_before_the_run() {
+    covers!("LOC-070", "LOC-021", "LOC-022");
+    let (all, _) = batches();
+    for cut in 0..all {
+        let rig = planted(CONNECTIONS_CREDENTIALS);
+        let original = rig.entries();
+        let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+        rig.kv.cut_after(cut);
+        assert!(
+            run(migrations::migrate(&mut store)).is_err(),
+            "cut after {cut}"
+        );
+        rig.kv.restore();
+        run(store.put::<SettingsJson>(
+            RecordKey::Natural(Vec::new()),
+            serde_json::json!({"changed": cut}),
+        ))
+        .unwrap();
+        drop(store);
+        assert_the_m1_copy_is_kept_until_the_run_is_settled(&rig, &original, cut);
+    }
+}
+
+/// An error of a port between the two families, here a failed scan as the credentials' migration
+/// starts, keeps the copy: the connections' switch wrote the credentials' `next` record
+/// (LOC-021, LOC-022).
+#[test]
+fn an_error_as_the_credentials_start_keeps_the_copy_of_the_m1_store() {
+    covers!("LOC-021", "LOC-022", "LOC-070");
+    let rig = planted(CONNECTIONS_CREDENTIALS);
+    let original = rig.entries();
+    let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    run(store.migrate::<Connections>()).unwrap();
+    assert!(store.next("credentials").is_some());
+    rig.kv.faults().fail_next(
+        firecraft_ports::fakes::FakeKvStore::SCAN,
+        firecraft_model::Error::new(
+            firecraft_model::Category::Internal,
+            firecraft_model::error_code!("test.io"),
+        ),
+    );
+    assert!(run(migrations::migrate(&mut store)).is_err());
+    assert_eq!(
+        store
+            .stopped("credentials")
+            .map(|stopped| (stopped.code.as_str(), stopped.waits_for)),
+        Some(("test.io", None)),
+        "an error of a port is the credentials' own, not a wait for another family"
+    );
+    drop(store);
+    assert_the_m1_copy_is_kept_until_the_run_is_settled(&rig, &original, 0);
+}
+
+/// The order is explicit: the credentials take their IDs from the connections, at version 2. The
+/// connections' switch writes the credentials' `next` record, so a store left between the two
+/// families' migrations keeps the copy of the M1 store and migrates the credentials at the next
+/// start; and a build that migrates the credentials alone first is refused until the connections
+/// are.
 #[test]
 fn the_credentials_are_migrated_after_the_connections_and_an_interruption_between_is_finished() {
     covers!("LOC-070", "LOC-021", "LOC-022");
@@ -515,15 +603,15 @@ fn the_credentials_are_migrated_after_the_connections_and_an_interruption_betwee
         store.status("credentials"),
         FamilyStatus::NeedsMigration { from: 1, to: 2 }
     );
-    assert!(store.next("credentials").is_none());
-    // The copy is kept while the credentials need migrating.
-    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
-    let before = rig.entries();
+    let next = store.next("credentials").unwrap();
+    assert_eq!((next.generation, next.schema_version), (2, 2));
+    // The copy is kept while the credentials need migrating, and it is the M1 store.
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original.clone()));
     run(migrations::migrate(&mut store)).unwrap();
     assert_migrated(&store);
-    // The copy now holds the store just before the credentials' migration, the oldest one not
-    // settled (LOC-022).
-    assert_eq!(rig.kv.backup_entries(RECORDS), Some(before));
+    // The copy still holds the store just before the oldest migration not settled: the run's
+    // first (LOC-022).
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
 
     // The credentials alone, before the connections: refused, and nothing is written.
     let rig = planted(CONNECTIONS_CREDENTIALS);
@@ -532,6 +620,50 @@ fn the_credentials_are_migrated_after_the_connections_and_an_interruption_betwee
     let error = run(migrations::migrate_credentials(&mut store)).unwrap_err();
     assert_eq!(error.code(), FAMILY_NEEDS_MIGRATION);
     assert_eq!(rig.entries(), original);
+}
+
+/// A connection at version 2 that cannot be read makes the credentials wait, with their `next`
+/// record kept, so that the copy stays and the next start goes on; once it is deleted, the
+/// credentials are migrated (LOC-021, LOC-022, LOC-015).
+#[test]
+fn the_credentials_wait_for_an_unreadable_connection_with_their_next_record_kept() {
+    covers!("LOC-021", "LOC-022", "LOC-015", "LOC-070");
+    let rig = planted(CONNECTIONS_CREDENTIALS);
+    let original = rig.entries();
+    let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    run(store.migrate::<Connections>()).unwrap();
+    let (key, mut value) = rig
+        .entries()
+        .into_iter()
+        .find(|(key, _)| key.starts_with(b"connections/g2/"))
+        .unwrap();
+    value[20] ^= 1;
+    rig.kv.tamper(RECORDS, key, value);
+    assert_eq!(
+        run(migrations::migrate(&mut store)).unwrap_err().code(),
+        MIGRATION_STOPPED
+    );
+    assert_eq!(
+        store.stopped("credentials"),
+        Some(Stopped {
+            code: MIGRATION_STOPPED,
+            category: firecraft_model::Category::Conflict,
+            waits_for: Some("connections"),
+        })
+    );
+    assert_eq!(store.stopped("connections"), None);
+    assert!(store.next("credentials").is_some());
+    drop(store);
+    let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original.clone()));
+    assert!(run(migrations::migrate(&mut store)).is_err());
+    let unreadable = run(store.unreadable::<Connections>()).unwrap();
+    assert_eq!(unreadable.len(), 1);
+    run(store.delete_unreadable::<Connections>(&unreadable[0])).unwrap();
+    run(migrations::migrate(&mut store)).unwrap();
+    assert_eq!(store.stopped("credentials"), None);
+    assert_eq!(connections(&store).len(), 5);
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
 }
 
 /// A connection that cannot be read stops the connections' migration, and the credentials wait:
@@ -556,10 +688,30 @@ fn an_unreadable_connection_stops_both_migrations_until_it_is_deleted() {
         store.status("credentials"),
         FamilyStatus::NeedsMigration { from: 1, to: 2 }
     );
+    // Each family keeps why it is not used, for the interface to show (LOC-021).
+    assert_eq!(
+        store.stopped("connections"),
+        Some(Stopped {
+            code: MIGRATION_STOPPED,
+            category: firecraft_model::Category::Conflict,
+            waits_for: None,
+        })
+    );
+    assert_eq!(
+        store.stopped("credentials"),
+        Some(Stopped {
+            code: FAMILY_NEEDS_MIGRATION,
+            category: firecraft_model::Category::Conflict,
+            waits_for: Some("connections"),
+        })
+    );
+    assert_eq!(store.stopped("settings"), None);
     let unreadable = run(store.unreadable::<Connections>()).unwrap();
     assert_eq!(unreadable.len(), 1);
     run(store.delete_unreadable::<Connections>(&unreadable[0])).unwrap();
     run(migrations::migrate(&mut store)).unwrap();
+    assert_eq!(store.stopped("connections"), None);
+    assert_eq!(store.stopped("credentials"), None);
     assert_eq!(connections(&store).len(), 5);
     // Every key named by a readable connection holds its ID.
     for record in credentials(&store) {
@@ -567,6 +719,80 @@ fn an_unreadable_connection_stops_both_migrations_until_it_is_deleted() {
             assert!(key.client_email.starts_with("orphan") || key.id.is_some());
         }
     }
+}
+
+/// Opening a store of format 1 whose migration is due writes nothing, not even the deletion of a
+/// generation that no pointer names: the clean-up waits for the next start, so that the first
+/// batch is the migration's, made once the copy is complete (LOC-072, LOC-022, LOC-066).
+#[test]
+fn opening_an_m1_store_to_migrate_writes_nothing_before_the_migration() {
+    covers!("LOC-072", "LOC-022", "LOC-066");
+    let rig = planted(CONNECTIONS_CREDENTIALS);
+    let (key, value) = rig
+        .entries()
+        .into_iter()
+        .find(|(key, _)| key.starts_with(b"connections/g1/"))
+        .unwrap();
+    // A record of a generation no pointer names, as a rewrite that was cut short leaves one.
+    let stray = [
+        b"connections/g7/".as_slice(),
+        &key[b"connections/g1/".len()..],
+    ]
+    .concat();
+    rig.kv.tamper(RECORDS, stray.clone(), value);
+    let original = rig.entries();
+    let committed = rig.kv.committed();
+    let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    assert_eq!(rig.kv.committed(), committed, "opening committed a batch");
+    assert_eq!(rig.entries(), original);
+    assert_eq!(store.format(), 1);
+    run(migrations::migrate(&mut store)).unwrap();
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(original));
+    drop(store);
+    rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    assert!(!rig.entries().iter().any(|(key, _)| *key == stray));
+}
+
+/// A replacement of the meta key made while the store is still of format 1 writes format 1
+/// again: only a batch made once the copy is complete brings the store to format 2. On the web a
+/// tab that finds no room under the meta key takes the store over by replacing it, before
+/// anything else (ARC-045); on desktop the replacement can be asked for directly (LOC-072,
+/// LOC-061, LOC-022).
+#[test]
+fn a_replacement_of_the_meta_key_before_the_copy_keeps_format_1() {
+    covers!("LOC-072", "LOC-061", "LOC-022");
+    let rig = planted_in(Rig::fenced(), CONNECTIONS_CREDENTIALS);
+    rig.plant_own(
+        1,
+        &OwnRecord::Count,
+        &(crate::layout::COUNT_BOUND - 4096).to_be_bytes(),
+    );
+    let mut store = rig.open_with(&FAMILIES, Fencing::Epoch).unwrap();
+    assert_eq!(store.meta_generation(), 2);
+    assert_eq!(store.format(), 1);
+    assert_eq!(
+        rig.own_plaintext(2, &OwnRecord::Format),
+        Some(vec![0, 0, 0, 1])
+    );
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
+    let before = rig.entries();
+    run(migrations::migrate(&mut store)).unwrap();
+    // The copy is of the store as it stood, still of format 1.
+    assert_eq!(rig.kv.backup_entries(RECORDS), Some(before));
+    assert_eq!(
+        rig.own_plaintext(2, &OwnRecord::Format),
+        Some(vec![0, 0, 0, 2])
+    );
+
+    let rig = planted(CONNECTIONS_CREDENTIALS);
+    let mut store = rig.open_with(&FAMILIES, Fencing::Exclusive).unwrap();
+    run(store.replace_meta_key()).unwrap();
+    assert_eq!(store.format(), 1);
+    assert_eq!(
+        rig.own_plaintext(2, &OwnRecord::Format),
+        Some(vec![0, 0, 0, 1])
+    );
+    assert_eq!(rig.kv.backup_entries(RECORDS), None);
 }
 
 #[test]

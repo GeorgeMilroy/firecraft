@@ -13,9 +13,7 @@ use crate::store::{Change, FamilyStatus, Fencing, RecordKey, Refusal, Store};
 
 /// Adds one event at the number the store gives, and returns it.
 fn add(store: &mut Store) -> u64 {
-    let sequence = run(store.next_sequence::<Events>()).unwrap();
-    run(store.put::<Events>(RecordKey::Sequence(sequence), format!("event {sequence}"))).unwrap();
-    sequence
+    run(store.append::<Events>(String::from("event"))).unwrap()
 }
 
 fn stored_highest(rig: &Rig, meta: u32) -> Option<u64> {
@@ -47,7 +45,9 @@ fn delete_every_record(way: &str, store: &mut Store) {
 
 #[test]
 fn a_number_is_never_given_again_after_every_record_was_deleted() {
-    covers!("LOC-072", "LOC-063", "LOC-042");
+    // LOC-072 asks for this test with every way of deleting, retention and the size limit
+    // included: it names that row once those ways are added to `delete_every_record`.
+    covers!("LOC-063", "LOC-042");
     for way in ["delete", "clear"] {
         let rig = Rig::new();
         let mut store = rig.open().unwrap();
@@ -74,23 +74,22 @@ fn the_highest_number_is_absent_until_the_first_record_and_written_with_each_rec
     let mut store = rig.open().unwrap();
     assert_eq!(store.highest("test_events"), None);
     assert_eq!(stored_highest(&rig, 1), None);
-    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 1);
     // The record, its pointer and the highest number commit in one batch.
     let before = rig.kv.committed();
     assert_eq!(add(&mut store), 1);
     assert_eq!(rig.kv.committed(), before + 1);
     assert_eq!(stored_highest(&rig, 1), Some(1));
-    // A batch of several records writes the highest of them once.
-    let changes = (2..=5)
-        .map(|sequence| Change::Put(RecordKey::Sequence(sequence), sequence.to_string()))
-        .collect();
-    run(store.write::<Events>(changes)).unwrap();
+    for number in 2..=5 {
+        assert_eq!(add(&mut store), number);
+    }
     assert_eq!(stored_highest(&rig, 1), Some(5));
-    // A batch that cannot commit leaves the number as it was.
+    // A batch that cannot commit leaves the number as it was, and gives it to the next record.
     rig.kv.cut_after(0);
-    assert!(run(store.put::<Events>(RecordKey::Sequence(6), String::from("six"))).is_err());
+    assert!(run(store.append::<Events>(String::from("six"))).is_err());
     rig.kv.restore();
     assert_eq!(stored_highest(&rig, 1), Some(5));
+    assert_eq!(add(&mut store), 6);
+    run(store.delete::<Events>(RecordKey::Sequence(6))).unwrap();
     // Writing a record that exists again gives no number.
     let before = rig.value("_meta/g1/highest/test_events");
     run(store.put::<Events>(RecordKey::Sequence(2), String::from("two"))).unwrap();
@@ -101,6 +100,45 @@ fn the_highest_number_is_absent_until_the_first_record_and_written_with_each_rec
             .iter()
             .any(|key| key.starts_with("_meta/g1/highest/test_notes"))
     );
+}
+
+/// The number is chosen in the call that writes the record, so two records never share one:
+/// appended one after the other through one store, or through two stores that hold the instance
+/// lock in turn, as the app and the CLI do (LOC-072).
+#[test]
+fn two_appends_never_share_a_number() {
+    covers!("LOC-072", "LOC-063");
+    let rig = Rig::new();
+    let mut store = rig.open().unwrap();
+    let first = run(store.append::<Events>(String::from("first"))).unwrap();
+    let second = run(store.append::<Events>(String::from("second"))).unwrap();
+    assert_ne!(first, second);
+    drop(store);
+    let mut app = rig.open().unwrap();
+    let third = run(app.append::<Events>(String::from("third"))).unwrap();
+    drop(app);
+    let mut cli = rig.open().unwrap();
+    let fourth = run(cli.append::<Events>(String::from("fourth"))).unwrap();
+    let listed: Vec<(Option<u64>, String)> = run(cli.list::<Events>())
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|listed| (listed.sequence, listed.record))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (Some(first), String::from("first")),
+            (Some(second), String::from("second")),
+            (Some(third), String::from("third")),
+            (Some(fourth), String::from("fourth")),
+        ]
+    );
+    assert_eq!([first, second, third, fourth], [1, 2, 3, 4]);
+    // No caller can write a new record at a number of its own choosing, which another caller
+    // could choose too.
+    assert!(run(cli.put::<Events>(RecordKey::Sequence(5), String::from("chosen"))).is_err());
+    assert_eq!(run(cli.list::<Events>()).unwrap().records.len(), 4);
 }
 
 #[test]
@@ -150,7 +188,7 @@ fn an_unreadable_highest_number_refuses_its_family_and_keeps_the_meta_key() {
         store.status("test_events"),
         FamilyStatus::Refused(Refusal::UnreadablePointer)
     );
-    assert!(run(store.next_sequence::<Events>()).is_err());
+    assert!(run(store.append::<Events>(String::from("event"))).is_err());
     // Replacing the meta key would delete it, and the number with it.
     assert_eq!(
         run(store.replace_meta_key()).unwrap_err().code(),

@@ -615,6 +615,21 @@ mod properties {
     proptest! {
         #![proptest_config(config(256))]
 
+        /// LOC-071, LOC-045: every project number the schema's pattern admits is one the reader
+        /// reads.
+        #[test]
+        fn a_project_number_the_schema_admits_is_read(
+            number in prop::string::string_regex(
+                super::super::PROJECT_NUMBER_PATTERN
+                    .trim_start_matches('^')
+                    .trim_end_matches('$'),
+            )
+            .unwrap(),
+        ) {
+            covers!(P: "LOC-071", "LOC-045");
+            prop_assert!(ProjectNumber::parse(&number).is_some(), "{number}");
+        }
+
         /// LOC-071: the members of version 2 are written and read back as they were saved,
         /// except that every resource-set entry is read as from a file, whatever its mark; a
         /// file of version 1 without them reads with their defaults, and one with any of them
@@ -722,5 +737,64 @@ fn the_members_of_version_2_are_compared_and_confirmed_as_sec_065_says() {
             confirmation_key(ID, Confirmed::SkipSingleConfirmation),
             confirmation_key(ID, Confirmed::AutomaticCounts),
         ]
+    );
+}
+
+/// LOC-071, LOC-045: the schema bounds a project number, a resource's name and the lists of
+/// resources as the reader does, and what falls outside those bounds the reader refuses.
+#[test]
+fn the_schema_holds_the_bounds_the_reader_enforces() {
+    covers!("LOC-071", "LOC-045");
+    let schema = crate::settings::file_schema();
+    let item = &schema["properties"]["connections"]["items"]["properties"];
+    assert_eq!(
+        item["projectNumber"]["pattern"],
+        json!(super::PROJECT_NUMBER_PATTERN)
+    );
+    for list in ["addedResources", "readOnlyResources"] {
+        assert_eq!(item[list]["uniqueItems"], json!(true), "{list}");
+        assert_eq!(
+            item[list]["items"]["properties"]["name"]["minLength"],
+            json!(1)
+        );
+    }
+    assert_eq!(
+        item["resourceSet"]["items"]["properties"]["name"]["minLength"],
+        json!(1)
+    );
+    let base = serde_json::to_value(FileConnection::of(&saved(Method::Gcloud))).unwrap();
+    let refused_member = |member: &str, value: Value| -> Option<&'static str> {
+        let mut connection = base.clone();
+        connection[member] = value;
+        // Refused as the section is read, or as the connection is checked.
+        let error = match read_section(&json!([connection]), 2) {
+            Err(error) => error,
+            Ok(read) => read[0].record(1).unwrap_err(),
+        };
+        text_fact(&error, "member")
+    };
+    // Outside the pattern: a leading zero, more than 20 digits, a letter, nothing.
+    for number in ["0123", "123456789012345678901", "12a", ""] {
+        assert_eq!(
+            refused_member("projectNumber", json!(number)),
+            Some("projectNumber"),
+            "{number}"
+        );
+    }
+    let bucket = |name: &str| json!({"kind": "bucket", "name": name});
+    assert_eq!(
+        refused_member("addedResources", json!([bucket("")])),
+        Some("addedResources")
+    );
+    assert_eq!(
+        refused_member("readOnlyResources", json!([bucket("a"), bucket("a")])),
+        Some("readOnlyResources")
+    );
+    assert_eq!(
+        refused_member(
+            "resourceSet",
+            json!([{"kind": "bucket", "name": "", "mark": "fromFile"}])
+        ),
+        Some("resourceSet")
     );
 }

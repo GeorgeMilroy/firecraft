@@ -937,6 +937,69 @@ fn the_summary_lists_each_family_with_its_records_and_size() {
     assert_eq!(summary["store"], "ready");
 }
 
+/// An M1 store as its build wrote it: connections and credentials at version 1, of format 1.
+const M1_STORE: &str = include_str!("../../store/tests/fixtures/connections-credentials-v1.json");
+
+/// A source holding [`M1_STORE`], on the device whose key wrote it.
+fn m1_source() -> Source {
+    let mut source = new_source();
+    source.keys = FakeKeyProtector::with_device_key(1).deriving();
+    let hex = |text: &str| -> Vec<u8> {
+        text.as_bytes()
+            .chunks(2)
+            .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+            .collect()
+    };
+    let entries: Vec<(String, String)> = serde_json::from_str(M1_STORE).unwrap();
+    for (key, value) in entries {
+        source.kv.tamper(RECORDS, hex(&key), hex(&value));
+    }
+    source
+}
+
+/// A migration that stops leaves its family unused, and the summary says why beside it: a
+/// connection that cannot be read stops the connections, and the credentials wait for them. Once
+/// the store migrates, no reason is given (LOC-021).
+#[test]
+fn the_summary_says_why_a_migration_stopped() {
+    covers!("LOC-021");
+    let source = m1_source();
+    let (key, mut value) = source
+        .kv
+        .entries(RECORDS)
+        .into_iter()
+        .find(|(key, _)| key.starts_with(b"connections/g1/"))
+        .unwrap();
+    value[20] ^= 1;
+    source.kv.tamper(RECORDS, key, value);
+    let rig = rig_on(&source);
+    let summary = rig.run("data.summary", &json!({})).unwrap();
+    let families = summary["families"].as_array().unwrap();
+    assert_eq!(families[0]["stopped"], Value::Null);
+    assert_eq!(families[1]["status"], "needs_migration");
+    assert_eq!(
+        families[1]["stopped"],
+        json!({
+            "code": "store.family.migration_stopped",
+            "category": "conflict",
+            "waits_for": null,
+        })
+    );
+    assert_eq!(families[1]["unreadable"], 1);
+    assert_eq!(families[2]["status"], "needs_migration");
+    assert_eq!(families[2]["stopped"]["waits_for"], "connections");
+    // Nothing of a record is in the reason.
+    let text = summary.to_string();
+    assert!(!text.contains("demo-project") && !text.contains("example.com"));
+
+    let rig = rig_on(&m1_source());
+    let summary = rig.run("data.summary", &json!({})).unwrap();
+    for family in summary["families"].as_array().unwrap() {
+        assert_eq!(family["status"], "ready", "{family}");
+        assert_eq!(family["stopped"], Value::Null, "{family}");
+    }
+}
+
 /// A command that requires a confirmation does not run without exactly that text, whoever
 /// calls it, and its statement says what would be lost (SEC-124).
 #[test]

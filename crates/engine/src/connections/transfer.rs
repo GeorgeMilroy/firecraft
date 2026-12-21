@@ -19,6 +19,7 @@
 //! them, and one that names any is refused; read from it, a connection takes their defaults.
 //! Whatever mark a `resourceSet` entry carries in a file, it is read as from a file (SEC-065).
 
+use std::borrow::Cow;
 use std::fmt;
 
 use firecraft_clients::{EmulatorAddress, EmulatorService, ProjectId};
@@ -29,7 +30,7 @@ use firecraft_store::records::{
     ConnectionRecord, Environment, Method, ProjectNumber, RecordId, Resource, ResourceKind,
     ResourceMark, ResourceSetEntry, ResourceSetKind, UserProject,
 };
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -243,6 +244,7 @@ pub struct FileResource {
     /// The kind.
     pub kind: FileResourceKind,
     /// The database ID, the instance's name or the bucket's name.
+    #[schemars(with = "NameText")]
     pub name: String,
 }
 
@@ -323,6 +325,7 @@ pub struct FileResourceSetEntry {
     /// The kind.
     pub kind: FileResourceSetKind,
     /// The instance's host or the bucket's name.
+    #[schemars(with = "NameText")]
     pub name: String,
     /// How it came into the set where the file was written; read as from a file.
     pub mark: FileResourceMark,
@@ -336,6 +339,72 @@ impl fmt::Debug for FileResourceSetEntry {
             .field("name", &"<identifier>")
             .field("mark", &self.mark)
             .finish()
+    }
+}
+
+/// The pattern of a project number in the file's schema: what [`ProjectNumber::parse`] reads,
+/// 1 to 20 ASCII digits without a leading zero.
+pub const PROJECT_NUMBER_PATTERN: &str = "^[1-9][0-9]{0,19}$";
+
+/// The schema of a project number in the file: the text [`ProjectNumber::parse`] reads.
+enum ProjectNumberText {}
+
+impl JsonSchema for ProjectNumberText {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ProjectNumberText")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "pattern": PROJECT_NUMBER_PATTERN,
+        })
+    }
+}
+
+/// The schema of a resource's name or host in the file: not empty, as the reader requires.
+enum NameText {}
+
+impl JsonSchema for NameText {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("NameText")
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "string",
+            "minLength": 1,
+        })
+    }
+}
+
+/// The schema of a list of resources in the file: none twice, as the reader requires; an entry
+/// holds only its kind and name, so two entries alike are one resource named twice.
+enum UniqueResources {}
+
+impl JsonSchema for UniqueResources {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("UniqueResources")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "type": "array",
+            "items": generator.subschema_for::<FileResource>(),
+            "uniqueItems": true,
+        })
     }
 }
 
@@ -396,18 +465,22 @@ pub struct FileConnection {
     pub default_database: String,
     /// How many requests may run at once, 1 to 64 (ARC-044).
     pub request_concurrency: u8,
-    /// The project number, once it has been read (CON-040); absent until then. From version 2.
+    /// The project number, once it has been read (CON-040); absent until then: 1 to 20 digits
+    /// without a leading zero. From version 2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<ProjectNumberText>")]
     pub project_number: Option<String>,
-    /// The resources the user added by hand (CON-042, CON-104). From version 2.
+    /// The resources the user added by hand (CON-042, CON-104), none twice. From version 2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "UniqueResources")]
     pub added_resources: Vec<FileResource>,
     /// The resource set (SEC-027); every entry is read as from a file (SEC-065). From
     /// version 2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resource_set: Vec<FileResourceSetEntry>,
-    /// The resources marked read-only (SEC-110). From version 2.
+    /// The resources marked read-only (SEC-110), none twice. From version 2.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "UniqueResources")]
     pub read_only_resources: Vec<FileResource>,
     /// The skip of SEC-113, off unless the user turned it on. From version 2.
     #[serde(default, skip_serializing_if = "is_false")]

@@ -84,9 +84,8 @@ fn a_family_read_in_order_takes_one_more_than_the_highest_sequence() {
     covers!("LOC-063", "LOC-072");
     let rig = Rig::new();
     let mut store = rig.open().unwrap();
-    for text in ["a", "b", "c"] {
-        let sequence = run(store.next_sequence::<Events>()).unwrap();
-        run(store.put::<Events>(RecordKey::Sequence(sequence), text.into())).unwrap();
+    for (text, number) in [("a", 1), ("b", 2), ("c", 3)] {
+        assert_eq!(run(store.append::<Events>(text.into())).unwrap(), number);
     }
     assert_eq!(
         rig.keys_text()
@@ -111,16 +110,22 @@ fn a_family_read_in_order_takes_one_more_than_the_highest_sequence() {
     );
     // The number of a deleted record is never given again (LOC-072).
     run(store.delete::<Events>(RecordKey::Sequence(3))).unwrap();
-    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 4);
     assert_eq!(
         run(store.put::<Events>(RecordKey::Sequence(3), "again".into()))
             .unwrap_err()
             .code(),
         WRONG_RECORD_KEY
     );
+    // A number the caller chose is not taken either: the store gives it (LOC-072).
+    assert_eq!(
+        run(store.put::<Events>(RecordKey::Sequence(4), "chosen".into()))
+            .unwrap_err()
+            .code(),
+        WRONG_RECORD_KEY
+    );
     // A record that exists keeps its number when it is written again.
     run(store.put::<Events>(RecordKey::Sequence(2), "b2".into())).unwrap();
-    assert_eq!(run(store.next_sequence::<Events>()).unwrap(), 4);
+    assert_eq!(run(store.append::<Events>("d".into())).unwrap(), 4);
     // The key must fit how the family is found.
     for (wrong, code) in [
         (RecordKey::Sequence(0), WRONG_RECORD_KEY),
@@ -139,7 +144,10 @@ fn a_family_read_in_order_takes_one_more_than_the_highest_sequence() {
             .code(),
         WRONG_RECORD_KEY
     );
-    assert!(run(store.next_sequence::<Notes>()).is_err());
+    assert_eq!(
+        run(store.append::<Notes>(note(1))).unwrap_err().code(),
+        WRONG_RECORD_KEY
+    );
 }
 
 /// The two stored keys of notes 1 and 2.

@@ -107,7 +107,13 @@ impl Store {
         let mut batch = firecraft_ports::WriteBatch::new();
         let mut own = OwnChanges::default();
         let staged = self
-            .stage::<F>(vec![Change::Put(key, record)], 1, &mut batch, &mut own)
+            .stage::<F>(
+                vec![Change::Put(key, record)],
+                1,
+                None,
+                &mut batch,
+                &mut own,
+            )
             .await?;
         let batch = batch.require(
             RECORDS,

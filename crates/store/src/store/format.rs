@@ -3,9 +3,11 @@
 //! complete; and the one place through which every deletion of saved data is committed.
 //!
 //! The format is written by the first batch this instance commits ([`Store::commit`]). When a
-//! family needs migrating, that is the migration's first batch, the one that writes its `next`
-//! record: a crash after it leaves a `next` record, so that the copy is kept as the copy of a
-//! migration that has not finished (LOC-022). When no family needs migrating, opening commits a
+//! family needs migrating, that batch writes the `next` record of the first family the released
+//! migrations move: it is the migration's own first batch, or, when another write comes first
+//! because the migration stopped before it began, that write carries the record. A crash or an
+//! error after it leaves a `next` record, so that the copy is kept as the copy of a migration
+//! that has not finished (LOC-021, LOC-022). When no family needs migrating, opening commits a
 //! batch of its own that writes the format alone ([`Store::upgrade`]).
 
 use firecraft_model::Error;

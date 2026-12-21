@@ -10,7 +10,7 @@ use firecraft_ports::{BoxFuture, KeyRange, KvStore, WriteBatch};
 use firecraft_store::layout::RECORDS;
 use firecraft_store::records::{Connections, CredentialRecord, Credentials};
 use firecraft_store::{
-    CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, Refusal, SETTINGS, Store,
+    CONNECTIONS, CREDENTIALS, FamilySpec, FamilyStatus, Refusal, SETTINGS, Stopped, Store,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -150,8 +150,41 @@ pub struct FamilySummary {
     pub status: &'static str,
     /// Why it is refused, when it is (LOC-023).
     pub refusal: Option<&'static str>,
+    /// Why its migration stopped, while it has not finished: the family is not used until then
+    /// (LOC-021).
+    pub stopped: Option<MigrationStopped>,
     /// How long its records are kept.
     pub retention: &'static str,
+}
+
+/// Why the migration of a family stopped (LOC-021): the code and category of the error that
+/// stopped it, and the family it waits for when it waits for another. Nothing of a record is in
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct MigrationStopped {
+    /// The error's stable code, such as `store.family.migration_stopped` for a record that
+    /// cannot be read and must be deleted, or `store.key.unavailable` for a keychain that does
+    /// not answer.
+    pub code: &'static str,
+    /// The error's category.
+    pub category: &'static str,
+    /// The family whose migration must finish, or whose unreadable records must be deleted,
+    /// first.
+    pub waits_for: Option<DataFamily>,
+}
+
+impl MigrationStopped {
+    fn of(stopped: Stopped) -> Self {
+        Self {
+            code: stopped.code.as_str(),
+            category: stopped.category.as_str(),
+            waits_for: stopped.waits_for.and_then(|id| {
+                DataFamily::ALL
+                    .into_iter()
+                    .find(|family| family.spec().id() == id)
+            }),
+        }
+    }
 }
 
 /// What `data.summary` returns.
@@ -266,6 +299,7 @@ impl Command for Summary {
                     unreadable: unreadable(store, family).await,
                     status: status_name,
                     refusal,
+                    stopped: store.stopped(id).map(MigrationStopped::of),
                     retention: family.retention(),
                 });
             }

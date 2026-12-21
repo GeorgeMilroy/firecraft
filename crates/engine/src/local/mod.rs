@@ -503,8 +503,8 @@ impl Local {
         }?;
         // The program that holds the store migrates it before anything else is written, the CLI
         // as well as the app (LOC-021, LOC-070, LOC-072). A migration that stops leaves its
-        // family at its old version, not used, with the reason in the family's state; the
-        // others are used as usual.
+        // family at its old version, not used, with the reason kept in the store's state of
+        // the family, which `data.summary` gives the interface; the others are used as usual.
         if store.write_refusal().is_none() {
             self.phase(text!("engine store: migrating"));
             if let Err(error) = migrations::migrate(&mut store).await

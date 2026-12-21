@@ -191,7 +191,7 @@ mod tests {
     /// one the build declares, at a version it can read.
     #[test]
     fn the_registry_matches_the_declared_families() {
-        covers!("LOC-020", "QA-022", "LOC-070");
+        covers!("LOC-020", "QA-022");
         let registry = include_str!("../../../registries/store-schemas.txt");
         let listed: Vec<(&str, u32)> = registry
             .lines()

@@ -3,8 +3,8 @@
 | | |
 | --- | --- |
 | Status | Approved |
-| Version | 0.2 |
-| Last updated | 2026-12-19 |
+| Version | 0.3 |
+| Last updated | 2026-12-21 |
 
 ## 1. Purpose
 
@@ -20,9 +20,9 @@ views come from [spec 006](006-app-shell-design-system.md); safety rules come fr
 
 | Milestone | Delivers |
 | --- | --- |
-| M2 · Firestore explorer | Database choice, collection tree, paging, counting on demand, table, tree, JSON and card views, inspector, query builder, local filter, query history and saved queries, creating, editing, duplicating and deleting single documents, cost counting, activity log and undo for these edits |
-| M3 · Firestore data movement | Copying, moving and renaming collections and documents with nested data; recursive deletion; field rename and removal across a collection; Firestore specifics of export, import, transfer and backup |
-| M7 · Firestore operations | Live updates; document history, views at a past time and restore; index, exemption and TTL management, index comparison, export and review; query explain and analyze; Security Rules viewing, listing, comparing and export; creating and cloning databases |
+| M2 · Firestore explorer | Database choice, collection tree, paging, counting on demand, table, tree, JSON and card views, inspector, query builder, local filter, query history and saved queries, creating, editing, duplicating and deleting single documents, deleting or changing a field in up to 500 named documents at once in one commit (JOB-261), cost counting, activity log and undo for these edits |
+| M3 · Firestore data movement | Copying, moving and renaming collections and documents with nested data; recursive deletion; field rename and removal across a collection; deleting or changing larger sets of documents as jobs; Firestore specifics of export, import, transfer and backup |
+| M7 · Firestore operations | Live updates; document history, views at a past time and restore; index, exemption and TTL management, index comparison, export and review; query explain and analyze; Security Rules viewing, listing, comparing and export; creating and cloning databases; pasting Firebase console addresses (FS-304) |
 | M8 · Firestore Enterprise and analysis | Pipeline queries; vector search and vector editing; MongoDB-compatible databases where KC-126 allows; charts of results; schema analysis, JSON Schema validation and generation; type and code generation; an outline map of GeoPoints; comparing documents; image previews |
 | Later | Managed export, import and bulk deletion (FS-197); editing and releasing Security Rules |
 
@@ -30,24 +30,54 @@ views come from [spec 006](006-app-shell-design-system.md); safety rules come fr
 
 A project can hold several named databases. FireCraft treats the database as part of every
 Firestore location: a tab, a breadcrumb, a saved query and a log entry each name their database.
+Whether a database can be opened is judged from the properties of its database resource
+(KC-040), never from the answer to a data request: an Enterprise database is created with
+Firestore data access off unless asked otherwise (KC-470), so such databases are common, and the
+answer a data request then receives is not documented (KC-472).
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| FS-001 | The Firestore navigator MUST list the databases of the connection's project (KC-011) and show for each its ID, edition, location and whether point-in-time recovery is enabled (KC-040). | M2 | C, UI |
+| FS-001 | The Firestore navigator MUST list the databases of the connection's project (KC-011), read with `firestore.databases.list` the first time the user opens Firestore for the connection (CON-040) and again on Refresh (FS-201), together with the database IDs added by hand (CON-104), each marked so. For each database it MUST show its ID, its edition (`databaseEdition`), its mode (`type`), whether Firestore data access is enabled (`firestoreDataAccessMode`), its location (`locationId`) and whether point-in-time recovery is enabled (`pointInTimeRecoveryEnablement`) (KC-040). This is the one list of a database's attributes: the database picker (FS-201, CON-114) and every other view of databases show it. A database added by hand whose attributes are not known shows "not known" for each. The listing writes each database ID to `known_names` (UX-026). An empty list follows CON-115; a refused one follows FS-004 and CON-041. | M2 | C, UI |
 | FS-002 | The user MUST be able to open any database of a connection. Two databases of one project MUST be openable in tabs side by side, and each tab's breadcrumb (UX-027) MUST begin with the database ID. | M2 | UI |
-| FS-003 | A database of type Datastore mode, or an Enterprise database whose Firestore API is disabled (KC-040), MUST be listed but MUST NOT open. Selecting it MUST show an `Unsupported` error (ARC-050) that states which property prevents opening it and that FireCraft supports only Firestore databases with the Firestore API enabled. An Enterprise database whose only data access is MongoDB-compatible follows FS-269. | M2 | U, UI |
-| FS-004 | When the credential may not list databases, FireCraft MUST show the `Permission` error and MUST let the user type a database ID to open, with `(default)` offered first. | M2 | UI, C |
-| FS-005 | The navigator MUST show the root collections of the open database, read with `listCollectionIds` on the database root, and the subcollections of a document, read with `listCollectionIds` on that document (KC-030). Children MUST load only when a node is expanded (UX-110) and MUST be paged. | M2 | C, UI |
-| FS-006 | Opening a collection MUST open its documents in the workspace. Expanding a collection in the navigator MAY list its documents a page at a time, and expanding a document lists its subcollections. | M2 | UI |
-| FS-007 | A document path that has subcollections but no document MUST be reachable: Go to path (UX-026) opens any syntactically valid document path, and the view then states "No document at this path", lists the path's subcollections and offers to create the document. | M2 | C, UI |
-| FS-008 | A collection listing MUST be able to show, on request, document paths that have no document but have subcollections, marked distinctly from real documents, using the list method's option for missing documents (KC-110), paged with a limit and page tokens but without an order or a field mask, which that option cannot be combined with (KC-110). | M2 | C, UI |
-| FS-009 | Listings and query results MUST load in pages of 50 documents by default. The page size MUST be configurable per tab and in Settings, from 10 to 1,000. "Load more" appends the next page, and the view states how many documents are loaded and whether more exist (UX-161). | M2 | UI, C |
-| FS-010 | FireCraft MUST NOT count the documents of a collection or query automatically, unless the user has turned on automatic counts (FS-202). A **Count** action runs a count aggregation of the current collection or query (KC-030) on demand and shows the result with the time it was taken. | M2 | C, UI |
-| FS-011 | Pages after the first SHOULD be read at the `readTime` of the first page while that time is less than one hour old (KC-037), and the view shows "as of" that time. After that, the next page is read at the current time and the view states that the result spans two points in time. | M2 | C, UI |
+| FS-003 | A database MUST be listed but MUST NOT open when its `type` is `DATASTORE_MODE` (KC-471) or its `firestoreDataAccessMode` is `DATA_ACCESS_MODE_DISABLED` (KC-040). A `firestoreDataAccessMode` that is absent or `DATA_ACCESS_MODE_UNSPECIFIED` is read as the edition's default: enabled on Standard, disabled on Enterprise (KC-470). FireCraft MUST judge this from these properties alone, never from the answer to a data request. Selecting such a database MUST show an `Unsupported` error (ARC-050) with the code `firestore.database_unsupported`, which names the property and its value, says that FireCraft opens only Firestore databases with Firestore data access enabled, and, for an Enterprise database, says that its access mode can be changed after creation (KC-470). Until M8 an Enterprise database whose only data access is MongoDB-compatible is refused in the same way; from M8, FS-269 decides. | M2 | U, UI |
+| FS-004 | When the database listing is refused in the category `Permission` (ARC-051), FireCraft MUST show that error with the permission the answer names, when it names one, and MUST let the user type a database ID to open, with `(default)` offered first. A typed ID other than `(default)` is checked against KC-522 before anything is sent, and one that fails is refused under the field with `firestore.database_id_invalid`, naming the rule. A database that answers its first request is saved with the connection as CON-104 says (`addedResources`, LOC-070); one that answers `NotFound` is not saved. Until its attributes are known it opens, and the limits of FS-093 are those of Standard edition. | M2 | UI, C |
+| FS-005 | The navigator MUST show the root collections of the open database, read with `listCollectionIds` on the database root, and the subcollections of a document, read with `listCollectionIds` on that document (KC-030, KC-466), through `firestore.collections.list`. Children MUST load only when a node is expanded (UX-110), in pages of 100 IDs: FireCraft always sends `pageSize` 100 and follows `nextPageToken`, and the node offers **Load more** while a token remains (KC-466). IDs are shown in the order the server returns them. A refused listing shows its error on its node (ARC-050) and leaves the other nodes usable. Each collection path read is written to `known_names` for completion (UX-026). | M2 | C, UI |
+| FS-006 | Opening a collection MUST open its documents in the workspace in a collection tab (FS-300), in the table view (FS-020), as UX-020 says; the documents are read as a query with no condition, ordered by document name and paged as FS-009 says. Expanding a collection in the navigator MUST list its documents with `documents.list`, paged with page tokens in pages of the size of FS-009 (KC-465), and expanding a document lists its subcollections (FS-005). | M2 | UI |
+| FS-007 | Go to path (UX-026) MUST open any document path whose segments are even in number and each valid under KC-517, and any collection path, odd in number, as a collection (FS-006). Any other input is refused under the field with `navigation.path_invalid`, naming the first invalid segment and the rule (UX-026). When no document exists at a document path, the view states "No document at this path", lists the path's subcollections (FS-005) or states that it has none, and offers to create the document (FS-080). | M2 | C, UI |
+| FS-008 | A collection listing MUST offer a toggle **Show paths without documents**, off by default, that lists, with `documents.list` and its `showMissing` option (KC-110), the document paths that have no document but have documents below them. Each such row is marked by an icon and the text "No document" (UX-123), shows no create or update time, and opens as FS-007 says. While the toggle is on, the listing is in the default order of `documents.list` (KC-465), paged with page tokens in pages of the size of FS-009 and without offset or cursors, and sorting on the server (UX-103) is disabled with the reason (UX-083), because `showMissing` cannot be combined with an order (KC-110). | M2 | C, UI |
+| FS-009 | Listings and query results MUST load in pages of `behavior.firestore_page_size` documents (default 50, from 10 to 1,000). A tab may set its own page size in the same range, kept with the tab in `workspace_session`; a value outside the range is refused with `settings.invalid_value`. A query page asks for exactly the page size as its `limit`, never one more; when the query has a limit of its own (FS-043), each page asks for the smaller of the page size and what is left of that limit, and paging stops when it is reached. A query view says "more may exist" while its last page came back full and its limit is not reached, and the next page starts after the last loaded document by the cursor of FS-044, never by `offset`. The last **Load more** can therefore return nothing, which Google bills as one read (KC-501) and the meter counts (FS-140). A listing (`documents.list`: FS-006, FS-008) always sends its own `pageSize`, follows `nextPageToken`, and says that more exist exactly while a token is returned (KC-465); one of its pages may hold fewer documents than asked. **Load more** appends the next page, and the view states how many documents are loaded and whether more exist or may exist (UX-161). | M2 | U, UI, C |
+| FS-010 | FireCraft MUST NOT count the documents of a collection or query automatically, unless the user has turned on automatic counts (FS-202). A **Count** action runs one `count` aggregation of the current collection or query (KC-193) on demand, through `firestore.documents.aggregate`, and shows the result with the time it was taken. A count the server does not finish within its 60 seconds is shown as failed, with the server's answer (KC-193). | M2 | C, UI |
+| FS-011 | Pages after the first SHOULD be read at the `readTime` of the first page while that time is less than 55 minutes old by the device clock, inside the one-hour window of KC-037, and the view shows "as of" that time. After that, the next page is read at the current time and the view states, with both times, that the result spans two points in time. Refresh starts again from a new first page. | M2 | C, UI |
 | FS-012 | Documents and query results MUST be held in memory only (SEC-091). **Refresh** (shortcut in spec 006, section 10) re-reads the loaded pages. | M2 | U, R |
-| FS-200 | In a collection view the user MUST be able to go to a document by typing or pasting its ID, used exactly as given (leading and trailing spaces and characters such as parentheses included) after validation against KC-036. The document opens whether or not it is in the loaded pages, and a missing ID follows FS-007. | M2 | C, UI |
-| FS-201 | The database picker MUST show each database's ID, edition, mode and location, filter as the user types, and be operable by keyboard and by a shortcut. Its **Refresh** MUST list the databases again (KC-011) so that databases created meanwhile appear. | M2 | C, UI |
-| FS-202 | The user MUST be able to turn on, per connection and off by default, automatic counts: a count of each root collection shown in the navigator, and a count of the current query repeated when the query changes, at most once per second. Each count is labeled with its time, uses the aggregation of FS-010 and is counted by the meter (FS-142). | M2 | C, UI |
+| FS-200 | In a collection view the user MUST be able to go to a document by typing or pasting its ID, used exactly as given (leading and trailing spaces and characters such as parentheses included) after validation against KC-517; an ID that fails it is refused under the field with `navigation.path_invalid`, naming the rule. The ID is sent as one percent-encoded path segment (RFC 3986) and is never trimmed or normalised. The document opens whether or not it is in the loaded pages, and a missing ID follows FS-007. | M2 | C, UI |
+| FS-201 | The database picker is held by CON-114, opens by the shortcut of spec 006, section 10, and MUST show for each database the attributes of FS-001. Its **Refresh** lists the databases again (KC-011) as CON-111 says, so that databases created meanwhile appear and those that have gone are marked. | M2 | C, UI |
+| FS-202 | The user MUST be able to turn on, per connection, automatic counts, kept as the connection's member `automaticCounts` (LOC-070) and off by default: a count of each of the first 50 root collections shown in the navigator, and a count of the current query, sent once the query has passed FS-048 and stayed unchanged for one second, and at most once per second. Each count is labeled with its time, uses the aggregation of FS-010 and is counted by the meter (FS-142). Turning them on states that each count is billed at least one read, and one read for each 1,000 index entries it reads (KC-193); on a Production connection that statement is a confirmation (UX-162) that the user must accept. | M2 | C, UI |
+
+### Tabs and context menus
+
+| ID | Requirement | Milestone | Verify |
+| --- | --- | --- | --- |
+| FS-300 | Firestore MUST give its tabs the types of the table below (UX-306), each with its icon and its name in the tab's accessible description. | M2 | UI |
+| FS-301 | The context menu of each kind of Firestore item MUST offer the actions of the table below that are due in M2, each also in the command palette (UX-028); those of tabs, panes, path segments and column headers are spec 006's (UX-021, UX-022, UX-314, UX-205). An action that does not apply to the item, such as a write on a read-only connection or database (SEC-050, SEC-110), is shown disabled with the reason (UX-083). | M2 | UI |
+
+| Tab type | What it shows | Opened by |
+| --- | --- | --- |
+| Database | The root collections of one database, with its attributes (FS-001) | Opening a database (FS-002) |
+| Collection | The documents of one collection path, with its query builder (FS-006, section 5) | Opening a collection (FS-006, FS-007) |
+| Query result | A query opened from the history, a saved query, a pasted query or a file, or run against several targets (FS-055, FS-056, FS-210, FS-211, FS-214) | Running such a query |
+| Collection-group query | A query over every collection with one ID (FS-046) | Choosing the collection group in the builder or the navigator |
+| Document | One document, with its inspector and editor (FS-027, FS-086) | Opening a document or a path with no document (FS-007, FS-200) |
+
+| Item | Context-menu actions in M2 |
+| --- | --- |
+| Database | Open, Open in new tab, Refresh (FS-201), Copy ID |
+| Collection (navigator node, path segment) | Open, Open in new tab, New document (FS-080), Count (FS-010), Query the collection group with this ID (FS-046), Copy path, Copy ID |
+| Document (row, tree node, navigator node) | Open, Open in new tab, Peek (UX-312), Duplicate (FS-090), Delete (FS-091), Add collection (FS-219), Start after this document (FS-207), Save to file (FS-221), Copy path, Copy ID, Copy as Typed JSON, Copy as plain JSON (FS-092) |
+| Path with no document (FS-007, FS-008) | Open, Open in new tab, Create document here (FS-080), Copy path |
+| Field or cell | Edit (FS-095), Change type (FS-085), Rename field, Remove field (FS-084), Copy value (FS-092); on a reference also Follow (FS-089) and Preview (FS-204) |
+| Several selected documents | Delete the selection (FS-216), Add, rename or remove a field (FS-218), Copy, Copy as JSON (UX-105) |
+| Saved query | Run, Edit, Peek, Rename, Delete (FS-056), Export (FS-058) |
+| Query history entry | Run, Open in builder, Save as query (FS-055), Copy query (UX-343) |
 
 ## 4. Views
 
@@ -58,22 +88,23 @@ map onto them.
 | --- | --- | --- | --- |
 | FS-020 | A collection or query result MUST be viewable as a table, a tree and JSON (UX-100, UX-110, UX-111), switched by a segmented control without reading the data again. | M2 | UI |
 | FS-021 | At the Compact width the table MUST default to a card list (UX-043). Each card shows the document ID and the first four fields in the current column order, or the columns the user pinned. | M2 | UI |
-| FS-022 | Table columns MUST be the union of the top-level field names of the loaded documents. Columns found in a later page are appended without reordering existing ones. The document ID column is pinned (UX-101). | M2 | U, UI |
-| FS-023 | Every cell MUST show its value's type by icon or label as well as color (UX-123). A column whose documents hold different types shows each cell's own type; absent, null and empty string stay distinct (UX-102). | M2 | UI |
-| FS-024 | Values MUST be shown exactly (UX-066): integers as full 64-bit decimals (KC-035); doubles marked as doubles so that `42` and `42.0` are told apart; NaN and infinities by name; timestamps to the microsecond in the user's time zone with UTC on hover (ARC-072); bytes as length and a hex preview; geopoints as latitude and longitude text in the format of UX-212, drawn on a map only by the map view (UX-220) from bundled data and never from fetched tiles (SEC-031); references as paths that can be followed (FS-089). | M2 | U, UI |
-| FS-025 | A vector value MUST be shown as its dimension count and its values, and MUST round-trip unchanged through every view, copy and export (KC-035a, FQ-5). | M2 | U, C |
+| FS-022 | Table columns MUST be the union of the top-level field names of the loaded documents, in the order in which each name first appears in them, unless a column layout is remembered for the resource pattern (UX-101), which then orders the columns it names. Columns found in a later page are appended without reordering existing ones. At most 500 field columns are created; beyond that the view says how many fields are not shown as columns, and they remain visible in the tree and JSON views and the inspector. The document ID column is pinned (UX-101). | M2 | U, UI |
+| FS-023 | Every cell MUST show its value's type by icon or label as well as color (UX-123). A column whose documents hold different types shows each cell's own type; absent, null and empty string stay distinct (UX-102). Editing a cell and pasting into it (UX-206) use the type of that cell's value, not a type of the column. | M2 | UI |
+| FS-024 | Values MUST be shown exactly (UX-066): integers as full 64-bit decimals (KC-035); doubles as the shortest decimal text that reads back to the same double, always with a decimal point or an exponent and a double mark, so that `42` and `42.0` are told apart and `-0.0` is shown as such; NaN and the infinities by name; timestamps to the microsecond in the display time zone, with UTC on hover and on focus (ARC-072), a display format that shows fewer digits marking the value as shown approximately (UX-066, UX-212); bytes as their length and a hex preview of the first 16 bytes; geopoints as latitude and longitude text in the format of UX-212, never drawn on fetched map tiles (SEC-031); references as paths that can be followed (FS-089). The map view arrives in M8 (FS-296). | M2 | U, UI |
+| FS-025 | A value that FireCraft recognises as a vector, by the encoding FQ-5 records, MUST be shown as its dimension count and its first 8 values, with all its values in the JSON view and the inspector, and MUST round-trip unchanged through every view, every copy and Typed JSON (JOB-040). Until FQ-5 is settled, a map value with a reserved key is shown as the map the server returned, read-only (FS-094). | M2 | U, C |
 | FS-026 | String values MUST be rendered inert (SEC-030). A value that looks like a URL is not fetched (SEC-031) and opens only through SEC-032. | M2 | U, UI |
 | FS-027 | The **inspector** for a selected document MUST have three sections: Fields (a typed key-value tree), JSON (Typed JSON per JOB-040, with plain JSON as a labeled lossy option per JOB-044), and Metadata. | M2 | UI |
-| FS-028 | Metadata MUST show the full path, the ID, the create time and the update time, the number of fields, and an estimated size against the document size limit of the database's edition (KC-036), labeled as an estimate. Subcollections are listed on demand. | M2 | UI, U |
-| FS-029 | When the estimated size of a document is within 10% of the limit, the inspector and the editor MUST warn. | M2 | UI |
+| FS-028 | Metadata MUST show the full path, the ID, the create time and the update time, the number of fields, and the size of the document computed as KC-511 describes, a nested map counting only its field names and values, against the document size limit of the database's edition (KC-036, KC-486), labeled as an estimate. Subcollections are listed on request (FS-005). | M2 | UI, U |
+| FS-029 | When the estimated size of a document (FS-028) is at least 90% of its edition's limit, the inspector and the editor MUST show a warning that states the size and the limit; above the limit the editor refuses to save, as FS-093 says. | M2 | UI |
 | FS-203 | Firestore MUST supply, as metadata columns (UX-203) and as system fields for previews and templates (UX-209, UX-210): document ID, full path, create time, update time, the read time of the page, and the estimated size of FS-028, labeled as an estimate. | M2 | U, UI |
-| FS-204 | A reference value MUST offer a preview of its target document, read on request with one counted read (FS-140) and shown as a peek (UX-312). A modifier-click follows the reference (FS-089). | M2 | C, UI |
-| FS-205 | After FireCraft writes or deletes a document, every open view that shows that document MUST show its new state, taken from the write's response or from one re-read, without the user refreshing. | M2 | UI, E |
+| FS-204 | A reference value MUST offer a preview of its target document, read on request with one counted read (FS-140) and shown as a peek (UX-312), opened by `Shift+Space` on the reference, by a click with Alt (Option on macOS) held, or from its context menu. The plain activation of the reference's own control follows it (FS-089), and a click with `Mod` held follows it in a new tab (UX-020). | M2 | C, UI |
+| FS-205 | After FireCraft writes or deletes a document, every open view of the same connection and database that shows that document MUST show its new state without the user refreshing, taken from the write's response or from one re-read counted by the meter (FS-140). In a query result, a document that no longer matches the query stays in place, marked "no longer matches" until the next run or refresh, and a deleted document is marked deleted (UX-123). | M2 | UI, E |
 
 ## 5. Query builder
 
 The query builder edits one structured query (KC-034) against a collection or a collection group.
-It never sends a query it can tell will be rejected.
+On a Standard database it never sends a query that breaks a limit Google documents for it
+(FS-048).
 
 ```text
 FROM  orders  [ ] all collections named "orders"
@@ -86,64 +117,70 @@ ORDER BY createdAt desc, total asc     LIMIT 50     SELECT status, total
 | --- | --- | --- | --- |
 | FS-040 | A condition MUST consist of a field path, an operator and, except for unary operators, a value. The operators MUST be every operator in KC-034: `<`, `<=`, `>`, `>=`, `==`, `!=`, `array-contains`, `in`, `array-contains-any`, `not-in`, and the unary IS_NAN, IS_NULL, IS_NOT_NAN and IS_NOT_NULL. | M2 | C, UI |
 | FS-041 | Condition values MUST be entered with the typed editors of FS-081, and the list operators (`in`, `not-in`, `array-contains-any`) with a list editor. | M2 | UI |
-| FS-042 | Conditions MUST be combinable in AND and OR groups, nested to any depth the user needs (KC-034). | M2 | C, UI |
-| FS-043 | The user MUST be able to order by several fields, each ascending or descending, and set a limit. | M2 | C, UI |
-| FS-044 | Paging MUST use cursors (KC-034): the next page starts after the last loaded document's order values. **Previous** returns to the cursor of the page before, kept locally for the tab. An offset is sent only when the user sets one, in the builder or the JSON form; the builder states that skipped documents are billed as reads (KC-112). | M2 | C, UI |
+| FS-042 | Conditions MUST be combinable in AND and OR groups nested to at least 5 levels (KC-034); deeper nesting is allowed while the query passes FS-048. | M2 | C, UI |
+| FS-043 | The user MUST be able to order by several fields, each ascending or descending, and set a limit from 1 to 1,000,000, or none; a query without a limit loads page by page (FS-009). When the query orders by a field, or has a `!=` or `not-in` condition on it, the builder states that documents without that field are not returned (KC-490). | M2 | C, UI |
+| FS-044 | Query results MUST be paged with cursors (KC-034, KC-469): FireCraft sends the full order that KC-111 gives the query, ending with the document name, and the next page starts just after the last loaded document, by a `startAt` cursor whose `before` is false and which holds that document's value of each of those fields, in the form FQ-25 records for the document name. **Previous** removes the last loaded page from the view and returns to the pages before it, from memory and without a request; **Load more** then reads that page again. An offset is sent only when the user sets one, in the builder or the JSON form; the builder states that each skipped document is billed as a read (KC-112), and the meter counts them (FS-140). | M2 | C, UI |
 | FS-045 | The user MUST be able to choose the fields returned (projection, KC-034). A projected document is marked as partial wherever it is shown, and editing it MUST first read the whole document. | M2 | C, UI |
 | FS-046 | A query MUST be runnable as a collection-group query over all collections with a given ID (KC-034). Its results show each document's full path. | M2 | C, UI |
-| FS-047 | The user MUST be able to run count, sum and average aggregations of a query on demand (KC-030, FQ-1), with the results labeled by function and field. | M2 | C, UI |
-| FS-048 | Before sending, FireCraft MUST check every limit in KC-034: at most 30 values for `in` and `array-contains-any`, at most 10 for `not-in`, at most 30 disjunctions after conversion to disjunctive normal form, and no `not-in` together with `!=`, `in`, `array-contains-any` or OR. A violation is an `InvalidInput` error that names the condition and the rule, and the query is not sent. | M2 | U, UI |
+| FS-047 | The user MUST be able to run, on demand, one to five aggregations of a query in one request (KC-460), each a count, a sum or an average of a field, with the results labeled by function and field. A sum is shown as the integer or the double the server returned (KC-462), and an average as a double, or as null when no value was numeric (KC-463). The result states which documents it covers: when aggregations on several fields are combined, or the query orders by a field, only documents that hold each of those fields (KC-530). A sixth aggregation is refused before sending, as FS-048 refuses a query. | M2 | C, UI |
+| FS-048 | Before sending, FireCraft MUST check every limit of KC-034 and KC-492: at most 30 values for `in` and `array-contains-any` and at most 10 for `not-in`; at most 30 disjunctions in disjunctive normal form; at most one `array-contains` in a disjunction, and not together with `array-contains-any` in it; no `not-in` together with `!=`, `in`, `array-contains-any` or OR; at most one `not-in` or `!=`, IS_NOT_NULL and IS_NOT_NAN counting as `!=`; range or inequality conditions on at most 10 fields; and conditions plus orders plus the depth of the parent (1 for a subcollection) at most 100 in disjunctive normal form. On a Standard database, or one whose edition is not known, a violation is refused as `InvalidInput` with the code `firestore.query_invalid`, naming the condition and the rule, and the query is not sent. Google gives these as Standard-edition limits (KC-492), so on an Enterprise database a violation is shown as a warning that names the rule, and the user may send the query. | M2 | U, UI |
 | FS-049 | The conversion to disjunctive normal form used by FS-048 MUST be property-tested for equivalence with the original filter. | M2 | P |
-| FS-050 | The query MUST be viewable and editable as JSON in the structured-query form of the REST API (KC-034, KC-035). Changes in either the builder or the JSON appear in the other; JSON the builder cannot show stays editable as JSON with a note saying why. | M2 | U, UI |
-| FS-051 | When the server rejects a query because it needs an index, FireCraft MUST show a dedicated state that explains that a composite index is required, lists the fields, directions and collection or collection group the query uses, and offers to copy them as text. A link in the error, if present, opens only through SEC-032 (FQ-2). | M2 | U, UI |
-| FS-052 | A running query MUST be cancellable (ARC-037), and its results MUST appear as the response stream is parsed (KC-033, ARC-036). | M2 | C, UI |
-| FS-053 | A **local filter** MUST filter, sort and search the rows already loaded, without a request and without an index. It MUST be labeled "Loaded rows only", show "N of M loaded rows", and follow UX-103 and UX-108. When the local filter can be expressed as a server query, FireCraft offers to run it as one. | M2 | UI |
+| FS-050 | The query MUST be viewable and editable as JSON in the query JSON of FS-303, whose `structuredQuery` is the structured-query form of the REST API (KC-034, KC-035). Changes in either the builder or the JSON appear in the other; JSON the builder cannot show stays editable as JSON with a note saying why. | M2 | U, UI |
+| FS-051 | When a query sent to a real database is refused in a category other than `Auth`, `Permission`, `Quota`, `Network` and `Cancelled`, FireCraft MUST show the error's category (ARC-050) and the server's message as inert text (SEC-030), and beside them a section **Index this query may need** that lists, derived from the query itself, the collection or collection group and each field with its direction or array setting in the order of FS-209, with an action that copies this text. The section says that on a Standard database a query that needs a missing composite index is refused with a message that carries a link to create it (KC-474), and that FireCraft derived the list from the query. A link in the message opens only through SEC-032; creating the index from FireCraft arrives in M7 (FS-232). | M2 | U, C, UI |
+| FS-052 | A running query MUST be cancellable (ARC-037), and its results MUST appear as the response stream is parsed (KC-033, ARC-036). The stream may end with an error after some documents (KC-468): the documents received stay shown, and the view says that the result is incomplete, with the error (UX-161). | M2 | C, UI |
+| FS-053 | A **local filter** MUST filter, sort and search the rows already loaded, without a request and without an index, with the conditions of FS-040 and a text search over the displayed values. In it a range condition matches only values of the type of its operand, integers and doubles counting as one type. It MUST be labeled "Loaded rows only", say that the server's result may differ, show "N of M loaded rows", and follow UX-103 and UX-108. When the local filter uses only conditions of FS-040 and, added to the query, passes FS-048, FireCraft offers **Run on server**, which adds them to the query in the builder and runs it. | M2 | UI |
 | FS-054 | Field paths in the builder MUST be completed from the fields of loaded documents. Completion uses local data only. | M2 | UI |
-| FS-055 | **Query history** MUST record each query run, per connection and database, with its time and parameter values but no results (SEC-091), keep the last 100 by default, and be clearable. | M2 | U, UI |
-| FS-056 | A query MUST be savable under a name, for one connection or for all, and for a collection pattern whose segments may be wildcards (`users/{uid}/orders`). Saved queries appear in the navigator and the command palette (UX-025). | M2 | UI, U |
+| FS-055 | **Query history** MUST record each query run by `firestore.documents.query` and `firestore.documents.aggregate` in `query_history` (spec 004): its connection, database and time, its query JSON (FS-303) and the parameter values given, but no results (SEC-091). A run whose query and values equal those of the newest entry of its connection and database updates that entry's time instead of adding one. What is kept and for how long is LOC-032's (`retention.query_history_items`, `retention.query_history_days`). The history is clearable per connection and in full (`firestore.history.clear`), and an entry is kept beyond its retention by saving it as a query (FS-056). | M2 | U, UI |
+| FS-056 | A query MUST be savable under a name, unique among the saved queries of its scope, in `saved_queries` (spec 004): its ID (a UUID version 4, LOC-045), name, scope, target and query JSON (FS-303). Its scope is one connection, a chosen set of databases across connections (FS-212), or all connections, where it runs on the database of the tab it is run in. Its target is a collection pattern, the resource pattern of spec 006, section 8, in which a segment in braces (`users/{uid}/orders`) matches exactly one document ID, or a collection group. Saved queries appear in the navigator and the command palette (UX-025, UX-316). | M2 | UI, U |
 | FS-057 | A saved query MAY declare typed parameters (`$since`, `$status`). Running it MUST ask for each value with the typed editor of its type, and wildcard segments of its pattern are asked for the same way. A condition value marked "ask when run" (FS-208) is such a parameter. | M2 | UI, U |
-| FS-058 | Saved queries MUST be exportable and importable as a settings file that holds only the `savedQueries` section (LOC-045). It contains no credentials and is validated before it is applied (SEC-065). | M2 | U |
-| FS-206 | The builder MUST offer **starts with** on strings and **between** (an inclusive range) as conveniences that it expands into two range conditions on the same field, and the JSON form (FS-050) shows the expansion. The upper bound for starts with MUST be the least string greater than every string with that prefix, and MUST be property-tested. | M2 | U, P, UI |
+| FS-058 | Saved queries MUST be exportable and importable as a settings file that holds only the `savedQueries` section (LOC-045), whose shape the settings file's JSON Schema fixes (LOC-071). It contains no credentials and is validated before it is applied (SEC-065). On import a scope entry is matched to the connection with the same ID, or else to one with the same project ID and destination class (SEC-054); an entry with no match is kept and shown unresolved (FS-212), and the import summary counts such entries. | M2 | U |
+| FS-206 | The builder MUST offer **starts with** on strings and **between** (an inclusive range) as conveniences that it expands into two range conditions on the same field, and the JSON form (FS-050) shows the expansion. Strings are ordered by their UTF-8 bytes (KC-489), so starts with `p` MUST expand into `>= p` and `< s(p)`, where `s(p)` is `p` with its last code point below U+10FFFF replaced by the next code point that is not a surrogate and the code points after it dropped; when `p` is empty or holds only U+10FFFF, only `>= p` is sent. `s` MUST be property-tested. | M2 | U, P, UI |
 | FS-207 | The user MUST be able to set start-at, start-after, end-at and end-before cursors (KC-034) by entering a value for each order field, or from a document's context menu ("start after this document"). The view shows the active cursors. | M2 | C, UI |
 | FS-208 | Any condition value MUST be markable as "ask when run", which makes it a typed parameter of the query (FS-057); for each such condition the user chooses whether an empty answer is an error or drops the condition. Running such a query from the builder, the history or a saved query asks for the values first. | M2 | U, UI |
-| FS-209 | When a query has inequality conditions, the builder MUST show the ordering the server will apply, and where KC-111 requires an order on an inequality field ahead of the user's orders, MUST add it and say that it did. | M2 | U, C, UI |
-| FS-210 | The user MUST be able to paste a query as FireCraft's query JSON, as a REST `structuredQuery` alone or inside a `runQuery` body with its `parent`, or as a Firebase console URL in a form recorded in KC-113. FireCraft parses it locally, never fetches the URL, reports each part it cannot represent, and opens the result in the builder. | M2 | U, UI |
-| FS-211 | The user MUST be able to run one query against several targets at once: collection paths, collection groups, databases of one connection, and databases of different connections. Results MUST be labeled by target; each target is validated and may fail on its own (for example for a missing index); and cancelling stops every target. | M2 | C, UI |
-| FS-212 | A saved query's scope MUST also be settable to a collection group and to a chosen set of databases, across connections. Running it on a target outside its scope MUST be refused with the reason. | M2 | U, UI |
-| FS-213 | Saved queries whose scope matches the open collection MUST be shown as chips above its results: a click runs one, a pencil edits it, and a chip that cannot run there is disabled with the reason (UX-083). **Save current query** saves the active query as a saved query in one step. | M2 | UI |
-| FS-214 | The user MUST be able to copy the current query and paste it into another builder with shortcuts, and save one query to a file and open one from a file, in the JSON form of FS-050. | M2 | U, UI |
+| FS-209 | For a query with inequality conditions on a Standard database, the builder MUST show the order the server applies (KC-111): the user's orders, then each field with an inequality condition that they do not name, in lexicographic order of the field name, then the document name, the added fields in the direction of the last order or ascending when there is none. On an Enterprise database it MUST say that the order is not stable unless the query orders by the document name, and offer to add that order (KC-111). | M2 | U, C, UI |
+| FS-210 | The user MUST be able to paste a query as FireCraft's query JSON (FS-303), as a REST `structuredQuery` alone, or inside a `runQuery` body with its `parent`. FireCraft parses it locally, reports each part it cannot represent, refuses text above 1 MiB or nested deeper than 64 (SEC-061), and opens the result in the builder. A Firebase console address is not accepted in M2, and the refusal says so (FS-304). | M2 | U, UI |
+| FS-211 | The user MUST be able to run one query against up to 20 targets at once: collection paths, collection groups, databases of one connection, and databases of different connections. Each target is validated on its own (FS-048, with its own edition) and run separately, within its connection's request bound (ARC-044). Results appear in one query-result tab (FS-300) in one table with a pinned Target column naming the connection with its environment tag, the database and the path; each target is paged on its own, and the view states for each how many documents are loaded and whether more may exist (UX-161). A target that fails, for example for a missing index (FS-051) or `Permission`, shows its error in its own line of a summary and does not stop the others (PRD-014). Such results are read-only, and each row offers **Open in tab** to edit its document. Cancelling stops every target (ARC-037), and each target's reads are counted for its own connection (FS-140). | M2 | C, UI |
+| FS-212 | A saved query whose scope is a set of databases (FS-056) MUST hold each of them by connection ID, project ID and database ID. Running it on a target outside its scope MUST be refused as `InvalidInput` with `firestore.query_out_of_scope`, naming the scope. A scope entry whose connection no longer exists, or that an import could not match (FS-058), is shown as unresolved and is skipped when the query runs, with the reason. | M2 | U, UI |
+| FS-213 | Saved queries whose scope and target match the open collection MUST be shown as chips above its results, at most 8, the rest in a menu named **More**: a click runs one, asking for its parameters first (FS-057), a pencil edits it, and a chip that cannot run there is disabled with the reason (UX-083): its connection is not ready (CON-053), or the query breaks a limit of this database's edition (FS-048). **Save current query** saves the active query in one step under the name of the collection ID followed by the date and time, which the user can change at once. | M2 | UI |
+| FS-214 | The user MUST be able to save the current query to a `.json` file in the query JSON of FS-303, and open one from such a file; a file is refused above 1 MiB or nested deeper than 64 (SEC-061), and is validated against the format's schema before it replaces the current query. On the web the file is saved by download and opened with the browser's picker. Copying and pasting a query through the clipboard is held by UX-343. | M2 | U, UI |
 | FS-215 | A query MUST be shareable as a FireCraft link that opens it in the builder of the receiver's matching connection. The link holds no credentials and no result data. | M9 | U, E |
+| FS-303 | FireCraft's **query JSON** MUST be one JSON object with the members `firecraft` (`"query"`), `formatVersion` (1), `database` (a database ID, or absent for the database of the tab it is used in), `parent` (the path relative to the database of the document under which the query runs, empty for the database root, with wildcard segments as FS-056 writes them), `structuredQuery` (the REST form, KC-034, KC-035, KC-496) and, when the query has any, `parameters` (each with its name, its type from KC-035 and whether an empty answer is an error or drops its condition: FS-057, FS-208). A parameter stands in `structuredQuery` in place of a value as `{"$parameter": "<name>"}`. It is the one form of a query in a file (FS-214), on the clipboard (UX-343), in the JSON view (FS-050), in the history (FS-055) and in saved queries (FS-056). Its shape MUST be fixed by a JSON Schema kept at `docs/formats/query-v1.schema.json`, generated from the code and reviewed as a format users rely on (REL-005). A reader MUST refuse a newer version with a clear message, read every older one, and refuse text above 1 MiB or nested deeper than 64 (SEC-061). | M2 | U, P |
+| FS-304 | The user MUST be able to paste a Firebase console or Google Cloud console address of a collection, a document or a query into Go to path (UX-026) and the query builder, parsed locally and never fetched, once the forms of KC-113 have been recorded by hand. Parts the address carries that FireCraft cannot represent are reported as FS-210 says. | M7 | U, UI |
+| FS-305 | The builder MUST offer the document ID as a field for conditions, orders and cursors, entered as an ID and sent as the full name of the document under the query's collection, in the form FQ-25 records (KC-034). | M2 | C, UI |
 
 ## 6. Reading and editing documents
 
 Every edit is a field-level update conditional on the document being unchanged since it was read,
 unless the user deliberately chooses otherwise. All edits go through the safety policy and the
-activity log (SEC-050 to SEC-057, JOB-120).
+activity log (SEC-050 to SEC-057, JOB-120). A failed precondition is recognised by reading the
+document again, not by the answer's status alone, because the statuses of a failed precondition
+are not yet settled (FQ-7).
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| FS-080 | **Create** MUST offer a generated ID of 20 characters drawn from `A`–`Z`, `a`–`z` and `0`–`9`, produced locally from the `Random` port, or a custom ID validated against KC-036 (at most 1,500 bytes, no `/`, not `.` or `..`, not matching `__.*__`) before sending. Create MUST NOT overwrite an existing document. | M2 | U, C |
-| FS-081 | There MUST be a typed editor (UX-113) for every value type in KC-035: null, boolean, integer (64-bit range), double (including NaN and both infinities), timestamp (microsecond precision, entered in any time zone and stored in UTC), string, bytes (base64 or hex, or loaded from a file), reference (a path validated against FS-080's rules for each segment), geopoint, array and map. | M2 | U, UI |
+| FS-080 | **Create** MUST offer a generated ID of 20 characters drawn uniformly from `A`–`Z`, `a`–`z` and `0`–`9`, by rejection sampling of bytes from the `Random` port, or a custom ID validated before sending against KC-517 (not empty, at most 1,500 bytes of UTF-8, no `/`, not `.` or `..`, not matching `__.*__`). A document may be created with no fields. Create MUST NOT overwrite an existing document: it is sent as `documents.patch` with the precondition `currentDocument.exists=false` (KC-476, KC-477). When it is refused, FireCraft reads the document once; if it exists, the dialog shows `Conflict` with the code `firestore.document_exists`, keeps what the user entered and offers to open the existing document. | M2 | U, C |
+| FS-081 | There MUST be a typed editor (UX-113) for every value type in KC-035: null; boolean; integer, from −2⁶³ to 2⁶³−1; double, NaN and both infinities included; timestamp, at microsecond precision from 0001-01-01T00:00:00Z to 9999-12-31T23:59:59.999999Z (KC-483), entered in any time zone and stored in UTC; string; bytes, as base64 or hex or loaded from a file; reference, a document path whose segments each pass FS-080's rules, in this database or, by an explicit choice, another database of the same project; geopoint, with latitude from −90 to 90 and longitude from −180 to 180 (KC-483); array, whose elements can be added at any position, removed and reordered; and map. A string or bytes value above the value size of the database's edition (KC-486, KC-518) is refused. A value outside its range is refused as `InvalidInput` with `firestore.value_out_of_range`, naming the range, and nothing is sent. Vectors follow FS-094. | M2 | U, UI |
 | FS-082 | Integer and double MUST be distinct, explicit choices. Typing `42` into a double keeps a double; FireCraft never changes a value's numeric type as a side effect of editing. | M2 | U, UI |
-| FS-083 | The editor MUST NOT allow an array directly inside an array (KC-035) and MUST NOT allow nesting deeper than 20 levels (KC-036). | M2 | U |
-| FS-084 | The user MUST be able to add, remove and rename a field at any depth. A rename removes the old field and sets the new one in a single update. | M2 | C, UI |
-| FS-085 | Changing a field's type MUST be a separate action (UX-113) that shows the converted value first and refuses a conversion that loses information unless the user confirms it. | M2 | U, UI |
-| FS-086 | The user MUST be able to edit a whole document as Typed JSON (JOB-040), validated as they type (UX-112). Saving shows the difference from the document as read (UX-114) and sends only the changed and removed fields. | M2 | U, UI, C |
-| FS-087 | Every edit MUST be sent as an update whose mask lists only the changed field paths, leaving all other fields untouched (KC-030). | M2 | C |
-| FS-088 | Every edit MUST by default carry a precondition that the document's update time is the one read (KC-030, SEC-057). On a `Conflict` FireCraft shows both versions (UX-114) and offers: apply my changes to the new version, overwrite with mine, or discard mine. | M2 | C, UI |
+| FS-083 | On a Standard database the editor MUST NOT allow an array directly inside an array (KC-035, KC-486); on an Enterprise database it allows one. On every edition it MUST NOT allow nesting deeper than 20 levels, each map or array adding one level, a top-level field's map or array being level 1 (KC-487). At the limit the actions that would add a level are disabled with the reason (UX-083). | M2 | U |
+| FS-084 | The user MUST be able to add, remove and rename a field at any depth of maps, and add, remove and reorder the elements of an array (sent as FS-087 says). A rename removes the old field and sets the new one in a single update; renaming onto a name that exists in the same map is refused unless the user confirms replacing that field. Every field name KC-482 allows MUST be written in field paths with the quoting of KC-480, and a property test round-trips arbitrary names through a path and back. Until FQ-10 settles how a backslash is escaped, editing a field whose path holds a backslash is not offered, with the reason (UX-083), and such a field is kept unchanged by other edits. Removing or renaming a field is `destructive` (`firestore.documents.update`, section 9), and the difference shown before saving (FS-086) is its single-item confirmation (SEC-052). | M2 | C, UI |
+| FS-085 | Changing a field's type MUST be a separate action (UX-113) that shows the converted value first. Conversions are offered as follows. Exact: integer to double within ±2⁵³; double to integer when the double is whole and within the 64-bit range; any value but a map or array to string, written as FS-024 shows it; a map or array to string as Typed JSON; a string to another type when the text parses exactly with that type's editor (to a map or array, as Typed JSON); string to bytes as UTF-8, and bytes to string when they are valid UTF-8. Lossy, and applied only after the user confirms the loss: any value to null; integer to double beyond ±2⁵³; a double with a fraction to integer, truncated toward zero. Refused with the reason: a string that does not parse, bytes that are not UTF-8, NaN, an infinity or an out-of-range double to integer. No other conversion is offered. | M2 | U, UI |
+| FS-086 | The user MUST be able to edit a whole document's fields as Typed JSON (JOB-040), validated as they type (UX-112); its path and times are shown and cannot be edited. A projected document is read whole first (FS-045). A change to a value FS-094 keeps read-only is refused as a validation error that says why. Saving shows the difference from the document as read (UX-114) and sends only the changed and removed fields (FS-087). | M2 | U, UI, C |
+| FS-087 | Every edit MUST be sent as one update whose mask lists only the changed field paths, quoted as KC-480 says, leaving all other fields untouched (KC-030, KC-477): a changed key inside a map is listed by its full path (`a.b`); any change inside an array lists the array field and sends the whole array; a removed field is listed in the mask and absent from the body. A save ends as saved, or as failed with its category (ARC-050): `Conflict` and `NotFound` as FS-088 says, `InvalidInput` (FS-093), `Permission`, or `Quota` and `Network` after the retries that ARC-053 allows. | M2 | C |
+| FS-088 | Every edit MUST by default carry the precondition `currentDocument.updateTime` set to the update time read (KC-476, SEC-057). When the update is refused, FireCraft reads the document once (FS-140) and, if its update time differs from the one read or it no longer exists, shows both versions (UX-114) and offers: apply my changes to the new version, field by field, listing each field that both sides changed for the user to choose per field; overwrite with mine, sent with the new update time as its precondition; or discard mine. When the document was deleted meanwhile, the choices are to recreate it with my version, sent with `currentDocument.exists=false`, or to discard mine. An edit without a precondition is offered only from this dialog. A refusal after which the document is unchanged is shown as the error it is. | M2 | C, UI |
 | FS-089 | A reference value MUST be followable: within the same database it opens its target (UX-020); in another database of the same project it opens that database; otherwise it shows the full name and does not switch connection. A missing target shows `NotFound`. | M2 | UI, C |
-| FS-090 | **Duplicate** MUST create a copy of a document under a generated or custom ID in the same collection. Duplicating with nested data runs as a transfer (JOB-080) from M3. | M2 | C, UI |
-| FS-091 | **Delete** MUST first check for subcollections (FS-005). A document without them is deleted after confirmation (UX-162, SEC-052). A document with them follows JOB-093; until M3 only the document itself can be deleted, and the confirmation says that its subcollections remain. | M2 | C, UI |
+| FS-090 | **Duplicate** MUST create a copy of a document's fields, read again when the user duplicates it (FS-140), under a generated or custom ID in the same collection, created as FS-080 says and never overwriting. Until M3 its subcollections are not copied, and the dialog says so when the document has any (FS-005); from M3 duplicating with nested data runs as a transfer (JOB-080). | M2 | C, UI |
+| FS-091 | **Delete** MUST first check for subcollections with one `listCollectionIds` request of page size 1 (FS-005, counted as FS-140 says), and send the delete with the precondition `currentDocument.updateTime` of the version read (FS-088). The single-item confirmation applies (UX-162, SEC-052) whether or not the document has subcollections; when it has, until M3 only the document itself can be deleted, and the confirmation says that its subcollections stay and are then reachable only by their path (FS-007). Deleting the subcollections too follows JOB-093 from M3. | M2 | C, UI |
 | FS-092 | The user MUST be able to copy a document's path, its ID, the document as Typed JSON or as plain JSON (labeled lossy), and a single field value, through UX-105 and SEC-033. | M2 | UI |
-| FS-093 | Before sending a write FireCraft MUST validate, using the database's edition (ARC-054): document size (KC-036), nesting depth (KC-036), field name length of 1,500 bytes (KC-036), ID rules (KC-036) and request size (KC-031). A violation names the field and the rule. | M2 | U |
-| FS-094 | A field holding a vector MUST be preserved unchanged by every edit of other fields. Editing a vector's value is not offered before verification of KC-035a; the editor shows it read-only and says why. | M2 | C, UI |
+| FS-093 | Before sending a write FireCraft MUST validate, with the limits of the database's edition (KC-040; Standard when it is not known, FS-004): document size computed as FS-028 says, against 1 MiB on Standard and 16 MiB on Enterprise (KC-036, KC-486); string and bytes values against 1,048,487 bytes on Standard and 16 MiB minus 89 bytes on Enterprise (KC-518); nesting (FS-083); field names and field paths of at most 1,500 bytes (KC-480, KC-482); document and collection IDs (KC-517); and, for one commit (JOB-261), the sum of the computed sizes of the documents it writes against 8 MiB on Standard, leaving a margin under the 10 MiB that a commit may change counted with its index entries, which a client cannot compute (KC-031, KC-516), and against 16 MiB on Enterprise, under its 18 MiB request size. A violation is refused as `InvalidInput` with `firestore.write_invalid`, naming the field path and the rule, and nothing is sent. Index entry limits (KC-519) are not checked; a write the server refuses for them is shown with its answer. | M2 | U |
+| FS-094 | A value FireCraft does not edit MUST be preserved unchanged by every edit of other fields, by Duplicate and by undo: a vector (FS-025), and any other map value that holds a key matching `__.*__`, which Firestore reserves (KC-482). The form editor shows such a value read-only and says why, and the JSON editor refuses a change to it (FS-086). Editing a vector's value arrives in M8 (FS-196). | M2 | C, UI |
 | FS-095 | Cells of scalar values MUST be editable in place in the table (UX-105) under the same rules as the inspector. | M2 | UI |
-| FS-216 | The user MUST be able to delete several selected documents in one command, confirmed once with their count (UX-162, SEC-052). Documents in the selection that have subcollections are handled as FS-091 says, and undo restores every deleted document within the capture limit (JOB-130). | M2 | C, UI |
+| FS-216 | The user MUST be able to delete the selected documents in one command, `firestore.documents.delete_selected`, which names each of them and sends one atomic commit (JOB-261), each delete with the precondition `currentDocument.updateTime` of the version read. It is confirmed once with the count (UX-162; on a Production connection by typing the project ID, SEC-052), and the confirmation says that subcollections of these documents, if they have any, are not deleted and stay reachable by their paths. FireCraft does not check each document for subcollections first. When the commit is refused, nothing is deleted, and FireCraft reads the documents again with one `batchGet` (FS-140) to name those that changed since they were read. Undo is one commit as JOB-132 says. Larger selections and deletion by query are jobs from M3 (JOB-251). | M2 | C, UI |
 | FS-217 | Renaming a document from the document view MUST, when the document and its nested data fit in one atomic commit (KC-031), move them in one commit that requires the new path not to exist and every source to be unchanged since read; otherwise it runs as the move of FS-121. Before either, FireCraft MUST show the number of documents, reads and writes, and state that create times change and references elsewhere are not updated. | M3 | C, E, UI |
-| FS-218 | From a column header or a selection, the user MUST be able to add a field with a typed value, rename a field, or delete a field in the loaded or selected documents, as one command with a preview of the changes (UX-114). Each write carries the precondition of FS-088, and documents that lack the field are skipped and counted. | M2 | C, UI |
-| FS-219 | The user MUST be able to add a collection, at the root or under a document, by naming it and creating its first document (FS-080). The dialog says that a collection exists only while it holds a document. | M2 | C, UI |
+| FS-218 | From a column header or a selection, the user MUST be able to add a field with a typed value, rename a field, or remove a field, at a top-level or nested path, in the loaded or selected documents, as one command, `firestore.documents.update_many`, which names each document and its changes and sends one atomic commit (JOB-261), each write with the precondition of FS-088. A preview shows the changes (UX-114). Documents that lack the field (rename, remove), already have it (add, unless the user chose to overwrite) or already have the new name (rename) are skipped and counted, and the result states how many documents changed and how many were skipped (PRD-014). Adding a field is a `write`, confirmed by count on a Production connection above SEC-052's threshold; renaming or removing is `destructive`, and on a Production connection more than one document needs the project ID typed (SEC-052). The same command applies a paste of different values into several documents (UX-206). Undo is one commit as JOB-132 says. | M2 | C, UI |
+| FS-219 | The user MUST be able to add a collection, at the root or under a document, by naming it and creating its first document (FS-080). The collection ID is validated against KC-517 before sending. The dialog says that a collection exists only while it holds a document. | M2 | C, UI |
 | FS-220 | The Typed JSON editor MUST offer completion snippets for every Typed JSON marker (JOB-040) and show, without any request, an inline hint for each timestamp in the display time zone and for each reference's database and path. | M2 | UI |
-| FS-221 | In the document editor the user MUST be able to save the document to a Typed JSON file and load a Typed JSON file into the editor. A loaded file changes nothing remotely until the user saves, which follows FS-086. | M2 | U, UI |
+| FS-221 | In the document editor the user MUST be able to save the document to a Typed JSON file that holds its envelope with the header of JOB-041, and load such a file into the editor. A file is refused above the document size limit of the database's edition or nested deeper than 64 (SEC-061); a path or times in the file are shown and ignored. A loaded file changes nothing remotely until the user saves, which follows FS-086. On the web the file is saved by download and opened with the browser's picker. | M2 | U, UI |
+| FS-302 | After FireCraft creates, changes or deletes documents (`firestore.documents.create`, `.update`, `.duplicate`, `.delete`, `.delete_selected`, `.update_many`), it MUST offer **Undo** in the toast that reports the change, which is always shown (UX-163, UX-353), in the change's entry of the Activity view (JOB-121), and in the command palette as **Undo last change**, each running `activity.undo` on that entry (JOB-132 to JOB-134). Each such change follows the order of SEC-055, reading first what its undo needs (JOB-130). When capture is off (JOB-136), or the change is above the capture limit (JOB-130), the toast says that it cannot be undone and why, and offers no Undo. | M2 | UI, E |
 
 ## 7. Collections and structure
 
@@ -165,90 +202,105 @@ specific to Firestore.
 
 The session cost meter (PRD-016, UX-005) counts what FireCraft issued. It is not a bill. Where
 FireCraft cannot know how Google counts a request, the meter marks the figure with `~` and its
-tooltip says it is an estimate.
+tooltip says it is an estimate and why. On Standard edition the counts below are exact except where
+a row marks them; Enterprise edition bills units of data processed, which no count of documents
+can express (KC-506).
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| FS-140 | The meter MUST count, per connection and database, one read for each document returned by get, batchGet, list or runQuery, including projected documents. | M2 | U, C |
-| FS-141 | The meter MUST count one write for each document created or updated, and one delete for each document deleted, as confirmed by the response. Writes rejected by a precondition or an error are counted separately as failed and not added to the totals. | M2 | U, C |
-| FS-142 | Aggregations, `listCollectionIds` calls and queries that return no documents MUST be counted as requests and shown as estimated reads with `~` until FQ-4 is answered. | M2 | U, UI |
+| FS-140 | The meter MUST count, per connection, database, tab (PRD-050), path and source (PRD-052), the reads FireCraft caused: one for each document returned by get, batchGet, list or runQuery, projected documents and documents received before a cancellation included; one for each document skipped by an offset, taken from `skippedResults` (KC-112); one for a query that returned no document (KC-501); and one for each `listCollectionIds` request, whatever it returned (KC-502). A query with more than one range field, the document name always counting as one, is also billed one read for each 1,000 index entries it read (KC-500), which FireCraft cannot see, so its figure is marked `~` as at least the count shown. Reads made by a conflict check (FS-088), a subcollection check (FS-091), undo (SEC-055) and a peek (UX-312) are counted like any other. The counts are kept in `usage_history` (PRD-051). On an Enterprise database the meter shows the same counts as operations, marked `~`, and says that Google bills that edition in read and write units, which arrive with PRD-054 (KC-506). | M2 | U, C |
+| FS-141 | The meter MUST count one write for each document created or updated and one delete for each document deleted, as confirmed by the response, a write that changed nothing and a delete of a document that did not exist included (KC-503); the writes of one commit (JOB-261) are counted when it succeeds. A write refused by a precondition or an error is counted separately as failed and not added to the totals, and its tooltip says that Google does not document whether such a write is billed. A write whose outcome is settled by reading (JOB-260) is counted by its settled outcome. | M2 | U, C |
+| FS-142 | An aggregation MUST be counted as one request and shown as an estimate marked `~`: one read for each 1,000 documents a count returned, at least one, and one read for a sum or an average, because Google bills the index entries an aggregation reads (KC-193), which FireCraft cannot see. A get or batchGet entry for a missing document, and an entry returned only because of `showMissing` (FS-008), are counted as `~1` read each, because Google does not document whether they are billed (FQ-4). | M2 | U, UI |
 | FS-143 | Plans and confirmations (JOB-006, JOB-102) MUST estimate operations with the same rules, so that a plan's estimate and the meter after the run can be compared. | M3 | U |
-| FS-144 | Counts for a Local connection MUST be shown in the same way and labeled as emulator requests. | M2 | UI |
+| FS-144 | Counts for an emulator connection MUST be shown in the same way, labeled "Emulator requests, not billed" (UX-005), and kept apart from the counts of real projects in the usage history (PRD-051). | M2 | UI |
 
 ## 9. Commands
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| FS-160 | The commands below MUST be registered with the effect, execution and undo shown (ARC-030, ARC-032, JOB-137), and every Firestore interface action MUST map to one of them in the headless-parity table (ARC-034). | M2 | U, R |
-| FS-161 | The confirmation of a command that is not undoable, or not undoable at its size (JOB-130), MUST say so and say what cannot be restored. | M2 | UI |
+| FS-160 | The commands below MUST be registered, each from the stage in its From column, with the effect, the rule by which an invocation's effect is computed, the execution and the undo shown (ARC-030, ARC-032, JOB-137); a requirement due in M2 needs only the commands whose From is M2. Every Firestore interface action MUST map, in the headless-parity table (ARC-034), to one of them or be marked interface-only with a reason given after the table. | M2 | U, R |
+| FS-161 | The confirmation of a command that is not undoable, not undoable at its size (JOB-130), or not undoable because capture is off (JOB-136), MUST say so and say what cannot be restored. | M2 | UI |
 
-| Command | Effect | Runs as | Undo |
-| --- | --- | --- | --- |
-| `firestore.databases.list` | read | call | — |
-| `firestore.collections.list` | read | call | — |
-| `firestore.documents.list` | read | call | — |
-| `firestore.documents.get` | read | call | — |
-| `firestore.documents.query` | read | call | — |
-| `firestore.documents.aggregate` | read | call | — |
-| `firestore.documents.create` | write | call | Deletes the document if unchanged (JOB-133) |
-| `firestore.documents.update` | write; destructive when it removes a field | call | Restores the previous values of the changed fields (JOB-133) |
-| `firestore.documents.duplicate` | write | call | Deletes the copy if unchanged |
-| `firestore.documents.delete` | destructive | call | Recreates the document with its ID and fields; create time is not restored |
-| `firestore.documents.delete_recursive` | destructive | job | As delete, for each captured document within the capture limit (JOB-130); otherwise not undoable |
-| `firestore.documents.copy` | write; destructive when it overwrites | job | Deletes the copies that are unchanged; overwritten documents are restored within the capture limit |
-| `firestore.documents.move` | destructive | job | Recreates the sources and deletes unchanged copies, within the capture limit |
-| `firestore.collections.copy` | write; destructive when it overwrites | job | As `documents.copy` |
-| `firestore.collections.move` | destructive | job | As `documents.move`; also used for rename |
-| `firestore.collections.delete` | destructive | job | As `delete_recursive` |
-| `firestore.fields.bulk_update` | write; destructive when it removes or renames a field | call for the loaded or selected documents of one view below the threshold of JOB-001 (from M2, FS-218); job for whole collections, collection groups and query results (from M3, FS-123) | Restores previous values of the changed fields within the capture limit |
-| `firestore.data.export` | read | job | — (writes only a local file) |
-| `firestore.data.import` | write; destructive when it overwrites or merges | job | Deletes created documents and restores overwritten or merged ones within the capture limit |
-| `firestore.data.transfer` | write; destructive when it overwrites or merges | job | As import, at the destination |
-| `firestore.data.backup` | read | job | — |
-| `firestore.data.restore` | write; destructive when it overwrites or merges | job | As import |
-| `firestore.queries.save` | local | call | Not logged; the saved query can be edited or deleted |
-| `firestore.queries.delete` | local | call | Not logged; not restorable |
-| `firestore.history.clear` | local | call | Not logged; not restorable |
-| `firestore.queries.list` / `firestore.history.list` | local | call | — |
-| `firestore.queries.export` / `firestore.queries.import` | local | call | Import: the imported queries can be deleted |
-| `firestore.documents.delete_many` | destructive | call; job above the threshold of JOB-001 or when the scope is a query | Recreates each deleted document within the capture limit. Scope: selected documents (FS-216) or a query (JOB-251) |
-| `firestore.documents.rename` | destructive | call (one atomic commit, FS-217); larger trees use `firestore.documents.move` | Renames back if the new documents are unchanged |
-| `firestore.queries.run_many` | read | call | — (FS-211) |
-| `firestore.documents.explain` | read; analyze runs the query | call | — (FS-245, FS-246) |
-| `firestore.query_insights.export` | read | call | — (writes only a local file; FS-247) |
-| `firestore.documents.watch` | read | call that streams until stopped | — (FS-250 to FS-252) |
-| `firestore.documents.history` | read | call | — (FS-258) |
-| `firestore.documents.restore` | destructive | call | Restores the version that was current before the restore (FS-260) |
-| `firestore.documents.restore_bulk` | destructive | job | As `restore`, per document within the capture limit (FS-261) |
-| `firestore.indexes.list` | read | call | — (FS-230) |
-| `firestore.indexes.create` | write | job that follows the long-running operation | Deletes the index (FS-231, FS-232, FS-236) |
-| `firestore.indexes.recreate` | destructive | job | Not undoable once the old index is deleted; the plan says so (FS-233) |
-| `firestore.indexes.delete` | destructive | call | Recreates the index from the logged definition; it must build again (FS-233) |
-| `firestore.indexes.compare` | read | call | — (FS-236) |
-| `firestore.indexes.export` | read | call | — (writes only a local file; FS-237) |
-| `firestore.field_indexes.update` | write; destructive when it removes indexing | call | Restores the previous field configuration (FS-234) |
-| `firestore.ttl_policies.update` | destructive when it sets a policy; write when it removes one | call | Removes or restores the policy; documents Google already deleted are not restored (FS-235) |
-| `firestore.index_review.run` | read | call | — (FS-239, FS-240) |
-| `firestore.index_review.mark_reviewed` | local | call | Not logged; a finding can be unmarked (FS-241) |
-| `firestore.index_review.export` | local | call | — (writes only a local file; FS-242) |
-| `firestore.databases.create` | write | job that follows the long-running operation | Not undoable: FireCraft does not delete databases; the confirmation says so (FS-265) |
-| `firestore.databases.clone` | write | job that follows the long-running operation | Not undoable: FireCraft does not delete databases; the confirmation says so (FS-266) |
-| `firestore.apis.enable` | write | call | Not undoable: FireCraft does not turn APIs off; the confirmation says so (FS-268) |
-| `firestore.rules.list` | read | call | — (FS-270, FS-271) |
-| `firestore.rules.get` | read | call | — (FS-270, FS-272) |
-| `firestore.rules.check` | read | call | — (FS-273) |
-| `firestore.pipelines.execute` | read | call | — (FS-275 to FS-284) |
-| `firestore.pipelines.explain` | read | call | — (FS-285) |
-| `firestore.schema.analyze` | read | call | — (FS-291) |
-| `firestore.schema.validate` | read; local when only loaded documents are checked | call | — (FS-293) |
-| `firestore.schema.save` / `firestore.schema.delete` | local | call | Not logged; a kept analysis or attached schema can be replaced or deleted (FS-291, FS-293) |
+| Command | Effect | Runs as | Undo | From |
+| --- | --- | --- | --- | --- |
+| `firestore.databases.list` | read; writes the database IDs to `known_names` | call | — | M2 |
+| `firestore.collections.list` | read; writes the collection paths to `known_names` | call | — | M2 |
+| `firestore.documents.list` | read | call | — | M2 |
+| `firestore.documents.get` | read | call | — | M2 |
+| `firestore.documents.query` | read; records the run in `query_history` (FS-055) | call | — | M2 |
+| `firestore.documents.aggregate` | read; records the run in `query_history` (FS-055) | call | — | M2 |
+| `firestore.documents.create` | write | call | Deletes the document if unchanged (JOB-133) | M2 |
+| `firestore.documents.update` | destructive; computed `write` when its mask names no field absent from its body, that is, when it removes and renames no field (FS-084, FS-087) | call | Restores the previous values of the changed fields (JOB-133) | M2 |
+| `firestore.documents.duplicate` | write | call | Deletes the copy if unchanged | M2 |
+| `firestore.documents.delete` | destructive | call | Recreates the document with its ID and fields; create time is not restored | M2 |
+| `firestore.documents.delete_selected` | destructive | call over at most 500 named documents in one commit (JOB-261, FS-216) | Recreates every document in one commit, each on condition that it does not exist (JOB-132) | M2 |
+| `firestore.documents.update_many` | destructive; computed `write` when no document's change removes or renames a field | call over at most 500 named documents in one commit (JOB-261, FS-218, UX-206) | Restores the previous values of the changed fields in one commit, each on condition that its document is unchanged since (JOB-132) | M2 |
+| `firestore.documents.delete_recursive` | destructive | job | As delete, for each captured document within the capture limit (JOB-130); otherwise not undoable | M3 |
+| `firestore.documents.delete_many` | destructive | job | Recreates each deleted document within the capture limit. Scope: a selection or a query (JOB-251) | M3 |
+| `firestore.documents.copy` | destructive; computed `write` when its conflict choice overwrites nothing (skip or fail) | job | Deletes the copies that are unchanged; overwritten documents are restored within the capture limit | M3 |
+| `firestore.documents.move` | destructive | job | Recreates the sources and deletes unchanged copies, within the capture limit | M3 |
+| `firestore.collections.copy` | destructive; computed as for `documents.copy` | job | As `documents.copy` | M3 |
+| `firestore.collections.move` | destructive | job | As `documents.move`; also used for rename | M3 |
+| `firestore.collections.delete` | destructive | job | As `delete_recursive` | M3 |
+| `firestore.fields.bulk_update` | destructive; computed `write` when it only adds a field | job, over whole collections, collection groups and query results (FS-123) | Restores previous values of the changed fields within the capture limit | M3 |
+| `firestore.documents.rename` | destructive | call (one atomic commit, FS-217); larger trees use `firestore.documents.move` | Renames back if the new documents are unchanged | M3 |
+| `firestore.data.export` | read | job | — (writes only a local file) | M3 |
+| `firestore.data.import` | destructive; computed `write` when its conflict choice is skip or fail, so that it neither overwrites nor merges | job | Deletes created documents and restores overwritten or merged ones within the capture limit | M3 |
+| `firestore.data.transfer` | destructive; computed as for `data.import`, at the destination | job | As import, at the destination | M3 |
+| `firestore.data.backup` | read | job | — | M3 |
+| `firestore.data.restore` | destructive; computed as for `data.import` | job | As import | M3 |
+| `firestore.queries.save` | local | call | Not logged; the saved query can be edited or deleted | M2 |
+| `firestore.queries.delete` | local, confirm required | call | Not logged; not restorable | M2 |
+| `firestore.history.clear` | local, confirm required | call | Not logged; not restorable | M2 |
+| `firestore.queries.list` / `firestore.history.list` | local | call | — | M2 |
+| `firestore.queries.export` / `firestore.queries.import` | local | call | Import: the imported queries can be deleted | M2 |
+| `firestore.queries.run_many` | read; records the run in `query_history` | call | — (FS-211) | M2 |
+| `firestore.documents.explain` | read; analyze runs the query | call | — (FS-245, FS-246) | M7 |
+| `firestore.query_insights.export` | read | call | — (writes only a local file; FS-247) | M7 |
+| `firestore.documents.watch` | read | call that streams until stopped | — (FS-250 to FS-252) | M7 |
+| `firestore.documents.history` | read | call | — (FS-258) | M7 |
+| `firestore.documents.restore` | destructive | call | Restores the version that was current before the restore (FS-260) | M7 |
+| `firestore.documents.restore_bulk` | destructive | job | As `restore`, per document within the capture limit (FS-261) | M7 |
+| `firestore.indexes.list` | read | call | — (FS-230) | M7 |
+| `firestore.indexes.create` | write | job that follows the long-running operation | Deletes the index (FS-231, FS-232, FS-236) | M7 |
+| `firestore.indexes.recreate` | destructive | job | Not undoable once the old index is deleted; the plan says so (FS-233) | M7 |
+| `firestore.indexes.delete` | destructive | call | Recreates the index from the logged definition; it must build again (FS-233) | M7 |
+| `firestore.indexes.compare` | read | call | — (FS-236) | M7 |
+| `firestore.indexes.export` | read | call | — (writes only a local file; FS-237) | M7 |
+| `firestore.field_indexes.update` | destructive; computed `write` when it turns no indexing off | call | Restores the previous field configuration (FS-234) | M7 |
+| `firestore.ttl_policies.update` | destructive; computed `write` when it removes a policy | call | Removes or restores the policy; documents Google already deleted are not restored (FS-235) | M7 |
+| `firestore.index_review.run` | read | call | — (FS-239, FS-240) | M7 |
+| `firestore.index_review.mark_reviewed` | local | call | Not logged; a finding can be unmarked (FS-241) | M7 |
+| `firestore.index_review.export` | local | call | — (writes only a local file; FS-242) | M7 |
+| `firestore.databases.create` | write | job that follows the long-running operation | Not undoable: FireCraft does not delete databases; the confirmation says so (FS-265) | M7 |
+| `firestore.databases.clone` | write | job that follows the long-running operation | Not undoable: FireCraft does not delete databases; the confirmation says so (FS-266) | M7 |
+| `firestore.apis.enable` | write | call | Not undoable: FireCraft does not turn APIs off; the confirmation says so (FS-268) | M7 |
+| `firestore.rules.list` | read | call | — (FS-270, FS-271) | M7 |
+| `firestore.rules.get` | read | call | — (FS-270, FS-272) | M7 |
+| `firestore.rules.check` | read | call | — (FS-273) | M7 |
+| `firestore.pipelines.execute` | read | call | — (FS-275 to FS-284) | M8 |
+| `firestore.pipelines.explain` | read | call | — (FS-285) | M8 |
+| `firestore.schema.analyze` | read | call | — (FS-291) | M8 |
+| `firestore.schema.validate` | read; computed `local` when only loaded documents are checked | call | — (FS-293) | M8 |
+| `firestore.schema.save` / `firestore.schema.delete` | local | call | Not logged; a kept analysis or attached schema can be replaced or deleted (FS-291, FS-293) | M8 |
 
-The Effect column gives the effect of an invocation as ARC-032 defines it; where two are listed,
-the command declares the stronger. Copying a value, path or snippet to the clipboard is
-interface-only (ARC-030) and has no command. So are drawing and copying a chart, the map view,
+The Effect column gives the effect each command declares, which is the strongest any invocation
+can have, and where an invocation can be weaker, the rule by which the engine computes its effect
+from its parameters alone before any request is sent (ARC-032); the safety policy judges the
+computed effect. A note after the effect, such as "writes to `known_names`", names what a read
+command also keeps in the store. Each command runs one way: where a change of a few named
+documents is a call in M2 and a larger change a job in M3, they are two commands. Undo of every
+command of M2 is run by `activity.undo` (FS-302).
+
+These actions are interface-only (ARC-034), because they change only what is shown, what the
+clipboard holds or a file the user chose: switching views, sorting and filtering loaded rows
+(FS-053), building and editing a query in the builder or as JSON, copying a value, path, document
+or query to the clipboard (FS-092, UX-343), parsing a pasted query (FS-210), saving a query or a
+document to a file and loading one into the editor (FS-214, FS-221), following a reference within
+what is open (FS-089), and, from their stages, drawing and copying a chart, the map view,
 generating code, type definitions or a JSON Schema from data already read, comparing documents
-already read, parsing a pasted query or index link, and saving a chart, a generated file or one
-document to a file the user chooses.
+already read, parsing a pasted index link, and saving a chart or a generated file. A peek is
+interface-only but for its read, which is `firestore.documents.get` (UX-312).
 
 From M7, `firestore.documents.get`, `firestore.documents.list`, `firestore.documents.query` and
 `firestore.documents.aggregate` take an optional `read_time` parameter (FS-257); a read at a past
@@ -261,12 +313,12 @@ be stated in the delete confirmation.
 
 | ID | Requirement | Milestone | Verify |
 | --- | --- | --- | --- |
-| FS-170 | Every Firestore feature in this document MUST work on desktop and web, except where the capability matrix (ARC-046) records a cause: live updates (desktop listens, web polls; KC-032, FS-250), streamed export (web per the matrix), and jobs that run only while the tab is open (JOB-011). | M2 | W, E |
-| FS-171 | On an Enterprise database FireCraft MUST apply that edition's limits: 16 MiB document size (KC-036) and 18 MiB request size (KC-031). | M2 | U |
-| FS-172 | On an emulator connection FireCraft MUST authenticate with the emulator's admin token (KC-020), and the status bar MUST state that Security Rules are not applied to this access. | M2 | C, UI |
-| FS-173 | On an emulator connection, if listing databases fails, FireCraft MUST offer `(default)` and a typed database ID (FS-004) (FQ-6). | M2 | C, UI |
-| FS-174 | On a Local connection the query view MUST state that index requirements were not checked against a real database. | M2 | UI |
-| FS-175 | Clearing the emulator's data (KC-021) MUST NOT be offered as a command (SEC-060). | M2 | U |
+| FS-170 | Every Firestore feature due in M2 MUST work on desktop and on the web. The browser test runs the acceptance scenarios A1 to A9 and A11 against the emulator (KC-318), and on a real project the web build relies on Firestore's answer to the preflight of `PATCH`, `DELETE` and `x-goog-user-project` (KC-497). The only differences are those the capability matrix (ARC-046) records: on the web files are saved by download and opened with the browser's picker; from M3, streamed export (web per the matrix) and jobs that run only while the tab is open (JOB-011); from M7, live updates (desktop listens, web polls; KC-032, FS-250). | M2 | W, E |
+| FS-171 | The limits of each edition are held by FS-093, and MUST be applied as that row says. | M2 | U |
+| FS-172 | On an emulator connection the status bar MUST state that Security Rules are not applied to this access (UX-005), because FireCraft uses the emulator's admin token there, as CON-032 says (KC-020). | M2 | C, UI |
+| FS-173 | On an emulator connection, if listing databases fails (FQ-6), FireCraft MUST offer `(default)`, the databases added to the connection by hand (CON-104), and a database ID typed and checked as FS-004 says, and MUST warn that the emulator may create a database for any ID it is sent, so that a mistyped ID opens an empty database. | M2 | C, UI |
+| FS-174 | On an emulator connection the query builder MUST state beside **Run** that index requirements are not checked by the emulator (KC-523), and FS-051's section is not shown. | M2 | UI |
+| FS-175 | That emulator-only operations which wipe or change the emulator's state (KC-021, KC-524) are not offered as commands is held by SEC-060, and MUST be met as that row says. | M2 | U |
 
 ## 11. Advanced, and after 1.0
 
@@ -285,18 +337,19 @@ be stated in the delete confirmation.
 ## 12. Acceptance scenarios
 
 Each scenario is an end-to-end test (E) against the Firestore emulator, seeded by the test harness.
-Scenarios A1 to A9 are due in M2 and A10 in M3.
+Scenarios A1 to A9 and A11 are due in M2 and A10 in M3.
 
 **A1 · Nested data with a missing parent.** Given `users/u1/sessions/s1` exists and `users/u1`
 does not, when the user expands `users` and goes to path `users/u1`, then the view says there is
 no document at this path, lists `sessions`, and opening it shows `s1`.
 Proves FS-005, FS-006, FS-007.
 
-**A2 · Paging and counting.** Given `orders` holds 120 documents, when the user opens it, then 50
-are shown with "more exist" and no count request was sent; when they choose Load more, Previous and
-Count, then 100 rows, then the first page, then 120 are shown, and the meter shows 100 reads plus
-an estimated count.
-Proves FS-009, FS-010, FS-044, FS-140, FS-142.
+**A2 · Paging and counting.** Given `orders` holds 120 documents and the page size is 50, when the
+user opens it, then 50 are shown with "more may exist" and no count request was sent; when they
+choose Load more, then 100 rows are shown; when they choose Previous, then the first 50 are shown
+again and no request was sent; when they choose Count, then the count 120 is shown with its time,
+and the meter shows 100 reads and `~1` read for the count, labeled as emulator requests.
+Proves FS-009, FS-010, FS-044, FS-140, FS-142, FS-144.
 
 **A3 · A query the builder refuses.** Given the query builder on `orders`, when the user adds
 `status not-in` with 11 values, then the run is refused with a message naming `not-in` and the
@@ -316,14 +369,15 @@ update mask named only `ratio` and `share`.
 Proves FS-081, FS-082, FS-084, FS-087.
 
 **A6 · Conflict on save.** Given the user has `orders/o1` open, when the harness changes `o1` and
-the user then saves an edit, then the save is rejected, both versions are shown, and choosing
-"apply my changes to the new version" keeps the harness's change and the user's.
+the user then saves an edit, then the save is refused, FireCraft reads `o1` again, both versions
+are shown, and choosing "apply my changes to the new version" keeps the harness's change and the
+user's.
 Proves FS-088.
 
 **A7 · Delete and undo.** Given `orders/o2` with no subcollections, when the user deletes it and
 chooses Undo in the toast, then `o2` exists again with the same ID and fields, and the activity
 log shows both operations.
-Proves FS-091, FS-160.
+Proves FS-091, FS-160, FS-302.
 
 **A8 · Saved query with a parameter.** Given a saved query "Paid since" on pattern
 `shops/{shop}/orders` with parameter `$since` of type timestamp, when the user runs it from the
@@ -342,26 +396,33 @@ and subcollection exists under `archive`, nothing remains under `drafts`, and th
 references are not updated.
 Proves FS-120, FS-121, FS-122.
 
+**A11 · Several documents in one commit.** Given `orders/o3`, `orders/o4` and `orders/o5` loaded
+and selected, when the harness changes `o4` and the user deletes the selection, then the deletion
+is refused, all three documents still exist, and the message names `o4`; when the user selects
+them again after a refresh and deletes them, then none exists, and Undo in the toast recreates all
+three in one commit.
+Proves FS-216, FS-302.
+
 ## 13. Open questions
 
 | # | Question | Needed by |
 | --- | --- | --- |
-| FQ-1 | Knowledge check needed: which aggregation functions `runAggregationQuery` supports (count, sum, average), how many may be sent in one request, and how sum and average treat non-numeric and mixed integer and double values. FS-047 is blocked until verified. | M2 |
-| FQ-2 | Knowledge check needed: the error status and payload returned when a query needs an index, and whether it carries a link to create the index, and that link's form (KC-113). Shapes FS-051 and FS-232. | M2 |
-| FQ-3 | Knowledge check needed: confirm KC-110 (`showMissing` on list, and what it cannot be combined with) against the REST reference and the emulator. Decides FS-008. | M2 |
-| FQ-4 | Knowledge check needed: how Google bills aggregation queries, `listCollectionIds`, queries that return no documents, and writes rejected by a precondition. Until answered, FS-142 marks them as estimates. | M2 |
-| FQ-5 | Knowledge check needed: the REST encoding of vector values (KC-035a). FS-025 and FS-094 must be proven against the emulator and a real database before M2 ends. | M2 |
-| FQ-6 | Knowledge check needed: whether the Firestore emulator supports named databases and the database list method. Shapes FS-173. | M2 |
-| FQ-7 | Knowledge check needed: the exact forms of the `currentDocument` precondition (exists, update time) on patch, delete and commit writes, which FS-080, FS-088 and undo (JOB-132) depend on. | M2 |
+| FQ-1 | Answered 2026-12-21: `runAggregationQuery` takes one to five aggregations, each a count, a sum or an average, and the register gives how sum and average treat non-numeric, mixed and missing values and which documents a combined aggregation covers (KC-193, KC-460, KC-461, KC-462, KC-463, KC-530); FS-047 uses them. Whether the emulator runs aggregations (KC-528) is experiment E6 of the [emulator experiments](../research/firestore-emulator-experiments.md), which the contract tests of FS-010 and FS-047 need. | M2 |
+| FQ-2 | Knowledge check needed (KC-475, KC-113, both still unsettled): the status and body of the answer to a query that needs a missing index, and the form of its link. That a Standard database answers with a link is settled (KC-474, KC-510). Settling it needs a real Standard database (OD-5), since the emulator checks no index (KC-523); until then FS-051 shows its section for every refusal that is not of a category it names, and derives the index from the query. | M2 |
+| FQ-3 | Answered 2026-12-21: `showMissing` may not be combined with an order or with `recursive`, and does not restrict the field mask (KC-110); paging is KC-465, and `recursive`, which M2 does not use, is KC-464. The shape of a missing entry is to be confirmed against the emulator by experiment E10. FS-008 uses them. | M2 |
+| FQ-4 | Knowledge check needed (KC-504, still open): whether a write refused by a precondition, a `missing` entry of `batchGet`, a missing document returned with `showMissing`, and the writes of a failed transaction are billed. The billing of queries, empty results, offsets, aggregations, `listCollectionIds`, no-op writes and deletes of missing documents is settled (KC-112, KC-193, KC-500, KC-501, KC-502, KC-503, KC-506), and FS-140 to FS-142 use it. KC-504 needs a real project's billing (OD-5) and is to be settled by M8; until then FS-141 and FS-142 count these cases apart or as estimates. | M8 |
+| FQ-5 | Knowledge check needed (KC-035a, still unsettled): the REST encoding of vector values. For M2, experiment E9 against the emulator settles it; the check against a real database is made when the owner's test project exists (OD-5, OA-6). Until E9 has run, FS-025 and FS-094 show a map with a reserved key read-only, as it was returned. | M2 |
+| FQ-6 | Knowledge check needed (KC-321, KC-525, KC-526, all still unsettled): whether the Firestore emulator creates named databases at start and implicitly, with which rules, which IDs it accepts, and whether it serves the database listing. Experiments E1 to E4 settle them; FS-173's fallback stands whatever they find. | M2 |
+| FQ-7 | Knowledge check needed (KC-478, still unsettled): the statuses of a failed precondition. The request forms of `currentDocument` on patch, delete, commit and `batchWrite` are settled (KC-476, KC-477, KC-479). Experiment E8 settles the statuses against the emulator; until then FS-080 and FS-088 recognise a conflict by reading the document again. | M2 |
 | FQ-8 | Knowledge check needed: the Firebase Rules API methods for listing, reading and checking Firestore rulesets and the release name of each database (KC-127), on `firebaserules.googleapis.com`, which needs its deep security review (SEC-020) before M7. Writing and releasing rules stays after 1.0. | M7 |
-| FQ-9 | Knowledge check needed: how document size is calculated, so that FS-028 and FS-093 estimate it correctly. | M2 |
-| FQ-10 | Knowledge check needed: the quoting rules for field paths with special characters in update masks, orders and filters. FS-084, FS-087 and FS-123 depend on them. | M2 |
-| FQ-11 | Knowledge check needed: the valid ranges of timestamp and geopoint values, for the editors of FS-081. | M2 |
-| FQ-12 | Knowledge check needed: the exact enum values of `firestoreDataAccessMode` that mean the Firestore API is disabled on an Enterprise database (KC-040). Shapes FS-003. | M2 |
-| FQ-13 | Should Duplicate and Rename of a single document with subcollections be offered in M2 for small trees (under JOB-001's thresholds), rather than waiting for M3 jobs? FS-217 answers this for a rename that fits one atomic commit; it is scheduled for M3 and could move to M2 for that case. | M2 |
-| FQ-14 | Knowledge check needed: KC-111, whether an explicit order must begin with an inequality field when a query has inequalities on several fields, and the implicit order the server applies. Shapes FS-209. | M2 |
-| FQ-15 | Knowledge check needed: KC-112, whether documents skipped by an offset are billed as reads. Shapes the FS-044 notice and the meter (FS-140). | M2 |
-| FQ-16 | Knowledge check needed: KC-113, the forms of Firebase console URLs that carry a collection path or a query (FS-210, M2) and the encoding of the console's index-creation link (FS-232, M7). If the query form cannot be recorded by M2, FS-210 drops console URLs as an input. | M2 |
+| FQ-9 | Answered 2026-12-21: how a document's storage size is calculated (KC-511), which FS-028 and FS-093 use. Whether a nested map adds 32 bytes of its own (KC-512) is open and needs a real database (OD-5), by M3; FS-028 counts a nested map without them and labels the size an estimate. | M2 |
+| FQ-10 | Knowledge check needed (KC-481, still unsettled): how a backslash is escaped inside a quoted field-path segment. The field-path syntax and its quoting are settled (KC-480, KC-482). Experiment E14 settles the backslash; until then FS-084 does not edit a field whose path holds one. | M2 |
+| FQ-11 | Answered 2026-12-21: the ranges and JSON forms of timestamp, geopoint and the other values, and the value and nesting limits of each edition (KC-483, KC-486, KC-487, KC-518); FS-081, FS-083 and FS-093 use them. The Enterprise-only value types have no documented REST form (KC-488); FS-094 keeps them unchanged and read-only. | M2 |
+| FQ-12 | Answered 2026-12-21: the values of `type` and `firestoreDataAccessMode` that make a database unusable through the Firestore API, and the defaults of each edition (KC-040, KC-470, KC-471, KC-473); FS-003 uses them. The answer a data request receives from such a database (KC-472) is not needed, because FS-003 judges from the properties. | M2 |
+| FQ-13 | Answered 2026-12-21: no. Renaming a single document with nested data, even one that fits one atomic commit, stays in M3 with FS-217, and Duplicate copies no subcollections until M3 (FS-090). | M2 |
+| FQ-14 | Knowledge check needed (KC-484, still unsettled): whether an explicit order must begin with a field that has an inequality condition. The limit of 10 fields and the order the server applies are settled (KC-111), and FS-209 uses them. Experiment E15 settles the rest; until then the builder sends the user's order as given and shows any refusal as FS-051 says. | M2 |
+| FQ-15 | Answered 2026-12-21: every document skipped by an offset is billed as a read, and `runQuery` reports how many were skipped (KC-112); FS-044 and FS-140 use it. Whether the emulator reports `skippedResults` is experiment E12. | M2 |
+| FQ-16 | Answered in part 2026-12-21: the console address of a database's data viewer and where an index link opens are settled (KC-508, KC-509, KC-510). Knowledge check needed (KC-113, still unsettled) for the forms that carry a collection, a document or a query, which must be recorded by hand in a signed-in browser. FS-210 accepts no console address in M2; FS-304 adds them in M7, once KC-113 is recorded. | M7 |
 | FQ-17 | Knowledge check needed: KC-114 to KC-117, the index resource and its Enterprise properties, text search indexes, TTL behavior, and the `firestore.indexes.json` format. Shapes FS-230 to FS-242. | M7 |
 | FQ-18 | Knowledge check needed: KC-118, the execution statistics that explain returns on Standard and Enterprise databases, and KC-119, where query insights can be read and from which host. Shapes FS-245 to FS-247. | M7 |
 | FQ-19 | Knowledge check needed: KC-120, how past versions of a document are found and whether `get` accepts `readTime`, and KC-121, whether the emulator honors read times. Shapes FS-258 and FS-262. | M7 |
@@ -370,6 +431,9 @@ Proves FS-120, FS-121, FS-122.
 | FQ-22 | Knowledge check needed: KC-123, the pipeline stages, accumulators and expressions with their JSON form and stability, and KC-124, the `findNearest` parameters. Shapes FS-275 to FS-286. | M8 |
 | FQ-23 | Knowledge check needed: KC-126, how a MongoDB-compatible database is reached and authenticated, and whether a pure-Rust driver can do it. Shapes FS-269. | M8 |
 | FQ-24 | Knowledge check needed: KC-128, the terms and size of the bundled outline map data, and KC-129, pipeline support per SDK language and float32 vector elements. Shapes UX-220, FS-295, FS-296 and FS-196. | M8 |
+| FQ-25 | Knowledge check needed (KC-485, still unsettled): the value a cursor or a condition on the document name carries, believed to be a `referenceValue` with the document's full name. Experiment E16 settles it against the emulator; FS-044 and FS-305 are built once it has run. | M2 |
+| FQ-26 | Knowledge check needed (KC-491, still unsettled): whether a range condition matches only values of its operand's type. Experiment E17 settles it; until then the local filter applies that rule as its own and says that the server's result may differ (FS-053). | M2 |
+| FQ-27 | Knowledge check needed (KC-465, KC-466, both open in part): the default and largest page size of `documents.list` and `listCollectionIds`. Experiment E18 records the emulator's; FireCraft always sends its own `pageSize` and follows `nextPageToken` (FS-005, FS-009), so a server that returns fewer changes no result. | M2 |
 
 ## 14. Indexes
 

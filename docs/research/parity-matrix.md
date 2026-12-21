@@ -30,8 +30,8 @@ marked "(claimed)". What a tool merely plans is not listed.
 | | Rows |
 | --- | --- |
 | Capabilities listed | 787 |
-| Same | 636 |
-| Differently | 107 |
+| Same | 634 |
+| Differently | 109 |
 | Decision needed | 26 |
 | Not applicable | 18 |
 
@@ -39,12 +39,12 @@ marked "(claimed)". What a tool merely plans is not listed.
 | --- | --- |
 | M0 | 9 |
 | M1 | 45 |
-| M2 | 158 |
+| M2 | 157 |
 | M3 | 121 |
 | M4 | 45 |
 | M5 | 26 |
 | M6 | 55 |
-| M7 | 52 |
+| M7 | 53 |
 | M8 | 40 |
 | M9 | 65 |
 | M10 | 41 |
@@ -158,7 +158,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Editable breadcrumb with a menu per segment; editing the last segment jumps to another ID | Firelize, Fuego | UX-027, UX-026 | M2 | Same |
 | Go to a document by typing or pasting its ID, including IDs not in the loaded pages and IDs with spaces or parentheses | FirePilot, Firexport | FS-200, FS-007 | M2 | Same |
 | Enter a document path to load that one document | Firefoo | FS-007, UX-026 | M2 | Same |
-| List document paths that exist only as ancestors of subcollections, with limit, offset and cursors | Fuego | FS-008 | M2 | Same |
+| List document paths that exist only as ancestors of subcollections, with limit, offset and cursors | Fuego | FS-008 | M2 | Differently: page by page with page tokens, without offset or cursors, which the listing option cannot be combined with |
 | Context menu and actions button: open in new tab, copy path, copy ID, copy document data, delete | Firefoo, Firelize, Fuego | UX-028, FS-092, FS-091 | M2 | Same |
 | Copy a document as JSON in one click | Firexport, Fuego | FS-092 | M2 | Same |
 | Copy the values of chosen fields from selected documents as CSV, JSON or JSON Lines, optionally unique values only | Fuego | UX-217 | M2 | Same |
@@ -230,10 +230,10 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Saved queries tied to a project and collection; edit, rename, delete, run | Firelize, Fuego | FS-056 | M2 | Same |
 | Saved queries scoped to a collection group or a set of databases | Fuego | FS-212 | M2 | Same |
 | Saved queries shown as clickable chips on the collection, greyed out with a reason when they cannot run; save the current filter | Firexport | FS-213 | M2 | Same |
-| Queries kept automatically (recent queries, starred) | FirePilot, Firexport | FS-055, FS-056 | M2 | Same |
+| Queries kept automatically (recent queries, starred) | FirePilot, Firexport | FS-055, FS-056 | M2 | Differently: recent queries are kept automatically; an entry is kept beyond its retention by saving it as a query, which stands for starring |
 | A filter value left blank and asked for at each run; conditions left empty are ignored | Firefoo, Firexport | FS-057, FS-208 | M2 | Same |
 | Edit the query as JSON with validation, inline errors and completion | Fuego | FS-050, UX-112 | M2 | Same |
-| Paste a query copied from the Firebase console or a REST client | Fuego | FS-210 | M2 | Same |
+| Paste a query copied from the Firebase console or a REST client | Fuego | FS-210, FS-304 | M7 | Same: a REST query from M2 (FS-210); a console address from M7, once its form has been recorded (FS-304) |
 | Run the same query across several collections and databases | Fuego | FS-211 | M2 | Same |
 | Copy and paste queries with shortcuts, save a query to a file, copy its JSON | Fuego | FS-214 | M2 | Same |
 | Share a query as a link | Fuego | FS-215 | M9 | Same |
@@ -279,7 +279,7 @@ marked "(claimed)". What a tool merely plans is not listed.
 | Database picker shows mode and location, filters as the user types, has a shortcut | Fuego | FS-001, FS-201 | M2 | Same |
 | Refresh rescans for databases created meanwhile | Firelize, Fuego | FS-201 | M2 | Same |
 | When databases cannot be listed, the reason is shown, (default) is offered and IDs can be typed | Fuego | FS-004 | M2 | Same |
-| Standard, named and Enterprise databases in Native mode | Firexport | FS-001, FS-003, FS-171 | M2 | Same |
+| Standard, named and Enterprise databases in Native mode | Firexport | FS-001, FS-003, FS-093 | M2 | Same |
 | Enterprise databases with MongoDB compatibility | Firexport | FS-269 | M8 | Differently: MongoDB access on desktop only, after KC-126 and the security review of its endpoint (SEC-020); the web build cannot open that connection |
 | Create a database: ID, location, edition, MongoDB compatibility | Fuego | FS-265 | M7 | Same |
 | Enable the Firestore API when it is off | Fuego | FS-268 | M7 | Same: once the Service Usage host has passed its security review (SEC-020); until then the console page is opened |

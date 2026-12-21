@@ -394,6 +394,107 @@ mod tests {
         assert!(problem.contains("not part of the build"), "{problem}");
     }
 
+    /// The origin of a Firebase Hosting preview channel: the site, two hyphens, the channel's
+    /// name, a hyphen and the host's random part (`https://<site>--<channel>-<random>.web.app`).
+    const PREVIEW: &str = "https://demo-site--preview-a1b2c3d4.web.app";
+
+    /// Every address in `text`: each `https://` or `http://` run up to a character no address
+    /// of these files holds.
+    fn addresses(text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        for scheme in ["https://", "http://"] {
+            for (at, _) in text.match_indices(scheme) {
+                let address = text
+                    .get(at..)
+                    .unwrap_or_default()
+                    .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '"' | ',' | '\''))
+                    .next()
+                    .unwrap_or_default();
+                found.push(address.to_owned());
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
+    #[test]
+    fn a_preview_channels_origin_is_accepted_and_is_the_one_origin_of_its_deployment() {
+        // A deployment for a preview channel is made with the channel's own origin, whose host
+        // has two hyphens in a row: everything made from it names exactly that origin, and the
+        // site's files are not touched. A non-default port is carried the same way.
+        covers!("REL-032", "REL-034");
+        for origin in [PREVIEW, "https://demo-site--preview-a1b2c3d4.web.app:8443"] {
+            let files = files_for(&named(), &site(), origin).unwrap();
+            assert_eq!(
+                files["site/canonical-origin.txt"],
+                format!("{origin}\n").into_bytes(),
+                "{origin}"
+            );
+            for (name, bytes) in site() {
+                assert_eq!(files[&format!("site/{name}")], bytes, "{origin}: {name}");
+            }
+            let firebase = String::from_utf8(files["firebase.json"].clone()).unwrap();
+            assert_eq!(
+                firebase.as_str(),
+                samples(&named(), origin).unwrap()[0].1,
+                "{origin}"
+            );
+            // The policy names the script and the icon at that origin, and no other address.
+            assert_eq!(
+                addresses(&firebase),
+                [format!("{origin}/app-1.js"), format!("{origin}/icon-1.png")],
+                "{origin}"
+            );
+            assert!(
+                firebase.contains(&format!("script-src {origin}/app-1.js 'sha256-M'")),
+                "{origin}"
+            );
+            let config: serde_json::Value = serde_json::from_str(&firebase).unwrap();
+            assert_eq!(served_plainly(&config), Vec::<String>::new(), "{origin}");
+            // Given with a final `/`, the deployment is the same.
+            let slash = files_for(&named(), &site(), &format!("{origin}/")).unwrap();
+            assert_eq!(slash, files, "{origin}");
+        }
+    }
+
+    #[test]
+    fn a_preview_channels_origin_written_otherwise_is_refused() {
+        // Each of these is refused before anything is made, as the canonical-origin file
+        // decides: a path, a query or a fragment; the default port, which the browser leaves
+        // out, and a port out of range or with a leading zero; plain HTTP, which only the
+        // loopback host may use and a deployment never; upper case, which the browser lowers;
+        // and a trailing dot, which makes a host name of its own.
+        covers!("REL-032", "REL-034");
+        for origin in [
+            "https://demo-site--preview-a1b2c3d4.web.app/app",
+            "https://demo-site--preview-a1b2c3d4.web.app//",
+            "https://demo-site--preview-a1b2c3d4.web.app?channel=preview",
+            "https://demo-site--preview-a1b2c3d4.web.app#preview",
+            "https://demo-site--preview-a1b2c3d4.web.app:443",
+            "https://demo-site--preview-a1b2c3d4.web.app:0",
+            "https://demo-site--preview-a1b2c3d4.web.app:65536",
+            "https://demo-site--preview-a1b2c3d4.web.app:08443",
+            "https://demo-site--preview-a1b2c3d4.web.app:",
+            "http://demo-site--preview-a1b2c3d4.web.app",
+            "http://127.0.0.1:5000",
+            "https://Demo-Site--preview-a1b2c3d4.web.app",
+            "https://demo-site--preview-A1B2C3D4.web.app",
+            "HTTPS://demo-site--preview-a1b2c3d4.web.app",
+            "https://demo-site--preview-a1b2c3d4.web.app.",
+            "https://demo-site--preview-a1b2c3d4.web.app./",
+            "https://demo-site--preview-a1b2c3d4-.web.app",
+            "demo-site--preview-a1b2c3d4.web.app",
+        ] {
+            // Refused for the origin itself, which the message quotes as given.
+            let problem = files_for(&named(), &site(), origin).unwrap_err();
+            assert!(
+                problem.contains(&format!("`{origin}`")),
+                "{origin}: {problem}"
+            );
+        }
+    }
+
     const FILE: &str = "/canonical-origin.txt";
 
     #[test]

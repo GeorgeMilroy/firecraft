@@ -309,6 +309,8 @@ impl Rig {
             .height(height)
             .appearance(self.preferences.appearance(self.system));
         let harness = mount.build((app, self.system), move |ui, (app, system)| {
+            // Added in the first frame, before anything is drawn; egui ignores the later calls.
+            ui.ctx().add_plugin(CopyLog::default());
             app.frame(ui, *system);
             after(ui, app);
         });
@@ -347,6 +349,34 @@ pub fn desktop_like() -> CapabilityReport {
         report = report.with(port, None, support);
     }
     report
+}
+
+/// Every text that any frame of the mounted app asked the system clipboard to hold, in order
+/// (SEC-033). The harness has no clipboard, so a test reads what the app asked for here instead
+/// of from the frame that asked, whichever frame it was.
+#[derive(Default)]
+pub struct CopyLog(Vec<String>);
+
+impl egui::Plugin for CopyLog {
+    fn debug_name(&self) -> &'static str {
+        "copy log"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        for command in &output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.0.push(text.clone());
+            }
+        }
+    }
+}
+
+/// What every frame since the app was mounted asked the clipboard to hold.
+pub fn copies(harness: &Shell) -> Vec<String> {
+    harness
+        .ctx
+        .with_plugin(|log: &mut CopyLog| log.0.clone())
+        .expect("the rig adds the copy log in the first frame")
 }
 
 /// Runs the engine's tasks and the frames they ask for until neither has more to do.

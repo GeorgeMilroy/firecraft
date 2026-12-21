@@ -18,7 +18,7 @@ use common::adding::{
     dropped, key_file, key_file_with_number_as_address, key_file_without, oauth_client_file,
     open_add, pem_of,
 };
-use common::{Shell, activate, has};
+use common::{Shell, activate, click, copies, has};
 use egui::accesskit::Role;
 use egui::text_edit::TextEditState;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -340,17 +340,90 @@ fn a_pasted_key_leaves_nothing_in_the_field_its_undo_history_or_the_tree() {
     }
     assert!(!says(&harness, &piece));
 
-    // The key was pasted, so it may still be in the clipboard (SEC-033).
+    // The key was pasted, so it may still be in the clipboard (SEC-033). Offering to clear it
+    // writes nothing: only the press does, once, and with nothing.
     assert!(has(&harness, Role::Button, "Clear the clipboard"));
+    assert_eq!(
+        copies(&harness),
+        Vec::<String>::new(),
+        "a copy before the press"
+    );
     let copied = press_and_copy(&adding, &mut harness, "Clear the clipboard");
     assert!(says(&harness, "The clipboard was emptied."));
     assert_eq!(copied, vec![String::new()]);
+    assert_eq!(copies(&harness), vec![String::new()]);
 
     choose_tag(&mut harness, "Development");
     press(&adding, &mut harness, "Add and test");
     press(&adding, &mut harness, "Done");
     assert_eq!(adding.connections().len(), 1);
     assert!(TextEditState::load(&harness.ctx, key_field).is_none());
+    assert_eq!(
+        copies(&harness),
+        vec![String::new()],
+        "a copy after the press"
+    );
+}
+
+#[test]
+fn a_copy_or_a_cut_in_a_secret_field_puts_nothing_in_the_clipboard() {
+    covers!(UI: "SEC-033", "CON-010", "CON-026");
+    let [key_field, token_field] = secret_fields();
+    for (method, label, field, text) in [
+        (
+            "Use a service account key",
+            "Key file text",
+            key_field,
+            key_file(ACCOUNT, 4),
+        ),
+        (
+            "Use a pasted access token",
+            "Access token",
+            token_field,
+            PASTED.to_owned(),
+        ),
+    ] {
+        let adding = Adding::new();
+        let mut harness = opened(&adding, 1280.0);
+        press(&adding, &mut harness, method);
+        paste(&adding, &mut harness, label, &text);
+        for event in [egui::Event::Copy, egui::Event::Cut] {
+            // The whole secret selected, as the shortcut to select all does, so that a field
+            // that copied would have something to copy.
+            harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            harness.run_ok();
+            let state = TextEditState::load(&harness.ctx, field).expect("the field has a state");
+            let selected = state.cursor.char_range().expect("the field has a cursor");
+            assert!(!selected.is_empty(), "nothing is selected in {label}");
+            harness.event(event);
+            harness.run_ok();
+            adding.settle(&mut harness);
+        }
+        assert_eq!(copies(&harness), Vec::<String>::new(), "{label} was copied");
+    }
+}
+
+#[test]
+fn no_frame_of_home_add_connection_settings_or_about_writes_the_clipboard_by_itself() {
+    covers!(UI: "SEC-033");
+    let adding = Adding::new();
+    let mut harness = adding.mount(1280.0, HEIGHT);
+    // Home, then each step of Add connection that a user reaches without a file or a paste.
+    open_add(&mut harness);
+    press(&adding, &mut harness, "Use a service account key");
+    press(&adding, &mut harness, "Cancel");
+    open_add(&mut harness);
+    press(&adding, &mut harness, "Use a pasted access token");
+    press(&adding, &mut harness, "Cancel");
+    click(&mut harness, "Settings");
+    adding.settle(&mut harness);
+    click(&mut harness, "Menu");
+    activate(&mut harness, Role::MenuItem, "About FireCraft");
+    adding.settle(&mut harness);
+    harness.get_by_label("Show the libraries").click_accesskit();
+    harness.run_ok();
+    adding.settle(&mut harness);
+    assert_eq!(copies(&harness), Vec::<String>::new());
 }
 
 #[test]

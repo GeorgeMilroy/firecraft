@@ -602,6 +602,10 @@ mod tests {
         touch(&regular, b"{\"pid\":1}", 5);
         let looked_at = fs::symlink_metadata(&regular).unwrap();
         let fifo = dir.path().join("hub-demo-fifo.json");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test makes a FIFO with `mkfifo`, which no safe library call makes"
+        )]
         let made = std::process::Command::new("mkfifo")
             .arg(&fifo)
             .status()

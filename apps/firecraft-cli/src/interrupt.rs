@@ -442,6 +442,10 @@ mod tests {
         let real = listening.recv().unwrap();
         let interrupt = || {
             if real {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "on Unix the test sends real interrupts to its own process with `kill`"
+                )]
                 let status = std::process::Command::new("kill")
                     .args(["-INT", &std::process::id().to_string()])
                     .status()

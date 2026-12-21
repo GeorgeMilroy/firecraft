@@ -178,8 +178,8 @@ fn admitted_as_specified(url: &Url, destination: Destination) -> Result<(), Test
 const ORIGINS: &[&str] = &[
     "https://firestore.googleapis.com/v1/projects/p/databases/(default)/documents",
     "https://oauth2.googleapis.com/token",
-    "https://my-db.firebaseio.com/a.json",
-    "https://my-db.europe-west1.firebasedatabase.app/",
+    "https://demo-db.firebaseio.com/a.json",
+    "https://demo-db.europe-west1.firebasedatabase.app/",
     "http://127.0.0.1:8080/v1/projects/p",
     "http://localhost:9099/identitytoolkit",
     "http://[::1]:4000/",
@@ -193,7 +193,7 @@ fn location() -> impl Strategy<Value = String> {
         2 => prop::sample::select(&[
             "/", "/b", "b", "../b", "?q=1", "#f", "//firestore.googleapis.com/x",
             "//evil.example/", "///evil.example", "https:evil.example", "http:/b",
-            "//localhost:8080/", "//127.0.0.1/", "//[::1]/", "//my-db.firebaseio.com/",
+            "//localhost:8080/", "//127.0.0.1/", "//[::1]/", "//demo-db.firebaseio.com/",
             "//oauth2.googleapis.com:443/", "https://firestore.googleapis.com./",
         ][..])
         .prop_map(String::from),
@@ -515,7 +515,7 @@ fn chain_location() -> impl Strategy<Value = String> {
         4 => prop::sample::select(&[
             "/b", "b?x=1", "/c#f", "./d", "//localhost:9099/", "//127.0.0.1:8080/x",
             "http://localhost:9099/y", "https://firestore.googleapis.com/y",
-            "https://oauth2.googleapis.com/t", "//my-db.firebaseio.com/z",
+            "https://oauth2.googleapis.com/t", "//demo-db.firebaseio.com/z",
         ][..])
         .prop_map(String::from),
         1 => location(),
@@ -665,10 +665,10 @@ fn every_host_of_the_allow_list_shows_in_logs_as_sec_042_says() {
         assert_eq!(shown(&format!("https://{host}/v1")), host);
     }
     for (url, word) in [
-        ("https://my-db.firebaseio.com/a.json", "*.firebaseio.com"),
+        ("https://demo-db.firebaseio.com/a.json", "*.firebaseio.com"),
         ("https://a.b.firebaseio.com/", "*.firebaseio.com"),
         (
-            "https://my-db.europe-west1.firebasedatabase.app/",
+            "https://demo-db.europe-west1.firebasedatabase.app/",
             "*.firebasedatabase.app",
         ),
         ("https://api.github.com/repos", "api.github.com"),

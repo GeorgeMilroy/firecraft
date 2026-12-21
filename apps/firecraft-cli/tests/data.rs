@@ -34,6 +34,10 @@ fn folder() -> TempDir {
     TempDir::new("firecraft-cli-data").unwrap()
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test starts the CLI it tests"
+)]
 fn cli(home: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_firecraft-cli"))
         .args(args)

@@ -66,6 +66,10 @@ fn system_program(name: &str) -> PathBuf {
 /// Runs a program of the system with `args`, input from the null device and its output
 /// discarded (it would name the machine), and says how it ended. It is ended at the limit.
 fn run(program: &str, args: &[&str]) -> Ended {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test maps and removes drive letters with the system's `subst` and `net`"
+    )]
     let mut child = match Command::new(system_program(program))
         .args(args)
         .stdin(Stdio::null())

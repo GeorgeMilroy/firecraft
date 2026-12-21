@@ -25,14 +25,14 @@ use firecraft_ports::{
 };
 use firecraft_store::keeping::CredentialHome;
 use firecraft_store::layout::RECORDS;
-use firecraft_store::{Family, FamilySpec, Fencing, M1_FAMILIES};
+use firecraft_store::{Fencing, M1_FAMILIES};
 use firecraft_testkit::covers;
 use serde_json::{Value, json};
 
 use super::GcloudPorts;
 use crate::commands;
 use crate::connections::NetworkPorts;
-use crate::store_tests::{Source, new_source};
+use crate::store_tests::{AsJson, Source, new_source, plaintexts};
 use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Options, Ports, StorePorts};
 
 const FOLDER: &str = "/home/someone/google-cloud-sdk/bin";
@@ -392,55 +392,6 @@ impl Rig {
             .iter()
             .any(|plain| plain.contains(text))
     }
-}
-
-/// A family of the store read as JSON, whatever its records are.
-struct AsJson<const FAMILY: usize>;
-
-impl<const FAMILY: usize> Family for AsJson<FAMILY> {
-    const SPEC: FamilySpec = M1_FAMILIES[FAMILY];
-    type Record = Value;
-}
-
-/// The plaintext of every record the store in `source` holds, one text per record: the store is
-/// opened a second time over the same records and keys, and each family listed. Every record
-/// must be readable, so that nothing stored escapes the search.
-fn plaintexts(source: &Source) -> Vec<String> {
-    let ports = firecraft_store::Ports {
-        kv: Arc::new(source.kv.clone()),
-        keys: Arc::new(source.keys.clone()),
-        random: Arc::new(FakeRandom::with_seed(11)),
-        clock: Arc::new(FakeClock::default()),
-    };
-    block_on(async {
-        let store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
-            .await
-            .unwrap();
-        let mut texts = Vec::new();
-        for listing in [
-            store.list::<AsJson<0>>().await.unwrap(),
-            store.list::<AsJson<1>>().await.unwrap(),
-            store.list::<AsJson<2>>().await.unwrap(),
-        ] {
-            assert!(listing.unreadable.is_empty(), "every record is read");
-            texts.extend(
-                listing
-                    .records
-                    .iter()
-                    .map(|listed| listed.record.to_string()),
-            );
-        }
-        // Every record of the table, the store's own `_meta` records apart, was read.
-        let records = source
-            .kv
-            .entries(RECORDS)
-            .iter()
-            .filter(|(key, _)| !key.starts_with(firecraft_store::layout::META_FAMILY.as_bytes()))
-            .count();
-        assert_eq!(texts.len(), records);
-        texts
-    })
-    .expect("the store's fakes answer at once")
 }
 
 /// Writes `text` into a connection record of the store in `source`, sealed as every record is:

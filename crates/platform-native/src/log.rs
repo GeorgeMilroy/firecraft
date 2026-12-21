@@ -1085,6 +1085,11 @@ mod tests {
         std::os::unix::fs::symlink(target, link).unwrap();
         #[cfg(windows)]
         {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the test makes a junction with `mklink /J`, which no safe library call \
+                          makes"
+            )]
             let made = std::process::Command::new("cmd")
                 .arg("/C")
                 .arg("mklink")

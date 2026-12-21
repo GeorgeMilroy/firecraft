@@ -494,6 +494,10 @@ fn the_stand_in_gcloud_prints_its_recording_and_keeps_its_arguments() {
     let directory = TempDir::new("gcloud").unwrap();
     let installed =
         FakeGcloud::install(directory.path(), &gcloud::recorded::PRINT_ACCESS_TOKEN).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test runs the stand-in gcloud it installed"
+    )]
     let output = std::process::Command::new(installed.program())
         .args(["auth", "application-default", "print-access-token"])
         .output()
@@ -502,6 +506,10 @@ fn the_stand_in_gcloud_prints_its_recording_and_keeps_its_arguments() {
     assert_eq!(output.stdout, gcloud::recorded::PRINT_ACCESS_TOKEN.stdout);
 
     installed.play(&gcloud::recorded::NOT_SIGNED_IN).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test runs the stand-in gcloud it installed"
+    )]
     let output = std::process::Command::new(installed.program())
         .args(["auth", "application-default", "print-access-token"])
         .output()

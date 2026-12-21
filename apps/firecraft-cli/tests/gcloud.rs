@@ -97,6 +97,10 @@ impl Machine {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test starts the CLI it tests"
+)]
 fn cli(machine: &Machine, google: &Google, args: &[&str]) -> Output {
     let home = machine.home();
     Command::new(env!("CARGO_BIN_EXE_firecraft-cli"))

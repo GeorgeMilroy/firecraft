@@ -22,6 +22,10 @@ const USAGE: i32 = 2;
 fn run(args: &[&str]) -> (Option<i32>, String) {
     let dir = TempDir::new("firecraft-command-line").unwrap();
     let dir = dir.path();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts the app it tests"
+    )]
     let status = Command::new(env!("CARGO_BIN_EXE_firecraft"))
         .args(args)
         // The log goes to this directory on every platform (LOC-005 locations).

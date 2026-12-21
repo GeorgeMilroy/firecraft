@@ -57,6 +57,55 @@ impl StoreSource for Source {
     }
 }
 
+/// A family of the store read as JSON, whatever its records are.
+pub(crate) struct AsJson<const FAMILY: usize>;
+
+impl<const FAMILY: usize> Family for AsJson<FAMILY> {
+    const SPEC: FamilySpec = M1_FAMILIES[FAMILY];
+    type Record = Value;
+}
+
+/// The plaintext of every record the store in `source` holds, one text per record: the store is
+/// opened a second time over the same records and keys, and each family listed. Every record
+/// must be readable, so that nothing stored escapes the search (SEC-010, CON-027).
+pub(crate) fn plaintexts(source: &Source) -> Vec<String> {
+    let ports = firecraft_store::Ports {
+        kv: Arc::new(source.kv.clone()),
+        keys: Arc::new(source.keys.clone()),
+        random: Arc::new(FakeRandom::with_seed(11)),
+        clock: Arc::new(FakeClock::default()),
+    };
+    block_on(async {
+        let store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        let mut texts = Vec::new();
+        for listing in [
+            store.list::<AsJson<0>>().await.unwrap(),
+            store.list::<AsJson<1>>().await.unwrap(),
+            store.list::<AsJson<2>>().await.unwrap(),
+        ] {
+            assert!(listing.unreadable.is_empty(), "every record is read");
+            texts.extend(
+                listing
+                    .records
+                    .iter()
+                    .map(|listed| listed.record.to_string()),
+            );
+        }
+        // Every record of the table, the store's own `_meta` records apart, was read.
+        let records = source
+            .kv
+            .entries(RECORDS)
+            .iter()
+            .filter(|(key, _)| !key.starts_with(firecraft_store::layout::META_FAMILY.as_bytes()))
+            .count();
+        assert_eq!(texts.len(), records);
+        texts
+    })
+    .expect("the store's fakes answer at once")
+}
+
 struct Rig {
     spawner: FakeSpawner,
     source: Source,

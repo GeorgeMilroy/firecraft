@@ -253,8 +253,10 @@ fn an_answer_above_its_limit_or_a_failed_request_may_be_tried_again() {
     assert_eq!(error.category(), Category::Network);
 }
 
-/// KC-271 is open: this states the assumption that a `Date` header, where the platform gives
-/// one, is the server's time, and that without one the cause is "the clock or the key".
+/// KC-271 (Observed): the token endpoint sends `Date` with a refusal and exposes it to a page.
+/// This states that a `Date` header, wherever the platform gives one, is read as the server's
+/// time, and that an answer without one gives none, so the cause is "the clock or the key"
+/// (CON-015).
 #[test]
 fn assumes_the_token_endpoint_sends_a_date_the_platform_may_not_give() {
     covers!("CON-015");

@@ -401,9 +401,10 @@ fn point_discovery_at(machine: &Machine, hub: u16, ui: u16) {
 
 /// Discovery at start: on by default it runs once, on loopback only, and adds nothing; with the
 /// setting off it does not run and asks nothing (CON-117). A host the user added is asked by a
-/// discovery the user starts, and not by the one at start.
+/// discovery the user starts, and not by the one at start: that part runs on Windows and Linux
+/// only, since it listens on `127.0.0.2`, which macOS does not answer on.
 #[test]
-fn discovery_at_start_follows_its_setting_on_loopback_only() {
+fn discovery_at_start_follows_its_setting_on_loopback_and_off_macos_skips_an_added_host() {
     covers!(E: "CON-117");
     let machine = Machine::new("cli-discovery-at-start");
     let local = firestore_at(std::net::Ipv4Addr::LOCALHOST);

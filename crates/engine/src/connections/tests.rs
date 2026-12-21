@@ -35,7 +35,7 @@ use serde_json::{Value, json};
 
 use super::NetworkPorts;
 use crate::commands;
-use crate::store_tests::{Source, about, new_source};
+use crate::store_tests::{Source, about, new_source, plaintexts};
 use crate::{CONFIRMATION_REQUIRED, Caller, Engine, Options, Ports, StorePorts};
 
 // ----- a synthetic key -------------------------------------------------------------------------
@@ -999,8 +999,16 @@ fn a_pasted_token_connection_asks_for_its_token_after_a_restart() {
             .iter()
             .all(|r| r.authorization == Some(format!("Bearer {PASTED}")))
     );
-    // Nothing of the token is written: no credential record, and not in any stored byte.
+    // Nothing of the token is written: no credential record, and not in the plaintext of any
+    // record, read back through the store with its own keys (CON-027).
     assert_eq!(rig.stored("credentials"), 0);
+    assert!(
+        !plaintexts(&rig.source)
+            .iter()
+            .any(|plain| plain.contains(PASTED))
+    );
+    // The stored bytes, sealed records included, hold no clear copy of it either. A sealed
+    // record's bytes would not show the token even if it held one; the search above covers that.
     let stored: Vec<u8> = rig
         .source
         .kv

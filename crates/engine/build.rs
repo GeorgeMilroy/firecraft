@@ -64,6 +64,11 @@ fn main() -> io::Result<()> {
 /// The trimmed standard output of `git args…` run in `dir`, or `None` if Git is missing, fails or
 /// prints nothing.
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the build script asks Git for the commit and its date at build time; it is no \
+                  part of a program FireCraft runs (SEC-011)"
+    )]
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)

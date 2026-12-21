@@ -536,6 +536,10 @@ All notable changes to FireCraft are recorded here. The format follows
   also refuses JavaScript bound into or evaluated from Rust code outside the test kit
   (`inline_js`, `module` and `raw_module` in `#[wasm_bindgen]`, `link_to!`, `js_sys::eval` and the
   `Function` constructors that take JavaScript text).
+- The lint configuration bans starting a program (`std::process::Command::new` and the
+  constructors of `process-wrap`) everywhere but the two adapters that start `gcloud` and the
+  system's opener. The test kit, `xtask`, the engine's build script and the tests that start a
+  program each carry an allowance that says why.
 - The check of the workflows holds the order of every job's steps, so that a step which checks
   cannot be moved behind the step it guards, and the reader of release archives bounds its memory
   by the sizes the entries declare.

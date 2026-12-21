@@ -76,6 +76,10 @@ fn without_a_network_the_test_build_refuses_itself_and_asks_no_google_host() {
     }
     .to_json();
     let started = Instant::now();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts the app it tests"
+    )]
     let output = Command::new(env!("CARGO_BIN_EXE_firecraft"))
         .arg("--self-test")
         .env(ROUTING_VARIABLE, routing)

@@ -475,7 +475,10 @@ pub struct ServiceAccountKeyRecord {
     pub project_id: String,
     /// `private_key_id`, when the file named one.
     pub key_id: Option<String>,
-    /// The sealed key.
+    /// The key in the `Signer` adapter's sealed form (ARC-023, ADR-0005). On desktop that form is
+    /// the key's PKCS #8 DER itself (ADR-0014), kept only under this record's seal. On the web it
+    /// names the key object the `Signer` adapter holds, which script cannot read; the key's bytes
+    /// are not in it.
     pub sealed_key: Secret,
 }
 

@@ -52,8 +52,8 @@ pub const FIXED_HOSTS: &[&str] = &[
 ];
 
 /// The wildcard entries of the allow list, without their leading `*.`. A host matches when it is
-/// one or more valid DNS labels followed by `.` and the suffix: `my-db.firebaseio.com` and
-/// `my-db.europe-west1.firebasedatabase.app` match, `firebaseio.com` itself does not.
+/// one or more valid DNS labels followed by `.` and the suffix: `demo-db.firebaseio.com` and
+/// `demo-db.europe-west1.firebasedatabase.app` match, `firebaseio.com` itself does not.
 pub const WILDCARD_SUFFIXES: &[&str] = &["firebaseio.com", "firebasedatabase.app"];
 
 /// How a loopback host appears in logs.
@@ -792,7 +792,7 @@ mod tests {
         for allowed in [
             "https://my-project-default-rtdb.firebaseio.com/.json",
             "https://a.b.firebaseio.com/",
-            "https://my-db.europe-west1.firebasedatabase.app/x.json",
+            "https://demo-db.europe-west1.firebasedatabase.app/x.json",
             "https://x1.firebaseio.com/",
             "https://xn--bcher-kva.firebaseio.com/",
             "https://B\u{fc}cher.firebaseio.com/",

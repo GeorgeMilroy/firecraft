@@ -141,6 +141,10 @@ impl Machine {
     }
 
     fn prepare(&self, args: &[&str]) -> Command {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test starts the CLI it tests"
+        )]
         let mut command = Command::new(env!("CARGO_BIN_EXE_firecraft-cli"));
         command.args(args).env(TEST_DATA_VARIABLE, self.data());
         for name in USER_FOLDERS {

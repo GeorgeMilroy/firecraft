@@ -437,6 +437,11 @@ struct SystemStarter;
 
 impl Starter for SystemStarter {
     fn start(&self, start: &Start) -> io::Result<Box<dyn Child>> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "SEC-011: the adapter that starts gcloud, one of the two programs FireCraft \
+                      runs"
+        )]
         let mut command = Command::new(&start.program);
         command
             .args(start.args)

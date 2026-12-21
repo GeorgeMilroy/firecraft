@@ -45,7 +45,11 @@ exceptions = [
   # Mozilla's root certificates as data. `rustls-platform-verifier` uses them only when built for
   # WebAssembly, which FireCraft never does with it: the desktop adapter is desktop-only and the
   # browser verifies certificates itself. cargo-deny judges each dependency edge against the
-  # union of the targets above, so the WebAssembly-only edge still counts.
+  # union of the targets above, so the WebAssembly-only edge still counts. It is part of no build
+  # of the desktop app, the CLI or the web app: `cargo tree --locked -i webpki-root-certs
+  # -e normal,build -p <app> --target <t>` prints nothing for `firecraft`, `firecraft-cli` and
+  # `firecraft-web` on each of the targets above. Only `--target all`, which joins every target's
+  # edges, shows it under the desktop app and the CLI.
   { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
   # libFuzzer's runtime, whose C++ sources are under the University of Illinois/NCSA license
   # beside the crate's own MIT or Apache-2.0. It is a dependency of the fuzz targets in `fuzz/`

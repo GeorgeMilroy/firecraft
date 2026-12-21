@@ -35,6 +35,7 @@ use firecraft_ports::{
     BoxFuture, CapabilityReport, EgressPolicy, InstanceGuard, InstanceLock, KeyProtector, KvStore,
     Logger, PlatformKind,
 };
+use firecraft_store::{Family, FamilySpec, M1_FAMILIES};
 use firecraft_testkit::covers;
 use firecraft_testkit::standins::apis::{GoogleApis, Probe, ProbeAnswer};
 use firecraft_testkit::standins::oauth::OAuth;
@@ -123,13 +124,61 @@ impl Folder {
             .count()
     }
 
-    /// Whether any stored byte run is `secret`.
+    /// Whether any stored byte run is `secret`: a copy in clear anywhere in the records. A
+    /// sealed record's bytes would not show `secret` even if it held it, which
+    /// [`Folder::opened_holds`] looks at.
     fn holds(&self, secret: &[u8]) -> bool {
         self.kv
             .entries(Table::new("records"))
             .iter()
             .any(|(_, value)| value.windows(secret.len()).any(|part| part == secret))
     }
+
+    /// Whether `text` is in the plaintext of any record: the store is opened again over the same
+    /// records and keys, and every record of every family is read, through the store, as the
+    /// JSON it was sealed from (CON-027, SEC-010).
+    async fn opened_holds(&self, text: &str) -> bool {
+        let ports = firecraft_store::Ports {
+            kv: Arc::new(self.kv.clone()),
+            keys: Arc::new(self.keys.clone()),
+            random: Arc::new(FakeRandom::with_seed(11)),
+            clock: Arc::new(FakeClock::default()),
+        };
+        let store = firecraft_store::Store::open(ports, &M1_FAMILIES, Fencing::Exclusive)
+            .await
+            .unwrap();
+        let mut texts = Vec::new();
+        for listing in [
+            store.list::<AsJson<0>>().await.unwrap(),
+            store.list::<AsJson<1>>().await.unwrap(),
+            store.list::<AsJson<2>>().await.unwrap(),
+        ] {
+            assert!(listing.unreadable.is_empty(), "every record is read");
+            texts.extend(
+                listing
+                    .records
+                    .iter()
+                    .map(|listed| listed.record.to_string()),
+            );
+        }
+        // Every record of the table, the store's own `_meta` records apart, was read.
+        let records = self
+            .kv
+            .entries(Table::new("records"))
+            .iter()
+            .filter(|(key, _)| !key.starts_with(firecraft_store::layout::META_FAMILY.as_bytes()))
+            .count();
+        assert_eq!(texts.len(), records);
+        texts.iter().any(|plain| plain.contains(text))
+    }
+}
+
+/// A family of the store read as JSON, whatever its records are.
+struct AsJson<const FAMILY: usize>;
+
+impl<const FAMILY: usize> Family for AsJson<FAMILY> {
+    const SPEC: FamilySpec = M1_FAMILIES[FAMILY];
+    type Record = Value;
 }
 
 /// The stand-ins, and the routed adapter that reaches them.
@@ -369,9 +418,12 @@ async fn a_pasted_token_connection_across_a_restart() {
     let id = added["connection"]["id"].as_str().unwrap().to_owned();
     assert_eq!(reachable(&added["test"])[0], "reachable");
     assert!(google.oauth.received().is_empty(), "no token endpoint");
+    // No clear copy of the token in any stored byte, and no credential record.
     assert!(!folder.holds(PASTED.as_bytes()));
     assert_eq!(folder.stored("credentials"), 0);
     drop(first);
+    // Nor in the plaintext of any record, sealed ones included.
+    assert!(!folder.opened_holds(PASTED).await);
 
     let second = engine(&folder, &google);
     assert_eq!(
@@ -395,6 +447,8 @@ async fn a_pasted_token_connection_across_a_restart() {
         .unwrap();
     assert_eq!(reachable(&tested["test"])[0], "reachable");
     assert!(!folder.holds(PASTED.as_bytes()));
+    drop(second);
+    assert!(!folder.opened_holds(PASTED).await);
     check_egress(&google.record.entries());
 }
 

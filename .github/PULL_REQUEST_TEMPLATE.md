@@ -42,10 +42,11 @@ The gates are defined in docs/specs/012-quality-engineering.md.
 
 ## Functional validation
 
-<!-- For each acceptance criterion: how you showed it holds on the real app or CLI against the
-     emulators. UI changes: screenshots in light and dark, at compact, medium and expanded widths. -->
+<!-- QA-031: for each requirement this implements, show the behavior on the real application or
+     CLI against the emulators: a command transcript, or for interface changes the snapshot images
+     of the change in both themes. -->
 
-| Acceptance criterion | Evidence |
+| Requirement | Command transcript, or snapshot images in both themes |
 | --- | --- |
 |  |  |
 
@@ -83,6 +84,7 @@ New dependencies (SEC-082). For each crate this change adds, or "none":
 
 - [ ] The tests the requirements name pass on every tier-1 platform (the `pr` checks on Windows, macOS and the web build) and appear in the trace matrix
 - [ ] No test was deleted, skipped, ignored or weakened to make a check pass (QA-072)
+- [ ] Each test removed together with the code it tested is named in its commit with the test that now proves that behavior, or with the statement that none does and why (QA-072)
 
 ## Independent review
 

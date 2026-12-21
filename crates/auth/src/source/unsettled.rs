@@ -1,10 +1,12 @@
-//! The two places where the token sources rest on register entries that are not settled. Each
-//! is one function, and each has a test that states the assumption, so that settling the entry
-//! changes one place.
+//! The two places where the token sources rest on register entries that were not settled when
+//! they were written. Each is one function, and each has a test that states the assumption, so
+//! that settling the entry changes one place.
 //!
-//! - KC-271 (Open): Google's token endpoint sends a `Date` header with its `invalid_grant` answer,
-//!   and a page may read it. [`server_date`] reads it where the platform's HTTP adapter gives it;
-//!   without it the cause is "the clock or the key" (CON-015).
+//! - KC-271, settled since (Observed, 2026-12-21): Google's token endpoint sends
+//!   a `Date` header with its `invalid_grant` answer and exposes it to a cross-origin page.
+//!   [`server_date`] reads it wherever the platform's HTTP adapter gives it; without it the cause
+//!   is "the clock or the key". The decision rests on whether the header was read, never on the
+//!   platform (CON-015).
 //! - KC-353 (what token information answers to a real token): only Google's library code
 //!   (KC-352) and its documented samples (KC-287) describe a successful answer.
 //!   [`ask_token_info`] makes the one call of CON-021 and gives what it learned, and every
@@ -18,8 +20,9 @@ use crate::token_info::{TokenInfo, read_token_info, token_info_request};
 
 /// The `Date` header of the token endpoint's answer, as text, when the answer carries one the
 /// platform lets FireCraft read (KC-270, KC-271, KC-299). The web adapter gives a response only
-/// the headers a page may read, so there this is `None` until KC-271 shows that the endpoint
-/// exposes `Date`.
+/// the headers a page may read, so there this is `None` when the endpoint does not expose `Date`;
+/// Google's token endpoint was seen to expose it (KC-271). Either way the caller decides by
+/// whether a value came back, never by the platform (CON-015).
 #[must_use]
 pub fn server_date(response: &HttpResponse) -> Option<String> {
     response

@@ -26,6 +26,10 @@ fn temp_dir() -> TempDir {
 }
 
 fn command(home: &Path, args: &[&str]) -> Command {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts the CLI it tests"
+    )]
     let mut command = Command::new(env!("CARGO_BIN_EXE_firecraft-cli"));
     command
         .args(args)
@@ -441,6 +445,10 @@ fn a_crash_prints_one_json_error_with_the_note_and_exits_with_the_internal_error
 /// standard output), or gives `None` where there is no `sh` (a Windows machine without Git's).
 fn through_shell(home: &Path, args: &[&str], redirect: &str) -> Option<Output> {
     let script = format!("exec \"$0\" \"$@\" {redirect}");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test runs the CLI through a shell, to redirect its output as a user would"
+    )]
     let mut shell = Command::new("sh");
     shell
         .arg("-c")
@@ -606,6 +614,10 @@ fn an_interrupt_while_reading_parameters_ends_with_130_on_every_system() {
             // Standard input stays open and empty: the CLI waits on it.
             let input = child.stdin.take();
             std::thread::sleep(std::time::Duration::from_millis(wait));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "on Unix the test interrupts the CLI it started with `kill`"
+            )]
             let killed = Command::new("kill")
                 .args(["-INT", &child.id().to_string()])
                 .status()

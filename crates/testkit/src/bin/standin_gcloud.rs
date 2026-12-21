@@ -85,6 +85,10 @@ fn flood(mut stream: impl Write, count: usize) -> io::Result<()> {
 /// has written its process id.
 fn start_grandchild(folder: &Path) -> io::Result<()> {
     // The child is not waited for: it is meant to outlive this program.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the stand-in for gcloud starts a grandchild, to show that the whole tree is ended"
+    )]
     let _child = Command::new(std::env::current_exe()?)
         .arg(GRANDCHILD_ARG)
         .stdin(Stdio::null())

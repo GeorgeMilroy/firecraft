@@ -54,6 +54,10 @@ fn token_info_entry() -> EgressEntry {
 /// Runs `test` of this binary again in a child process with `variables` added to its
 /// environment; true when it passed.
 fn run_in_child(test: &str, variables: &[(&str, String)]) -> bool {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts its own binary again, as a child process"
+    )]
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", test, "--nocapture", "--test-threads=1"])

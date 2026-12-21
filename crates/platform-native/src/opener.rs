@@ -186,6 +186,11 @@ async fn start(program: &'static str, argument: String) -> Result<(), Error> {
     if program != expected {
         return Err(not_opened());
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "SEC-011: the adapter that starts the system's opener, one of the two programs \
+                  FireCraft runs"
+    )]
     let mut child = Command::new(program)
         .arg(argument)
         .stdin(Stdio::null())

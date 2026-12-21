@@ -16,9 +16,19 @@
 //! written and why every run is deterministic.
 
 #[cfg(feature = "emulators")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test kit starts the Firebase CLI and its emulators, and the tools that look at \
+              their processes and ports; no release build contains it (SEC-011, ARC-091)"
+)]
 pub mod emulators;
 
 #[cfg(feature = "web")]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test kit starts the browsers' drivers for the web tests; no release build \
+              contains it (SEC-011, ARC-091)"
+)]
 pub mod web;
 
 /// The response headers a host sends with the web build, as the web archive's samples give them,

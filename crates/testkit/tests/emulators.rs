@@ -84,6 +84,11 @@ impl Listed {
 
 /// Every process of the machine, from a fresh listing made without the harness's code:
 /// PowerShell's `Win32_Process` on Windows, `/proc` on Linux, `ps` on macOS.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test lists the machine's processes with the system's own tools, without the \
+              harness's code"
+)]
 fn all_processes() -> Vec<Listed> {
     if cfg!(windows) {
         let output = Command::new("powershell.exe")
@@ -199,6 +204,10 @@ fn suite_processes(markers: &[String]) -> Vec<Listed> {
 
 /// The TCP ports on which any of `pids` listens, from the operating system's own listing:
 /// `Get-NetTCPConnection` on Windows, `ss` on Linux, `lsof` on macOS.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test lists the ports the suite's processes listen on with the system's own tools"
+)]
 fn listening_ports(pids: &[u32]) -> BTreeSet<u16> {
     if pids.is_empty() {
         return BTreeSet::new();

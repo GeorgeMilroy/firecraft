@@ -152,6 +152,10 @@ fn the_item_is_created_read_back_used_by_a_second_process_and_deleted() {
 
     // A second process of the same binary reads the item and opens the record.
     let started = Instant::now();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts its own binary again, as a second process reading the item"
+    )]
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "a_second_process_opens_the_record_of_the_first",
@@ -300,6 +304,10 @@ impl Program {
     /// end within [`program_limit`] and was ended; and how long it took.
     fn item(self, words: &[&str]) -> (Option<i32>, Duration) {
         let started = Instant::now();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test runs the item program, to use the item from another process"
+        )]
         let mut child = std::process::Command::new(self.path())
             .arg(test_item::ARGUMENT)
             .args(words)

@@ -470,6 +470,10 @@ fn an_interrupt_cancels_a_waiting_command_on_every_system() {
             // The child this test started, by the id its handle gives.
             let child_id = child.id().to_string();
             std::thread::sleep(std::time::Duration::from_millis(wait));
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "on Unix the test interrupts the CLI it started with `kill`"
+            )]
             let killed = std::process::Command::new("kill")
                 .args(["-INT", &child_id])
                 .status()

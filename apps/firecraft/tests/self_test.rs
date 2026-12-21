@@ -94,6 +94,10 @@ fn the_desktop_app_starts_draws_through_its_renderer_and_exits() {
         .then(|| std::env::var_os("HOME").map(PathBuf::from))
         .flatten();
     let started = Instant::now();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts the app it tests"
+    )]
     let mut command = Command::new(&binary);
     command
         .arg("--self-test")

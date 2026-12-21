@@ -63,6 +63,10 @@ async fn proxy_variables_take_no_effect() {
         routes: standin.routing().unwrap(),
         record_path: None,
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts its own binary again, as a child process"
+    )]
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([

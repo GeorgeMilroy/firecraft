@@ -49,10 +49,11 @@
 //! yet is reported, and its property stays visible as a failing or `#[ignore]`d test that says
 //! why, never silently weakened.
 //!
-//! proptest still reads its `PROPTEST_*` environment variables on top of this configuration, which
-//! is how a developer runs more cases or another seed locally with `cargo nextest run` or `cargo
-//! test` (`PROPTEST_CASES=100000`, `PROPTEST_RNG_SEED=7`). `cargo xtask` removes them from every
-//! program it starts, so the gate always runs the cases of this configuration.
+//! [`config`] itself reads no environment variable. The `proptest!` macro still applies proptest's
+//! `PROPTEST_*` environment variables on top of the configuration it is given, which is how a
+//! developer runs more cases or another seed locally with `cargo nextest run` or `cargo test`
+//! (`PROPTEST_CASES=100000`, `PROPTEST_RNG_SEED=7`). `cargo xtask` removes them from every program
+//! it starts, so the gate always runs the cases of this configuration.
 //!
 //! # Speed
 //!
@@ -79,16 +80,29 @@ pub const MAX_SHRINK_TIME_MS: u32 = 30_000;
 
 /// The configuration of a property test that runs `cases` cases, as the module documentation
 /// describes.
+///
+/// Every field is written here, with no `..Config::default()`: proptest's default reads the
+/// `PROPTEST_*` environment variables, so taking any field from it would let the environment
+/// change what this returns (QA-074). A field a new proptest version adds fails to compile here
+/// until it is chosen. The other values are proptest's own defaults.
 #[must_use]
 pub fn config(cases: u32) -> Config {
     Config {
         cases,
+        max_local_rejects: 65_536,
+        max_global_rejects: 1024,
+        max_flat_map_regens: 1_000_000,
         failure_persistence: None,
+        source_file: None,
+        test_name: None,
+        max_shrink_time: MAX_SHRINK_TIME_MS,
+        max_shrink_iters: MAX_SHRINK_ITERS,
+        max_default_size_range: 100,
+        result_cache: proptest::test_runner::noop_result_cache,
+        verbose: 0,
         rng_algorithm: RngAlgorithm::ChaCha,
         rng_seed: RngSeed::Fixed(SEED),
-        max_shrink_iters: MAX_SHRINK_ITERS,
-        max_shrink_time: MAX_SHRINK_TIME_MS,
-        ..Config::default()
+        _non_exhaustive: (),
     }
 }
 
@@ -339,9 +353,9 @@ pub const HOSTS: &[&str] = &[
     "firebasedatabase.googleapis.com",
     "storage.googleapis.com",
     "firebasestorage.googleapis.com",
-    "my-db.firebaseio.com",
+    "demo-db.firebaseio.com",
     "a.b.firebaseio.com",
-    "my-db.europe-west1.firebasedatabase.app",
+    "demo-db.europe-west1.firebasedatabase.app",
     "firebaseio.com",
     "firebasedatabase.app",
     "googleapis.com",

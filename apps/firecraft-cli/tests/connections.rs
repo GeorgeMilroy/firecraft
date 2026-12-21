@@ -54,6 +54,10 @@ fn google() -> Google {
     }
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test starts the CLI it tests"
+)]
 fn cli(home: &Path, google: &Google, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_firecraft-cli"))
         .args(args)

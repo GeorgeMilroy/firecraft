@@ -26,6 +26,10 @@ const NOT_FROM_THE_CLI: &[(&str, &str)] = &[];
 /// The commands the CLI lists, run with nothing but the command line: no store is opened.
 fn registered() -> BTreeSet<String> {
     let home = TempDir::new("firecraft-cli-coverage").unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts the CLI it tests"
+    )]
     let output = Command::new(env!("CARGO_BIN_EXE_firecraft-cli"))
         .args(["commands", "list", "--json"])
         .env("LOCALAPPDATA", home.path())

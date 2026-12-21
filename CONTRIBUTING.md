@@ -55,6 +55,9 @@ adds `!` after the type and a `BREAKING CHANGE:` footer.
   GUI does.
 - **Do not weaken a test to make a check pass.** Do not skip, ignore or delete one without saying so
   in the pull request and why.
+- **A test that leaves with its code names its successor.** A commit that removes a test together
+  with the code it tested names, in its message, the test that now proves that behavior, or says
+  that none does and why (QA-072).
 - **Report honestly.** Say which checks ran and which did not. Never describe a check that did not
   run as passed.
 

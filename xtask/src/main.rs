@@ -21,6 +21,12 @@
     clippy::print_stderr,
     reason = "xtask is a terminal program whose output is its interface"
 )]
+// Running other programs (cargo, git, rustup, the packaging tools, the browsers' drivers) is what
+// this program is for; SEC-011 governs FireCraft, and no release build contains xtask.
+#![allow(
+    clippy::disallowed_methods,
+    reason = "xtask starts the build and packaging tools; SEC-011's ban on starting programs is               FireCraft's, and no release build contains xtask"
+)]
 
 mod annotations;
 mod catalog;

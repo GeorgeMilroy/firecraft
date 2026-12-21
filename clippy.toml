@@ -121,6 +121,15 @@ disallowed-methods = [
   { path = "tokio::net::windows::named_pipe::ClientOptions::open", reason = "ARC-021: connections go through the ports of the adapters", allow-invalid = true },
   { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
   { path = "tokio::net::lookup_host", reason = "SEC-020: names are looked up by the HTTP adapter's policy resolver only" },
+  # Starting a program. Release code starts two, through the two adapters of
+  # `crates/platform-native` that are allowed to: `gcloud` (`process.rs`) and the system's opener
+  # (`opener.rs`). The test kit, `xtask`, the engine's build script and tests start programs too,
+  # each with an allowance that gives the reason. tokio's `process` feature and `process-wrap`'s
+  # `tokio1` feature are off, hence `allow-invalid` on those.
+  { path = "std::process::Command::new", reason = "SEC-011: FireCraft runs no external program but gcloud and the system's opener, each started by its adapter in crates/platform-native" },
+  { path = "tokio::process::Command::new", reason = "SEC-011: FireCraft runs no external program but gcloud and the system's opener, each started by its adapter in crates/platform-native", allow-invalid = true },
+  { path = "process_wrap::std::CommandWrap::with_new", reason = "SEC-011: FireCraft runs no external program but gcloud and the system's opener, each started by its adapter in crates/platform-native" },
+  { path = "process_wrap::tokio::CommandWrap::with_new", reason = "SEC-011: FireCraft runs no external program but gcloud and the system's opener, each started by its adapter in crates/platform-native", allow-invalid = true },
   # What is sent and logged.
   { path = "reqwest::ClientBuilder::default_headers", reason = "SEC-026: headers come from HttpRequest, which refuses identifying ones" },
   { path = "reqwest::ClientBuilder::connection_verbose", reason = "SEC-040: logs every byte read and written, Authorization headers and bodies included" },

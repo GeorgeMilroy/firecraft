@@ -76,6 +76,10 @@ fn in_child(test: &str) -> bool {
 /// Starts `test` of this binary again in a child process, with `variables` added to its
 /// environment and its standard input and output piped to this process.
 fn start_child(test: &str, variables: &[(&str, String)]) -> Child {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts its own binary again, as a child process"
+    )]
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args(["--exact", test, "--nocapture", "--test-threads=1"])
@@ -96,6 +100,10 @@ fn link_directory(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).unwrap();
     #[cfg(windows)]
     {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the test makes a junction with `mklink /J`, which no safe library call makes"
+        )]
         let made = Command::new("cmd")
             .arg("/C")
             .arg("mklink")
@@ -582,6 +590,10 @@ fn on_windows_no_entry_of_the_store_directory_admits_everyone_or_all_users() {
     let icacls = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
         .join("System32")
         .join("icacls.exe");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test reads the store's access control list with the system's `icacls`"
+    )]
     let output = Command::new(icacls)
         .arg(&dir)
         .arg("/save")

@@ -234,7 +234,7 @@ can express (KC-506).
 | `firestore.documents.duplicate` | write | call | Deletes the copy if unchanged | M2 |
 | `firestore.documents.delete` | destructive | call | Recreates the document with its ID and fields; create time is not restored | M2 |
 | `firestore.documents.delete_selected` | destructive | call over at most 500 named documents in one commit (JOB-261, FS-216) | Recreates every document in one commit, each on condition that it does not exist (JOB-132) | M2 |
-| `firestore.documents.update_many` | destructive; computed `write` when no document's change removes or renames a field | call over at most 500 named documents in one commit (JOB-261, FS-218, UX-206) | Restores the previous values of the changed fields in one commit, each on condition that its document is unchanged since (JOB-132) | M2 |
+| `firestore.documents.update_many` | destructive; computed `write` when no document's change removes or renames a field and no value is pasted over an existing one (UX-206) | call over at most 500 named documents in one commit (JOB-261, FS-218, UX-206) | Restores the previous values of the changed fields in one commit, each on condition that its document is unchanged since (JOB-132) | M2 |
 | `firestore.documents.delete_recursive` | destructive | job | As delete, for each captured document within the capture limit (JOB-130); otherwise not undoable | M3 |
 | `firestore.documents.delete_many` | destructive | job | Recreates each deleted document within the capture limit. Scope: a selection or a query (JOB-251) | M3 |
 | `firestore.documents.copy` | destructive; computed `write` when its conflict choice overwrites nothing (skip or fail) | job | Deletes the copies that are unchanged; overwritten documents are restored within the capture limit | M3 |

@@ -243,7 +243,8 @@ fn the_item_stays_on_this_device() {
     }
 }
 
-/// One of the two shipped programs, built with `keychain-test` beside this binary's folder.
+/// One of the two shipped programs, built with `keychain-test` into the target folder this binary
+/// runs from.
 #[derive(Clone, Copy)]
 struct Program {
     /// The file name without the system's suffix.
@@ -269,19 +270,30 @@ fn program_limit() -> Duration {
     KEYCHAIN_TIME_LIMIT + Duration::from_secs(15)
 }
 
+/// The file named `file` in the nearest folder above `below` that holds one.
+fn nearest_above(below: &std::path::Path, file: &str) -> Option<std::path::PathBuf> {
+    below
+        .ancestors()
+        .skip(1)
+        .map(|folder| folder.join(file))
+        .find(|path| path.is_file())
+}
+
 impl Program {
-    /// The program's file: `target/<profile>/<name>`, beside the `deps` folder of this binary.
+    /// The program's file, `target/<profile>/<name>`. Cargo puts this binary some folders below
+    /// that one, and how many depends on the layout of its build folder, so the program is taken
+    /// from the nearest folder above this binary that holds it.
     fn path(self) -> std::path::PathBuf {
         let here = std::env::current_exe().unwrap();
-        let folder = here.parent().and_then(std::path::Path::parent).unwrap();
-        let path = folder.join(format!("{}{}", self.name, std::env::consts::EXE_SUFFIX));
+        let file = format!("{}{}", self.name, std::env::consts::EXE_SUFFIX);
+        let found = nearest_above(&here, &file);
         assert!(
-            path.is_file(),
-            "{} is missing: build it with `cargo build --locked -p firecraft -p firecraft-cli \
-             --features keychain-test`, as the keychain row of cargo xtask ci does",
-            path.display()
+            found.is_some(),
+            "no folder above {} holds {file}: build it with `cargo build --locked -p firecraft \
+             -p firecraft-cli --features keychain-test`, as the keychain row of cargo xtask ci does",
+            here.display()
         );
-        path
+        found.unwrap()
     }
 
     /// Runs the hidden command with `words` and returns its exit code, or `None` when it did not

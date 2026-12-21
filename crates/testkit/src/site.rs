@@ -40,7 +40,7 @@ pub const TRACKING: [&str; 16] = [
 /// where it comes from. A new address in the build is not admitted until it is reviewed and
 /// added here; the page's content security policy would refuse a request to any of them in any
 /// case (SEC-070), which this list does not rely on.
-pub const TEXT_ONLY: [(&str, &str); 12] = [
+pub const TEXT_ONLY: [(&str, &str); 13] = [
     (
         "https://www.googleapis.com",
         "the names of OAuth scopes, which are identifiers",
@@ -52,6 +52,10 @@ pub const TEXT_ONLY: [(&str, &str); 12] = [
     (
         "https://console.developers.google.com",
         "a link in Google's error answers, shown to the user",
+    ),
+    (
+        "https://myaccount.google.com",
+        "the page where the user removes access by hand, opened in their own browser (SEC-011)",
     ),
     (
         "https://developer.mozilla.org",

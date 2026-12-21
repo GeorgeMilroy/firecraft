@@ -35,10 +35,9 @@ impl LocalTimeFormat for SystemTimeFormat {
 
 /// The minutes from 1970-01-01T00:00 to the civil time `year-month-day hour:minute` (proleptic
 /// Gregorian), by Howard Hinnant's `days_from_civil`; `None` past the range of `i64`.
-#[cfg_attr(
-    not(target_os = "windows"),
-    expect(dead_code, reason = "only the Windows reading counts civil minutes")
-)]
+///
+/// Only the Windows reading counts civil minutes; the tests check the count on every system.
+#[cfg(any(test, target_os = "windows"))]
 fn civil_minutes(year: i64, month: i64, day: i64, hour: i64, minute: i64) -> Option<i64> {
     let year = if month <= 2 {
         year.checked_sub(1)?

@@ -219,12 +219,7 @@ fn the_pointer_selects_opens_scrolls_and_resizes() {
     };
     stage.click_with(at(4.0, 1.0), MouseButton::Left, shift);
     assert_eq!(selected(&mut stage), [2, 3, 4]);
-    let secondary = if cfg!(target_os = "macos") {
-        Modifiers::command()
-    } else {
-        Modifiers::control()
-    };
-    stage.click_with(at(3.0, 1.0), MouseButton::Left, secondary);
+    stage.click_with(at(3.0, 1.0), MouseButton::Left, Modifiers::control());
     assert_eq!(selected(&mut stage), [2, 4]);
     stage.click_with(at(2.0, 1.0), MouseButton::Right, Modifiers::default());
     assert_eq!(

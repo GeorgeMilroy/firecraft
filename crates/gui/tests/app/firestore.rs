@@ -686,8 +686,7 @@ fn rows_are_selected_with_the_pointer_and_the_keys() {
         &mut stage,
         "fumiko",
         Modifiers {
-            control: !cfg!(target_os = "macos"),
-            platform: cfg!(target_os = "macos"),
+            control: true,
             ..Modifiers::none()
         },
     );

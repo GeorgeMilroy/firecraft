@@ -17,7 +17,7 @@ impl AppView {
     /// Every shortcut with what it does, in the order they are listed.
     pub(in crate::app) fn shortcuts(&self) -> Vec<(String, String)> {
         let web = self.is_web();
-        let mac = cfg!(target_os = "macos");
+        let mac = keys::is_mac();
         let pick = |desktop: Shortcut, page: Shortcut| if web { page } else { desktop };
         let [back, forward] = if mac {
             [shortcuts::BACK_MAC, shortcuts::FORWARD_MAC]

@@ -35,6 +35,7 @@ use super::tooltip::{self, Tip, attach};
 use super::{Look, Use, is_ringed};
 use crate::clipboard;
 use crate::icons::{Draw as _, Icon};
+use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, inert, inert_lines, spoken};
 use crate::theme::Theme;
@@ -1332,7 +1333,7 @@ impl Render for TextField {
                 el.with_placeholder(self.placeholder.clone())
             })
             .when_some(description, |el, text| el.described(text))
-            .key_context("TextField")
+            .key_context(keys::context("TextField"))
             .track_focus(&self.focus)
             .relative()
             .flex_1()

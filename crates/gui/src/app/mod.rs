@@ -446,7 +446,7 @@ impl AppView {
                 Reading::Load(tab)
             });
         }
-        let [back, forward] = if cfg!(target_os = "macos") {
+        let [back, forward] = if keys::is_mac() {
             [shortcuts::BACK_MAC, shortcuts::FORWARD_MAC]
         } else {
             [shortcuts::BACK, shortcuts::FORWARD]

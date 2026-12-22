@@ -1,9 +1,12 @@
 //! The keys every view shares: Tab and Shift+Tab move the focus (UX-121), and Escape
 //! puts away a tooltip.
 
+use std::cell::Cell;
+
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, IntoElement, KeyBinding, KeyDownEvent, Window, actions, div,
+    AnyElement, App, ElementId, IntoElement, KeyBinding, KeyContext, KeyDownEvent, Modifiers,
+    Window, actions, div,
 };
 
 use firecraft_i18n::tr;
@@ -13,8 +16,47 @@ use crate::components::{kept_focus, tooltip};
 
 actions!(firecraft, [FocusNext, FocusPrevious]);
 
+thread_local! {
+    /// Whether the keyboard is a Mac's. The interface lives on one thread.
+    static MAC: Cell<bool> = const { Cell::new(cfg!(target_os = "macos")) };
+}
+
+/// Whether shortcuts are those of a Mac: Cmd where another system has Ctrl. In a browser this is
+/// the system the browser runs on, which the build cannot know.
+#[must_use]
+pub fn is_mac() -> bool {
+    MAC.get()
+}
+
+/// Takes the shortcuts of a Mac, or those of the other systems, whatever this machine is.
+/// [`crate::install`] takes the machine's own; a test says which it is about.
+pub fn set_mac(mac: bool) {
+    MAC.set(mac);
+}
+
+/// Whether Cmd on a Mac, and Ctrl elsewhere, is among `held`.
+#[must_use]
+pub fn command(held: Modifiers) -> bool {
+    if is_mac() {
+        held.platform
+    } else {
+        held.control
+    }
+}
+
+/// The key context `name`, with the system that a binding can ask for as `os == macos`. The
+/// toolkit does not add the system by itself.
+#[must_use]
+pub fn context(name: &'static str) -> KeyContext {
+    let mut context = KeyContext::default();
+    context.add(name);
+    context.set("os", if is_mac() { "macos" } else { "other" });
+    context
+}
+
 /// Binds the keys. Called once, by [`crate::install`].
 pub fn install(cx: &mut App) {
+    set_mac(cx.platform_info().is_mac());
     cx.bind_keys([
         KeyBinding::new("tab", FocusNext, None),
         KeyBinding::new("shift-tab", FocusPrevious, None),
@@ -26,7 +68,7 @@ pub fn install(cx: &mut App) {
 #[must_use]
 pub fn is(shortcut: Shortcut, event: &KeyDownEvent) -> bool {
     let (wanted, held) = (shortcut.modifiers, event.keystroke.modifiers);
-    let mac = cfg!(target_os = "macos");
+    let mac = is_mac();
     let key = event.keystroke.key.as_str();
     let (name, _) = named(shortcut.key);
     // On most keyboards the plus is typed with Shift, and it is reported as the key it is on.
@@ -41,7 +83,7 @@ pub fn is(shortcut: Shortcut, event: &KeyDownEvent) -> bool {
 /// The shortcut as the system writes it, such as Ctrl+B.
 #[must_use]
 pub fn shown(shortcut: Shortcut) -> String {
-    let mac = cfg!(target_os = "macos");
+    let mac = is_mac();
     let held = shortcut.modifiers;
     let mut parts = Vec::new();
     if held.ctrl || (held.command && !mac) {

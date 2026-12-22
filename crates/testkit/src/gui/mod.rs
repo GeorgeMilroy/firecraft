@@ -21,13 +21,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use firecraft_gui::keys;
 use firecraft_gui::theme::{Appearance, Density, Mode, Pointer, Theme};
 use gpui::{
     AnyWindowHandle, AppContext as _, ClipboardItem, Context, Entity, ExternalPaths, FileDropEvent,
     HeadlessAppContext, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Render,
-    ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, Window, point, px,
-    size,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, OperatingSystem, Pixels, PlatformInput, Point,
+    Render, ScrollDelta, ScrollEvent, TestAppContext, TestDispatcher, VisualTestContext, Window,
+    point, px, size,
 };
 use gpui_renderer_wgpu::CosmicTextSystem;
 use image::RgbaImage;
@@ -53,6 +54,9 @@ pub struct Setup {
     pub still: bool,
     /// The physical pixels in a point.
     pub scale: f32,
+    /// Whether the keyboard is a Mac's, with Cmd for Ctrl. Off on every machine unless a test is
+    /// about it, so that a picture names the same keys everywhere.
+    pub mac: bool,
 }
 
 impl Setup {
@@ -68,6 +72,7 @@ impl Setup {
             pointer: Pointer::Fine,
             still: true,
             scale: 1.0,
+            mac: false,
         }
     }
 
@@ -103,6 +108,12 @@ impl Setup {
         }
     }
 
+    /// With the keyboard of a Mac.
+    #[must_use]
+    pub fn mac(self) -> Self {
+        Self { mac: true, ..self }
+    }
+
     #[must_use]
     pub fn moving(self) -> Self {
         Self {
@@ -132,6 +143,12 @@ impl Setup {
         });
         headless.update(|cx| {
             firecraft_gui::install(cx).unwrap_or_else(|error| panic!("cannot install: {error}"));
+            assert_eq!(
+                keys::is_mac(),
+                cfg!(target_os = "macos"),
+                "the interface takes the machine's keyboard when it is installed"
+            );
+            keys::set_mac(self.mac);
             cx.set_global(Theme::new(self.mode, &self.appearance()));
             cx.set_reduce_motion(self.still);
         });
@@ -226,7 +243,7 @@ impl<V: Render + 'static> Stage<V> {
     }
 
     /// Presses and releases each of `keys`, which spaces separate, as in `"shift-tab enter"`.
-    /// `secondary-` is Cmd on macOS and Ctrl elsewhere.
+    /// `secondary-` is Cmd with the keyboard of a Mac ([`Setup::mac`]) and Ctrl otherwise.
     ///
     /// # Panics
     /// A key is not one the toolkit knows.
@@ -263,7 +280,11 @@ impl<V: Render + 'static> Stage<V> {
     }
 
     fn stroke(&mut self, key: &str) -> Keystroke {
-        let os = self.cx.update(|_, cx| cx.platform_info().os);
+        let os = if keys::is_mac() {
+            OperatingSystem::Mac
+        } else {
+            OperatingSystem::Linux
+        };
         Keystroke::parse_with_os(key, os).unwrap_or_else(|error| panic!("{key:?}: {error}"))
     }
 

@@ -26,6 +26,7 @@ use super::spinner::spinner;
 use super::tag::Tone;
 use super::{Look, inner_ring, is_plain, is_ringed, step};
 use crate::icons::{Draw as _, Icon};
+use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, inert_lines, spoken};
 use crate::theme::Theme;
@@ -525,7 +526,7 @@ impl Rows {
                         .when(!node.here, |el| el.hover(move |style| style.bg(c.hover)))
                         .active(move |style| style.bg(c.pressed))
                         .on_click(move |event: &ClickEvent, window, cx| match &beside {
-                            Some(beside) if event.modifiers().secondary(cx) => {
+                            Some(beside) if keys::command(event.modifiers()) => {
                                 beside(&id, window, cx);
                             }
                             _ => pressed(&id, window, cx),

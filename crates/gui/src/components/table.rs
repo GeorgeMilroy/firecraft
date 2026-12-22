@@ -29,6 +29,7 @@ use super::tooltip::{Tip, attach};
 use super::value::Value;
 use super::{Look, Use, inner_ring, is_ringed};
 use crate::icons::{DataIcon, Draw as _, Icon, draw_glyph as glyph};
+use crate::keys;
 use crate::semantics::{Describe as _, States};
 use crate::text::{Type, Typeset as _, capitals, inert, spoken};
 use crate::theme::Theme;
@@ -860,7 +861,7 @@ impl Table {
         let _ = window;
         self.keep_active();
         let held = event.keystroke.modifiers;
-        let secondary = held.secondary(cx);
+        let secondary = keys::command(held);
         let count = self.rows.count();
         let last_row = count.saturating_sub(1);
         let last_column = self.columns.len().saturating_sub(1);
@@ -1016,7 +1017,7 @@ impl Table {
             });
         } else if held.shift {
             self.select_range(row, cx);
-        } else if held.secondary(cx) {
+        } else if keys::command(held) {
             self.toggle(row, cx);
         } else {
             self.select_only(row, cx);

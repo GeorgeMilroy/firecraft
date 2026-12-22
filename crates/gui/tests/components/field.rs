@@ -22,7 +22,11 @@ impl Render for Form {
 }
 
 fn form(make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
-    let mut stage = Setup::new(320.0, 160.0).mount(|window, cx| {
+    form_on(Setup::new(320.0, 160.0), make)
+}
+
+fn form_on(setup: Setup, make: impl FnOnce(TextField) -> TextField) -> Stage<Form> {
+    let mut stage = setup.mount(|window, cx| {
         let field = cx.new(|cx| make(TextField::new("Path", window, cx)));
         let events = cx.subscribe(&field, |form: &mut Form, _, event, _| {
             form.events.push(*event)
@@ -52,17 +56,12 @@ fn it_takes_text_and_moves_and_deletes_by_character_word_and_line() {
     stage.enter("users/ada lovelace");
     assert_eq!(value(&mut stage), "users/ada lovelace");
     assert_eq!(stage.node("TextInput", "Path").value, "users/ada lovelace");
-    let word = if cfg!(target_os = "macos") {
-        "alt"
-    } else {
-        "ctrl"
-    };
-    stage.press(&format!("{word}-left"));
+    stage.press("ctrl-left");
     stage.enter("b. ");
     assert_eq!(value(&mut stage), "users/ada b. lovelace");
     stage.press("home delete end backspace");
     assert_eq!(value(&mut stage), "sers/ada b. lovelac");
-    stage.press(&format!("{word}-backspace"));
+    stage.press("ctrl-backspace");
     assert_eq!(value(&mut stage), "sers/ada b. ");
     stage.press("left shift-left shift-left backspace enter");
     assert_eq!(value(&mut stage), "sers/ada  ");
@@ -72,6 +71,32 @@ fn it_takes_text_and_moves_and_deletes_by_character_word_and_line() {
     stage.enter("e\u{301}x");
     stage.press("left backspace");
     assert_eq!(value(&mut stage), "x");
+}
+
+#[test]
+fn it_answers_the_keys_of_a_mac() {
+    covers!(UI: "UX-084");
+    let mut stage = form_on(Setup::new(320.0, 160.0).mac(), |field| field);
+    stage.enter("users/ada lovelace");
+    stage.press("cmd-a cmd-c");
+    assert_eq!(stage.clipboard().as_deref(), Some("users/ada lovelace"));
+    stage.press("cmd-x");
+    assert_eq!(value(&mut stage), "");
+    stage.press("cmd-z");
+    assert_eq!(value(&mut stage), "users/ada lovelace");
+    stage.press("cmd-shift-z");
+    assert_eq!(value(&mut stage), "");
+    if cfg!(not(target_family = "wasm")) {
+        stage.press("cmd-v");
+        assert_eq!(value(&mut stage), "users/ada lovelace");
+    }
+    stage.press("cmd-right alt-backspace");
+    assert_eq!(value(&mut stage), "users/ada ");
+    stage.press("cmd-left delete");
+    assert_eq!(value(&mut stage), "sers/ada ");
+    // The keys of the other systems do nothing here.
+    stage.press("ctrl-a ctrl-x");
+    assert_eq!(value(&mut stage), "sers/ada ");
 }
 
 #[test]

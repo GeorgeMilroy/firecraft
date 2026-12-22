@@ -88,6 +88,9 @@ fn passed(result: Result<(), String>) -> Result<Ran, String> {
     result.map(|()| Ran::Passed)
 }
 
+/// A row that takes this long is named in the annotations as soon as it ends.
+const SLOW: Duration = Duration::from_secs(300);
+
 const CHECKS: &[Check] = &[
     Check {
         name: "format",
@@ -420,7 +423,18 @@ pub fn run(options: Options, today: Date) -> Result<(), String> {
             eprintln!("{}: FAILED: {message}", check.name);
             stopped = options.fail_fast;
         }
-        results.push((check, outcome, started.elapsed()));
+        let elapsed = started.elapsed();
+        if elapsed >= SLOW && annotations::in_a_workflow() {
+            // Said at once: a job that is ended at its time limit prints no table.
+            println!(
+                "{}",
+                annotations::notice_command(
+                    &format!("{} took its time", check.name),
+                    &format!("{:.1} minutes", elapsed.as_secs_f64() / 60.0),
+                )
+            );
+        }
+        results.push((check, outcome, elapsed));
     }
 
     println!(

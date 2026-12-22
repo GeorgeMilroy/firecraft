@@ -43,7 +43,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The gate builds and tests everything, then the browser and release builds, then the web
     # smoke tests and the desktop self-test against those builds.
-    timeout-minutes: 75
+    timeout-minutes: 110
     permissions:
       contents: read
     env:

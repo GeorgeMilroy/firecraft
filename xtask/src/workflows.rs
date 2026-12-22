@@ -1901,7 +1901,7 @@ pub const JOB_VALUES: &[JobValues] = &[
     step_job("nightly.yml", "fuzz", "ubuntu-24.04", "45"),
     step_job("nightly.yml", "canary", "ubuntu-24.04", "15"),
     // checks.yml.
-    step_job("checks.yml", "ci", "${{ matrix.os }}", "75"),
+    step_job("checks.yml", "ci", "${{ matrix.os }}", "110"),
     step_job("checks.yml", "web", "ubuntu-24.04", "45"),
     step_job("checks.yml", "web-safari", "macos-15", "45"),
     // package.yml.

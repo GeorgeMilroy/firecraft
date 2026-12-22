@@ -212,7 +212,7 @@ fn titled_parts(title: &str, text: &str) -> Vec<(String, String)> {
 
 /// One notice annotation as a workflow command: a record that a passing command makes public,
 /// cut and escaped as an error's is.
-fn notice_command(title: &str, text: &str) -> String {
+pub fn notice_command(title: &str, text: &str) -> String {
     command(title, text).replacen("::error ", "::notice ", 1)
 }
 
